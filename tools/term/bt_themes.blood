@@ -102,6 +102,95 @@ priv fn bt_css_name(name: str) -> str {
     }
 }
 
+/// How a sheet shapes the tabs and the widget bar. 400, 500 and 600 are the weights.
+@derive(Copy)
+priv struct BtLook {
+    radius: f32 = 7.0f32,
+    weight: u64 = 400u64,
+    bg: Option<ui.terminal.Srgb> = .None,
+    color: Option<ui.terminal.Srgb> = .None,
+    on_radius: f32 = 7.0f32,
+    on_weight: u64 = 500u64,
+    on_bg: Option<ui.terminal.Srgb> = .None,
+    on_color: Option<ui.terminal.Srgb> = .None,
+    widget_radius: f32 = 5.0f32,
+    widget_color: Option<ui.terminal.Srgb> = .None,
+}
+
+/// `12px`, or a variable that holds one.
+priv fn bt_css_px(value: str, vars: [(str, str)], depth: u64) -> Option<f32> {
+    if depth > 4u64 { return .None }
+    if value.starts_with("var(") {
+        let name: str = bt_css_inside(value, "var(")
+        for i in 0u64..vars.len() {
+            let (said, held) = vars[vars.len() - 1u64 - i].clone()
+            if said == name { return bt_css_px(held, vars, depth + 1u64) }
+        }
+        return .None
+    }
+    let n: u64 = bt_number(value.replace("px", "").trim()) ?? return .None
+    .Some(std.num.min(n, 40u64).to_f32())
+}
+
+/// The rules that are read: a tab, the tab in use (`[role='tab']`, with
+/// `[aria-selected='true']`) and a widget (`.wg`); their radius, weight, colour
+/// and background. `--r-ctl` and `--r-chip` set the radii on their own.
+priv fn bt_css_look(source: str) -> BtLook {
+    let vars: Vec<(str, str)> = bt_css_vars(source)
+    let out: BtLook = BtLook {}
+    for i in 0u64..vars.len() {
+        let (name, value) = vars[i].clone()
+        let px: f32 = bt_css_px(value, vars.view_of(), 0u64) ?? continue
+        if name == "--r-ctl" { out.radius = px; out.on_radius = px }
+        if name == "--r-chip" { out.widget_radius = px }
+    }
+    for rule in std.text.split(source.clone().replace("\"", "'"), "}") {
+        let parts: Vec<str> = std.text.split(rule, "{")
+        if parts.len() < 2u64 { continue }
+        for raw in std.text.split(parts[parts.len() - 2u64], ",") {
+            // Comments and `@import` lines may stand before a selector.
+            let lines: Vec<str> = []
+            for l in std.text.lines(raw) { if !l.trim().is_empty() { lines.push(l.trim().clone()) } }
+            if lines.is_empty() { continue }
+            let selector: str = lines[lines.len() - 1u64].replace("#widgetbar ", "")
+            let tab: bool = selector == "[role='tab']"
+            let on: bool = selector == "[role='tab'][aria-selected='true']"
+            let widget: bool = selector == ".wg"
+            if !(tab || on || widget) { continue }
+            for said in std.text.split(parts[parts.len() - 1u64], ";") {
+                let at: u64 = std.text.find(said, ":") ?? continue
+                let key: str = said[0u64..at].trim().clone()
+                let value: str = said[at + 1u64..said.len()].trim().clone()
+                let px: Option<f32> = bt_css_px(value, vars.view_of(), 0u64)
+                let color: Option<ui.terminal.Srgb> = bt_css_color(value, vars.view_of(), 0u64)
+                let weight: u64 = if value == "bold" { 600u64 } else if value == "normal" { 400u64 } else { bt_number(value) ?? 0u64 }
+                if key == "border-radius" && px is .Some(r) {
+                    if widget { out.widget_radius = r } else { out.on_radius = r; if tab { out.radius = r } }
+                } else if key == "font-weight" && weight > 0u64 {
+                    if tab { out.weight = weight; out.on_weight = weight } else if on { out.on_weight = weight }
+                } else if key == "color" && color is .Some(c) {
+                    if widget { out.widget_color = .Some(c) } else if on { out.on_color = .Some(c) } else { out.color = .Some(c) }
+                } else if (key == "background" || key == "background-color") && color is .Some(c) {
+                    if on { out.on_bg = .Some(c) } else if tab { out.bg = .Some(c) }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The plugins' sheets and then the theme, which wins.
+priv fn bt_css_of(cfg: BtConfig) -> str { "${cfg.plugin_css}\n${cfg.theme_colors}" }
+
+/// `ctl theme look`.
+priv fn bt_look_said(l: BtLook) -> str {
+    "tab radius ${l.radius.to_u64()} weight ${l.weight} color ${bt_rgb_said(l.color)} background ${bt_rgb_said(l.bg)}\ntab in use radius ${l.on_radius.to_u64()} weight ${l.on_weight} color ${bt_rgb_said(l.on_color)} background ${bt_rgb_said(l.on_bg)}\nwidget radius ${l.widget_radius.to_u64()} color ${bt_rgb_said(l.widget_color)}\n"
+}
+
+priv fn bt_rgb_said(c: Option<ui.terminal.Srgb>) -> str {
+    match c { .Some(s) => "${s.r},${s.g},${s.b}", .None => "-" }
+}
+
 /// The colour a CSS theme gives one of the interface's own: `--accent`, `--ok`,
 /// `--warn` or `--bad`; else `otherwise`.
 priv fn bt_css_chrome(vars: [(str, str)], name: str, otherwise: ui.terminal.Srgb) -> ui.terminal.Srgb {

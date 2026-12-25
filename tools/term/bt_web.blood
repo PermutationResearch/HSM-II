@@ -287,6 +287,18 @@ priv fn bt_web_ctl(mut app: BtApp, win_id: u64, mut words: Vec<str>, cwd: str, m
             let _ = bt_canvas_board(file)?
             bt_web_open(mut app, win_id, "", "", file, down, in_tab, stay, mux, now_ns)
         },
+        // What a program, the assistant first, draws on a board.
+        "draw" => {
+            if words.len() < 5u64 { return .Err("browser draw FILE rect|ellipse|arrow|text X Y [W H | WORDS]") }
+            let file: str = if one.starts_with("/") { one.clone() } else { std.path.join(cwd, one) }
+            bt_canvas_draw(file, words.view_of()[1u64..words.len()])?
+            for b in app.extra.web.saved.browsers {
+                if b.canvas != file { continue }
+                let _ = bt_canvas_page(app.extra.dir, file, b.view)
+                web.tell(b.view, "reload")
+            }
+            .Ok("")
+        },
         "ls" => {
             let out: str = ""
             for row in bt_listed(app) {
@@ -518,6 +530,9 @@ priv fn bt_web_hear(mut app: BtApp, line: str, mux: view BtMux, now_ns: u64) nee
     let view: u64 = bt_number(w[0u64]) ?? return
     match w[1u64] {
         "open" => bt_system_open(mut app, w[2u64], mux, now_ns),
+        "reopen" => {
+            let _ = bt_reopen_numbered(mut app, app.focused_win_id, bt_number(w[2u64]) ?? 0u64, mux, now_ns)
+        },
         "result" => app.extra.web.results.push((bt_number(w[2u64]) ?? 0u64, w[3u64] == "ok", w[4u64].clone())),
         "download" => bt_web_logged(mut app, "download ${w[3u64]} ${w[2u64]}"),
         "permission" => bt_web_logged(mut app, "permission ${w[2u64]} ${w[3u64]} ${w[4u64]}"),

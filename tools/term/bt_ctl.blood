@@ -47,6 +47,7 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl to-agent TEXT                        into the agent's prompt, not sent
   bterm ctl look [changes|find|processes|board FILE|db FILE|PATH]
   bterm ctl browser open URL [--down|--tab] [--no-focus] [--profile P]   a browser pane
+  bterm ctl browser draw FILE rect|ellipse|arrow|text X Y [W H | WORDS]
   bterm ctl browser canvas FILE | ls | tab PANE URL | select|close-tab PANE ID
   bterm ctl browser goto PANE URL | back|forward|reload PANE | url|title PANE
   bterm ctl browser wait PANE [--timeout SECONDS]  until the page has loaded
@@ -187,6 +188,36 @@ priv fn bt_listed_text(rows: [BtListed], only_reporting: bool) -> str {
         if only_reporting && r.state.is_empty() { continue }
         let how: str = if r.state.is_empty() { "" } else { "  [${r.state}${if r.said.is_empty() { "" } else { ": ${r.said}" }}]" }
         out.push("${r.window}.${r.pane}  tab ${r.tab} ${r.tab_name}${if r.focused { " *" } else { "" }}  ${r.session}  ${r.cwd}$how\n")
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct BtTerminalChat {
+    name: str, session: str, pane: str, state: str,
+    used: u64 = 0, size: u64 = 0, cost: str = "",
+    tools: Vec<str> = [], subagents: Vec<str> = [],
+}
+
+/// Each pane's most urgent report is its chat: the model and the chips of its
+/// bar (context, cost) after the name, what it says it does beneath, and its
+/// other reports as its subagents.
+priv fn bt_terminal_chats(app: BtApp) -> str {
+    let out: str = ""
+    for w in app.wins {
+        for p in w.model.panes {
+            let .Some(main) = keep.most_urgent(p.reports) else { continue }
+            let bar: BtBar = bt_bar_read(p.reports.bar)
+            let name: str = if main.title.is_empty() { "Terminal agent" } else { main.title.clone() }
+            if !bar.model.is_empty() { name.push("  ${bar.model}") }
+            for chip in bar.chips { name.push("  $chip") }
+            let chat: BtTerminalChat = BtTerminalChat { name: move name, session: "", pane: "${w.model.win_id}.${ly_pane_raw(p.id)}", state: match main.mood { .Blocked => "needs you", _ => keep.mood_word(main.mood) } }
+            if !main.said.is_empty() { chat.tools.push(main.said.clone()) }
+            for r in p.reports.all {
+                if r.id != main.id { chat.subagents.push("${if r.title.is_empty() { r.id.clone() } else { r.title.clone() }}  ${keep.mood_word(r.mood)}  ${r.said}") }
+            }
+            out.push("${std.json.encode(chat)}\n")
+        }
     }
     out
 }
@@ -381,6 +412,9 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
         "backdrop" => bt_done(bt_backdrop_said(app.extra.backdrop)),
         "lens" => bt_done(bt_lens_told(app.wins[wi].model)),
         "agents" => bt_done(bt_listed_text(bt_listed(app).view_of(), true)),
+        // The agents that run in a terminal, from what they report, a line of
+        // JSON each as the inspector reads a chat.
+        "terminal-chats" => bt_done(bt_terminal_chats(app)),
         "type" => {
             if words.len() < 2u64 { return bt_refuse("type PANE TEXT [--enter]") }
             let (at, pane) = bt_pane_numbered(app.wins.view_of(), words[0u64]) ?? return bt_refuse("there is no pane ${words[0u64]}")
@@ -522,12 +556,8 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
         },
         "reopen" => {
             if app.extra.closed.is_empty() { return bt_refuse("nothing was closed") }
-            if !first.is_empty() {
-                let n: u64 = bt_number(first) ?? 0u64
-                if n == 0u64 || n > app.extra.closed.len() { return bt_refuse("reopen N, as `closed` lists it") }
-                if app.extra.closed.try_remove(app.extra.closed.len() - n) is .Some(chosen) { app.extra.closed.push(chosen) }
-            }
-            bt_reopen(mut app, win_id, mux, now_ns)
+            if first.is_empty() { bt_reopen(mut app, win_id, mux, now_ns) }
+            else if !bt_reopen_numbered(mut app, win_id, bt_number(first) ?? 0u64, mux, now_ns) { return bt_refuse("reopen N, as `closed` lists it") }
             bt_done("")
         },
         "move-pane" | "break-pane" => {
@@ -592,7 +622,7 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
                 }
                 return bt_done("")
             }
-            if (first == "install" || first == "link") && !(words.len() == 4u64 && words[2u64] == "--yes" && words[3u64] == bt_plugin_called(second)) {
+            if (first == "install" || first == "link" || first == "allow") && !(words.len() == 4u64 && words[2u64] == "--yes" && words[3u64] == bt_plugin_called(second)) {
                 return bt_refuse("installing a plugin takes the person's yes: run `bterm ctl plugin $first` at a terminal")
             }
             // What it scheduled must not go on asking once it is gone.
@@ -946,6 +976,10 @@ priv fn bt_ctl_theme(mut app: BtApp, win_id: u64, words: [str], mux: view BtMux,
             bt_write_file(std.path.join(dir, saved), words[2u64])
             match bt_set(mut app, win_id, "theme", saved, true, mux, now_ns) { .Ok(_) => bt_done("$saved\n"), .Err(why) => bt_refuse(why.clone()) }
         },
+        "look" => {
+            let wi: u64 = bt_find_win_idx(app.wins.view_of(), win_id) ?? return bt_refuse("there is no window")
+            bt_done(bt_look_said(bt_css_look(bt_css_of(app.wins[wi].model.cfg))))
+        },
         "colors" => {
             let wi: u64 = bt_find_win_idx(app.wins.view_of(), win_id) ?? return bt_refuse("there is no window")
             let pi: u64 = bt_active_index(app, wi) ?? return bt_refuse("there is no pane")
@@ -961,7 +995,7 @@ priv fn bt_ctl_theme(mut app: BtApp, win_id: u64, words: [str], mux: view BtMux,
             }
             bt_done(out)
         },
-        _ => bt_refuse("theme list | set NAME | colors | import FILE|URL [--name NAME]"),
+        _ => bt_refuse("theme list | set NAME | colors | look | import FILE|URL [--name NAME]"),
     }
 }
 
@@ -1053,6 +1087,23 @@ priv fn bt_ctl_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, st
         let read = try std.sys.Stdio.read_in(mut into)
         if read is .Err(_) || std.text.trim(std.text.from_utf8_lossy(into.view_of())) != name {
             std.sys.Stdio.eprintln("bterm: not installed")
+            return 1u8
+        }
+        asked.words.push("--yes")
+        asked.words.push(name)
+    }
+    // What a plugin's Luau may do beyond showing text is a yes of its own.
+    if asked.words.len() == 3u64 && asked.words[0u64] == "plugin" && asked.words[1u64] == "allow" {
+        let name: str = asked.words[2u64].clone()
+        let read: Result<BtPlugin, str> = bt_plugin_read(std.path.join(bt_plugin_home(), name))
+        let p: BtPlugin = match read { .Ok(p) => p.clone(), .Err(why) => { std.sys.Stdio.eprintln("bterm: ${why.clone()}"); return 1u8 } }
+        if !std.sys.Stdio.is_tty(0i32) { std.sys.Stdio.eprintln("bterm: allowing a plugin takes a person at a terminal"); return 1u8 }
+        for c in p.capabilities { std.sys.Stdio.eprintln(match c { "fs" => "  fs: read, write and remove any file you can", "process" => "  process: run any program as you", _ => "  $c" }) }
+        std.sys.Stdio.eprintln("To allow that for $name, type its name:")
+        let into: std.bytes.Bytes = std.bytes.Bytes.new()
+        let said = try std.sys.Stdio.read_in(mut into)
+        if said is .Err(_) || std.text.trim(std.text.from_utf8_lossy(into.view_of())) != name {
+            std.sys.Stdio.eprintln("bterm: not allowed")
             return 1u8
         }
         asked.words.push("--yes")

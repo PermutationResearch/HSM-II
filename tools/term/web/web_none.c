@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define MOST 256
 static char *queue[MOST];
@@ -36,10 +37,22 @@ static void listen_to_test(void) {
 
 static int secure_wanted;
 static char menu_title[256];
+static char menu_items[4096];
 
 uint64_t hsm_web_state(char *into, uint64_t room) {
-    char out[512];
+    char out[8192];
     int n = snprintf(out, sizeof out, "secure %s\nmenu bar %s\n", secure_wanted ? "wanted" : "off", menu_title[0] ? menu_title : "-");
+    /* The menu's lines arrive as words, a backslash and an n between them. */
+    for (const char *at = menu_items; *at;) {
+        const char *end = strstr(at, "\\n");
+        int len = end ? (int)(end - at) : (int)strlen(at);
+        n += snprintf(out + n, sizeof out - n, "reopen %.*s\n", len, at);
+        if (n >= (int)sizeof out) { n = sizeof out - 1; break; }
+        at = end ? end + 2 : at + len;
+    }
+    /* A test hides the windows by making the file BTERM_HIDDEN names. */
+    const char *hidden = getenv("BTERM_HIDDEN");
+    if (hidden && !access(hidden, F_OK)) n += snprintf(out + n, sizeof out - n, "hidden\n");
     if ((uint64_t)n <= room) memcpy(into, out, n);
     return n;
 }
@@ -61,7 +74,10 @@ void hsm_web_do(uint64_t view, const char *bytes, uint64_t len) {
     static char out[131072];
     unsigned long long v = view;
     if (!strcmp(verb, "secure")) secure_wanted = one && !strcmp(one, "1");
-    if (!strcmp(verb, "status")) snprintf(menu_title, sizeof menu_title, "%s", one ? one : "");
+    if (!strcmp(verb, "status")) {
+        snprintf(menu_title, sizeof menu_title, "%s", one ? one : "");
+        snprintf(menu_items, sizeof menu_items, "%s", two ? two : "");
+    }
     /* A page arrives at once, except one a test wants to keep waiting. */
     if ((!strcmp(verb, "tab") && two && *two && !strstr(two, "never-loads")) || !strcmp(verb, "back") || !strcmp(verb, "forward") || !strcmp(verb, "reload")) {
         snprintf(out, sizeof out, "%llu\tload\t0", v);

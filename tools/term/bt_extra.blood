@@ -107,7 +107,7 @@ priv fn bt_sync_show_hotkey(mut app: BtApp) needs { ui.WindowHost } {
 }
 
 /// Tells the system what the settings and the agents ask of it, when that changes.
-priv fn bt_system_tick(mut app: BtApp) needs { web.Web, ui.WindowHost } {
+priv fn bt_system_tick(mut app: BtApp) needs { web.Web, ui.WindowHost, std.sys.Fs } {
     bt_sync_show_hotkey(mut app)
     let needs: u64 = 0
     let working: u64 = 0
@@ -119,11 +119,16 @@ priv fn bt_system_tick(mut app: BtApp) needs { web.Web, ui.WindowHost } {
     }
     let title: str = if !app.cfg.menu_bar { "" } else if needs > 0u64 { "❯ $needs needs you" } else if working > 0u64 { "❯ $working working" } else { "❯" }
     let secure: str = if app.cfg.secure_keyboard_entry { "1" } else { "0" }
-    let told: str = "$secure $title"
+    if !app.extra.closed_read && !app.extra.dir.is_empty() {
+        app.extra.closed_read = true
+        for w in bt_closed_windows(app.extra.dir) { app.extra.closed.push(.Window(w.clone())) }
+    }
+    let menu: str = if title.is_empty() { "" } else { bt_closed_menu(app) }
+    let told: str = "$secure $title $menu"
     if told == app.extra.system_told { return }
     app.extra.system_told = told
     web.tell(0u64, "secure\t$secure")
-    web.tell(0u64, "status\t${web.word(title)}")
+    web.tell(0u64, "status\t${web.word(title)}\t${web.word(menu)}")
 }
 
 /// The lines under the side list, as `widgets` names them. What takes a program

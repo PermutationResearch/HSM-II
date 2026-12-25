@@ -98,6 +98,47 @@ priv fn bt_canvas_is_board(text: str) -> bool {
     v.get_view("items") is .Some(_)
 }
 
+/// A shape on a board, as the page draws it.
+@derive(std.Json)
+priv struct BtShape { kind: str = "", x: i64 = 0, y: i64 = 0, w: i64 = 0, h: i64 = 0, text: str = "", color: str = "", points: Vec<str> = [], src: str = "" }
+
+@derive(std.Json)
+priv struct BtBoard { items: Vec<BtShape> = [] }
+
+/// Adds `KIND X Y [W H | WORDS]` to the board in `file`.
+priv fn bt_canvas_draw(file: str, words: [str]) -> Result<(), str> needs { std.sys.Fs } {
+    let kind: str = words[0u64].clone()
+    let shape: BtShape = BtShape { kind: kind.clone() }
+    let x: Option<i64> = try std.num.parse_i64(words[1u64])
+    let y: Option<i64> = try std.num.parse_i64(words[2u64])
+    let (.Some(x), .Some(y)) = (x, y) else { return .Err("X and Y are whole numbers") }
+    shape.x = x
+    shape.y = y
+    if kind == "text" {
+        for i in 3u64..words.len() {
+            if i > 3u64 { shape.text.push(" ") }
+            shape.text.push(words[i])
+        }
+        if shape.text.is_empty() { return .Err("there are no words to write") }
+    } else if kind == "rect" || kind == "ellipse" || kind == "arrow" {
+        if words.len() != 5u64 { return .Err("$kind takes X Y W H") }
+        let w: Option<i64> = try std.num.parse_i64(words[3u64])
+        let h: Option<i64> = try std.num.parse_i64(words[4u64])
+        let (.Some(w), .Some(h)) = (w, h) else { return .Err("W and H are whole numbers") }
+        shape.w = w
+        shape.h = h
+    } else {
+        return .Err("$kind is not rect, ellipse, arrow or text")
+    }
+    let text: str = bt_canvas_board(file)?
+    let read: Option<BtBoard> = try std.json.decode<BtBoard>(text)
+    let .Some(board) = read else { return .Err("$file has a shape that is not understood") }
+    board.items.push(move shape)
+    let wrote = try std.sys.Fs.write(file, std.bytes.of_str(std.json.encode(board)))
+    if wrote is .Err(_) { return .Err("$file cannot be written") }
+    .Ok(())
+}
+
 /// Writes the page for the board in `file` into `dir` and gives its address.
 priv fn bt_canvas_page(dir: str, file: str, view: u64) -> Result<str, str> needs { std.sys.Fs } {
     let board: str = bt_canvas_board(file)?

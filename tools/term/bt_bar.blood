@@ -179,8 +179,9 @@ priv fn bt_widget_items(m: BtWinModel) -> Vec<(str, str, f32)> {
 
 priv fn bt_draw_widgets(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
     let row_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_fg(pal, 0.04)), pad: ui.Insets.xy(BT_WIDGETS_GAP_PT, 2.0), clip_children: true })
-    let text_st: ui.StyleId = v.style(ui.Style { color: .Some(ch_fg(pal, 0.7)), font: ui.Font.sized(11.0, ui.FACE_REGULAR), text_trim: .Cap })
-    let button_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_fg(pal, 0.1)), radius: 5.0, color: .Some(ch_fg(pal, 0.9)), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), text_trim: .Cap })
+    let plain: ui.Color = match pal.look.widget_color { .Some(c) => ui.terminal.srgb_to_ui(c, 1.0), .None => ch_fg(pal, 0.7) }
+    let text_st: ui.StyleId = v.style(ui.Style { color: .Some(plain), font: ui.Font.sized(11.0, ui.FACE_REGULAR), text_trim: .Cap })
+    let button_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_fg(pal, 0.1)), radius: pal.look.widget_radius, color: .Some(ch_fg(pal, 0.9)), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), text_trim: .Cap })
     let items = bt_widget_items(m)
     v.row("bt_widgets", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: BT_WIDGETS_H_PT }, gap: BT_WIDGETS_GAP_PT, align: .Center }) { mut v =>
         for i in 0u64..items.len() {

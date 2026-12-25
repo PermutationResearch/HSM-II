@@ -172,6 +172,11 @@ for the name of its newest commit and notes when you lack it. Nothing is
 fetched or installed until you run `bterm ctl update apply` and say yes.
 `bterm ctl notified` lists what was handed to the system's notifications.
 
+Hold Space in the "Ask the Agent…" field to speak. `voice_record` is a command
+that records into "$1" until it is ended (`arecord`, or `ffmpeg` on a Mac, when
+empty); `voice_transcribe` is a command that prints what is said in "$1". Two
+words or more are sent when you let go.
+
 ## What Tern has and this does not
 
 Tabs down the side, control from a phone, and plugins. The browser belongs to
@@ -263,14 +268,24 @@ security boundary.
 ### Luau
 
 An entry whose program ends in `.luau` is run by the `luau` program, if one is
-installed (`brew install luau`); without it the plugin says so. It has no files,
-processes or network, and gets these names of Tern's: `tern.command`,
-`tern.lens.define` (`open`, `line`, `finish`, `view`), `tern.log`, `print` and
-`tern.ui` (`span`, `link`, `path`, `text`, `col`, `lines`, `row`, `card`,
-`section`, `rule`, `badge`, `kv`, `stats`, `meter`, `list`, `table`,
-`overflow`), drawn as plain text. The rest of Tern's API is not there, and the
-manifest is ours. The entry says which to call:
-`"run": ["host.luau", "lens", "du"]` or `["host.luau", "command", "id"]`.
+installed (`brew install luau`); without it the plugin says so. It gets these
+names of Tern's: `tern.command`, `tern.lens.define` (`open`, `line`, `finish`,
+`event`, `view`), `tern.block.define` (`init`, `event`, `key`, `view`),
+`tern.fs`, `tern.process.run`, `tern.log`, `print` and `tern.ui` (`span`, `link`,
+`path`, `text`, `col`, `lines`, `row`, `card`, `section`, `rule`, `badge`, `kv`,
+`stats`, `meter`, `list`, `table`, `overflow`), drawn as plain text. Spawn, kv,
+timers, fetch, save and UI bundles are not there.
+
+A folder may carry Tern's `plugin.toml`, alone or beside `plugin.json`: `schema`,
+`host`, `window`, `capabilities`, `styles`, `[[blocks]]` and `[[lenses]]`. A
+block is a command that opens a pane running it. A node with a click action is a
+line you can click in a lens; in a block it is numbered, and its digit does it.
+
+`tern.fs` and `tern.process` need `"fs"` or `"process"` in `capabilities`, and
+your yes to that, apart from the one that installed it:
+`bterm ctl plugin allow NAME`, typed at a terminal. Tern itself has no such list.
+A call is done once: the program is run again with the answers it already had, so
+a block that reads a file again shows what it read first.
 
 ## Themes from CSS
 
@@ -278,10 +293,14 @@ A theme file may be a Tern sheet. These variables are used: `--tv-bg` or
 `--bg-3`, `--tv-fg` or `--t1`, `--tv-cur`, `--tv-cur-ink`, `--tv-sel` or
 `--tv-sel-a`, `--ansi0` to `--ansi15`, `--accent`, `--ok`, `--warn` and `--bad`,
 written as `#rrggbb`, `#rgb`, `rgb()`, `var()` or `light-dark()` (its dark
-half). Rules and selectors are not read. The rest have no counterpart here:
+half). Of the rules, `[role='tab']`, with `[aria-selected='true']` for the tab in
+use, and `.wg` for a widget are read: `border-radius`, `font-weight`, `color` and
+`background`. `--r-ctl` rounds tabs and `--r-chip` widgets. A plugin's `styles`
+files are read the same way, and the theme wins. `bterm ctl theme look` says what
+came of them. The rest have no counterpart here:
 `--t2` to `--t4` and the lines `--l1` to `--l4` (we shade them from the text
 colour), the surfaces `--bg-1`, `--bg-2`, `--bg-4` to `--bg-6` and `--fill-*`,
-glass and popover variables, radii `--r-*`, fonts (`--sans`, `--mono`,
+glass and popover variables, `--r-card`, `--r-panel`, fonts (`--sans`, `--mono`,
 `--tv-font`: set `font_family`), `--tk-*`, `--sf-*`, the search marks `--tv-m*`,
 `--live`, `--a1`, `--a2`, `--grad` and `--ink-pen`.
 
@@ -294,7 +313,8 @@ Tern's manual names these five and describes only the 8 points between tiles,
 so what the others set here is our choice. `background_image` is a picture,
 an animated GIF or a folder of them behind the panes, shown at
 `background_image_opacity` (0.2) and changed every `background_slideshow`
-seconds (15). Video is not played.
+seconds (15). A video plays without sound through `ffmpeg`, which is stopped
+while no window can be seen.
 
 ## The agent's bar, and updates
 

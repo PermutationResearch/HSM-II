@@ -8,6 +8,10 @@ namespace bterm
 /// What the app holds for this besides its windows.
 priv struct BtExtra {
     backdrop: BtBackdrop = BtBackdrop {},
+    dictation: BtDictation = BtDictation {},
+    /// The pane being let go on a tab, while the tab under it is found.
+    dropping: Option<PaneId> = .None,
+    closed_read: bool = false,
     /// When the remote is next asked for something newer, and what was last told of.
     update_ns: u64 = 0u64,
     update_told: str = "",
@@ -144,6 +148,7 @@ priv fn bt_claimed(dir: str) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = Vec.new<str>()
     for name in bt_stored_sessions(dir) { if bt_read_session(dir, name) is .Some(w) { bt_kept_in(w, mut out) } }
     for p in bt_parked(dir) { out.push(p.name.clone()) }
+    for w in bt_closed_windows(dir) { bt_kept_in(w, mut out) }
     out
 }
 
@@ -201,14 +206,55 @@ priv fn bt_stash_window(mut app: BtApp, wi: u64) needs { std.sys.Fs, std.Log } {
     }
 }
 
-priv fn bt_note_closed(mut app: BtApp, move what: BtClosed) {
+priv fn bt_note_closed(mut app: BtApp, move what: BtClosed) needs { std.sys.Fs, std.Log } {
     app.extra.closed.push(what)
     if app.extra.closed.len() > BT_CLOSED_KEPT { let _ = app.extra.closed.try_remove(0u64) }
+    bt_write_closed(app)
+}
+
+/// The closed windows are written down, so they can be reopened after a restart.
+priv fn bt_write_closed(app: BtApp) needs { std.sys.Fs, std.Log } {
+    if app.extra.dir.is_empty() { return }
+    let windows: Vec<BtSavedWindow> = []
+    for c in app.extra.closed { if c is .Window(w) { windows.push(w.clone()) } }
+    bt_write_file(std.path.join(app.extra.dir, "closed.json"), std.json.encode(BtSaved { windows: move windows }))
+}
+
+priv fn bt_closed_windows(dir: str) -> Vec<BtSavedWindow> needs { std.sys.Fs } {
+    let text: str = std.sys.Fs.read_text(std.path.join(dir, "closed.json")) ?? return []
+    let saved: Option<BtSaved> = try std.json.decode<BtSaved>(text)
+    match saved { .Some(s) => s.windows.clone(), .None => [] }
+}
+
+/// What the menu bar says of each closed window, a line each, the last first:
+/// its number for `reopen` and its tabs by name or folder.
+priv fn bt_closed_menu(app: BtApp) -> str {
+    let out: str = ""
+    let n: u64 = app.extra.closed.len()
+    for i in 0u64..n {
+        let .Window(w) = app.extra.closed[n - 1u64 - i] else { continue }
+        let tabs: str = ""
+        for t in w.tabs {
+            let name: str = if !t.name.is_empty() { t.name.clone() } else if t.nodes.is_empty() { "tab" } else { std.path.file_name(t.nodes[t.nodes.len() - 1u64].cwd) ?? "/" }
+            if !tabs.is_empty() { tabs.push(", ") }
+            tabs.push(name)
+        }
+        out.push("${i + 1u64} $tabs\n")
+    }
+    out
+}
+
+/// Reopens what `closed` lists as number `n`; false when there is none.
+priv fn bt_reopen_numbered(mut app: BtApp, win_id: u64, n: u64, mux: view BtMux, now_ns: u64) -> bool needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    if n == 0u64 || n > app.extra.closed.len() { return false }
+    if app.extra.closed.try_remove(app.extra.closed.len() - n) is .Some(chosen) { app.extra.closed.push(chosen) }
+    bt_reopen(mut app, win_id, mux, now_ns)
+    true
 }
 
 /// Called before a tab is closed for good. Its programs end, so it comes back
 /// with new shells in the same folders.
-priv fn bt_note_closed_tab(mut app: BtApp, wi: u64, idx: u64) {
+priv fn bt_note_closed_tab(mut app: BtApp, wi: u64, idx: u64) needs { std.sys.Fs, std.Log } {
     if app.wins[wi].model.is_quick || idx >= app.wins[wi].model.ws.tabs.len() { return }
     let saved: BtSavedTab = bt_save_tab(app.wins[wi].model, idx)
     for i in 0u64..saved.nodes.len() { saved.nodes[i].kept = "" }
@@ -297,6 +343,7 @@ priv fn bt_detach_tab(mut app: BtApp, win_id: u64, idx: u64, mux: view BtMux) ne
 /// Reopens the tab or window closed last.
 priv fn bt_reopen(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let .Some(last) = app.extra.closed.try_pop() else { bt_set_toast(mut app, win_id, "Nothing was closed", now_ns); return }
+    bt_write_closed(app)
     match move last {
         .Tab(t) => { let _ = bt_build_tabs(mut app, win_id, [t.clone()], mux, now_ns) },
         .Window(w) => {

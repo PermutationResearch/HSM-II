@@ -1080,6 +1080,40 @@ test("a program's notes are kept with what it asked", { skip }, async (t) => {
   assert.doesNotMatch(said, /4;1;50/);
 });
 
+test("holding Space in the question to the agent writes down what is said", { skip }, async (t) => {
+  const m = machine(t);
+  const sound = path.join(m.root, "sound.sh");
+  writeFileSync(sound, 'printf noise >"$1"; exec sleep 30\n');
+  const heard = path.join(m.root, "heard.sh");
+  writeFileSync(heard, 'cat "$(dirname "$0")/words"\n');
+  const asked = path.join(m.root, "asked");
+  const agent = path.join(m.root, "agent.sh");
+  writeFileSync(agent, `#!/bin/sh\necho "$@" >>${asked}\nexec sleep 30\n`, { mode: 0o755 });
+  m.env.CODE_AGENT_BIN = agent;
+  await m.start();
+  m.ok("set", "voice_record", `sh ${sound} "$1"`);
+  m.ok("set", "voice_transcribe", `sh ${heard}`);
+  const hold = async () => {
+    m.ok("do", "agent_ask");
+    for (let i = 0; i < 12; i++) m.ok("write", " ");
+    await until(() => existsSync(path.join(m.root, "state", "dictation.on")), "listening", 5000);
+  };
+  // One word fills the field and waits.
+  writeFileSync(path.join(m.root, "words"), "hello\n");
+  await hold();
+  await until(() => existsSync(path.join(m.root, "state", "dictation.said")), "the word", 5000);
+  await sleep(1000);
+  assert.equal(existsSync(asked), false, "one word is not sent");
+  m.ok("press", "Enter");
+  await until(() => existsSync(asked), "the word, once sent", 5000);
+  assert.match(readFileSync(asked, "utf8"), /hello/);
+  rmSync(asked);
+  writeFileSync(path.join(m.root, "words"), "list the files\n");
+  await hold();
+  await until(() => existsSync(asked), "the question", 5000);
+  assert.match(readFileSync(asked, "utf8"), /list the files/);
+});
+
 test("what the system is asked to show comes from panes out of sight", { skip }, async (t) => {
   const m = machine(t);
   await m.start();
@@ -1590,6 +1624,28 @@ test(
   },
 );
 
+test("the inspector shows an agent that runs in a terminal the same way", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  await shows(m, "1.1", "$");
+  const say = (words) => `printf '\\033]7501;${words}\\033\\\\'`;
+  const coded = (s) => Buffer.from(s).toString("base64");
+  const two = m.ok("split", "right");
+  await run(
+    m,
+    two,
+    `${say(`state=working:id=main:title=${coded("Agent")}:msg=${coded("run tests")}`)}; ${say(`state=working:id=scout:title=${coded("scout")}:msg=${coded("map the code")}`)}; read x`,
+    "$",
+  );
+  await until(() => m.pane(two).state === "working", "the report");
+  m.ok("focus", "1.1");
+  m.ok("do", "agent_inspector");
+  const look = await focused(m);
+  await shows(m, look, "Agent");
+  await shows(m, look, "├ ");
+  await shows(m, look, "└ ");
+});
+
 test("what needs you is brought into the middle and sent back", { skip }, async (t) => {
   const m = machine(t);
   await m.start();
@@ -1623,6 +1679,32 @@ test("the assistant's tool operates the terminal over MCP", { skip }, async (t) 
   assert.match(r.stdout, /"name":"terminal"/);
   assert.match(r.stdout, /"id":3,"result":\{"content":\[\{"type":"text","text":"1\.\d+/);
   await until(() => m.panes().length === 2, "the new tab");
+  // And it draws on a board, by the same tool.
+  const board = path.join(m.root, "plan.canvas");
+  const draw = (...words) => ({
+    name: "terminal",
+    arguments: { words: ["browser", "draw", board, ...words] },
+  });
+  const drawn = spawnSync(path.join(path.dirname(BTERM), "look"), ["mcp"], {
+    env: { ...m.env, HSM_BTERM: BTERM },
+    encoding: "utf8",
+    timeout: 20_000,
+    input:
+      ask(1, "initialize", {}) +
+      ask(2, "tools/call", draw("rect", "10", "20", "80", "40")) +
+      ask(3, "tools/call", draw("text", "-5", "8", "the", "plan")),
+  });
+  assert.equal(drawn.status, 0, drawn.stderr);
+  assert.doesNotMatch(drawn.stdout, /isError":true/, drawn.stdout);
+  const items = JSON.parse(readFileSync(board, "utf8")).items;
+  assert.deepEqual(
+    items.map((i) => [i.kind, i.x, i.y, i.w, i.text]),
+    [
+      ["rect", 10, 20, 80, ""],
+      ["text", -5, 8, 0, "the plan"],
+    ],
+  );
+  assert.notEqual(m.ctl("browser", "draw", board, "blob", "1", "2").status, 0);
 });
 
 /** `plugin install|link` at a terminal, where the person types `answer`. */
@@ -1977,6 +2059,115 @@ tern.lens.define("sizes", {
   await until(() => m.ok("lens").includes("in all"), "the Luau lens");
   assert.match(m.ok("lens"), /Size {2}Name\n {2} {2}12 {2}src\n[^]*printf 118 in all, exit 0/);
 });
+
+test(
+  "a Tern plugin asks for files and programs, hears clicks in its lens and draws a block",
+  { skip: skip || !LUAU },
+  async (t) => {
+    const m = machine(t);
+    m.env.PATH = `${LUAU}:${m.env.PATH}`;
+    await m.start();
+    m.ok("set", "shell", "/bin/bash");
+    const dir = path.join(m.root, "shelf");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      path.join(dir, "plugin.toml"),
+      `schema = 1
+id = "shelf"
+name = "Shelf"
+version = "0.1.0"
+host = "host.luau"
+window = "window.luau"
+capabilities = [
+  "fs",
+  "process",
+]
+
+[[blocks]]
+id = "list"
+title = "Books"
+
+[[lenses]]
+id = "names"
+match = ["printf*"]
+`,
+    );
+    writeFileSync(
+      path.join(dir, "window.luau"),
+      `
+local tern = require("tern")
+tern.command({ id = "count", title = "Count", run = function(cx)
+  tern.fs.write("note.txt", "one\\ttwo\\n\\"three\\"\\n")
+  tern.process.run({ "wc", "-l", "note.txt" }, nil, function(result) cx:toast("info", "lines " .. result.stdout) end)
+  cx:toast("info", "read " .. tern.fs.read("note.txt"))
+end })
+`,
+    );
+    writeFileSync(
+      path.join(dir, "host.luau"),
+      `
+local tern = require("tern")
+tern.lens.define("names", {
+  open = function() return { names = {}, order = "given" } end,
+  line = function(state, l) if l.text ~= "" then table.insert(state.names, l.text) end end,
+  finish = function() end,
+  event = function(state, ev) if ev.act == "sort" then table.sort(state.names) state.order = ev.value end end,
+  view = function(state)
+    return tern.ui.col({
+      tern.ui.text("Sort by name", { actions = { click = "sort=name" } }),
+      tern.ui.text(state.order .. ": " .. table.concat(state.names, " ")),
+    })
+  end,
+})
+tern.block.define("list", {
+  init = function() return { books = { "Emma" } } end,
+  event = function(state) table.insert(state.books, "Dune") end,
+  key = function(state, key) table.insert(state.books, "key " .. key) end,
+  view = function(state)
+    return { main = tern.ui.col({
+      tern.ui.text(table.concat(state.books, ", ")),
+      tern.ui.text("Add a book", { actions = { click = "add" } }),
+    }) }
+  end,
+})
+`,
+    );
+    assert.match(atTerminal(m, ["plugin", "link", dir], "shelf").stdout, /plugin allow shelf/);
+    assert.match(m.ctl("plugin", "run", "shelf.count").stderr, /tern\.fs was not allowed/);
+    assert.match(m.ctl("plugin", "allow", "shelf").stderr, /person at a terminal/);
+    assert.match(atTerminal(m, ["plugin", "allow", "shelf"], "no").stdout, /not allowed/);
+    assert.match(
+      atTerminal(m, ["plugin", "allow", "shelf"], "shelf").stdout,
+      /may use: fs process/,
+    );
+    assert.match(
+      m.ok("plugin", "run", "shelf.count"),
+      /lines 2 note\.txt\n+info: read one\ttwo\n"three"/,
+    );
+    assert.match(m.ok("plugin", "commands"), /shelf\.list {2}Books\nshelf\.count {2}Count/);
+
+    const pane = m.ok("new-tab");
+    await sleep(1500);
+    m.ok("type", pane, "printf '%s\\n' pear apple fig '' ''", "--enter");
+    await until(() => m.ok("lens").includes("given: pear apple fig"), "the lens");
+    // Down the pane until the line that sorts is met.
+    const at = m.pane(pane);
+    for (let dy = 4; dy < 120 && !m.ok("lens").includes("name:"); dy += 6) {
+      m.ok("click", String(Math.round(at.x + 30)), String(Math.round(at.y + dy)));
+      await sleep(150);
+    }
+    await until(() => m.ok("lens").includes("name: apple fig pear"), "the click was heard");
+
+    m.ok("plugin", "run", "shelf.list");
+    const block = () => m.panes().find((p) => p.focused);
+    const shows_ = (text) => () => m.ok("text", `${block().window}.${block().pane}`).includes(text);
+    await until(shows_("[1] Add a book"), "the block");
+    m.ok("write", "1");
+    await until(shows_("Emma, Dune"), "its action");
+    m.ok("write", "x");
+    await until(shows_("Emma, Dune, key x"), "a key");
+  },
+);
 
 /** The stand-in web view's notes of what it was told, one line each. */
 function webView(m) {
@@ -2506,6 +2697,40 @@ test(
   },
 );
 
+test("a pane is dropped onto a tab, and onto the pile at the bottom edge", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  await shows(m, "1.1", "$");
+  m.ok("set", "pane_headers", "true");
+  m.ok("new-tab");
+  m.ok("split", "right");
+  await until(() => m.panes().length === 3, "the panes");
+  await sleep(800);
+  const [x, y, w, h] = m.ok("bounds").split(/\s+/).map(Number);
+  const at = (...n) => n.map((v) => String(Math.round(v)));
+  const inTab = (n) => m.panes().filter((p) => p.tab === n).length;
+  assert.deepEqual([inTab(1), inTab(2)], [1, 2]);
+  // The first tab's place in the bar is where a click shows it.
+  const shown = () => m.panes().find((p) => p.focused)?.tab;
+  let tabAt = 0;
+  for (let px = 20; px < 400 && !tabAt; px += 15) {
+    m.ok("click", ...at(x + px, y / 2));
+    await sleep(150);
+    if (shown() === 1) tabAt = px;
+  }
+  assert.ok(tabAt, "the first tab is in the bar");
+  m.ok("select-tab", "2");
+  await sleep(500);
+  m.ok("drag", ...at(x + w / 4, y + 8, x + tabAt + 5, y / 2));
+  await until(() => inTab(1) === 2 && inTab(2) === 1, "the pane joined the first tab");
+  m.ok("select-tab", "1");
+  await sleep(800);
+  m.ok("drag", ...at(x + w / 4, y + 8, x + w / 2, y + h - 2));
+  await until(() => m.panes().length === 2, "the pane was parked");
+  m.ok("do", "unpark_pane");
+  await until(() => m.panes().length === 3, "and comes back");
+});
+
 test(
   "other terminals' keys can be chosen, and composed text reaches the program",
   { skip },
@@ -2788,6 +3013,48 @@ const TWO_FRAMES = Buffer.from(
   "hex",
 );
 
+test(
+  "a video lies behind the panes, without sound, and stops while unseen",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    const hidden = path.join(m.root, "hidden");
+    m.env.BTERM_HIDDEN = hidden;
+    await m.start();
+    const video = path.join(m.root, "moving.mp4");
+    execFileSync(
+      "ffmpeg",
+      [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=size=64x48:rate=8:duration=2",
+        "-pix_fmt",
+        "yuv420p",
+        video,
+      ],
+      { timeout: 20_000 },
+    );
+    m.ok("set", "background_image", video);
+    const shown = () => Number(/video (\d+)/.exec(m.ok("backdrop"))?.[1] ?? 0);
+    await until(() => shown() > 3, "the video moves");
+    const playing = () =>
+      spawnSync("pgrep", ["-f", `ffmpeg.*${video}`], { encoding: "utf8" }).stdout;
+    assert.ok(playing(), "ffmpeg plays it");
+    writeFileSync(hidden, "");
+    await until(() => m.ok("backdrop").includes("paused"), "stopped while unseen");
+    const still = shown();
+    await sleep(1200);
+    assert.equal(shown(), still);
+    rmSync(hidden);
+    await until(() => shown() > still + 2, "and plays again");
+    m.ok("set", "background_image", "");
+    await until(() => !playing(), "nothing keeps running once it is gone");
+  },
+);
+
 test("a picture, a folder in turn or a GIF lies behind the panes", { skip }, async (t) => {
   const m = machine(t);
   const folder = path.join(m.root, "walls");
@@ -2913,6 +3180,29 @@ test("asks for secure keyboard entry and keeps a menu bar item", { skip }, async
   m.ok("set", "menu_bar", "false");
   m.ok("set", "secure_keyboard_entry", "false");
   await until(() => m.ok("system") === "secure off\nmenu bar -", "both gone");
+});
+
+test("the menu bar lists closed windows, and one is reopened with its tabs", onLinux, async (t) => {
+  const m = machine(t);
+  webView(m);
+  await m.start();
+  await shows(m, "1.1", "$");
+  m.ok("set", "menu_bar", "true");
+  const two = () => new Set(m.panes().map((p) => p.window)).size;
+  m.ok("new-window");
+  await until(() => two() === 2, "a second window");
+  const other = m.panes().find((p) => p.window !== 1);
+  m.ok("rename-tab", "logs");
+  m.ok("do", "close_window");
+  await until(() => two() === 1, "it closed");
+  await until(() => m.ok("system").includes("reopen 1 ") || m.ok("system"), "the menu");
+  // It is still offered after the app has been started again.
+  m.ok("quit");
+  await m.start();
+  await until(() => m.ok("system").includes("reopen 1 ") || m.ok("system"), "the menu again");
+  writeFileSync(`${m.env.BTERM_WEB_EVENTS}.new`, "0\treopen\t1\n");
+  renameSync(`${m.env.BTERM_WEB_EVENTS}.new`, m.env.BTERM_WEB_EVENTS);
+  await until(() => two() === 2, `window ${other.window} back`);
 });
 
 test(

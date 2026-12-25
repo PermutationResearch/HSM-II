@@ -71,10 +71,24 @@ pub fn cards(kind: str) -> Vec<Row> needs { Disk } fails { Failed } {
 /// The chats that run, each with its context and cost and what works for it.
 priv fn inspected() -> Vec<Row> needs { Disk } {
     let out: Vec<Row> = []
+    let chats: Vec<Live> = []
     for f in std.sys.Fs.list(live_dir()) ?? [] {
         let text = std.sys.Fs.read_text(std.path.join(live_dir(), f.name)) ?? ""
         let read = try std.json.decode<Live>(text)
-        let .Ok(c) = read else { continue }
+        if read is .Ok(c) { chats.push(c.clone()) }
+    }
+    // Agents in a terminal, but for those whose chat already told of itself.
+    let told = try bterm_says(["terminal-chats"])
+    if told is .Ok(said) {
+        for line in std.text.lines(said.clone()) {
+            let read = try std.json.decode<Live>(line.clone())
+            let .Ok(t) = read else { continue }
+            let known = false
+            for c in chats { if c.pane == t.pane { known = true } }
+            if !known { chats.push(t.clone()) }
+        }
+    }
+    for c in chats {
         let context = if c.size == 0 { "" } else { "  context ${c.used}/${c.size}" }
         let cost = if c.cost.is_empty() { "" } else { "  cost ${c.cost}" }
         let place: Place = if c.pane.is_empty() { .Nowhere } else { .Card { kind: "all", pane: c.pane.clone() } }
@@ -82,7 +96,7 @@ priv fn inspected() -> Vec<Row> needs { Disk } {
         for t in c.tools { out.push(Row { text: plain("  ├ $t"), place: place.clone() }) }
         for s in c.subagents { out.push(Row { text: plain("  └ $s"), tone: .Quiet, place: place.clone() }) }
     }
-    if out.is_empty() { out.push(Row { text: "No native chat runs", tone: .Quiet }) }
+    if out.is_empty() { out.push(Row { text: "No agent runs", tone: .Quiet }) }
     out
 }
 

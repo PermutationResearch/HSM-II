@@ -12,6 +12,7 @@ priv struct Block {
 }
 
 pub struct Talk {
+    version: str = "",
     priv child: std.sys.IoChild
     priv got: std.bytes.Bytes
     priv blocks: Vec<Block>
@@ -446,6 +447,11 @@ priv fn Talk.on_key(mut t: Talk, key: Press) -> bool needs { All } {
             t.input = ""
             t.at = .None
             t.scroll = 0
+            if words == "/changelog" {
+                let notes = released(t.name, t.version, "")
+                if notes.is_empty() { t.note("No release notes could be read") } else { t.card("Changes: ${t.name} ${t.version} and the four releases before it", notes) }
+                return true
+            }
             t.blocks.push(Block { kind: "you", text: words.clone() })
             t.first_of_turn = t.blocks.len()
             t.turn = t.request("session/prompt", "{\"sessionId\":${quoted_json(t.session)},\"prompt\":[{\"type\":\"text\",\"text\":${quoted_json(words)}}]}")
@@ -465,20 +471,89 @@ priv fn Talk.on_key(mut t: Talk, key: Press) -> bool needs { All } {
     true
 }
 
-/// Says when the agent is not the version it was, with what it says is new.
+/// Where the public notes of an agent's releases are; `LOOK_NOTES_URL` names
+/// another place for them.
+priv fn notes_url(agent: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var("LOOK_NOTES_URL") is .Some(own) { return own.clone() }
+    let name = std.text.lower(agent)
+    let repo = if name.contains("claude") { "anthropics/claude-code" }
+        else if name.contains("codex") { "openai/codex" }
+        else if name.contains("gemini") { "google-gemini/gemini-cli" }
+        else if name.contains("copilot") { "github/copilot-cli" }
+        else { "" }
+    if repo.is_empty() { "" } else { "https://api.github.com/repos/$repo/releases?per_page=40" }
+}
+
+/// The notes of the releases from `version` back to, not with, `was`; with no
+/// `was`, of `version` and the four before it.
+priv fn released(agent: str, version: str, was: str) -> str needs { Disk } {
+    let url = notes_url(agent)
+    if url.is_empty() { return "" }
+    let said = ran(["curl", "-fsSL", "--max-time", "10", url.clone()]) ?? return ""
+    let all = std.json.Value.parse(said) ?? return ""
+    let out: str = ""
+    let taken: u64 = 0
+    let n: u64 = 0
+    while all.at_view(n) is .Some(release) {
+        n += 1
+        let tag = text_in(release, "tag_name")
+        if taken == 0 && !tag.ends_with(version) { continue }
+        if !was.is_empty() && tag.ends_with(was) || was.is_empty() && taken == 5 || taken == 30 { break }
+        taken += 1
+        out.push("${text_in(release, "body")}\n")
+    }
+    out
+}
+
+/// The kinds of change a note's lines are folded under.
+priv fn kind_of(line: str) -> u64 {
+    let low = std.text.lower(line)
+    if low.starts_with("add") || low.starts_with("new") { 0 }
+    else if low.starts_with("fix") { 1 }
+    else if low.starts_with("chang") || low.starts_with("improv") || low.starts_with("updat") { 2 }
+    else if low.starts_with("remov") || low.starts_with("deprecat") { 3 }
+    else { 4 }
+}
+
+/// Puts the notes on the screen as one card: a folded block for each kind.
+priv fn Talk.card(mut t: Talk, title: str, notes: str) {
+    let kinds = ["Added", "Fixed", "Changed", "Removed", "Other"]
+    let lines = std.text.split(notes, "\n")
+    let at: u64 = t.blocks.len()
+    t.blocks.push(Block { kind: "plan", text: title.clone() })
+    for k in 0u64..5u64 {
+        let body: str = ""
+        let count: u64 = 0
+        for raw in lines {
+            let line = std.text.trim(raw)
+            if line.is_empty() || line.starts_with("#") { continue }
+            let bare = if line.starts_with("- ") || line.starts_with("* ") { std.text.trim(line[2..line.len()]) } else { line }
+            if kind_of(bare) != k { continue }
+            body.push("$bare\n")
+            count += 1
+        }
+        if count > 0 { t.blocks.push(Block { kind: "tool", id: "new-$at-$k", title: "${kinds[k]} ($count)", text: body, open: false }) }
+    }
+}
+
+priv fn whats_new_off() -> bool needs { Disk } { agent_command("whats-new") == "off" }
+
+/// Says when the agent is not the version it was, with what is new since then.
 priv fn Talk.newer(mut t: Talk, hello: view std.json.Value) needs { Disk } {
     let .Some(info) = hello.get_view("agentInfo") else { return }
     let version = text_in(info, "version")
     if version.is_empty() { return }
+    t.version = version.clone()
     let dir = std.path.join(state_dir(), "agents")
     let file = std.path.join(dir, t.name.replace("/", "_"))
     let was = std.sys.Fs.read_text(file) ?? ""
     if was == version { return }
     let _ = try std.sys.Fs.make_dir_all(dir)
     let _ = try std.sys.Fs.write(file, std.bytes.of_str(version))
-    if was.is_empty() { return }
+    if was.is_empty() || whats_new_off() { return }
     let notes = match info.get_view("_meta") { .Some(m) => text_in(m, "releaseNotes"), .None => "" }
-    t.blocks.push(Block { kind: "plan", text: "What is new: ${t.name} $version (was $was)\n$notes" })
+    if notes.is_empty() && std.sys.Env.var("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC") is .None { notes = released(t.name, version, was) }
+    t.card("What is new: ${t.name} $version (was $was)", notes)
 }
 
 /// Chats with the agent called `name`, or one it starts from a session `load`.

@@ -7,6 +7,7 @@
 #import <Carbon/Carbon.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <WebKit/WebKit.h>
+#import <objc/runtime.h>
 
 extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
 
@@ -784,6 +785,25 @@ void hsm_web_place(uint64_t view, uint64_t host, uint64_t wake, double x, double
 
 static BOOL wants_secure;
 static NSStatusItem *item;
+static NSString *item_menu = @"";
+
+static void reopen(id self, SEL _cmd, NSMenuItem *chosen) {
+    (void)self; (void)_cmd;
+    [NSApp unhide:nil];
+    [waiting() addObject:[NSString stringWithFormat:@"0\treopen\t%ld", (long)chosen.tag]];
+}
+
+/// What a closed window's menu line calls, made once.
+static id reopener(void) {
+    static id target;
+    if (!target) {
+        Class made = objc_allocateClassPair(NSObject.class, "HsmReopen", 0);
+        class_addMethod(made, @selector(reopen:), (IMP)reopen, "v@:@");
+        objc_registerClassPair(made);
+        target = [made new];
+    }
+    return target;
+}
 
 /// Only while this app is in front, as Terminal does: other apps keep theirs.
 static void secure_now(void) {
@@ -806,7 +826,7 @@ static void secure(BOOL want) {
 }
 
 /// The menu bar's item: its title, or none when empty. A click brings the app forward.
-static void status(NSString *title) {
+static void status(NSString *title, NSString *closed) {
     if (!title.length) {
         if (item) [NSStatusBar.systemStatusBar removeStatusItem:item];
         item = nil;
@@ -814,10 +834,28 @@ static void status(NSString *title) {
     }
     if (!item) {
         item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
-        item.button.target = NSApp;
-        item.button.action = @selector(unhide:);
     }
     item.button.title = title;
+    item_menu = [closed copy];
+    if (!closed.length) {
+        // With nothing to reopen, a click brings the app forward.
+        item.menu = nil;
+        item.button.target = NSApp;
+        item.button.action = @selector(unhide:);
+        return;
+    }
+    NSMenu *menu = [NSMenu new];
+    [menu addItemWithTitle:@"Show Blood Terminal" action:@selector(unhide:) keyEquivalent:@""].target = NSApp;
+    [menu addItem:NSMenuItem.separatorItem];
+    for (NSString *line in [closed componentsSeparatedByString:@"\n"]) {
+        NSRange gap = [line rangeOfString:@" "];
+        if (gap.location == NSNotFound) continue;
+        NSString *label = [@"Reopen Window: " stringByAppendingString:[line substringFromIndex:gap.location + 1]];
+        NSMenuItem *entry = [menu addItemWithTitle:label action:@selector(reopen:) keyEquivalent:@""];
+        entry.target = reopener();
+        entry.tag = line.integerValue;
+    }
+    item.menu = menu;
 }
 
 /// What of the above holds now, a line each.
@@ -825,6 +863,10 @@ uint64_t hsm_web_state(char *into, uint64_t room) {
     NSString *s = [NSString stringWithFormat:@"secure %@\nmenu bar %@\n",
         !wants_secure ? @"off" : IsSecureEventInputEnabled() && NSApp.isActive ? @"on" : @"wanted",
         item ? item.button.title : @"-"];
+    for (NSString *line in [item_menu componentsSeparatedByString:@"\n"])
+        if (line.length) s = [s stringByAppendingFormat:@"reopen %@\n", line];
+    // No window can be seen: minimised, hidden or covered.
+    if (NSApp.windows.count && !(NSApp.occlusionState & NSApplicationOcclusionStateVisible)) s = [s stringByAppendingString:@"hidden\n"];
     NSData *d = [s dataUsingEncoding:NSUTF8StringEncoding];
     if (d.length <= room) memcpy(into, d.bytes, d.length);
     return d.length;
@@ -885,7 +927,7 @@ void hsm_web_do(uint64_t view, const char *bytes, uint64_t len) {
     while (w.count < 3) [w addObject:@""];
     if ([verb isEqual:@"downloads"]) { downloads = w[1]; return; }
     if ([verb isEqual:@"secure"]) { secure([w[1] isEqual:@"1"]); return; }
-    if ([verb isEqual:@"status"]) { status(w[1]); return; }
+    if ([verb isEqual:@"status"]) { status(w[1], w[2]); return; }
     if ([verb isEqual:@"allow"] || [verb isEqual:@"deny"]) {
         grants()[[NSString stringWithFormat:@"%@ %@", w[1], w[2]]] = @([verb isEqual:@"allow"]);
         return;

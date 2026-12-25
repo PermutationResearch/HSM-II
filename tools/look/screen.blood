@@ -72,6 +72,34 @@ priv fn key_named(got: str, mac: bool) -> str {
     }
 }
 
+/// Plays what `$2` sounds like here while the file `$0` is there. Its sound is
+/// what PulseAudio or PipeWire plays on a Linux machine. `LOOK_SOUND_SSH` and
+/// `LOOK_SOUND_PLAY` name other programs.
+priv const SOUND: str = r##"play=${LOOK_SOUND_PLAY:-}
+if [ -z "$play" ]; then
+  if command -v aplay >/dev/null; then play="aplay -q -t raw -f S16_LE -c 2 -r 48000"
+  else play="ffplay -nodisp -autoexit -loglevel quiet -f s16le -ar 48000 -ch_layout stereo -i -"; fi
+fi
+"${LOOK_SOUND_SSH:-ssh}" -o BatchMode=yes -- "$1" 'exec parec --format=s16le --rate=48000 --channels=2 -d @DEFAULT_MONITOR@' | $play &
+while [ -e "$0" ] && kill -0 $! 2>/dev/null; do sleep 0.2; done
+rm -f "$0"
+kill 0
+"##
+
+priv fn play_sound(flag: str, host: str) -> bool needs { Disk } {
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args = ["-c", SOUND, flag.clone(), host.clone()]
+    let ok = false
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })?
+        match child.detach() {
+            .Ok(_) => ok = true,
+            .Err(std.sys.IoDetachError { child: still, .. }) => std.sys.IoChild.abort(move still),
+        }
+    } catch { _ => {} }
+    ok
+}
+
 /// `look screen [HOST]`, until Ctrl-].
 pub fn screen(host: str) -> u8 needs { All } fails { Failed, std.sys.IoError } {
     if host.starts_with("-") { fail Failed { why: "look screen [HOST]" } }
@@ -91,6 +119,9 @@ pub fn screen(host: str) -> u8 needs { All } fails { Failed, std.sys.IoError } {
     let shown: u64 = 0
     let said: str = ""
     let fresh = true
+    // Another machine's sound, off until Ctrl-S. This one's is heard anyway.
+    let sound = std.path.join(work, "sound")
+    defer { let _ = try std.sys.Fs.remove(sound) }
     loop {
         if fresh {
             let rows: u64 = 24
@@ -106,7 +137,7 @@ pub fn screen(host: str) -> u8 needs { All } fails { Failed, std.sys.IoError } {
                 let room = if rows > 2 { rows - 1 } else { 1 }
                 cells = fitted(pixels.0, pixels.1, cols, room)
                 shown += 1
-                std.sys.Stdio.write_out("\u{1b}_Ga=d,q=2\u{1b}\\\u{1b}[2J\u{1b}[H${placed(bytes.view_of(), cols, room)}\u{1b}[$rows;1H\u{1b}[2m${if host.is_empty() { "this machine" } else { plain(host) }}  picture $shown  Ctrl-] leaves  $said\u{1b}[0m")?
+                std.sys.Stdio.write_out("\u{1b}_Ga=d,q=2\u{1b}\\\u{1b}[2J\u{1b}[H${placed(bytes.view_of(), cols, room)}\u{1b}[$rows;1H\u{1b}[2m${if host.is_empty() { "this machine" } else { plain(host) }}  picture $shown  Ctrl-] leaves${if host.is_empty() { "" } else if std.sys.Fs.exists(sound) ?? false { "  Ctrl-S sound off (on)" } else { "  Ctrl-S sound" }}  $said\u{1b}[0m")?
             }
             fresh = false
         }
@@ -118,6 +149,15 @@ pub fn screen(host: str) -> u8 needs { All } fails { Failed, std.sys.IoError } {
         if std.sys.read_fd_within(0i32, "the terminal", mut into, 0, true)? == 0 { break }
         let got = std.text.from_utf8_lossy(into.view_of())
         if got == "\u{1d}" { break }
+        if got == "\u{13}" && !host.is_empty() {
+            if std.sys.Fs.exists(sound) ?? false { let _ = try std.sys.Fs.remove(sound); said = "" }
+            else {
+                std.sys.Fs.write(sound, std.bytes.of_str(""))?
+                if !play_sound(sound, host) { said = "the sound could not be started" }
+            }
+            fresh = true
+            continue
+        }
         if got.starts_with("\u{1b}[<") {
             // A button press: `0;COLUMN;ROW` then M.
             if got.starts_with("\u{1b}[<0;") && got.ends_with("M") {

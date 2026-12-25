@@ -1109,7 +1109,7 @@ process.stdin.on("data", (data) => {
     buf = buf.slice(at + 1);
     fs.appendFileSync(dir + "/heard", JSON.stringify(m) + "\\n");
     const version = fs.existsSync(dir + "/version") ? fs.readFileSync(dir + "/version", "utf8") : "1.0";
-    if (m.method === "initialize") send({ id: m.id, result: { protocolVersion: 1, agentInfo: { name: "fake", version, _meta: { releaseNotes: "quicker answers" } } } });
+    if (m.method === "initialize") send({ id: m.id, result: { protocolVersion: 1, agentInfo: { name: "fake", version, ...(fs.existsSync(dir + "/silent") ? {} : { _meta: { releaseNotes: "quicker answers" } }) } } });
     if (m.method === "session/new") send({ id: m.id, result: { sessionId: "s1" } });
     if (m.method === "session/load") {
       up({ sessionUpdate: "user_message_chunk", content: text("an earlier question") });
@@ -1180,7 +1180,39 @@ test("chats with an agent over ACP: blocks, permission, diffs, subagents, files"
   again.see("an earlier question");
   again.see("an earlier answer");
   again.see("What is new: fake 2.0 (was 1.0)");
-  again.see("quicker answers");
+  again.see("Other (1)");
+  again.press("ctrl-q");
+
+  // An agent that sends no notes: they are read from its releases, by kind.
+  const releases = path.join(d.dir, "releases.json");
+  const release = (tag_name, body) => ({ tag_name, body });
+  writeFileSync(
+    releases,
+    JSON.stringify([
+      release("v4.0", "- not out yet"),
+      release("v3.0", "## Notes\n- Added a map\n- Fixed a crash"),
+      release("v2.0", "- Fixed a leak"),
+      release("v1.0", "- Added the start"),
+    ]),
+  );
+  writeFileSync(path.join(d.dir, "silent"), "");
+  writeFileSync(path.join(d.dir, "version"), "3.0");
+  const later = openWith(
+    "acp-3",
+    { ...d.own, LOOK_NOTES_URL: `file://${releases}` },
+    "chat",
+    "fake",
+    "--load",
+    "s1",
+  );
+  later.see("What is new: fake 3.0 (was 2.0)");
+  later.see("Added (1)");
+  later.see("Fixed (1)");
+  assert.doesNotMatch(later.screen(), /a leak|a map/, "folded");
+  later.type("/changelog");
+  later.press("enter");
+  later.see("the four releases before it");
+  later.see("Fixed (2)");
 });
 
 /** A program for look to call in place of one that needs a real machine. */
@@ -1320,6 +1352,30 @@ test("shows a screen and passes clicks and keys to it", () => {
   assert.match(done, /^\s*type h/m);
   assert.match(done, /key 36/);
   assert.match(done, /click 105 75/);
+  w.type("\u001d");
+});
+
+test("plays another machine's sound when asked, and stops", async () => {
+  const png = path.join(base, "screen.png");
+  const capture = standIn("capture2", `cp ${png} "$2"`);
+  const asked = path.join(base, "sound.asked");
+  const heard = path.join(base, "sound.heard");
+  const ssh = standIn("sound-ssh", `echo "$@" > ${asked}; echo pcm; exec sleep 30`);
+  const play = standIn("sound-play", `exec cat > ${heard}`);
+  const w = openWith(
+    "screen",
+    { LOOK_CAPTURE: capture, LOOK_SOUND_SSH: ssh, LOOK_SOUND_PLAY: play },
+    "screen",
+    "studio",
+  );
+  w.see("Ctrl-S sound");
+  assert.equal(existsSync(asked), false, "off until asked");
+  w.type("\u0013");
+  w.see("sound off (on)");
+  for (let i = 0; i < 100 && !(existsSync(heard) && readFileSync(heard, "utf8")); i++)
+    await new Promise((r) => setTimeout(r, 50));
+  assert.equal(readFileSync(heard, "utf8"), "pcm\n");
+  assert.match(readFileSync(asked, "utf8"), /studio .*parec/);
   w.type("\u001d");
 });
 
