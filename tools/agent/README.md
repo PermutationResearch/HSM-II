@@ -490,6 +490,10 @@ The tools have the settings of omp, under its names, such as
   helper while there is room, then round robin to those there are. With
   `fresh_agents`, or `eval.workpool.freshAgents`, each item gets a new helper.
   Their answers come as any helper's do.
+- `eval.tools.enabled` (off): a cell defines tools, `@tool` on a function in
+  Python or `tool(fn, {description, parameters})` in JavaScript, and `task`,
+  `agent()` and `workpool()` name them in `tools`. A helper that may write calls
+  them as `cell__NAME`; they run in the cell's kernel, not in the helper.
 - In a cell, `completion(prompt, model, system, schema)` asks a model once,
   with no tools: `model` is `smol`, `default` or `slow`; with a JSON `schema`
   the answer comes as data. `judge(state, questions)` answers questions by id

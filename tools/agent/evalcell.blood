@@ -4,15 +4,48 @@ namespace agent
 // from which the other tools can be called, and `%load`, `%pip install`,
 // `%bun add` and `%environment`.
 
-priv const TOOL_PYTHON_CELLS: str = r#"import sys,json,traceback,ast,asyncio,inspect,os,shlex,subprocess
+priv const TOOL_PYTHON_CELLS: str = r#"import sys,json,traceback,ast,asyncio,inspect,os,shlex,shutil,subprocess,threading,time
 END=['']
 def _host(name,args):
     print('\n'+END[0]+' call '+json.dumps({'name':name,'args':args}),flush=True)
     r=json.loads(sys.stdin.readline())
     if not r['ok']: raise RuntimeError(r['text'])
     return r['text']
+_DEFINES=False
+_TOOLS={}
+_DIR=os.path.join(os.environ.get('TMPDIR','/tmp'),'cell-tools-py')
+shutil.rmtree(_DIR,ignore_errors=True)
+def _serve():
+    while True:
+        for n in os.listdir(_DIR):
+            if not n.endswith('.call'): continue
+            p=os.path.join(_DIR,n)
+            try:
+                with open(p) as f: c=json.load(f)
+                os.remove(p)
+            except (OSError,ValueError): continue
+            try:
+                r=_TOOLS[c['name']](**c['args'])
+                if inspect.iscoroutine(r): r=asyncio.run(r)
+                out={'ok':True,'text':r if isinstance(r,str) else json.dumps(r,default=str)}
+            except BaseException as e: out={'ok':False,'text':'%s: %s'%(type(e).__name__,e)}
+            with open(p[:-5]+'.out','w') as f: json.dump(out,f)
+            os.replace(p[:-5]+'.out',p[:-5]+'.reply')
+        time.sleep(0.05)
+def _define(fn):
+    if not _DEFINES: raise RuntimeError('eval.tools.enabled is off')
+    kinds={int:'integer',float:'number',bool:'boolean',str:'string',list:'array',dict:'object'}
+    named=[p for p in inspect.signature(fn).parameters.values() if p.kind not in (p.VAR_POSITIONAL,p.VAR_KEYWORD)]
+    spec={'name':fn.__name__,'description':inspect.getdoc(fn) or '','inputSchema':{'type':'object','properties':{p.name:{'type':kinds.get(p.annotation,'string')} for p in named},'required':[p.name for p in named if p.default is p.empty]}}
+    first=not _TOOLS
+    _TOOLS[fn.__name__]=fn
+    os.makedirs(_DIR,exist_ok=True)
+    with open(os.path.join(_DIR,fn.__name__+'.json'),'w') as f: json.dump(spec,f)
+    if first: threading.Thread(target=_serve,daemon=True).start()
+    return fn
 class _Tool:
     def __init__(self,pre=''): self.pre=pre
+    def __call__(self,fn): return _define(fn)
     def __getattr__(self,n):
         async def call(args=None,**kw): return _host(self.pre+n,args if args is not None else kw)
         return call
@@ -31,10 +64,10 @@ def completion(prompt,model=None,system=None,schema=None):
 def judge(state,questions): return json.loads(_host('judge',{'state':state,'questions':questions}))
 _POOL={'most':1,'fresh':False,'made':0}
 class _Pool:
-    def __init__(self,agent,name,context,model,fresh):
+    def __init__(self,agent,name,context,model,fresh,tools):
         _POOL['made']+=1
         self.name=name or 'pool%d'%_POOL['made']
-        self.more={k:v for k,v in (('kind',agent),('model',model)) if v}
+        self.more={k:v for k,v in (('kind',agent),('model',model),('tools',tools)) if v}
         self.context,self.fresh=context,_POOL['fresh'] if fresh is None else fresh
         self.workers,self.running,self.answers,self.count,self.closed=[],[],[],0,False
     def push(self,*items):
@@ -56,7 +89,7 @@ class _Pool:
     def status(self): return _host('crew',{'action':'list'})
     def peek(self): return list(self.answers)
     def close(self): self.closed=True
-def workpool(agent=None,name=None,context=None,model=None,fresh_agents=None): return _Pool(agent,name,context,model,fresh_agents)
+def workpool(agent=None,name=None,context=None,model=None,fresh_agents=None,tools=None): return _Pool(agent,name,context,model,fresh_agents,tools)
 def log(*a): print(*a)
 def phase(title): print('== '+title)
 g={'__name__':'__main__','tool':_Tool(),'read':read,'write':write,'env':env,'agent':agent,'completion':completion,'judge':judge,'workpool':workpool,'log':log,'phase':phase}
@@ -66,6 +99,7 @@ while True:
     if not line: break
     c=json.loads(line)
     END[0]=c['end']
+    _DEFINES=c['defines']
     _POOL['most'],_POOL['fresh']=c['most'],c['fresh']
     for n in c.get('servers',[]): g[n]=_Tool(n+'__')
     try:
@@ -98,11 +132,16 @@ const workpool=(o={})=>{const name=o.name||'pool'+(++made),fresh=o.freshAgents??
 return{async push(...items){if(closed)throw new Error('the pool is closed');const ids=[];for(const item of items){ids.push(name+'#'+(++count));
 if(!fresh&&workers.length>=POOL.most){await host('crew',{action:'send',name:workers[(count-1)%workers.length],text:String(item)});continue}
 if(running.length>=POOL.most){answers.push(await host('crew',{action:'wait',name:running.shift()}));console.log(answers.at(-1))}
-const w=name+'-'+(workers.length+1),task={what:(o.context?o.context+'\n\n':'')+String(item),name:w};if(o.agent)task.kind=o.agent;if(o.model)task.model=o.model;
+const w=name+'-'+(workers.length+1),task={what:(o.context?o.context+'\n\n':'')+String(item),name:w};if(o.agent)task.kind=o.agent;if(o.tools)task.tools=o.tools;if(o.model)task.model=o.model;
 await host('crew',{action:'start',background:true,tasks:[task]});workers.push(w);if(fresh)running.push(w)}return ids},
 status:()=>host('crew',{action:'list'}),peek:()=>[...answers],close(){closed=true}}};
 const host=(name,args)=>new Promise((yes,no)=>{waits.push(r=>r.ok?yes(r.text):no(new Error(r.text)));console.log('\n'+END+' call '+JSON.stringify({name,args}))});
-const tool=new Proxy({},{get:(_,n)=>args=>host(n,args||{})});
+const DIR=path.join(process.env.TMPDIR||'/tmp','cell-tools-js'),TOOLS={};let DEFINES=false,serving=false;fs.rmSync(DIR,{recursive:true,force:true});
+const serve=()=>{for(const n of fs.readdirSync(DIR)){if(!n.endsWith('.call'))continue;const p=path.join(DIR,n),b=p.slice(0,-5);let c;try{c=JSON.parse(fs.readFileSync(p,'utf8'));fs.unlinkSync(p)}catch{continue}
+(async()=>{let out;try{const r=await TOOLS[c.name](c.args);out={ok:true,text:typeof r==='string'?r:JSON.stringify(r)??''}}catch(e){out={ok:false,text:String(e&&e.message||e)}}fs.writeFileSync(b+'.out',JSON.stringify(out));fs.renameSync(b+'.out',b+'.reply')})()}};
+const define=(fn,more={})=>{if(!DEFINES)throw new Error('eval.tools.enabled is off');if(!fn.name)throw new Error('a tool needs a function with a name');fs.mkdirSync(DIR,{recursive:true});TOOLS[fn.name]=fn;
+fs.writeFileSync(path.join(DIR,fn.name+'.json'),JSON.stringify({name:fn.name,description:more.description||'',inputSchema:more.parameters||{type:'object'}}));if(!serving){serving=true;setInterval(serve,50).unref()}return fn};
+const tool=new Proxy(function(){},{get:(_,n)=>args=>host(n,args||{}),apply:(_,__,[fn,more])=>define(fn,more)});
 const read=(p,offset=1,limit)=>{const l=fs.readFileSync(p,'utf8').split(/(?<=\n)/);return l.slice(offset-1,limit===undefined?undefined:offset-1+limit).join('')};
 const g=vm.createContext(Object.assign(Object.create(null),{require,console,process,Buffer,URL,fetch,setTimeout,clearTimeout,setInterval,clearInterval,tool,read,
 write:(path,content)=>host('write',{path,content}),env:(k,v)=>k===undefined?{...process.env}:(v!==undefined&&(process.env[k]=v),process.env[k]),
@@ -111,13 +150,13 @@ completion:async(prompt,more={})=>{const r=await host('completion',{...more,prom
 judge:async(state,questions)=>JSON.parse(await host('judge',{state,questions})),log:(...a)=>console.log(...a),phase:t=>console.log('== '+t),workpool}));
 // Code with `await` runs as a function, which gives back its last expression.
 const awaited=code=>{const all=code.replace(/[;\s]+$/,'');for(let k=all.length-1;k>=-1;k--){if(k>=0&&all[k]!=='\n'&&all[k]!==';')continue;const tail=all.slice(k+1);if(/^\s*(const|let|var|function|class|return|if|for|while|throw|try)\b/.test(tail))continue;const made='(async()=>{'+all.slice(0,k+1)+'\nreturn ('+tail+'\n)})()';try{new vm.Script(made);return made}catch{}}return '(async()=>{'+code+'\n})()'};
-let q=Promise.resolve();require('readline').createInterface({input:process.stdin}).on('line',l=>{const c=JSON.parse(l);if('ok' in c){waits.shift()(c);return}q=q.then(async()=>{END=c.end;POOL={most:c.most,fresh:c.fresh};for(const s of c.servers||[])g[s]=new Proxy({},{get:(_,n)=>args=>host(s+'__'+n,args||{})});let ok='ok';try{const filename=c.file||'cell';g.require=c.file?createRequire(path.resolve(c.file)):require;let v;try{v=vm.runInContext(c.code,g,{filename})}catch(e){if(e.name!=='SyntaxError'||!/await/.test(c.code))throw e;v=vm.runInContext(awaited(c.code),g,{filename})}v=await v;if(v!==undefined)console.log(typeof v==='string'?v:util.inspect(v))}catch(e){console.log(e&&e.stack||e);ok='failed'}console.log('\n'+c.end+' '+ok)})});"#
+let q=Promise.resolve();require('readline').createInterface({input:process.stdin}).on('line',l=>{const c=JSON.parse(l);if('ok' in c){waits.shift()(c);return}q=q.then(async()=>{END=c.end;POOL={most:c.most,fresh:c.fresh};DEFINES=c.defines;for(const s of c.servers||[])g[s]=new Proxy({},{get:(_,n)=>args=>host(s+'__'+n,args||{})});let ok='ok';try{const filename=c.file||'cell';g.require=c.file?createRequire(path.resolve(c.file)):require;let v;try{v=vm.runInContext(c.code,g,{filename})}catch(e){if(e.name!=='SyntaxError'||!/await/.test(c.code))throw e;v=vm.runInContext(awaited(c.code),g,{filename})}v=await v;if(v!==undefined)console.log(typeof v==='string'?v:util.inspect(v))}catch(e){console.log(e&&e.stack||e);ok='failed'}console.log('\n'+c.end+' '+ok)})});"#
 
 @derive(std.Json)
 priv struct ToolCell { language: str, code: str, title: str = "", timeout: f64 = 30.0, reset: bool = false }
 @derive(std.Json)
 /// `most` and `fresh` are what `workpool()` goes by.
-priv struct ToolCellSend { code: str, end: str, file: str = "", pip: Option<str> = .None, most: u64 = 1, fresh: bool = false, servers: Vec<str> = [] }
+priv struct ToolCellSend { code: str, end: str, file: str = "", pip: Option<str> = .None, most: u64 = 1, fresh: bool = false, servers: Vec<str> = [], defines: bool = false }
 @derive(std.Json)
 priv struct ToolCellAsks { name: str, args: std.json.Value }
 
@@ -174,6 +213,7 @@ pub fn Shop.tool_eval(s: Shop, input: str, mut far: Outside) -> str needs { Mach
     if !python && a.language != "js" && a.language != "javascript" { fail Failed { why: "language is py or js" } }
     let sends = ToolCellSend { code: a.code.clone(), end: "--cell-${std.sys.Clock.wall().ns}--", most: std.num.max(s.helpers.most, 1), fresh: knob_on(s.root, "eval", "workpool.freshAgents", false) }
     sends.servers = s.start_mcp_names(far)
+    sends.defines = knob_on(s.root, "eval", "tools.enabled", false)
     let first = std.text.trim(a.code)
     let alone = !first.contains("\n")
     if alone && first.starts_with("%load ") {
