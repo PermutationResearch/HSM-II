@@ -157,13 +157,6 @@ priv fn line_matches(s: Search, root: str, store: str, tree: str) -> Vec<Found> 
     args.push(s.pattern.clone())
     if !tree.is_empty() { args.push(tree.clone()) }
     args.push("--")
-    // A checkout has no secrets; a folder has, and they are not to be printed.
-    if store.is_empty() {
-        for secret in SECRETS {
-            args.push(":(exclude,glob)**/$secret")
-            args.push(":(exclude,glob)**/$secret/**")
-        }
-    }
     let done = call(args, "", "", false)?
     if done.0 > 1 { fail Refused { why: "git grep: ${std.text.trim(done.2)}" } }
     let out: Vec<Found> = []
@@ -173,6 +166,8 @@ priv fn line_matches(s: Search, root: str, store: str, tree: str) -> Vec<Found> 
         // Git names the tree before each path.
         let path = if !tree.is_empty() && f[0].starts_with("$tree:") { f[0][tree.len() + 1..f[0].len()].clone() } else { f[0].clone() }
         let line: Option<u64> = try std.num.parse_u64(f[1])
+        // A folder's secrets are not to be printed.
+        if store.is_empty() && is_secret(path) { continue }
         out.push(Found { path, line: line ?? 0, text: f[2].clone() })
     }
     out

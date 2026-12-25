@@ -77,7 +77,7 @@ priv fn wanted(word: str) -> str needs { Machine } fails { Failed, std.sys.IoErr
     fits[0].clone()
 }
 
-pub fn sessions(what: str, name: str, words: [str], days: u64, yes: bool, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn sessions(what: str, name: str, words: [str], days: u64, yes: bool, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
     let more: str = if words.is_empty() { "" } else { words[0].clone() }
     match what {
         "list" => {

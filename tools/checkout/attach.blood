@@ -20,7 +20,7 @@ pub fn Places.attach_there(p: Places, within: str, to: str, name: Option<str>, r
     let port = p.start()?.port
     // Any free port there will do; ssh says so if this one is taken.
     let there_port = (20000 + random_u64()? % 40000).to_u16()
-    let ticket = p.ticket(if read_only { "ro:${r.name}" } else { r.name.clone() })?
+    let ticket = p.ticket("far:${if read_only { "ro:" } else { "" }}${r.name}")?
     let d = quote(path)
     // A Linux with no `mount_nfs` mounts by FUSE, with our program there.
     let by_fuse = std.text.trim(p.answer(host, "[ -x /sbin/mount_nfs ] || { [ -e /dev/fuse ] && echo fuse || echo none; }")?)

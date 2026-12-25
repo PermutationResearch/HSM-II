@@ -249,21 +249,32 @@ test("recall: facts and lines of books, and a size only where it was measured", 
   assert.deepEqual(one.models[0].tiers, [0, 0, 0, 0, 0, 0]);
   assert.ok(one.models[0].median_year_miss > 0);
   const shots = one.shots;
-  assert.equal(shots.length, 96);
+  assert.equal(shots.length, 192);
   const answers = new Map(none.seen.map((b, k) => [last(b), shots[k].wanted]));
-  assert.equal(answers.size, 96);
+  assert.equal(answers.size, 192);
   const r = await none.run(["size-bench", "m"]);
-  assert.match(r.out, /knows 0% of the years .*0\/8 0\/8 0\/8 0\/8 0\/8 0\/8.*0% of the lines/);
+  assert.match(
+    r.out,
+    /knows 0% of the years .*0\/16 0\/16 0\/16 0\/16 0\/16 0\/16.*0% of the lines/,
+  );
   const right = await brain(t, async (body) => {
     await new Promise((r) => setTimeout(r, 100));
     return { say: `${answers.get(last(body))}.` };
   });
   const all = await right.run(["size-bench", "m"]);
   assert.equal(all.code, 0, all.out + all.err);
-  assert.match(all.out, /knows 100% of the years .*8\/8 8\/8.*100% of the lines/);
+  assert.match(all.out, /knows 100% of the years .*16\/16 16\/16.*100% of the lines/);
+  assert.match(all.out, /likely larger than 7\.6 billion[^]*Our curve, not omp's/);
+  // 20 of every 96 years right: inside what was measured, so a size is said.
+  const some = await brain(t, async (body) => {
+    const k = [...answers.keys()].indexOf(last(body));
+    return { say: k % 5 ? "0" : answers.get(last(body)) };
+  });
+  const mid = JSON.parse((await some.run(["size-bench", "m", "--probe-par", "1", "--json"])).out);
+  assert.match(mid.models[0].estimate, /about \d\.\d billion parameters/);
   assert.ok(right.most() > 4);
   const few = JSON.parse(
-    (await right.run(["size-bench", "m", "--probes", "12", "--json"])).out,
+    (await right.run(["size-bench", "m", "--probes", "6", "--json"])).out,
   ).shots;
   const steps = few.filter((s) => s.work === "facts").map((s) => s.size);
   assert.deepEqual(steps, [0, 1, 2, 3, 4, 5]);

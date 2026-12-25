@@ -179,6 +179,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             // Each is said once a turn, or it could go round for ever.
             let w = me.watch[a.broke - 1].clone()
             ext_tell(m.desk, "ttsr_triggered", "{\"rules\":[{\"when\":${std.json.encode(w.when)},\"say\":${std.json.encode(w.say)}}]}")?
+            let _ = v.block_presented(m.desk, s.root, rule_block(w), "rule: ${one_line(w.say, 200)}")?
             let left: Vec<Watch> = []
             for x in me.watch { if x.when != w.when { left.push(x.clone()) } }
             me.watch = left
@@ -227,7 +228,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
                 me.rule_fired(w.when)
                 ext_tell(m.desk, "ttsr_triggered", "{\"rules\":[{\"when\":${std.json.encode(w.when)},\"say\":${std.json.encode(w.say)}}]}")?
                 v.rest()?
-                v.say("${DIM}rule: ${plain(one_line(w.say, 200))}$OFF\n")?
+                if !v.block_presented(m.desk, s.root, rule_block(w), "rule: ${one_line(w.say, 200)}")? { v.say("${DIM}rule: ${plain(one_line(w.say, 200))}$OFF\n")? }
                 late_note = "{\"role\":\"user\",\"content\":${std.json.encode("[A rule here was broken: ${w.say}\nKeep to it, and mend what broke it.]")}}"
             }
         }
@@ -250,7 +251,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         // It ended with nothing to read: `features.unexpected_stop_detection`
         // has it go on, once.
         let stop_check = settings(s.root, "")?.word("", "features", "unexpected_stop_detection", "off")
-        if !a.halted && a.whole && a.calls.is_empty() && !nudged && (a.said.is_empty() && one_of(["on", "smart"], stop_check) || stop_check == "smart" && me.cut_short(s.root, a.said)) {
+        if !a.halted && a.whole && a.calls.is_empty() && !nudged && (a.said.is_empty() && one_of(["on", "mechanical", "smart"], stop_check) || stop_check == "smart" && me.cut_short(s.root, a.said)) {
             nudged = true
             let pair = "{\"role\":\"assistant\",\"content\":\"[stopped]\"$thought${a.native}}\n{\"role\":\"user\",\"content\":\"[You ended without an answer that can be read. Go on, or say what you did.]\"}"
             append(kept, "$unsaved$pair\n")?
@@ -539,16 +540,22 @@ priv fn Mind.stream_seeing(m: Mind, messages: [str], tools: str, walk: bool, loo
     fail Failed { why: "no answer" }
 }
 
-priv fn Mind.stream_once(m: Mind, c: Choice, body: str, key: str, look: Option<Shop>, mut v: View) -> Answer needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
-    if start_over_socket(c) && m.start_socket_once(c, body, key, look.clone(), mut v)? is .Some(a) { return a }
-    v.beat_at = 0
-    let data = std.path.join(m.desk, "request.json")
-    try { std.sys.Fs.write_atomic(data, body)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $data: ${kind.message()}" } }
+/// curl, posting the request in `data` and passing the answer on as it comes.
+priv fn Mind.curl_command(m: Mind, c: Choice, data: str, key: str) -> std.sys.Command needs { Machine } fails { Failed } {
     let cmd = std.sys.command("/usr/bin/curl")
     for a in ["-sS", "-N", "--fail-with-body", "--connect-timeout", "20", "--max-time", "${if m.how.retry.total_seconds > 0 { m.how.retry.total_seconds } else { 1800 }}", "--retry", "0", "-K", "-", "--data-binary", "@$data", if c.place.native { "${tunnel_road(pi_base(c.place.url), key, m.desk)}/v1/pi/stream" } else { c.road(true) }] { std.sys.arg(mut cmd, a) }
     for x in ["-D", std.path.join(m.desk, "response.headers")] { std.sys.arg(mut cmd, x) }
     // curl gives up on a stream that stays silent this long.
     if m.how.retry.idle_seconds > 0 { for x in ["--speed-limit", "1", "--speed-time", "${m.how.retry.idle_seconds}"] { std.sys.arg(mut cmd, x) } }
+    cmd
+}
+
+priv fn Mind.stream_once(m: Mind, c: Choice, body: str, key: str, look: Option<Shop>, mut v: View) -> Answer needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    if start_over_socket(c) && m.start_socket_once(c, body, key, look.clone(), mut v)? is .Some(a) { return a }
+    v.beat_at = 0
+    let data = std.path.join(m.desk, "request.json")
+    try { std.sys.Fs.write_atomic(data, body)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $data: ${kind.message()}" } }
+    let cmd = if c.place.name == "apple" { apple_command(data)? } else { m.curl_command(c, data, key)? }
     let child = start(cmd, .Pipe)?
     // The key goes in here, where no list of running programs shows it.
     let _ = try child.write_all(std.bytes.of_str("header = \"Content-Type: application/json\"\n${c.place.signs(key)}"))

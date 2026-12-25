@@ -24,7 +24,7 @@ priv fn without_looks(text: str) -> str {
 
 priv fn render_ms(from: i64) -> str needs { std.sys.Clock } { std.text.fmt_f64_fixed((std.sys.Clock.wall().ns - from).to_f64() / 1_000_000.0, 1) }
 
-pub fn render_chat(name: str, words: [str]) -> () needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn render_chat(name: str, words: [str]) -> () needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
     let cols: u64 = 0
     let rows: u64 = 0
     let repaints: u64 = 0
@@ -50,7 +50,7 @@ pub fn render_chat(name: str, words: [str]) -> () needs { Machine, std.sys.Stdio
     let _ = exchanges(name)
     let loaded = render_ms(began)
     let drew = std.sys.Clock.wall().ns
-    let frame = reprinted(name, std.num.clamp(cols, 20, 1_000))
+    let frame = drawn_talk(name, std.num.clamp(cols, 20, 1_000))?
     // Without the clearing of the screen that a repaint starts with.
     let first = std.text.replace(uncleared(frame), "\r\n", "\n")
     let text = if plainly { without_looks(first) } else { first }
@@ -61,10 +61,20 @@ pub fn render_chat(name: str, words: [str]) -> () needs { Machine, std.sys.Stdio
     if timing { std.sys.Stdio.eprintln("load $loaded ms, draw $drawn ms, write $written ms, ${text.len()} bytes, ${cols}x$rows") }
     for k in 0..repaints {
         let again = std.sys.Clock.wall().ns
-        let whole = reprinted(name, std.num.clamp(cols, 20, 1_000))
+        let whole = drawn_talk(name, std.num.clamp(cols, 20, 1_000))?
         if !quiet { std.sys.Stdio.write_out(if plainly { without_looks(whole) } else { whole.clone() })? }
         std.sys.Stdio.eprintln("repaint ${k + 1}: ${render_ms(again)} ms, ${whole.len()} bytes")
     }
+}
+
+/// The frame of the chat, as a repaint would write it.
+priv fn drawn_talk(name: str, cols: u64) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
+    let desk = desk_of(name)
+    let file = std.path.join(desk, "frame")
+    std.sys.Fs.write_atomic(file, "")?
+    let v = View { screen: true, into: file.clone() }
+    draw_talk(name, desk, kept_of(name)?.root, cols, mut v)?
+    std.text.replace(file_text(file) ?? "", "\n", "\r\n")
 }
 
 /// The frame after what clears the screen and the scrollback.

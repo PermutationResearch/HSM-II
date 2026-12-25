@@ -138,6 +138,18 @@ pub fn relay_chill() needs { Machine, std.sys.Stdio } fails { Failed } {
     std.sys.Stdio.eprintln("$app was started again without the debugging warning.")
 }
 
+/// Writes the extension's files again, keeping its port and token.
+pub fn relay_sync(dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Failed } {
+    let folder = relay_folder(dir)
+    let out = std.path.join(folder, "extension")
+    if !(std.sys.Fs.exists(std.path.join(folder, "token")) ?? false) { fail Failed { why: "nothing is installed in $folder; `browser-relay install` first" } }
+    try {
+        std.sys.Fs.write_atomic(std.path.join(out, "manifest.json"), RELAY_MANIFEST)?
+        std.sys.Fs.write_atomic(std.path.join(out, "background.js"), RELAY_BACKGROUND)?
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $folder: ${kind.message()}" } }
+    std.sys.Stdio.eprintln("Wrote the extension to $out again; reload it in chrome://extensions.")
+}
+
 /// Writes the extension, with the port and a new token in it.
 pub fn relay_install(dir: str, port: i64) needs { Machine, std.sys.Random, std.sys.Stdio } fails { Failed } {
     let found = try relay_target()

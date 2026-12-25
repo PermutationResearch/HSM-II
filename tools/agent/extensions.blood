@@ -141,6 +141,15 @@ pub fn ext_present(desk: str, block: str) -> std.json.Value needs { Machine } fa
     match ext_ask(desk, "\"type\":\"present\",\"block\":$block", 5_000)? { .Some(v) => v.clone(), .None => std.json.Value.Null }
 }
 
+/// What modules make of a block of a reply before it is drawn
+/// (`registerAssistantTextRenderer`); the text as it is if none answers.
+pub fn ext_rendered(desk: str, text: str, index: u64) -> str needs { Machine } {
+    let body = "\"type\":\"assistant_text\",\"text\":${std.json.encode(text)},\"contentIndex\":$index,\"timestamp\":${std.sys.Clock.wall().ns / 1_000_000}"
+    let got = try ext_ask(desk, body, 5_000)
+    let v = match got { .Ok(.Some(x)) => x.clone(), _ => std.json.Value.Null }
+    if dig(v, ["text"]) is .Null { text.clone() } else { text_at(v, "text") }
+}
+
 /// What is to be shown the person at the next chance.
 priv fn ext_say(desk: str, line: str) needs { Machine } fails { Failed } { append(std.path.join(desk, "ext-say"), "$line\n")? }
 

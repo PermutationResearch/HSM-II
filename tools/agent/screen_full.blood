@@ -64,6 +64,8 @@ pub struct Full {
     pub hints: Vec<str> = []
     /// The address the person chose, or `all` for the list of them.
     pub chosen: str = ""
+    /// The rows of the prompt, as last drawn.
+    below: Vec<str> = []
     /// The bytes of a key, and the action of omp it stands for.
     pub keys: Vec<(str, str)> = []
 }
@@ -277,6 +279,7 @@ priv fn Full.tagged(mut f: Full, r: u64) -> str {
 /// cursor at `row` and `col` of those.
 pub fn Full.frame(mut f: Full, cols: u64, high: u64, prompt: [str], row: u64, col: u64) -> str needs { std.sys.Fs } {
     f.cols = cols
+    f.below = [p.clone() for p in prompt]
     f.rows = f.laid(cols - 1)
     f.high = if high > prompt.len() { high - prompt.len() } else { 1 }
     let most_up = if f.rows.len() > f.high { f.rows.len() - f.high } else { 0 }
@@ -409,6 +412,11 @@ priv fn Full.pointed(mut f: Full, button: u64, x: u64, y: u64, released: bool) -
         return ""
     }
     if button != 0 && button != 32 { return "" }
+    // Below the talk: a row of the helpers at work, or what shows more of them.
+    if button == 0 && !released && y > f.high {
+        if y - 1 - f.high < f.below.len() && pin_at(f.below[y - 1 - f.high]) is .Some(pin) { f.chosen = pin.clone() }
+        return ""
+    }
     // A press on the bar, or a drag of it, puts the window there.
     if f.bar && f.rows.len() > f.high && (f.bar_held || button == 0 && !released && x >= f.cols) {
         f.bar_held = !released

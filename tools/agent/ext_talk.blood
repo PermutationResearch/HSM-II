@@ -51,6 +51,7 @@ pub fn Talk.ext_settle(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio,
     for x in ext_later(t.mind.desk) {
         let text = text_at(x, "text")
         match text_at(x, "what") {
+            "redraw" => t.redraw(mut v)?,
             "name" => { t.kept.title = one_line(text, 80); t.settle()? },
             "shutdown" => t.first = "/quit",
             // These leave the chat, so they go in as if typed.
@@ -85,7 +86,7 @@ priv fn Talk.ext_mode(mut t: Talk, request: std.json.Value, mut v: View) needs {
             }
             t.goal_changed(v)?
         },
-        "loop" => { t.again_ask = text_at(request, "prompt"); t.loop_check = ""; t.rounds = if enter { dig(request, ["limit"]).as_u64() ?? 1_000 } else { 0 }; t.every = 0; t.broke = false },
+        "loop" => { t.again_ask = text_at(request, "prompt"); t.loop_check = text_at(dig(request, ["condition"]), "command"); t.loop_until = dig(request, ["condition", "until"]).as_bool() ?? false; t.rounds = if enter { dig(request, ["limit"]).as_u64() ?? 1_000 } else { 0 }; t.every = 0; t.broke = false },
         _ => return,
     }
     t.ext_moved(was)?

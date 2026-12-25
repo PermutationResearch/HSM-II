@@ -181,6 +181,7 @@ pub fn Shop.tool_wait(s: Shop) -> str needs { Machine } fails { Failed } {
     let since: std.Map<str, i64> = std.Map.new()
     while true {
         for j in jobs {
+            s.widget_author(j.1)
             if !job_goes(j.1) {
                 let _ = try std.sys.Fs.remove(mark)
                 return s.job("{\"action\":\"output\",\"name\":${std.json.encode(j.0)}}")?

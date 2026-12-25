@@ -268,6 +268,7 @@ const flags = new Map();
 const providers = new Map();
 const renderers = new Map();
 const presenters = [];
+const textRenderers = [];
 const backends = new Map();
 const handlers = new Map();
 const events = new Map();
@@ -284,7 +285,7 @@ const registry = () => ({
   commands: [...commands].map(([name, c]) => ({ name, about: c.description ?? "" })),
   shortcuts: [...shortcuts.keys()],
   flags: [...flags.keys()],
-  handlers: [...handlers.keys(), ...(presenters.length ? ["transcript_presenter"] : [])],
+  handlers: [...handlers.keys(), ...(presenters.length ? ["transcript_presenter"] : []), ...(textRenderers.length ? ["assistant_text"] : [])],
   linkSchemes: [...linkSchemes.keys()],
   todo: [...backends.keys()],
   providers: [...providers].map(([name, c]) => ({
@@ -681,8 +682,16 @@ const composing = (message) => {
 };
 
 const ui = {
-  // What is printed stays in the terminal's scrollback, so nothing is redrawn.
-  refreshTranscript: () => {},
+  // The presenters are asked again; if a block changed, the talk is drawn anew.
+  refreshTranscript: (ids = []) => {
+    let changed = false;
+    for (const id of ids) {
+      const was = shownBlocks.get(id);
+      if (was && JSON.stringify(present(was.block)) !== was.answer) changed = true;
+    }
+    if (changed) act("later", { what: "redraw" });
+  },
+  rerenderMessage: () => {},
   composer,
   setEditorText,
   getEditorText: () => typed().text,
@@ -843,7 +852,13 @@ const sessionModes = {
       ["plan", "vibe", "goal", "loop"].includes(mode) &&
       (action === "enter" || action === (mode === "goal" ? "drop" : "exit") || goalOnly);
     const lacks = action === "enter" && mode === "goal" && !request.objective;
-    if (!known || lacks || request.condition)
+    const condition = request?.condition;
+    if (
+      condition !== undefined &&
+      !(typeof condition?.command === "string" && condition.command && typeof condition.until === "boolean")
+    )
+      return refuse("invalid_request", "Loop condition needs a non-empty `command` and a boolean `until`.");
+    if (!known || lacks)
       return refuse("invalid_request", "not a transition this program can make");
     const now = state();
     if (goalOnly && now.modes.goal === "inactive") return refuse("conflict", "there is no goal");
@@ -852,7 +867,8 @@ const sessionModes = {
     if (other && (action === "enter" || action === "resume") && now.modes[other] !== "inactive")
       return refuse("conflict", `${other} mode is on`);
     const next = action === "pause" ? "paused" : action === "enter" || goalOnly ? "active" : "inactive";
-    const changed = now.modes[mode] !== next || (mode === "goal" && action === "enter");
+    const anew = mode === "goal" || (mode === "loop" && condition !== undefined);
+    const changed = now.modes[mode] !== next || (anew && action === "enter");
     if (changed) {
       now.modes[mode] = next;
       writeFileSync(join(hello.desk, "ext-state.json"), JSON.stringify(now));
@@ -1028,6 +1044,11 @@ const api = (who) => {
       if (!def?.name || typeof def.execute !== "function")
         throw new Error("a tool needs a name and execute");
       tools.set(def.name, { def, who });
+      changed();
+    },
+    registerAssistantTextRenderer: (render) => {
+      if (typeof render !== "function") throw new Error("an assistant text renderer is a function");
+      textRenderers.push({ render, who, failed: false });
       changed();
     },
     registerTranscriptPresenter: (present) => {
@@ -1483,7 +1504,30 @@ const stream = async ({ id, provider, model, context: given }, signal) => {
 // The first presenter that answers for a block says how it is drawn.
 const spanned = (x) =>
   String(Array.isArray(x) ? x.map((s) => s?.text ?? s ?? "").join("") : (x?.text ?? x ?? ""));
+// The blocks asked about, and what was answered, for `refreshTranscript`.
+const shownBlocks = new Map();
+
+// What a reply's block of text is drawn as; the stored reply keeps what was written.
+const rendered = ({ text, contentIndex, timestamp }) => {
+  for (const entry of textRenderers) {
+    try {
+      const message = { role: "assistant", timestamp, content: [{ type: "text", text }] };
+      const got = entry.render({ message, contentIndex, text, streaming: false });
+      if (typeof got === "string") text = got;
+    } catch (error) {
+      if (!entry.failed) report(entry.who, "its assistant text renderer", error);
+      entry.failed = true;
+    }
+  }
+  return { text };
+};
+
 const present = (block) => {
+  const got = presented(block);
+  shownBlocks.set(block.id, { block, answer: JSON.stringify(got) });
+  return got;
+};
+const presented = (block) => {
   for (const entry of presenters) {
     try {
       const got = entry.present(block);
@@ -1535,6 +1579,8 @@ const work = async (message, signal) => {
       return composing(message);
     case "present":
       return present(message.block);
+    case "assistant_text":
+      return rendered(message);
     case "stream":
       return stream(message, signal);
   }

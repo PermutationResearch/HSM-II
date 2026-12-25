@@ -17,7 +17,7 @@ import {
 import { connect } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
-import { lab } from "./chat-bench.mjs";
+import { BIN, lab } from "./chat-bench.mjs";
 
 const answers = (l) =>
   l.asked
@@ -1634,4 +1634,74 @@ test("ast_grep names a missing path", async (t) => {
     astGrep: { enabled: true },
   });
   assert.match(said[0], /Path not found: nope/);
+});
+
+test("async.widgets draws figures from a job's output, by rules it asks for once", async (t) => {
+  const spec = {
+    rules: ["step (?P<done>\\d+)/(?P<of>\\d+)"],
+    blocks: [{ kind: "meter", title: "Steps", field: "done", totalField: "of" }],
+  };
+  const l = await lab(t, [
+    {
+      calls: [["bash", { command: "echo step 1/4; echo step 2/4; sleep 40", background: true }]],
+    },
+    { calls: [["job", { action: "wait", name: "job-1", seconds: 17 }]] },
+    { say: JSON.stringify(spec) },
+    { say: "done" },
+  ]);
+  config(l, { async: { widgets: true }, modelRoles: { widget: "drawer" } });
+  const r = await l.pipe("go\n/jobs\n");
+  assert.match(r.out + r.err, /Steps: █+░+ 2\/4/);
+  assert.deepEqual(
+    l.asked.map((a) => a.body.model).filter((m) => m === "drawer"),
+    ["drawer"],
+  );
+});
+
+test(
+  "sandboxed commands do not see the records of shared language servers",
+  {
+    skip: process.platform !== "linux",
+  },
+  async (t) => {
+    const l = await lab(t, [
+      {
+        calls: [
+          ["bash", { command: "cat state-seen/marker; ls -A state-seen/lsp-shared | wc -l" }],
+        ],
+      },
+      { say: "done" },
+    ]);
+    // Inside the work folder, which the sandbox shows: /tmp and the like it hides by itself.
+    const state = join(l.src, "state-seen");
+    mkdirSync(join(state, "lsp-shared"), { mode: 0o700, recursive: true });
+    writeFileSync(join(state, "lsp-shared", "record"), "4000 word back 1");
+    writeFileSync(join(state, "marker"), "seen\n");
+    l.env.AGENT_STATE = state;
+    await l.pipe("go\n");
+    assert.match(answers(l)[0], /seen\n0/);
+  },
+);
+
+test("pack add --json says what is there, and browser-relay sync keeps the token", async (t) => {
+  const l = await lab(t, []);
+  const pack = join(l.root, "mypack");
+  mkdirSync(join(pack, "commands"), { recursive: true });
+  writeFileSync(join(pack, "commands", "hi.md"), "Say hi.\n");
+  const run = (...words) =>
+    execFileSync(BIN, words, {
+      env: l.env,
+      encoding: "utf8",
+    });
+  const added = JSON.parse(run("pack", "add", pack, "--json").trim().split("\n").at(-1));
+  assert.equal(added[0].name, "mypack");
+
+  const relay = join(l.root, "relay");
+  run("browser-relay", "install", "--dir", relay);
+  const token = () => readFileSync(join(relay, "token"), "utf8");
+  const before = token();
+  unlinkSync(join(relay, "extension", "background.js"));
+  run("browser-relay", "sync", "--dir", relay);
+  assert.ok(existsSync(join(relay, "extension", "background.js")));
+  assert.equal(token(), before);
 });

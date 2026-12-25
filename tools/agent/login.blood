@@ -48,7 +48,13 @@ pub fn vendor_sign(what: str, name: str) -> u8 needs { Machine, std.sys.Stdio } 
             } else { std.sys.Stdio.write_out("· $n: not installed\n")? }
         }
         let _ = manage_keys("list", "", "")?
-        return 0
+        // At a terminal one may pick at once, as with omp.
+        if !std.sys.Stdio.is_tty(0) { return 0 }
+        std.sys.Stdio.write_out("\nsign in to which? (claude, codex, vertex, bedrock or a provider; Enter for none) ")?
+        let got = std.bytes.Bytes.new()
+        let _ = try std.sys.Stdio.read_in(mut got)
+        let picked = std.text.trim(std.text.from_utf8_lossy(got.view_range(0, got.len())))
+        return if picked.is_empty() { 0 } else { vendor_sign("login", picked)? }
     }
     let words = sign_words(name, what)? ?? return manage_keys(if what == "login" { "add" } else { "remove" }, name, "")?
     let child = std.sys.spawn_io(std.sys.argv_command(words), std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?

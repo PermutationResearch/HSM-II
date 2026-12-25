@@ -225,7 +225,7 @@ priv fn Share.walk(mut s: Share, p: Places, what: str, ticket: str, conn: u64) -
     }
     try {
         let x = p.redeem(s.tickets, what, ticket)? ?? return .None
-        let said = if x.read_only { "ro:$what" } else { what.clone() }
+        let said = x.said()
         let id = s.keep_export(move x, said)?
         s.v4.walked.insert(path, conn * 4294967296 + id.to_u64())
         .Some(id)
@@ -245,7 +245,7 @@ pub fn Share.export_root(s: Share, e: u32) -> Facts needs { Disk } {
 /// The export every NFSv4 mount of one checkout shares, made if there is none.
 pub fn Share.keep_export(mut s: Share, move x: Export, said: str) -> u32 needs { Disk } fails { std.sys.IoError } {
     for key in s.exports.keys_view().to_vec() {
-        if s.exports.get_view(key) is .Some(old) && old.name == x.name && old.read_only == x.read_only && s.v4.shared(key) { return key }
+        if s.exports.get_view(key) is .Some(old) && old.name == x.name && old.read_only == x.read_only && old.apart == x.apart && s.v4.shared(key) { return key }
     }
     s.next += 1
     let id = s.next

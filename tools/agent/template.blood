@@ -1,0 +1,857 @@
+namespace agent
+
+// The template language of `--system-prompt-template`, SYSTEM_TEMPLATE.md and
+// `systemPromptTemplates`: a part of Jinja, with `sep` in loops, `??` and
+// slots. It reads no file and runs nothing: it only sees what it is given. A
+// value that is not there is `.None`, which is not the same as `none` to
+// `tojson` and to arithmetic.
+
+priv enum TmplKind { Text, Out, Tag }
+
+/// One part of a template. `next` is the following `elif`, `else` or end of
+/// the same block, and `end` its end.
+priv struct TmplPart { kind: TmplKind, text: str, at: u64, word: str = "", rest: u64 = 0, next: u64 = 0, end: u64 = 0, before: bool = false, after: bool = false }
+
+priv enum TmplWord { Name, Number, Text, Sign, End }
+priv struct TmplTok { kind: TmplWord, text: str, at: u64 }
+
+/// Where an expression is being read. Without `live`, it is only checked.
+priv struct TmplReading { toks: Vec<TmplTok>, at: u64 = 0, live: bool, data: std.json.Value, names: Vec<(str, std.json.Value)> }
+
+/// What has been written. A line that held only tags and came out empty is
+/// left out, and blank lines of the template's own do not pile up.
+priv struct TmplPage { text: str = "", line: u64 = 0, mark: bool = false, said: bool = false, fence: bool = false }
+
+priv fn template_blank(c: u8) -> bool { c == 32 || c == 9 || c == 13 || c == 10 }
+
+priv fn template_word(c: u8) -> bool { c >= 97 && c <= 122 || c >= 65 && c <= 90 || c >= 48 && c <= 57 || c == 95 || c >= 128 }
+
+priv fn template_byte(s: str, at: u64) -> u8 { if at < s.len() { s.byte(at) } else { 0u8 } }
+
+/// `(line 3:5: the line)`
+priv fn template_where(source: str, at: u64) -> str {
+    let line: u64 = 1
+    let from: u64 = 0
+    let k: u64 = 0
+    while k < at && k < source.len() {
+        if template_byte(source, k) == 10 { line += 1; from = k + 1 }
+        k += 1
+    }
+    let to = from
+    while to < source.len() && template_byte(source, to) != 10 { to += 1 }
+    "(line $line:${at - from + 1}: ${clip(std.text.trim(source[from..to].clone()), 120)})"
+}
+
+priv fn template_wrong(source: str, at: u64, why: str) -> Failed { Failed { why: "Invalid system prompt template: $why ${template_where(source, at)}" } }
+
+/// The place of `close` from `from` on, past any text and any brackets in the code.
+priv fn template_close(source: str, from: u64, close: u8) -> Option<u64> {
+    let k = from
+    let deep: i64 = 0
+    let quote: u8 = 0
+    while k < source.len() {
+        let c = template_byte(source, k)
+        if quote != 0 {
+            if c == 92 { k += 1 } else if c == quote { quote = 0 }
+        } else if deep == 0 && (c == close || c == 45 && template_byte(source, k + 1) == close) && template_byte(source, if c == 45 { k + 2 } else { k + 1 }) == 125 {
+            return .Some(k)
+        } else if c == 34 || c == 39 { quote = c } else if c == 40 || c == 91 || c == 123 { deep += 1 } else if c == 41 || c == 93 || c == 125 { deep -= 1 }
+        k += 1
+    }
+    .None
+}
+
+/// Cuts a template into text, `{{ }}` and `{% %}`. A comment is a tag without words.
+priv fn template_cut(source: str) -> Vec<TmplPart> fails { Failed } {
+    let parts: Vec<TmplPart> = []
+    let text_from: u64 = 0
+    let k: u64 = 0
+    while k + 1 < source.len() {
+        let second = template_byte(source, k + 1)
+        if template_byte(source, k) != 123 || !(second == 123 || second == 37 || second == 35) { k += 1; continue }
+        let inside = k + 2
+        let before = template_byte(source, inside) == 45
+        if before { inside += 1 }
+        let close: u8 = if second == 123 { 125 } else { second }
+        let at: u64 = 0
+        if second == 35 {
+            at = std.text.find_from(source, "#}", inside) ?? fail template_wrong(source, k, "Unclosed comment")
+        } else {
+            at = template_close(source, inside, close) ?? fail template_wrong(source, k, "Unclosed tag")
+        }
+        let after = template_byte(source, at) == 45 || second == 35 && at > inside && template_byte(source, at - 1) == 45
+        let code_end = if second == 35 && after { at - 1 } else { at }
+        let past = at + if template_byte(source, at) == 45 { 3 } else { 2 }
+        if k > text_from { parts.push(TmplPart { kind: .Text, text: source[text_from..k].clone(), at: text_from }) }
+        let start = inside
+        while start < code_end && template_blank(template_byte(source, start)) { start += 1 }
+        let code: str = if second == 35 { "" } else { std.text.trim(source[start..code_end].clone()) }
+        if second == 123 {
+            if code.starts_with("#") || code.starts_with("/") || code.starts_with(">") || template_byte(source, k + 2) == 123 {
+                fail template_wrong(source, start, "Handlebars syntax is no longer supported: write `{% if x %}…{% endif %}`, `{% for x in xs %}…{% endfor %}` and `{{ value }}`")
+            }
+            parts.push(TmplPart { kind: .Out, text: code, at: start, before, after })
+        } else {
+            let w: u64 = 0
+            while w < code.len() && template_word(template_byte(code, w)) { w += 1 }
+            let word: str = code[0..w].clone()
+            if second == 37 && word.is_empty() { fail template_wrong(source, start, "Expected a tag") }
+            parts.push(TmplPart { kind: .Tag, text: code, at: start, word: word.clone(), rest: w, before, after })
+            if word == "raw" {
+                // Everything up to `endraw` is text.
+                let from = past
+                let found = false
+                while !found {
+                    let open = std.text.find_from(source, "{%", from) ?? fail template_wrong(source, k, "Unclosed raw block")
+                    let done = std.text.find_from(source, "%}", open + 2) ?? fail template_wrong(source, k, "Unclosed raw block")
+                    let said = std.text.trim(std.text.replace(source[open + 2..done].clone(), "-", ""))
+                    if said == "endraw" {
+                        if open > past { parts.push(TmplPart { kind: .Text, text: source[past..open].clone(), at: past }) }
+                        parts.push(TmplPart { kind: .Tag, text: said, at: open + 3, word: "endraw", rest: 6, before: template_byte(source, open + 2) == 45, after: template_byte(source, done - 1) == 45 })
+                        k = done + 2
+                        found = true
+                    } else {
+                        from = open + 2
+                    }
+                }
+                text_from = k
+                continue
+            }
+        }
+        k = past
+        text_from = past
+    }
+    if text_from < source.len() { parts.push(TmplPart { kind: .Text, text: source[text_from..source.len()].clone(), at: text_from }) }
+    parts
+}
+
+/// A tag alone on its line takes the line with it, and `-` takes the blank
+/// space on its side.
+priv fn template_tidy(mut parts: Vec<TmplPart>) {
+    let n = parts.len()
+    let cut_head: Vec<u64> = [0u64 for _ in 0..n]
+    let cut_tail: Vec<u64> = [0u64 for _ in 0..n]
+    for k in 0..n {
+        if parts[k].kind is .Text { continue }
+        let tail: u64 = 0
+        let head: u64 = 0
+        let alone_before = k == 0
+        if k > 0 && parts[k - 1].kind is .Text {
+            let t = parts[k - 1].text.clone()
+            let j = t.len()
+            while j > 0 && (template_byte(t, j - 1) == 32 || template_byte(t, j - 1) == 9) { j -= 1 }
+            alone_before = j == 0 && k == 1 || j > 0 && template_byte(t, j - 1) == 10
+            tail = t.len() - j
+        }
+        let alone_after = k + 1 == n
+        if k + 1 < n && parts[k + 1].kind is .Text {
+            let t = parts[k + 1].text.clone()
+            let j: u64 = 0
+            while j < t.len() && (template_byte(t, j) == 32 || template_byte(t, j) == 9 || template_byte(t, j) == 13) { j += 1 }
+            alone_after = j < t.len() && template_byte(t, j) == 10 || j == t.len() && k + 2 == n
+            head = if j < t.len() { j + 1 } else { j }
+        }
+        let alone = parts[k].kind is .Tag && alone_before && alone_after
+        if k > 0 && parts[k - 1].kind is .Text {
+            let t = parts[k - 1].text.clone()
+            if parts[k].before {
+                let j = t.len()
+                while j > 0 && template_blank(template_byte(t, j - 1)) { j -= 1 }
+                cut_tail[k - 1] = t.len() - j
+            } else if alone { cut_tail[k - 1] = tail }
+        }
+        if k + 1 < n && parts[k + 1].kind is .Text {
+            let t = parts[k + 1].text.clone()
+            if parts[k].after {
+                let j: u64 = 0
+                while j < t.len() && template_blank(template_byte(t, j)) { j += 1 }
+                cut_head[k + 1] = j
+            } else if alone { cut_head[k + 1] = head }
+        }
+    }
+    for k in 0..n {
+        if !(parts[k].kind is .Text) || cut_head[k] == 0 && cut_tail[k] == 0 { continue }
+        let t = parts[k].text.clone()
+        let to = t.len() - cut_tail[k]
+        parts[k].text = if cut_head[k] < to { t[cut_head[k]..to].clone() } else { "" }
+    }
+}
+
+/// The words and signs of an expression.
+priv fn template_tokens(source: str, code: str, base: u64) -> Vec<TmplTok> fails { Failed } {
+    let toks: Vec<TmplTok> = []
+    let k: u64 = 0
+    while k < code.len() {
+        let c = template_byte(code, k)
+        let from = k
+        if template_blank(c) { k += 1; continue }
+        if c >= 48 && c <= 57 {
+            while k < code.len() && (template_byte(code, k) >= 48 && template_byte(code, k) <= 57) { k += 1 }
+            if template_byte(code, k) == 46 && template_byte(code, k + 1) >= 48 && template_byte(code, k + 1) <= 57 {
+                k += 1
+                while k < code.len() && (template_byte(code, k) >= 48 && template_byte(code, k) <= 57) { k += 1 }
+            }
+            toks.push(TmplTok { kind: .Number, text: code[from..k].clone(), at: base + from })
+        } else if template_word(c) {
+            while k < code.len() && template_word(template_byte(code, k)) { k += 1 }
+            toks.push(TmplTok { kind: .Name, text: code[from..k].clone(), at: base + from })
+        } else if c == 34 || c == 39 {
+            let said = std.bytes.Bytes.new()
+            k += 1
+            while k < code.len() && template_byte(code, k) != c {
+                let x = template_byte(code, k)
+                if x == 92 && k + 1 < code.len() {
+                    k += 1
+                    let e = template_byte(code, k)
+                    if e == 110 { said.push_byte(10u8) } else if e == 116 { said.push_byte(9u8) } else if e == 114 { said.push_byte(13u8) } else {
+                        if !(e == 34 || e == 39 || e == 92) { said.push_byte(92u8) }
+                        said.push_byte(e)
+                    }
+                } else { said.push_byte(x) }
+                k += 1
+            }
+            if k >= code.len() { fail template_wrong(source, base + from, "Unclosed string") }
+            k += 1
+            toks.push(TmplTok { kind: .Text, text: said.to_str() ?? "", at: base + from })
+        } else {
+            let two = if k + 2 <= code.len() && c < 128 && template_byte(code, k + 1) < 128 { code[k..k + 2].clone() } else { "" }
+            if one_of(["==", "!=", "<=", ">=", "??"], two) { k += 2 } else if one_of(["(", ")", "[", "]", "{", "}", ",", ":", ".", "|", "+", "-", "~", "<", ">", "="], if c < 128 { code[k..k + 1].clone() } else { "" }) { k += 1 } else {
+                fail template_wrong(source, base + from, "Unexpected character \"${code[k..k + 1].clone()}\"")
+            }
+            toks.push(TmplTok { kind: .Sign, text: code[from..k].clone(), at: base + from })
+        }
+    }
+    toks.push(TmplTok { kind: .End, text: "", at: base + code.len() })
+    toks
+}
+
+priv fn template_value(json: str) -> std.json.Value { std.json.Value.parse(json) ?? std.json.Value.Null }
+
+priv fn template_str(s: str) -> Option<std.json.Value> { .Some(template_value(std.json.encode(s))) }
+
+priv fn template_bool(b: bool) -> Option<std.json.Value> { .Some(template_value(if b { "true" } else { "false" })) }
+
+priv fn template_number_text(x: f64) -> str { if x > -9.0e15 && x < 9.0e15 && x.to_i64().to_f64() == x { "${x.to_i64()}" } else { "$x" } }
+
+priv fn template_number(x: f64) -> Option<std.json.Value> { .Some(template_value(template_number_text(x))) }
+
+priv fn template_kind(v: Option<std.json.Value>) -> str {
+    let x = v ?? return "undefined"
+    match x { .Null => "null", .Bool { .. } => "boolean", .Number { .. } => "number", .Str { .. } => "string", .List { .. } => "array", .Object { .. } => "object" }
+}
+
+priv fn template_true(v: Option<std.json.Value>) -> bool {
+    let x = v ?? return false
+    match x {
+        .Null => false,
+        .Bool { .. } => x.as_bool() ?? false,
+        .Number { .. } => (x.as_f64() ?? 0.0) != 0.0,
+        .Str { .. } => !(x.as_str() ?? "").is_empty(),
+        .List { .. } => !parts_of(x).is_empty(),
+        .Object { .. } => true,
+    }
+}
+
+/// A value as it reads in the text. A list or an object is empty here: it is
+/// put out through a filter.
+priv fn template_said(v: Option<std.json.Value>) -> str {
+    let x = v ?? return ""
+    match x {
+        .Null => "",
+        .Bool { .. } => if x.as_bool() ?? false { "true" } else { "false" },
+        .Number { .. } => template_number_text(x.as_f64() ?? 0.0),
+        .Str { .. } => "${x.as_str() ?? ""}",
+        .List { .. } => std.text.join([template_said(.Some(y.clone())) for y in parts_of(x)], ","),
+        .Object { .. } => "",
+    }
+}
+
+priv fn template_same(a: Option<std.json.Value>, b: Option<std.json.Value>) -> bool {
+    let kind = template_kind(a)
+    let other = template_kind(b)
+    if (kind == "null" || kind == "undefined") && (other == "null" || other == "undefined") { return true }
+    kind == other && kind != "array" && kind != "object" && template_said(a) == template_said(b)
+}
+
+/// The type of a schema as the answer of a helper is described: JSON Type
+/// Definition, and `unknown` for what it does not say.
+priv fn template_type(v: std.json.Value, pad: str) -> str {
+    let named = text_at(v, "type")
+    if !named.is_empty() {
+        return if one_of(["string", "timestamp"], named) { "string" } else if named == "boolean" { "boolean" } else if one_of(["number", "float32", "float64", "int8", "uint8", "int16", "uint16", "int32", "uint32"], named) { "number" } else { "unknown" }
+    }
+    let each = dig(v, ["elements"])
+    if each.is_object() { return "${template_type(each, pad)}[]" }
+    let any = dig(v, ["values"])
+    if any.is_object() { return "Record<string, ${template_type(any, pad)}>" }
+    let choices = parts_of(dig(v, ["enum"]))
+    if !choices.is_empty() { return std.text.join([std.json.encode(c.as_str() ?? "") for c in choices], " | ") }
+    let fields: str = ""
+    for set in [("properties", ""), ("optionalProperties", "?")] {
+        let has = dig(v, [set.0.clone()])
+        for n in names_in(has) {
+            let plain = !n.is_empty() && { let all = true; for k in 0..n.len() { if !template_word(template_byte(n, k)) { all = false } }; all }
+            fields.push("$pad  ${if plain { n.clone() } else { std.json.encode(n) }}${set.1}: ${template_type(dig(has, [n.clone()]), "$pad  ")};\n")
+        }
+    }
+    if fields.is_empty() { "unknown" } else { "{\n$fields$pad}" }
+}
+
+priv fn TmplReading.peek(r: TmplReading) -> str { if r.toks[r.at].kind is .Sign || r.toks[r.at].kind is .Name { r.toks[r.at].text.clone() } else { "" } }
+
+priv fn TmplReading.ended(r: TmplReading) -> bool { r.toks[r.at].kind is .End }
+
+priv fn TmplReading.eat(mut r: TmplReading, word: str) -> bool {
+    if r.peek() != word { return false }
+    r.at += 1
+    true
+}
+
+priv fn TmplReading.wrong(r: TmplReading, source: str, why: str) -> Failed { template_wrong(source, r.toks[r.at].at, why) }
+
+priv fn TmplReading.need(mut r: TmplReading, source: str, word: str) fails { Failed } { if !r.eat(word) { fail r.wrong(source, "Expected `$word`") } }
+
+priv fn TmplReading.name(mut r: TmplReading, source: str) -> str fails { Failed } {
+    if !(r.toks[r.at].kind is .Name) { fail r.wrong(source, "Expected a name") }
+    r.at += 1
+    r.toks[r.at - 1].text.clone()
+}
+
+priv fn TmplReading.lookup(r: TmplReading, name: str) -> Option<std.json.Value> {
+    let k = r.names.len()
+    while k > 0 { k -= 1; if r.names[k].0 == name { return .Some(r.names[k].1.clone()) } }
+    if r.data.get_view(name) is .Some(_) { .Some(dig(r.data, [name.clone()])) } else { .None }
+}
+
+/// `a if c else b`, the loosest of all.
+priv fn TmplReading.expr(mut r: TmplReading, source: str) -> Option<std.json.Value> fails { Failed } {
+    let start = r.at
+    let live = r.live
+    // The condition decides whether the first part is worked out at all, so
+    // the first part is read past, then the condition, then the part again.
+    r.live = false
+    let _ = r.nullish(source)?
+    if !r.eat("if") {
+        r.at = start
+        r.live = live
+        return r.nullish(source)?
+    }
+    r.live = live
+    let holds = template_true(r.nullish(source)?)
+    let other = r.at
+    r.at = start
+    r.live = live && holds
+    let first = r.nullish(source)?
+    r.at = other
+    let second: Option<std.json.Value> = .None
+    if r.eat("else") {
+        r.live = live && !holds
+        second = r.expr(source)?
+    }
+    r.live = live
+    if holds { first } else { second }
+}
+
+priv fn TmplReading.nullish(mut r: TmplReading, source: str) -> Option<std.json.Value> fails { Failed } {
+    let got = r.either(source)?
+    if !r.eat("??") { return got }
+    let live = r.live
+    let kind = template_kind(got)
+    let missing = kind == "undefined" || kind == "null"
+    r.live = live && missing
+    let other = r.nullish(source)?
+    r.live = live
+    if missing { other } else { got }
+}
+
+priv fn TmplReading.either(mut r: TmplReading, source: str) -> Option<std.json.Value> fails { Failed } {
+    let got = r.both(source)?
+    let live = r.live
+    while r.eat("or") {
+        let held = template_true(got)
+        r.live = live && !held
+        let other = r.both(source)?
+        r.live = live
+        if !held { got = other }
+    }
+    got
+}
+
+priv fn TmplReading.both(mut r: TmplReading, source: str) -> Option<std.json.Value> fails { Failed } {
+    let got = r.negated(source)?
+    let live = r.live
+    while r.eat("and") {
+        let held = template_true(got)
+        r.live = live && held
+        let other = r.negated(source)?
+        r.live = live
+        if held { got = other }
+    }
+    got
+}
+
+priv fn TmplReading.negated(mut r: TmplReading, source: str) -> Option<std.json.Value> fails { Failed } {
+    if r.eat("not") { return template_bool(!template_true(r.negated(source)?)) }
+    r.compared(source)?
+}
+
+priv fn TmplReading.compared(mut r: TmplReading, source: str) -> Option<std.json.Value> fails { Failed } {
+    let left = r.sum(source)?
+    let sign = r.peek()
+    if sign == "is" {
+        r.at += 1
+        let not = r.eat("not")
+        if !r.eat("defined") { fail r.wrong(source, "Only the `defined` test is supported") }
+        return template_bool((template_kind(left) != "undefined") != not)
+    }
+    if sign == "in" || sign == "not" {
+        r.at += 1
+        if sign == "not" { r.need(source, "in")? }
+        let right = r.sum(source)?
+        let found = false
+        if right is .Some(x) {
+            if x.as_str() is .Some(s) { found = s.contains(template_said(left)) } else if x.is_object() { found = x.get_view(template_said(left)) is .Some(_) } else {
+                for y in parts_of(x) { if template_same(left, .Some(y.clone())) { found = true } }
+            }
+        }
+        return template_bool(found != (sign == "not"))
+    }
+    if !one_of(["==", "!=", "<", "<=", ">", ">="], sign) { return left }
+    r.at += 1
+    let right = r.sum(source)?
+    if sign == "==" { return template_bool(template_same(left, right)) }
+    if sign == "!=" { return template_bool(!template_same(left, right)) }
+    let order: i64 = 2
+    if template_kind(left) == "number" && template_kind(right) == "number" {
+        let (a, b) = ((left ?? std.json.Value.Null).as_f64() ?? 0.0, (right ?? std.json.Value.Null).as_f64() ?? 0.0)
+        order = if a < b { -1 } else if a > b { 1 } else { 0 }
+    } else if template_kind(left) == "string" && template_kind(right) == "string" {
+        let (a, b) = (template_said(left), template_said(right))
+        order = if a == b { 0 } else {
+            let k: u64 = 0
+            while k < a.len() && k < b.len() && template_byte(a, k) == template_byte(b, k) { k += 1 }
+            if k == a.len() || k < b.len() && template_byte(a, k) < template_byte(b, k) { -1 } else { 1 }
+        }
+    }
+    template_bool(order != 2 && match sign { "<" => order < 0, "<=" => order <= 0, ">" => order > 0, _ => order >= 0 })
+}
+
+priv fn TmplReading.sum(mut r: TmplReading, source: str) -> Option<std.json.Value> fails { Failed } {
+    let got = r.signed(source)?
+    loop {
+        let sign = r.peek()
+        if !one_of(["+", "-", "~"], sign) { return got }
+        r.at += 1
+        let other = r.signed(source)?
+        if !r.live { continue }
+        if sign == "~" {
+            for x in [got.clone(), other.clone()] { r.plain(source, x)? }
+            got = template_str("${template_said(got)}${template_said(other)}")
+        } else if sign == "+" && template_kind(got) == "string" && template_kind(other) == "string" {
+            got = template_str("${template_said(got)}${template_said(other)}")
+        } else {
+            let a = r.number(source, got)?
+            let b = r.number(source, other)?
+            got = template_number(if sign == "+" { a + b } else { a - b })
+        }
+    }
+}
+
+priv fn TmplReading.plain(r: TmplReading, source: str, v: Option<std.json.Value>) fails { Failed } {
+    let kind = template_kind(v)
+    if kind == "array" || kind == "object" { fail r.wrong(source, "Value is an $kind; output it through a filter such as `join` or `tojson`") }
+}
+
+priv fn TmplReading.number(r: TmplReading, source: str, v: Option<std.json.Value>) -> f64 fails { Failed } {
+    if template_kind(v) != "number" { fail r.wrong(source, "Expected a number, got ${template_kind(v)}") }
+    (v ?? std.json.Value.Null).as_f64() ?? 0.0
+}
+
+priv fn TmplReading.signed(mut r: TmplReading, source: str) -> Option<std.json.Value> fails { Failed } {
+    if !r.eat("-") { return r.filtered(source)? }
+    let got = r.signed(source)?
+    if !r.live { return .None }
+    template_number(0.0 - r.number(source, got)?)
+}
+
+/// A value with its members and filters: `x.a[0] | join(", ")`.
+priv fn TmplReading.filtered(mut r: TmplReading, source: str) -> Option<std.json.Value> fails { Failed } {
+    let got = r.first(source)?
+    loop {
+        if r.eat(".") {
+            let key = r.name(source)?
+            got = r.member(source, got, template_str(key))?
+        } else if r.eat("[") {
+            let key = r.expr(source)?
+            r.need(source, "]")?
+            got = r.member(source, got, key)?
+        } else if r.eat("|") {
+            let at = r.at
+            let filter = r.name(source)?
+            if !one_of(["join", "length", "default", "tojson", "plural", "wrap", "trim", "yield_schema", "format", "indent"], filter) {
+                r.at = at
+                fail r.wrong(source, "Unknown filter `$filter`")
+            }
+            let args: Vec<Option<std.json.Value>> = []
+            if r.eat("(") {
+                while !r.eat(")") {
+                    args.push(r.expr(source)?)
+                    if !r.eat(",") { r.need(source, ")")?; break }
+                }
+            }
+            if r.live { got = r.filter(source, filter, got, args)? }
+        } else {
+            return got
+        }
+    }
+}
+
+priv fn TmplReading.member(r: TmplReading, source: str, of: Option<std.json.Value>, key: Option<std.json.Value>) -> Option<std.json.Value> fails { Failed } {
+    if !r.live { return .None }
+    let x = of ?? return .None
+    let name = template_said(key)
+    if x.is_object() { return if x.get_view(name) is .Some(_) { .Some(dig(x, [name.clone()])) } else { .None } }
+    if name == "length" && (x is .List { .. } | .Str { .. }) { fail r.wrong(source, "Use `| length` (or test the value itself) instead of `.length`") }
+    if template_kind(key) != "number" { return .None }
+    let at = (key ?? std.json.Value.Null).as_f64() ?? -1.0
+    if at < 0.0 { return .None }
+    let k = at.to_u64()
+    if x.as_str() is .Some(s) {
+        let n: u64 = 0
+        for c in std.text.chars(s) { if n == k { let one: str = ""; std.text.push_char(mut one, c); return template_str(one) }; n += 1 }
+        return .None
+    }
+    let items = parts_of(x)
+    if k < items.len() { .Some(items[k].clone()) } else { .None }
+}
+
+priv fn TmplReading.filter(r: TmplReading, source: str, filter: str, v: Option<std.json.Value>, args: Vec<Option<std.json.Value>>) -> Option<std.json.Value> fails { Failed } {
+    let kind = template_kind(v)
+    let x = v ?? std.json.Value.Null
+    let first: Option<std.json.Value> = if args.is_empty() { .None } else { args[0].clone() }
+    let second: Option<std.json.Value> = if args.len() < 2 { .None } else { args[1].clone() }
+    match filter {
+        "join" => {
+            if kind != "array" { fail r.wrong(source, "Filter `join` failed: join expects an array") }
+            let by = if args.is_empty() { ", " } else { template_said(first) }
+            template_str(std.text.join([if y.is_object() { y.encode() } else { template_said(.Some(y.clone())) } for y in parts_of(x)], by))
+        },
+        "length" => {
+            if kind == "undefined" || kind == "null" { return template_number(0.0) }
+            if x.as_str() is .Some(s) {
+                let n: u64 = 0
+                for _ in std.text.chars(s) { n += 1 }
+                return template_number(n.to_f64())
+            }
+            if kind != "array" { fail r.wrong(source, "Filter `length` failed: length expects a string or collection") }
+            template_number(parts_of(x).len().to_f64())
+        },
+        "default" => if template_true(v) { v } else if args.is_empty() { template_str("") } else { first },
+        "tojson" => {
+            if kind == "undefined" { fail r.wrong(source, "Filter `tojson` failed: tojson got undefined") }
+            template_str(x.encode())
+        },
+        "plural" => {
+            let n = r.number(source, v)?
+            template_str("${template_number_text(n)} ${if n == 1.0 { template_said(first) } else if args.len() < 2 { "undefined" } else { template_said(second) }}")
+        },
+        "wrap" => template_str(if !template_true(v) { "" } else { "${template_said(first)}${template_said(v)}${template_said(second)}" }),
+        "trim" => template_str(std.text.trim(template_said(v))),
+        "yield_schema" => template_str("{\n  data: ${template_type(x, "  ")};\n}"),
+        "indent" => {
+            let width = if args.is_empty() { 2u64 } else { std.num.min(std.num.max(r.number(source, first)?, 0.0), 80.0).to_u64() }
+            let pad = std.text.join([" " for _ in 0..width], "")
+            let lines: Vec<str> = []
+            for line in std.text.split(template_said(v), "\n") { lines.push(if lines.is_empty() || line.is_empty() { line.clone() } else { "$pad$line" }) }
+            template_str(std.text.join(lines, "\n"))
+        },
+        // `format` hands the value on as text.
+        _ => template_str(template_said(v)),
+    }
+}
+
+priv fn TmplReading.first(mut r: TmplReading, source: str) -> Option<std.json.Value> fails { Failed } {
+    let kind = r.toks[r.at].kind
+    let text = r.toks[r.at].text.clone()
+    if kind is .Number { r.at += 1; return .Some(template_value(text)) }
+    if kind is .Text { r.at += 1; return template_str(text) }
+    if kind is .Name && !one_of(["if", "else", "and", "or", "not", "in", "is"], text) {
+        r.at += 1
+        if text == "true" || text == "True" { return template_bool(true) }
+        if text == "false" || text == "False" { return template_bool(false) }
+        if text == "none" || text == "None" || text == "null" { return .Some(std.json.Value.Null) }
+        return r.lookup(text)
+    }
+    if r.eat("(") {
+        let got = r.expr(source)?
+        r.need(source, ")")?
+        return got
+    }
+    if r.eat("[") {
+        let items: Vec<str> = []
+        while !r.eat("]") {
+            items.push((r.expr(source)? ?? std.json.Value.Null).encode())
+            if !r.eat(",") { r.need(source, "]")?; break }
+        }
+        return .Some(template_value("[${std.text.join(items, ",")}]"))
+    }
+    if r.eat("{") {
+        let fields: Vec<str> = []
+        while !r.eat("}") {
+            let key = template_said(r.expr(source)?)
+            r.need(source, ":")?
+            fields.push("${std.json.encode(key)}:${(r.expr(source)? ?? std.json.Value.Null).encode()}")
+            if !r.eat(",") { r.need(source, "}")?; break }
+        }
+        return .Some(template_value("{${std.text.join(fields, ",")}}"))
+    }
+    fail r.wrong(source, "Expected an expression")
+}
+
+priv fn TmplReading.done(r: TmplReading, source: str) fails { Failed } {
+    if !r.ended() { fail r.wrong(source, "Unexpected `${r.toks[r.at].text}`") }
+}
+
+/// The words of a tag after its name.
+priv fn template_reading(source: str, p: TmplPart, data: std.json.Value, names: Vec<(str, std.json.Value)>, live: bool) -> TmplReading fails { Failed } {
+    let code = p.text[p.rest..p.text.len()].clone()
+    TmplReading { toks: template_tokens(source, code, p.at + p.rest)?, live, data: data.clone(), names: [(n.0.clone(), n.1.clone()) for n in names] }
+}
+
+/// A `for` tag: its one or two names, then the list, the test and the separator,
+/// whichever of them `r` is then read for.
+priv fn template_head(source: str, mut r: TmplReading) -> (Vec<str>, Option<std.json.Value>, u64, Option<std.json.Value>) fails { Failed } {
+    let vars: Vec<str> = [r.name(source)?]
+    if r.eat(",") { vars.push(r.name(source)?) }
+    r.need(source, "in")?
+    let list = r.nullish(source)?
+    let cond: u64 = 0
+    if r.eat("if") {
+        cond = r.at
+        let live = r.live
+        r.live = false
+        let _ = r.nullish(source)?
+        r.live = live
+    }
+    let sep: Option<std.json.Value> = .None
+    if r.eat("sep") { sep = r.nullish(source)? }
+    r.done(source)?
+    (vars, list, cond, sep)
+}
+
+/// Links each block tag to its next branch and its end, and reads every
+/// expression once, so that a mistake is found in a branch that is not taken.
+priv fn template_check(source: str, mut parts: Vec<TmplPart>) fails { Failed } {
+    let open: Vec<u64> = []
+    let last: Vec<u64> = []
+    for k in 0..parts.len() {
+        let p = parts[k].clone()
+        if p.kind is .Text || p.kind is .Tag && p.word.is_empty() { continue }
+        let none: Vec<(str, std.json.Value)> = []
+        if p.kind is .Out {
+            let r = template_reading(source, p, std.json.Value.Null, none, false)?
+            let _ = r.expr(source)?
+            r.done(source)?
+            continue
+        }
+        let r = template_reading(source, p, std.json.Value.Null, none, false)?
+        match p.word {
+            "if" => { let _ = r.expr(source)?; r.done(source)?; open.push(k); last.push(k) },
+            "for" => { let _ = template_head(source, mut r)?; open.push(k); last.push(k) },
+            "block" => { let _ = r.name(source)?; r.done(source)?; open.push(k); last.push(k) },
+            "raw" => { r.done(source)?; open.push(k); last.push(k) },
+            "slot" => { let _ = r.name(source)?; r.done(source)? },
+            "set" => {
+                let _ = r.name(source)?
+                r.need(source, "=")?
+                let _ = r.expr(source)?
+                r.done(source)?
+            },
+            "elif" | "else" => {
+                let inside = if open.is_empty() { "" } else { parts[open[open.len() - 1]].word.clone() }
+                if inside != "if" && !(inside == "for" && p.word == "else") { fail template_wrong(source, p.at, "`${p.word}` outside `if`") }
+                if parts[last[last.len() - 1]].word == "else" { fail template_wrong(source, p.at, "`${p.word}` after `else`") }
+                if p.word == "elif" { let _ = r.expr(source)? }
+                r.done(source)?
+                parts[last[last.len() - 1]].next = k
+                last[last.len() - 1] = k
+            },
+            "endif" | "endfor" | "endblock" | "endraw" => {
+                if open.is_empty() || "end${parts[open[open.len() - 1]].word}" != p.word { fail template_wrong(source, p.at, "Unexpected `${p.word}`") }
+                parts[last[last.len() - 1]].next = k
+                let j = open[open.len() - 1]
+                loop {
+                    parts[j].end = k
+                    if parts[j].next == k { break }
+                    j = parts[j].next
+                }
+                let _ = try open.pop()
+                let _ = try last.pop()
+            },
+            _ => fail template_wrong(source, p.at, "Unknown tag `{% ${p.text} %}`"),
+        }
+    }
+    if !open.is_empty() {
+        let p = parts[open[open.len() - 1]].clone()
+        fail template_wrong(source, p.at, "Unclosed `{% ${p.word} %}`")
+    }
+}
+
+priv fn TmplPage.newline(mut page: TmplPage) {
+    if page.mark && !page.said {
+        page.text = page.text[0..page.line].clone()
+    } else {
+        let now = page.text[page.line..page.text.len()].clone()
+        let fence = std.text.trim(now).starts_with("```")
+        let inside = page.fence
+        if fence { page.fence = !page.fence }
+        if !inside {
+            let to = page.text.len()
+            while to > page.line && (template_byte(page.text, to - 1) == 32 || template_byte(page.text, to - 1) == 9 || template_byte(page.text, to - 1) == 13) { to -= 1 }
+            page.text = page.text[0..to].clone()
+        }
+        let empty = page.text.len() == page.line
+        if inside || !empty || page.line > 0 && !page.text.ends_with("\n\n") { page.text.push("\n") }
+    }
+    page.line = page.text.len()
+    page.mark = false
+    page.said = false
+}
+
+/// Text of the template itself.
+priv fn TmplPage.written(mut page: TmplPage, text: str) {
+    let first = true
+    for line in std.text.split(text, "\n") {
+        if !first { page.newline() }
+        first = false
+        if !std.text.trim(line).is_empty() { page.said = true }
+        page.text.push(line)
+    }
+}
+
+/// A value: it is put in as it is, and nothing in it is read as a template.
+priv fn TmplPage.put(mut page: TmplPage, text: str) {
+    page.mark = true
+    if text.is_empty() { return }
+    page.said = true
+    let from = page.text.len()
+    page.text.push(text)
+    for k in 0..text.len() { if template_byte(text, k) == 10 { page.line = from + k + 1 } }
+}
+
+priv fn template_walk(source: str, parts: Vec<TmplPart>, from: u64, to: u64, data: std.json.Value, mut names: Vec<(str, std.json.Value)>, mut page: TmplPage) fails { Failed } {
+    let k = from
+    while k < to {
+        let p = parts[k].clone()
+        if p.kind is .Text { page.written(p.text); k += 1; continue }
+        if p.kind is .Out {
+            let r = template_reading(source, p, data, names, true)?
+            let got = r.expr(source)?
+            r.at = 0
+            r.plain(source, got)?
+            page.put(template_said(got))
+            k += 1
+            continue
+        }
+        page.mark = true
+        match p.word {
+            "set" => {
+                let r = template_reading(source, p, data, names, true)?
+                let name = r.name(source)?
+                r.need(source, "=")?
+                let got = r.expr(source)?
+                if got is .Some(v) { names.push((name, v.clone())) }
+                k += 1
+            },
+            "if" => {
+                let j = k
+                loop {
+                    let b = parts[j].clone()
+                    if b.word == "endif" { break }
+                    let holds = b.word == "else" || { let r = template_reading(source, b, data, names, true)?; template_true(r.expr(source)?) }
+                    if holds { template_walk(source, parts, j + 1, b.next, data, mut names, mut page)?; break }
+                    j = b.next
+                }
+                k = p.end + 1
+            },
+            "for" => {
+                template_loop(source, parts, k, data, mut names, mut page)?
+                k = p.end + 1
+            },
+            _ => k += 1,
+        }
+    }
+}
+
+priv fn template_loop(source: str, parts: Vec<TmplPart>, k: u64, data: std.json.Value, mut names: Vec<(str, std.json.Value)>, mut page: TmplPage) fails { Failed } {
+    let p = parts[k].clone()
+    let r = template_reading(source, p, data, names, true)?
+    let head = template_head(source, mut r)?
+    let vars: Vec<str> = [x.clone() for x in head.0]
+    let kind = template_kind(head.1)
+    let over = head.1 ?? std.json.Value.Null
+    if kind == "string" || kind == "number" || kind == "boolean" { fail template_wrong(source, p.at, "Cannot iterate $kind") }
+    // Each row is what the loop's names stand for in one turn.
+    let rows: Vec<Vec<std.json.Value>> = []
+    if kind == "object" {
+        for n in names_in(over) {
+            let row: Vec<std.json.Value> = [template_value(std.json.encode(n))]
+            row.push(dig(over, [n.clone()]))
+            rows.push(row)
+        }
+    } else {
+        for x in parts_of(over) {
+            let row: Vec<std.json.Value> = [x.clone()]
+            rows.push(row)
+        }
+    }
+    let depth = names.len()
+    let kept: Vec<Vec<std.json.Value>> = []
+    for row in rows {
+        for v in 0..std.num.min(vars.len(), row.len()) { names.push((vars[v].clone(), row[v].clone())) }
+        let passes = head.2 == 0 || { let again = template_reading(source, p, data, names, true)?; again.at = head.2; template_true(again.nullish(source)?) }
+        if passes { kept.push([x.clone() for x in row]) }
+        while names.len() > depth { let _ = try names.pop() }
+    }
+    let body_end = p.next
+    if kept.is_empty() {
+        if parts[body_end].word == "else" { template_walk(source, parts, body_end + 1, parts[body_end].next, data, mut names, mut page)? }
+        while names.len() > depth { let _ = try names.pop() }
+        return
+    }
+    // With a separator the lines around the body are only layout.
+    let joined = head.3 is .Some(_)
+    let between = template_said(head.3)
+    let pieces: Vec<str> = []
+    for n in 0..kept.len() {
+        let row: Vec<std.json.Value> = [x.clone() for x in kept[n]]
+        for v in 0..std.num.min(vars.len(), row.len()) { names.push((vars[v].clone(), row[v].clone())) }
+        names.push(("loop", template_value("{\"index\":${n + 1},\"index0\":$n,\"first\":${n == 0},\"last\":${n + 1 == kept.len()},\"length\":${kept.len()}}")))
+        if joined {
+            let one = TmplPage {}
+            template_walk(source, parts, k + 1, body_end, data, mut names, mut one)?
+            pieces.push(std.text.trim_end(one.text))
+        } else {
+            template_walk(source, parts, k + 1, body_end, data, mut names, mut page)?
+        }
+        while names.len() > depth { let _ = try names.pop() }
+    }
+    if joined {
+        page.put(std.text.join(pieces, between))
+        // A body on lines of its own leaves the loop on a line of its own.
+        if parts[body_end - 1].kind is .Text && parts[body_end - 1].text.ends_with("\n") { page.written("\n") }
+    }
+}
+
+/// The template filled with `data`. An unknown tag or filter, or anything else
+/// that cannot be read, fails and names the line.
+pub fn template_render(source: str, data: std.json.Value) -> str fails { Failed } {
+    let parts = template_cut(source)?
+    template_tidy(mut parts)
+    template_check(source, mut parts)?
+    let page = TmplPage {}
+    let names: Vec<(str, std.json.Value)> = []
+    template_walk(source, parts, 0, parts.len(), data, mut names, mut page)?
+    if page.mark && !page.said { page.text = page.text[0..page.line].clone() }
+    std.text.trim_end(page.text)
+}

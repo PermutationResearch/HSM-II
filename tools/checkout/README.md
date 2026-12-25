@@ -34,11 +34,30 @@ what we use `ovnfs` for.
   such a checkout takes as much space as the folder. A folder without Git is always
   copied, and so is one that cannot be mounted (you are told why). `--lazy`
   fails in that case instead.
-- **You get the files as they are**, with edits not yet committed, and package
-  folders such as `node_modules`. Other ignored files stay behind unless you ask
-  for them: `--with target`.
-- **Secrets stay behind**: `.env` files, keys and the rest of `SECRETS` in
-  `open.blood`, even if Git tracks them.
+- **You get the files as they are**, with edits not yet committed, package
+  folders such as `node_modules`, and what Git ignores, as in `ovnfs`. Nothing
+  of the last two is ever applied or sent. A mounted checkout reads them from
+  the folder until it writes them; a copied one (`--copy`, a folder without Git,
+  or where nothing can be mounted) copies them all, which takes their space
+  again unless the file system clones files, as APFS does.
+- **Left out** unless a rule says otherwise: Python environments (`.venv`,
+  `.tox`, `.nox`, or a folder with a `pyvenv.cfg`), which would run the folder's
+  interpreter, and `.DS_Store`, `._*`, `Thumbs.db` and `desktop.ini`. `ovnfs`
+  leaves the last four out even when Git tracks them; here what Git tracks
+  stays. A folder with a `CACHEDIR.TAG` is a cache, and a file over 100 MB is
+  local: both are there, neither is applied.
+- **Secrets stay behind.** The names are `ovnfs`'s: `.env` and `.env.*` (not
+  `.example`, `.sample`, `.template` or `.dist`), `.netrc`, `.npmrc`, `.pypirc`,
+  `.git-credentials`, `credentials`, `credentials.json`, `credentials.toml`,
+  `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, `*.pem`, `*.key`, `*.p12`,
+  `*.pfx`, and what is in `.ssh`, `.gnupg`, `.aws`, `.kube` or `.docker`; also
+  `secrets`. One that Git does not track never enters a checkout, where `ovnfs`
+  would show it: stricter on purpose. One that Git tracks is in the checkout, as
+  in `ovnfs`: changes to it are not applied. Neither goes to another machine or
+  a virtual machine: `send` and `push` leave it here, and a mount or share made
+  for elsewhere does not show it and refuses to make it (so `git status` there
+  lists a tracked one as deleted; do not commit that). Git's history holds what
+  was committed, as everywhere. In submodules they are all left out.
 - **Changes are counted with Git**, in a store kept outside the checkout. An
   agent confined to its checkout cannot change where `apply` writes, or have
   its own Git settings run.
@@ -64,6 +83,19 @@ package folders and ignored files come along as they are now.
 `rm` keeps the snapshots, and `ls NAME` still lists them. `new --from 2` opens
 one in a new checkout, and counts changes from where the first one did, so
 `apply` carries them. `drop 2` releases it, in every fork that has it.
+
+## New from inside a checkout
+
+`new`, `run` and `send` given a checkout, or a folder below one (through a link
+too), fork that checkout, as `ovnfs` does; the fork takes no `--with`, `--take`
+or `--rule`. With `--rev`, the revision is looked up in the checkout's own Git
+folder and opened as a clean view of the folder the checkout came from. The
+server never reads through its own mounts, so a folder that holds one is refused,
+as is mounting inside a folder that a checkout reads.
+
+A server that answers nothing for two minutes (`CHECKOUTS_STUCK_SECONDS`) is
+ended and another takes its mounts; a mount command that takes that long is
+ended too. A process the system will not end, stuck in the kernel, is reported.
 
 ## Path rules
 
@@ -124,8 +156,7 @@ when. `stale_purge` in the settings sets the delay; `0` turns this off.
     checkout glob '**/*.test.{mjs,ts}' . --type file --limit 20 --mtime
 
 `grep` is `git grep -E` (`-F` or `--literal` for plain text) over a folder or a
-checkout, without ignored files, and in a folder without the files that usually
-hold secrets. It exits 1 if nothing matched. As in `ovnfs`, both skip names that
+checkout, without ignored files, and in a folder without secrets. It exits 1 if nothing matched. As in `ovnfs`, both skip names that
 start with a dot (`--hidden`), `node_modules` (`--node-modules`, or name it in
 the pattern) and `.git`, and take `--no-ignore`, `--anchored`, `--max-depth`,
 `--path` and `--workers`. `grep` also takes `--glob`, `--exclude`, `--type`,

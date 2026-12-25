@@ -472,6 +472,7 @@ pub fn Shop.job(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
         "send" => { ask_job(s.helpers.me, k, "send", a.text, 0)?; std.sys.Clock.sleep(std.time.millis(std.num.min(a.seconds, 2).to_i64() * 500)) },
         _ => ask_job(s.helpers.me, k, a.action, "", std.num.min(a.seconds, 5))?,
     }
+    s.widget_author(k.base)
     let text = file_text("${k.base}.log") ?? ""
     // It is told here, and need not be told again.
     if !job_goes(k.base) { let _ = try std.sys.Fs.write_atomic("${k.base}.heard", "${(file_text("${k.base}.told") ?? "").len()}!") }

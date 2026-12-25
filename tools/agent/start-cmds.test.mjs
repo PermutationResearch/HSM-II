@@ -3,7 +3,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync } from "node:fs";
 import { createServer } from "node:http";
@@ -32,6 +32,7 @@ test("shell --timeout stops a command that takes too long, and goes on", async (
   mkdirSync(join(l.src, "inner"));
   // Typed line by line, each once the one before is done.
   const many = spawn(BIN, ["shell", l.src, "--timeout", "1000"], { env: l.env });
+  t.after(() => many.stdin.destroy() && many.kill());
   let out = "";
   many.stdout.on("data", (d) => (out += d));
   many.stderr.on("data", (d) => (out += d));
@@ -41,9 +42,9 @@ test("shell --timeout stops a command that takes too long, and goes on", async (
       await setTimeout(50);
     }
   };
-  await see(/\$ /);
+  // A Mac's bash asks nothing where its input is no terminal.
   many.stdin.write("sleep 9\n");
-  await see(/timed out[^]*\$ /);
+  await see(/timed out/);
   many.stdin.write("cd inner\n");
   await setTimeout(500);
   many.stdin.write("basename $PWD\n");
@@ -83,5 +84,28 @@ test("providers are asked at the addresses their makers give", async (t) => {
     hosts.length = 0;
     await run({ ...env, [variable]: "not-a-key" }, ["models", name]);
     assert.ok(hosts.includes(host), `${name}: ${hosts}`);
+  }
+});
+
+test("print mode sends no personality, as render-system -p shows", async (t) => {
+  const l = await lab(t, [{ say: "done" }, { say: "done" }]);
+  const system = (k) => l.asked[k].body.messages[0].content;
+  await l.pipe("", "-p", "hello");
+  assert.doesNotMatch(system(0), /How to speak/);
+  await l.pipe("hello\n");
+  assert.match(system(1), /How to speak/);
+});
+
+test("render-system --tool-prompts shows an example call for each tool", async (t) => {
+  const l = await lab(t, []);
+  const words = ["render-system", "--dir", l.src, "--tool-prompts"];
+  const out = execFileSync(BIN, words, { env: l.env, encoding: "utf8" });
+  const tools = out.split(/^## /m).slice(1);
+  assert.ok(tools.length > 10, out);
+  for (const block of tools) {
+    const name = block.split("\n")[0];
+    const line = block.match(/^Example call \(not sent to the model\): (.*)$/m);
+    assert.ok(line, `no example for ${name}`);
+    JSON.parse(line[1]);
   }
 });

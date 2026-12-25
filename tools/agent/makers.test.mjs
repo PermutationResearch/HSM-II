@@ -161,13 +161,14 @@ test("one that needs more to have an address says what", async (t) => {
     ["cloudflare-ai-gateway", "CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_GATEWAY_ID"],
     ["cloudflare-workers-ai", "CLOUDFLARE_ACCOUNT_ID"],
     ["snowflake", "SNOWFLAKE_ACCOUNT"],
-    ["arkanecloud", "ARKANECLOUD_BASE_URL"],
   ]) {
     const r = await h.ask(`${name}/x`);
     assert.match(r.err, new RegExp(`set ${needs} to use ${name}`), r.err);
   }
   const r = await h.ask("azure/x", { AZURE_OPENAI_RESOURCE_NAME: "acme" });
   assert.match(r.err, /no key for acme\.openai\.azure\.com/);
+  const a = await h.ask("arkanecloud/x");
+  assert.match(a.err, /no key for console\.arkanecloud\.com/);
   const s = await h.ask("snowflake/x", { SNOWFLAKE_ACCOUNT: "org-acct" });
   assert.match(s.err, /no key for org-acct\.snowflakecomputing\.com/);
 });

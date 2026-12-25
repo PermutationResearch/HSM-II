@@ -12,17 +12,35 @@ pub fn program_path() -> str needs { Disk } fails { Refused, std.sys.IoError } {
     if given.contains("/") { std.sys.Fs.resolve(given)? } else { given }
 }
 
+/// What asking a server came to: whether one is there, and what it said.
+pub struct Answer { pub there: bool, pub said: Option<str> }
+
 /// Sends one line to a server's Unix socket and gives its answer.
-pub fn ask_socket(sock: str, line: str) -> Option<str> needs { Disk } {
-    let got: Option<str> = try {
+pub fn ask_socket(sock: str, line: str) -> Option<str> needs { Disk } { ask_within(sock, line, 0).said }
+
+/// The same, giving up on one that says nothing for `limit` nanoseconds; 0 waits
+/// for as long as it takes.
+pub fn ask_within(sock: str, line: str, limit: u64) -> Answer needs { Disk } {
+    let there = false
+    let said: Option<str> = try {
         let fd = std.sys.Unix.connect(sock)?
         defer std.sys.Net.close_quiet(move fd)
+        there = true
         std.sys.Net.send(fd, "$line\n")?
+        let poll = std.sys.Poll.open()?
+        defer { let _ = try std.sys.Poll.close(mut poll) }
+        std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+        let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(4)
         let all = std.bytes.Bytes.new()
-        while std.sys.Net.recv_upto(fd, mut all, 65536)? > 0 {}
+        let quiet = false
+        while !quiet {
+            if limit > 0 && std.sys.Poll.wait(mut poll, mut ready, .Some(limit))? == 0 { quiet = true }
+            else if std.sys.Net.recv_upto(fd, mut all, 65536)? == 0 { break }
+        }
+        if quiet { fail std.sys.io(std.sys.IoKind.Invalid, "no answer") }
         all.to_str()?
     }
-    got
+    Answer { there, said }
 }
 
 /// Starts this machine's end of the mesh if it is not running.

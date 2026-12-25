@@ -8,6 +8,12 @@ pub enum Asked { Nothing, Send, Quit, Drop, Complete, Picture, Editor, Find, Ord
 /// rows to show come out.
 pub struct Line {
     pub text: str = ""
+    /// `tui.mouse` outside the fullscreen window: the terminal reports clicks,
+    /// `cursor_row` is the screen row it says the cursor is on, and `clicks`
+    /// the rows under it that a click opens.
+    pub mouse: bool = false
+    priv cursor_row: u64 = 0
+    pub clicks: Vec<(u64, str)> = []
     /// A byte offset in `text`, always between two characters.
     pub at: u64 = 0
     pub past: Vec<str> = []
@@ -220,6 +226,7 @@ pub fn Line.take(mut l: Line, bytes: [u8]) -> Asked {
             if key == "\r" { pasted.push("\n") } else if key.byte(0) >= 32 || key == "\n" || key == "\t" { pasted.push(key) }
             continue
         }
+        if l.mouse && key.starts_with("\u{1b}[") && (key.ends_with("R") || key.starts_with("\u{1b}[<")) { asked = l.pointed(key); continue }
         // Vim's Escape and the next key may come together, as Alt would.
         if l.vim && n == 2 && key.byte(0) == ESC { l.leave(); asked = l.press(key[1..2].clone()) } else { asked = l.press(key) }
     }
@@ -227,6 +234,17 @@ pub fn Line.take(mut l: Line, bytes: [u8]) -> Asked {
     l.rest = []
     for i in k..all.len() { l.rest.push(all[i]) }
     asked
+}
+
+/// The terminal's answer about the cursor, or a click or the wheel.
+priv fn Line.pointed(mut l: Line, key: str) -> Asked {
+    let body = key[2..key.len() - 1].clone()
+    if key.ends_with("R") { l.cursor_row = std.num.parse_u64(std.text.split(body, ";")[0]) ?? 0; return .Nothing }
+    let parts = std.text.split(body, ";")
+    if parts.len() != 3 || parts[0] != "<0" || !key.ends_with("M") || l.cursor_row == 0 { return .Nothing }
+    let row = std.num.parse_u64(parts[2]) ?? 0
+    for c in l.clicks { if l.cursor_row + c.0 == row { l.order = c.1.clone(); return .Order } }
+    .Nothing
 }
 
 /// A lone Escape looks like the start of a longer key. Call this when nothing

@@ -359,7 +359,9 @@ pub fn Places.share_serve(p: Places, what: str, writable: bool) needs { Disk, st
     let listener = std.sys.Unix.listen(sock, 16)?
     defer std.sys.Net.close_quiet(move listener)
     set_mode(sock, 384) catch { std.os.Errno { .. } => fail Refused { why: "cannot keep others out of $sock" } }
-    let served = SharedOne { x: p.export(what)?, cache: Cache { blobs: Map.new(), bytes: 0, limit: p.memory, dir: std.path.join(dir, "$what.cache"), held: Unwritten.none(0) }, writable }
+    let x = p.export(what)?
+    x.apart = true
+    let served = SharedOne { x, cache: Cache { blobs: Map.new(), bytes: 0, limit: p.memory, dir: std.path.join(dir, "$what.cache"), held: Unwritten.none(0) }, writable }
     folder(served.cache.dir)?
     let me = std.os.current_euid()
     let poll = std.sys.Poll.open()?

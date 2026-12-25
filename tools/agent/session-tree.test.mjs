@@ -38,6 +38,21 @@ test("Ctrl-O and Alt with a letter change what /tree shows; treeFilterMode says 
   assert.equal(r.code, 0, r.err + r.out);
 });
 
+test("the tree has a row for each tool call, which Alt-T and treeFilterMode no-tools leave out", async (t) => {
+  const call = { calls: [["bash", { command: "echo from-a-tool" }]] };
+  const l = await lab(t, [call, ...ANSWERS]);
+  settle(l, {});
+  const r = await two(l, [
+    ["showing all", ESC + "t", 0.5],
+    ["showing no-tools", ESC, 0.5],
+    ["", "\x04", 0.8],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  const [all, without] = r.out.split("showing no-tools");
+  assert.match(all, /tool: bash[^\n]*from-a-tool/);
+  assert.doesNotMatch(without, /tool: bash/);
+});
+
 test("Alt-Up moves to the place before, and Enter goes there", async (t) => {
   const l = await lab(t, ANSWERS);
   settle(l, {});

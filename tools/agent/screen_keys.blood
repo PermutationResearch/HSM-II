@@ -74,7 +74,7 @@ priv const EDITING: [(str, str, str); 34] = [
 priv const ACTING: [(str, str); 19] = [
     ("app.btw.inject", "/inject"), ("app.local.open", "/local"),
     ("app.tools.toggleVisibility", "/activity"),
-    ("app.model.cycleForward", "/model next"), ("app.model.cycleBackward", "/model prev"), ("app.model.select", "/model pick"),
+    ("app.model.cycleForward", "/model next"), ("app.model.cycleBackward", "/model prev"), ("app.model.select", "/model roles"),
     ("app.model.selectTemporary", "/model pick"), ("app.thinking.cycle", "/think next"),
     ("app.clipboard.pasteTextRaw", "/paste-text"), ("app.plan.toggle", "/plan"),
     ("app.tools.expand", "/open"), ("app.thinking.toggle", "/thoughts"), ("app.retry", "/retry"),

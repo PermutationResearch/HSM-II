@@ -16,6 +16,7 @@ priv const TABLES: [str; 3] = ["db", "sqlite", "sqlite3"]
 /// A file, or part of one, as text for the model. Everything runs inside the
 /// limits, so this reaches nothing a command could not.
 pub fn Shop.read_any(s: Shop, path: str) -> str needs { Machine } fails { Failed } {
+    if path.starts_with("local://") { return s.read_any(s.local_path(path))? }
     if place(path, "://", 0) is .Some(at) { return s.read_far(path[0..at].clone(), path)? }
     // `archive.zip:inner/file` and `data.db:table`, unless there is such a file.
     let file = path.clone()
