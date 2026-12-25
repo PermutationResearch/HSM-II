@@ -215,7 +215,10 @@ priv fn BenchWords.speed(w: BenchWords) -> u8 needs { Benching, std.os.Libc } fa
         groups.push(("prefill", w.often(4), 1))
     } else {
         let kinds: Vec<str> = if w.profile == "mix" { ["chat", "prefill", "generation"] } else { [w.profile.clone()] }
-        for p in kinds { groups.push((p.clone(), w.often(3), w.par)) }
+        for p in kinds {
+            let usual: u64 = if w.profile == "mix" { 3 } else if p == "chat" { 10 } else { 5 }
+            groups.push((p.clone(), w.often(usual), w.par))
+        }
     }
     let every: Vec<Trial> = []
     let bad = false

@@ -699,12 +699,12 @@ priv enum Command {
         @cli.Command(positional: true, help: "Such as anthropic/claude-haiku-5-5 or ollama/qwen3")
         models: Vec<str>,
         prompt: str = "",
-        @cli.Arg(help: "How often; 3 each if not said")
+        @cli.Arg(help: "How often; if not said 10 for chat, 5 for prefill and generation, 3 of each for mix")
         times: u64 = 0,
         @cli.Arg(help: "chat, prefill (a long new text to read), generation (a long answer) or mix")
         profile: str = "chat",
         @cli.Arg(help: "How many requests at once")
-        par: u64 = 1,
+        par: u64 = 4,
         @cli.Arg(help: "Alone, --par at once, and reading")
         detailed: bool = false,
         @cli.Arg(help: "Ask twice with the same long beginning")
@@ -720,7 +720,7 @@ priv enum Command {
         @cli.Arg(help: "How many cold and warm pairs for --cache")
         cache_pairs: u64 = 0,
         @cli.Arg(help: "How many of those pairs at once")
-        cache_concurrency: u64 = 0,
+        cache_concurrency: u64 = 1,
         json: bool = false,
         url: str = "http://127.0.0.1:11434/v1",
     },

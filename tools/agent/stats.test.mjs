@@ -146,6 +146,19 @@ test("speed: several workloads, at once, with what failed", async (t) => {
   assert.ok(long[0].messages[0].content.length > 5000);
 });
 
+test("speed: how often and how many at once, when not said, are omp's", async (t) => {
+  const b = await brain(t, async () => {
+    await new Promise((r) => setTimeout(r, 100));
+    return { say: "ready" };
+  });
+  assert.match((await b.run(["bench", "m"])).out, /chat x4 +10\/10/);
+  assert.equal(b.most(), 4);
+  assert.match((await b.run(["bench", "m", "--profile", "prefill"])).out, /prefill x4 +5\/5/);
+  const mix = await b.run(["bench", "m", "--profile", "mix"]);
+  for (const work of ["chat x3", "prefill x3", "generation x3"])
+    assert.match(mix.out, new RegExp(work));
+});
+
 test("speed: the cache is asked twice with the same beginning, which is new each time", async (t) => {
   const b = await brain(t, (body) => ({
     say: "ready",
