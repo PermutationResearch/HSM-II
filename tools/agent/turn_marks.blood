@@ -23,6 +23,53 @@ pub fn usage_line(set: Settings, took: str, note: str) -> str {
     std.text.join(parts, " · ")
 }
 
+/// The items of `display.usage.items` that draw a row under each request.
+pub fn request_items(set: Settings) -> Vec<str> {
+    let usage = set.value("display", "usage") ?? std.json.Value.Null
+    if (usage.get("enabled") ?? std.json.Value.Null).as_bool() == .Some(false) { return [] }
+    let out: Vec<str> = []
+    for item in parts_of(usage.get("items") ?? std.json.Value.Null) {
+        let named = item.as_str() ?? ""
+        if named.starts_with("request.") { out.push(named.clone()) }
+    }
+    out
+}
+
+/// `7.3K` for thousands of tokens.
+priv fn short_count(n: u64) -> str { if n < 1_000 { "$n" } else if n % 1_000 < 100 { "${n / 1_000}K" } else { "${n / 1_000}.${n % 1_000 / 100}K" } }
+
+priv fn short_time(ns: i64) -> str {
+    let ms = std.num.max(ns, 0).to_u64() / 1_000_000
+    if ms < 1_000 { "${ms}ms" } else { "${ms / 1_000}.${ms % 1_000 / 100}s" }
+}
+
+/// The row under one request, in the order the items are given.
+pub fn View.request_row(mut v: View, u: Usage, asked_at: i64, first: i64, cost: Option<f64>) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if v.request_items.is_empty() || !v.screen { return }
+    let now = std.sys.Clock.wall().ns
+    let before = if v.requested > 0 { v.requested } else { v.began }
+    v.requested = asked_at
+    let parts: Vec<str> = []
+    for item in v.request_items {
+        let shown: str = match item {
+            "request.stamp" => from_date("%Y-%m-%d %H:%M:%S"),
+            "request.delta" => "Δ ${short_time(asked_at - before)}",
+            "request.duration" => "took ${short_time(now - asked_at)}",
+            "request.input" => "⤵ ${short_count(u.prompt_tokens - std.num.min(u.prompt_cache_hit_tokens, u.prompt_tokens))}",
+            "request.output" => "⤴ ${short_count(u.completion_tokens)}",
+            "request.cache" => if u.prompt_cache_hit_tokens > 0 { "💾 ${short_count(u.prompt_cache_hit_tokens)}" } else { "" },
+            "request.ttft" => if first > 0 { "⏱ ${short_time(first - asked_at)}" } else { "" },
+            "request.rate" => if first > 0 && now - first >= 100_000_000 { "⚡ ${u.completion_tokens * 1_000_000_000 / (now - first).to_u64()} tok/s" } else { "" },
+            "request.cost" => if cost is .Some(c) && c > 0.0 { "$$${std.text.fmt_f64_fixed(c, 4)}" } else { "" },
+            _ => "",
+        }
+        if !shown.is_empty() { parts.push(shown) }
+    }
+    if parts.is_empty() { return }
+    v.rest()?
+    v.say("$DIM${std.text.join(parts, "  ")}$OFF\n")?
+}
+
 /// Says so when a request found nothing in the cache that an earlier one of this
 /// chat had filled.
 pub fn View.mark_cache(mut v: View, desk: str, u: Usage) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Failed } {

@@ -106,7 +106,9 @@ priv fn chats(w: Wish, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, screen: 
     let input = std.bytes.Bytes.new()
     let next = w.clone()
     for n in w.notes { Addons.note(n.0, n.1) }
-    // What is typed while the chat starts shows behind it.
+    // What is typed while the chat starts shows behind it. omp's defaults have
+    // it unless `--prepaint off`.
+    if screen && Addons.noted("prepaint").is_empty() && next.set.word("", "defaults", "set", "") == "omp" { Addons.note("prepaint", "on") }
     if screen && Addons.noted("prepaint") == "on" { std.sys.Stdio.write_out("› ")? }
     if screen && next.resume == "?" { next.resume = which_chat(next.dir)? }
     while true {
@@ -293,6 +295,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         let _ = try std.sys.Stdio.write_out("${full.enter()}\u{1b}[H\u{1b}[2J")
     }
     v.links = hyperlinks_on(t.set)?
+    v.root = t.kept.root.clone()
     v.look = md_look(t.set)
     terminal_told(t.set)
     v.working = working_look(t.set)
@@ -300,6 +303,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     v.urls = if t.set.value("tui", "showLinkUrl") is .Some(u) { u.as_bool() ?? true } else { true }
     v.rate_shown = t.set.yes("composer", "tokenRate")
     v.cache_marked = t.set.yes("display", "cacheMissMarker")
+    v.request_items = request_items(t.set)
     v.reads_thoughts = t.set.word("", "speech", "mode", "assistant") == "all"
     v.status_delay = t.set.number(-1.0, "display", "requestStatusDelaySeconds", 60.0).to_i64()
     v.read_shown = knob_on(t.kept.root, "read", "toolResultPreview", false)
@@ -763,5 +767,5 @@ pub fn Talk.elsewhere(mut t: Talk, prompt: str, mut v: View) -> str needs { Mach
 /// Help with writing is there unless it was turned off; correcting is not.
 priv fn Talk.writing(t: Talk) -> Help {
     let spells = memory_yes(t.set, "chat", "spelling")
-    Help { veils: secrets_mode(t.set) != "off", on: spells || t.set.word("", "chat", "words", "auto") != "off", corrects: spells && t.set.yes("chat", "autocorrect"), emoji: memory_yes(t.set, "chat", "emoji"), holds: t.set.yes("voice", "hold") && t.set.on_or("stt", "enabled", true), submit: t.set.word("", "voice", "submit", "never"), shape: t.set.word("", "composer", "shape", ""), menu_from: t.set.number(-1.0, "paste", "largeMenuThreshold", 100.0).to_u64(), spill_over: t.set.number(-1.0, "paste", "autoFileThreshold", 2000.0).to_u64(), ime_safe: t.set.yes("tui", "imeSafeCursor"), reflows: t.set.word("", "tui", "resizeScrollback", "") == "rebuild", starts_normal: t.set.word("", "tui", "vimStartMode", "insert") == "normal", mode_shown: t.set.word("", "tui", "vimModeDisplay", "text"), shows_command: !(t.set.value("tui", "vimShowCommand") is .Some(x) && x.as_bool() == .Some(false)) }
+    Help { veils: secrets_mode(t.set) != "off", on: spells || t.set.word("", "chat", "words", "auto") != "off", corrects: spells && t.set.yes("chat", "autocorrect"), emoji: memory_yes(t.set, "chat", "emoji"), holds: t.set.yes("voice", "hold") && t.set.on_or("stt", "enabled", true), submit: t.set.word("", "voice", "submit", "never"), shape: t.set.word("", "composer", "shape", ""), menu_from: t.set.number(-1.0, "paste", "largeMenuThreshold", 100.0).to_u64(), spill_over: t.set.number(-1.0, "paste", "autoFileThreshold", 2000.0).to_u64(), ime_safe: t.set.yes("tui", "imeSafeCursor"), reflows: t.set.word("", "tui", "resizeScrollback", "") == "rebuild", accent: t.accent(), starts_normal: t.set.word("", "tui", "vimStartMode", "insert") == "normal", mode_shown: t.set.word("", "tui", "vimModeDisplay", "text"), shows_command: !(t.set.value("tui", "vimShowCommand") is .Some(x) && x.as_bool() == .Some(false)) }
 }

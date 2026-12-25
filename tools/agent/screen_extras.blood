@@ -57,16 +57,21 @@ pub fn shimmered(line: str, kind: str, k: u64) -> str {
     "${line[0..a]}\u{1b}[22m\u{1b}[1m${line[a..b]}\u{1b}[22m\u{1b}[2m${line[b..line.len()]}"
 }
 
+/// `statusLine.sessionAccent`: the colour of the chat's name, for the line and
+/// the frame of the prompt.
+pub fn Talk.accent(t: Talk) -> str {
+    if !t.set.yes("statusLine", "sessionAccent") { return "" }
+    let sum: u64 = 0
+    for b in std.bytes.of_str(t.name) { sum += b.to_u64() }
+    "\u{1b}[${31 + sum % 6}m"
+}
+
 /// What fills the gap between the two sides of the status line.
 pub fn Talk.status_gap(t: Talk, wide: u64) -> str needs { std.sys.Fs } {
     let kind = t.set.word("", "statusLine", "contextLine", "off")
     let percent = if t.mind.room > 0 { std.num.min(t.mind.used() * 100 / t.mind.room, 100) } else { 0 }
     if wide < 8 || kind == "off" { return std.text.repeat(" ", wide) }
-    let accent: str = if t.set.yes("statusLine", "sessionAccent") {
-        let sum: u64 = 0
-        for b in std.bytes.of_str(t.name) { sum += b.to_u64() }
-        "\u{1b}[${31 + sum % 6}m"
-    } else { "" }
+    let accent = t.accent()
     if kind == "percentage" {
         let said = " $percent% "
         let left = (wide - said.len()) / 2

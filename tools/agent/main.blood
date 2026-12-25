@@ -299,7 +299,7 @@ priv enum Command {
         spinner_interval: str = "",
         @cli.Command(help: "The most frames a second, 1 to 120")
         max_fps: str = "",
-        @cli.Command(help: "Show the prompt before startup is done: on, off (default) or force")
+        @cli.Command(help: "Show the prompt before startup is done: on, off or force; on under defaults.set omp")
         prepaint: str = "",
         @cli.Command(help: "Do not show what the model thinks, whatever the settings say")
         hide_thinking: bool = false,
@@ -1128,7 +1128,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
             let exact = !trusted_extension.is_empty()
             if exact && (!extension.is_empty() || !hook.is_empty()) { fail Failed { why: "--trusted-extension cannot go with -e or --hook" } }
             for p in trusted_extension { if !p.starts_with("/") || !(std.sys.Fs.exists(p) ?? false) || (try std.sys.Fs.list(p)) is .Ok(_) { fail Failed { why: "--trusted-extension takes the full path of a file: $p" } } }
-            let notes: Vec<(str, str)> = [("no_extensions", if no_extensions || exact { "on" } else { "" }), ("hide_thinking", if hide_thinking { "on" } else { "" }), ("motion", motion.clone()), ("spinner_ms", spinner_interval.clone()), ("max_fps", max_fps.clone()), ("prepaint", if prepaint == "on" || prepaint == "force" { "on" } else { "" })]
+            let notes: Vec<(str, str)> = [("no_extensions", if no_extensions || exact { "on" } else { "" }), ("hide_thinking", if hide_thinking { "on" } else { "" }), ("motion", motion.clone()), ("spinner_ms", spinner_interval.clone()), ("max_fps", max_fps.clone()), ("prepaint", if prepaint == "force" { "on" } else { prepaint.clone() })]
             let loaded: Vec<str> = [e.clone() for e in extension]
             for p in hook { loaded.push(p.clone()) }
             for p in trusted_extension { loaded.push(p.clone()) }

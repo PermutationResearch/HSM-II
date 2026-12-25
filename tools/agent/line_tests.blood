@@ -85,6 +85,7 @@ priv fn vim(text: str, keys: str) -> str {
     let _ = l.take([27])
     l.settle()
     let _ = l.take(std.bytes.of_str(keys))
+    l.settle()
     l.text.clone()
 }
 
@@ -101,6 +102,65 @@ test "the keys of vim" {
     let l = Line { text: "ab", at: 2, vim: true }
     let _ = l.take(std.bytes.of_str("\u{1b}x"))
     assert l.text == "a"
+}
+
+test "Vim's motions, counts and finds" {
+    assert vim("one two three", "0d2w") == "three"
+    assert vim("one two three", "03x") == " two three"
+    assert vim("a.b(c) d", "0dW") == "d"
+    assert vim("one two", "$$dge") == "on"
+    assert vim("a,b,c", "0df,;x") == "bc"
+    assert vim("abcabc", "0dtc") == "cabc"
+    assert vim("abcabc", "02fcD") == "abcab"
+    assert vim("x = (a(b)) + 1", "0f(d%") == "x =  + 1"
+    assert vim("one\ntwo\nthree", "ggjdd") == "one\nthree"
+    assert vim("one\ntwo\nthree", "ggdj") == "three"
+    assert vim("one\ntwo\nthree", "2Gdw") == "one\n\nthree"
+    assert vim("a\n\nb\nc", "ggd}") == "\nb\nc"
+    assert vim("  a\n  b", "ggjd-") == ""
+}
+
+test "Vim's edits, text objects, cases and indents" {
+    assert vim("call(one, two)", "0fodi(") == "call()"
+    assert vim("say \"hi there\" now", "0ci\"bye") == "say \"bye\" now"
+    assert vim("one two three", "0wdaw") == "one three"
+    assert vim("{ [x] }", "0fxda[") == "{  }"
+    assert vim("a\nb\n\nc", "ggdap") == "c"
+    assert vim("abc", "0~~") == "ABc"
+    assert vim("one two", "0gUw") == "ONE two"
+    assert vim("One Two", "0guu") == "one two"
+    assert vim("a\nb", "gg>j") == "  a\n  b"
+    assert vim("  a\n  b", "ggj<<") == "  a\nb"
+    assert vim("a\n   b", "ggJ") == "a b"
+    assert vim("a\n   b", "gggJ") == "a   b"
+    assert vim("abc", "03rz") == "zzz"
+    assert vim("abc", "0Rxy") == "xyc"
+    assert vim("abc", "0sZ") == "Zbc"
+}
+
+test "Vim repeats, counts an insert, undoes and redoes" {
+    assert vim("one two three", "0dw.") == "three"
+    assert vim("ab", "03ix\u{1b}") == "xxxab"
+    assert vim("a", "2ohi\u{1b}") == "a\nhi\nhi"
+    assert vim("one two", "0cwX\u{1b}w.") == "X X"
+    assert vim("abc", "0xxuu") == "abc"
+    assert vim("abc", "0xu\x12") == "bc"
+}
+
+test "Vim's registers and Visual mode" {
+    assert vim("one two", "0\"ayww\"ap") == "one tone wo"
+    assert vim("a\nb", "ggyyp") == "a\na\nb"
+    assert vim("a\nb", "ggddp") == "b\na"
+    assert vim("ab cd", "0\"_dwP") == "cd"
+    assert vim("one two", "0ve~") == "ONE two"
+    assert vim("one two", "0viwd") == " two"
+    assert vim("a\nb\nc", "ggVjd") == "c"
+    assert vim("one two", "0ywwviwp") == "one one "
+    assert vim("abc", "0vllrz") == "zzz"
+    let l = Line { text: "one two", vim: true, normal: true }
+    let _ = l.take(std.bytes.of_str("ve"))
+    assert l.mode_word(false) == "VISUAL" && l.mode_word(true) == "◉"
+    assert l.takes_escape()
 }
 
 test "keys of the person's own, and the rest of what was sent before" {
