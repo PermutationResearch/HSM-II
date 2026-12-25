@@ -29,6 +29,8 @@ pub struct Policy {
     /// Header rules by domain, such as api.example.com or *.example.com.
     pub rules: std.Map<str, Vec<Rule>> = std.Map.new()
     @std.Json(omit_empty: true) pub egressProxy: Option<Upstream> = .None
+    /// MICROVM_EGRESS_INTERNAL_ALLOW, noted where the rules are read.
+    @std.Json(omit_empty: true) pub openInside: Vec<str> = []
 }
 
 pub fn v4_of(text: str) -> Option<u32> {
@@ -69,10 +71,14 @@ pub fn private(ip: u32) -> bool {
     in_blocks(ip, never)
 }
 
+/// An address of the internet, or a private one the operator lets sandboxes
+/// reach all the same.
+pub fn reachable(p: Policy, ip: u32) -> bool { !private(ip) || in_blocks(ip, p.openInside) }
+
 /// Whether a connection to `name`, which stands for `ip`, may be made. What is
 /// allowed goes before what is denied.
 pub fn may_go(p: Policy, name: str, ip: u32) -> bool {
-    if private(ip) { return false }
+    if !reachable(p, ip) { return false }
     for e in p.allowOut { if block_of(e) is .None && name_fits(e, name) { return true } }
     if in_blocks(ip, p.allowOut) { return true }
     p.internet && !in_blocks(ip, p.denyOut)

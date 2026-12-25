@@ -3,7 +3,7 @@
 namespace microvm
 
 pub fn the_store() -> Store needs { std.sys.Env } fails { Refused } {
-    let at = std.sys.Env.var("MICROVM_STORE") ?? ""
+    let at = env_of("STORE") ?? ""
     if at.is_empty() { fail Refused { why: "set MICROVM_STORE=s3://BUCKET/PREFIX or gs://BUCKET/PREFIX" } }
     store_of(at)?
 }
@@ -62,7 +62,7 @@ pub fn publish(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
 /// Brings one from the store; false when the store has none of that name, or
 /// no store is set.
 pub fn fetch_published(name: str) -> bool needs { Stay } fails { Refused, std.sys.IoError } {
-    if (std.sys.Env.var("MICROVM_STORE") ?? "").is_empty() || !good_name(name) { return false }
+    if (env_of("STORE") ?? "").is_empty() || !good_name(name) { return false }
     let st = the_store()?
     let work = work_folder()?
     defer { let _ = try std.sys.Fs.remove_tree(work) }

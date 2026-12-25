@@ -75,7 +75,7 @@ pub struct Listed {
 }
 
 priv fn home() -> str needs { std.sys.Env } {
-    std.sys.Env.var("MICROVM_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/share/microvm")
+    env_of("HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/share/microvm")
 }
 priv fn machines() -> str needs { std.sys.Env } { std.path.join(home(), "machines") }
 priv fn snapshots() -> str needs { std.sys.Env } { std.path.join(home(), "snapshots") }
@@ -328,6 +328,18 @@ pub fn snapshot(name: str, as_name: str, me: str) needs { Stay } fails { Refused
     defer { if !made { try { drop_own("snapshot", as_name)? } catch { Refused { .. } => {} } } }
     request(reach(name, me)?, SNAPSHOT, std.bytes.of_str(as_name))?
     made = true
+}
+
+/// A snapshot under a name that may be in use: the old one stays until the new
+/// one is whole.
+pub fn snapshot_over(name: str, as_name: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let to = named(snapshots(), as_name)?
+    if !there(to) { snapshot(name, as_name, me)?; return }
+    let new = "replacing-${std.sys.Clock.wall().ns}"
+    snapshot(name, new, me)?
+    std.sys.Fs.remove_tree(to)?
+    std.sys.Fs.rename(named(snapshots(), new)?, to)?
+    drop_own("snapshot", new)?
 }
 
 /// Throws a machine away, whether it runs or not.

@@ -129,7 +129,7 @@ pub fn send_up(at: str, dir: str) needs { Stay } fails { Refused, std.sys.IoErro
 
 /// Where a volume lives in MICROVM_VOLUME_STORE; nothing when that is not set.
 pub fn volume_store(name: str) -> str needs { std.sys.Env } {
-    let at = std.sys.Env.var("MICROVM_VOLUME_STORE") ?? ""
+    let at = env_of("VOLUME_STORE") ?? ""
     if at.is_empty() { return "" }
     let team = current_team()
     "${if at.ends_with("/") { at[0..at.len() - 1u64].clone() } else { at }}/${if team.is_empty() { "local" } else { team }}/$name"

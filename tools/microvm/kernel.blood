@@ -7,7 +7,7 @@ priv const KERNEL_HASH: str = "69d1b1235381ec50f1b45cf771a7dff4a9013d452833ab346
 
 /// Where one's own kernel is looked for.
 pub fn kernel_path() -> str needs { std.sys.Env } {
-    std.sys.Env.var("MICROVM_KERNEL") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/share/microvm/kernel")
+    env_of("KERNEL") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/share/microvm/kernel")
 }
 
 /// Where the pinned kernel is kept once it has been fetched.
@@ -28,7 +28,7 @@ pub fn fetch_kernel(from: str, hash: str) needs { Stay, std.sys.Tty } fails { Re
     let url = if from.is_empty() { KERNEL_AT } else { from.clone() }
     if !from.is_empty() && hash.is_empty() { fail Refused { why: "a kernel from elsewhere needs --sha256" } }
     let want = if hash.is_empty() { KERNEL_HASH } else { std.text.lower(hash) }
-    let path = if from.is_empty() && std.sys.Env.var("MICROVM_KERNEL") is .None { cached_kernel() } else { kernel_path() }
+    let path = if from.is_empty() && env_of("KERNEL") is .None { cached_kernel() } else { kernel_path() }
     if hash_of_file(path) == .Some(want.clone()) {
         std.sys.Stdio.write_out("$path is there already\n")?
         return
@@ -45,12 +45,12 @@ pub fn kernel_for_start() -> str needs { Stay, std.sys.Tty } fails { Refused, st
     let own = kernel_path()
     if std.sys.Fs.exists(own) ?? false { return own }
     let none = "no guest kernel at $own; `microvm kernel` fetches one"
-    if std.sys.Env.var("MICROVM_KERNEL") is .Some(_) { fail Refused { why: none } }
+    if env_of("KERNEL") is .Some(_) { fail Refused { why: none } }
     let path = cached_kernel()
     let there_now = hash_of_file(path)
     if there_now == .Some(KERNEL_HASH) { return path }
     let wrong = if there_now is .None { "no guest kernel at $own or $path" } else { "$path does not have its hash" }
-    if (std.sys.Env.var("MICROVM_FETCH_KERNEL") ?? "") == "0" { fail Refused { why: "$wrong; `microvm kernel` fetches one" } }
+    if (env_of("FETCH_KERNEL") ?? "") == "0" { fail Refused { why: "$wrong; `microvm kernel` fetches one" } }
     std.sys.Stdio.eprintln("microvm: $wrong; fetching $KERNEL_AT, checked by its hash (MICROVM_FETCH_KERNEL=0 turns this off)")
     bring_kernel(KERNEL_AT, KERNEL_HASH, path)?
     path

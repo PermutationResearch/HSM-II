@@ -10,7 +10,7 @@ priv const SEALED: str = "sealed1:"
 /// The key, if there is one yet.
 priv fn known_key() -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Env } {
     let key: Vec<u8> = []
-    if std.sys.Env.var("MICROVM_SECRET") is .Some(told) && !told.is_empty() {
+    if env_of("SECRET") is .Some(told) && !told.is_empty() {
         key.push_bytes(std.crypto.sha256(std.bytes.of_str(told)))
         return .Some(key)
     }

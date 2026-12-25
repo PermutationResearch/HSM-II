@@ -25,7 +25,7 @@ pub struct Team {
 }
 
 /// Lower case letters, digits and single dashes, as vibemon makes a slug.
-priv fn slugify(name: str) -> str {
+fn slugify(name: str) -> str {
     let out: Vec<u8> = []
     // Any run of other characters is one dash, and none at either end.
     let dash = false
