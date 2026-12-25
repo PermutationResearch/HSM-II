@@ -1120,8 +1120,13 @@ test(
     m.ok("pointer", String(x + 30), String(y + 14));
     m.ok("click", String(x + 30), String(y + 14), "--follow");
     const opened = await until(() => m.panes().find((p) => p.focused && p.pane !== 1), "a pane");
-    await shows(m, `${opened.window}.${opened.pane}`, "line-60");
-    assert.doesNotMatch(m.screen(m.pane(`${opened.window}.${opened.pane}`).kept), /line-1\b/);
+    const card = `${opened.window}.${opened.pane}`;
+    await shows(m, card, "line-60");
+    assert.doesNotMatch(m.screen(m.pane(card).kept), /line-1\b/);
+    // A glimpse: over the tab's panes, and Esc takes it away.
+    assert.ok(m.pane(card).zoomed && !m.pane("1.1").zoomed, JSON.stringify(m.panes()));
+    m.ok("type", card, "\x1b");
+    await until(() => m.panes().length === 1, "the glimpse to close");
   },
 );
 

@@ -129,6 +129,8 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
 - At a zsh, bash or fish prompt, `? how do I …` asks the agent. A command its
   answer ends with waits on the line: Enter runs it, or change it first. bash
   older than 4 (the one macOS ships) only prints it.
+- A click on a file in a pane shows it over the tab's panes until Esc.
+  `glimpse = false` opens it beside them instead.
 - `file_links = "editor"` opens a clicked path in `$EDITOR` at its line and
   column.
 - "Picture in Picture" floats the pane in a small window above the others

@@ -99,6 +99,8 @@ priv struct BtListed {
     pane: u64, window: u64, tab: u64, tab_name: str, session: str, shown: bool, focused: bool, running: bool,
     kept: str, cwd: str, title: str, state: str, said: str,
     x: u64 = 0, y: u64 = 0, w: u64 = 0, h: u64 = 0,
+    /// Covers the other panes of its tab.
+    zoomed: bool = false,
 }
 
 priv fn bt_done(text: str) -> Result<str, str> { .Ok(text.clone()) }
@@ -154,6 +156,7 @@ priv fn bt_listed(app: BtApp) -> Vec<BtListed> {
                     cwd: app.wins[wi].model.panes[pi].cwd.clone(), title: app.wins[wi].model.panes[pi].title.clone(),
                     state: match report { .Some(r) => keep.mood_word(r.mood), .None => "" },
                     said: match report { .Some(r) => r.said.clone(), .None => "" },
+                    zoomed: app.wins[wi].model.ws.tabs[t].zoomed == .Some(pid),
                 }
                 for r in placed.panes {
                     if r.pane == pid { row.x = r.rect.x.to_u64(); row.y = r.rect.y.to_u64(); row.w = r.rect.w.to_u64(); row.h = r.rect.h.to_u64() }

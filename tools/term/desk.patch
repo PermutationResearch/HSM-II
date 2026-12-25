@@ -603,10 +603,10 @@ index ea4e3b7..b1a277b 100644
          bt_draw_toasts(m, pal, bar_h, mut v)
          match m.overlay {
 diff --git a/config.blood b/config.blood
-index 6e8b578..7cabe46 100644
+index 6e8b578..b27c823 100644
 --- a/config.blood
 +++ b/config.blood
-@@ -41,9 +41,54 @@ priv struct BtConfig {
+@@ -41,9 +41,55 @@ priv struct BtConfig {
      unfocused_split_opacity: f32 = 0.85,
      option_as_alt: vt.OptionAsAlt = .None,
      scrollback_lines: u64 = 10000u64,
@@ -647,6 +647,7 @@ index 6e8b578..7cabe46 100644
 +    menu_bar: bool = false,
 +    command_blocks: bool = false,
 +    tmux_status: bool = true,
++    glimpse: bool = true,
 +    native_prompt: bool = false,
 +    prompt_style: str = "lean",
 +    prompt_segments: str = "dir,git,duration,status",
@@ -661,7 +662,7 @@ index 6e8b578..7cabe46 100644
      clipboard_write: BtClipboardPolicy = .Allow,
      bell_visual: bool = true,
      bell_haptic: bool = true,
-@@ -274,12 +319,90 @@ priv fn cfg_apply_toml_entry(mut cfg: BtConfig, mut warnings: Vec<str>, key: str
+@@ -274,12 +320,93 @@ priv fn cfg_apply_toml_entry(mut cfg: BtConfig, mut warnings: Vec<str>, key: str
              },
              _ => warnings.push("invalid value for scrollback_lines: expected integer"),
          },
@@ -702,6 +703,9 @@ index 6e8b578..7cabe46 100644
 +        "prompt_segments" => match val { .Str(s) if !s.contains(" ") => cfg.prompt_segments = s.clone(), _ => warnings.push("invalid value for prompt_segments: expected a list such as dir,git") },
 +        "tmux_status" => if cfg_parse_toml_bool(val, key, mut warnings) is .Some(v) {
 +            cfg.tmux_status = v
++        },
++        "glimpse" => if cfg_parse_toml_bool(val, key, mut warnings) is .Some(v) {
++            cfg.glimpse = v
 +        },
 +        "command_blocks" => if cfg_parse_toml_bool(val, key, mut warnings) is .Some(v) {
 +            cfg.command_blocks = v
@@ -752,7 +756,7 @@ index 6e8b578..7cabe46 100644
          "copy_on_select" => if cfg_parse_toml_bool(val, key, mut warnings) is .Some(v) {
              cfg.copy_on_select = v
          },
-@@ -299,6 +422,10 @@ priv fn cfg_apply_toml_entry(mut cfg: BtConfig, mut warnings: Vec<str>, key: str
+@@ -299,6 +426,10 @@ priv fn cfg_apply_toml_entry(mut cfg: BtConfig, mut warnings: Vec<str>, key: str
          "cursor_blink" => if cfg_parse_toml_bool(val, key, mut warnings) is .Some(v) {
              cfg.cursor_blink = v
          },
@@ -763,7 +767,7 @@ index 6e8b578..7cabe46 100644
          "quick_terminal_hotkey" => match val {
              .Str(v) => cfg.quick_terminal_hotkey = v.clone(),
              _ => warnings.push("invalid value for quick_terminal_hotkey: expected string"),
-@@ -788,17 +915,44 @@ priv fn cfg_render_toml(cfg: BtConfig) -> str {
+@@ -788,17 +919,45 @@ priv fn cfg_render_toml(cfg: BtConfig) -> str {
      cfg_push_kv_f32(mut out, "unfocused_split_opacity", cfg.unfocused_split_opacity)
      cfg_push_kv_str(mut out, "option_as_alt", cfg_option_as_alt_str(cfg.option_as_alt))
      let sb_lines: u64 = if cfg.scrollback_lines > CFG_MAX_SCROLLBACK_LINES { CFG_MAX_SCROLLBACK_LINES } else { cfg.scrollback_lines }
@@ -788,6 +792,7 @@ index 6e8b578..7cabe46 100644
 +    cfg_push_kv_str(mut out, "file_links", cfg.file_links)
 +    cfg_push_kv_bool(mut out, "command_blocks", cfg.command_blocks)
 +    cfg_push_kv_bool(mut out, "tmux_status", cfg.tmux_status)
++    cfg_push_kv_bool(mut out, "glimpse", cfg.glimpse)
 +    cfg_push_kv_bool(mut out, "native_prompt", cfg.native_prompt)
 +    cfg_push_kv_str(mut out, "prompt_style", cfg.prompt_style)
 +    cfg_push_kv_str(mut out, "prompt_segments", cfg.prompt_segments)
@@ -809,7 +814,7 @@ index 6e8b578..7cabe46 100644
          out.push_str("\n[keys]\n")
          let key_len: u64 = cfg.keys.len()
 diff --git a/config_io.blood b/config_io.blood
-index 8122146..ef86270 100644
+index 8122146..ed3d638 100644
 --- a/config_io.blood
 +++ b/config_io.blood
 @@ -179,6 +179,7 @@ priv fn cfg_clone(cfg: BtConfig) -> BtConfig {
@@ -820,7 +825,7 @@ index 8122146..ef86270 100644
          shell_integration: cfg.shell_integration,
          confirm_close: cfg.confirm_close,
          copy_on_select: cfg.copy_on_select,
-@@ -186,6 +187,33 @@ priv fn cfg_clone(cfg: BtConfig) -> BtConfig {
+@@ -186,6 +187,34 @@ priv fn cfg_clone(cfg: BtConfig) -> BtConfig {
          bell_visual: cfg.bell_visual,
          bell_haptic: cfg.bell_haptic,
          cursor_blink: cfg.cursor_blink,
@@ -845,6 +850,7 @@ index 8122146..ef86270 100644
 +        menu_bar: cfg.menu_bar,
 +        command_blocks: cfg.command_blocks,
 +        tmux_status: cfg.tmux_status,
++        glimpse: cfg.glimpse,
 +        native_prompt: cfg.native_prompt,
 +        prompt_style: cfg.prompt_style.clone(),
 +        prompt_segments: cfg.prompt_segments.clone(),
