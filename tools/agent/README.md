@@ -489,6 +489,9 @@ The tools have the settings of omp, under its names, such as
   helper while there is room, then round robin to those there are. With
   `fresh_agents`, or `eval.workpool.freshAgents`, each item gets a new helper.
   Their answers come as any helper's do.
+- `lsp.shared` (on): a language server is kept by a process of its own for ten
+  minutes after its last chat, so the next chat finds it warm. One chat talks to
+  it at a time; another starts its own. `lsp reload` stops it.
 - `shellMinimizer.sourceOutlineLevel`: `cat` of one long source file keeps the
   declarations and leaves out bodies (`default`: those `read` would leave out;
   `aggressive`: all); the whole output stays in a file.
