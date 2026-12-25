@@ -393,6 +393,24 @@ test("task takes steps, one prompt after another", async (t) => {
   assert.equal(given[1], "then this");
 });
 
+test("modelRoles.task: a helper with no model of its own runs on it", async (t) => {
+  const l = await crew(
+    t,
+    (who, body) => {
+      if (who !== "main") return "ok";
+      const n = rounds(body);
+      if (n === 0) return [["task", { context: "We count.", tasks: [{ steps: ["first part"] }] }]];
+      return n === 1 ? [["wait", {}]] : "Done.";
+    },
+    { modelRoles: { task: "task-one" } },
+  );
+  await l.chat("go\n");
+  assert.deepEqual(
+    [...new Set(l.asked.filter((a) => a.who !== "main").map((a) => a.body.model))],
+    ["task-one"],
+  );
+});
+
 test("eval: workpool() gives items to a few helpers, or a fresh one to each", async (t) => {
   for (const [fresh, cell] of [
     [false, "p = workpool(context='ctx'); print(p.push('a', 'b', 'c', 'd'))"],

@@ -28,7 +28,7 @@ pub fn Settings.role_list(s: Settings, name: str) -> Vec<str> {
 /// first model of each, the others, unless a chain names it already.
 pub fn Settings.role_chains(s: Settings, chains: std.json.Value) -> std.json.Value {
     let out = chains.clone()
-    for name in ["default", "smol", "slow", "plan", "advisor"] {
+    for name in ["default", "smol", "slow", "plan", "advisor", "vision", "tiny", "commit", "task"] {
         let all = s.role_list(name)
         if all.len() < 2 || !(dig(out, [all[0].clone()]) is .Null) { continue }
         let rest = std.text.join([std.json.encode(x) for x in all[1..all.len()]], ",")
@@ -66,4 +66,14 @@ pub fn chosen_servers(offered: str, set: Settings) -> str {
     let allowed = set.value("mcp", "allowedServers")
     if allowed is .Some(v) && v.is_array() && v.len() > 0 { out = only_servers(out, allowed) }
     out
+}
+
+/// The models that may judge, best first: those of `modelRoles.judge`, else the
+/// one `models.judge` describes.
+pub fn start_judges(root: str) -> Vec<str> needs { Machine } {
+    let .Ok(set) = try settings(root, "") else { return [] }
+    let named = set.role_list("judge")
+    if !named.is_empty() { return named }
+    let .Ok(models) = try own_part("models") else { return [] }
+    if dig(models, ["judge"]) is .Null { [] } else { ["judge"] }
 }
