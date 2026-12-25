@@ -765,4 +765,26 @@ test("--tools takes omp's names, and a bare --advisor turns the advisor on", asy
   assert.ok(!l.got.some((x) => x.body.model === "advising"));
   await l.chat(["--advisor"]);
   assert.ok(l.got.some((x) => x.body.model === "advising"));
+  // Offline asks no model that was named for work beside the chat.
+  const before = l.got.length;
+  await l.chat(["--advisor", "--offline"]);
+  assert.ok(!l.got.slice(before).some((x) => x.body.model === "advising"));
+});
+
+test("--tools takes the built-in names omp lists", async (t) => {
+  const l = await lab(t);
+  const file = join(l.root, "config/config.json");
+  const config = JSON.parse(readFileSync(file));
+  const on = { enabled: true };
+  writeFileSync(
+    file,
+    JSON.stringify({ ...config, checkpoint: on, autolearn: on, astGrep: on, todo: on }),
+  );
+  // Without `task`, which wants --helpers, and `ask`, which wants a person.
+  const names = ["read", "edit", "write", "bash", "grep", "glob", "eval", "wait", "todo"];
+  names.push("lsp", "ast_edit", "ast_grep", "checkpoint", "rewind", "learn", "manage_skill");
+  await l.chat(["--tools", names.join(",")]);
+  const got = l.tools();
+  const missing = names.filter((n) => !got.includes(n === "grep" ? "code_grep" : n));
+  assert.deepEqual([missing, got.length <= names.length], [[], true], got.join(" "));
 });

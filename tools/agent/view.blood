@@ -36,8 +36,11 @@ pub struct View {
     pub pace: i64 = 80_000_000
     /// Says nothing at all, for a run whose only output is its answer.
     pub mute: bool = false
-    /// Another program that asks leave here gets it, without a person.
-    pub consent: bool = false
+    /// Nobody is asked: another maker's program is given what `run` allows in
+    /// this copy, and no more. Empty: the person is asked.
+    pub grant_in: str = ""
+    /// `run --approve`, for the same.
+    pub approve: str = ""
     /// The clock time after which waiting is given up; 0 waits.
     pub until: i64 = 0
     /// Part of a thought is on the screen.
