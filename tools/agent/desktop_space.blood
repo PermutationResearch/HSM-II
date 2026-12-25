@@ -63,6 +63,6 @@ int main(int argc, char **argv) {
 
 pub fn bring_here(window: str) -> str needs { Machine } fails { Failed } {
     let id = window_id(window)?
-    if std.os.linux() { fail Failed { why: "bring_to_current_space is for a Mac; here `focus` shows a window" } }
+    if !on_mac() { fail Failed { why: "bring_to_current_space is for a Mac; here `focus` shows a window" } }
     desk_run([mac_built("space", "c", SPACE_C, ["-framework", "CoreFoundation", "-framework", "ApplicationServices"])?, id])?
 }

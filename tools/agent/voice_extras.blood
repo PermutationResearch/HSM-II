@@ -13,8 +13,7 @@ pub fn Talk.spoken_prose(t: Talk, words: str, v: View) -> str needs { Machine, s
     let tiny = t.set.role("tiny")
     let model: str = if tiny.is_empty() { t.set.role("smol") } else { tiny }
     if !model.is_empty() { mind.model = model }
-    let quiet = v.hushed()
-    let got = try mind.aside_answer([], "$SPOKEN_ASK${clip(words, 8_000)}", mut quiet)
+    let got = try mind.start_tiny_answer("$SPOKEN_ASK${clip(words, 8_000)}", v)
     match got { .Ok(said) if !std.text.trim(said).is_empty() => std.text.trim(said), _ => words.clone() }
 }
 

@@ -432,6 +432,46 @@ test("find judges passages with the model", async (t) => {
   assert.match(r.out, /1 hit[^]*retry\.js/);
 });
 
+test("find --hidden, --json and -q", async (t) => {
+  const l = await lab(t);
+  execFileSync("git", ["init", "-q"], { cwd: l.work });
+  writeFileSync(join(l.work, "retry.js"), "function retryRequest() {}\n");
+  mkdirSync(join(l.work, ".conf"));
+  writeFileSync(join(l.work, ".conf/again.js"), "function retryRequest() {}\n");
+  const yes = {
+    content: JSON.stringify(Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [n, 0.9]))),
+  };
+  const ask = async (...more) => {
+    l.thinks.calls.length = 0;
+    l.thinks.calls.push(...Array(8).fill(yes));
+    const r = await l.run(["find", "retryRequest", "--model", "stand/m", "--json", ...more]);
+    assert.equal(r.code, 0, r.err);
+    return r;
+  };
+  const seen = await ask();
+  assert.match(seen.err, /asking the judge/);
+  const found = JSON.parse(seen.out);
+  const names = (x) => x.hits.map((h) => h.rel);
+  assert.ok(names(found).includes("retry.js") && !names(found).includes(".conf/again.js"));
+  assert.ok(found.hits[0].ranges[0].start === 1 && found.stats.requests > 0);
+  const all = await ask("--hidden", "-q");
+  assert.equal(all.err, "");
+  assert.ok(names(JSON.parse(all.out)).includes(".conf/again.js"), all.out);
+  // omp takes `omp://` for the folder: its manual, ours here.
+  l.thinks.calls.push(...Array(8).fill(yes));
+  const manual = await l.run([
+    "find",
+    "saved chats",
+    "omp://",
+    "--model",
+    "stand/m",
+    "--json",
+    "-q",
+  ]);
+  assert.equal(manual.code, 0, manual.err);
+  assert.ok(!names(JSON.parse(manual.out)).includes("retry.js"), manual.out);
+});
+
 test("--hook and --trusted-extension load an extension", async (t) => {
   const l = await lab(t);
   const file = join(l.work, "hi.js");

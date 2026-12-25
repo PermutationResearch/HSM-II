@@ -147,10 +147,12 @@ pub struct Talk {
     goal: str = ""
     /// The tokens of the chat when the goal was set.
     goal_from: u64 = 0
-    /// The goal waits for `/goal resume`, and the tokens it may take (0: any).
-    goal_held: bool = false
-    goal_budget: u64 = 0
     proof: str = ""
+    /// The goal waits for `/goal resume`.
+    goal_paused: bool = false
+    /// The tokens the goal may use, none for 0, counted from `limit_from`.
+    goal_limit: u64 = 0
+    limit_from: u64 = 0
     /// Ask this again and again: how often still, and every so many seconds.
     again_ask: str = ""
     /// Rounds of `/loop` begun so far.
@@ -175,7 +177,9 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     if !((std.sys.Fs.stat(root) ?? fail Failed { why: "there is no folder ${w.dir}" }).kind is .Dir) { fail Failed { why: "${w.dir} is not a folder" } }
     let _ = think_word(w.think)?
     let again = !w.resume.is_empty()
-    let name = if again { meant(root, w.resume)? } else { match std.sys.Env.var("AGENT_SESSION_ID") { .Some(id) => "${new_name()}-$id", .None => new_name() } }
+    let asked_for = if again { meant(root, w.resume)? } else { "" }
+    let gone = again && !kept_of(asked_for)?.moved.is_empty()
+    let name = if gone { fork(asked_for)? } else if again { asked_for.clone() } else { match std.sys.Env.var("AGENT_SESSION_ID") { .Some(id) => "${new_name()}-$id", .None => new_name() } }
     let kept = if again { kept_of(name)? } else { Kept { root: root.clone(), network: w.network, engine: w.engine, model: w.model.clone(), url: w.url.clone() } }
     kept.network = w.network
     if !w.model.is_empty() { kept.model = w.model.clone() }
@@ -344,6 +348,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     line.full = full.clone()
     line.full.thoughts = v.thoughts
     line.vim = t.set.yes("chat", "vim")
+    line.soft = !t.set.on_or("", "showHardwareCursor", true)
     line.yanks_out = t.set.yes("tui", "vimYankToClipboard")
     for c in ext_named(t.mind.desk, "shortcuts") {
         let chord = c.as_str() ?? continue
@@ -700,9 +705,9 @@ pub fn Talk.follow(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std
     // `goal.continuation_modes`: where a goal goes on by itself.
     let modes: Vec<str> = match t.set.value("goal", "continuation_modes") { .Some(_) => t.set.list("goal", "continuation_modes"), .None => ["interactive"] }
     let goes = modes.contains(if v.wire is .None { "interactive" } else { "rpc" })
-    while !t.goal.is_empty() && !t.goal_held && !t.broke && goes {
-        if t.goal_spent() { v.say("${DIM}the goal's budget of ${t.goal_budget} tokens is spent; /goal budget N and /goal resume go on$OFF\n")?; break }
+    while !t.goal.is_empty() && !t.goal_paused && !t.broke {
         round += 1
+        if t.goal_spent() && !v.last.contains("GOAL REACHED") { t.goal_paused = true; t.ext_goal()?; v.say("${DIM}the goal's budget of ${t.goal_limit} tokens is spent; /goal budget N gives it more, /goal resume goes on$OFF\n")?; break }
         if round > 50 { v.say("${DIM}50 rounds and no end; /goal starts again$OFF\n")?; t.goal = ""; t.ext_goal()?; return }
         let claimed = v.last.contains("GOAL REACHED")
         let why: str = "You have not said GOAL REACHED. Go on, or say what stops you."
@@ -712,6 +717,7 @@ pub fn Talk.follow(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std
             if ran.code == 0 { t.goal = ""; t.ext_goal()?; v.say("${GREEN}✓$OFF goal reached: ${plain(t.proof)}\n")?; return }
             why = "The goal is not reached: `${t.proof}` ends with [exit ${ran.code}]\n${t.shop.shown(ran.text, 8_000)?}"
         }
+        if !goes { break }
         t.turn(why, mut v)?
     }
     t.room_after(mut v)?

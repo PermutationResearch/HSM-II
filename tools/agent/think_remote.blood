@@ -126,7 +126,7 @@ priv fn Mind.seal_streamed(m: Mind, c: Choice, head: [str]) -> str needs { Machi
 @derive(std.Json)
 priv struct Ahead { upto: u64 = 0, mark: str = "", model: str = "" }
 
-priv fn mark_of(messages: [str]) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.text.join([x.clone() for x in messages], "\n")))) }
+fn mark_of(messages: [str]) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.text.join([x.clone() for x in messages], "\n")))) }
 
 /// `compaction.async_enabled`: close to the threshold the maker's summary is
 /// asked for beside the talk, to be there when the threshold is reached.

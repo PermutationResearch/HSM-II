@@ -3,11 +3,15 @@ namespace agent
 // `archive.enabled`: `archive` in eval cells, to read what was asked before:
 // prompts, projects, past chats and their recaps. It changes nothing.
 
-/// Keeps what a recap said, beside its chat.
-pub fn start_keep_recap(desk: str, said: str) needs { Machine } {
+/// With `archive.enabled`, keeps what a recap said beside its chat, for its
+/// owner alone and with secrets hidden. It goes when the chat is deleted, or
+/// when `gc` archives it.
+pub fn start_keep_recap(desk: str, root: str, said: str) needs { Machine } {
+    if !knob_on(root, "archive", "enabled", false) { return }
     let file = std.path.join(desk, "recaps.txt")
     let had = std.sys.Fs.read_text(file) ?? ""
-    let _ = try std.sys.Fs.write_atomic(file, "$had${std.text.replace(said, "\n", " ")}\n")
+    let line = std.text.replace(hidden(veil_of(root).hide(said)), "\n", " ")
+    let _ = try write_secret(file, std.bytes.of_str("$had$line\n"))
 }
 
 pub fn Shop.start_archived(s: Shop) -> bool needs { std.sys.Fs, std.sys.Env } {

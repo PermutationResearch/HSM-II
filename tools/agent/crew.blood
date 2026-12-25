@@ -124,7 +124,7 @@ priv fn plain_name(name: str) -> bool {
 }
 
 @derive(std.Json)
-priv struct Task { steps: Vec<str> = [], output_schema: std.json.Value = .Null, what: str = "", name: str = "", kind: str = "", model: str = "", write: Option<bool> = .None, hold: bool = false, effort: str = "", forced: str = "", mode: str = "", tools: Vec<str> = [] }
+priv struct Task { steps: Vec<str> = [], output_schema: std.json.Value = .Null, what: str = "", name: str = "", kind: str = "", model: str = "", write: Option<bool> = .None, hold: bool = false, effort: str = "", forced: str = "", mode: str = "", tools: Vec<str> = [], wake: str = "", space: str = "" }
 @derive(std.Json)
 priv struct CrewCall { action: str = "start", tasks: Vec<Task> = [], name: str = "", text: str = "", background: bool = false, seconds: u64 = 1_800 }
 
@@ -211,7 +211,7 @@ pub fn Shop.crew_busy(s: Shop) -> u64 needs { Machine } {
 priv fn Shop.post_to(s: Shop, name: str, texts: [str]) needs { Machine } fails { Failed } {
     let folder = std.path.join(s.crew_folder(), name)
     try {
-        for x in ["told", "merged"] { if std.sys.Fs.exists(std.path.join(folder, x))? { std.sys.Fs.remove(std.path.join(folder, x))? } }
+        for x in ["told", "merged", "group"] { if std.sys.Fs.exists(std.path.join(folder, x))? { std.sys.Fs.remove(std.path.join(folder, x))? } }
         for k in 0..texts.len() { std.sys.Fs.write_atomic(std.path.join(folder, "mail-${std.sys.Clock.wall().ns}-$k"), texts[k])? }
         let pool = by_kind(s.root, "agent_account_pools", hand_in(folder)?.kind)
         // `env` sets what the helper, and what it starts, may sign in with.
@@ -274,6 +274,12 @@ priv fn Shop.hire(s: Shop, t: Task, share: f64) -> str needs { Machine } fails {
     let hinted = if tasks.effort { tasks.effort_of(t.effort) } else { "" }
     let parent = s.helpers.think.clone()
     let asked = if !hinted.is_empty() { hinted } else if !level.is_empty() { level } else { parent.clone() }
+    // Where effort is judged, by the task, the call says how open it is.
+    if hinted.is_empty() && (asked == "auto" || level.is_empty() && knob_word(s.root, "chat", "think", "") == "auto") {
+        let judge = Mind { engine, model: model.clone(), url: s.helpers.url.clone(), rules: "", desk: s.desk(), me: s.helpers.me.clone(), how: ways_at(s.root) }
+        let judged = judge.judged_effort(if std.text.trim(t.space).is_empty() { t.what.clone() } else { t.space.clone() })
+        if !judged.is_empty() { asked = judged } else if asked == "auto" { asked = "" }
+    }
     let top = model_ceiling(s.root, model, tasks.max_effort)
     let ceiling = if tasks.capped { lowered(top, [parent]) } else { top }
 
@@ -334,6 +340,9 @@ priv fn Shop.crew_start(s: Shop, tasks: [Task], background: bool, seconds: u64) 
         match got { .Ok(x) => names.push(x), .Err(e) => { for x in names { s.dismiss(x) }; fail e } }
         if n > 1 && names.len() == 1 && run_setting(s.root, "task", "prompt_cache_fanout") is .Some(v) && (v.as_bool() ?? false) { s.first_word(names[0]) }
     }
+    // Those with `wake: all` are waited for together.
+    let group = std.sys.Clock.wall().ns
+    for k in 0..n { if tasks[k].wake == "all" { let _ = try std.sys.Fs.write_atomic(std.path.join(s.crew_folder(), "${names[k]}/group"), "$group") } }
     if background { return "at work: ${std.text.join(names, ", ")}. `wait` gets their answers" }
     s.crew_wait(names, seconds)?
 }
@@ -347,7 +356,11 @@ pub fn Shop.tool_task(s: Shop, input: str) -> str needs { Machine } fails { Fail
     let context = text_at(v, "context")
     let kinds = knows_of(s.root).kinds()
     let tasks: Vec<Task> = []
-    for item in items { tasks.push(s.tool_task_item(kinds, context, item)?) }
+    for item in items {
+        let task = s.tool_task_item(kinds, context, item)?
+        if task.wake.is_empty() { task.wake = text_at(v, "wake") }
+        tasks.push(task)
+    }
     s.crew_start(tasks, !(dig(v, ["wait"]).as_bool() ?? false), 1_800)?
 }
 
@@ -373,7 +386,9 @@ priv fn Shop.tool_task_item(s: Shop, kinds: [Kind], context: str, item: std.json
     let checked = (tasking(s.root).structured || !mode.is_empty()) && schema is .Object { .. }
     if !(schema is .Null) && !checked { full = "$full\n\nEnd your answer with JSON that fits this schema, and nothing after it: ${schema.encode()}" }
     if !steps.is_empty() { steps[0] = full.clone(); full = "" }
-    Task { steps, what: full, output_schema: if checked { schema.clone() } else { .Null }, name: text_at(item, "name"), kind, model: text_at(item, "model"), effort: text_at(item, "effort"), write: .Some(write || (dig(item, ["isolated"]).as_bool() ?? false)), mode, tools }
+    let wake = text_at(item, "wake")
+    if !one_of(["", "each", "all"], wake) { fail Failed { why: "wake is each or all" } }
+    Task { wake, space: text_at(item, "solutionSpace"), steps, what: full, output_schema: if checked { schema.clone() } else { .Null }, name: text_at(item, "name"), kind, model: text_at(item, "model"), effort: text_at(item, "effort"), write: .Some(write || (dig(item, ["isolated"]).as_bool() ?? false)), mode, tools }
 }
 
 priv fn tool_kind_writes(kinds: [Kind], name: str) -> bool {
@@ -382,8 +397,8 @@ priv fn tool_kind_writes(kinds: [Kind], name: str) -> bool {
 }
 
 priv fn tool_task_offer(most: u64, which: str) -> str {
-    let item = "\"name\":{\"type\":\"string\"},\"agent\":{\"type\":\"string\",\"description\":\"A kind of `crew`; none means a helper that can do all\"},\"task\":{\"type\":\"string\",\"description\":\"All it needs to know, and what is wanted\"},\"outputSchema\":{\"type\":\"object\"},\"schemaMode\":{\"type\":\"string\",\"enum\":[\"permissive\",\"strict\"]},\"isolated\":{\"type\":\"boolean\"}$which"
-    ",{\"name\":\"task\",\"description\":\"Start other agents, one for each item, at most $most at once, and go on; `wait` gets their answers. Each knows only `context` and its own `task`. Never give two of them the same file to change.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"context\",\"tasks\"],\"properties\":{\"context\":{\"type\":\"string\",\"description\":\"What all of them should know\"},\"tasks\":{\"type\":\"array\",\"maxItems\":$most,\"items\":{\"type\":\"object\",\"required\":[\"task\"],\"properties\":{$item}}}}}}"
+    let item = "\"name\":{\"type\":\"string\"},\"agent\":{\"type\":\"string\",\"description\":\"A kind of `crew`; none means a helper that can do all\"},\"task\":{\"type\":\"string\",\"description\":\"All it needs to know, and what is wanted\"},\"outputSchema\":{\"type\":\"object\"},\"solutionSpace\":{\"type\":\"string\",\"description\":\"How open the problem is: whether the fix is given, or what remains to be found\"},\"wake\":{\"type\":\"string\",\"enum\":[\"each\",\"all\"]},\"schemaMode\":{\"type\":\"string\",\"enum\":[\"permissive\",\"strict\"]},\"isolated\":{\"type\":\"boolean\"}$which"
+    ",{\"name\":\"task\",\"description\":\"Start other agents, one for each item, at most $most at once, and go on; `wait` gets their answers. Each knows only `context` and its own `task`. Never give two of them the same file to change.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"context\",\"tasks\"],\"properties\":{\"context\":{\"type\":\"string\",\"description\":\"What all of them should know\"},\"wake\":{\"type\":\"string\",\"enum\":[\"each\",\"all\"],\"description\":\"all: `wait` gives their answers together\"},\"tasks\":{\"type\":\"array\",\"maxItems\":$most,\"items\":{\"type\":\"object\",\"required\":[\"task\"],\"properties\":{$item}}}}}}"
 }
 
 pub fn Shop.crew(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
@@ -447,7 +462,7 @@ priv fn Shop.dismiss(s: Shop, name: str) needs { Machine } {
     while at_work(folder) && std.sys.Clock.wall().ns < until { std.sys.Clock.sleep(std.time.millis(20)) }
 }
 
-priv fn Shop.crew_wait(s: Shop, names: [str], seconds: u64) -> str needs { Machine } fails { Failed } {
+pub fn Shop.crew_wait(s: Shop, names: [str], seconds: u64) -> str needs { Machine } fails { Failed } {
     let us = Posix.parent()
     let until = std.sys.Clock.wall().ns + std.num.clamp(seconds, 1, 7_200).to_i64() * 1_000_000_000
     let late = false
@@ -753,6 +768,7 @@ pub fn Shop.launch_early(s: Shop, tool: str, args: str) needs { Machine } {
         let name: str = ""
         let word: str = ""
         if found is .Ok(t) {
+            if tool == "task" && t.wake.is_empty() { t.wake = text_at(head, "wake") }
             word = std.json.encode(t)
             let writes = t.write ?? (!t.kind.is_empty() && tool_kind_writes(kinds, t.kind))
             let rule: Result<str, Failed> = try s.ruled(tool, "{\"tasks\":[${so_far.1[k]}]}")

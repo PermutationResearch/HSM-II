@@ -12,6 +12,12 @@ pub fn token_for(url: str) -> str needs { Machine } fails { Failed } {
     if lent.is_empty() { renewed(url, 60)? } else { lent }
 }
 
+/// The token for an address, renewed now whether it has run out or not.
+pub fn token_fresh(url: str) -> str needs { Machine } fails { Failed } {
+    let lent = lent_token(url, true)?
+    if lent.is_empty() { renewed(url, std.i64.MAX)? } else { lent }
+}
+
 /// The same for one kept here, renewed if it runs out within so many seconds.
 /// Two at once would each spend the word that renews it.
 priv fn renewed(url: str, within: i64) -> str needs { Machine } fails { Failed } {

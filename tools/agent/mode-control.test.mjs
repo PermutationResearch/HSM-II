@@ -74,15 +74,17 @@ test("a goal with a budget stops when it is spent, and can be paused", async (t)
     [{ say: "a start" }],
     [
       [PROMPT, `/mode ${JSON.stringify(goal)}\r`],
+      ["", `/mode ${JSON.stringify({ mode: "goal", action: "pause" })}\r`, 1.5],
+      ["", `/mode ${JSON.stringify({ mode: "goal", action: "resume" })}\r`, 1.5],
       ["", "hello\r", 1.5],
       ["", "/goal show\r", 2],
-      ["", `/mode ${JSON.stringify({ mode: "goal", action: "pause" })}\r`, 1.5],
     ],
   );
   assert.equal(r.asked.length, 1, r.out);
   assert.match(r.out, /budget of 1 tokens is spent/);
-  assert.match(r.out, /goal: tidy up · \d+ tokens of 1/);
-  assert.match(r.out, /mode true paused/);
+  assert.match(r.out, /mode true paused[^]*mode true active/);
+  // Spent, it waits, as a paused one does.
+  assert.match(r.out, /goal \(paused\): tidy up · \d+ tokens of 1/);
 });
 
 test("a loop begun without a question repeats the next one typed", async (t) => {

@@ -161,10 +161,7 @@ test("one that needs more to have an address says what", async (t) => {
     ["cloudflare-ai-gateway", "CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_GATEWAY_ID"],
     ["cloudflare-workers-ai", "CLOUDFLARE_ACCOUNT_ID"],
     ["snowflake", "SNOWFLAKE_ACCOUNT"],
-    ["helmcode", "HELMCODE_BASE_URL"],
     ["arkanecloud", "ARKANECLOUD_BASE_URL"],
-    ["yolo-auto", "YOLO_AUTO_BASE_URL"],
-    ["wafer-serverless", "WAFER_SERVERLESS_BASE_URL"],
   ]) {
     const r = await h.ask(`${name}/x`);
     assert.match(r.err, new RegExp(`set ${needs} to use ${name}`), r.err);

@@ -5,7 +5,7 @@ namespace agent
 ///
 /// `{NAME}` in an address is filled from that variable. The last column names a
 /// variable that puts another address in its place.
-priv const MAKERS: [(str, str, Tongue, str, str); 90] = [
+priv const MAKERS: [(str, str, Tongue, str, str); 91] = [
     ("anthropic", "https://api.anthropic.com/v1", .Claude, "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"),
     ("openai", "https://api.openai.com/v1", .Replies, "OPENAI_API_KEY", "OPENAI_BASE_URL"),
     ("google", "https://generativelanguage.googleapis.com/v1beta", .Gemini, "GEMINI_API_KEY", ""),
@@ -18,6 +18,7 @@ priv const MAKERS: [(str, str, Tongue, str, str); 90] = [
     ("xai-oauth", "https://api.x.ai/v1", .Chat, "XAI_OAUTH_TOKEN,XAI_API_KEY", ""),
     ("together", "https://api.together.xyz/v1", .Chat, "TOGETHER_API_KEY", ""),
     ("fireworks", "https://api.fireworks.ai/inference/v1", .Chat, "FIREWORKS_API_KEY", ""),
+    ("fireworks-nexus", "https://api.fireworks.ai/inference/v1", .Chat, "FIREWORKS_NEXUS_API_KEY", ""),
     ("firepass", "https://api.fireworks.ai/inference/v1", .Chat, "FIREPASS_API_KEY", ""),
     ("cerebras", "https://api.cerebras.ai/v1", .Chat, "CEREBRAS_API_KEY", ""),
     ("moonshot", "https://api.moonshot.ai/v1", .Chat, "MOONSHOT_API_KEY", ""),
@@ -59,7 +60,7 @@ priv const MAKERS: [(str, str, Tongue, str, str); 90] = [
     ("coreweave", "https://api.inference.wandb.ai/v1", .Chat, "COREWEAVE_API_KEY,WANDB_API_KEY", ""),
     ("deepinfra", "https://api.deepinfra.com/v1/openai", .Chat, "DEEPINFRA_API_KEY", ""),
     ("gmi-cloud", "https://api.gmi-serving.com/v1", .Chat, "GMI_API_KEY", ""),
-    ("helmcode", "", .Chat, "HELMCODE_API_KEY", "HELMCODE_BASE_URL"),
+    ("helmcode", "https://api.helmcode.com/v1", .Chat, "HELMCODE_API_KEY", "HELMCODE_BASE_URL"),
     ("huggingface", "https://router.huggingface.co/v1", .Chat, "HUGGINGFACE_HUB_TOKEN,HF_TOKEN", ""),
     ("inception", "https://api.inceptionlabs.ai/v1", .Chat, "INCEPTION_API_KEY", ""),
     ("litellm", "http://localhost:4000/v1", .Chat, "LITELLM_API_KEY", "LITELLM_BASE_URL"),
@@ -85,12 +86,12 @@ priv const MAKERS: [(str, str, Tongue, str, str); 90] = [
     ("synthetic", "https://api.synthetic.new/openai/v1", .Chat, "SYNTHETIC_API_KEY", ""),
     ("umans", "https://api.code.umans.ai/v1", .Chat, "UMANS_AI_CODING_PLAN_API_KEY", ""),
     ("venice", "https://api.venice.ai/api/v1", .Chat, "VENICE_API_KEY", ""),
-    ("wafer-serverless", "", .Chat, "WAFER_SERVERLESS_API_KEY", "WAFER_SERVERLESS_BASE_URL"),
+    ("wafer-serverless", "https://pass.wafer.ai/v1", .Chat, "WAFER_SERVERLESS_API_KEY", "WAFER_SERVERLESS_BASE_URL"),
     ("xiaomi", "https://api.xiaomimimo.com/v1", .Chat, "XIAOMI_API_KEY", ""),
     ("xiaomi-token-plan-ams", "https://token-plan-ams.xiaomimimo.com/v1", .Chat, "XIAOMI_TOKEN_PLAN_AMS_API_KEY", ""),
     ("xiaomi-token-plan-cn", "https://token-plan-cn.xiaomimimo.com/v1", .Chat, "XIAOMI_TOKEN_PLAN_CN_API_KEY", ""),
     ("xiaomi-token-plan-sgp", "https://token-plan-sgp.xiaomimimo.com/v1", .Chat, "XIAOMI_TOKEN_PLAN_SGP_API_KEY", ""),
-    ("yolo-auto", "", .Chat, "YOLO_AUTO_API_KEY", "YOLO_AUTO_BASE_URL"),
+    ("yolo-auto", "https://yolo-auto.com/v1", .Chat, "YOLO_AUTO_API_KEY", "YOLO_AUTO_BASE_URL"),
     ("ollama", "http://127.0.0.1:11434/v1", .Chat, "OLLAMA_API_KEY", "OLLAMA_BASE_URL"),
     ("lmstudio", "http://127.0.0.1:1234/v1", .Chat, "LM_STUDIO_API_KEY", "LM_STUDIO_BASE_URL"),
     ("llamacpp", "http://127.0.0.1:8080/v1", .Chat, "LLAMA_CPP_API_KEY", "LLAMA_CPP_BASE_URL"),

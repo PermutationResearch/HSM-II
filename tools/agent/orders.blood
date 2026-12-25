@@ -149,8 +149,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
                 v.say("${DIM}/back NUMBER copies the chat from before that question. Files stay as they are.$OFF\n")?
                 return .Stay
             }
-            let name = try { chat_before(t.name, std.num.parse_u64(rest) ?? 0)? } catch { Failed { why } => fail Failed { why }, std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" } }
-            return .Go { way: Way { name } }
+            return .Go { way: t.go_before(rest, mut v)? }
         },
         "/title" | "/rename" | "/name" => { if rest.is_empty() { v.say("${plain(title_of(t.name))}\n")? } else { t.kept.title = one_line(rest, 80); t.kept.named = false; t.settle()?; tell("clear", "", false); Addons.note("bar_sent", "") } },
         "/pin" => { t.kept.pinned = !t.kept.pinned; t.settle()?; v.say("$DIM${if t.kept.pinned { "pinned" } else { "no longer pinned" }}$OFF\n")? },
@@ -288,12 +287,9 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
         },
         "/goal" => {
             if !memory_yes(t.set, "goal", "enabled") { fail Failed { why: "goals are turned off (goal.enabled)" } }
-            if t.goal_order(rest, mut v)? { return .Stay }
+            let .Some(rest) = t.goal_words(rest, mut v)? else { return .Stay }
             let at = std.text.find(rest, " -- ") ?? rest.len()
             t.goal = std.text.trim(rest[0..at])
-            if t.goal.starts_with("set ") { t.goal = std.text.trim(t.goal[4..t.goal.len()]) }
-            t.goal_held = false
-            t.goal_from = t.tokens().0 + t.tokens().1
             t.proof = if at < rest.len() { std.text.trim(rest[at + 4..rest.len()]) } else { "" }
             t.ext_goal()?
             t.turn("Work until this is reached, without asking: ${t.goal}\n\nWhen it is, and you have checked it, end with the words GOAL REACHED.${if t.proof.is_empty() { "" } else { " Then this must succeed: ${t.proof}" }}", mut v)?

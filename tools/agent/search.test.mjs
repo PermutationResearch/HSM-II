@@ -381,6 +381,21 @@ test("OpenAI: cached pages only when asked for, and no answer without a search",
   assert.equal(l.got[0].body.tools[0].external_web_access, false);
 });
 
+test("--model picks the model of a provider that answers with one", async (t) => {
+  const l = await lab(t);
+  const keys = { ANTHROPIC_SEARCH_API_KEY: "a", PERPLEXITY_API_KEY: "p", BRAVE_API_KEY: "b" };
+  for (const [words, model] of [
+    [["--model", "anthropic/claude-other"], "claude-other"],
+    [["--provider", "perplexity", "--model", "sonar-x"], "sonar-x"],
+  ]) {
+    assert.equal((await l.search(words, keys)).code, 0);
+    assert.equal(l.got.at(-1).body.model, model);
+  }
+  const no = await l.search(["--provider", "brave", "--model", "x"], keys);
+  assert.notEqual(no.code, 0);
+  assert.match(no.err, /only the anthropic and perplexity/);
+});
+
 test("--recency reaches the provider, and an unknown one is refused", async (t) => {
   const l = await lab(t);
   const r = await l.search(["--provider", "brave", "--recency", "week"], { BRAVE_API_KEY: "k" });

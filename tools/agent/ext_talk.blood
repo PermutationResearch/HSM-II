@@ -77,12 +77,10 @@ priv fn Talk.ext_mode(mut t: Talk, request: std.json.Value, mut v: View) needs {
         "goal" => {
             let action = text_at(request, "action")
             if action == "pause" || action == "resume" {
-                t.goal_held = action == "pause"
+                t.goal_paused = action == "pause"
             } else {
                 t.goal = if enter { one_line(text_at(request, "objective"), 2_000) } else { "" }
-                t.goal_from = t.tokens().0 + t.tokens().1
-                t.goal_held = false
-                t.goal_budget = dig(request, ["tokenBudget"]).as_u64() ?? 0
+                t.goal_begins(dig(request, ["tokenBudget"]).as_u64() ?? 0)
                 t.proof = ""
             }
             t.ext_goal()?
@@ -103,7 +101,7 @@ pub fn Talk.ext_stays(t: Talk, v: View) -> bool needs { Machine, std.sys.Stdio }
 
 /// The modes a chat can be in, as omp's `sessionModes` names them.
 pub fn Talk.ext_modes(t: Talk) -> str {
-    "{\"plan\":\"${if t.shop.looking { "active" } else { "inactive" }}\",\"vibe\":\"${if t.directing() { "active" } else { "inactive" }}\",\"goal\":\"${if t.goal.is_empty() { "inactive" } else if t.goal_held { "paused" } else { "active" }}\",\"loop\":\"${if t.rounds > 0 { "active" } else { "inactive" }}\"}"
+    "{\"plan\":\"${if t.shop.looking { "active" } else { "inactive" }}\",\"vibe\":\"${if t.directing() { "active" } else { "inactive" }}\",\"goal\":\"${if t.goal.is_empty() { "inactive" } else if t.goal_paused { "paused" } else { "active" }}\",\"loop\":\"${if t.rounds > 0 { "active" } else { "inactive" }}\"}"
 }
 
 /// Tells of a mode or goal that a command changed.

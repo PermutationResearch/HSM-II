@@ -82,6 +82,36 @@ test("tui.vimStartMode starts in normal mode, and the command begun is shown", a
   assert.equal(r.code, 0, r.err + r.out);
 });
 
+test("tui.vimStartMode holds in a question's text box, and not in a list of choices", async (t) => {
+  const l = await lab(t, [{ calls: [["ask", { question: "Say what?" }]] }, { say: "fine" }]);
+  config(l, { chat: { vim: true }, tui: { vimStartMode: "normal" } });
+  const r = await l.type([
+    ["NORMAL", "igo\r"],
+    // In Normal mode `i` is a command, so only what follows it is typed.
+    ["Say what?", "iplenty\r", 0.5],
+    ["fine", "\x04", 1],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  const said = l.asked[1].body.messages.filter((m) => m.role === "tool")[0].content;
+  assert.match(said, /plenty/);
+  assert.doesNotMatch(said, /iplenty/);
+});
+
+test("showHardwareCursor off hides the terminal's cursor and draws one", async (t) => {
+  const l = await lab(t, []);
+  config(l, { showHardwareCursor: false });
+  const r = await l.type([
+    [PROMPT, "word"],
+    ["word", "\x1b[D", 0.3],
+    ["", "\x05\x15", 0.3],
+    ["", "\x04", 0.8],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.ok(r.out.includes(`wor${ESC}[7md${ESC}[27m`), "the letter under the cursor is inverted");
+  assert.ok(r.out.includes(`${ESC}[?25l`));
+  assert.ok(r.out.lastIndexOf(`${ESC}[?25h`) > r.out.lastIndexOf(`${ESC}[?25l`));
+});
+
 test("tui.vimYankToClipboard copies what Vim yanks", async (t) => {
   const l = await lab(t, []);
   config(l, { chat: { vim: true }, tui: { vimYankToClipboard: true } });

@@ -1,0 +1,15 @@
+namespace agent
+
+// `search --model`: which model the provider that answers with one is to use.
+
+/// The provider named before the model, if it takes one, and the model.
+pub fn start_search_model(provider: str) -> (str, str) needs { std.sys.Env } fails { Failed } {
+    let given = std.sys.Env.var("AGENT_SEARCH_MODEL") ?? ""
+    if given.is_empty() { return (provider.clone(), "") }
+    let cut = std.text.find(given, "/") ?? given.len()
+    let front = given[0..cut].clone()
+    let named = cut < given.len() && one_of(["anthropic", "perplexity"], front)
+    let who: str = if provider.is_empty() && named { front } else { provider.clone() }
+    if !one_of(["anthropic", "perplexity"], who) { fail Failed { why: "--model: only the anthropic and perplexity search providers answer with a model; name one as provider/model, or with --provider" } }
+    (who, if named { given[cut + 1..given.len()].clone() } else { given.clone() })
+}

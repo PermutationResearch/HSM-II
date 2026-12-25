@@ -1,0 +1,61 @@
+namespace agent
+
+// `providers.tinyModelDevice` and `providers.tinyModelDtype`, for the small jobs
+// (titles, captions, words to be spoken) whose model Ollama runs: the device is
+// its `num_gpu`, and the number type is part of the model's tag.
+
+/// The setting, or the variable that overrides it.
+priv fn start_tiny_word(variable: str, key: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let over = std.sys.Env.var(variable) ?? ""
+    if over.is_empty() { knob_word(".", "providers", key, "default") } else { over }
+}
+
+/// What a tag of Ollama ends in for a number type.
+priv fn start_tiny_tags(dtype: str) -> Vec<str> {
+    match dtype { "q4" => ["q4_K_M", "q4_0"], "q8" => ["q8_0"], "int8" => ["q8_0"], "fp16" => ["fp16"], "q2" => ["q2_K"], _ => [] }
+}
+
+/// The model of `name` that has this number type, among those Ollama holds.
+priv fn start_tiny_typed(base: str, name: str, dtype: str) -> str needs { Machine } fails { Failed } {
+    let ends = start_tiny_tags(dtype)
+    if ends.is_empty() { fail Failed { why: "providers.tinyModelDtype: Ollama has no $dtype models; it takes q2, q4, q8, int8 or fp16" } }
+    let full: str = if name.contains(":") { name.clone() } else { "$name:latest" }
+    let held = far_json("$base/api/tags", "GET", "", "", 5)?
+    for m in parts_of(dig(held, ["models"])) {
+        let have = text_at(m, "name")
+        for end in ends {
+            if have == "$full-$end" || !name.contains(":") && have == "$name:$end" || have == full && full.ends_with("-$end") { return have }
+        }
+    }
+    fail Failed { why: "providers.tinyModelDtype: Ollama holds no $dtype form of $name; `ollama pull` one, such as $full-${ends[0]}" }
+}
+
+/// An answer of a small job's model, not shown as it comes.
+pub fn Mind.start_tiny_answer(m: Mind, prompt: str, v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let device = start_tiny_word("PI_TINY_DEVICE", "tinyModelDevice")
+    let dtype = start_tiny_word("PI_TINY_DTYPE", "tinyModelDtype")
+    let quiet = v.hushed()
+    if device == "default" && dtype == "default" { return m.aside_answer([], prompt, mut quiet)? }
+    let c = m.choice()?
+    if maker_named(c.place.name) != "ollama" { return m.aside_answer([], prompt, mut quiet)? }
+    let asked = try start_tiny_asked(c, device, dtype, prompt)
+    // The jobs go on without an answer, so say here why there is none.
+    if asked is .Err(e) { v.say("$DIM${plain(e.why)}$OFF\n")? }
+    asked?
+}
+
+priv fn start_tiny_asked(c: Choice, device: str, dtype: str, prompt: str) -> str needs { Machine } fails { Failed } {
+    let base = std.text.trim_matches(c.place.url, "/").clone()
+    if base.ends_with("/v1") { base = base[0..base.len() - 3].clone() }
+    let options: str = match device {
+        "default" | "auto" => "{}",
+        "cpu" => "{\"num_gpu\":0}",
+        // More layers than any model has: all of them.
+        "gpu" => "{\"num_gpu\":999}",
+        _ => fail Failed { why: "providers.tinyModelDevice: through Ollama it is cpu, gpu or auto, not $device" },
+    }
+    let model: str = if dtype == "default" || dtype == "auto" { c.model.clone() } else { start_tiny_typed(base, c.model, dtype)? }
+    let body = "{\"model\":${std.json.encode(model)},\"stream\":false,\"options\":$options,\"messages\":[{\"role\":\"user\",\"content\":${std.json.encode(prompt)}}]}"
+    let got = far_json("$base/api/chat", "POST", body, "", 60)?
+    text_at(dig(got, ["message"]), "content")
+}

@@ -56,10 +56,13 @@ priv fn guide(path: str, within: str, title: str, deep: u64, mut seen: Vec<str>,
 }
 
 /// All instructions that hold here: the person's own, then the project's.
-pub fn Knows.guides(k: Knows) -> str needs { std.sys.Fs, std.sys.Env } {
-    if !run_allows(k.root, "contextFiles", "enabled") { return "" }
+pub fn Knows.guides(k: Knows) -> str needs { std.sys.Fs, std.sys.Env } { k.guided().0 }
+
+/// The same, and the files they were read from.
+pub fn Knows.guided(k: Knows) -> (str, Vec<str>) needs { std.sys.Fs, std.sys.Env } {
     let out: str = ""
     let seen: Vec<str> = []
+    if !run_allows(k.root, "contextFiles", "enabled") { return (out, seen) }
     guide(std.path.join(k.ours, "AGENTS.md"), k.ours, "The person's own rules", 0, mut seen, mut out)
     if seen.is_empty() { guide(std.path.join(k.home, ".claude/CLAUDE.md"), std.path.join(k.home, ".claude"), "The person's own rules", 0, mut seen, mut out) }
     // A folder inside a project also follows what stands above it.
@@ -73,7 +76,7 @@ pub fn Knows.guides(k: Knows) -> str needs { std.sys.Fs, std.sys.Env } {
         i -= 1
         for name in ["AGENTS.md", "CLAUDE.md", ".agent/AGENTS.md"] { guide(std.path.join(above[i], name), top, "The project's own rules", 0, mut seen, mut out) }
     }
-    for p in packs(k.root) { pack_guides(p, mut out) }
+    for p in packs(k.root) { pack_guides(k.root, p, mut out) }
     for extra in run_words(k.root, "contextFiles", "extra") {
         let path = if extra.starts_with("~/") { let rest = extra[2..extra.len()].clone(); std.path.join(k.home, rest) } else if extra.starts_with("/") { extra.clone() } else { std.path.join(k.root, extra) }
         guide(path, std.path.parent(path) ?? k.root, "Rules the person added", 0, mut seen, mut out)
@@ -81,14 +84,14 @@ pub fn Knows.guides(k: Knows) -> str needs { std.sys.Fs, std.sys.Env } {
     let deeper = k.deeper(k.root, 0)
     if !deeper.is_empty() { out.push("\n\nThese folders have rules of their own. Read the file before you change anything beside or below it:\n") }
     for d in deeper { out.push("\n- ${d[k.root.len() + 1..d.len()]}") }
-    out
+    (out, seen)
 }
 
 /// The rules of a pack: one that always holds is given whole; the others are
 /// named, with what they are about, to be read when they fit.
-priv fn pack_guides(pack: str, mut out: str) needs { std.sys.Fs, std.sys.Env } {
+priv fn pack_guides(root: str, pack: str, mut out: str) needs { std.sys.Fs, std.sys.Env } {
     let listed: str = ""
-    for f in pack_rules(pack) {
+    for f in pack_rules(root, pack) {
         let text = std.sys.Fs.read_text(f) ?? continue
         if !rule_for_agent(text) { continue }
         // One with a `condition` is said when it is broken, and not before.
@@ -193,7 +196,7 @@ pub fn rule_file(path: str) -> Option<Watch> needs { std.sys.Fs } {
 pub fn pack_watches(root: str) -> Vec<Watch> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<Watch> = []
     for pack in packs(root) {
-        for f in pack_rules(pack) {
+        for f in pack_rules(root, pack) {
             let text = std.sys.Fs.read_text(f) ?? continue
             let when = std.text.trim_matches(head_value(text, "condition"), "'")
             // Between double quotes a backslash is written twice.
@@ -307,7 +310,7 @@ pub fn Knows.sayings(k: Knows) -> Vec<Saying> needs { std.sys.Fs, std.sys.Env } 
         folders.push(std.path.join(k.root, "$h/commands"))
     }
     folders.push(std.path.join(k.ours, "commands"))
-    for p in packs(k.root) { folders.push(std.path.join(p, "commands")); for f in pack_sayings(p) { folders.push(f.clone()) } }
+    for p in packs(k.root) { folders.push(std.path.join(p, "commands")); for f in pack_sayings(k.root, p) { folders.push(f.clone()) } }
     for h in HOLDERS { folders.push(std.path.join(k.home, "$h/commands")) }
     for f in folders { sayings_in(f, "", mut out) }
     out
@@ -335,6 +338,8 @@ priv fn sayings_in(folder: str, before: str, mut out: Vec<Saying>) needs { std.s
     }
 }
 
+pub fn Saying.body(s: Saying) -> str { s.text.clone() }
+
 /// The question with the words the person gave put in.
 pub fn Saying.with(s: Saying, given: str) -> str {
     let words = [w.clone() for w in std.text.split(given, " ") if !w.is_empty()]
@@ -355,7 +360,7 @@ pub fn Saying.with(s: Saying, given: str) -> str {
 /// talk to, or what runs without asking: anyone can write a project.
 pub struct Settings { priv own: std.json.Value, priv profile: std.json.Value, priv project: std.json.Value, priv over: std.json.Value = .Null, priv run: std.json.Value = .Null }
 
-priv const OMP_DEFAULTS: str = "{\"chat\":{\"think\":\"high\",\"expand_thinking\":false,\"prose_only_thinking\":true,\"inline_tool_descriptors\":\"auto\",\"interrupt_mode\":\"immediate\",\"autocompleteMaxVisible\":10},\"ttsr\":{\"builtin_rules\":true},\"judgment\":{\"attempt_timeout_ms\":3000},\"features\":{\"unexpected_stop_detection\":\"on\"},\"todo\":{\"reminders\":true},\"sampling\":{\"text_verbosity\":\"low\"},\"memory\":{\"kind\":\"off\"},\"task\":{\"isolation_enabled\":false,\"enable_lsp\":false,\"speculative_launch\":true,\"completion_probe\":true,\"cross_instance\":true},\"cache\":{\"warm\":true},\"compaction\":{\"auto_continue\":true,\"async_enabled\":true,\"method_order\":[\"remote\",\"snapcompact\",\"handoff\",\"spotlight\",\"shake\",\"smolscan\",\"soft\"]},\"recap\":{\"enabled\":true},\"tui\":{\"colorfulMarkdown\":true,\"codeFrame\":false,\"titleSpinner\":\"centered\",\"reactions\":true,\"wheelLines\":0,\"resizeScrollback\":\"rebuild\"},\"statusLine\":{\"compactThinkingLevel\":true,\"contextLine\":\"embedded\",\"sessionAccent\":true},\"display\":{\"shimmer\":\"classic\",\"smoothStreaming\":true,\"pinnedAgents\":\"collapsed\",\"shellVisualization\":true,\"collapseCompacted\":true},\"branch_summary\":{\"enabled\":false},\"title\":{\"icons\":\"nf+emoji\"},\"browser\":{\"cmux\":true},\"mcp\":{\"namespaceThreshold\":12},\"advisor\":{\"sync_backlog\":\"off\"},\"computer\":{\"max_width\":3840,\"max_height\":2400},\"composer\":{\"predictions\":true,\"shape\":\"band\"}}"
+priv const OMP_DEFAULTS: str = "{\"chat\":{\"think\":\"high\",\"expand_thinking\":false,\"prose_only_thinking\":true,\"inline_tool_descriptors\":\"auto\",\"interrupt_mode\":\"immediate\",\"autocompleteMaxVisible\":10},\"ttsr\":{\"builtin_rules\":true},\"judgment\":{\"attempt_timeout_ms\":3000},\"features\":{\"unexpected_stop_detection\":\"on\"},\"todo\":{\"reminders\":true},\"sampling\":{\"text_verbosity\":\"low\"},\"memory\":{\"kind\":\"off\"},\"task\":{\"isolation_enabled\":false,\"enable_lsp\":false,\"speculative_launch\":true,\"completion_probe\":true,\"cross_instance\":true},\"cache\":{\"warm\":true},\"compaction\":{\"auto_continue\":true,\"async_enabled\":true,\"method_order\":[\"remote\",\"snapcompact\",\"handoff\",\"spotlight\",\"shake\",\"smolscan\",\"soft\"]},\"recap\":{\"enabled\":true},\"tui\":{\"colorfulMarkdown\":true,\"codeFrame\":false,\"titleSpinner\":\"centered\",\"reactions\":true,\"wheelLines\":0,\"resizeScrollback\":\"rebuild\"},\"statusLine\":{\"compactThinkingLevel\":true,\"contextLine\":\"embedded\",\"sessionAccent\":true},\"display\":{\"shimmer\":\"classic\",\"smoothStreaming\":true,\"pinnedAgents\":\"collapsed\",\"shellVisualization\":true,\"collapseCompacted\":true},\"branch_summary\":{\"enabled\":false},\"title\":{\"icons\":\"nf+emoji\"},\"browser\":{\"cmux\":true},\"mcp\":{\"namespaceThreshold\":12},\"advisor\":{\"sync_backlog\":\"off\"},\"computer\":{\"max_width\":3840,\"max_height\":2400},\"composer\":{\"predictions\":true,\"shape\":\"band\"},\"archive\":{\"enabled\":true}}"
 
 priv const PROJECT_MAY: [str; 6] = ["think", "context", "todo", "titles", "check", "tidy"]
 

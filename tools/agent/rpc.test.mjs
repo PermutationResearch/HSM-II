@@ -473,7 +473,7 @@ test("goals, handoff, the lease, sign-out and the rest", async (t) => {
   await c.wait((f) => f.type === "ready");
   assert.deepEqual(await c.data("goal", { op: "get" }), { goal: null });
   assert.equal(
-    (await c.call("goal", { op: "create", objective: "x", token_budget: 5 })).success,
+    (await c.call("goal", { op: "create", objective: "x", token_budget: 0 })).success,
     false,
   );
   assert.equal((await c.call("goal", { op: "pause" })).success, false);
@@ -494,5 +494,80 @@ test("goals, handoff, the lease, sign-out and the rest", async (t) => {
   assert.equal(moved.editorText, "hello");
   const { accounts } = await c.data("get_logout_accounts", { providerId: "deepseek" });
   assert.equal(accounts[0].type, "api_key");
+  assert.equal(await c.close(), 0, c.errors());
+});
+
+test("a goal has omp's token budget, and is paused and resumed", async (t) => {
+  const l = await lab(t, [{ say: "a start" }, { say: "more" }, { say: "GOAL REACHED" }]);
+  // omp works on toward a goal without being asked only in its own chat, unless told so.
+  const always = { continuation_modes: ["interactive", "rpc"] };
+  mkdirSync(join(l.root, "config"), { recursive: true });
+  writeFileSync(join(l.root, "config", "config.json"), JSON.stringify({ goal: always }));
+  const c = rpc(t, l);
+  await c.wait((f) => f.type === "ready");
+  await c.data("goal", { op: "create", objective: "tidy up", token_budget: 1 });
+  const until = async (want) => {
+    for (let k = 0; k < 100; k += 1) {
+      const { goal } = await c.data("goal", { op: "get" });
+      if (want(goal)) return goal;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.fail("the goal did not come to it");
+  };
+  const goal = await until((g) => g?.status === "paused");
+  assert.equal(goal.status, "paused", JSON.stringify(goal));
+  assert.equal(goal.tokenBudget, 1);
+  assert.ok(goal.tokensUsed >= 1, JSON.stringify(goal));
+  // Spent, so not asked again; and it cannot go on without a larger one.
+  assert.equal(l.asked.length, 1);
+  // A command that starts no run has no `prompt_result`.
+  await c.data("prompt", { message: "/goal budget off" });
+  await c.data("goal", { op: "pause" });
+  assert.equal((await c.data("get_state")).goal.status, "paused");
+  await c.data("goal", { op: "resume" });
+  await until((g) => g === null);
+  assert.equal(l.asked.length, 3);
+  assert.equal(await c.close(), 0, c.errors());
+});
+
+test("a goal's budget holds where nothing goes on by itself", async (t) => {
+  const l = await lab(t, [{ say: "a start" }, { say: "never asked" }]);
+  const c = rpc(t, l);
+  await c.wait((f) => f.type === "ready");
+  await c.data("goal", { op: "create", objective: "tidy up", token_budget: 1 });
+  let goal;
+  for (let k = 0; k < 100 && goal?.status !== "paused"; k += 1) {
+    await new Promise((r) => setTimeout(r, 100));
+    ({ goal } = await c.data("goal", { op: "get" }));
+  }
+  assert.equal(goal.status, "paused");
+  assert.equal(l.asked.length, 1);
+  assert.equal(await c.close(), 0, c.errors());
+});
+
+test("navigate_tree sums up the branch left behind, and the summary can be stopped", async (t) => {
+  const l = await lab(t, [
+    { say: "one" },
+    { say: "two" },
+    { say: "half a sum", cut: true, hang: true },
+    { say: "WHAT WAS LEFT" },
+    { say: "three" },
+  ]);
+  const c = rpc(t, l);
+  await c.wait((f) => f.type === "ready");
+  await c.prompt("first");
+  await c.prompt("second");
+  const { entries } = await c.data("get_entries");
+  const to = { entryId: entries[2].id, summarize: true, customInstructions: "the files" };
+  const stopped = c.data("navigate_tree", to);
+  while (l.asked.length < 3) await new Promise((r) => setTimeout(r, 20));
+  await c.data("abort_branch_summary");
+  assert.deepEqual(await stopped, { cancelled: true, aborted: true });
+  assert.equal((await c.data("get_state")).messageCount, 4);
+  const moved = await c.data("navigate_tree", to);
+  assert.equal(moved.editorText, "second");
+  assert.match(JSON.stringify(l.asked[3].body.messages), /the files/u);
+  await c.prompt("third");
+  assert.match(JSON.stringify(l.asked[4].body.messages), /WHAT WAS LEFT/u);
   assert.equal(await c.close(), 0, c.errors());
 });

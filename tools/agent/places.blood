@@ -69,7 +69,7 @@ fn host_of(url: str) -> str {
 
 /// The person's own settings. A project may not say where our words go.
 /// A part of config.json, with what `--config` gives for this run over it.
-priv fn own_part(part: str) -> std.json.Value needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+fn own_part(part: str) -> std.json.Value needs { std.sys.Fs, std.sys.Env } fails { Failed } {
     let own = dig(settings_file(std.path.join(settings_folder(), "config.json"))?, [part.clone()])
     let given = dig(std.json.Value.parse(std.sys.Env.var("AGENT_OVERLAY") ?? "") ?? std.json.Value.Null, [part.clone()])
     if given is .Null { return own }
@@ -247,7 +247,7 @@ pub fn Mind.choice(m: Mind) -> Choice needs { Machine } fails { Failed } {
     c
 }
 
-priv fn sound_key(key: str) -> str fails { Failed } {
+fn sound_key(key: str) -> str fails { Failed } {
     if key.contains("\n") || key.contains("\"") || key.contains("\\") { fail Failed { why: "the key has characters no key has" } }
     key.clone()
 }
@@ -343,20 +343,28 @@ priv struct Offer { id: str = "", name: str = "" }
 pub fn Provider.offered(p: Provider, seconds: u64) -> Vec<str> needs { Machine } fails { Failed } { p.offered_with(p.keys()?[0], seconds)? }
 
 pub fn Provider.offered_with(p: Provider, key: str, seconds: u64) -> Vec<str> needs { Machine } fails { Failed } {
+    p.names_offered(p.list_text(key, seconds)?)?
+}
+
+/// The list of its models as the server writes it.
+pub fn Provider.list_text(p: Provider, key: str, seconds: u64) -> str needs { Machine } fails { Failed } {
     if !(p.cloud is .Nobody) { fail Failed { why: "a cloud does not list its models here; name one, such as ${p.name}/claude-opus-5-5" } }
     let cmd = std.sys.command("/usr/bin/curl")
-    if p.native {
-        for a in ["-sS", "--fail-with-body", "--max-time", "$seconds", "-K", "-", "${pi_base(p.url)}/v1/pi/models"] { std.sys.arg(mut cmd, a) }
-        let ran = try { talk(cmd, p.signs(key))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run curl: ${kind.message()}" } }
-        return pi_offered(p, ran.text)?
-    }
     let more = match p.tongue { .Claude => "?limit=1000", .Gemini => "?pageSize=1000", _ => "" }
-    for a in ["-sS", "--fail-with-body", "--max-time", "$seconds", "-K", "-", "${p.url}/models$more"] { std.sys.arg(mut cmd, a) }
+    let url = if p.native { "${pi_base(p.url)}/v1/pi/models" } else { "${p.url}/models$more" }
+    for a in ["-sS", "--fail-with-body", "--max-time", "$seconds", "-K", "-", url] { std.sys.arg(mut cmd, a) }
     let ran = try { talk(cmd, p.signs(key))? } catch {
         std.sys.IoError { kind, .. } => fail Failed { why: "cannot run curl: ${kind.message()}" },
     }
-    let read = try std.json.decode<Offers>(ran.text)
-    let .Ok(o) = read else { fail Failed { why: "the server did not list its models: ${clip(if ran.text.is_empty() { ran.note } else { ran.text }, 300)}" } }
+    if ran.text.is_empty() { fail Failed { why: "the server did not list its models: ${clip(ran.note, 300)}" } }
+    ran.text.clone()
+}
+
+/// The names in such a list.
+pub fn Provider.names_offered(p: Provider, text: str) -> Vec<str> fails { Failed } {
+    if p.native { return pi_offered(p, text)? }
+    let read = try std.json.decode<Offers>(text)
+    let .Ok(o) = read else { fail Failed { why: "the server did not list its models: ${clip(text, 300)}" } }
     let out: Vec<str> = []
     for x in o.data { out.push(x.id.clone()) }
     for x in o.models { if !x.name.is_empty() { out.push(std.text.replace(x.name, "models/", "")) } }

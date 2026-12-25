@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import test from "node:test";
 import { server } from "./hands-bench.mjs";
@@ -272,6 +273,35 @@ test("a ring shows where the agent points and is not in its pictures", async (t)
   assert.match(ring(), /IsViewable/);
   await new Promise((r) => setTimeout(r, 2500));
   assert.match(ring(), /IsUnMapped/);
+});
+
+test("tools.agentCursorStyle picks the colour of the ring", async (t) => {
+  const d = await desktop(t);
+  const env = { ...process.env, ...d.env };
+  for (const [style, dark] of [
+    ["raster", false],
+    ["umbra", true],
+  ]) {
+    const s = server(t, ["--answering"], {
+      settings: { computer: { enabled: true }, tools: { agentCursorStyle: style } },
+      env: d.env,
+    });
+    s.answer("y");
+    const moved = await s.call("computer", { action: "move", x: 700, y: 500 });
+    assert.equal(moved.bad, false, moved.text);
+    const [r, g] = execFileSync("bash", [
+      "-c",
+      "import -window root png:- | convert png:- -format '%[fx:int(255*p{700,486}.r)] %[fx:int(255*p{700,486}.g)]' info:",
+    ], { env })
+      .toString()
+      .split(" ")
+      .map(Number);
+    assert.equal(r < 80 && g < 80, dark, `${style}: ${r} ${g}`);
+    assert.equal(r > 180 && g < 80, !dark, `${style}: ${r} ${g}`);
+    s.child.kill();
+    await once(s.child, "exit");
+    await new Promise((done) => setTimeout(done, 500));
+  }
 });
 
 test("pictures over a while, a video, and what is played", async (t) => {
@@ -755,8 +785,9 @@ test("act_on and expect on the desktop ask the judge", async (t) => {
     settings: {
       computer: { enabled: true },
       act: { enabled: "on" },
-      models: { judge: "fake/weigher" },
-      providers: { fake: { url: l.url } },
+      // The role's first judge cannot be reached, so the next one answers.
+      modelRoles: { judge: ["gone/none", "fake/weigher"] },
+      providers: { gone: { url: "http://127.0.0.1:9/v1" }, fake: { url: l.url } },
     },
     env: d.env,
   });
@@ -766,4 +797,46 @@ test("act_on and expect on the desktop ask the judge", async (t) => {
   await d.saw(/text judged/);
   const held = await s.call("computer", { action: "expect", text: "there is a menu bar" });
   assert.match(held.text, /"holds":true/);
+});
+
+test("a decision model as the judge is asked typed questions, and auto offers it", async (t) => {
+  const asked = [];
+  const far = createServer(async (req, res) => {
+    const body = JSON.parse((await req.setEncoding("utf8").toArray()).join(""));
+    asked.push([req.url, req.headers.authorization, body]);
+    const q = body.questions;
+    const entry = q.pick
+      ? Object.entries(q.pick.criteria).find(([, d]) => /text|entry/i.test(d))
+      : null;
+    const answers = q.pick
+      ? { pick: { type: "choice", choice: entry ? entry[0] : "none" } }
+      : { holds: { type: "noul", noul: 0.9 } };
+    res.end(JSON.stringify({ answers }));
+  });
+  far.listen(0, "127.0.0.1");
+  await once(far, "listening");
+  t.after(() => far.close());
+  const d = await desktop(t);
+  const s = server(t, ["--answering"], {
+    settings: {
+      computer: { enabled: true },
+      act: { enabled: "auto" },
+      models: { judge: "typesafe/jev-latest" },
+    },
+    env: {
+      ...d.env,
+      TYPESAFE_API_KEY: "not-a-key",
+      TYPESAFE_BASE_URL: `http://127.0.0.1:${far.address().port}`,
+    },
+  });
+  s.answer("y");
+  const acted = await s.call("computer", { action: "act_on", text: "the entry", value: "decided" });
+  assert.equal(acted.bad, false, acted.text);
+  await d.saw(/text decided/);
+  const held = await s.call("computer", { action: "expect", text: "there is a menu bar" });
+  assert.match(held.text, /"holds":true/);
+  const [url, auth, body] = asked[0];
+  assert.equal(url, "/v1/systemone");
+  assert.equal(auth, "Bearer not-a-key");
+  assert.equal(body.model, "jev-latest");
 });

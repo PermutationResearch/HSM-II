@@ -18,30 +18,28 @@ priv fn packs_folder(root: str) -> str needs { std.sys.Env, std.sys.Fs } {
     std.path.join(settings_folder(), "packs-for/${std.text.replace(std.text.trim_matches(knows_of(std.sys.Fs.resolve(root) ?? root).top(), "/"), "/", "-")}")
 }
 
-/// The names a project's `plugin-overrides.json` turns off: ours, else omp's.
-/// A file that cannot be read turns off nothing.
-priv fn overridden_off(root: str) -> Vec<str> needs { std.sys.Fs } {
-    let out: Vec<str> = []
-    if root.is_empty() { return out }
+/// What a project's `plugin-overrides.json` says: ours, else omp's. Its
+/// `disabled` names packs to leave out, `features` and `settings` say by pack
+/// what is on and set there. A file that cannot be read says nothing.
+pub fn plugin_overrides(root: str) -> std.json.Value needs { std.sys.Fs } {
+    if root.is_empty() { return .Null }
     for folder in [".agent", ".omp"] {
         let text = file_text(std.path.join(root, "$folder/plugin-overrides.json")) ?? continue
-        let given = std.json.Value.parse(text) ?? continue
-        for one in parts_of(given.get("disabled") ?? std.json.Value.Null) { out.push(one.as_str() ?? "") }
-        break
+        return std.json.Value.parse(text) ?? .Null
     }
-    out
+    .Null
 }
 
 /// The folders of the packs in use: those of the project hide others of that name.
 pub fn packs(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<str> = []
     let seen: Vec<str> = []
-    let off = overridden_off(root)
+    let off = [x.as_str() ?? "" for x in parts_of(dig(plugin_overrides(root), ["disabled"]))]
     for folder in [packs_folder(root), packs_folder("")] {
         let here: Vec<str> = []
         for e in std.sys.Fs.list(folder) ?? [] { if !e.hidden && !e.name.ends_with(".off") && !seen.contains(e.name) && (e.kind is .Dir || pack_state_in(folder, e.name).kind == "link") { here.push(e.name.clone()) } }
         here.sort()
-        for n in here { seen.push(n.clone()); if !off.contains(n) { out.push(std.path.join(folder, n)) } }
+        for n in here { seen.push(n.clone()); let at = std.path.join(folder, n); if !off.contains(n) && !off.contains(pack_name(at)) { out.push(at) } }
         if root.is_empty() { break }
     }
     // Folders named for this run with `--plugin-dir`.
@@ -324,7 +322,7 @@ pub fn numbers_of(version: str) -> Option<(Vec<u64>, str)> {
 
 /// Says what of a pack will run with the person's rights, and what is not used.
 pub fn tell_pack(at: str) needs { std.sys.Fs, std.sys.Stdio } {
-    for e in pack_in_use(at) { std.sys.Stdio.eprintln("extension that will run: ${plain(e)}") }
+    for e in pack_in_use("", at) { std.sys.Stdio.eprintln("extension that will run: ${plain(e)}") }
     let v = std.json.Value.parse(file_text(std.path.join(at, "pack.json")) ?? "{}") ?? std.json.Value.Null
     for name in names_in(dig(v, ["tools"])) { std.sys.Stdio.eprintln("tool $name runs: ${text_at(dig(v, ["tools", name.clone()]), "run")}") }
     for w in names_in(dig(v, ["hooks"])) { for h in parts_of(dig(v, ["hooks", w.clone()])) { std.sys.Stdio.eprintln("hook $w runs: ${text_at(h, "run")}") } }

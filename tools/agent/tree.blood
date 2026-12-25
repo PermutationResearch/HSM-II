@@ -250,12 +250,33 @@ pub fn Talk.tree(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, st
     }
     try {
         let name = if ends { l.chat.clone() } else { chat_before(l.chat, if l.yours { l.n } else { l.n + 1 })? }
-        if !told.is_empty() {
-            let kept = kept_of(name)?
-            kept.other_way = told
-            std.sys.Fs.write_atomic(std.path.join(desk_of(name), "chat.json"), std.json.encode(kept))?
-        }
+        leave_word(name, told)?
         Way { name, draft: if l.yours { own[l.n - 1].asked.clone() } else { "" } }
+    } catch { Failed { why } => fail Failed { why }, std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" } }
+}
+
+/// The chat gone to is told, with its next question, what the one left found.
+priv fn leave_word(name: str, told: str) needs { Machine } fails { Failed, std.sys.IoError } {
+    if told.is_empty() { return }
+    let kept = kept_of(name)?
+    kept.other_way = told.clone()
+    std.sys.Fs.write_atomic(std.path.join(desk_of(name), "chat.json"), std.json.encode(kept))?
+}
+
+/// `/back N [sum [ABOUT]]`: a copy of the chat from before question N, told what
+/// is left behind if a summary is asked for.
+pub fn Talk.go_before(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let words = [ w.clone() for w in std.text.split(rest, " ") if !w.is_empty() ]
+    let told: str = ""
+    if words.len() > 1 && words[1] == "sum" {
+        Halt.rearm()
+        v.begin()
+        told = t.brief_branch(std.text.join([ w.clone() for w in words[2..words.len()] ], " "), mut v)?
+    }
+    try {
+        let name = chat_before(t.name, std.num.parse_u64(words[0]) ?? 0)?
+        leave_word(name, told)?
+        Way { name }
     } catch { Failed { why } => fail Failed { why }, std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" } }
 }
 

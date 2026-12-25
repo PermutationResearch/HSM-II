@@ -1,9 +1,9 @@
 namespace agent
 
-priv const SUM_UP: str = "Write down what is needed to go on with this work, for someone who sees nothing of the talk but your words. Under these heads, leaving out empty ones: what the person wants, in their words, with every limit they set; what was done, with files and names; what is half done, and the exact next step; decisions and why; what failed and why; commands that matter. Facts only, no praise. Do not call tools."
+const SUM_UP: str = "Write down what is needed to go on with this work, for someone who sees nothing of the talk but your words. Under these heads, leaving out empty ones: what the person wants, in their words, with every limit they set; what was done, with files and names; what is half done, and the exact next step; decisions and why; what failed and why; commands that matter. Facts only, no praise. Do not call tools."
 
 /// How a summed-up beginning is put to the model.
-priv fn summed(text: str) -> str { "[The beginning of our talk was summed up to save room:]\n\n$text\n\n[End of the summary. Go on from there.]" }
+fn summed(text: str) -> str { "[The beginning of our talk was summed up to save room:]\n\n$text\n\n[End of the summary. Go on from there.]" }
 
 priv fn role_of(message: str) -> str {
     for r in ["system", "user", "assistant", "tool"] { if message.starts_with("{\"role\":\"$r\"") { return r.clone() } }
@@ -13,7 +13,13 @@ priv fn role_of(message: str) -> str {
 /// How many tokens the last request took.
 pub fn Mind.used(m: Mind) -> u64 needs { std.sys.Fs } { std.num.parse_u64(std.text.trim(std.sys.Fs.read_text(std.path.join(m.desk, "used")) ?? "0")) ?? 0 }
 
-pub fn Mind.note_used(m: Mind, n: u64) needs { std.sys.Fs } { let _ = try std.sys.Fs.write_atomic(std.path.join(m.desk, "used"), "$n") }
+pub fn Mind.note_used(m: Mind, n: u64) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.write_atomic(std.path.join(m.desk, "used"), "$n")
+    let _ = try std.sys.Fs.write_atomic(std.path.join(m.desk, "used_in_all"), "${m.tokens() + n}")
+}
+
+/// The tokens of every request of this chat since it was opened.
+pub fn Mind.tokens(m: Mind) -> u64 needs { std.sys.Fs } { std.num.parse_u64(std.text.trim(std.sys.Fs.read_text(std.path.join(m.desk, "used_in_all")) ?? "0")) ?? 0 }
 
 /// Which writing of the talk this is: it counts up when the beginning is summed up.
 pub fn Mind.era(m: Mind) -> u64 needs { std.sys.Fs } {

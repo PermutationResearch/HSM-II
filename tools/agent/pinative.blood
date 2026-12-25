@@ -245,15 +245,26 @@ priv fn pi_whole(message: std.json.Value) -> Answer fails { Failed } {
     a
 }
 
+priv const THINKERS: [str; 13] = ["claude-3-7", "claude-fable-", "claude-haiku-4", "claude-haiku-5", "claude-opus-", "claude-sonnet-4", "claude-sonnet-5", "gemini-2.5", "gemini-3", "gpt-5", "o1", "o3", "o4"]
+
+priv fn known_to_think(model: str) -> bool {
+    for start in THINKERS { if model.starts_with(start) { return true } }
+    false
+}
+
 /// `/v1/pi/models`: what `/v1/models` lists, as omp's model specs.
-priv fn pi_specs(names: [str]) -> str needs { Machine } {
+priv fn pi_specs(names: [str], listed: std.json.Value) -> str needs { Machine } {
     let rows: Vec<str> = []
     for n in names {
         let c = choose(n, "") ?? continue
         let price = if c.place.price.len() >= 3 { ",\"cost\":{\"input\":${std.text.fmt_f64_fixed(c.place.price[0], 4)},\"output\":${std.text.fmt_f64_fixed(c.place.price[1], 4)},\"cacheRead\":${std.text.fmt_f64_fixed(c.place.price[2], 4)},\"cacheWrite\":0}" } else { "" }
-        // The levels we pass on. The servers do not say which a model takes, so
-        // the makers' own APIs are offered them and others none.
-        let thinks = if c.place.tongue is .Claude | .Replies | .Gemini { ",\"reasoning\":true,\"thinking\":{\"efforts\":[${std.text.join([ std.json.encode(THOUGHTS[i]) for i in 1..THOUGHTS.len() ], ",")}],\"mode\":\"effort\"}" } else { "" }
+        // The levels we pass on: those the provider's list says. Where it says
+        // nothing, all of them, for a model known to think by its name or one
+        // the settings give a level, on a maker's own API.
+        let usual: Vec<str> = if c.place.tongue is .Claude | .Replies | .Gemini && (!c.think.is_empty() || known_to_think(c.model)) { [THOUGHTS[i].clone() for i in 1..THOUGHTS.len()] } else { [] }
+        let said = dig(listed, ["efforts", "${c.place.name}/${c.model}"])
+        let efforts: Vec<str> = if said.is_array() { [x.as_str() ?? "" for x in parts_of(said)] } else { usual }
+        let thinks = if efforts.is_empty() { "" } else { ",\"reasoning\":true,\"thinking\":{\"efforts\":${std.json.encode(efforts)},\"mode\":\"effort\"}" }
         rows.push("{\"id\":${std.json.encode(c.model)},\"name\":${std.json.encode(c.model)},\"provider\":${std.json.encode(c.place.name)},\"api\":\"pi-native\",\"input\":${if c.place.pictures { "[\"text\",\"image\"]" } else { "[\"text\"]" }}${if c.room > 0 { ",\"contextWindow\":${c.room}" } else { "" }}$price$thinks}")
     }
     "{\"models\":[${std.text.join(rows, ",")}]}"
