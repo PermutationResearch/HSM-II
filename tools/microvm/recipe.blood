@@ -305,10 +305,12 @@ priv fn step(b: Build, work: str, l: Line, first: Vec<str>, without: Without, mu
         },
         "RUN" => {
             let (flags, rest) = flags_of(l.rest)
-            for f in flags { if !f.starts_with("--mount=type=cache") { fail Refused { why: "line ${l.at}: $f is not known here" } } }
+            // --user=NAME is for this step alone; a build through the API names one so.
+            let named_so = ""
+            for f in flags { if f.starts_with("--user=") { named_so = f[7..f.len()].clone() } else if !f.starts_with("--mount=type=cache") { fail Refused { why: "line ${l.at}: $f is not known here" } } }
             let words = if l.body.is_empty() { listed_words(rest, stages[n].shell) } else { let w = stages[n].shell.clone(); w.push(l.body.clone()); w }
             let env = vars.clone()
-            let user = if stages[n].image.user.is_empty() { "root" } else { stages[n].image.user.clone() }
+            let user = if !named_so.is_empty() { named_so.clone() } else if stages[n].image.user.is_empty() { "root" } else { stages[n].image.user.clone() }
             let key = "run $user $folder ${std.json.encode(env)} ${std.json.encode(words)}"
             if !to_do(b, l, key, mut stages[n]) { return }
             let m = machine_for(mut stages[n], b.me, b.guarded)?

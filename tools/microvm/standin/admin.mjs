@@ -1367,6 +1367,33 @@ const ends = async (at) => {
   }
 };
 
+await step("build steps through the API run as vibemon runs them", async () => {
+  const run = (command, as = "") => ({ type: "RUN", args: as ? [command, as] : [command] });
+  const steps = [
+    { type: "ENV", args: ["A", "x", "B", "$A-y"] },
+    { type: "ARG", args: ["C"] },
+    run('test "$B" = x-y && test -z "$C" && test "$(id -un)" = root'),
+    run('test "$(id -un)" = nobody', "nobody"),
+    // The user of one step does not stay for the next.
+    run('test "$(id -un)" = root'),
+    { type: "USER", args: ["stepper", "true"] },
+    run('test "$(id -un)" = stepper && sudo -n true'),
+  ];
+  const done = await ends(await build("stepped", steps));
+  assert.equal(done.status, "ready", JSON.stringify(done));
+  await api("DELETE", "/templates/stepped");
+  for (const [step, message] of [
+    [{ type: "FETCH", args: ["x"] }, /command type FETCH is not implemented/],
+    [{ type: "ENV", args: ["A"] }, /ENV expects key\/value pairs, got 1 args/],
+  ]) {
+    const { json } = await api("POST", "/v3/templates", user, { name: "stepped" });
+    const at = `/v2/templates/stepped/builds/${json.buildID}`;
+    const r = await api("POST", at, user, { fromImage: "base", steps: [step] });
+    assert.equal(r.status, 400, r.text);
+    assert.match(r.json.message, message);
+    await api("DELETE", "/templates/stepped");
+  }
+});
 await step("a service is waited for as vibemon waits for it", async () => {
   const served = async (name, startCmd, readyCmd) =>
     ends(await build(name, [], { startCmd, readyCmd }));
