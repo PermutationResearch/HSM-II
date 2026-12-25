@@ -248,7 +248,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             messages.push(last)
             if a.halted { fail Failed { why: "stopped" } }
             if !a.whole { fail Failed { why: if a.why.is_empty() { "the answer broke off" } else { a.why.clone() } } }
-            if advice.at_end(me, messages, mut v)? is .Some(note) {
+            if advice.at_end(me, s.root, messages, mut v)? is .Some(note) {
                 let more = "{\"role\":\"user\",\"content\":${std.json.encode(note)}}"
                 append(kept, "$more\n")?
                 messages.push(more)
@@ -337,7 +337,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         turning.turn(m, asked, more[answered..more.len()], mut messages)?
         if Halt.asked() || !Addons.noted("abort").is_empty() { fail Failed { why: "stopped" } }
         if me.how.room.prune_saves(mut messages) { me.save_talk(messages)? }
-        if advice.between(me, messages, mut v)? is .Some(note) {
+        if advice.between(me, s.root, messages, mut v)? is .Some(note) {
             let more = "{\"role\":\"user\",\"content\":${std.json.encode(note)}}"
             append(kept, "$more\n")?
             messages.push(more)

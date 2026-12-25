@@ -1,7 +1,8 @@
 namespace agent
 
 // A second model that reads each turn and leaves notes for the one at work
-// (advisor.*). It has no tools: it sees what was said, called and answered.
+// (advisor.*). It has tools that only read, and a talk of its own. With
+// `advisor.sync_backlog` other than `strict` it runs beside the chat.
 
 pub struct Advising {
     pub on: bool = false
@@ -17,6 +18,11 @@ pub struct Advising {
     pub wake: str = "concern"
     /// `tier.advisor`: none, inherit (the chat's), or a tier of its own.
     pub tier: str = "none"
+    /// strict waits for each review; 1, 3 and 5 wait, at most 30 seconds, at
+    /// the end of a turn once that many are behind; off never waits.
+    pub backlog: str = "strict"
+    /// Older answers of its tools are taken out of its talk.
+    pub evict: bool = true
 }
 
 pub struct Advised { pub severity: str = "nit", pub note: str }
@@ -70,36 +76,145 @@ pub fn advisory(notes: [Advised]) -> str {
     std.text.trim(out)
 }
 
+/// What one review is asked: kept in a file when it runs beside the chat.
+@derive(std.Json)
+priv struct AdvisorAsk { model: str, tier: str, evict: bool, question: str }
+
+priv fn advisor_desk(desk: str) -> str needs { std.sys.Fs } {
+    let at = std.path.join(desk, "advisor")
+    let _ = try std.sys.Fs.make_dir_all(at)
+    at
+}
+
+/// The names under `folder`, in the order they were made.
+priv fn queued(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let names = [e.name.clone() for e in std.sys.Fs.list(folder) ?? [] if e.name.ends_with(".json")]
+    names.sort()
+    names
+}
+
+/// The advisor's talk without what its tools answered before the last review:
+/// files have changed since.
+priv fn evict_old(path: str) needs { std.sys.Fs } {
+    let lines = std.text.lines(std.sys.Fs.read_text(path) ?? return)
+    let last: u64 = 0
+    for i in 0..lines.len() { if lines[i].starts_with("{\"role\":\"user\"") { last = i } }
+    let out: str = ""
+    for i in 0..lines.len() {
+        let v = std.json.Value.parse(lines[i]) ?? std.json.Value.Null
+        if i < last && text_at(v, "role") == "tool" { out.push("{\"role\":\"tool\",\"tool_call_id\":${std.json.encode(text_at(v, "tool_call_id"))},\"content\":\"[an older result, dropped]\"}\n") } else { out.push("${lines[i]}\n") }
+    }
+    let _ = try std.sys.Fs.write_atomic(path, out)
+}
+
+/// One review by the advisor itself, which may look at the files first. What it
+/// said, and what that cost.
+priv fn Mind.consult(m: Mind, root: str, r: AdvisorAsk) -> Turn needs { Machine } fails { Failed } {
+    let desk = advisor_desk(m.desk)
+    let other = Mind { desk: desk.clone(), rules: ADVISE.clone(), model: r.model.clone(), others: [], watch: [], editor: "", ..m.clone() }
+    if r.tier != "inherit" {
+        other.how.ask.tier_openai = r.tier.clone()
+        other.how.ask.tier_anthropic = r.tier.clone()
+        other.how.ask.tier_google = r.tier.clone()
+    }
+    let look = Shop { root: root.clone(), scratch: desk.clone(), network: .None, log: std.path.join(desk, "log.jsonl"), looking: true, tools: "read,code_grep,code_search" }
+    let talk = std.path.join(desk, "talk.json")
+    // A talk that has grown this long is begun again.
+    if (try std.sys.Fs.stat(talk)) is .Ok(s) && s.len > 400_000 { let _ = try std.sys.Fs.remove(talk) }
+    let kept = other.engine is .Local && (std.sys.Fs.exists(talk) ?? false)
+    if kept && r.evict { evict_old(talk) }
+    other.turn(look, r.question, if kept { "advisor" } else { "" }, 0.25, 300)?
+}
+
+priv fn Mind.paid_for(m: Mind, cost: f64) needs { Machine } {
+    if cost > 0.0 { let _ = try std.sys.Fs.write_atomic(std.path.join(m.desk, "paid"), "${m.paid() + cost}") }
+}
+
+/// `agent memory-work advise`: the reviews that wait, one after the other.
+pub fn advise_work(name: str, me: str) needs { Machine } fails { Failed } {
+    let k = kept_of(name)?
+    let desk = advisor_desk(desk_of(name))
+    let lock = try std.sys.Fs.open(std.path.join(desk, "lock"), .ReadWriteCreateNoFollow)
+    let .Ok(held) = move lock else { return }
+    defer std.sys.Fs.close_quiet(move held)
+    let _ = try std.sys.Fs.lock(held, .Exclusive)
+    let m = Mind { engine: k.engine, model: k.model.clone(), url: k.url.clone(), rules: "", desk: desk_of(name), me: me.clone(), how: ways_at(k.root) }
+    let jobs = std.path.join(desk, "jobs")
+    let done = std.path.join(desk, "notes")
+    let _ = try std.sys.Fs.make_dir_all(done)
+    while queued(jobs).len() > 0 {
+        let n = queued(jobs)[0].clone()
+        let job = std.path.join(jobs, n)
+        let asked = try std.json.decode<AdvisorAsk>(std.sys.Fs.read_text(job) ?? "")
+        if asked is .Ok(r) {
+            if (try m.consult(k.root, r)) is .Ok(t) {
+                m.paid_for(t.cost)
+                let _ = try std.sys.Fs.write_atomic(std.path.join(done, n), t.said)
+            }
+        }
+        let _ = try std.sys.Fs.remove(job)
+    }
+}
+
+/// The notes of the reviews that have come back from beside the chat.
+priv fn come_back(desk: str) -> Vec<Advised> needs { std.sys.Fs } {
+    let done = std.path.join(desk, "advisor/notes")
+    let out: Vec<Advised> = []
+    for n in queued(done) {
+        let at = std.path.join(done, n)
+        for x in notes_in(std.sys.Fs.read_text(at) ?? "") { out.push(x.clone()) }
+        let _ = try std.sys.Fs.remove(at)
+    }
+    out
+}
+
 /// Asks the advisor about what is new. Gives the notes it has not given
-/// before at that weight, no more than `most` beside blockers.
-pub fn Advice.review(mut a: Advice, m: Mind, messages: [str], mut v: View) -> Vec<Advised> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+/// before at that weight, no more than `most` beside blockers. `ends` waits
+/// for reviews that are too far behind.
+priv fn Advice.review(mut a: Advice, m: Mind, root: str, messages: [str], ends: bool, mut v: View) -> Vec<Advised> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let how = m.how.advise
     let start = std.num.min(a.seen, messages.len())
     a.seen = messages.len()
     let text = talk_as_text(messages[start..messages.len()])
-    if text.is_empty() { return [] }
-    let other = Mind { model: m.how.advise.model.clone(), others: [], watch: [], editor: "", ..m.clone() }
-    let tier = m.how.advise.tier.clone()
-    if tier != "inherit" {
-        other.how.ask.tier_openai = tier.clone()
-        other.how.ask.tier_anthropic = tier.clone()
-        other.how.ask.tier_google = tier.clone()
-    }
     let already = if a.told.is_empty() { "" } else { "\n\nYou said before: ${std.text.join([t.0.clone() for t in a.told], "; ")}" }
-    let ask: Vec<str> = ["{\"role\":\"system\",\"content\":${std.json.encode(ADVISE)}}", "{\"role\":\"user\",\"content\":${std.json.encode("$text$already")}}"]
-    let quiet = v.hushed()
-    let got = try other.stream(ask, "", false, mut quiet)
-    let answer = match got {
-        .Ok(x) => x,
-        .Err(e) => { v.say("${DIM}advisor: ${plain(clip(e.why, 200))}$OFF\n")?; return [] },
+    let ask = AdvisorAsk { model: how.model.clone(), tier: how.tier.clone(), evict: how.evict, question: "$text$already" }
+    // Only a chat that is kept has somewhere to leave the reviews.
+    let beside = how.backlog != "strict" && (std.sys.Fs.exists(std.path.join(m.desk, "chat.json")) ?? false)
+    let notes: Vec<Advised> = []
+    if beside {
+        let jobs = std.path.join(advisor_desk(m.desk), "jobs")
+        let _ = try std.sys.Fs.make_dir_all(jobs)
+        if !text.is_empty() {
+            let _ = try std.sys.Fs.write_atomic(std.path.join(jobs, "${std.sys.Clock.wall().ns}.json"), std.json.encode(ask))
+            let cmd = std.sys.command(m.me)
+            for w in ["memory-work", "advise", std.path.file_name(m.desk) ?? "", ""] { std.sys.arg(mut cmd, w) }
+            let made = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })
+            match move made {
+                .Err(_) => {},
+                .Ok(child) => match child.detach() { .Ok(_) => {}, .Err(std.sys.IoDetachError { child: still, .. }) => std.sys.IoChild.abort(move still) },
+            }
+        }
+        let most = std.num.parse_u64(how.backlog) ?? 0
+        let until = std.sys.Clock.wall().ns + 30_000_000_000
+        while ends && most > 0 && queued(jobs).len() >= most && std.sys.Clock.wall().ns < until { std.sys.Clock.sleep(std.time.millis(20)) }
+        notes = come_back(m.desk)
+    } else if !text.is_empty() {
+        match (try m.consult(root, ask)) {
+            .Ok(t) => {
+                m.paid_for(t.cost)
+                if !t.trouble.is_empty() { v.say("${DIM}advisor: ${plain(clip(t.trouble, 200))}$OFF\n")? }
+                notes = notes_in(t.said)
+            },
+            .Err(e) => v.say("${DIM}advisor: ${plain(clip(e.why, 200))}$OFF\n")?,
+        }
     }
-    other.pay(answer.usage)
     let out: Vec<Advised> = []
     let many: u64 = 0
-    for n in notes_in(answer.said) {
+    for n in notes {
         let weight = rank(n.severity)
         let old = false
         for t in a.told { if t.0 == n.note && t.1 >= weight { old = true } }
-        if old || weight < 3 && many >= m.how.advise.most { continue }
+        if old || weight < 3 && many >= how.most { continue }
         if weight < 3 { many += 1 }
         a.told.push((n.note.clone(), weight))
         out.push(n.clone())
@@ -109,12 +224,12 @@ pub fn Advice.review(mut a: Advice, m: Mind, messages: [str], mut v: View) -> Ve
 
 /// After a turn with tool calls: the message to put before the next request,
 /// if something cannot wait for the end.
-pub fn Advice.between(mut a: Advice, m: Mind, messages: [str], mut v: View) -> Option<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+pub fn Advice.between(mut a: Advice, m: Mind, root: str, messages: [str], mut v: View) -> Option<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let how = m.how.advise
     a.turns += 1
     if !how.on || how.mode != "turn" || a.turns % std.num.max(how.every, 1) != 0 { return .None }
     let now: Vec<Advised> = []
-    for n in a.review(m, messages, mut v)? {
+    for n in a.review(m, root, messages, false, mut v)? {
         if n.severity == "blocker" { now.push(n.clone()) } else { a.held.push(n.clone()) }
     }
     if now.is_empty() { return .None }
@@ -125,14 +240,14 @@ pub fn Advice.between(mut a: Advice, m: Mind, messages: [str], mut v: View) -> O
 
 /// At a final answer: the message that sends the agent on, if a note is worth
 /// it. Lesser notes are shown and go with the next question.
-pub fn Advice.at_end(mut a: Advice, m: Mind, messages: [str], mut v: View) -> Option<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+pub fn Advice.at_end(mut a: Advice, m: Mind, root: str, messages: [str], mut v: View) -> Option<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let how = m.how.advise
     // Going on once is enough, and what comes of it is not reviewed again.
     if !how.on || a.woke { return .None }
     a.turns += 1
     let notes: Vec<Advised> = [Advised { severity: n.severity.clone(), note: n.note.clone() } for n in a.held]
     a.held = []
-    for n in a.review(m, messages, mut v)? { notes.push(n.clone()) }
+    for n in a.review(m, root, messages, true, mut v)? { notes.push(n.clone()) }
     if notes.is_empty() { return .None }
     v.rest()?
     for n in notes { v.say("${DIM}advisor, ${n.severity}: ${plain(one_line(n.note, 200))}$OFF\n")? }
@@ -154,7 +269,11 @@ pub fn Advice.at_end(mut a: Advice, m: Mind, messages: [str], mut v: View) -> Op
 /// Notes of an earlier turn that did not wake the agent.
 pub fn Mind.left_advice(m: Mind) -> str needs { std.sys.Fs } {
     let path = std.path.join(m.desk, "advice")
-    let text = std.sys.Fs.read_text(path) ?? return ""
+    let text: str = std.sys.Fs.read_text(path) ?? ""
     let _ = try std.sys.Fs.remove(path)
+    // Reviews that ran beside the chat and came back after its turn.
+    let late = come_back(m.desk)
+    if !late.is_empty() { text.push("${advisory(late)}\n") }
+    if text.is_empty() { return "" }
     "${std.text.trim(text)}\n\n"
 }

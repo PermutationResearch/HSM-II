@@ -706,7 +706,8 @@ names it. With `bank` and `hindsight` the model has the tools `recall`, `retain`
 is kept. Known secrets are taken out first, but not every secret can be known.
 
 - `bank.scope` is `project`, `all` or `both`; `bank.embed` is a model such as
-  `ollama/nomic-embed-text`. `bank.ties`, `bank.voices`, `bank.judge` and `bank.cache`
+  `ollama/nomic-embed-text`, or `bank.embed_variant` `en` or `multilingual` for
+  `BAAI/bge-base-en-v1.5` or `intfloat/multilingual-e5-large` at a local Ollama. `bank.ties`, `bank.voices`, `bank.judge` and `bank.cache`
   turn on more ways to search.
 - `hindsight.bank_prefix`, `retain_context` and `retain_mission` shape the bank and
   what is told it; `auto_seed` makes missing mental models as a chat opens,
@@ -1634,6 +1635,13 @@ a cheaper one.
   with no visible answer go on, once.
 - `plan.autosave` keeps each plan that is carried out in `.agent/plans`, or in
   `plan.autosave_dir`.
+- `extendedContext` takes the long window of models that charge more past a
+  point (Haiku 5.5, GPT-5.4 and 5.5, Gemini 2.5 and 3 Pro); off, the chat is
+  summed up before that point. `/extended-context on|off` is for one chat.
+- `digest.write_lease_seconds` and `heartbeat_seconds`: one program at a time
+  writes a project's digest, and one that hangs loses its turn.
+- The todo list stands under the input; once nothing is left it goes after
+  `tasks.todoClearDelay` seconds (60; below 0 never).
 - `loop.mode` says what happens between the rounds of `/loop`: `prompt` (the
   question only), `compact` or `reset`.
 - `title.generator` (`fork` or `tiny`) names chats as `chat.titles` does;

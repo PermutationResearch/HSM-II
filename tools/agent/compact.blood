@@ -133,8 +133,12 @@ pub fn Talk.compact(mut t: Talk, how: str, mut v: View) needs { Machine, std.sys
             return
         }
         // Where `snapcompact` stands before every method that asks a model, it
-        // draws; so does `/compact snapcompact`, which never asks one.
-        let asks = std.Vec.find_index(t.mind.how.room.methods) { x => x == "snapcompact" || x == "remote" || x == "soft" || x == "handoff" }
+        // draws; so does `/compact snapcompact`, which never asks one. `remote`
+        // is passed over where nothing can serve it.
+        let place = try t.mind.choice()
+        let made = match place { .Ok(c) => t.mind.seals(c, how), .Err(_) => false }
+        let served = !t.mind.how.room.endpoint.is_empty() || made
+        let asks = std.Vec.find_index(t.mind.how.room.methods) { x => x == "snapcompact" || x == "remote" && served || x == "soft" || x == "handoff" }
         let first = if asks is .Some(k) { t.mind.how.room.methods[k] == "snapcompact" } else { false }
         if how == "snapcompact" || how.is_empty() && first && t.mind.sees {
             let got = try t.mind.draw_archive(0, mut t.messages, mut v)

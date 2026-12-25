@@ -49,6 +49,8 @@ pub struct Compacting {
     pub reserve: u64 = 16_384
     /// Per model: `{"provider/model": {"percent": 70}}` or `{"tokens": 90000}`.
     pub models: std.json.Value = .Null
+    /// `extendedContext`: the long window where it costs more.
+    pub extended: bool = false
     pub keep: u64 = 20_000
     pub most_summary: u64 = 0
     pub mid_turn: bool = true
@@ -170,6 +172,7 @@ priv fn compacting(s: Settings) -> Compacting {
         on: flag(s, "compaction", "enabled", c.on), percent: s.number(-1.0, "compaction", "threshold_percent", c.percent), tokens: s.number(-1.0, "compaction", "threshold_tokens", c.tokens),
         reserve: count_of(s, "compaction", "reserve_tokens", c.reserve),
         models: if flag(s, "compaction", "model_thresholds_enabled", true) { object(s, "compaction", "model_thresholds") } else { std.json.Value.Null },
+        extended: flag(s, "", "extendedContext", c.extended),
         keep: count_of(s, "compaction", "keep_recent_tokens", c.keep), most_summary: count_of(s, "compaction", "summary_max_tokens", c.most_summary), mid_turn: flag(s, "compaction", "mid_turn", c.mid_turn),
         drop_useless: flag(s, "compaction", "drop_useless", c.drop_useless), supersede: flag(s, "compaction", "supersede_reads", c.supersede),
         idle_methods: match s.value("compaction", "idle_method_order") { .Some(_) => s.list("compaction", "idle_method_order"), .None => ["spotlight", "shake"] },
@@ -202,6 +205,7 @@ priv fn advising(s: Settings) -> Advising {
         on: flag(s, "advisor", "enabled", a.on) && !model.is_empty(), model, mode: s.word("", "advisor", "review_mode", a.mode), every: count_of(s, "advisor", "review_interval", a.every),
         most: std.num.clamp(count_of(s, "advisor", "max_notes_per_update", a.most), 1, 32), immune: count_of(s, "advisor", "immune_turns", a.immune), wake: s.word("", "advisor", "continue_severity", a.wake),
         tier: s.word("", "tier", "advisor", a.tier),
+        backlog: s.word("", "advisor", "sync_backlog", a.backlog), evict: flag(s, "advisor", "evict_stale_results", a.evict),
     }
 }
 
