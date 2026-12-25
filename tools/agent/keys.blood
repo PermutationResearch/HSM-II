@@ -64,6 +64,10 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
     spoken.enter(line, desk)
     defer { let _ = try std.sys.Fs.remove(std.path.join(desk, "typing")) }
     let _ = try std.sys.Stdio.write_out(line.full.enter())
+    // Clicks without the alternate screen: the wheel is then ours too.
+    let clicking = line.mouse && !line.full.on
+    if clicking { std.sys.Stdio.write_out("\u{1b}[?1000h\u{1b}[?1006h")? }
+    defer { if clicking { let _ = try std.sys.Stdio.write_out("\u{1b}[?1006l\u{1b}[?1000l") } }
     while true {
         let size = try std.sys.Tty.winsize(tty)
         let (cols, high): (u64, u64) = match size { .Ok(s) if s.cols > 0 && s.rows > 0 => (s.cols.to_u64(), s.rows.to_u64()), _ => (80, 24) }
@@ -158,6 +162,12 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             if last - first + extra.len() > most { extra = [] }
         }
         for x in extra { out.push("\r\n$x") }
+        line.clicks = []
+        for k in 0..extra.len() {
+            // A helper's row opens it; the row below them shows all or few.
+            let pin = pin_at(extra[k]) ?? continue
+            line.clicks.push((last - r.row + k, "/pinned ${pin[1..pin.len()]}"))
+        }
         let below = last - 1 - r.row + extra.len()
         if below > 0 { out.push("\u{1b}[${below}A") }
         out.push("\r")
@@ -171,6 +181,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             line.full.send = ""
         }
         if line.soft { out.push("\u{1b}[?25l") }
+        if clicking { out.push("\u{1b}[6n") }
         // A question's text box starts as the prompt does.
         Addons.note("dialog_vim", if !line.vim { "" } else if help.starts_normal { "normal" } else { "insert" })
         // What is left of the prompt once it is done with.

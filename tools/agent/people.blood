@@ -250,7 +250,9 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
             up = 0
             continue
         }
-        if q.kind == "ask" && one == "@note" && !noting {
+        // omp's N too, where there are choices and nothing is typed yet; a
+        // small n is typed, as every letter of an answer is.
+        if q.kind == "ask" && (one == "@note" || one == "N" && !q.choices.is_empty() && line.text.is_empty()) && !noting {
             noting = true
             meant = line.text.clone()
             line = Line.with([])

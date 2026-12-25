@@ -268,6 +268,7 @@ const flags = new Map();
 const providers = new Map();
 const renderers = new Map();
 const presenters = [];
+const textRenderers = [];
 const backends = new Map();
 const handlers = new Map();
 const events = new Map();
@@ -284,7 +285,7 @@ const registry = () => ({
   commands: [...commands].map(([name, c]) => ({ name, about: c.description ?? "" })),
   shortcuts: [...shortcuts.keys()],
   flags: [...flags.keys()],
-  handlers: [...handlers.keys(), ...(presenters.length ? ["transcript_presenter"] : [])],
+  handlers: [...handlers.keys(), ...(presenters.length ? ["transcript_presenter"] : []), ...(textRenderers.length ? ["assistant_text"] : [])],
   linkSchemes: [...linkSchemes.keys()],
   todo: [...backends.keys()],
   providers: [...providers].map(([name, c]) => ({
@@ -690,6 +691,7 @@ const ui = {
     }
     if (changed) act("later", { what: "redraw" });
   },
+  rerenderMessage: () => {},
   composer,
   setEditorText,
   getEditorText: () => typed().text,
@@ -1042,6 +1044,11 @@ const api = (who) => {
       if (!def?.name || typeof def.execute !== "function")
         throw new Error("a tool needs a name and execute");
       tools.set(def.name, { def, who });
+      changed();
+    },
+    registerAssistantTextRenderer: (render) => {
+      if (typeof render !== "function") throw new Error("an assistant text renderer is a function");
+      textRenderers.push({ render, who, failed: false });
       changed();
     },
     registerTranscriptPresenter: (present) => {
@@ -1497,6 +1504,21 @@ const stream = async ({ id, provider, model, context: given }, signal) => {
 // The first presenter that answers for a block says how it is drawn.
 const spanned = (x) =>
   String(Array.isArray(x) ? x.map((s) => s?.text ?? s ?? "").join("") : (x?.text ?? x ?? ""));
+// What a reply's block of text is drawn as; the stored reply keeps what was written.
+const rendered = ({ text, contentIndex, timestamp }) => {
+  for (const entry of textRenderers) {
+    try {
+      const message = { role: "assistant", timestamp, content: [{ type: "text", text }] };
+      const got = entry.render({ message, contentIndex, text, streaming: false });
+      if (typeof got === "string") text = got;
+    } catch (error) {
+      if (!entry.failed) report(entry.who, "its assistant text renderer", error);
+      entry.failed = true;
+    }
+  }
+  return { text };
+};
+
 // The blocks asked about, and what was answered, for `refreshTranscript`.
 const shownBlocks = new Map();
 const present = (block) => {
@@ -1556,6 +1578,8 @@ const work = async (message, signal) => {
       return composing(message);
     case "present":
       return present(message.block);
+    case "assistant_text":
+      return rendered(message);
     case "stream":
       return stream(message, signal);
   }

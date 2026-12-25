@@ -872,7 +872,7 @@ is written down on this computer by `whisper-cli`, and read by `say` or
 | `voice`, `speed`, `language`          | Whose voice, how fast (1 is usual), and the language spoken, `auto` if not set                                                                 |
 | `hold`                                | On: holding the space bar dictates. Off if not set                                                                                             |
 | `submit`                              | When a dictation is sent: `never` (default), `release`, `release-complete` if it ends as a sentence, `say-submit` if its last word is "submit" |
-| `aloud`                               | On: every answer is read aloud, a sentence at a time as it arrives (at its end for `speech.mode: yield` and `speech.enhanced`)                 |
+| `aloud`                               | On: every answer is read aloud, a sentence at a time as it arrives (`speech.mode: yield` reads the last message, at the end of the turn)       |
 | `live`, `live_voice`, `live_listener` | The model of `/live`, `openai/gpt-realtime` if not set, its voice, and what writes down your words                                             |
 | `live_minutes`, `live_rules`          | It ends after 10 minutes without a word, 0 for never; more it should know                                                                      |
 | `headphones`                          | On: you can speak over the voice. Without them it does not listen while it talks, as it would hear itself                                      |
@@ -986,10 +986,13 @@ questions, and of our commands; it names those it cannot bind.
 Out of the box the keys are omp's: words by Alt-Left and Alt-Right, Ctrl-Y and
 Alt-Y put back what was cut, Ctrl-- undoes, Ctrl-] jumps to a letter,
 Alt-Shift-L and Alt-Shift-C copy the line or the draft, Alt-L draws anew, Ctrl-P
-goes to the next model and Alt-M or Alt-P picks one, Shift-Tab changes how much
+goes to the next model, Alt-P picks one for this chat and Alt-M gives one a role
+(`default`, `smol`, `plan` and the rest, saved as `agent config set
+modelRoles.NAME` saves), Shift-Tab changes how much
 to think, Alt-Shift-V pastes the clipboard. Ctrl-Enter or Ctrl-Q during an answer
 queues what you typed, Alt-Up right after takes it back; at a question of leave
-they approve. Alt-H folds a question and Alt-N adds a note to the answer. In
+they approve. Alt-H folds a question and Alt-N, or N at a list before anything is typed, adds
+a note to the answer. In
 `/resume`, Delete deletes a chat and Alt-K pins it. A chord a terminal cannot
 tell apart (Ctrl-Shift-letter) does nothing until you give it another.
 
@@ -1009,6 +1012,20 @@ request more. `composer.tokenRate` adds the rate to the working and status
 lines. `composer.bar` and `composer.providerIcon` only change Tern's own bar
 and do nothing here. The status line has omp's `vim` and `pr` segments; `pr`
 asks `gh` once for each branch.
+
+On a terminal with pictures the SVG blocks and picture files of an answer are
+drawn under it, and a table of numbers as a chart (`tui.autoGraph`; bars of
+characters elsewhere). An address in `<img src>` is fetched only with
+`tui.remoteEmbeds: true`, off unless you set it, and then as every page is: it
+needs `--web`, and this computer and its network stay closed unless `--network`
+opens them. `tui.mouse: true` lets a click on a pinned helper's row open it, and
+one on the row below them shows all or few, outside fullscreen too; the wheel is
+then not the terminal's.
+
+With `extensionRenderers.assistantText` on, a module's
+`registerAssistantTextRenderer` says what a block of a reply is drawn as. The
+block is shown when it has ended, not piece by piece; what is stored and what
+the model reads stay as written.
 
 `tui.screen: fullscreen` puts the chat on the terminal's other screen with the
 prompt at the bottom. PgUp, PgDn, Ctrl-Home, Ctrl-End, Ctrl-Up, Ctrl-Down and
@@ -1925,9 +1942,6 @@ a cheaper one.
   branches part and one where each ends.
 - `local://NAME` is a folder of the chat's own, for `read`, `write` and
   `/local`; large pastes and long outputs are listed there too.
-- With `tui.screen: fullscreen` and `tui.mouse`, a click on a row of
-  `display.pinnedAgents` opens that helper, and one on the row below them shows
-  all or few.
 - `tui.resizeScrollback: rebuild` draws the questions, calls with their results
   and answers again when the terminal's width changes, and
   `display.collapseCompacted` clears what a summary stands for. A module's
