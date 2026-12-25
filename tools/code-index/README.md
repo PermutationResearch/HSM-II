@@ -52,7 +52,10 @@ It builds on macOS, where it uses the SQLite that comes with the system.
 ```bash
 blood test                  # the parts, with a stand-in for the embedding model
 node --test cli.test.mjs    # the built program, from outside; CODE_INDEX_BIN picks another one
+bash reference/check.sh     # FTLC rebuilds a C checker; hashes and grep lines must match
 ```
+
+The reference checker is a separate C program. FTLC compiles it with the same Tree-sitter crates and SQLite. `reference/check.sh` fails when a file hash, a chunk hash, or a literal grep line differs from `code-index`. The published FTLC binary is x86-64 Linux. On the Mac, run that script in an E2B sandbox, or build FTLC from source.
 
 ## Compared with the Rust version
 

@@ -2,3 +2,5 @@
 code-index
 native/libcodeindex.a
 native/libcodeindex.stamp
+reference/check
+reference/.cache/
