@@ -155,8 +155,10 @@ text objects, registers (`"a` to `"z`, `"0` to `"9`, `"-`, `"_`, `"+`), `.`,
 line and `j` on the last go through the prompts sent before, and `/` searches
 them. As in omp there are no marks, macros or Ex commands. The mode stands in
 the status line (`tui.vimModeDisplay`: `text`, `icon` or `none`) and the cursor
-is a bar while typing and a block otherwise. Unlike omp, the frame around the
-prompt does not change colour, and dialog boxes have no Vim keys.
+is a bar while typing and a block otherwise. `tui.vimStartMode: normal` starts the
+prompt, and the text box of a question, in Normal mode; a list of choices takes
+keys as always. With `showHardwareCursor: false` the terminal's own cursor is
+hidden while you type and the letter under it is inverted instead.
 
 ### Talking to the model and going on
 

@@ -191,6 +191,9 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
     }
     let line = Line.with([])
     if q.kind == "editor" { line.text = q.prefill.clone(); line.at = line.text.len() }
+    // `tui.vimStartMode` holds for text boxes of dialogs, not for lists of choices.
+    let vim = Addons.noted("dialog_vim")
+    if q.choices.is_empty() && (q.kind == "ask" || q.kind == "editor") && !vim.is_empty() { line.vim = true; line.normal = vim == "normal" }
     let said: Option<str> = .None
     let up: u64 = 0
     // The question folded to one row, and a remark that goes with the answer.

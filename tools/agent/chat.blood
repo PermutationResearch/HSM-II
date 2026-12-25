@@ -344,6 +344,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     line.full = full.clone()
     line.full.thoughts = v.thoughts
     line.vim = t.set.yes("chat", "vim")
+    line.soft = !t.set.on_or("", "showHardwareCursor", true)
     line.yanks_out = t.set.yes("tui", "vimYankToClipboard")
     for c in ext_named(t.mind.desk, "shortcuts") {
         let chord = c.as_str() ?? continue

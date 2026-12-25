@@ -23,6 +23,9 @@ pub struct Line {
     pub order: str = ""
     /// The keys of Vim. `normal` is its mode in which letters are commands.
     pub vim: bool = false
+    /// `showHardwareCursor` off: the cursor is drawn here, and the terminal's
+    /// own is hidden while the person types.
+    pub soft: bool = false
     /// `tui.vimYankToClipboard`.
     pub yanks_out: bool = false
     pub normal: bool = false
@@ -325,11 +328,12 @@ pub fn Line.rows(l: Line, cols: u64) -> Rows {
         if l.text == l.marked_text { for m in l.marks { if m.1 == k { row.push("\u{1b}[0m") }; if m.0 == k { row.push("\u{1b}[${m.2}m") } } }
         let inside = if chosen is .Some(s) { k >= s.0 && k < s.1 } else { false }
         if inside != lit { row.push(if inside { "\u{1b}[7m" } else { "\u{1b}[27m" }); lit = inside }
-        if k >= l.text.len() { break }
+        let here = l.soft && k == l.at
+        if k >= l.text.len() { if here { row.push("\u{1b}[7m \u{1b}[27m") }; break }
         let to = l.after(k)
         let c = l.text[k..to]
         k = to
-        if c == "\n" { out.rows.push(row.clone()); row = ""; wide = 0; continue }
+        if c == "\n" { if here { row.push("\u{1b}[7m \u{1b}[27m") }; out.rows.push(row.clone()); row = ""; wide = 0; continue }
         let w = std.text.str_width(c)
         if wide + w > room {
             out.rows.push(row.clone())
@@ -337,7 +341,7 @@ pub fn Line.rows(l: Line, cols: u64) -> Rows {
             wide = 0
             if l.at == k - c.len() { out.row = out.rows.len(); out.col = 2 }
         }
-        row.push(c)
+        row.push(if here { "\u{1b}[7m$c\u{1b}[27m" } else { c.clone() })
         wide += w
     }
     out.rows.push(row)
