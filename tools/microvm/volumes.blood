@@ -41,7 +41,7 @@ pub fn list_of_volumes() -> Vec<str> needs { Stay } {
 }
 
 /// Those that are on this server.
-priv fn local_volumes() -> Vec<str> needs { Stay } {
+fn local_volumes() -> Vec<str> needs { Stay } {
     let all = std.sys.Fs.list(volumes()) ?? []
     all.sort_by { a, b => std.Ord.cmp(a.name, b.name) }
     let out: Vec<str> = []

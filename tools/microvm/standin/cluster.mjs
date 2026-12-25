@@ -279,6 +279,37 @@ await step("the store speaks the Redis protocol, to who knows the secret", async
   ]);
   const want = ["+PONG", "+OK", "$-1", "one", ":1", "+OK", ":1", "$-1", "$-1"];
   assert(JSON.stringify(got) === JSON.stringify(want), JSON.stringify(got));
+  // Several keys at once, and Redis's words for what is wrong.
+  const more = await resp(n2, [
+    ["SET", "k1", "1"],
+    ["SET", "k2", "2"],
+    ["EXISTS", "k1", "k2", "k1", "none"],
+    ["DEL", "k1", "k2", "none"],
+    ["EXISTS", "k1", "k2"],
+    ["FLUSHALL"],
+    ["GET"],
+    ["SET", "k1", "v", "EX", "0"],
+    ["SET", "k1", "v", "EX", "soon"],
+    ["SET", "k1", "v", "NX", "XX"],
+    ["AUTH", "someone", "x"],
+  ]);
+  assert(
+    JSON.stringify(more) ===
+      JSON.stringify([
+        "+OK",
+        "+OK",
+        ":3",
+        ":2",
+        ":0",
+        "-ERR unknown command 'FLUSHALL'",
+        "-ERR wrong number of arguments for 'get' command",
+        "-ERR invalid expire time in 'set' command",
+        "-ERR value is not an integer or out of range",
+        "-ERR syntax error",
+        "-WRONGPASS invalid username-password pair or user is disabled.",
+      ]),
+    JSON.stringify(more),
+  );
   await pause(500);
   // Through a node that keeps no log.
   assert((await resp(n4, [["GET", "b"]]))[0] === "$-1", "the key did not run out");
@@ -736,7 +767,8 @@ await step("a team's sandboxes stay through the servers' upkeep", async () => {
   const moved = await call(n2, "POST", `/admin/sandboxes/${made[0]}/migrate`, admin, {
     nodeID: "n4",
   });
-  assert(moved.status === 204, `migrate to the node: ${moved.status} ${moved.text}`);
+  assert(moved.status === 200, `migrate to the node: ${moved.status} ${moved.text}`);
+  assert(moved.json.nodeID === "n4" && moved.json.sandboxID === made[0], moved.text);
   const onNode = await until("it is on the node", () =>
     readdirSync(`${n4.home}/t/${team}/machines`).includes(made[0]),
   );
@@ -870,13 +902,30 @@ await step("the operator sees and moves the sandboxes of every server", async ()
   const from = await where(ids[0]);
   const to = ["n1", "n2", "n3"].find((x) => x !== from);
   const moved = await asked("POST", `/admin/sandboxes/${ids[0]}/migrate`, { nodeID: to });
-  assert(moved.status === 204, `migrate: ${moved.status} ${moved.text}`);
+  assert(
+    moved.status === 200 && moved.json.nodeID === to,
+    `migrate: ${moved.status} ${moved.text}`,
+  );
   await until("it is there", async () => (await where(ids[0])) === to);
+  // Asked for the node that has it, it stays.
+  const again = await asked("POST", `/admin/sandboxes/${ids[0]}/migrate`, { nodeID: to });
+  assert(again.status === 200 && again.json.state === "running", again.text);
   const said = (await asked("GET", "/admin/cluster")).json;
   assert(said.members.length >= 4, JSON.stringify(said.members));
+  const one = said.members.find((m) => m.id === "n1");
   assert(
-    said.history.some((line) => line.endsWith("n2 alive")),
-    JSON.stringify(said.history),
+    one.roles.driver && one.raft.leader && one.raft.term > 0 && one.hostname && one.clusterURL,
+    JSON.stringify(one),
+  );
+  assert(one.node.memoryMB > 0 && Date.parse(one.startedAt) > 0, JSON.stringify(one));
+  assert(said.members.find((m) => m.id === "n4").raft === null, "a node has no part in the log");
+  assert(said.history.at(-1).nodes === 4, JSON.stringify(said.history.at(-1)));
+  const teams = (await asked("GET", "/admin/teams")).json;
+  const watched = teams.find((t) => t.teamID === team);
+  assert(watched.sandboxes.running === 3, `of all servers: ${JSON.stringify(watched)}`);
+  assert(
+    said.changes.some((line) => line.endsWith("n2 alive")),
+    JSON.stringify(said.changes),
   );
   await until("the team's history on every server", async () => {
     for (const one of [n1, n2, n3]) {

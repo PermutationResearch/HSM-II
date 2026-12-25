@@ -1,6 +1,7 @@
 /// The Redis protocol (RESP2) in front of the cluster's store, as vibemon has it:
 /// AUTH with the cluster secret, then PING, QUIT, GET, SET [NX|XX] [EX s|PX ms],
-/// DEL (one key) and EXISTS (one key). One command at a time on a connection.
+/// DEL and EXISTS of any number of keys (16 words in a command). Commands sent
+/// together are taken one after the other, and answered in their order.
 namespace microvm
 
 /// The words of the first command that is complete, taken off `got`. `.None`
@@ -44,43 +45,62 @@ priv fn resp_number(v: [u8], mut at: u64) -> Option<u64> {
     .Some(std.num.parse_u64(std.text.from_utf8_lossy(v[from..end])) ?? 1_000_000u64)
 }
 
+const WRONG_PASSWORD: str = "-WRONGPASS invalid username-password pair or user is disabled.\r\n"
+
+priv fn arity(name: str) -> str { "-ERR wrong number of arguments for '${std.text.lower(name)}' command\r\n" }
+
+/// `SET key value [NX|XX] [EX seconds|PX milliseconds]`, or what to say
+/// instead, as Redis says it.
+priv fn set_command(words: Vec<str>) -> (Option<Cmd>, str) {
+    let n = words.len()
+    if n < 3u64 { return (.None, arity("set")) }
+    let cmd = Cmd { op: "set", key: words[1].clone(), value: words[2].clone() }
+    let i = 3u64
+    while i < n {
+        let o = std.text.upper(words[i])
+        if (o == "NX" || o == "XX") && cmd.mode.is_empty() {
+            cmd.mode = std.text.lower(o)
+            i += 1u64
+        } else if (o == "EX" || o == "PX") && cmd.ttl_ms == 0u64 && i + 1u64 < n {
+            let said: Option<i64> = try std.num.parse_i64(words[i + 1u64])
+            let .Some(t) = said else { return (.None, "-ERR value is not an integer or out of range\r\n") }
+            let scale = if o == "EX" { 1_000i64 } else { 1i64 }
+            if t <= 0i64 || t > 9_000_000_000_000i64 { return (.None, "-ERR invalid expire time in 'set' command\r\n") }
+            cmd.ttl_ms = (t * scale).to_u64()
+            i += 2u64
+        } else { return (.None, "-ERR syntax error\r\n") }
+    }
+    (.Some(cmd), "")
+}
+
 /// The next command that the store is to take; the others are answered here.
 priv fn resp_command(mut l: Talk, secret: [u8]) -> Option<Cmd> {
     while true {
         let words = resp_words(mut l.got) ?? break
-        if words.is_empty() { l.out.bytes.push_bytes(std.bytes.of_str("-ERR protocol error\r\n")); l.leaving = true; return .None }
+        if words.is_empty() { l.out.bytes.push_bytes(std.bytes.of_str("-ERR Protocol error: invalid request\r\n")); l.leaving = true; return .None }
         let name = std.text.upper(words[0])
         let n = words.len()
         let say = ""
+        let known = name == "AUTH" || name == "PING" || name == "GET" || name == "SET" || name == "DEL" || name == "EXISTS"
         if name == "QUIT" { l.out.bytes.push_bytes(std.bytes.of_str("+OK\r\n")); l.leaving = true; return .None }
-        if name == "AUTH" && (n == 2u64 || (n == 3u64 && words[1] == "default")) {
-            let right = std.crypto.ct_eq(std.crypto.sha256(std.bytes.of_str(words[n - 1u64])), std.crypto.sha256(secret))
-            l.authed = right
-            say = if right { "+OK\r\n" } else { "-WRONGPASS invalid password\r\n" }
-        } else if !l.authed { say = "-NOAUTH Authentication required.\r\n" } else if name == "PING" && n <= 2u64 {
-            say = if n == 2u64 { "$$${words[1].len()}\r\n${words[1]}\r\n" } else { "+PONG\r\n" }
-        } else if name == "GET" && n == 2u64 {
-            return .Some(Cmd { op: "get", key: words[1].clone() })
-        } else if name == "EXISTS" && n == 2u64 {
-            return .Some(Cmd { op: "get", key: words[1].clone(), mode: "exists" })
-        } else if name == "DEL" && n == 2u64 {
-            return .Some(Cmd { op: "del", key: words[1].clone() })
-        } else if name == "SET" && n >= 3u64 {
-            let cmd = Cmd { op: "set", key: words[1].clone(), value: words[2].clone() }
-            let i = 3u64
-            let good = true
-            while i < n {
-                let o = std.text.upper(words[i])
-                if o == "NX" { cmd.mode = "nx"; i += 1u64 } else if o == "XX" { cmd.mode = "xx"; i += 1u64 } else if (o == "EX" || o == "PX") && i + 1u64 < n {
-                    let t = std.num.parse_u64(words[i + 1u64]) ?? 0u64
-                    cmd.ttl_ms = if o == "EX" { t * 1_000u64 } else { t }
-                    if t == 0u64 { good = false }
-                    i += 2u64
-                } else { good = false; break }
+        if !known { say = "-ERR unknown command '${words[0]}'\r\n" } else if name == "AUTH" {
+            if n != 2u64 && n != 3u64 { say = arity(name) } else {
+                let right = (n == 2u64 || words[1] == "default") && std.crypto.ct_eq(std.crypto.sha256(std.bytes.of_str(words[n - 1u64])), std.crypto.sha256(secret))
+                if right { l.authed = true }
+                say = if right { "+OK\r\n" } else { WRONG_PASSWORD }
             }
-            if good { return .Some(cmd) }
-            say = "-ERR syntax error\r\n"
-        } else { say = "-ERR unknown command or wrong number of arguments\r\n" }
+        } else if !l.authed { say = "-NOAUTH Authentication required.\r\n" } else if name == "PING" {
+            say = if n == 1u64 { "+PONG\r\n" } else if n == 2u64 { "$$${words[1].len()}\r\n${words[1]}\r\n" } else { arity(name) }
+        } else if name == "SET" {
+            let (cmd, trouble) = set_command(words)
+            if cmd is .Some(c) { return .Some(c) }
+            say = trouble
+        } else if n < 2u64 || (name == "GET" && n != 2u64) { say = arity(name) } else {
+            let more: Vec<str> = []
+            for i in 2..n { more.push(words[i].clone()) }
+            let op = if name == "DEL" { "del" } else { "get" }
+            return .Some(Cmd { op, key: words[1].clone(), mode: if name == "EXISTS" { "exists" } else { "" }, more })
+        }
         l.out.bytes.push_bytes(std.bytes.of_str(say))
     }
     .None
@@ -92,8 +112,7 @@ priv fn resp_of(a: Answer) -> str {
     if !a.error.is_empty() { return "-ERR ${a.error}\r\n" }
     match a.what {
         "get" => if a.found { "$$${a.value.len()}\r\n${a.value}\r\n" } else { "$$-1\r\n" },
-        "exists" => if a.found { ":1\r\n" } else { ":0\r\n" },
-        "del" => if a.found { ":1\r\n" } else { ":0\r\n" },
+        "exists" | "del" => ":${a.count}\r\n",
         _ => if a.ok { "+OK\r\n" } else { "$$-1\r\n" },
     }
 }

@@ -476,12 +476,13 @@ priv fn supersede(name: str, id: str, tags: Vec<str>) needs { Stay } fails { Ref
 }
 
 /// The builds of the team in use that are still going.
-priv fn building() -> u64 needs { Stay } {
-    let going = 0u64
+fn unfinished() -> Vec<str> needs { Stay } {
+    let going: Vec<str> = []
     for e in std.sys.Fs.list(std.path.join(home(), "builds")) ?? [] {
         let other: Option<Built> = try built(e.name)
-        if other is .Some(o) && o.status == "building" { going += 1u64 }
+        if other is .Some(o) && o.status == "building" { going.push(e.name.clone()) }
     }
+    going.sort_by { a, b => std.Ord.cmp(a, b) }
     going
 }
 
@@ -495,13 +496,13 @@ priv fn begin_build(s: Server, mut c: Conn, name: str, id: str) -> Reply needs {
     // 20 at once where the team has no limit of its own, as vibemon.
     let own = team_of(current_team()).maxBuilds
     let most = if own == 0u64 { 20u64 } else { own }
-    if building() >= most {
+    if unfinished().len() >= most {
         fail Wrong { status: 429u16, why: "you have reached the maximum number of concurrent template builds ($most). Please wait for existing builds to complete or contact support if you need more concurrent builds." }
     }
     if s.max_builds > 0u64 {
         let here = current_team()
         let going = 0u64
-        for team in team_ids() { enter(team); going += building() }
+        for team in team_ids() { enter(team); going += unfinished().len() }
         enter(here)
         if going >= s.max_builds { fail Wrong { status: 429u16, why: "this server runs ${s.max_builds} builds at once" } }
     }

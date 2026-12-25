@@ -20,6 +20,9 @@ priv struct Again {
     user: str
     expires: i64
     used: bool = false
+    /// Which request spent it: of two that present one token at once, the
+    /// first to write is the one it renews.
+    by: str = ""
 }
 
 @derive(std.Json)
@@ -161,11 +164,15 @@ priv fn in_html(text: str) -> str {
     out
 }
 
-priv fn login_page(status: u16, next: str, said: str) -> Reply {
-    let form = if next.is_empty() { "" } else {
-        "<form method=\"post\" action=\"/docs/api/cli\"><input type=\"hidden\" name=\"next\" value=\"${in_html(next)}\"><p><label>Email <input name=\"email\" type=\"email\" required></label></p><p><label>Password <input name=\"password\" type=\"password\" required></label></p><button>Sign in</button></form>"
-    }
-    Reply { status, kind: "text/html; charset=utf-8", body: "<!doctype html><meta charset=\"utf-8\"><title>Sign in to the E2B CLI</title><link rel=\"stylesheet\" href=\"/page.css\"><h1>Sign in to the E2B CLI</h1><p>${in_html(said)}</p>$form" }
+const SIGN_IN: str = "Sign in to the E2B CLI"
+
+priv fn html_page(status: u16, title: str, body: str) -> Reply {
+    Reply { status, kind: "text/html; charset=utf-8", body: "<!doctype html><meta charset=\"utf-8\"><title>$title</title><link rel=\"stylesheet\" href=\"/page.css\"><h1>$title</h1>$body" }
+}
+
+/// The form, which keeps the email that was typed when it did not do.
+priv fn login_form(status: u16, next: str, email: str, said: str) -> Reply {
+    html_page(status, SIGN_IN, "<p>${in_html(said)}</p><form method=\"post\" action=\"/docs/api/cli\"><input type=\"hidden\" name=\"next\" value=\"${in_html(next)}\"><p><label>Email <input name=\"email\" type=\"email\" autocomplete=\"username\" value=\"${in_html(email)}\" required></label></p><p><label>Password <input name=\"password\" type=\"password\" autocomplete=\"current-password\" required></label></p><button>Sign in</button></form>")
 }
 
 priv fn form_body(mut c: Conn) -> std.Map<str, str> needs { std.sys.Net, std.sys.Clock, Machine } fails { Wrong } {
@@ -214,17 +221,17 @@ priv fn encoded(text: str) -> str {
 /// `/docs/api/cli`: the form that a program sends the user's browser to.
 priv fn login_route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     if r.method == "GET" {
-        if r.param("state") == "success" { return login_page(200u16, "", "The CLI is now signed in as ${unescaped(r.param("email"))}. You can close this window.") }
+        if r.param("state") == "success" { return html_page(200u16, "Signed in", "<p>The CLI is now signed in as ${in_html(unescaped(r.param("email")))}. You can close this window.</p>") }
         let error = unescaped(r.param("error"))
-        if !error.is_empty() { return login_page(200u16, "", error) }
+        if !error.is_empty() { return html_page(200u16, "Sign-in failed", "<p>${in_html(error)}</p>") }
         let next = unescaped(r.param("next"))
-        if !local_callback(next) { return login_page(400u16, "", "Start the sign-in from the CLI with e2b auth login.") }
-        return login_page(200u16, next, "")
+        if !local_callback(next) { return html_page(400u16, "Invalid request", "<p>Start the sign-in from the CLI with <code>e2b auth login</code>.</p>") }
+        return login_form(200u16, next, "", "")
     }
     if r.method != "POST" { fail missing("there is no such address") }
     let form = form_body(mut c)?
     let next = form.get("next") ?? ""
-    if !local_callback(next) { return login_page(400u16, "", "Invalid CLI callback.") }
+    if !local_callback(next) { return html_page(400u16, "Invalid request", "<p>Invalid CLI callback.</p>") }
     let mail = std.text.lower(form.get("email") ?? "")
     let password = form.get("password") ?? ""
     let found: Option<User> = .None
@@ -233,8 +240,9 @@ priv fn login_route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving
     let salt = match found { .Some(u) => u.salt.clone(), .None => "0000000000000000" }
     let hash = password_hash(password, salt)?
     let right = match found { .Some(u) => same(u.hash, hash), .None => false }
-    if !right { return login_page(401u16, next, "Invalid email or password.") }
-    let u = found ?? return login_page(401u16, next, "Invalid email or password.")
+    let refused = "Invalid email or password."
+    if !right { return login_form(401u16, next, mail, refused) }
+    let u = found ?? return login_form(401u16, next, mail, refused)
     let again = new_again(u.id)?
     let base = "${scheme(s, r.header("host"))}://${r.header("host")}"
     let mark = if std.text.contains(next, "?") { "&" } else { "?" }
@@ -271,16 +279,17 @@ priv fn auth_route(s: Server, mut c: Conn, r: Request, what: str) -> Reply needs
     let given = form.get("refresh_token") ?? ""
     if given.is_empty() { return oauth_trouble("invalid_request", "refresh_token is required") }
     let hash = hash_of_key(given)
+    let mine = random_hex(8)
+    with_again({ all => {
+        let out = all.clone()
+        for i in 0..out.len() { if out[i].hash == hash && !out[i].used { out[i].used = true; out[i].by = mine.clone() } }
+        out
+    } })?
     let found: Option<Again> = .None
     for a in kept_again() { if a.hash == hash && a.expires > now_s() { found = .Some(a.clone()) } }
     let old = found ?? return oauth_trouble("invalid_grant", "refresh token is invalid or expired")
-    // One that was used already was copied: no sign-in of theirs is good now.
-    if old.used { end_sign_ins(old.user)?; return oauth_trouble("invalid_grant", "refresh token is invalid or expired") }
-    with_again({ all => {
-        let out = all.clone()
-        for i in 0..out.len() { if out[i].hash == hash { out[i].used = true } }
-        out
-    } })?
+    // One that another request spent was copied: no sign-in of theirs is good now.
+    if old.by != mine { end_sign_ins(old.user)?; return oauth_trouble("invalid_grant", "refresh token is invalid or expired") }
     for u in users() {
         if u.id != old.user { continue }
         let again = new_again(u.id)?

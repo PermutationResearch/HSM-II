@@ -30,13 +30,13 @@ priv fn random_hex(bytes: u64) -> str needs { std.sys.Random, std.sys.Clock } {
 }
 
 /// An empty file that only the owner reads, if there is none yet.
-priv fn make_file(path: str) needs { std.sys.Fs } {
+fn make_file(path: str) needs { std.sys.Fs } {
     let opened: Option<std.os.Fd> = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384u32)
     if move opened is .Some(fd) { let _ = try std.sys.Fs.close(move fd) }
 }
 
 /// Adds a line to a file that several programs write.
-priv fn append_line(path: str, line: str) needs { std.sys.Fs, std.os.Libc } {
+fn append_line(path: str, line: str) needs { std.sys.Fs, std.os.Libc } {
     let opened: Option<std.os.Fd> = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Append, 384u32)
     let .Some(fd) = move opened else { return }
     let _ = try std.os.write_raw_all(fd.borrow().raw_fd(), std.bytes.of_str("$line\n"))
@@ -44,7 +44,7 @@ priv fn append_line(path: str, line: str) needs { std.sys.Fs, std.os.Libc } {
 }
 
 /// The lines of such a file that can still be read.
-priv fn lines_in(path: str) -> Vec<str> needs { std.sys.Fs } {
+fn lines_in(path: str) -> Vec<str> needs { std.sys.Fs } {
     let read: Option<str> = try std.sys.Fs.read_text(path)
     let out: Vec<str> = []
     for l in std.text.split(read ?? "", "\n") { if !l.is_empty() { out.push(l.clone()) } }
@@ -60,6 +60,7 @@ pub fn emit(kind: str, machine: str, template: str, reason: str) needs { Stay } 
     let path = events_file()
     if !there(path) { make_file(path) }
     append_line(path, std.json.encode(e))
+    if kind == "sandbox.lifecycle.created" || kind == "sandbox.lifecycle.resumed" { note_start() }
     share_event(e)
     for h in hooks() {
         if h.enabled && (h.events.is_empty() || h.events.contains(kind)) { send_to_hook(e.id, h.id) }

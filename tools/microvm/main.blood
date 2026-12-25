@@ -703,7 +703,7 @@ priv fn team_command(what: str, words: Vec<str>, force: bool, system: bool, if_m
                 let why = team_in_use(first)
                 if !why.is_empty() { fail Refused { why } }
             }
-            remove_team(first)?
+            let _ = remove_team(first)?
         },
         "limit" => limit_team(first, words[1..words.len()])?,
         "key" => {

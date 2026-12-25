@@ -563,12 +563,6 @@ pub fn cluster_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>, envd: st
 // What the operator asks of all ----------------------------------------------------
 
 @derive(std.Json)
-priv struct ClusterMembers { members: Vec<ClusterNode>, history: Vec<str> = [] }
-
-@derive(std.Json)
-priv struct MigrateAsk { nodeID: str = "" }
-
-@derive(std.Json)
 priv struct KillCount {
     killedCount: u64 = 0u64
     failedCount: u64 = 0u64
@@ -614,13 +608,24 @@ priv fn ask_all(s: Server, method: str, path: str) -> Others needs { Serving } f
 priv fn cluster_admin(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Option<Reply> needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let get = r.method == "GET"
     let what = seg.get(1u64) ?? ""
-    if get && what == "cluster" {
-        let st = cluster_now()?
-        let out: Vec<ClusterNode> = []
-        for m in st.members { out.push(cluster_node(st, m)?) }
-        let history: Vec<str> = []
-        for k in store(Cmd { op: "list", key: "history/" })?.values { history.push(k.clone()) }
-        return .Some(json_reply(200u16, ClusterMembers { members: out, history }))
+    if get && what == "cluster" { return .Some(json_reply(200u16, cluster_view(s, cluster_now()?)?)) }
+    if get && what == "teams" && seg.len() == 2u64 {
+        let mine = admin_teams()
+        let others = ask_all(s, "GET", "/admin/teams")?
+        for o in others.said {
+            let made = try std.json.decode<Vec<AdminTeam>>(o.text)
+            match made {
+                .Ok(theirs) => for t in theirs {
+                    for i in 0..mine.len() {
+                        if mine[i].teamID != t.teamID { continue }
+                        mine[i].sandboxes.running += t.sandboxes.running
+                        mine[i].sandboxes.paused += t.sandboxes.paused
+                    }
+                },
+                .Err(_) => others.missing.push(o.id.clone()),
+            }
+        }
+        return .Some(named_missing(json_reply(200u16, mine), others.missing))
     }
     if get && what == "sandboxes" && seg.len() == 2u64 {
         let all = every_team(s, r)?
@@ -669,23 +674,26 @@ priv fn cluster_admin(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Opti
     }
     if r.method == "POST" && what == "sandboxes" && seg.len() == 4u64 && seg[3] == "migrate" {
         let ask: MigrateAsk = read_json(mut c)?
-        move_sandbox(s, seg[2], ask.nodeID)?
-        return .Some(empty_reply(204u16))
+        return .Some(json_reply(200u16, move_sandbox(s, seg[2], ask.nodeID)?))
     }
     .None
 }
 
 /// Moves a sandbox to the node asked for, or to one that has room.
-priv fn move_sandbox(s: Server, id: str, wanted: str) needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+priv fn move_sandbox(s: Server, id: str, wanted: str) -> Moved needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let st = cluster_now()?
     let owner = store_get("sbx/$id")? ?? fail unknown(id)
     let to = if wanted.is_empty() { node_for(st, "", 2u64, 512u64, false, [owner.clone()])? } else {
         member_named(st, wanted) ?? fail missing("there is no node $wanted")
     }
-    if to.id == owner { fail Wrong { status: 409u16, why: "it is on $owner already" } }
-    if to.id == s.node_id { adopt(s, id, owner)?; return }
-    let (status, text) = ask_peer(s, to, "POST", "/node/v1/adopt/$id", "from=$owner", [], [])?
-    if status != 204u16 { fail Wrong { status, why: text.clone() } }
+    // Asked for the node that has it, it stays.
+    if to.id != owner {
+        if to.id == s.node_id { adopt(s, id, owner)? } else {
+            let (status, text) = ask_peer(s, to, "POST", "/node/v1/adopt/$id", "from=$owner", [], [])?
+            if status != 204u16 { fail Wrong { status, why: text.clone() } }
+        }
+    }
+    Moved { sandboxID: id.clone(), nodeID: to.id.clone(), state: "running" }
 }
 
 // Nodes ------------------------------------------------------------------------------
@@ -1052,6 +1060,45 @@ priv fn end_gone_teams() needs { Serving } fails { Refused, std.sys.IoError } {
     }
 }
 
+/// The members as vibemon shows them, and what this server has sampled.
+priv fn cluster_view(s: Server, st: Answer) -> ClusterView needs { Stay } fails { Wrong } {
+    let members: Vec<MemberShown> = []
+    for m in st.members {
+        let ips: Vec<str> = []
+        for a in m.addrs { ips.push((std.text.split_once(a, ":") ?? std.text.Pair { before: a.clone(), after: "" }).before.clone()) }
+        let info: Option<NodeInfo> = if m.role == "driver" { .None } else {
+            .Some(NodeInfo {
+                status: status_word(m, if st.leader.is_empty() { "" } else { set_status(m.id)? }), arch: m.arch.clone(), os: guest_os(), backend: "vz", cpuModel: m.arch.clone(), cpus: m.cpus, vcpusUsed: m.vcpus_used,
+                memoryMB: m.memory_mb, memoryUsedMB: m.memory_used, diskFreeMB: m.disk_free_mb, sandboxes: m.sandboxes, builds: 0u64, features: m.features.clone(), cachedBuilds: m.images.len(),
+            })
+        }
+        members.push(MemberShown {
+            id: m.id.clone(), hostname: m.host.clone(), addrs: ips.clone(), state: m.state.clone(), roles: Roles { node: m.role != "driver", driver: m.role != "node" }, startedAt: m.started.clone(),
+            clusterURL: if ips.is_empty() { "" } else { "http://${ips[0]}:${m.http}" },
+            raft: if m.role == "node" { .None } else { .Some(RaftShown { clusterId: st.cluster.clone(), leader: st.leader.clone(), voter: st.voters.contains(m.id), term: st.term }) },
+            node: info,
+        })
+    }
+    let changes: Vec<str> = []
+    for k in store(Cmd { op: "list", key: "history/" })?.values { changes.push(k.clone()) }
+    ClusterView { clusterID: st.cluster.clone(), localID: s.node_id.clone(), members, history: samples(), changes }
+}
+
+/// The capacity and use of the members that are alive.
+priv fn sample_cluster(st: Answer) needs { Stay } fails { std.sys.IoError } {
+    let sum = Sample { ts: 0u64, nodes: 0u64, sandboxes: 0u64, builds: 0u64, vcpus: 0u64, vcpusUsed: 0u64, memoryMB: 0u64, memoryUsedMB: 0u64 }
+    for m in st.members {
+        if m.state != "alive" || m.role == "driver" { continue }
+        sum.nodes += 1u64
+        sum.sandboxes += m.sandboxes
+        sum.vcpus += m.cpus
+        sum.vcpusUsed += m.vcpus_used
+        sum.memoryMB += m.memory_mb
+        sum.memoryUsedMB += m.memory_used
+    }
+    note_sample(sum)?
+}
+
 /// Notes which volumes, snapshots and builds this server has.
 priv fn keep_records() needs { Serving } fails { Refused } {
     defer { enter("") }
@@ -1128,6 +1175,7 @@ pub fn cluster_upkeep(s: Server) needs { Serving } {
         std.sys.Clock.sleep(std.time.millis(2_000))
         try {
             let st = cluster_now()?
+            sample_cluster(st)?
             if st.leader == s.node_id { if led_at == 0i64 { led_at = now_s() } } else { led_at = 0i64 }
             if !st.leader.is_empty() && !st.cluster.is_empty() {
                 end_gone_teams()?
