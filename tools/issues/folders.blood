@@ -5,7 +5,13 @@ namespace issues
 
 /// A folder of this computer that all checkouts use, named to them by a variable.
 @derive(std.Json)
-pub struct SharedCache { pub name: str, pub path: str, pub env: str }
+pub struct SharedCache {
+    pub name: str
+    pub path: str
+    pub env: str
+    /// A folder of it for each slot, for output that two runs may not write.
+    pub per_slot: bool = false
+}
 
 /// A folder that each checkout has for itself, under its scratch folder.
 @derive(std.Json)
@@ -42,7 +48,7 @@ priv fn inside(path: str) -> str fails { Refused } {
 }
 
 /// What the settings of a repository give its runs.
-pub fn kit_of(r: Repo) -> Kit needs { Own } fails { Refused } {
+pub fn kit_of(r: Repo, slot: u64 = 0) -> Kit needs { Own } fails { Refused } {
     let k = Kit { shop: Map.new() }
     let own = std.sys.Env.var("HOME") ?? ""
     for c in r.private_caches { k.shop.insert(named(c.env)?, "$$SCRATCH/cache/${inside(c.relpath)?}") }
@@ -50,6 +56,7 @@ pub fn kit_of(r: Repo) -> Kit needs { Own } fails { Refused } {
     k.shop.insert("XDG_CACHE_HOME", "$$SCRATCH/cache")
     for c in r.shared_caches {
         let path = if c.path.starts_with("~/") { std.path.join(own, c.path[2..c.path.len()].clone()) } else { c.path.clone() }
+        if c.per_slot { path = std.path.join(path, "slot-$slot") }
         if !path.starts_with("/") { std.sys.Stdio.eprintln("ignoring the shared cache ${plain(c.path)}: its path is not absolute"); continue }
         try { std.sys.Fs.make_dir_all(path)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot make the shared cache $path: ${kind.message()}" } }
         let real = std.sys.Fs.resolve(path) ?? fail Refused { why: "cannot read $path" }

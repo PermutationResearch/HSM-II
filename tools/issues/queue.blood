@@ -3,7 +3,11 @@
 /// each other.
 namespace issues
 
-priv const TRIES: u64 = 3
+priv const TRIES: u64 = 4
+/// Seconds before the second, third and fourth try.
+priv const WAITS: [i64; 3] = [30, 120, 600]
+/// Cleanups and checks that start no model, at once.
+priv const HOUSEKEEPING: u64 = 4
 
 priv fn event_file(id: str) -> str needs { Own } { std.path.join(home(), "events/$id.json") }
 
@@ -39,7 +43,7 @@ pub fn take(s: Settings, given: Event) -> bool needs { Own } fails { Refused } {
         e.made = now()
         if e.after == 0 { e.after = e.made }
         let counts = one_of(["triage", "comment", "review"], e.kind)
-        if counts && s.repo(e.repo) is .Some(r) && s.most(r, e) is .Some(most) {
+        if counts && !e.first && s.repo(e.repo) is .Some(r) && s.most(r, e) is .Some(most) {
             let n: u64 = 0
             for o in events() {
                 if std.text.lower(o.who) == std.text.lower(e.who) && one_of(["triage", "comment", "review"], o.kind) && o.state != "skipped" && o.made > e.made - s.hours.to_i64() * 3_600 { n += 1 }
@@ -49,6 +53,11 @@ pub fn take(s: Settings, given: Event) -> bool needs { Own } fails { Refused } {
         e.keep()?
         true
     })?
+}
+
+/// What is said when an event is taken in.
+pub fn Settings.taken(s: Settings, id: str) -> str {
+    "taken: $id${if s.parallel == 0 { "\n`parallel` is 0, so nothing starts until you raise it" } else { "" }}"
 }
 
 /// Whether its worker is gone. One that was just started has not signed in yet.
@@ -75,18 +84,32 @@ pub fn Event.missed(mut e: Event, why: str) needs { std.sys.Clock } {
     e.why = why.clone()
     e.ended = now()
     e.state = if e.tries < TRIES { "waiting" } else { "failed" }
-    // One minute, then four.
-    e.after = now() + (e.tries * e.tries * 60).to_i64()
+    e.after = now() + WAITS[std.num.min(e.tries, 3) - 1]
 }
 
-/// What to start now: the most urgent first, one thing for each issue at a time.
+/// Which slots it takes: cleanups and checks start no model; sorting an issue
+/// and reading a pull request are light, until they need a native build.
+pub fn pool_of(e: Event) -> str {
+    if one_of(["clean", "guard", "quiet"], e.kind) { "housekeeping" } else if one_of(["triage", "review"], e.kind) && !e.heavy { "light" } else { "work" }
+}
+
+/// What to start now: the most urgent first, one thing for each issue at a
+/// time, and none before an older one of its issue that takes other slots.
 pub fn due(all: [Event], s: Settings, at: i64) -> Vec<str> {
     let busy: Vec<str> = []
     let wait: Vec<Event> = []
+    let older: Vec<Event> = []
     let lanes: Vec<str> = []
+    let pools: Vec<str> = []
     for e in all {
-        if e.state == "running" { busy.push("${e.repo}#${e.number}"); lanes.push(std.text.lower(e.repo)) }
-        if e.state == "waiting" && e.after <= at { wait.push(e.clone()) }
+        if e.state == "running" {
+            busy.push("${e.repo}#${e.number}")
+            pools.push(pool_of(e))
+            if pool_of(e) == "work" { lanes.push(std.text.lower(e.repo)) }
+        }
+        if e.state != "waiting" { continue }
+        older.push(e.clone())
+        if e.after <= at { wait.push(e.clone()) }
     }
     std.Vec.sort_by(mut wait) { a, b =>
         if a.first != b.first { if a.first { .Less } else { .Greater } }
@@ -95,18 +118,27 @@ pub fn due(all: [Event], s: Settings, at: i64) -> Vec<str> {
         else { a.id.cmp(b.id) }
     }
     let out: Vec<str> = []
-    let running = busy.len()
+    // 0 holds everything.
+    if s.parallel == 0 { return out }
     for e in wait {
-        if running + out.len() >= s.parallel { break }
         let on = "${e.repo}#${e.number}"
         if one_of(busy, on) { continue }
+        let pool = pool_of(e)
+        let before = false
+        for o in older { if o.repo == e.repo && o.number == e.number && pool_of(o) != pool && (o.made < e.made || o.made == e.made && o.id < e.id) { before = true } }
+        if before { continue }
+        let most = if pool == "work" { s.parallel } else if pool == "light" { s.light } else { HOUSEKEEPING }
+        let n: u64 = 0
+        for p in pools { if p == pool { n += 1 } }
+        if n >= most { continue }
         let lane = std.text.lower(e.repo)
-        if s.repo(e.repo) is .Some(r) && r.parallel > 0 {
-            let n: u64 = 0
-            for l in lanes { if l == lane { n += 1 } }
-            if n >= r.parallel { continue }
+        if pool == "work" && s.repo(e.repo) is .Some(r) && r.parallel > 0 {
+            let held: u64 = 0
+            for l in lanes { if l == lane { held += 1 } }
+            if held >= r.parallel { continue }
         }
-        lanes.push(lane)
+        if pool == "work" { lanes.push(lane) }
+        pools.push(pool)
         busy.push(on)
         out.push(e.id.clone())
     }
@@ -121,9 +153,14 @@ pub fn pump(s: Settings, me: str) -> u64 needs { Own } fails { Refused } {
             if e.state == "running" && e.lost() { let x = e.clone(); x.run_left = left_by(e); x.sweep(); x.missed("its worker ended without a word"); x.keep()? }
         }
         let ids = due(events(), s, now())
+        // The smallest slot that nothing running has.
+        let taken = ["${e.slot}" for e in events() if e.state == "running"]
         for id in ids {
             let e = event_named(id)?
-            e.state = "running"; e.begun = now(); e.pid = 0; e.group = 0; e.why = ""
+            let slot: u64 = 0
+            while one_of(taken, "$slot") { slot += 1 }
+            taken.push("$slot")
+            e.state = "running"; e.begun = now(); e.pid = 0; e.group = 0; e.why = ""; e.slot = slot
             e.keep()?
         }
         ids
@@ -167,7 +204,7 @@ pub fn again(id: str) needs { Own } fails { Refused } {
     alone(|| {
         let e = event_named(id)?
         if e.state == "waiting" || e.state == "running" { fail Refused { why: "$id is ${e.state} already" } }
-        e.state = "waiting"; e.why = ""; e.tries = 0; e.run_left = ""; e.after = now(); e.pid = 0
+        e.state = "waiting"; e.why = ""; e.tries = 0; e.run_left = ""; e.after = now(); e.pid = 0; e.build = false; e.heavy = false
         e.keep()?
     })?
 }

@@ -120,9 +120,9 @@ pub fn order(s: Settings, r: Repo, number: u64, skip: [str]) -> str needs { Own 
         for h in r.gates { if h.name == g { there = true } }
         if !there { fail Refused { why: "${r.name} has no gate ${plain(g)}" } }
     }
-    let e = Event { skip: [g.clone() for g in skip], id: "${flat(r.name)}-hand-$number-${now()}", kind: "triage", repo: r.name.clone(), number, order: true, first: true, who: "you" }
+    let e = Event { skip: [g.clone() for g in skip], id: "${flat(r.name)}-hand-$number-${now()}", kind: "triage", repo: r.name.clone(), number, order: true, may_build: true, first: true, who: "you" }
     if !take(s, e)? { fail Refused { why: "it was taken in a moment ago" } }
-    "taken: ${e.id}"
+    s.taken(e.id)
 }
 
 priv layer Door(key: str, hook: str, me: str): http.Exchange needs { Own } {

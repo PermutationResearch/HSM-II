@@ -160,6 +160,8 @@ priv fn run(c: Command, me: str) -> u8 needs { std.sys.Host, Posix } fails { Ref
             0
         },
         .Ls { all, json } => {
+            // Settings that cannot be read are told, whatever is asked.
+            let _ = settings()?
             let some = [e.clone() for e in events() if all || e.state != "done" && e.state != "skipped"]
             if json { std.sys.Stdio.write_out("${std.json.encode(some)}\n")?; return 0 }
             for e in some { std.sys.Stdio.write_out("${e.state}  ${e.id}  ${plain(e.who)}\n")?; if !e.why.is_empty() { std.sys.Stdio.write_out("    ${std.text.replace(plain(clip(e.why, 600)), "\n", "\n    ")}\n")? } }
@@ -173,6 +175,7 @@ priv fn run(c: Command, me: str) -> u8 needs { std.sys.Host, Posix } fails { Ref
         .Stop { id } => { halt(id, "stopped by hand")?; 0 },
         .First { id } => { urge(id)?; 0 },
         .Drafts { json } => {
+            let _ = settings()?
             let some = [d.clone() for d in drafts() if d.state == "ready"]
             if json { std.sys.Stdio.write_out("${std.json.encode(some)}\n")?; return 0 }
             for d in some { std.sys.Stdio.write_out("${d.id}  ${d.kind} for ${d.repo}#${d.number}: ${plain(d.title)}\n")? }

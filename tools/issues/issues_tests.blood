@@ -24,7 +24,7 @@ test "the lines of a diff are those of its new side" {
 }
 
 test "one thing for each issue at a time, orders first" {
-    let e = Event { id: "a", kind: "triage", repo: "o/r", number: 1, made: 1 }
+    let e = Event { id: "a", kind: "comment", repo: "o/r", number: 1, made: 1 }
     let all: Vec<Event> = [e.clone()]
     let b = e.clone(); b.id = "b"; b.made = 2; all.push(b)
     let c = e.clone(); c.id = "c"; c.number = 2; c.made = 3; c.order = true; all.push(c)
@@ -34,7 +34,7 @@ test "one thing for each issue at a time, orders first" {
 }
 
 test "a repository has a limit of its own" {
-    let e = Event { id: "a", kind: "triage", repo: "o/r", number: 1, made: 1 }
+    let e = Event { id: "a", kind: "comment", repo: "o/r", number: 1, made: 1 }
     let b = e.clone(); b.id = "b"; b.number = 2
     let c = e.clone(); c.id = "c"; c.number = 3; c.repo = "o/x"
     let s = Settings { parallel: 5, repos: [Repo { name: "o/r", dir: "", parallel: 1 }] }
@@ -59,4 +59,23 @@ test "gates run only where they fit, and one can be left out" {
     let w = r.gate_words(false, ["lint"])
     assert !w.contains("( l\n)") && w.contains("grep -q") && w.contains("( last\n)")
     assert r.gate_words(false, []).contains("[ -e 'it'\\''s' ]")
+}
+
+test "light slots and cleanups do not wait for the work, and keep the order of their issue" {
+    let a = Event { id: "a", kind: "comment", repo: "o/r", number: 1, made: 1, state: "running" }
+    let b = Event { id: "b", kind: "triage", repo: "o/r", number: 2, made: 2, state: "waiting" }
+    let c = Event { id: "c", kind: "clean", repo: "o/r", number: 3, made: 3, state: "waiting" }
+    let d = Event { id: "d", kind: "comment", repo: "o/r", number: 4, made: 4, state: "waiting" }
+    let s = Settings { parallel: 1 }
+    assert due([a.clone(), b, c, d.clone()], s, 10) == ["b", "c"]
+    // The comment is older, and waits for a slot: the cleanup does not pass it.
+    let e = Event { id: "e", kind: "clean", repo: "o/r", number: 4, made: 5, state: "waiting" }
+    assert due([a, d, e], s, 10).is_empty()
+}
+
+test "how hard to think has several spellings, and any other word is left" {
+    assert level_of("HI") is .Some(a) && a == "high"
+    assert level_of("none") is .Some(b) && b == "off"
+    assert level_of("banana") is .None
+    assert order_in("/agent", "/agent go\n/thinking banana") is .Some(o) && o.think.is_empty() && o.said == "go"
 }

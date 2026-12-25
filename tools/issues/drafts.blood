@@ -11,7 +11,8 @@ pub struct Draft {
     pub repo: str
     pub number: u64
     /// comment, review, run (a change that `code-agent` posts), tag (moves the
-    /// tag of a release), or eyes (says that we are on it).
+    /// tag of a release), eyes (says that we are on it), or refusal (says that
+    /// a pull request will not be read).
     pub kind: str
     pub title: str = ""
     pub body: str = ""
@@ -68,9 +69,9 @@ pub fn Draft.offer(d: Draft) needs { Own } fails { Refused } {
     x.keep()?
 }
 
-pub fn drop_drafts(repo: str, number: u64, why: str) needs { Own } fails { Refused } {
+pub fn drop_drafts(repo: str, number: u64, why: str, kind: str = "") needs { Own } fails { Refused } {
     for o in drafts() {
-        if o.state == "ready" && o.repo == repo && o.number == number { let x = o.clone(); x.state = "dropped"; x.why = why.clone(); x.keep()? }
+        if o.state == "ready" && o.repo == repo && o.number == number && (kind.is_empty() || o.kind == kind) { let x = o.clone(); x.state = "dropped"; x.why = why.clone(); x.keep()? }
     }
 }
 
@@ -81,6 +82,12 @@ pub fn offer_eyes(e: Event) needs { Own } fails { Refused } {
     let d = Draft { id: "${e.id}-eyes", repo: e.repo.clone(), number: if e.pr > 0 { e.pr } else { e.number }, kind: "eyes", title: "Say that it was seen" }
     d.offer()?
 }
+/// Whether we moved a tag of the repository to this commit.
+pub fn tag_moved_to(repo: str, sha: str) -> bool needs { Own } {
+    for d in drafts() { if d.kind == "tag" && d.state == "posted" && d.repo == repo && d.rev == sha { return true } }
+    false
+}
+
 /// The work is over, so it says nothing any more.
 pub fn drop_eyes(id: str) needs { Own } fails { Refused } {
     let d = draft_named("$id-eyes") ?? return
@@ -112,6 +119,7 @@ pub fn Draft.shown(d: Draft) -> str {
     if !d.labels.is_empty() { out.push("Labels to add: ${plain(std.text.join(d.labels, ", "))}\n") }
     if !d.remove.is_empty() { out.push("Labels to take away: ${plain(std.text.join(d.remove, ", "))}\n") }
     if d.kind == "eyes" { out.push("Puts eyes on it, so that the author knows it was seen.\n") }
+    if d.kind == "refusal" { out.push("Puts a thumbs down on it, since ${plain(d.why)}.\n") }
     if d.kind == "tag" { out.push("Moves the tag ${plain(d.tag)} from ${d.was} to ${d.rev}, which starts the release again.\n") }
     if !d.left_out.is_empty() { out.push("NOT checked, since you left it out: ${plain(std.text.join(d.left_out, ", "))}\n") }
     if !d.author.is_empty() { out.push("The commit is by ${plain(d.author)}.\n") }
@@ -150,7 +158,7 @@ pub fn post(id: str, s: Settings, me: str) -> u8 needs { Own, std.sys.Stdio } fa
         if head != d.rev { d.state = "dropped"; d.why = "the pull request has changed since"; d.keep()?; fail Refused { why: "the pull request has changed since it was read. Nothing was posted" } }
     }
     let people = !d.ask.is_empty() || !d.assign.is_empty()
-    let first = !d.body.is_empty() || !d.labels.is_empty() || !d.remove.is_empty() || !d.close.is_empty() || people || d.kind == "tag" || d.kind == "eyes"
+    let first = !d.body.is_empty() || !d.labels.is_empty() || !d.remove.is_empty() || !d.close.is_empty() || people || d.kind == "tag" || d.kind == "eyes" || d.kind == "refusal"
     if first {
         if !said_yes("Post it?")? { std.sys.Stdio.eprintln("nothing was posted"); return 1 }
         // The text links the pictures, so they are there before it is. A run's
@@ -176,6 +184,7 @@ pub fn post(id: str, s: Settings, me: str) -> u8 needs { Own, std.sys.Stdio } fa
             t.keep()?
         }
         if d.kind == "eyes" { let _ = told(["gh", "api", d.seen_at(), "--method", "POST", "-f", "content=eyes"])?; d.url = "https://github.com/${d.repo}/issues/${d.number}" }
+        if d.kind == "refusal" { let _ = told(["gh", "api", "repos/${d.repo}/issues/${d.number}/reactions", "--method", "POST", "-f", "content=-1"])?; d.url = "https://github.com/${d.repo}/pull/${d.number}" }
         if d.kind == "tag" {
             let r = s.must(d.repo)?
             let _ = told(["git", "fetch", "-q", "origin", d.rev.clone()], r.dir, 600)?

@@ -65,7 +65,9 @@ pub struct Repo {
     pub model: str = ""
     pub url: str = ""
     pub budget: f64 = 2.0
-    pub minutes: u64 = 30
+    pub minutes: u64 = 40
+    /// The same for the mending of a release.
+    pub release_minutes: u64 = 60
     pub network: str = "none"
     pub second: str = ""
     /// Who may give orders, besides the owner, members and collaborators.
@@ -85,8 +87,8 @@ pub struct Repo {
     pub protect: Vec<str> = []
     /// What else to know when sorting and answering.
     pub rules: str = ""
-    /// Offer to close an answered question after this many quiet hours.
-    pub quiet_hours: u64 = 0
+    /// Offer to close an answered question after this many quiet hours; 0 never.
+    pub quiet_hours: u64 = 4
     /// How the message of a release commit starts. Its failed runs are looked into.
     pub release: str = ""
     /// How a release tag starts, and how often one release is mended.
@@ -94,8 +96,9 @@ pub struct Repo {
     pub release_rounds: u64 = 5
     /// How many things of this repository are worked on at once; 0 for no limit of its own.
     pub parallel: u64 = 0
-    /// How hard the model thinks: low, medium, high and so on.
-    pub think: str = ""
+    /// How hard the model thinks: off, minimal, low, medium, high, xhigh, max,
+    /// `auto`, or nothing for the engine's own way.
+    pub think: str = "high"
     /// Models to take turns with. `/model` finds one by a part of its name.
     pub models: Vec<str> = []
     pub gates: Vec<Gate> = []
@@ -134,16 +137,18 @@ pub struct Repo {
 @derive(std.Json)
 pub struct Settings {
     pub port: u16 = 8717
-    /// How much is worked on at once.
-    pub parallel: u64 = 2
+    /// How much is worked on at once. 0 holds everything.
+    pub parallel: u64 = 8
+    /// Slots beside these for sorting issues and reading pull requests.
+    pub light: u64 = 2
     /// Look for news by ourselves this often; 0 leaves it to the webhook.
     pub look_minutes: u64 = 0
     /// How a comment starts that is an order to us.
     pub call: str = "/agent"
     /// How many events of one person count in `hours`.
-    pub hours: u64 = 24
-    pub strangers: u64 = 5
-    pub contributors: u64 = 20
+    pub hours: u64 = 1
+    pub strangers: u64 = 3
+    pub contributors: u64 = 10
     /// What else to know when sorting and answering, in all repositories.
     pub rules: str = ""
     pub repos: Vec<Repo> = []
@@ -164,7 +169,24 @@ pub fn written() -> std.json.Value needs { Own } fails { Refused } {
 }
 
 pub fn settings() -> Settings needs { Own } fails { Refused } {
-    std.json.decode<Settings>(resolved(written()?)?.encode()) ?? fail Refused { why: "${settings_file()} is not understood" }
+    let s = std.json.decode<Settings>(resolved(written()?)?.encode()) ?? fail Refused { why: "${settings_file()} is not understood" }
+    let wrong = s.wrong()
+    if !wrong.is_empty() { fail Refused { why: "${settings_file()}: $wrong" } }
+    s
+}
+
+/// The first value that could not do what it is there for.
+priv fn Settings.wrong(s: Settings) -> str {
+    if s.light == 0 { return "`light` is at least 1" }
+    if s.hours == 0 { return "`hours` is at least 1" }
+    for r in s.repos {
+        if !(r.budget > 0.0) { return "${r.name}: `budget` is more than 0" }
+        if r.minutes == 0 || r.release_minutes == 0 { return "${r.name}: `minutes` and `release_minutes` are at least 1" }
+        if !r.think.is_empty() && r.think != "auto" && level_of(r.think) is .None { return "${r.name}: `think` is off, minimal, low, medium, high, xhigh, max or auto, not ${r.think}" }
+        if !r.engine.starts_with("acp:") && !one_of(["claude", "codex", "omp", "local"], r.engine) { return "${r.name}: `engine` is claude, codex, omp, local or acp:..., not ${r.engine}" }
+        if !one_of(["none", "local", "all"], r.network) { return "${r.name}: `network` is none, local or all, not ${r.network}" }
+    }
+    ""
 }
 
 pub fn Settings.repo(s: Settings, name: str) -> Option<Repo> {

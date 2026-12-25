@@ -7,7 +7,7 @@ pub struct Event {
     /// Made from what happened, so the webhook and our own looking agree on it.
     pub id: str
     /// triage, comment, note (on a line of our pull request), review, clean,
-    /// quiet or release.
+    /// quiet, release, or guard (new commits of a pull request).
     pub kind: str
     pub repo: str
     /// The issue it belongs to, also for our pull requests; 0 for a release.
@@ -19,6 +19,18 @@ pub struct Event {
     pub is: str = ""
     /// An order from somebody who may give one.
     pub order: bool = false
+    /// The order is the owner's or a listed maintainer's: only theirs starts
+    /// the building of a wish.
+    pub may_build: bool = false
+    /// It needs native builds, so it takes a slot of the work and not a light one.
+    pub heavy: bool = false
+    /// Sorted already, in a light slot: what is left is to build it.
+    pub build: bool = false
+    pub wish: bool = false
+    pub labels: Vec<str> = []
+    pub asked: bool = false
+    /// Which of the folders of a `per_slot` cache is its own.
+    pub slot: u64 = 0
     /// What was said, and where it stands.
     pub said: str = ""
     pub url: str = ""
@@ -64,6 +76,14 @@ pub fn Repo.trusts(r: Repo, who: str, is: str) -> bool {
 
 priv fn is_program(user: std.json.Value) -> bool { text_at(user, ["type"]) == "Bot" || text_at(user, ["login"]).ends_with("[bot]") }
 
+/// Who may have a wish built: the owner, and those listed. A program may not.
+priv fn Repo.lets_build(r: Repo, who: str, is: str) -> bool {
+    if r.follows(who) || who.ends_with("[bot]") { return false }
+    if is == "OWNER" { return true }
+    for m in r.maintainers { if std.text.lower(m) == std.text.lower(who) { return true } }
+    false
+}
+
 priv fn Repo.follows(r: Repo, who: str) -> bool {
     let short = if who.ends_with("[bot]") { who[0..who.len() - 5].clone() } else { who.clone() }
     for x in r.reviewers { if std.text.lower(x) == std.text.lower(short) || std.text.lower(x) == std.text.lower(who) { return true } }
@@ -101,6 +121,21 @@ pub fn order_in(call: str, text: str) -> Option<Order> {
     .Some(o)
 }
 
+/// How hard to think, by any of its spellings.
+pub fn level_of(word: str) -> Option<str> {
+    let level: str = match std.text.lower(word) {
+        "off" | "none" | "no" => "off",
+        "min" | "minimal" => "minimal",
+        "lo" | "low" => "low",
+        "med" | "medium" => "medium",
+        "hi" | "high" => "high",
+        "xhi" | "xhigh" => "xhigh",
+        "max" => "max",
+        _ => return .None,
+    }
+    .Some(level)
+}
+
 /// Takes a line of choices, such as `/model opus /thinking=high`.
 priv fn Order.choose(mut o: Order, line: str) -> bool {
     let words = [w.clone() for w in std.text.split(std.text.replace(std.text.trim(line), "=", " "), " ") if !w.is_empty()]
@@ -108,14 +143,14 @@ priv fn Order.choose(mut o: Order, line: str) -> bool {
     for k in 0..words.len() / 2 {
         let v = words[2 * k + 1].clone()
         if v.starts_with("/") || v.starts_with("-") { return false }
-        if words[2 * k] == "/model" { o.model = v } else if words[2 * k] == "/thinking" { o.think = std.text.lower(v) } else { return false }
+        if words[2 * k] == "/model" { o.model = v } else if words[2 * k] == "/thinking" { if level_of(v) is .Some(l) { o.think = l.clone() } } else { return false }
     }
     true
 }
 
 /// `ours` gives the issue one of our pull requests is for, or 0. `mine` says
 /// whether we posted what stands at an address.
-pub fn route(s: Settings, kind: str, p: std.json.Value, ours: |str, u64| -> u64, mine: |str| -> bool) -> Route {
+pub fn route(s: Settings, kind: str, p: std.json.Value, ours: |str, u64| -> u64, mine: |str| -> bool, moved: |str, str| -> bool) -> Route {
     let name = text_at(p, ["repository", "full_name"])
     let action = text_at(p, ["action"])
     let .Some(r) = s.repo(name) else { return .Skip("$name is not watched") }
@@ -151,7 +186,7 @@ pub fn route(s: Settings, kind: str, p: std.json.Value, ours: |str, u64| -> u64,
         let trusted = r.trusts(base.who, base.is)
         let order = order_in(s.call, base.said)
         if follows { base.order = true }
-        if trusted && order is .Some(o) { base.order = true; base.said = o.said.clone(); base.model = o.model.clone(); base.think = o.think.clone() }
+        if trusted && order is .Some(o) { base.order = true; base.may_build = !is_program(user) && r.lets_build(base.who, base.is); base.said = o.said.clone(); base.model = o.model.clone(); base.think = o.think.clone() }
         let on = if kind == "issue_comment" { dig(p, ["issue"]) } else { dig(p, ["pull_request"]) }
         let n = number_at(on, ["number"])
         if n == 0 { return .Skip("no number") }
@@ -191,16 +226,17 @@ pub fn route(s: Settings, kind: str, p: std.json.Value, ours: |str, u64| -> u64,
             if !text_at(q, ["merged_at"]).is_empty() { base.rev = text_at(q, ["merge_commit_sha"]) }
             return .Take(base)
         }
-        if !one_of(["opened", "reopened", "ready_for_review"], action) { return .Skip("pull_request.$action is nothing to us") }
+        if !one_of(["opened", "reopened", "ready_for_review", "synchronize"], action) { return .Skip("pull_request.$action is nothing to us") }
         if own > 0 { return .Skip("our own pull request") }
-        if !r.review { return .Skip("reviews are off for $name") }
         if dig(q, ["draft"]).as_bool() ?? false { return .Skip("a draft") }
         if is_program(dig(q, ["user"])) { return .Skip("made by a program") }
         for x in r.skip { if std.text.lower(x) == std.text.lower(base.who) { return .Skip("${base.who} is not reviewed") } }
-        base.kind = "review"
-        // One review for each state of it.
+        // New commits are not read again, and nothing is read with reviews off,
+        // but neither may change the bot's own rules.
+        base.kind = if action == "synchronize" || !r.review { "guard" } else { "review" }
+        // One for each state of it.
         base.rev = text_at(q, ["head", "sha"])
-        base.id = "$at-review-$n-${if base.rev.len() > 12 { base.rev[0..12].clone() } else { base.rev.clone() }}"
+        base.id = "$at-${base.kind}-$n-${if base.rev.len() > 12 { base.rev[0..12].clone() } else { base.rev.clone() }}"
         return .Take(base)
     }
     if kind == "workflow_run" {
@@ -210,9 +246,9 @@ pub fn route(s: Settings, kind: str, p: std.json.Value, ours: |str, u64| -> u64,
         let branch = text_at(w, ["head_branch"])
         let tag = r.releases(branch)
         if branch != text_at(p, ["repository", "default_branch"]) && !tag { return .Skip("not the default branch or a release tag") }
-        // A tag that was moved to a mended commit has another message.
+        // The commit we moved a tag to is a mended release, whatever it is called.
         let words = text_at(w, ["head_commit", "message"])
-        if !tag && !words.starts_with(r.release) { return .Skip("not a release") }
+        if !words.starts_with(r.release) && !(tag && moved(r.name, text_at(w, ["head_sha"]))) { return .Skip("not a release") }
         base.tag = if tag { branch.clone() } else { "${r.tag}${std.text.trim(std.text.lines("${words[r.release.len()..words.len()]} ")[0])}" }
         if !one_of(["failure", "timed_out", "startup_failure"], text_at(w, ["conclusion"])) { return .Skip("it went well") }
         base.kind = "release"

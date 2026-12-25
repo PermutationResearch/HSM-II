@@ -22,18 +22,26 @@ You need `gh` (signed in), `git`, `code-agent` and `checkout`.
 | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | An issue is opened                                 | It is compared with all others and sorted: bug, wontfix, documentation, enhancement, proposal, question, invalid or duplicate          |
 | ... a bug, or a wrong text                         | `code-agent issue` shows it with a failing test, mends it and runs your check. The draft is a pull request                             |
-| ... a wish                                         | An answer; or built like a bug, with `wishes` on or once a maintainer says so                                                          |
+| ... a wish                                         | An answer; or built like a bug, with `wishes` on or once the owner or a maintainer says so                                             |
 | ... anything else                                  | The draft is an answer with labels. A duplicate names the original and is closed                                                       |
 | Somebody writes on it, or on our pull request      | An answer, a second look, or nothing. A change, or stopping, only for the owner, members, collaborators, `maintainers` and `reviewers` |
 | A pull request is opened or leaves the draft state | The draft is one review with notes on its lines, a rank and labels. It is refused if a new commit came since                           |
 | An issue or pull request is closed                 | Its drafts are dropped and its checkout goes, unless that holds work that is nowhere else                                              |
 | A release run fails (`release` is set)             | The cause is mended in a normal pull request. Once that is merged, a draft moves the release's tag there, if nobody moved it meanwhile |
-| A question was answered and stays quiet            | With `quiet_hours` set, a draft that closes it, unless there was a reply or a thumbs down                                              |
+| A question was answered and stays quiet            | After `quiet_hours`, a draft that closes it, unless there was a reply or a thumbs down                                                 |
+
+A wish is built only on the word of the owner or of somebody in `maintainers`.
+A program in `reviewers` is followed on our pull requests and never starts one.
+A pull request that changes what steers the bot (`.issues.json`, `.agent/`,
+`.agents/`) is not read or checked out, at any commit; the draft is a thumbs down.
 
 A maintainer can order something with a comment that starts with `/agent`:
 
     /agent use a flag for it
     /model opus /thinking high
+
+`/thinking` takes `off`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`,
+and also `none`, `no`, `min`, `lo`, `med`, `hi` and `xhi`. Another word is left.
 
 ## Where the news comes from
 
@@ -52,14 +60,20 @@ open issues and pull requests.
 `~/.local/state/issues/config.json`; `$ISSUES_HOME` moves the folder. It is read
 again for each piece of work.
 
-| For all                              | Default    |                                                                                 |
-| ------------------------------------ | ---------- | ------------------------------------------------------------------------------- |
-| `port`, `parallel`, `look_minutes`   | 8717, 2, 0 | How much at once; one thing at a time for each issue                            |
-| `call`                               | `/agent`   | How an order starts                                                             |
-| `hours`, `strangers`, `contributors` | 24, 5, 20  | How many things one person may cause in that time. Trusted people have no limit |
-| `proxy`                              |            | Where `issues proxy` listens. `$ISSUES_PROXY_URL` says the same                 |
-| `downloads`                          | false      | Let `mise` and `rustup` download what is missing                                |
-| `reclaim`                            | true       | Delete what an idle checkout can make again                                     |
+| For all                              | Default  |                                                                                 |
+| ------------------------------------ | -------- | ------------------------------------------------------------------------------- |
+| `port`, `look_minutes`               | 8717, 0  | Where `serve` listens, and how often it looks at GitHub itself                  |
+| `parallel`, `light`                  | 8, 2     | Slots for work, and beside them for sorting and reading. `parallel` 0 holds all |
+| `call`                               | `/agent` | How an order starts                                                             |
+| `hours`, `strangers`, `contributors` | 1, 3, 10 | How many things one person may cause in that time. Trusted people have no limit |
+| `proxy`                              |          | Where `issues proxy` listens. `$ISSUES_PROXY_URL` says the same                 |
+| `downloads`                          | false    | Let `mise` and `rustup` download what is missing                                |
+| `reclaim`                            | true     | Delete what an idle checkout can make again                                     |
+
+One thing at a time is done for each issue, in the order it came. Sorting an
+issue and reading a pull request take a `light` slot, where `cargo` may not
+compile: work that needs it is done again in a slot of `parallel`, and so is the
+building that a sorting leads to. Cleanups start no model and wait for no slot.
 
 | For each repository                                                    |                                                                                                                                                                    |
 | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -68,10 +82,11 @@ again for each piece of work.
 | `gates`: `[{"name": "lint", "run": "make lint"}]`                      | More that must pass. `when` (files) and `script` (in package.json) say where it fits; `"changes": true` is for a formatter, whose changes go into the pull request |
 | `prepare`, `with`                                                      | A command for a new checkout, such as `npm ci`; folders to take along, such as `target`                                                                            |
 | `own`                                                                  | Read more `gates`, `prepare` and `with` from `.issues.json` in the default branch                                                                                  |
-| `engine`, `model`, `url`, `think`, `second`, `network`                 | As for `code-agent`. With `models`, each piece of work takes one of them                                                                                           |
-| `budget`, `minutes`                                                    | For each call of `code-agent`: an issue takes two calls, sorting and mending                                                                                       |
+| `engine`, `model`, `url`, `second`, `network`                          | As for `code-agent`. With `models`, each piece of work takes one of them                                                                                           |
+| `think`                                                                | `high`. Also a level as above, `auto`, or `""` for the engine's own way                                                                                            |
+| `budget`, `minutes`, `release_minutes`                                 | 2, 40, 60. For each call of `code-agent`: an issue takes two calls, sorting and mending                                                                            |
 | `maintainers`, `reviewers`, `skip`                                     | Who may give orders, whose reviews are followed, whose pull requests are not read                                                                                  |
-| `review`, `wishes`, `quiet_hours`, `release`, `tag`, `release_rounds`  | See above. A tag starts with `tag`, `v` if nothing is said; one release is mended 5 times at most                                                                  |
+| `review`, `wishes`, `quiet_hours`, `release`, `tag`, `release_rounds`  | `true`, `false`, 4, none, `v`, 5. A failed run is a release if its commit message starts with `release`, or if we moved a tag there                                |
 | `labels`: `[{"name": "linux", "when": "only on Linux"}]`               | Labels besides the kind, with a `color` if you like. `issues labels owner/name` makes them and sets them right                                                     |
 | `ranks`: `["merge", "touch up", "decide", "later"]`                    | Labels for pull requests, the best first                                                                                                                           |
 | `protect`: `[".github", "deploy.sh"]`                                  | A review names these if they are changed                                                                                                                           |
@@ -164,7 +179,8 @@ of this is on the `PATH` of the runs only.
     "reclaim_dirs":   ["node_modules", ".venv"]
 
 The model's commands may write their checkout and scratch folder only. A shared
-folder may be written too, by every run. A private one is a folder of its own
+folder may be written too, by every run. With `"per_slot": true` each slot has a
+folder of its own in it, as the `rust` profile does for `CARGO_TARGET_DIR`. A private one is a folder of its own
 for each run, and `$XDG_CACHE_HOME` points beside it. After each piece of work
 the scratch folder with the private ones goes, and the folders of
 `reclaim_dirs` that Git ignores, down to `reclaim_max_depth` (4). `prepare` runs
@@ -219,7 +235,8 @@ profiles, which bubblewrap needs to confine the model's commands inside it.
   `yes`.
 - `serve` only listens on this computer. Its page needs the key in its address,
   shows and stops work, and cannot post.
-- A failure to reach GitHub is tried again after 1 and 4 minutes. What fails after
+- A wrong value in the settings stops every command, which names it.
+- A failure to reach GitHub is tried again after 30, 120 and 600 seconds. What fails after
   the model has worked is not repeated by itself, since that costs money again:
   `issues retry ID`.
 - Work goes on if the server stops. The next one takes over what was cut off, and
