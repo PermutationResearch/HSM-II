@@ -3,6 +3,7 @@ use crate::tools::{Tool, ToolCall, ToolOutput};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
+mod blocked_work_tests;
 mod lease_heartbeat_tests;
 mod personal_recovery_tests;
 mod prepared_knowledge_tests;

@@ -3536,7 +3536,7 @@ pub(crate) async fn record_group_task_reply(
                ON channel.company_id=message.company_id AND channel.id=message.channel_id
               AND channel.kind='named' AND channel.name LIKE 'zeron-group:%'
             WHERE task.company_id=$1 AND task.id=$2 AND run.id=$3
-              AND run.status='success' AND run.summary IS NOT NULL
+              AND run.status IN ('success','waiting') AND run.summary IS NOT NULL
               AND run.company_agent_id IS NOT NULL
               AND task.owner_persona=run.company_agent_id::text
             ORDER BY message.sequence DESC LIMIT 1"#,

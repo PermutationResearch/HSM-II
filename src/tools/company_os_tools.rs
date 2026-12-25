@@ -3745,6 +3745,30 @@ impl Default for CompanyCreateTaskTool {
     }
 }
 
+/// The deadline an agent put on a task. A model that has no deadline to give
+/// tends to copy one, so a day that is already over is refused before any write.
+fn stated_due_at(
+    params: &Value,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Option<&str>, String> {
+    let Some(due_at) = params
+        .get("due_at")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+    // Anything else is left to the server, which owns the accepted formats.
+    match chrono::DateTime::parse_from_rfc3339(due_at) {
+        Ok(at) if at.with_timezone(&chrono::Utc).date_naive() < now.date_naive() => Err(format!(
+            "due_at {due_at} is in the past (today is {}). Use the deadline the request states, or leave due_at out if it states none.",
+            now.format("%Y-%m-%d")
+        )),
+        _ => Ok(Some(due_at)),
+    }
+}
+
 #[async_trait::async_trait]
 impl Tool for CompanyCreateTaskTool {
     fn name(&self) -> &str {
@@ -3755,9 +3779,9 @@ impl Tool for CompanyCreateTaskTool {
         "Create a new Company OS task. THIS is the correct tool whenever the request is to \
          \"create a task\", \"open a ticket\", \"triage\", \"file\", or \"queue\" work — do NOT \
          emulate it with company_update_task or a notes dump. \
-         REQUIRED on every call: `title`, `due_at`, and `priority`. \
-         `due_at` MUST be a concrete ISO-8601 timestamp — resolve relative deadlines \
-         (\"before Friday\", \"by the deploy\", \"this week\") to an actual date-time, do not omit it. \
+         REQUIRED on every call: `title` and `priority`. \
+         Set `due_at` only when the request states a deadline or asks for one: resolve relative ones \
+         (\"before Friday\", \"this week\") to a concrete ISO-8601 timestamp. Never make one up. \
          `priority` MUST be an integer 0–100; an urgent / high-priority request ⇒ priority ≥ 70. \
          Use this to delegate work to another agent or queue work for the next automation cycle. \
          Set `checked_out_by` to a specific agent persona slug (e.g. 'cto-agent', \
@@ -3805,7 +3829,7 @@ impl Tool for CompanyCreateTaskTool {
                 },
                 "due_at": {
                     "type": "string",
-                    "description": "REQUIRED. Deadline as a concrete ISO-8601 timestamp (e.g. '2026-04-25T18:00:00Z'). Resolve relative deadlines (\"before Friday\", \"by the deploy\") to an actual date-time. Never omit."
+                    "description": "Deadline as an ISO-8601 timestamp, only when the request states one or asks for one. Resolve relative deadlines (\"before Friday\") from today's date. Leave out otherwise; past dates are refused."
                 },
                 "priority": {
                     "type": "integer",
@@ -3861,7 +3885,7 @@ impl Tool for CompanyCreateTaskTool {
                     "pattern": "^[a-z0-9][a-z0-9._-]{0,127}$"
                 }
             },
-            "required": ["title", "due_at", "priority"]
+            "required": ["title", "priority"]
         })
     }
 
@@ -3888,6 +3912,11 @@ impl Tool for CompanyCreateTaskTool {
         {
             Some(t) => t.to_string(),
             None => return ToolOutput::error("company_create_task: title is required"),
+        };
+
+        let due_at = match stated_due_at(&params, chrono::Utc::now()) {
+            Ok(due_at) => due_at,
+            Err(e) => return ToolOutput::error(format!("company_create_task: {e}")),
         };
 
         let actor = resolve_actor(&params);
@@ -3958,12 +3987,7 @@ impl Tool for CompanyCreateTaskTool {
         {
             body["blocked_by_task_id"] = json!(s);
         }
-        if let Some(s) = params
-            .get("due_at")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        if let Some(s) = due_at {
             body["due_at"] = json!(s);
         }
         if let Some(p) = params.get("priority").and_then(|v| v.as_i64()) {
@@ -4098,7 +4122,7 @@ impl Tool for CompanyUpdateTaskTool {
                 },
                 "due_at": {
                     "type": "string",
-                    "description": "Deadline as ISO 8601 timestamp (e.g. '2026-04-25T18:00:00Z')."
+                    "description": "Deadline as an ISO 8601 timestamp. Past dates are refused."
                 },
                 "blocked_by_task_id": {
                     "type": "string",
@@ -4122,6 +4146,11 @@ impl Tool for CompanyUpdateTaskTool {
             return ToolOutput::error(
                 "company_update_task: task_id required (param or HSM_COMPANY_TASK_ID)",
             );
+        };
+
+        let due_at = match stated_due_at(&params, chrono::Utc::now()) {
+            Ok(due_at) => due_at,
+            Err(e) => return ToolOutput::error(format!("company_update_task: {e}")),
         };
 
         let actor = resolve_actor(&params);
@@ -4250,12 +4279,7 @@ impl Tool for CompanyUpdateTaskTool {
         }
 
         // 1c. due_at → PATCH /sla
-        if let Some(due_at) = params
-            .get("due_at")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        if let Some(due_at) = due_at {
             let url = format!("{base}/api/company/tasks/{task_id}/sla");
             let body = json!({ "due_at": due_at });
             let req = apply_company_bearer(
@@ -8514,6 +8538,8 @@ impl Tool for CompanyListTasksTool {
 #[cfg(test)]
 #[path = "company_os_tools/tests.rs"]
 mod company_tool_scope_tests;
+#[cfg(test)]
+mod deadline_tests;
 
 // ── company_sensor_park_run ───────────────────────────────────────────────────
 
