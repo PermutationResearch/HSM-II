@@ -162,6 +162,7 @@ test(
     appendFileSync(join(at, "a"), "more\n");
     unlinkSync(join(at, "d/b"));
     l.ok("unmount", at);
+    assert.ok(!mountTable().includes(` on ${at} `), "still mounted");
     assert.equal(readFileSync(join(l.work, "d/moved"), "utf8"), "made\n");
     assert.equal(readFileSync(join(l.work, "a"), "utf8"), "hello\nmore\n");
     assert.ok(!existsSync(join(l.work, "d/b")));

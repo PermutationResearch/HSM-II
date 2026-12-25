@@ -8,10 +8,6 @@ import { lab } from "./lab.mjs";
 
 function homed(t, files) {
   const l = lab(t, files);
-  l.home = join(l.root, "home");
-  mkdirSync(l.home);
-  l.env.HOME = l.home;
-  delete l.env.XDG_CONFIG_HOME;
   l.in = (dir, ...a) =>
     execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], {
       cwd: dir,

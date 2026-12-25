@@ -72,8 +72,14 @@ export function lab(t, files = {}, git = true) {
   });
   const src = join(root, "src");
   mkdirSync(src);
+  // A home of its own: the settings of whoever runs the tests are not theirs.
+  const home = join(root, "home");
+  mkdirSync(home);
   const env = {
     ...process.env,
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, ".config"),
+    XDG_STATE_HOME: join(home, ".local/state"),
     CHECKOUTS_DIR: join(root, "work"),
     CHECKOUTS_STATE: join(root, "state"),
   };
@@ -84,6 +90,7 @@ export function lab(t, files = {}, git = true) {
   const l = {
     cleanup,
     root,
+    home,
     src,
     env,
     work: join(root, "work", "c"),
