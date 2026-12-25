@@ -98,6 +98,7 @@ fn Rpc.pump(mut r: Rpc, mut child: std.sys.IoChild) -> bool needs { Machine, std
     }
     for l in lines_in(mut r.heard) { r.hear(l)? }
     if r.watch != "off" { r.look_at_hands()? }
+    r.live_look()?
     if quiet {
         if (try child.try_wait()) is .Ok(state) && state is .Some(_) { return false }
         std.sys.Clock.sleep(std.time.millis(5))
@@ -484,19 +485,23 @@ fn Rpc.command(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } f
             r.order(if on { "/slow" } else { "/normal" }, "plain", kind, id, if on { "on" } else { "off" })
         },
         "goal" => match text_at(v, "op") {
-            "get" => { let goal = text_at(r.state, "goal"); r.done(id, kind, "{\"goal\":${if goal.is_empty() { "null" } else { "{\"objective\":${quote(goal)},\"status\":\"active\"}" }}}")? },
+            // The state kept from the last run is out of date, so it is asked for.
+            "get" => r.tell("\"get\":\"state\"", "goal", kind, id),
             "create" => {
                 let objective = text_at(v, "objective")
-                if objective.is_empty() || dig(v, ["token_budget"]).as_i64() is .Some(_) { r.wrong(id, kind, if objective.is_empty() { "`objective` is missing" } else { "a goal has no token budget here" })?; return }
+                let budget = dig(v, ["token_budget"]).as_i64()
+                if objective.is_empty() || (budget ?? 1) <= 0 { r.wrong(id, kind, if objective.is_empty() { "`objective` is missing" } else { "`token_budget` must be a positive integer" })?; return }
                 if r.busy { r.wrong(id, kind, "the agent is working", "session_busy")?; return }
-                r.done(id, kind, "{\"goal\":{\"objective\":${quote(objective)},\"status\":\"active\"}}")?
+                r.done(id, kind, "{\"goal\":{\"objective\":${quote(objective)},\"status\":\"active\"${match budget { .Some(n) => ",\"tokenBudget\":$n", .None => "" }}}}")?
                 r.started = false
                 r.slash = .None
                 r.begin()?
-                r.tell("\"say\":${quote("/goal $objective")}", "slash", "prompt", "")
+                r.tell("\"say\":${quote(match budget { .Some(n) => "/goal budget $n $objective", .None => "/goal $objective" })}", "slash", "prompt", "")
             },
+            "pause" => if r.busy { r.wrong(id, kind, "the agent is working", "session_busy")? } else { r.order("/goal pause", "plain", kind, id, "") },
+            "resume" => if r.busy { r.wrong(id, kind, "the agent is working", "session_busy")? } else { r.tell("\"get\":\"state\"", "goal", kind, id, "resume") },
             "drop" => if r.busy { r.wrong(id, kind, "the agent is working", "session_busy")? } else { r.order("/goal off", "plain", kind, id, "") },
-            other => r.wrong(id, kind, "a goal here is created, read or dropped, not ${other}d")?,
+            other => r.wrong(id, kind, "a goal is created, read, paused, resumed or dropped, not ${other}")?,
         },
         "set_ask_dialog" => r.done(id, kind, "{\"enabled\":${dig(v, ["enabled"]).as_bool() ?? false}}")?,
         "get_available_commands" => if r.busy { r.done(id, kind, "{\"commands\":[]}")? } else { r.tell("\"get\":\"commands\"", "commands", kind, id) },
@@ -511,10 +516,15 @@ fn Rpc.command(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } f
         "set_label" => r.read(id, kind, "${text_at(v, "entryId")} ${text_at(v, "label")}")?,
         "branch" | "fork" | "navigate_tree" => {
             if r.busy { r.wrong(id, kind, "the agent is working", "session_busy")?; return }
-            if dig(v, ["summarize"]).as_bool() == .Some(true) { r.wrong(id, kind, "a branch left behind is not summed up here")?; return }
-            if kind == "fork" && text_at(v, "entryId").is_empty() { r.order("/fork", "switch", kind, id, "") } else { r.read(id, kind, text_at(v, "entryId"))? }
+            let about = if dig(v, ["summarize"]).as_bool() == .Some(true) { " sum ${std.text.replace(text_at(v, "customInstructions"), "\n", " ")}" } else { "" }
+            if kind == "fork" && text_at(v, "entryId").is_empty() { r.order("/fork", "switch", kind, id, "") } else { r.read(id, kind, "${text_at(v, "entryId")}$about")? }
         },
-        "abort_branch_summary" | "abort_retry" => r.done(id, kind, "")?,
+        "abort_branch_summary" => {
+            if !r.summing.is_empty() { r.out.push("{\"stop\":true}") }
+            r.done(id, kind, "")?
+        },
+        "abort_retry" => r.done(id, kind, "")?,
+        "live_connect" | "live_start" | "live_stop" | "live_mute" => r.live_command(id, kind, v)?,
         "set_todos" => r.set_todos(id, dig(v, ["phases"]))?,
         "set_host_tools" => {
             let all: Vec<str> = []
@@ -546,23 +556,8 @@ fn Rpc.command(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } f
             r.done(id, kind, "{\"events\":${events.encode()},\"messageUpdates\":\"${if r.delta_only { "delta" } else { "full" }}\"}")?
         },
         "get_subagents" | "get_subagent_messages" | "cancel_subagent" | "steer_subagent" => r.subagents(id, kind, v)?,
-        "set_model" => {
-            let provider = text_at(v, "provider")
-            let model = text_at(v, "modelId")
-            let found: str = ""
-            for m in r.models { if m == "$provider/$model" || m == model && (provider == "custom" || found.is_empty()) { found = m.clone() } }
-            if found.is_empty() { r.wrong(id, kind, "Model not found: $provider/$model")?; return }
-            r.order("/model $found", "plain", kind, id, found)
-            if !text_at(v, "thinkingLevel").is_empty() { r.think(id, "", text_at(v, "thinkingLevel"))? }
-        },
-        "cycle_model" => {
-            let current = text_at(r.state, "model")
-            if r.models.len() < 2 { r.done(id, kind, "null")?; return }
-            let at: u64 = 0
-            for k in 0..r.models.len() { if r.models[k] == current { at = k + 1 } }
-            let next = r.models[at % r.models.len()].clone()
-            r.order("/model $next", "plain", kind, id, next)
-        },
+        // The host may name one before it has asked which there are.
+        "set_model" | "cycle_model" => if r.busy || !r.models.is_empty() { r.pick_model(id, kind, v)? } else { r.tell("\"get\":\"models\"", "models", kind, id, v.encode()) },
         "get_available_models" => if r.busy || !r.models.is_empty() { r.models_answer(RpcAsked { id: "", kind: "", command: kind.clone(), ticket: id.clone() })? } else { r.tell("\"get\":\"models\"", "models", kind, id) },
         "get_model_picker" => r.models_answer(RpcAsked { id: "", kind: "", command: kind.clone(), ticket: id.clone(), arg: "${dig(v, ["limit"]).as_i64() ?? 100} ${text_at(v, "query")}" })?,
         "set_thinking_level" => r.think(id, kind, text_at(v, "level"))?,
@@ -656,6 +651,26 @@ fn Rpc.command(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } f
 }
 
 fn restored(w: Waiting) -> str { "{\"text\":${quote(w.text)}${if w.images.is_empty() { "" } else { ",\"images\":${w.images}" }}}" }
+
+/// `set_model` and `cycle_model`, once the models are known.
+fn Rpc.pick_model(mut r: Rpc, id: str, kind: str, v: std.json.Value) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    if kind == "cycle_model" {
+        if r.models.len() < 2 { r.done(id, kind, "null")?; return }
+        let current = text_at(r.state, "model")
+        let at: u64 = 0
+        for k in 0..r.models.len() { if r.models[k] == current { at = k + 1 } }
+        let next = r.models[at % r.models.len()].clone()
+        r.order("/model $next", "plain", kind, id, next)
+        return
+    }
+    let provider = text_at(v, "provider")
+    let model = text_at(v, "modelId")
+    let found: str = ""
+    for m in r.models { if m == "$provider/$model" || m == model && (provider == "custom" || found.is_empty()) { found = m.clone() } }
+    if found.is_empty() { r.wrong(id, kind, "Model not found: $provider/$model")?; return }
+    r.order("/model $found", "plain", kind, id, found)
+    if !text_at(v, "thinkingLevel").is_empty() { r.think(id, "", text_at(v, "thinkingLevel"))? }
+}
 
 fn Rpc.think(mut r: Rpc, id: str, command: str, level: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
     if !one_of(ALL_LEVELS, level) && level != "auto" { if !command.is_empty() { r.wrong(id, command, "there is no thinking level $level")? }; return }

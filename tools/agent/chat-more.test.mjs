@@ -485,7 +485,7 @@ test("a made title is made anew after so many questions, never one you gave", as
   });
   await l.pipe("one\ntwo\nthree\n/title mine\nfour\nfive\n");
   const asked = l.asked.map((x) => x.body.messages.at(-1).content);
-  assert.match(asked[1], /Begin it with one fitting emoji/);
+  assert.match(asked[1], /Head it with one fitting emoji, a space, a short code/);
   assert.match(asked[4], /It is called: Doors/);
   assert.equal(asked.filter((x) => x.startsWith("Give this talk")).length, 2);
 });
@@ -580,4 +580,27 @@ test("wait ends when a line is typed, and the line reaches the model", async (t)
   assert.equal(r.code, 0, r.err + r.out);
   assert.equal(l.asked[2].body.messages.at(-2).content, "Wait interrupted by message.");
   assert.match(last(l, 2), /hurry up/);
+});
+
+test("a new list of steps asks for a new title, unless refresh_on_replan is off", async (t) => {
+  const init = (item) => ({ calls: [["todo", { op: "init", items: [item] }]] });
+  for (const [refresh_on_replan, titles] of [
+    [true, 2],
+    [false, 1],
+  ]) {
+    const l = await lab(t, [
+      init("dig"),
+      { say: "A1" },
+      { say: "Doors" },
+      init("plant"),
+      { say: "A2" },
+      { say: "Gates" },
+    ]);
+    put(l.root, {
+      "config/config.json": JSON.stringify({ title: { generator: "fork", refresh_on_replan } }),
+    });
+    await l.pipe("one\ntwo\n");
+    const asked = l.asked.map((x) => String(x.body.messages.at(-1).content));
+    assert.equal(asked.filter((x) => x.startsWith("Give this talk")).length, titles);
+  }
 });

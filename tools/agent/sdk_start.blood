@@ -1,0 +1,28 @@
+namespace agent
+
+// omp's `taskDepth` and `parentTaskPrefix` for a program that runs a session on
+// another's behalf: the session counts as a helper of that depth, so fewer
+// levels of helpers are left below it, and its own helpers carry the prefix.
+// `bindProcessState` has nothing to do here: each session is a process of its
+// own, which holds no state of another's.
+
+priv fn session_depth() -> u64 needs { std.sys.Env } { std.num.parse_u64(std.sys.Env.var("AGENT_TASK_DEPTH") ?? "") ?? 0 }
+
+/// How many helpers a chat may have at its depth.
+pub fn session_helpers(root: str, asked: u64) -> u64 needs { std.sys.Fs, std.sys.Env } {
+    let t = tasking(root)
+    if t.depth <= session_depth() { 0 } else { std.num.min(asked, t.most) }
+}
+
+/// How many levels of helpers its helpers may still start.
+pub fn session_deeper(root: str) -> u64 needs { std.sys.Fs, std.sys.Env } {
+    let depth = tasking(root).depth
+    let at = session_depth()
+    if depth <= at + 1 { 0 } else { depth - at - 1 }
+}
+
+/// The name of a helper of this session; empty stays empty.
+pub fn session_named(name: str) -> str needs { std.sys.Env } {
+    let prefix = std.sys.Env.var("AGENT_TASK_PREFIX") ?? ""
+    if prefix.is_empty() || name.is_empty() { name.clone() } else { "$prefix-$name" }
+}

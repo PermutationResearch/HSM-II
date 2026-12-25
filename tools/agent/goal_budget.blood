@@ -1,0 +1,57 @@
+namespace agent
+
+// omp's goal budget and pause. The budget counts the tokens of every request
+// made after the goal was set; a paused goal is kept and not worked at.
+
+/// `/goal pause`, `resume` and `budget N|off [GOAL]`. Gives back what is left of
+/// the words for `/goal` to take, or none when they were dealt with here.
+pub fn Talk.goal_words(mut t: Talk, rest: str, mut v: View) -> Option<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let at = std.text.find(rest, " ") ?? rest.len()
+    let word: str = rest[0..at].clone()
+    let more: str = if at < rest.len() { std.text.trim(rest[at + 1..rest.len()]).clone() } else { "" }
+    if rest == "pause" || rest == "resume" {
+        if t.goal.is_empty() { fail Failed { why: "there is no goal" } }
+        t.goal_paused = rest == "pause"
+        t.ext_goal()?
+        if t.goal_paused { v.say("${DIM}goal paused; /goal resume goes on with it$OFF\n")? } else {
+            if t.goal_spent() { fail Failed { why: "the goal's budget is spent; give it more with /goal budget N" } }
+            t.turn("Go on toward the goal, without asking: ${t.goal}\n\nWhen it is reached, and you have checked it, end with the words GOAL REACHED.", mut v)?
+            t.follow(mut v)?
+        }
+        return .None
+    }
+    if word != "budget" {
+        // A new goal starts its count afresh.
+        if !rest.is_empty() && rest != "off" { t.goal_limit = 0; t.goal_from = t.mind.tokens(); t.goal_paused = false }
+        return .Some(rest.clone())
+    }
+    let next = std.text.find(more, " ") ?? more.len()
+    let count: str = more[0..next].clone()
+    let n: u64 = 0
+    if count != "off" {
+        let got: Option<u64> = try std.num.parse_u64(count)
+        n = got ?? fail Failed { why: "it is /goal budget TOKENS or /goal budget off" }
+        if n == 0 { fail Failed { why: "a budget is a positive number of tokens" } }
+    }
+    let goal: str = if next < more.len() { std.text.trim(more[next + 1..more.len()]).clone() } else { "" }
+    t.goal_limit = n
+    if goal.is_empty() {
+        v.say("${DIM}goal budget: ${if n == 0 { "none" } else { "$n tokens" }}$OFF\n")?
+        return .None
+    }
+    t.goal_from = t.mind.tokens()
+    t.goal_paused = false
+    .Some(goal)
+}
+
+pub fn Talk.goal_spent(t: Talk) -> bool needs { std.sys.Fs } {
+    t.goal_limit > 0 && t.mind.tokens() - std.num.min(t.goal_from, t.mind.tokens()) >= t.goal_limit
+}
+
+/// The goal as the two protocols give it, from the chat's state.
+pub fn goal_json(state: std.json.Value) -> str {
+    let goal = text_at(state, "goal")
+    if goal.is_empty() { return "null" }
+    let limit = number_at(state, "goalBudget")
+    "{\"objective\":${std.json.encode(goal)},\"status\":\"${if dig(state, ["goalPaused"]).as_bool() ?? false { "paused" } else { "active" }}\"${if limit > 0 { ",\"tokenBudget\":$limit,\"tokensUsed\":${number_at(state, "goalUsed")}" } else { "" }}}"
+}

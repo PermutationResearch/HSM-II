@@ -523,3 +523,26 @@ priv fn size_said(years: f64) -> str {
     // Its three rounds were 6 to 13 percent, so nearer than this says nothing.
     if years > share + 8.0 { "likely larger than $size parameters ($name knew ${fixed(share, 0)}%)" } else if years < share - 8.0 { "likely smaller than $size parameters ($name knew ${fixed(share, 0)}%)" } else { "about like $name with $size parameters" }
 }
+
+/// `dry-balance --bench`: one short request on each of a model's keys, `par` at
+/// a time. Each row says whether it was answered and how fast.
+pub fn bench_keys(model: str, keys: u64, par: u64, url: str, me: str) -> Vec<str> needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed, std.sys.IoError } {
+    let folder = "${desk_of("bench-${Posix.pid()}")}-${std.sys.Clock.wall().ns}"
+    std.sys.Fs.make_dir_all(std.path.parent(folder) ?? folder)?
+    std.sys.Fs.create_dir_mode(folder, 448)?
+    let many = std.num.clamp(par, 1, std.num.max(keys, 1))
+    for k in 0..many {
+        if Posix.copy() != 0 { continue }
+        for i in 0..keys {
+            if i % many != k { continue }
+            let w = BenchWords { what: "speed", account: i + 1, pairs: 0, together: 0, models: [model.clone()], url: url.clone(), me: me.clone(), json: true, par: 1, most: 16, tier: "", profile: "chat", prompt: "", times: 1, detailed: false, cache: false, bytes: 100, prefix: "" }
+            let (s, _) = w.shoot(model, "chat", [line_of("user", "Reply with OK.")], 16)
+            let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "$i"), "{\"ok\":${s.ok},\"seconds\":${fixed(s.seconds, 2)},\"why\":${std.json.encode(s.why)}}")
+        }
+        std.sys.Process.exit(0)
+    }
+    while Posix.ended(-1, 0, 0, 0) > 0 {}
+    let out: Vec<str> = [file_text(std.path.join(folder, "$i")) ?? "{\"ok\":false,\"seconds\":0,\"why\":\"it did not end\"}" for i in 0..keys]
+    let _ = try std.sys.Fs.remove_tree(folder)
+    out
+}

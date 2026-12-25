@@ -147,7 +147,7 @@ pub fn start_key(p: Provider, chat: str, keys: u64) -> u64 {
 
 /// Which keys a provider's model has, and how chats would be spread over them.
 /// It reads and changes nothing, and shows no key.
-pub fn start_spread(model: str, url: str, count: u64, json: bool, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn start_spread(model: str, url: str, count: u64, json: bool, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed, std.sys.IoError } {
     let a = aside("dry-balance", ".", .Local, model, url, me)?
     let chosen = try a.mind.choice()
     a.end()
@@ -158,13 +158,24 @@ pub fn start_spread(model: str, url: str, count: u64, json: bool, me: str) -> u8
     let counts: Vec<u64> = [0 for _ in keys]
     let n = std.num.clamp(count, 1, 10_000)
     for i in 0..n { counts[start_key(c.place, "chat-$i", keys.len())] += 1 }
+    // `--bench` sends a real request on each key, which the server may bill.
+    let at_once = std.sys.Env.var("AGENT_LIST_BENCH") ?? ""
+    let live = !at_once.is_empty()
+    let tried: Vec<str> = if live { bench_keys("${c.place.name}/${c.model}", keys.len(), std.num.parse_u64(at_once) ?? 4, url, me)? } else { [] }
     if json {
-        let rows: Vec<str> = ["{\"account\":${std.json.encode(labels[k])},\"sessions\":${counts[k]}}" for k in 0..keys.len()]
+        let rows: Vec<str> = ["{\"account\":${std.json.encode(labels[k])},\"sessions\":${counts[k]}${if live { ",\"bench\":${tried[k]}" } else { "" }}}" for k in 0..keys.len()]
         std.sys.Stdio.write_out("{\"provider\":${std.json.encode(c.place.name)},\"sessions\":$n,\"accounts\":[${std.text.join(rows, ",")}]}\n")?
         return 0
     }
     std.sys.Stdio.write_out("${c.place.name}: $n chats over ${keys.len()} key${if keys.len() == 1 { "" } else { "s" }}; a used-up one passes to the next\n")?
-    for k in 0..keys.len() { std.sys.Stdio.write_out("  ${plain(labels[k])}  ${counts[k]}\n")? }
+    for k in 0..keys.len() {
+        std.sys.Stdio.write_out("  ${plain(labels[k])}  ${counts[k]}")?
+        if live {
+            let v = std.json.Value.parse(tried[k]) ?? std.json.Value.Null
+            std.sys.Stdio.write_out(if dig(v, ["ok"]).as_bool() ?? false { "  answered in ${std.text.fmt_f64_fixed(dig(v, ["seconds"]).as_f64() ?? 0.0, 2)} s" } else { "  failed: ${plain(one_line(text_at(v, "why"), 200))}" })?
+        }
+        std.sys.Stdio.write_out("\n")?
+    }
     0
 }
 

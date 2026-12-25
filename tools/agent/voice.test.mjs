@@ -1,6 +1,7 @@
 // Speech: dictation, reading aloud and talking by voice, with programs and a
 // server that stand in for a microphone, a loudspeaker and a model.
 import assert from "node:assert/strict";
+import { rpc } from "./rpc-client.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
@@ -585,6 +586,47 @@ test("live.endpoint and live.apiKey take the call to a server of one's own", asy
   s.type("\u000c");
 });
 
+test("a live.apiKey of !command is what the command prints", async (t) => {
+  const far = await server(t);
+  const l = await sound(t, { headphones: true }, []);
+  const file = join(l.root, "config", "config.json");
+  const set = JSON.parse(readFileSync(file, "utf8"));
+  const live = { endpoint: far.url, apiKey: "!echo sk-printed", model: "talker" };
+  writeFileSync(file, JSON.stringify({ ...set, live }));
+  const s = await typing(t, l, ...chat(l));
+  await s.see(/›/);
+  s.type("/live\r");
+  await until(() => far.heads.length > 0, "a call");
+  assert.equal(far.heads[0][1].authorization, "Bearer sk-printed");
+  s.type("\u000c");
+});
+
+test("a key of one's own for app.stt.pushToTalk is held to dictate", async (t) => {
+  const l = await sound(t, { hold: true, submit: "release-complete" });
+  writeFileSync(join(l.root, "config", "keybindings.yml"), "app.stt.pushToTalk: ctrl+space\n");
+  const s = await typing(t, l, ...chat(l));
+  await s.see(/›/);
+  s.type("ask ");
+  await wait(300);
+  for (let k = 0; k < 90; k += 1) {
+    s.type("\0");
+    await wait(35);
+  }
+  await until(() => l.asked.length > 0, "a question at release");
+  assert.match(l.asked[0].body.messages.at(-1).content, /ask +Hello there, general Kenobi\./);
+});
+
+test("stt.enabled off refuses dictation", async (t) => {
+  const l = await sound(t);
+  const file = join(l.root, "config", "config.json");
+  const set = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...set, stt: { enabled: false } }));
+  const s = await typing(t, l, ...chat(l));
+  await s.see(/›/);
+  s.type("/dictate\r");
+  await s.see(/dictation is off: stt\.enabled/);
+});
+
 test("a live call takes the speaker, the filters and the wake lock asked for", async (t) => {
   const far = await server(t);
   const l = await sound(t, { live: "far/talker", record: "", play: "" });
@@ -706,3 +748,47 @@ test(
     s.type("\u000c");
   },
 );
+
+test("a host of the RPC protocol holds a live call of its own", async (t) => {
+  const far = await server(t, (m, s) => {
+    if (m.type === "session.update") {
+      s.send({
+        type: "conversation.item.input_audio_transcription.completed",
+        transcript: "How many files?",
+      });
+      s.send({
+        type: "response.output_item.done",
+        item: {
+          type: "function_call",
+          name: "work",
+          call_id: "c1",
+          arguments: '{"request":"count the files"}',
+        },
+      });
+    }
+    if (m.type === "conversation.item.create")
+      s.send({
+        type: "response.output_audio_transcript.done",
+        transcript: `It said ${m.item.output}`,
+      });
+  });
+  const l = await sound(t, { live: "far/talker" }, [{ say: "there are 3 files" }]);
+  provider(l, far.url);
+  const c = rpc(t, l);
+  await c.wait((f) => f.type === "ready");
+  assert.equal((await c.call("live_start")).success, false);
+  assert.equal((await c.call("live_connect", { sdpOffer: "" })).success, false);
+  const got = await c.data("live_connect", { sdpOffer: "v=0 offer", voice: "alto" });
+  assert.equal(got.voice, "alto");
+  assert.match(got.sdpAnswer, /^v=0 answer/u);
+  await c.wait((f) => f.type === "live_transcript" && f.text === "It said there are 3 files");
+  assert.match(l.asked[0].body.messages.at(-1).content, /count the files/u);
+  const phases = c.frames.filter((f) => f.type === "live_phase").map((f) => f.phase);
+  assert.deepEqual(phases.slice(0, 3), ["connecting", "listening", "working"]);
+  assert.ok(c.frames.some((f) => f.type === "agent_end"));
+  assert.deepEqual(await c.data("live_mute"), { muted: true });
+  await c.data("live_stop");
+  await c.wait((f) => f.type === "live_end");
+  assert.equal((await c.call("live_mute")).success, false);
+  assert.equal(await c.close(), 0, c.errors());
+});

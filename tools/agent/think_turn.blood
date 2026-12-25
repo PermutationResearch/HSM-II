@@ -9,7 +9,13 @@ namespace agent
 pub fn Mind.chain_of(m: Mind, usual: [str]) -> Vec<str> needs { Machine } fails { Failed } {
     if !m.how.retry.models { return [] }
     let c = m.choice()?
-    let out = stand_ins(m.how.retry.chains, m.model, "${c.place.name}/${c.model}")
+    let whole = "${c.place.name}/${c.model}"
+    let set = try settings("", "")
+    let roles: Vec<str> = match set {
+        .Ok(s) => [k.clone() for k in names_in(m.how.retry.chains) if !k.contains("/") && k != "default" && (s.role(k) == m.model || s.role(k) == whole)],
+        .Err(_) => [],
+    }
+    let out = stand_ins(m.how.retry.chains, m.model, whole, roles)
     for x in usual { if x != m.model && !out.contains(x) { out.push(x.clone()) } }
     out
 }

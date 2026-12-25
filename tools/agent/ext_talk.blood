@@ -74,7 +74,7 @@ priv fn Talk.ext_mode(mut t: Talk, request: std.json.Value, mut v: View) needs {
     match text_at(request, "mode") {
         "plan" => t.lock(enter)?,
         "vibe" => if enter != t.directing() { let _ = t.command("/vibe", "", mut v)? },
-        "goal" => { t.goal = if enter { one_line(text_at(request, "objective"), 2_000) } else { "" }; t.proof = ""; t.ext_goal()? },
+        "goal" => { t.goal = if enter { one_line(text_at(request, "objective"), 2_000) } else { "" }; t.proof = ""; t.goal_paused = false; t.goal_limit = 0; t.ext_goal()? },
         "loop" => { t.again_ask = text_at(request, "prompt"); t.rounds = if enter { dig(request, ["limit"]).as_u64() ?? 1_000 } else { 0 }; t.every = 0; t.broke = false },
         _ => return,
     }

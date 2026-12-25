@@ -167,7 +167,7 @@ pub fn Line.bind(mut l: Line) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fail
         }
         if action == "app.stt.pushToTalk" {
             known = true
-            if bytes.is_empty() { l.no_hold = true } else { left.push("$action: only Space is held; `[]` turns holding off") }
+            if bytes.is_empty() { l.no_hold = true } else if bytes[0].len() == 1 { l.talk_byte = bytes[0].byte(0) } else { left.push("$action: only a key that sends one byte, such as Space or Ctrl-Space, can be held; `[]` turns holding off") }
         }
         for e in PICKING { if e.0 == action { known = true } }
         if !known { left.push("$action: there is no such action here") }

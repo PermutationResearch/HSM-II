@@ -53,6 +53,12 @@ pub fn Sampled.into_body(a: Sampled, c: Choice, body: str) -> str {
         let config = dig(v, ["generationConfig"])
         if !(config is .Null) { out = changed(v, "generationConfig", .Some(set_at(config.encode(), "thinkingConfig", "{\"includeThoughts\":true,\"thinkingBudget\":$budget}"))) }
     }
+    // Short titles or progress notes in place of summaries, for Claude models
+    // that write them; hiding the summaries wins.
+    if !a.omit && !a.shown.is_empty() && c.place.tongue is .Claude && writes_shown(c.model, a.shown) {
+        let v = std.json.Value.parse(out) ?? return out
+        if !(dig(v, ["thinking"]) is .Null) { out = set_at(out, "thinking", set_at(dig(v, ["thinking"]).encode(), "display", std.json.encode(a.shown))) }
+    }
     if a.omit {
         let v = std.json.Value.parse(out) ?? return out
         if c.place.tongue is .Claude && !(dig(v, ["thinking"]) is .Null) { out = set_at(out, "thinking", set_at(dig(v, ["thinking"]).encode(), "display", "\"omitted\"")) }
@@ -60,6 +66,15 @@ pub fn Sampled.into_body(a: Sampled, c: Choice, body: str) -> str {
         if c.place.tongue is .Gemini && !(dig(v, ["generationConfig", "thinkingConfig"]) is .Null) { out = changed(v, "generationConfig", .Some(set_at(dig(v, ["generationConfig"]).encode(), "thinkingConfig", set_at(dig(v, ["generationConfig", "thinkingConfig"]).encode(), "includeThoughts", "false")))) }
     }
     out
+}
+
+/// Claude 4 and later write titles; progress updates come with Fable 5,
+/// Mythos 5.1, Opus 5.5, Sonnet 5.5 and later.
+pub fn writes_shown(model: str, shown: str) -> bool {
+    if model.contains("claude-3") { return false }
+    if shown == "titles" { return true }
+    for m in ["fable-5", "mythos-5-1", "opus-5-5", "opus-5-6", "sonnet-5-5", "sonnet-5-6", "haiku-5-5"] { if model.contains(m) { return true } }
+    false
 }
 
 /// The words of a prompt, without what is quoted as code or markup.

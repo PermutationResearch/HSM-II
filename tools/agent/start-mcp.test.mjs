@@ -278,3 +278,47 @@ test("mcp.shared: chats of a folder use one server, unless it is off", async (t)
     await two.end();
   }
 });
+
+/** A server with two families of three tools, and one on its own. */
+const MANY = SERVER.replace(
+  'tools: ["add", "say"]',
+  'tools: ["auth_get", "auth_put", "auth_who", "cloud_up", "cloud_down", "cloud_ls", "ping"]',
+);
+
+test("a namespace splits into groups in eval cells", async (t) => {
+  const l = await shop(
+    t,
+    [
+      call("eval", {
+        language: "py",
+        code: "print(await my.auth.get(x=1)); print(await my.ping())",
+      }),
+      call("eval", { language: "js", code: "await my.cloud.ls({ x: 2 })" }),
+      { say: "ok" },
+    ],
+    { namespaceThreshold: 1 },
+  );
+  writeFileSync(join(l.root, "server.mjs"), MANY);
+  await l.pipe("go\n");
+  assert.equal(l.count('tools/call auth_get {"x":1}'), 1, JSON.stringify(l.asked[1].body.messages));
+  assert.equal(l.count("tools/call ping"), 1);
+  assert.equal(l.count('tools/call cloud_ls {"x":2}'), 1);
+});
+
+test("with tools.commands, a namespace is the bash command mcp-NAME", async (t) => {
+  const command =
+    "mcp-my --help; mcp-my cloud --help; mcp-my auth get --x 3; mcp-my cloud_up --x 4";
+  const l = await shop(t, [call("bash", { command }), { say: "ok" }], { namespaceThreshold: 1 });
+  writeFileSync(join(l.root, "server.mjs"), MANY);
+  writeFileSync(
+    join(l.env.AGENT_CONFIG, "config.json"),
+    JSON.stringify({ mcp: { namespaceThreshold: 1 }, tools: { commands: true } }),
+  );
+  await l.pipe("go\n");
+  assert.ok(!l.tools(0).includes("my__tools"), l.tools(0).join());
+  const said = l.asked[1].body.messages.at(-1).content;
+  assert.match(said, /mcp-my auth get/);
+  assert.match(said, /mcp-my cloud down/);
+  assert.equal(l.count('tools/call auth_get {"x":3}'), 1, said);
+  assert.equal(l.count('tools/call cloud_up {"x":4}'), 1, said);
+});
