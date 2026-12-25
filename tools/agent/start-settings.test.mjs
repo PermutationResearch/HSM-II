@@ -43,31 +43,35 @@ const config = (l, more) => {
   writeFileSync(join(l.env.AGENT_CONFIG, "config.json"), JSON.stringify(more));
 };
 
-test("auth.encrypt seals the file store under a key of the keyring", async (t) => {
-  const l = await lab(t);
-  delete l.env.AGENT_KEYCHAIN;
-  delete l.env.AGENT_API_KEY;
-  l.env.HOME = join(l.root, "home");
-  mkdirSync(l.env.HOME);
-  const ring = join(l.root, "ring");
-  standIn(l, "secret-tool", `if [ "$1" = store ]; then cat > ${ring}; else cat ${ring}; fi`);
-  const keys = { credentials: [{ host: "far.test", account: "", key: "sk-very-secret" }] };
-  const store = () => {
-    const folder = join(l.env.HOME, ".local/share/agent/secrets");
-    return readdirSync(folder).map((f) => readFileSync(join(folder, f), "utf8"));
-  };
-  config(l, { auth: { encrypt: true }, providers: { far: { url: "https://far.test/v1" } } });
-  const kept = await run(l.env, ["auth", "import", "-"], JSON.stringify(keys));
-  assert.equal(kept.code, 0, kept.err);
-  assert.match(store()[0], /^sealed:/);
-  assert.doesNotMatch(store()[0], /very-secret/);
-  assert.match(readFileSync(ring, "utf8"), /^[0-9a-f]{64}$/);
-  const used = await run(l.env, ["token", "far"]);
-  assert.equal(used.out, "sk-very-secret\n", used.err);
-  l.env.OMP_AUTH_ENCRYPT = "0";
-  await run(l.env, ["auth", "import", "-"], JSON.stringify(keys));
-  assert.match(store()[0], /very-secret/);
-});
+test(
+  "auth.encrypt seals the file store under a key of the keyring",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const l = await lab(t);
+    delete l.env.AGENT_KEYCHAIN;
+    delete l.env.AGENT_API_KEY;
+    l.env.HOME = join(l.root, "home");
+    mkdirSync(l.env.HOME);
+    const ring = join(l.root, "ring");
+    standIn(l, "secret-tool", `if [ "$1" = store ]; then cat > ${ring}; else cat ${ring}; fi`);
+    const keys = { credentials: [{ host: "far.test", account: "", key: "sk-very-secret" }] };
+    const store = () => {
+      const folder = join(l.env.HOME, ".local/share/agent/secrets");
+      return readdirSync(folder).map((f) => readFileSync(join(folder, f), "utf8"));
+    };
+    config(l, { auth: { encrypt: true }, providers: { far: { url: "https://far.test/v1" } } });
+    const kept = await run(l.env, ["auth", "import", "-"], JSON.stringify(keys));
+    assert.equal(kept.code, 0, kept.err);
+    assert.match(store()[0], /^sealed:/);
+    assert.doesNotMatch(store()[0], /very-secret/);
+    assert.match(readFileSync(ring, "utf8"), /^[0-9a-f]{64}$/);
+    const used = await run(l.env, ["token", "far"]);
+    assert.equal(used.out, "sk-very-secret\n", used.err);
+    l.env.OMP_AUTH_ENCRYPT = "0";
+    await run(l.env, ["auth", "import", "-"], JSON.stringify(keys));
+    assert.match(store()[0], /very-secret/);
+  },
+);
 
 test("telemetry sends a span, metrics and a log without the words, only where OTEL_ says", async (t) => {
   const got = [];
@@ -269,13 +273,27 @@ test("modelRoles.judge: it judges, and a list's next stands in", async (t) => {
   assert.equal(l.asked[2].body.reasoning_effort, "high");
 });
 
+// Every place a key could go is a stand-in, never this computer's keychain.
+const keyring = (l) => {
+  const log = join(l.root, "keychain.log");
+  const program = join(l.root, "keychain");
+  writeFileSync(program, `#!/bin/sh\nif [ "$1" = -i ]; then cat >> "${log}"; else exit 44; fi\n`);
+  chmodSync(program, 0o755);
+  l.env.AGENT_KEYCHAIN = program;
+  return log;
+};
+
 test("startup.setupWizard asks once for provider, key and model", async (t) => {
   const l = await lab(t, []);
   delete l.env.AGENT_API_KEY;
+  const stored = keyring(l);
   const leave = [["› ", "/quit\r"]];
   const first = await l.type([
-    ["number or a name", "3\r"],
+    ["number or a name", "nosuch\r"],
+    ["there is no provider nosuch", "3\r"],
     ["Where does the key", "1\r"],
+    ["The key: ", "\r"],
+    ["no key was given", "1\r"],
     ["The key: ", "sk-typed-here\r"],
     ["Which model", "some/model\r"],
     ...leave,
@@ -283,6 +301,8 @@ test("startup.setupWizard asks once for provider, key and model", async (t) => {
   assert.match(first.out, /stored/);
   assert.match(first.out, /new chats start on openrouter\/some\/model/);
   assert.doesNotMatch(first.out, /sk-typed-here/);
+  const hex = Buffer.from("sk-typed-here").toString("hex");
+  assert.match(readFileSync(stored, "utf8"), new RegExp(`add-generic-password .*${hex}`));
   const kept = JSON.parse(readFileSync(join(l.env.AGENT_CONFIG, "config.json"), "utf8"));
   assert.equal(kept.modelRoles.default, "openrouter/some/model");
   assert.doesNotMatch((await l.type(leave)).out, /Setting up, once/);
@@ -291,6 +311,7 @@ test("startup.setupWizard asks once for provider, key and model", async (t) => {
 test("the setup steps are not asked of a chat that a program started", async (t) => {
   const l = await lab(t, []);
   delete l.env.AGENT_API_KEY;
+  keyring(l);
   l.env.AGENT_INSIDE = "1";
   assert.doesNotMatch((await l.type([["› ", "/quit\r"]])).out, /Setting up, once/);
 });
@@ -298,6 +319,7 @@ test("the setup steps are not asked of a chat that a program started", async (t)
 test("every step of the setup can be left out", async (t) => {
   const l = await lab(t, []);
   delete l.env.AGENT_API_KEY;
+  keyring(l);
   const { code, out } = await l.type([
     ["number or a name", "\r"],
     ["Which model", "\r"],
