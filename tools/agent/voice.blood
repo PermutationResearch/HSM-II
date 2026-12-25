@@ -473,18 +473,22 @@ priv const SAID_ALL: str = "\u{4}"
 priv fn Talk.aloud_wanted(t: Talk) -> bool { t.said_on ?? t.set.yes("voice", "aloud") }
 
 /// Before a turn: the answer is read as it streams. `yield` wants the last
-/// message alone, and `speech.enhanced` rewrites the whole, so both wait.
+/// message alone, which is known at the end.
 pub fn Talk.read_along(t: Talk, mut v: View) needs { Machine } {
     v.aloud = ""
-    if !v.screen || !t.aloud_wanted() || t.set.word("", "speech", "mode", "assistant") == "yield" || t.set.yes("speech", "enhanced") { return }
-    let at = std.path.join(t.mind.desk, "aloud")
-    if (try std.sys.Fs.write_atomic(at, "$STREAMED${std.sys.Clock.wall().ns}\n")) is .Err(_) { return }
-    v.aloud = at
+    if !v.screen || !t.aloud_wanted() || t.set.word("", "speech", "mode", "assistant") == "yield" { return }
+    if t.read_from("") { v.aloud = std.path.join(t.mind.desk, "aloud") }
+}
+
+/// Starts the keeper on a new file to read, beginning with `text`.
+priv fn Talk.read_from(t: Talk, text: str) -> bool needs { Machine } {
+    if (try std.sys.Fs.write_atomic(std.path.join(t.mind.desk, "aloud"), "$STREAMED${std.sys.Clock.wall().ns}\n$text")) is .Err(_) { return false }
     memory_begin(t.mind.me, ["aloud", t.name.clone(), "${Posix.pid()}"])
+    true
 }
 
 /// Reads the answer aloud beside the chat, if the person wants that.
-pub fn Talk.read_out(t: Talk, v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } {
+pub fn Talk.read_out(t: Talk, v: View) needs { Machine } {
     if !v.aloud.is_empty() {
         if (file_text(v.aloud) ?? "").starts_with(STREAMED) { let _ = try append(v.aloud, SAID_ALL) }
         return
@@ -492,10 +496,8 @@ pub fn Talk.read_out(t: Talk, v: View) needs { Machine, std.sys.Stdio, std.sys.T
     if !t.aloud_wanted() { return }
     // `speech.mode`: `yield` is the last message of the turn alone, `assistant`
     // all of them, and `all` its thoughts as well.
-    let plainly = to_read_out(if t.set.word("", "speech", "mode", "assistant") == "yield" { v.last } else { v.all_said })
-    if plainly.is_empty() { return }
-    let words = t.spoken_prose(plainly, v)
-    if (try std.sys.Fs.write_atomic(std.path.join(t.mind.desk, "aloud"), words)) is .Ok(_) { memory_begin(t.mind.me, ["aloud", t.name.clone(), "${Posix.pid()}"]) }
+    let said = if t.set.word("", "speech", "mode", "assistant") == "yield" { v.last.clone() } else { v.all_said.clone() }
+    if !to_read_out(said).is_empty() { let _ = t.read_from("$said\n$SAID_ALL") }
 }
 
 /// `/say`: once, or for every answer.
@@ -510,7 +512,7 @@ pub fn Talk.say_order(mut t: Talk, rest: str, v: View) needs { Machine, std.sys.
 /// Ends reading aloud.
 pub fn hush(desk: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(std.path.join(desk, "aloud")) }
 
-pub fn aloud_keep(name: str, root: str, owner: i32) -> u8 needs { Machine } fails { Failed, std.sys.IoError } {
+pub fn aloud_keep(name: str, root: str, owner: i32, me: str) -> u8 needs { Machine } fails { Failed, std.sys.IoError } {
     let desk = desk_of(name)
     let set = settings(root, "")?
     let from = std.path.join(desk, "aloud")
@@ -525,6 +527,9 @@ pub fn aloud_keep(name: str, root: str, owner: i32) -> u8 needs { Machine } fail
     // is this answer's.
     let head = words[0..(std.text.find(words, "\n") ?? return 0) + 1].clone()
     let said: str = ""
+    // Rewritten, or the last message alone, it goes out a sentence at a time;
+    // else all that has arrived whole.
+    let single = set.yes("speech", "enhanced") || set.word("", "speech", "mode", "assistant") == "yield"
     while Posix.alive(owner) {
         let now = file_text(from) ?? break
         if !now.starts_with(head) { break }
@@ -532,9 +537,11 @@ pub fn aloud_keep(name: str, root: str, owner: i32) -> u8 needs { Machine } fail
         let whole = body.ends_with(SAID_ALL)
         let so_far = to_read_out(body[0..if whole { body.len() - 1 } else { sentences_end(body) }])
         if so_far.len() > said.len() {
-            let piece = std.text.trim(so_far[said.len()..so_far.len()])
-            said = so_far.clone()
-            if !piece.is_empty() && !played(set, base, piece, from, head, owner)? { break }
+            let left = so_far[said.len()..so_far.len()].clone()
+            let take = if single { sentence_end(left) } else { left.len() }
+            let piece = std.text.trim(left[0..take])
+            said = so_far[0..said.len() + take].clone()
+            if !piece.is_empty() && !played(set, base, spoken_prose(set, name, piece, me), from, head, owner)? { break }
             continue
         }
         if whole { hush(desk); break }
@@ -551,6 +558,15 @@ priv fn sentences_end(text: str) -> u64 {
         k -= 1
     }
     0
+}
+
+/// Where the first sentence or line of `text` ends.
+priv fn sentence_end(text: str) -> u64 {
+    for k in 0..text.len() {
+        if text.byte(k) == 10 { return k + 1 }
+        if k + 1 < text.len() && text.byte(k + 1) == 32 && (text.byte(k) == 46 || text.byte(k) == 33 || text.byte(k) == 63) { return k + 1 }
+    }
+    text.len()
 }
 
 /// Reads `words` out; false if it was cut short, the file `from` no longer

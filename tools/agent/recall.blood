@@ -286,7 +286,7 @@ pub fn memory_work(what: str, name: str, more: str, me: str) -> u8 needs { Machi
     if what == "words" { return words_keep(name, k.root, (std.num.parse_i64(more) ?? 0).to_i32())? }
     if what == "dictation" { return dictation_keep(name, k.root, (std.num.parse_i64(more) ?? 0).to_i32())? }
     if what == "live" { return live_keep(name, k.root, (std.num.parse_i64(more) ?? 0).to_i32())? }
-    if what == "aloud" { return aloud_keep(name, k.root, (std.num.parse_i64(more) ?? 0).to_i32())? }
+    if what == "aloud" { return aloud_keep(name, k.root, (std.num.parse_i64(more) ?? 0).to_i32(), me)? }
     if what == "predict" {
         // `composer.predictions` asks the model the chat is with, not the small one.
         let read = try settings(k.root, "")

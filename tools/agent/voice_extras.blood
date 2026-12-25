@@ -6,15 +6,17 @@ namespace agent
 
 priv const SPOKEN_ASK: str = "Rewrite this as natural spoken prose, to be read aloud: say what code does and do not read it, leave out links and Markdown, keep it as short. Answer with the prose only.\n\n"
 
-/// The words as the tiny or smol model would say them; as they are if it cannot.
-pub fn Talk.spoken_prose(t: Talk, words: str, v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } {
-    if !t.set.yes("speech", "enhanced") || !(t.kept.engine is .Local) { return words.clone() }
-    let mind = t.mind.clone()
-    let tiny = t.set.role("tiny")
-    let model: str = if tiny.is_empty() { t.set.role("smol") } else { tiny }
-    if !model.is_empty() { mind.model = model }
-    let got = try mind.start_tiny_answer("$SPOKEN_ASK${clip(words, 8_000)}", v)
-    match got { .Ok(said) if !std.text.trim(said).is_empty() => std.text.trim(said), _ => words.clone() }
+/// `speech.enhanced`: a sentence as somebody would say it, by the tiny model,
+/// else the small one, else the chat's; as it is where none can be asked.
+pub fn spoken_prose(set: Settings, name: str, words: str, me: str) -> str needs { Machine } {
+    if !set.yes("speech", "enhanced") { return words.clone() }
+    let k = kept_of(name) ?? return words.clone()
+    if !(k.engine is .Local) { return words.clone() }
+    let tiny = set.role("tiny")
+    let small: str = if tiny.is_empty() { set.role("smol") } else { tiny }
+    let w = Worker { engine: k.engine, model: if small.is_empty() { k.model.clone() } else { small }, url: k.url.clone(), me: me.clone() }
+    let got = try w.asked(k.root, "", "$SPOKEN_ASK${clip(words, 8_000)}")
+    match got { .Ok(said) if !std.text.trim(said).is_empty() => std.text.trim(said).clone(), _ => words.clone() }
 }
 
 /// The server that reads aloud: with `speech.cloud`, the model of the role

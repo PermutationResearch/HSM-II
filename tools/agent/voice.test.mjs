@@ -543,6 +543,26 @@ test("speech is read as it streams, a sentence at a time, before the turn is ove
   assert.doesNotMatch(heard(), /secret/);
 });
 
+test("speech.mode yield and speech.enhanced go out a sentence at a time", async (t) => {
+  const l = await sound(t, { say: 'echo "[$(cat "$TEXT_FILE")]" >> "$OUT"', aloud: true }, [
+    { say: "Not this.", calls: [["bash", { command: "true" }]] },
+    { say: "One here. Two here." },
+    { say: "First said." },
+    { say: "Second said." },
+  ]);
+  const file = join(l.root, "config", "config.json");
+  const set = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...set, speech: { mode: "yield", enhanced: true } }));
+  const s = await typing(t, l, ...chat(l));
+  await s.see(/›/);
+  s.type("go\r");
+  const heard = () => (existsSync(l.played) ? readFileSync(l.played, "utf8") : "");
+  await until(() => heard().includes("[Second said.]"), "both sentences aloud");
+  assert.equal(heard(), "[First said.]\n[Second said.]\n");
+  assert.match(l.asked[2].body.messages.at(-1).content, /spoken prose[^]*One here\./);
+  assert.match(l.asked[3].body.messages.at(-1).content, /Two here\./);
+});
+
 test("agent say speaks as tts.localVoice and tts.localSpeed say, the speed kept within bounds", async (t) => {
   const l = await sound(t, { say: 'echo "$VOICE $SPEED" > "$OUT"' });
   const file = join(l.root, "config", "config.json");
