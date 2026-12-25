@@ -1255,12 +1255,13 @@ drawings are ours, not omp's: omp has more segments and more states for some.
 `agent toks FILE-OR-TEXT… [--vocab FILE] [--json]` counts offline, as omp's
 `toks` does. `agent toks --fetch NAME` downloads a vocabulary into the settings
 folder, after a yes: `o200k_base` and `cl100k_base` from OpenAI, `qwen3`,
-`deepseek-v3`, `kimi-k2`, `glm5` and `minimax` from their makers' pages on
-Hugging Face (3 to 20 MB). Llama and Gemma are given only to who has an account:
-put the `tokenizer.json` at `vocab/llama4.json` or `vocab/gemma3.json` in the
-settings folder, or name any with `--vocab`. Claude's, Gemini's and jev's are not
-published, so they are not counted. A text is not Unicode-composed (NFC) first,
-and the way marked for Llama and Gemma has only been tried on made-up files.
+`deepseek-v3`, `kimi-k2`, `glm5`, `qwen2`, `minimax` and `gemma4` from their
+makers' pages on Hugging Face (3 to 32 MB). Llama 4 and Gemma 3 are given only to
+who has an account: put the `tokenizer.json` at `vocab/llama4.json` or
+`vocab/gemma3.json` in the settings folder, or name any with `--vocab`. Claude's,
+Gemini's and jev's are not published, so they are not counted. A text is not
+Unicode-composed (NFC) first, and `llama4` and `gemma3` have only been tried on
+made-up files.
 
 ## The Git screen
 

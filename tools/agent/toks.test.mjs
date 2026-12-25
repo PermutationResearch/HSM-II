@@ -129,6 +129,28 @@ test("toks counts with a tokenizer.json of the person's", async (t) => {
     }),
   );
   assert.equal(await count(spaced, " ab a é"), 6);
+  // Gemma cuts at blanks after writing them as ▁, so nothing is cut: a merge
+  // reaches over a line break and a new word.
+  const whole = join(root, "whole.json");
+  writeFileSync(
+    whole,
+    JSON.stringify({
+      normalizer: { type: "Replace", pattern: { String: " " }, content: "▁" },
+      pre_tokenizer: { type: "Split", pattern: { String: " " } },
+      model: {
+        type: "BPE",
+        vocab: { "▁": 0, a: 1, b: 2, "\n": 3 },
+        merges: ["a b", "ab \n", "ab\n ▁"],
+      },
+    }),
+  );
+  assert.equal(await count(whole, "ab\n a é"), 5);
+  // A pair that a merge makes, and that is earlier in the list, goes before the
+  // next place of the pair being merged: "abab" ends as "aba" and "b", though
+  // "ab ab" would have made it one.
+  const order = join(root, "order.json");
+  writeFileSync(order, byteLevel("\\p{N}", ["ab a", "a b", "ab ab"]));
+  assert.equal(await count(order, "abab"), 2);
   writeFileSync(one, byteLevel("x", ["1 2"]));
   await assert.rejects(count(one, "a"), /way of cutting a text is not one that is known/);
 });

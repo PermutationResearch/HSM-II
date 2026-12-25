@@ -12,7 +12,7 @@ priv const VOCABS: [(str, str, str, str); 2] = [
 ]
 
 /// What omp counts with and we cannot.
-priv const UNCOUNTED: str = "not counted: claude-v3, claude-v47, claude-v5, claude-v5-sonnet, gemini4, jev (not published); qwen2 and gemma4 are not read"
+priv const UNCOUNTED: str = "not counted: claude-v3, claude-v47, claude-v5, claude-v5-sonnet, gemini4, jev (not published)"
 
 pub struct ToksAsked { words: Vec<str> = [], json: bool = false, fetch: str = "", vocab: str = "" }
 
