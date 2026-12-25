@@ -8,10 +8,13 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  cpSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import net from "node:net";
+import { networkInterfaces } from "node:os";
 import { promisify } from "node:util";
 import { done, pause, step as timed } from "./steps.mjs";
 
@@ -54,18 +57,20 @@ function node(n, more = [], secretFile = "secret") {
 function start(one) {
   const log = openSync(`${root}/${one.name}.log`, "a");
   const advertise = one.advertise ?? `127.0.0.1:${one.udp}`;
+  const join = one.join ?? "127.0.0.1:7101,127.0.0.1:7102,127.0.0.1:7103";
   one.process = spawn(
     bin,
     [
       "serve",
       `--port=${one.http}`,
-      `--cluster-listen=127.0.0.1:${one.udp}`,
-      `--cluster-advertise=${advertise}`,
-      "--join=127.0.0.1:7101,127.0.0.1:7102,127.0.0.1:7103",
+      `--cluster-listen=${one.listen ?? "127.0.0.1"}:${one.udp}`,
+      // Told of none, it finds its own.
+      ...(advertise ? [`--cluster-advertise=${advertise}`] : []),
+      ...(join ? [`--join=${join}`] : []),
       `--cluster-secret-file=${root}/${one.secretFile}`,
       `--node-id=${one.name}`,
       `--resp-listen=127.0.0.1:${one.resp}`,
-      "--bootstrap-expect=3",
+      `--bootstrap-expect=${one.expect ?? 3}`,
       ...one.more,
     ],
     { env: { ...process.env, MICROVM_HOME: one.home, ...one.env }, stdio: ["ignore", log, log] },
@@ -197,6 +202,8 @@ const create = (via, more = {}) =>
   call(via, "POST", "/sandboxes", user, { templateID: "base", timeout: 900, ...more });
 const sha = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
+// Small enough that a test can have an image that counts as large.
+process.env.MICROVM_LARGE_TEMPLATE_MB = "1000";
 const [n1, n2, n3] = [node(1), node(2), node(3)];
 // Its first address answers nobody.
 n3.advertise = `10.255.255.1:7103,127.0.0.1:7103`;
@@ -289,6 +296,44 @@ await step("the store speaks the Redis protocol, to who knows the secret", async
   ]);
   const want = ["+PONG", "+OK", "$-1", "one", ":1", "+OK", ":1", "$-1", "$-1"];
   assert(JSON.stringify(got) === JSON.stringify(want), JSON.stringify(got));
+  // Before the secret a command is short; after it, long.
+  const eleven = ["EXISTS", ..."abcdefghij"];
+  assert((await resp(n2, [eleven], null))[0].startsWith("-ERR Protocol error"), "it was taken");
+  assert(
+    (await resp(n2, [["EXISTS", ..."abcdefghijklmnopqrstuvwxyz"]]))[0].startsWith(":"),
+    "not all",
+  );
+  // Several keys at once, and Redis's words for what is wrong.
+  const more = await resp(n2, [
+    ["SET", "k1", "1"],
+    ["SET", "k2", "2"],
+    ["EXISTS", "k1", "k2", "k1", "none"],
+    ["DEL", "k1", "k2", "none"],
+    ["EXISTS", "k1", "k2"],
+    ["FLUSHALL"],
+    ["GET"],
+    ["SET", "k1", "v", "EX", "0"],
+    ["SET", "k1", "v", "EX", "soon"],
+    ["SET", "k1", "v", "NX", "XX"],
+    ["AUTH", "someone", "x"],
+  ]);
+  assert(
+    JSON.stringify(more) ===
+      JSON.stringify([
+        "+OK",
+        "+OK",
+        ":3",
+        ":2",
+        ":0",
+        "-ERR unknown command 'FLUSHALL'",
+        "-ERR wrong number of arguments for 'get' command",
+        "-ERR invalid expire time in 'set' command",
+        "-ERR value is not an integer or out of range",
+        "-ERR syntax error",
+        "-WRONGPASS invalid username-password pair or user is disabled.",
+      ]),
+    JSON.stringify(more),
+  );
   await pause(500);
   // Through a node that keeps no log.
   assert((await resp(n4, [["GET", "b"]]))[0] === "$-1", "the key did not run out");
@@ -377,6 +422,96 @@ await step("placement keeps to what a node can run and has room for", async () =
     (await call(n1, "POST", "/nodes/n9", admin, { status: "draining" })).status === 404,
     "a made-up node",
   );
+});
+
+await step("a burst of creates is spread over the nodes", async () => {
+  for (const id of ["n1", "n2", "n3"])
+    await call(n1, "POST", `/nodes/${id}`, admin, { status: "ready" });
+  const made = [];
+  for (let i = 0; i < 6; i++) made.push((await create(n1)).json.sandboxID);
+  const on = [];
+  for (const id of made) on.push(await nodeOf(id, n1));
+  assert(new Set(on).size >= 2, `all on one: ${on}`);
+  for (const id of made) await call(n1, "DELETE", `/sandboxes/${id}`);
+  for (const id of ["n1", "n2", "n3"])
+    await call(n1, "POST", `/nodes/${id}`, admin, { status: "draining" });
+});
+
+// Creates counted as waited for, which a placement holds against a node.
+const busy = async (ones) => {
+  for (const one of ones) {
+    const id = one.name;
+    const sets = [];
+    for (let i = 0; i < 20; i++) sets.push(["SET", `flight/${id}/t${i}`, "1", "EX", "60"]);
+    await resp(n1, sets);
+  }
+};
+const calm = async (ones) => {
+  for (const one of ones) {
+    const id = one.name;
+    await resp(n1, [["DEL", ...Array.from({ length: 20 }, (_, i) => `flight/${id}/t${i}`)]]);
+  }
+};
+const landsOn = async (more) => {
+  const made = await create(n1, more);
+  assert(made.status === 201, made.text);
+  const at = await nodeOf(made.json.sandboxID, n1);
+  await call(n1, "DELETE", `/sandboxes/${made.json.sandboxID}`);
+  return at;
+};
+const status = async (ones, to) => {
+  for (const one of ones) await call(n1, "POST", `/nodes/${one.name}`, admin, { status: to });
+};
+
+await step("creates that are waited for count against their node", async () => {
+  await status([n1, n2, n3], "ready");
+  await busy([n1, n2, n4]);
+  for (let i = 0; i < 3; i++) {
+    const at = await landsOn();
+    assert(at === n3, `not on the free one: ${at?.name}`);
+  }
+  await calm([n1, n2, n4]);
+});
+
+await step("a large image is copied ahead, and no create waits for a copy", async () => {
+  cpSync(`${n1.home}/images/base`, `${n1.home}/images/big`, { recursive: true });
+  execFileSync("truncate", ["-s", "1500M", `${n1.home}/images/big/filler`]);
+  const others = [n2, n3];
+  await until("the others to have it", () =>
+    others.every((x) => existsSync(`${x.home}/images/big/filler`)),
+  );
+  // Once in ten minutes: taken away, it is not fetched again, and a create goes
+  // to who has it, however busy that one is said to be.
+  for (const x of [...others, n4]) rmSync(`${x.home}/images/big`, { recursive: true, force: true });
+  await pause(1500);
+  await busy([n1]);
+  const at = await landsOn({ templateID: "big" });
+  assert(at === n1, `it was copied for the create: ${at?.name}`);
+  await calm([n1]);
+  rmSync(`${n1.home}/images/big`, { recursive: true });
+});
+
+await step("a build runs on the node that is best for it", async () => {
+  await status([n1, n2], "draining");
+  const made = await call(n1, "POST", "/v3/templates", user, { name: "placed" });
+  const at = `/templates/placed/builds/${made.json.buildID}`;
+  const started = await call(n1, "POST", `/v2${at}`, user, {
+    fromImage: "base",
+    steps: [{ type: "RUN", args: ["echo placed"] }],
+  });
+  assert(started.status === 202, started.text);
+  assert(existsSync(`${n3.home}/builds/${made.json.buildID}/context`), "it does not run on n3");
+  assert(!existsSync(`${n1.home}/builds/${made.json.buildID}/context`), "it runs where asked");
+  const over = await until(
+    "it to end",
+    async () => {
+      const got = (await call(n1, "GET", `${at}/status`)).json;
+      return got.status === "ready" || got.status === "error" ? got : false;
+    },
+    90_000,
+  );
+  assert(over.status === "ready", JSON.stringify(over));
+  await status([n1, n2, n3], "draining");
 });
 
 const stateOf = async (via, id) => (await call(via, "GET", `/sandboxes/${id}`)).json?.state;
@@ -733,7 +868,10 @@ await step("what one server holds is reached through every one", async () => {
     }
     assert(/sandbox/.test(refused), `${one.name}: ${refused}`);
   }
-  cli(n1, "team", "delete", team, "--force");
+  // The counts of what went are those of every server.
+  const going = [...nodes.values()].reduce((n, x) => n + machines(x).length, 0);
+  const ended = await call(n1, "DELETE", `/admin/teams/${team}?force=true`, admin);
+  assert(ended.status === 200 && ended.json.killedSandboxes === going, `${going}: ${ended.text}`);
   await until("none left", () => [...nodes.values()].every((x) => machines(x).length === 0));
   await until(
     "its key opens nothing",
@@ -766,7 +904,8 @@ await step("a team's sandboxes stay through the servers' upkeep", async () => {
   const moved = await call(n2, "POST", `/admin/sandboxes/${made[0]}/migrate`, admin, {
     nodeID: "n4",
   });
-  assert(moved.status === 204, `migrate to the node: ${moved.status} ${moved.text}`);
+  assert(moved.status === 200, `migrate to the node: ${moved.status} ${moved.text}`);
+  assert(moved.json.nodeID === "n4" && moved.json.sandboxID === made[0], moved.text);
   const onNode = await until("it is on the node", () =>
     readdirSync(`${n4.home}/t/${team}/machines`).includes(made[0]),
   );
@@ -900,13 +1039,30 @@ await step("the operator sees and moves the sandboxes of every server", async ()
   const from = await where(ids[0]);
   const to = ["n1", "n2", "n3"].find((x) => x !== from);
   const moved = await asked("POST", `/admin/sandboxes/${ids[0]}/migrate`, { nodeID: to });
-  assert(moved.status === 204, `migrate: ${moved.status} ${moved.text}`);
+  assert(
+    moved.status === 200 && moved.json.nodeID === to,
+    `migrate: ${moved.status} ${moved.text}`,
+  );
   await until("it is there", async () => (await where(ids[0])) === to);
+  // Asked for the node that has it, it stays.
+  const again = await asked("POST", `/admin/sandboxes/${ids[0]}/migrate`, { nodeID: to });
+  assert(again.status === 200 && again.json.state === "running", again.text);
   const said = (await asked("GET", "/admin/cluster")).json;
   assert(said.members.length >= 4, JSON.stringify(said.members));
+  const one = said.members.find((m) => m.id === "n1");
   assert(
-    said.history.some((line) => line.endsWith("n2 alive")),
-    JSON.stringify(said.history),
+    one.roles.driver && one.raft.leader && one.raft.term > 0 && one.hostname && one.clusterURL,
+    JSON.stringify(one),
+  );
+  assert(one.node.memoryMB > 0 && Date.parse(one.startedAt) > 0, JSON.stringify(one));
+  assert(said.members.find((m) => m.id === "n4").raft === null, "a node has no part in the log");
+  assert(said.history.at(-1).nodes === 4, JSON.stringify(said.history.at(-1)));
+  const teams = (await asked("GET", "/admin/teams")).json;
+  const watched = teams.find((t) => t.teamID === team);
+  assert(watched.sandboxes.running === 3, `of all servers: ${JSON.stringify(watched)}`);
+  assert(
+    said.changes.some((line) => line.endsWith("n2 alive")),
+    JSON.stringify(said.changes),
   );
   await until("the team's history on every server", async () => {
     for (const one of [n1, n2, n3]) {
@@ -920,8 +1076,17 @@ await step("the operator sees and moves the sandboxes of every server", async ()
     }
     return true;
   });
+  const [doomed] = (await call(n3, "GET", "/sandboxes", own)).json;
   const killed = await asked("POST", `/admin/teams/${team}/sandboxes/kill`);
   assert(killed.json?.killedCount === 3, killed.text);
+  // Whichever server is asked, it is known as killed.
+  for (const one of [n1, n2, n3]) {
+    const known = await call(one, "GET", `/admin/sandboxes/${doomed.sandboxID}`, admin);
+    assert(
+      known.json?.state === "killed" && known.json.teamID === team,
+      `${one.name} ${known.text}`,
+    );
+  }
   await until(
     "none left",
     async () => (await call(n3, "GET", "/sandboxes", own)).json.length === 0,
@@ -988,6 +1153,620 @@ await step("a member that is cut off refuses writes, and catches up when it is b
     async () => (await resp(cut, [["GET", "apart"]]))[0] === "majority",
     30_000,
   );
+});
+
+// The server and the programs it started, gone at once, as when a host stops. Its
+// machines go on, as they would on a host that only lost its network.
+const vanish = (one) => {
+  try {
+    execFileSync("pkill", ["-9", "-P", String(one.process.pid)]);
+  } catch {}
+  kill(one);
+};
+const ready = (via) =>
+  until(
+    "all are ready",
+    async () => {
+      const all = await members(via);
+      return all?.length === 4 && all.every((m) => m.status === "ready");
+    },
+    60_000,
+  );
+const memberOf = async (via, one) => (await members(via)).find((m) => m.nodeID === one.name);
+const newSandbox = async (via, more) => {
+  const made = await create(via, more);
+  assert(made.status === 201, made.text);
+  tokens.set(made.json.sandboxID, made.json.envdAccessToken);
+  return made.json.sandboxID;
+};
+const others = (...not) => [n1, n2, n3].filter((x) => !not.includes(x));
+
+// A sandbox with so much to copy that a move takes a while, on its way from one
+// server to another.
+const moving = async () => {
+  await ready(n1);
+  const id = await newSandbox(n1);
+  const from = await until("its node", () => nodeOf(id, n1));
+  assert((await writeIn(n1, id, "/tmp/kept", "still here")).ok, "cannot write");
+  execFileSync("dd", [
+    "if=/dev/urandom",
+    `of=${from.home}/machines/${id}/ballast`,
+    "bs=1M",
+    "count=600",
+  ]);
+  const to = others(from)[0];
+  const via = others(from, to)[0];
+  const answer = call(via, "POST", `/admin/sandboxes/${id}/migrate`, admin, {
+    nodeID: to.name,
+  }).catch((e) => ({ status: 0, text: e.message }));
+  const part = `${to.home}/machines/.incoming-${id}`;
+  for (let i = 0; !existsSync(`${part}/ballast`); i++) {
+    assert(i < 2000, "nothing comes");
+    await pause(5);
+  }
+  return { id, from, to, via, part, answer };
+};
+
+await step("the server that takes a sandbox goes in the middle, and it stays", async () => {
+  const { id, from, to, via, part } = await moving();
+  vanish(to);
+  await until("it runs where it was", async () => (await stateOf(via, id)) === "running", 90_000);
+  assert(!existsSync(`${from.home}/machines/${id}/moving`), "it is still marked as moving");
+  assert((await readIn(via, id, "/tmp/kept")) === "still here", "its file is lost");
+  assert((await nodeOf(id, via)) === from, "the route is elsewhere");
+  start(to);
+  await until("the half copy is swept", () => !existsSync(part));
+  await ready(n1);
+  assert(!existsSync(`${to.home}/machines/${id}`), "there are two of it");
+  assert((await call(n1, "DELETE", `/sandboxes/${id}`)).status === 204, "not removed");
+});
+
+await step("the server that gives a sandbox goes in the middle, and it is given up", async () => {
+  const { id, from, to, via, part, answer } = await moving();
+  vanish(from);
+  assert((await answer).status !== 200, "the move is told to have worked");
+  await until(
+    "it is given up",
+    async () => (await call(via, "GET", `/sandboxes/${id}`)).status === 404,
+    60_000,
+  );
+  await until("the half copy is gone", () => !existsSync(part));
+  assert(!existsSync(`${to.home}/machines/${id}`), "a part of it was taken for it");
+  start(from);
+  await until("its machine is ended", () => !existsSync(`${from.home}/machines/${id}`), 60_000);
+});
+
+await step("a server that is stopped has a minute to be back with its sandboxes", async () => {
+  await ready(n1);
+  const id = await newSandbox(n1);
+  const at = await until("its node", () => nodeOf(id, n1));
+  const via = others(at)[0];
+  const stop = async () => {
+    const gone = new Promise((ok) => at.process.once("exit", ok));
+    at.process.kill("SIGTERM");
+    await gone;
+    at.process = null;
+    await until(
+      "it is told as stopping",
+      async () => (await memberOf(via, at)).status === "shutting_down",
+      5_000,
+    );
+  };
+  await stop();
+  await pause(10_000);
+  const kept = await call(via, "GET", `/sandboxes/${id}`);
+  assert(kept.status !== 404, `it was given up at once: ${kept.status} ${kept.text}`);
+  start(at);
+  await ready(via);
+  assert((await stateOf(via, id)) === "running", "it does not run");
+  await stop();
+  const since = Date.now();
+  await until(
+    "it is given up",
+    async () => (await call(via, "GET", `/sandboxes/${id}`)).status === 404,
+    100_000,
+  );
+  assert(Date.now() - since > 50_000, `given up after ${Date.now() - since} ms`);
+  start(at);
+  await until("its machine is ended", () => !existsSync(`${at.home}/machines/${id}`));
+});
+
+await step("a sandbox that is about to end stays on a node that is drained", async () => {
+  await ready(n1);
+  const short = await newSandbox(n1, { timeout: 55 });
+  const at = await until("its node", () => nodeOf(short, n1));
+  await call(n1, "POST", `/nodes/${at.name}`, admin, { status: "draining" });
+  await pause(8_000);
+  assert((await nodeOf(short, n1)) === at, "it was moved");
+  await call(n1, "POST", `/nodes/${at.name}`, admin, { status: "ready" });
+  await call(n1, "DELETE", `/sandboxes/${short}`);
+});
+
+await step("an image comes from another that has it when the first is gone", async () => {
+  await ready(n1);
+  for (const one of [n1, n2])
+    cpSync(`${n1.home}/images/base`, `${one.home}/images/twice`, { recursive: true });
+  await pause(3_000);
+  for (const one of [n1, n2, n4])
+    await call(n3, "POST", `/nodes/${one.name}`, admin, { status: "draining" });
+  vanish(n1);
+  const made = await create(n3, { templateID: "twice" });
+  assert(made.status === 201, made.text);
+  const log = readFileSync(`${n3.home}/log.jsonl`, "utf8");
+  assert(log.includes("image twice from n1"), "the first was not tried");
+  await call(n3, "DELETE", `/sandboxes/${made.json.sandboxID}`);
+  start(n1);
+  for (const one of [n1, n2, n4])
+    await until("ready again", async () => {
+      await call(n3, "POST", `/nodes/${one.name}`, admin, { status: "ready" });
+      return true;
+    });
+});
+
+await step("a build whose server is gone has failed", async () => {
+  await ready(n1);
+  for (const one of [n1, n2, n4])
+    await call(n1, "POST", `/nodes/${one.name}`, admin, { status: "draining" });
+  const made = await call(n1, "POST", "/v3/templates", user, { name: "lost" });
+  const at = `/templates/lost/builds/${made.json.buildID}`;
+  const started = await call(n1, "POST", `/v2${at}`, user, {
+    fromImage: "base",
+    steps: [{ type: "RUN", args: ["sleep 90"] }],
+  });
+  assert(started.status === 202, started.text);
+  await until("it runs on n3", () => existsSync(`${n3.home}/builds/${made.json.buildID}/context`));
+  vanish(n3);
+  const over = await until(
+    "it is told to have failed",
+    async () => {
+      const got = (await call(n1, "GET", `${at}/status`)).json;
+      return got?.status === "error" && got;
+    },
+    60_000,
+  );
+  assert(over.reason.message.includes("is gone"), JSON.stringify(over));
+  start(n3);
+  for (const one of [n1, n2, n4])
+    await call(n1, "POST", `/nodes/${one.name}`, admin, { status: "ready" });
+});
+
+await step("a member that is long gone is no longer told of", async () => {
+  await ready(n1);
+  kill(n2);
+  n2.env = { MICROVM_CLUSTER_FORGET_S: "8" };
+  start(n2);
+  await ready(n1);
+  await ready(n2);
+  kill(n4);
+  await until("n2 forgets it", async () => !(await memberOf(n2, n4)), 30_000);
+  assert((await memberOf(n1, n4)).status === "dead", "n1 does not keep it for its hour");
+  delete n2.env;
+  start(n4);
+  await until("it is heard of again", () => memberOf(n2, n4));
+  kill(n2);
+  start(n2);
+  await ready(n1);
+});
+
+await step(
+  "a server told of others waits for them, and one told of no address finds its own",
+  async () => {
+    // A network of the host's own: the test machine has a link-local one alone.
+    execFileSync("ip", ["link", "add", "lan0", "type", "dummy"]);
+    execFileSync("ip", ["addr", "add", "10.77.0.1/24", "dev", "lan0"]);
+    execFileSync("ip", ["link", "set", "lan0", "up"]);
+    writeFileSync(`${root}/n1/secret2`, randomBytes(24).toString("hex"), { mode: 0o600 });
+    const [first, late] = [node(7, [], "n1/secret2"), node(8, [], "n1/secret2")];
+    Object.assign(first, { listen: "0.0.0.0", advertise: "", join: "", expect: 1 });
+    Object.assign(late, { join: `127.0.0.1:${first.udp}`, expect: 1 });
+    const token = () => ({ "X-Admin-Token": keyOf("../n8/admin-key") });
+    start(late);
+    // Its page: it is not well, as long as it has no store.
+    await until("it answers", async () => (await call(late, "GET", "/", {})).status === 200);
+    await pause(5_000);
+    const alone = (await call(late, "GET", "/nodes", token())).json;
+    assert(alone.length === 1 && !alone[0].leader, "it started a cluster of its own");
+    start(first);
+    const both = await until("one cluster", async () => {
+      const all = (await call(late, "GET", "/nodes", token())).json;
+      return all.length === 2 && all.some((m) => m.leader) && all;
+    });
+    assert(both[0].clusterID === both[1].clusterID, JSON.stringify(both));
+    const own = Object.values(networkInterfaces())
+      .flat()
+      .filter((a) => a.family === "IPv4" && !a.internal)
+      .map((a) => `${a.address}:${first.udp}`);
+    const told = both.find((m) => m.nodeID === "n7").addresses;
+    assert(
+      told.some((a) => own.includes(a)) && !told.some((a) => a.startsWith("127.")),
+      `${told} of ${own}`,
+    );
+    for (const one of [first, late]) {
+      kill(one);
+      nodes.delete(one.name);
+    }
+  },
+);
+
+// vibemon's published node API, called as a vibemon driver calls it: with the
+// cluster's secret as a bearer token.
+const bearer = { Authorization: `Bearer ${secret}`, "Content-Type": "application/json" };
+const nodeApi = (one, method, path, body, headers = bearer) =>
+  call(one, method, `/node/v1${path}`, headers, body);
+const expect = async (status, one, method, path, body) => {
+  const r = await nodeApi(one, method, path, body);
+  assert(r.status === status, `${method} ${path}: ${r.status} ${r.text}`);
+  return r.json;
+};
+const bytes = async (one, path, headers = {}) => {
+  const r = await fetch(`http://127.0.0.1:${one.http}/node/v1${path}`, {
+    headers: { ...bearer, ...headers },
+  });
+  return { status: r.status, body: Buffer.from(await r.arrayBuffer()), headers: r.headers };
+};
+const eight = (n) => {
+  const b = Buffer.alloc(8);
+  b.writeBigUInt64LE(BigInt(n));
+  return b;
+};
+// A file of a manifest is its extents, and its digest is over them.
+const checkFile = (file, sent) => {
+  const h = createHash("sha256");
+  let at = 0;
+  for (const [offset, len] of file.extents) {
+    h.update(eight(offset))
+      .update(eight(len))
+      .update(sent.subarray(at, at + len));
+    at += len;
+  }
+  assert(at === sent.length, `${file.path}: ${sent.length} bytes, extents of ${at}`);
+  assert(h.update(eight(file.size)).digest("hex") === file.sha256, `${file.path}: another digest`);
+};
+// The status of an upgraded request, and what came over it after `send`.
+const tunnel = (one, id, port, send) =>
+  new Promise((ok, no) => {
+    const socket = net.connect(one.http, "127.0.0.1");
+    let got = "";
+    let sent = false;
+    socket.setTimeout(15_000, () => (socket.destroy(), no(new Error(`tunnel: ${got}`))));
+    socket.on("data", (d) => {
+      got += d;
+      // A refusal is whole once its JSON is; the connection is kept for more.
+      if (!sent && !got.startsWith("HTTP/1.1 101") && got.endsWith("}")) socket.destroy();
+      if (!sent && got.startsWith("HTTP/1.1 101") && got.includes("\r\n\r\n")) {
+        sent = true;
+        socket.write(send);
+      }
+    });
+    socket.on("close", () => ok(got));
+    socket.on("error", no);
+    socket.write(
+      `GET /node/v1/sandboxes/${id}/tunnel/${port} HTTP/1.1\r\nHost: 127.0.0.1:${one.http}\r\n` +
+        `Authorization: Bearer ${secret}\r\nConnection: Upgrade\r\nUpgrade: vmon-tunnel\r\n\r\n`,
+    );
+  });
+
+await step("every published node route refuses a caller without the cluster's secret", async () => {
+  const table = readFileSync(new URL("../node_routes.blood", import.meta.url), "utf8")
+    .split("NODE_ROUTES: [str; ")[1]
+    .split("\n]")[0];
+  const routes = [...table.matchAll(/"([A-Z]+) ([^"]+)"/g)];
+  assert(routes.length === Number(table.split("]")[0]), `${routes.length} routes read`);
+  for (const [, method, pattern] of routes) {
+    const path = `/${pattern.replaceAll("**", "x").replaceAll("*", "x")}`;
+    for (const headers of [{}, { Authorization: `Bearer ${"0".repeat(48)}` }]) {
+      const r = await nodeApi(
+        n1,
+        method === "ANY" ? "GET" : method,
+        path,
+        ["POST", "PUT"].includes(method) ? "{}" : undefined,
+        headers,
+      );
+      assert(r.status === 401 && r.json?.code === "unauthorized", `${method} ${path}: ${r.status}`);
+    }
+  }
+});
+
+await step("a sandbox is made, used, paused and moved by the published node routes", async () => {
+  await ready(n1);
+  const ends = Date.now() + 600_000;
+  const none = "00000000-0000-0000-0000-000000000000";
+  const made = await expect(201, n1, "POST", "/sandboxes", {
+    sandboxId: "idriven",
+    teamId: "driver-team",
+    templateId: "base",
+    buildId: none,
+    vcpus: 1,
+    memoryMb: 128,
+    diskMb: 64,
+    endAtMs: ends,
+    init: { envVars: { SAID: "by the driver" }, envdAccessToken: "driver-token" },
+    network: { allowOut: [], denyOut: [], egressProxy: null, rules: {} },
+    volumeMounts: [],
+    coldBoot: false,
+  });
+  assert(made.state === "running" && made.teamId === "driver-team", JSON.stringify(made));
+  assert(made.endAtMs === ends && made.memoryMb === 128, JSON.stringify(made));
+  tokens.set("idriven", "driver-token");
+  assert(
+    (await writeIn(n2, "idriven", "/tmp/kept", "driven")).ok,
+    "its token is not the one given",
+  );
+  const all = await expect(200, n1, "GET", "/sandboxes");
+  assert(
+    all.some((x) => x.sandboxId === "idriven"),
+    JSON.stringify(all),
+  );
+  assert((await expect(200, n1, "GET", "/sandboxes/idriven")).templateId === "base", "no template");
+  const gone = await nodeApi(n1, "GET", "/sandboxes/inothere");
+  assert(gone.status === 404 && gone.json.code === "not_found", gone.text);
+  await expect(409, n1, "POST", "/sandboxes", { sandboxId: "idriven", endAtMs: ends });
+  await expect(204, n1, "POST", "/sandboxes/idriven/deadline", { endAtMs: ends + 60_000 });
+  assert((await expect(200, n1, "GET", "/sandboxes/idriven")).endAtMs === ends + 60_000, "not set");
+  await expect(204, n1, "PUT", "/sandboxes/idriven/network", {
+    allowOut: ["example.com"],
+    denyOut: ["0.0.0.0/0"],
+    egressProxy: null,
+    rules: { "example.com": [{ headers: { "X-From": "driver" } }] },
+  });
+  const samples = await expect(200, n1, "GET", "/sandboxes/idriven/metrics");
+  assert(samples.at(-1).memTotal > 0 && samples.at(-1).timestampMs > 0, JSON.stringify(samples));
+  const lines = await expect(200, n1, "GET", "/sandboxes/idriven/logs?direction=forward");
+  assert(
+    lines.every((l) => l.timestampMs > 0 && l.level && l.message),
+    JSON.stringify(lines),
+  );
+  const started = await expect(201, n1, "POST", "/sandboxes/idriven/processes", {
+    cmd: "/bin/sh",
+    args: ["-c", "echo started >/tmp/by-process"],
+  });
+  assert(started.pid > 0, JSON.stringify(started));
+  await until("it has run", async () =>
+    (await readIn(n1, "idriven", "/tmp/by-process")).startsWith("started"),
+  );
+  await expect(201, n1, "POST", "/sandboxes/idriven/processes", {
+    cmd: "/bin/sh",
+    args: ["-c", "exec python3 -m http.server 4321 --bind 127.0.0.1"],
+    cwd: "/tmp",
+  });
+  const answer = await until("an answer through the tunnel", async () => {
+    const got = await tunnel(
+      n1,
+      "idriven",
+      4321,
+      "GET /by-process HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    return got.includes(" 200 OK") && got;
+  });
+  assert(answer.includes("started"), `through the tunnel: ${answer}`);
+  const closed = await tunnel(n1, "idriven", 1, "");
+  assert(closed.startsWith("HTTP/1.1 502") && closed.includes("port_closed"), closed);
+  await expect(409, n1, "GET", "/sandboxes/idriven/handover");
+  const snapshot = await expect(200, n1, "POST", "/sandboxes/idriven/snapshot", {
+    buildId: "bsnap",
+    templateId: "tsnap",
+    memory: true,
+  });
+  assert(snapshot.buildId === "bsnap" && snapshot.hasSnapshot, JSON.stringify(snapshot));
+
+  const paused = await expect(200, n1, "POST", "/sandboxes/idriven/pause", { memory: true });
+  assert(paused.state === "paused", JSON.stringify(paused));
+  await expect(409, n1, "POST", "/sandboxes/idriven/processes", { cmd: "/bin/true" });
+  const handover = await expect(200, n1, "GET", "/sandboxes/idriven/handover");
+  assert(
+    handover.files.some((f) => f.path.startsWith("paused/")),
+    JSON.stringify(handover),
+  );
+  for (const file of handover.files) {
+    const got = await bytes(n1, `/sandboxes/idriven/handover/${file.path}`);
+    assert(got.status === 200, `${file.path}: ${got.status}`);
+    checkFile(file, got.body);
+  }
+  assert((await bytes(n1, "/sandboxes/idriven/handover/paused/no-such")).status === 404, "served");
+  const woken = await expect(200, n1, "POST", "/sandboxes/idriven/resume", {
+    endAtMs: ends,
+    init: { envdAccessToken: "driver-token" },
+    network: { allowOut: [], denyOut: [], rules: {} },
+    volumeMounts: [],
+    coldBoot: false,
+  });
+  assert(woken.state === "running", JSON.stringify(woken));
+  assert((await readIn(n1, "idriven", "/tmp/kept")) === "driven", "its file is lost");
+
+  await expect(200, n1, "POST", "/sandboxes/idriven/pause", { memory: true });
+  await expect(409, n1, "POST", "/sandboxes/idriven/adopt", { source: "n2" });
+  await expect(502, n2, "POST", "/sandboxes/idriven/adopt", { source: "nnone" });
+  const adopted = await expect(200, n2, "POST", "/sandboxes/idriven/adopt", { source: "n1" });
+  assert(adopted.state === "paused" && adopted.teamId === "driver-team", JSON.stringify(adopted));
+  // The source's copy is dropped with the move; asking again does no harm.
+  await expect(204, n1, "DELETE", "/sandboxes/idriven/paused");
+  await expect(200, n2, "POST", "/sandboxes/idriven/resume", {
+    endAtMs: ends,
+    init: {},
+    volumeMounts: [],
+    coldBoot: false,
+  });
+  await expect(409, n2, "DELETE", "/sandboxes/idriven/paused");
+  await expect(204, n2, "DELETE", "/sandboxes/idriven");
+  await expect(404, n2, "GET", "/sandboxes/idriven");
+});
+
+await step("builds, their files and volumes by the published node routes", async () => {
+  await ready(n1);
+  const hash = "a".repeat(64);
+  mkdirSync(`${root}/context`, { recursive: true });
+  writeFileSync(`${root}/context/sent.txt`, "sent ahead");
+  execFileSync("tar", ["-cf", `${root}/context.tar`, "-C", `${root}/context`, "sent.txt"]);
+  const archive = readFileSync(`${root}/context.tar`);
+  const put = await fetch(`http://127.0.0.1:${n1.http}/node/v1/files/tdriven/${hash}`, {
+    method: "PUT",
+    headers: bearer,
+    body: archive,
+  });
+  assert(put.status === 204, `${put.status} ${await put.text()}`);
+  const back = await bytes(n1, `/files/tdriven/${hash}`);
+  assert(back.body.equals(archive), "another archive came back");
+
+  await expect(202, n1, "POST", "/builds", {
+    buildId: "bdriven",
+    templateId: "tdriven",
+    teamId: "driver-team",
+    from: { kind: "image", image: "base", registry: null },
+    steps: [
+      { type: "COPY", args: ["sent.txt", "/copied.txt"], filesHash: hash, force: false },
+      { type: "RUN", args: ["echo built by the driver"], filesHash: null, force: false },
+    ],
+    startCmd: null,
+    readyCmd: null,
+    vcpus: 1,
+    memoryMb: 128,
+    diskMb: 64,
+    fileSources: [],
+    force: false,
+  });
+  const over = await until(
+    "the build to end",
+    async () => {
+      const got = await expect(200, n1, "GET", "/builds/bdriven");
+      return ["ready", "error"].includes(got.status) && got;
+    },
+    90_000,
+  );
+  assert(over.status === "ready", JSON.stringify(over));
+  assert(over.logs.length === over.logsTotal && over.logsTotal > 0, JSON.stringify(over));
+  assert(
+    over.logs.some((l) => l.message.includes("built by the driver")),
+    JSON.stringify(over),
+  );
+  assert(over.artifact.buildId === "bdriven" && over.artifact.nodeId === "n1", "no artifact");
+  const later = await expect(200, n1, "GET", `/builds/bdriven?logsOffset=${over.logsTotal - 1}`);
+  assert(later.logs.length === 1, JSON.stringify(later));
+
+  const manifest = await expect(200, n1, "GET", "/artifacts/bdriven/manifest");
+  assert(manifest.info.memoryMb === 128 && manifest.files.length > 0, JSON.stringify(manifest));
+  for (const file of manifest.files) {
+    const got = await bytes(n1, `/artifacts/bdriven/files/${file.path}?sparse=true`);
+    assert(got.status === 200, `${file.path}: ${got.status}`);
+    checkFile(file, got.body);
+  }
+  const file = manifest.files.find((f) => f.size > 4);
+  const whole = await bytes(n1, `/artifacts/bdriven/files/${file.path}`);
+  assert(whole.body.length === file.size, `${whole.body.length} of ${file.size}`);
+  const part = await bytes(n1, `/artifacts/bdriven/files/${file.path}`, { Range: "bytes=1-3" });
+  assert(part.status === 206 && part.body.equals(whole.body.subarray(1, 4)), `${part.status}`);
+  await expect(202, n2, "POST", "/artifacts/bdriven/prefetch", { sources: [] });
+  await until("n2 has the image", () => existsSync(`${n2.home}/images/tdriven`));
+  await expect(204, n1, "DELETE", "/artifacts/bdriven");
+  assert(!existsSync(`${n1.home}/images/tdriven`), "the image is still there");
+  await expect(404, n1, "GET", "/artifacts/bdriven/manifest");
+
+  await expect(202, n1, "POST", "/builds", {
+    buildId: "bstopped",
+    templateId: "tstopped",
+    from: { kind: "image", image: "base" },
+    steps: [{ type: "RUN", args: ["sleep 30"] }],
+  });
+  await expect(204, n1, "DELETE", "/builds/bstopped");
+  const stopped = await expect(200, n1, "GET", "/builds/bstopped");
+  assert(stopped.status === "cancelled", JSON.stringify(stopped));
+
+  await expect(204, n1, "POST", "/volumes/vdriven");
+  const content = "/volumes/vdriven/content";
+  const wrote = await nodeApi(n1, "PUT", `${content}/file?path=/said.txt`, "in the volume");
+  assert(wrote.status === 201, wrote.text);
+  assert(
+    (await bytes(n1, `${content}/file?path=/said.txt`)).body.toString() === "in the volume",
+    "",
+  );
+  const listed = await expect(200, n1, "GET", `${content}/dir?path=/`);
+  assert(
+    listed.some((e) => e.name === "said.txt"),
+    JSON.stringify(listed),
+  );
+  await expect(204, n1, "DELETE", "/volumes/vdriven");
+  await expect(404, n1, "GET", `${content}/dir?path=/`);
+});
+
+await step("one broken link does not make a member dead", async () => {
+  await ready(n1);
+  const lead = nodes.get(await leaderSeenBy(n1));
+  const [apart] = others(lead);
+  // The sandbox stays: its node is not given up.
+  const id = await newSandbox(apart);
+  const rules = [
+    [lead.udp, apart.udp],
+    [apart.udp, lead.udp],
+  ].map(([from, to]) => [
+    "INPUT",
+    "-p",
+    "udp",
+    "--sport",
+    String(from),
+    "--dport",
+    String(to),
+    "-j",
+    "DROP",
+  ]);
+  for (const rule of rules) execFileSync("iptables", ["-I", ...rule]);
+  try {
+    // Longer than it takes to suspect and then give up a member.
+    const third = others(lead, apart)[0];
+    const end = Date.now() + 12_000;
+    while (Date.now() < end) {
+      // The one cut off from the leader cannot read the store; the others say.
+      for (const [here, there] of [
+        [lead, apart],
+        [third, apart],
+        [third, lead],
+      ]) {
+        const told = await call(here, "GET", "/nodes", admin);
+        assert(Array.isArray(told.json), `${here.name}: ${told.status} ${told.text}`);
+        const seen = told.json.find((m) => m.nodeID === there.name)?.status;
+        assert(seen === "ready", `${here.name} sees ${there.name} as ${seen}`);
+      }
+      await pause(500);
+    }
+    assert((await call(lead, "GET", `/sandboxes/${id}`)).status !== 404, "it was given up");
+  } finally {
+    for (const rule of rules) execFileSync("iptables", ["-D", ...rule]);
+  }
+  await ready(n1);
+  assert((await call(n1, "DELETE", `/sandboxes/${id}`)).status === 204, "not removed");
+});
+
+await step("no more than two sandboxes move off one node at a time", async () => {
+  await ready(n1);
+  const [from, ...rest] = [n2, n1, n3];
+  const ids = [];
+  await status([...rest, n4], "draining");
+  for (let i = 0; i < 5; i++) ids.push(await newSandbox(n1));
+  await status([...rest, n4], "ready");
+  for (const id of ids) {
+    execFileSync("dd", [
+      "if=/dev/urandom",
+      `of=${from.home}/machines/${id}/ballast`,
+      "bs=1M",
+      "count=150",
+    ]);
+  }
+  await status([from], "draining");
+  let most = 0;
+  await until(
+    "all have left",
+    () => {
+      const coming = [n1, n3].flatMap((one) =>
+        readdirSync(`${one.home}/machines`).filter((e) => e.startsWith(".incoming-")),
+      );
+      most = Math.max(most, coming.length);
+      return ids.every((id) => !existsSync(`${from.home}/machines/${id}`));
+    },
+    90_000,
+  );
+  assert(most === 2, `${most} moved at once`);
+  await status([from], "ready");
+  for (const id of ids) {
+    assert((await call(n1, "DELETE", `/sandboxes/${id}`)).status === 204, "not removed");
+  }
 });
 
 await step("after all have stopped, the store and the cluster are read from disk", async () => {

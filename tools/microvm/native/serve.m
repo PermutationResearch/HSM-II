@@ -29,9 +29,24 @@ size_t mv_page(int32_t which, uint8_t *out, size_t cap) {
 // programs that are started anew.
 int32_t mv_fork(void) {
   pid_t p = fork();
-  if (!p) { signal(SIGCHLD, SIG_DFL); signal(SIGPIPE, SIG_IGN); }
+  if (!p) {
+    signal(SIGCHLD, SIG_DFL);
+    signal(SIGPIPE, SIG_IGN);
+    signal(SIGTERM, SIG_DFL);
+    signal(SIGINT, SIG_DFL);
+  }
   return p;
 }
+
+// Notes that the server was asked to stop, which it looks at between
+// connections.
+static volatile sig_atomic_t told_to_stop;
+static void note_stop(int s) { told_to_stop = s; }
+void mv_watch_stop(void) {
+  signal(SIGTERM, note_stop);
+  signal(SIGINT, note_stop);
+}
+int32_t mv_stopped(void) { return told_to_stop; }
 
 // How many of those processes have ended since the last time.
 uint32_t mv_reap(void) {

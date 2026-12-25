@@ -626,11 +626,12 @@ static int take(const char *to, const char *name, const char *owner, int content
 }
 
 // Joins the channel to a port of the guest.
-static int join_port(int port) {
+static int join_port(int port, int tell) {
   static char piece[65536];
   byte to[16] = {2, 0, port >> 8, port, 127, 0, 0, 1};
   int s = socket(2, 1 | CLOEXEC, 0);
   if (connect(s, to, 16)) { say(2, "microvm: nothing listens on that port\n"); return 1; }
+  if (tell) say(2, "microvm: joined\n");
   struct { int fd; short events, revents; } w[2] = {{0, IN, 0}, {s, IN, 0}};
   while (w[1].fd >= 0) {
     if (poll(w, 2, -1) <= 0) continue;
@@ -1688,18 +1689,78 @@ static unsigned entries(const struct listing *l, unsigned long from, byte *out, 
   return used;
 }
 
-static int mounted_bucket(const char *place, int read_only, unsigned owner) {
+// What a rename took with it: the file or folder and all that is below.
+static void renamed(const char *from, const char *to) {
+  size_t a = strlen(from), b = strlen(to);
+  for (long i = 2; i < NODES; i++) {
+    char *old = node_path[i];
+    if (!old || strncmp(old, from, a) || (old[a] && old[a] != '/')) continue;
+    size_t rest = strlen(old + a) + 1;
+    char *now = malloc(b + rest);
+    memcpy(now, to, b);
+    memcpy(now + b, old + a, rest);
+    free(old);
+    node_path[i] = now;
+  }
+}
+
+static int mounted_bucket(const char *place, const char *mode, unsigned owner, const char *index) {
   static byte in[PIECE + 4096], out[PIECE];
-  static char path[4096], to[4096], options[96];
+  static char path[4096], to[4096], options[256], layers[48], lower[64], upper[64], work[64];
+  int overlay = !strcmp(mode, "overlay"), read_only = strcmp(mode, "writeback") != 0;
   umount2(place, 2); // what an earlier one left
   folders_to(place);
+  const char *at = place;
+  // An overlay is the guest's own, as vibemon's is: the store's folder below,
+  // read-only, and what the machine writes above, on its disk.
+  if (overlay) {
+    snprintf(layers, sizeof layers, "/var/lib/microvm/s3/%s", index);
+    snprintf(lower, sizeof lower, "%s/lower", layers);
+    snprintf(upper, sizeof upper, "%s/upper", layers);
+    snprintf(work, sizeof work, "%s/work", layers);
+    folders_to(layers);
+    // A disk that is itself a layer cannot hold one; memory does then.
+    long seen[32];
+    if (!statfs(layers, seen) && seen[0] == 0x794c7630 && mount("tmpfs", layers, "tmpfs", 0, 0)) return failed("mount", layers);
+    umount2(lower, 2);
+    folders_to(lower), folders_to(upper), folders_to(work);
+    at = lower;
+  }
   int fuse = open("/dev/fuse", RDWR | CLOEXEC);
   if (fuse < 0) return failed("open", "/dev/fuse");
   snprintf(options, sizeof options, "fd=%u,rootmode=40000,user_id=0,group_id=0,allow_other", fuse);
-  if (mount("bucket", place, "fuse.microvm", MS_NOSUID | MS_NODEV | (read_only ? MS_RDONLY : 0), options)) return failed("mount", place);
+  if (mount("bucket", at, "fuse.microvm", MS_NOSUID | MS_NODEV | (read_only ? MS_RDONLY : 0), options)) return failed("mount", at);
   node_path[1] = "";
-  ask('!', 0, 0, "", "", 0, 0, 0, 0);
+  // Mounting the overlay asks this very file system about its folder, so
+  // another process does it, and says here whether it went.
+  int mounting[2] = {-1, -1};
+  if (!overlay) ask('!', 0, 0, "", "", 0, 0, 0, 0);
+  else {
+    if (pipe2(mounting, CLOEXEC)) return failed("open", "a pipe");
+    if (!fork()) {
+      close(fuse);
+      chmod(upper, 0777);
+      snprintf(options, sizeof options, "lowerdir=%s,upperdir=%s,workdir=%s", lower, upper, work);
+      byte went = !mount("overlay", place, "overlay", MS_NOSUID | MS_NODEV, options);
+      write(mounting[1], &went, 1);
+      _exit(0);
+    }
+    close(mounting[1]);
+  }
   for (;;) {
+    if (mounting[0] >= 0) {
+      struct { int fd; short events, revents; } w[2] = {{fuse, IN, 0}, {mounting[0], IN, 0}};
+      if (poll(w, 2, -1) <= 0) continue;
+      if (w[1].revents) {
+        byte went = 0;
+        read(mounting[0], &went, 1);
+        close(mounting[0]);
+        mounting[0] = -1;
+        if (!went) { complain("mount", place); return 1; }
+        ask('!', 0, 0, "", "", 0, 0, 0, 0);
+      }
+      if (!w[0].revents) continue;
+    }
     long got = read(fuse, in, sizeof in - 1);
     if (got < 0 && (*__errno_location() == 4 /* interrupted */ || *__errno_location() == 2 /* taken back */)) continue;
     if (got < 40) return 0; // unmounted
@@ -1778,13 +1839,11 @@ static int mounted_bucket(const char *place, int read_only, unsigned owner) {
     } else if (what == 12 || what == 45) { // rename
       unsigned long into = u64_at(body);
       const char *old = (char *)body + (what == 12 ? 8 : 16), *new = old + strlen(old) + 1;
-      if (what == 45 && u32_at(body + 8)) e = 22;
+      unsigned flags = what == 45 ? u32_at(body + 8) : 0;
+      if (flags & ~1u) e = 22; // only "do not replace"
       else if (into >= NODES || !node_path[into] || !join_path(path, here, old) || !join_path(to, node_path[into], new)) e = 2;
-      else if (!(e = ask('n', 0, 0, path, to, 0, 0, 0, 0))) {
-        // The kernel keeps the file's number under its new name.
-        long moved = node_of(path);
-        if (moved > 0) { free(node_path[moved]); node_path[moved] = malloc(strlen(to) + 1); memcpy(node_path[moved], to, strlen(to) + 1); }
-      }
+      // The kernel keeps the numbers under the new names.
+      else if (!(e = ask('n', 0, flags, path, to, 0, 0, 0, 0))) renamed(path, to);
     } else if (what == 17) { // statfs: a store has no size
       set64(out, 1ul << 30), set64(out + 8, 1ul << 30), set64(out + 16, 1ul << 30);
       set64(out + 24, 1 << 20), set64(out + 32, 1 << 20);
@@ -1832,10 +1891,10 @@ static int ourselves(char **w) {
   if (!strcmp(w[0], "\1unpack") && w[1]) return unpack(w[1]);
   if (!strcmp(w[0], "\1folder") && w[1]) { folders_to(w[1]); return !is_folder(w[1]); }
   if (!strcmp(w[0], "\1sync")) { sync(); return 0; }
-  if (!strcmp(w[0], "\1join") && w[1]) return join_port(atoi(w[1]));
+  if (!strcmp(w[0], "\1join") && w[1]) return join_port(atoi(w[1]), w[2] != 0);
   if (!strcmp(w[0], "\1egress")) return egress();
   if (!strcmp(w[0], "\1volume") && w[1] && w[2] && w[3]) return given_volume(w[1], w[2], atoi(w[3]));
-  if (!strcmp(w[0], "\1mount") && w[1] && w[2] && w[3]) return mounted_bucket(w[1], atoi(w[2]), atoi(w[3]));
+  if (!strcmp(w[0], "\1mount") && w[1] && w[2] && w[3] && w[4]) return mounted_bucket(w[1], w[2], atoi(w[3]), w[4]);
   if (!strcmp(w[0], "\1freeze") && w[1]) return all_programs(atoi(w[1]), w[2] && !strcmp(w[2], "hierarchy"), w[2] && w[3] ? atoi(w[3]) : 0, w[2] && w[3] && w[4] ? atoi(w[4]) : 0);
   if (!strcmp(w[0], "\1fsfreeze") && w[1]) return disk_writes(atoi(w[1]));
   if (!strcmp(w[0], "\1cpus") && w[1]) return processors(atoi(w[1]));

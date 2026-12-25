@@ -165,63 +165,6 @@ priv fn hook_route(mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serv
 @derive(std.Json)
 priv struct TeamShown { teamID: str, name: str, apiKey: str = "", isDefault: bool }
 
-@derive(std.Json)
-priv struct TeamLimits { maxConcurrentSandboxes: u64, maxConcurrentBuilds: u64, maxVcpus: u64, maxMemoryMB: u64, maxDiskMB: u64, maxLengthHours: u64 }
-
-@derive(std.Json)
-priv struct LiveCounts { running: u64, paused: u64 }
-
-/// A team as the operator's list has it.
-@derive(std.Json)
-priv struct AdminTeam { teamID: str, name: str, slug: str, blocked: bool, system: bool, createdAt: str, limits: TeamLimits, sandboxes: LiveCounts, isDefault: bool }
-
-/// What went with a team that was deleted.
-@derive(std.Json)
-priv struct RemovedTeam { teamID: str, slug: str, killedSandboxes: u64, cancelledBuilds: u64, templates: u64, volumes: u64, secrets: u64, webhooks: u64, apiKeys: u64 }
-
-priv fn limit_or(n: u64, other: u64) -> u64 { if n == 0u64 { other } else { n } }
-
-/// By name. A limit that the team does not have of its own is what holds then;
-/// 0 is none.
-priv fn admin_teams() -> Vec<AdminTeam> needs { Serving } {
-    let all: Vec<AdminTeam> = []
-    let was = current_team()
-    for team in team_ids() {
-        enter(team)
-        let t = team_of(team)
-        let running = 0u64
-        let paused = 0u64
-        for l in listed() { if l.state == "running" { running += 1u64 } else if l.state == "paused" { paused += 1u64 } }
-        all.push(AdminTeam {
-            teamID: t.id.clone(), name: t.name.clone(), slug: t.name.clone(), blocked: t.blocked, system: t.system, createdAt: t.createdAt.clone(),
-            limits: TeamLimits { maxConcurrentSandboxes: t.maxSandboxes, maxConcurrentBuilds: limit_or(t.maxBuilds, 20u64), maxVcpus: limit_or(t.maxVcpus, 8u64), maxMemoryMB: limit_or(t.maxMemoryMB, 8192u64), maxDiskMB: limit_or(t.maxDiskMB, 20_480u64), maxLengthHours: t.maxHours },
-            sandboxes: LiveCounts { running, paused }, isDefault: team.is_empty(),
-        })
-    }
-    enter(was)
-    all.sort_by { x, y => std.Ord.cmp("${x.name}\n${x.teamID}", "${y.name}\n${y.teamID}") }
-    all
-}
-
-/// Takes the team away with all that it has, and says how much that was.
-priv fn remove_team_reply(team: str) -> RemovedTeam needs { Serving } fails { Refused, std.sys.IoError } {
-    let t = team_of(team)
-    let was = current_team()
-    enter(team)
-    let sandboxes = 0u64
-    for l in listed() { if l.state != "snapshot" { sandboxes += 1u64 } }
-    let builds = building()
-    let templates = 0u64
-    for n in template_names_all() { if template_info(n).team == team { templates += 1u64 } }
-    let out = RemovedTeam {
-        teamID: t.id.clone(), slug: t.name.clone(), killedSandboxes: sandboxes, cancelledBuilds: builds, templates,
-        volumes: list_of_volumes().len(), secrets: secrets().len(), webhooks: hooks().len(), apiKeys: keys().len(),
-    }
-    enter(was)
-    remove_team(team)?
-    out
-}
-
 priv fn team_shown(id: str) -> TeamShown needs { Stay } {
     let t = team_of(id)
     TeamShown { teamID: t.id.clone(), name: t.name.clone(), isDefault: id.is_empty() }
@@ -393,7 +336,14 @@ priv fn key_route(mut c: Conn, r: Request, seg: Vec<str>, by: Option<Maker>) -> 
 priv struct Killed { killedCount: u64, failedCount: u64 }
 
 @derive(std.Json)
-priv struct Cancelled { cancelledCount: u64, failedCount: u64 }
+struct Cancelled { cancelledCount: u64, failedCount: u64 }
+
+@derive(std.Json)
+struct MigrateAsk { nodeID: str = "" }
+
+/// Where a sandbox is after `migrate`.
+@derive(std.Json)
+struct Moved { sandboxID: str, nodeID: str, state: str }
 
 @derive(std.Json)
 priv struct Owned { sandboxID: str, teamID: str, state: str }
@@ -412,7 +362,7 @@ priv fn running_counts() -> std.Map<str, u64> needs { Serving } {
 }
 
 /// Ends every build that is still going.
-priv fn cancel_builds() -> Cancelled needs { Stay } fails { Refused, std.sys.IoError } {
+fn cancel_builds() -> Cancelled needs { Stay } fails { Refused, std.sys.IoError } {
     let n = 0u64
     let failed = 0u64
     for e in std.sys.Fs.list(std.path.join(home(), "builds")) ?? [] {
@@ -421,7 +371,7 @@ priv fn cancel_builds() -> Cancelled needs { Stay } fails { Refused, std.sys.IoE
         if b.status != "building" { continue }
         if stop_build(std.path.join(std.path.join(home(), "builds"), e.name)) { n += 1u64 } else { failed += 1u64 }
         b.status = "error"
-        b.reason = "cancelled"
+        b.reason = "The build was cancelled by an administrator."
         b.finishedAt = time_text()
         note_build(b)?
     }
@@ -466,35 +416,100 @@ priv fn every_team(s: Server, r: Request) -> Vec<Detail> needs { Serving } fails
     out
 }
 
+/// A team as `/admin/teams` shows one.
+@derive(std.Json)
+struct AdminTeam {
+    teamID: str, name: str, slug: str, blocked: bool, system: bool, createdAt: str
+    limits: Limits
+    sandboxes: LiveCounts
+}
+
+@derive(std.Json)
+struct Limits { maxConcurrentSandboxes: u64, maxConcurrentBuilds: u64, maxVcpus: u64, maxMemoryMB: u64, maxDiskMB: u64, maxLengthHours: u64 }
+
+@derive(std.Json)
+struct LiveCounts { running: u64, paused: u64 }
+
+/// Every team, sorted by name, with its limits (0 for none) and what it has.
+priv fn admin_teams() -> Vec<AdminTeam> needs { Serving } {
+    let out: Vec<AdminTeam> = []
+    let was = current_team()
+    for team in team_ids() {
+        enter(team)
+        let t = team_of(team)
+        let live = LiveCounts { running: 0u64, paused: 0u64 }
+        for l in listed() {
+            if l.state == "running" { live.running += 1u64 } else if l.state == "paused" { live.paused += 1u64 }
+        }
+        out.push(AdminTeam {
+            teamID: t.id.clone(), name: t.name.clone(), slug: slug_of(t), blocked: t.blocked, system: t.system, createdAt: t.createdAt.clone(),
+            // vibemon's 20 builds at once where the team has no limit of its own.
+            limits: Limits { maxConcurrentSandboxes: t.maxSandboxes, maxConcurrentBuilds: if t.maxBuilds == 0u64 { 20u64 } else { t.maxBuilds }, maxVcpus: t.maxVcpus, maxMemoryMB: t.maxMemoryMB, maxDiskMB: t.maxDiskMB, maxLengthHours: t.maxHours },
+            sandboxes: live,
+        })
+    }
+    enter(was)
+    out.sort_by { a, b => std.Ord.cmp("${a.name}\n${a.teamID}", "${b.name}\n${b.teamID}") }
+    out
+}
+
+/// Deletes a team that is not the operator's. Without `force`, one with live
+/// sandboxes or builds is left, also when they began while it was asked.
+/// Whose a sandbox is and how it is: also of one killed in the last week.
+priv fn admin_sandbox(id: str) -> Reply needs { Serving } fails { Wrong, Refused } {
+    let _ = named(machines(), id)?
+    for team in team_ids() {
+        enter(team)
+        if there(std.path.join(machines(), id)) {
+            let l = found(id)?
+            return json_reply(200u16, Owned { sandboxID: l.name.clone(), teamID: team_of(team).id, state: if l.state == "running" { "running" } else { "paused" } })
+        }
+        if was_killed(id) { return json_reply(200u16, Owned { sandboxID: id.clone(), teamID: team_of(team).id, state: "killed" }) }
+    }
+    enter("")
+    fail missing("sandbox '$id' not found")
+}
+
+/// Deletes a team; `ended` and `cancelled` are what other servers of a cluster
+/// have just ended of it.
+fn admin_delete(team: str, force: bool, ended: u64, cancelled: u64) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    if team.is_empty() { fail wrong("the operator's own team stays") }
+    if !force {
+        let why = team_in_use(team)
+        if !why.is_empty() { fail Wrong { status: 409u16, why } }
+    }
+    let blocked = team_of(team).blocked
+    block_team(team, true)?
+    if !force {
+        let why = team_in_use(team)
+        if !why.is_empty() {
+            if !blocked { block_team(team, false)? }
+            fail Wrong { status: 409u16, why }
+        }
+    }
+    let done = try { remove_team(team)? } catch { Refused { why } => fail Wrong { status: 503u16, why: why.clone() }, _ => ? }
+    done.killedSandboxes += ended
+    done.cancelledBuilds += cancelled
+    json_reply(200u16, done)
+}
+
 priv fn admin_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let get = r.method == "GET"
     let what = seg.get(1u64) ?? ""
-    if get && what == "teams" && seg.len() == 2 {
-        return json_reply(200u16, admin_teams())
-    }
+    if get && what == "teams" && seg.len() == 2 { return json_reply(200u16, admin_teams()) }
     if get && what == "sandboxes" {
         if seg.len() == 2 { let all = every_team(s, r)?; return sandbox_page(s, r, mut all, 500u64, 1000u64)? }
         if seg[2] == "running-counts" { return json_reply(200u16, running_counts()) }
-        let _ = named(machines(), seg[2])?
-        enter_team_of(seg[2])?
-        let l = found(seg[2])?
-        return json_reply(200u16, Owned { sandboxID: l.name.clone(), teamID: team_of(current_team()).id, state: if l.state == "running" { "running" } else { "paused" } })
+        return admin_sandbox(seg[2])?
     }
     if what == "teams" && seg.len() >= 3 {
         let team = team_id(seg[2])?
         // What a server of a cluster has going of the team, for the one that
         // was asked to delete it.
         if r.method == "GET" && seg.len() == 4 && seg[3] == "in-use" { return json_reply(200u16, TeamUse { why: team_in_use(team) }) }
-        if r.method == "DELETE" && seg.len() == 3 {
-            if team.is_empty() { fail wrong("the operator's own team stays") }
-            if r.param("force") != "true" {
-                let why = team_in_use(team)
-                if !why.is_empty() { fail Wrong { status: 409u16, why } }
-            }
-            return json_reply(200u16, remove_team_reply(team)?)
-        }
+        if r.method == "DELETE" && seg.len() == 3 { return admin_delete(team, r.param("force") == "true", 0u64, 0u64)? }
         enter(team)
-        if seg.len() >= 4 && seg[3] == "api-keys" {
+        if seg.len() >= 4 && seg[3] == "api-keys" && ((r.method == "POST" && seg.len() == 4) || (r.method == "DELETE" && seg.len() == 5)) {
             let rest: Vec<str> = ["api-keys"]
             for i in 4..seg.len() { rest.push(seg[i].clone()) }
             return key_route(mut c, r, rest, .None)?
@@ -511,15 +526,20 @@ priv fn admin_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply 
         }
         if r.method == "POST" && seg.len() == 5 && seg[3] == "builds" && seg[4] == "cancel" { return json_reply(200u16, cancel_builds()?) }
     }
-    if r.method == "POST" && what == "sandboxes" && seg.len() == 4 && seg[3] == "migrate" { fail Wrong { status: 409u16, why: "there is no other node to move it to" } }
-    if get && what == "cluster" { return json_reply(200u16, Cluster { members: [node()] }) }
+    if r.method == "POST" && what == "sandboxes" && seg.len() == 4 && seg[3] == "migrate" {
+        let ask: MigrateAsk = read_json(mut c)?
+        let _ = named(machines(), seg[2])?
+        enter_team_of(seg[2])?
+        let l = found(seg[2])?
+        // As vibemon where there is one node: it may stay, and has nowhere to go.
+        if ask.nodeID != "local" { fail Wrong { status: 503u16, why: "no compatible node is available" } }
+        return json_reply(200u16, Moved { sandboxID: l.name.clone(), nodeID: "local", state: if l.state == "running" { "running" } else { "paused" } })
+    }
+    if get && what == "cluster" { return json_reply(200u16, cluster_of_one()) }
     fail missing("there is no such address")
 }
 
 /// This Mac is the whole cluster.
-@derive(std.Json)
-priv struct Cluster { members: Vec<Node>, history: Vec<str> = [] }
-
 @derive(std.Json)
 priv struct MachineInfo { cpuFamily: str, cpuModel: str, cpuModelName: str, cpuArchitecture: str }
 
@@ -618,10 +638,7 @@ priv fn node_of(id: str, cluster: str, status: str, sandboxes: u64, arch: str, c
 }
 
 priv fn node() -> Node needs { Serving } {
-    let n = 0u64
-    let was = current_team()
-    for team in team_ids() { enter(team); n += running_count() }
-    enter(was)
+    let (n, cpus, memory) = in_use()
     let arch = if std.os.host_cpu() is .Aarch64 { "aarch64" } else { "x86_64" }
     let started: Option<str> = try std.sys.Fs.read_text(std.path.join(main_home(), "node-started"))
     let here = node_of("local", "local", if there(draining()) { "draining" } else { "ready" }, n, arch, host_cpus(), host_memory_mb(), 0u64, 0u64, started ?? time_text())
@@ -634,6 +651,31 @@ priv fn node() -> Node needs { Serving } {
 /// Notes a sandbox that this node is asked to start (`a`), and one that did (`+`).
 priv fn count_create(mark: str) needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
     append_line(std.path.join(main_home(), "node-creates"), mark)
+}
+
+fn host_name() -> str needs { std.sys.Process } {
+    let said: Option<std.sys.Output> = try with_input(std.sys.command("/bin/hostname"), "")
+    let .Some(o) = said else { return "" }
+    std.text.trim(o.stdout).clone()
+}
+
+/// This server's sample of itself, where it is in no cluster.
+fn sample_alone() needs { Serving } fails { std.sys.IoError } {
+    let (n, cpus, memory) = in_use()
+    note_sample(Sample { ts: 0u64, nodes: 1u64, sandboxes: n, builds: builds_going(), vcpus: host_cpus(), vcpusUsed: cpus, memoryMB: host_memory_mb(), memoryUsedMB: memory })?
+}
+
+/// `/admin/cluster` of a server that is in no cluster: itself.
+priv fn cluster_of_one() -> ClusterView needs { Serving } {
+    let (n, cpus, memory) = in_use()
+    let arch = if std.os.host_cpu() is .Aarch64 { "aarch64" } else { "x86_64" }
+    let name = host_name()
+    let info = NodeInfo {
+        status: if there(draining()) { "draining" } else { "ready" }, arch: arch.clone(), os: guest_os(), backend: "vz", cpuModel: arch, cpus: host_cpus(), vcpusUsed: cpus,
+        memoryMB: host_memory_mb(), memoryUsedMB: memory, diskFreeMB: disk_free_mb(), sandboxes: n, builds: builds_going(), cachedBuilds: (std.sys.Fs.list(std.path.join(home(), "images")) ?? []).len(),
+    }
+    let me = MemberShown { id: "local", hostname: name, addrs: ["127.0.0.1"], state: "alive", roles: Roles { node: true, driver: true }, startedAt: "", clusterURL: "", node: .Some(info) }
+    ClusterView { clusterID: "local", localID: "local", members: [me], history: samples() }
 }
 
 /// The status that an operator may set, refused in vibemon's words.

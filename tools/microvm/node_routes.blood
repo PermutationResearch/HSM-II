@@ -1,0 +1,851 @@
+/// vibemon's published node API (ARCHITECTURE.md 8.5) under its own paths and
+/// shapes, over what a node of ours does for its own server. A driver written
+/// for that API can work with our nodes. Gossip and Raft are our own, so a
+/// vibemon server cannot be a member of the same cluster.
+///
+/// A caller proves itself as a member does, or with the cluster's secret as a
+/// bearer token, which then crosses the network as it is, as with vibemon.
+namespace microvm
+
+/// Every route, as a method and a path under /node/v1: `*` is one part of the
+/// path, `**` all that follows. The tests call each with no proof.
+priv const NODE_ROUTES: [str; 29] = [
+    "POST sandboxes",
+    "GET sandboxes",
+    "GET sandboxes/*",
+    "DELETE sandboxes/*",
+    "POST sandboxes/*/pause",
+    "POST sandboxes/*/resume",
+    "POST sandboxes/*/adopt",
+    "GET sandboxes/*/handover",
+    "GET sandboxes/*/handover/**",
+    "DELETE sandboxes/*/paused",
+    "POST sandboxes/*/deadline",
+    "PUT sandboxes/*/network",
+    "POST sandboxes/*/snapshot",
+    "GET sandboxes/*/metrics",
+    "GET sandboxes/*/logs",
+    "POST sandboxes/*/processes",
+    "GET sandboxes/*/tunnel/*",
+    "POST builds",
+    "GET builds/*",
+    "DELETE builds/*",
+    "GET artifacts/*/manifest",
+    "GET artifacts/*/files/**",
+    "POST artifacts/*/prefetch",
+    "DELETE artifacts/*",
+    "PUT files/*/*",
+    "GET files/*/*",
+    "POST volumes/*",
+    "DELETE volumes/*",
+    "ANY volumes/*/content/**",
+]
+
+/// What a driver said of a sandbox that only it has a use for.
+@derive(std.Json)
+priv struct NodeNote { teamId: str = "", templateId: str = "", buildId: str = "", endAtMs: i64 = 0i64 }
+
+@derive(std.Json)
+priv struct NodeError { code: str, message: str }
+
+@derive(std.Json)
+priv struct NodeInit { envVars: Option<std.Map<str, str>> = .None, envdAccessToken: str = "", defaultUser: Option<str> = .None, defaultWorkdir: Option<str> = .None }
+
+@derive(std.Json)
+priv struct NodeProxyTls { enabled: bool = false, serverName: Option<str> = .None, caCert: Option<str> = .None }
+
+@derive(std.Json)
+priv struct NodeProxy { address: str = "", username: Option<str> = .None, password: Option<str> = .None, tls: Option<NodeProxyTls> = .None }
+
+@derive(std.Json)
+priv struct NodeRule { headers: std.Map<str, str> = std.Map.new() }
+
+@derive(std.Json)
+priv struct NodeNetwork {
+    allowOut: Vec<str> = []
+    denyOut: Vec<str> = []
+    egressProxy: Option<NodeProxy> = .None
+    rules: std.Map<str, Vec<NodeRule>> = std.Map.new()
+}
+
+@derive(std.Json)
+priv struct NodeMount { volumeId: str, path: str }
+
+@derive(std.Json)
+priv struct NodeCreate {
+    sandboxId: str
+    teamId: str = ""
+    templateId: str = ""
+    buildId: str = ""
+    vcpus: u32 = 0u32
+    memoryMb: u64 = 0u64
+    endAtMs: i64
+    init: NodeInit = NodeInit {}
+    network: NodeNetwork = NodeNetwork {}
+    volumeMounts: Vec<NodeMount> = []
+    s3Mounts: Vec<BucketMount> = []
+    coldBoot: bool = false
+    gpus: u32 = 0u32
+}
+
+@derive(std.Json)
+priv struct NodeResume { endAtMs: i64, init: NodeInit = NodeInit {}, network: Option<NodeNetwork> = .None, coldBoot: bool = false, gpus: u32 = 0u32 }
+
+@derive(std.Json)
+priv struct NodeRunning {
+    sandboxId: str
+    teamId: str
+    templateId: str
+    buildId: str
+    state: str
+    vcpus: u32
+    memoryMb: u64
+    diskMb: u64
+    startedAtMs: i64
+    endAtMs: i64
+    envdVersion: str = ENVD_VERSION
+}
+
+@derive(std.Json)
+priv struct NodePause { memory: bool = true }
+
+@derive(std.Json)
+priv struct NodeAdopt { source: str }
+
+@derive(std.Json)
+priv struct NodeDeadline { endAtMs: i64 }
+
+@derive(std.Json)
+priv struct NodeSnapshot { buildId: str, templateId: str, memory: bool = true }
+
+@derive(std.Json)
+priv struct NodeProcess {
+    cmd: str
+    args: Vec<str> = []
+    envs: std.Map<str, str> = std.Map.new()
+    cwd: Option<str> = .None
+    user: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct NodeStarted { pid: u32 }
+
+@derive(std.Json)
+priv struct NodeSample { timestampMs: i64, cpuCount: u64, cpuUsedPct: f64, memUsed: u64, memTotal: u64, memCache: u64, diskUsed: u64, diskTotal: u64 }
+
+@derive(std.Json)
+priv struct NodeLine { timestampMs: i64, level: str, message: str, fields: std.Map<str, str> = std.Map.new() }
+
+@derive(std.Json)
+priv struct NodeBase { kind: str, image: str = "", registry: Option<std.json.Value> = .None, buildId: str = "" }
+
+@derive(std.Json)
+priv struct NodeStep { r#type: str, args: Vec<str> = [], filesHash: Option<str> = .None }
+
+@derive(std.Json)
+priv struct NodeBuild {
+    buildId: str
+    templateId: str
+    teamId: str = ""
+    from: NodeBase
+    steps: Vec<NodeStep> = []
+    startCmd: Option<str> = .None
+    readyCmd: Option<str> = .None
+    vcpus: u32 = 0u32
+    memoryMb: u64 = 0u64
+    force: bool = false
+}
+
+@derive(std.Json)
+priv struct NodeEntry { timestampMs: i64, level: str, step: Option<str>, message: str }
+
+@derive(std.Json)
+priv struct NodeReason { message: str, step: Option<str> }
+
+@derive(std.Json)
+priv struct NodeStatus {
+    buildId: str
+    status: str
+    logs: Vec<NodeEntry>
+    logsTotal: u64
+    reason: Option<NodeReason> = .None
+    artifact: Option<NodeArtifact> = .None
+}
+
+@derive(std.Json)
+priv struct NodeArtifact {
+    buildId: str
+    nodeId: str
+    arch: str
+    backend: str
+    cpuBaseline: str
+    hasSnapshot: bool
+    bytes: u64
+    baseBytes: u64 = 0u64
+    envdVersion: str = ENVD_VERSION
+    vcpus: u32
+    memoryMb: u64
+    diskMb: u64
+    defaultUser: str
+    defaultWorkdir: Option<str>
+    env: std.Map<str, str>
+}
+
+@derive(std.Json)
+priv struct NodeFile { path: str, size: u64, sha256: str, extents: Vec<Vec<u64>> }
+
+@derive(std.Json)
+priv struct NodeManifest { info: NodeArtifact, files: Vec<NodeFile> }
+
+@derive(std.Json)
+priv struct NodeHandover { buildId: str, files: Vec<NodeFile> }
+
+priv fn route_fits(route: str, method: str, path: Vec<str>) -> bool {
+    let words = std.text.split(route, " ")
+    if words[0] != "ANY" && words[0] != method { return false }
+    let parts = std.text.split(words[1], "/")
+    for i in 0..parts.len() {
+        if i >= path.len() { return false }
+        if parts[i] == "**" { return true }
+        if parts[i] != "*" && parts[i] != path[i] { return false }
+    }
+    parts.len() == path.len()
+}
+
+/// The published route that a request is for; `path` is what follows /node/v1.
+priv fn node_route_of(method: str, path: Vec<str>) -> Option<str> {
+    for route in NODE_ROUTES { if route_fits(route, method, path) { return .Some(route.clone()) } }
+    .None
+}
+
+/// Answers a published route. Every refusal is told as vibemon's nodes tell it.
+priv fn node_published(s: Server, mut c: Conn, r: Request, route: str, path: Vec<str>) -> Reply needs { Serving } fails { std.sys.IoError } {
+    let status = 500u16
+    let code = ""
+    let why = ""
+    let said: Option<Reply> = .None
+    enter("")
+    try {
+        let secret = r.header("authorization") == "Bearer ${s.secret}"
+        if !(secret || from_peer(s, r)?) { fail Wrong { status: 401u16, why: "give the cluster secret as a bearer token" } }
+        said = .Some(node_answer(s, mut c, r, route, path)?)
+    } catch {
+        Wrong { status: n, why: w, code: k } => { status = n; why = w.clone(); code = k.clone() },
+        Refused { why: w } => { status = status_of(w); why = w.clone() },
+        _ => ?,
+    }
+    enter("")
+    if said is .Some(done) { return done.clone() }
+    if code.is_empty() {
+        code = match status { 401u16 => "unauthorized", 404u16 => "not_found", 409u16 => "conflict", 429u16 => "busy", 500u16 => "internal", 502u16 => "unreachable", 503u16 => "busy", _ => "invalid" }
+    }
+    // An answer that had begun cannot be taken back.
+    if c.answered { c.open = false; return done_reply() }
+    json_reply(status, NodeError { code, message: why })
+}
+
+priv fn node_answer(s: Server, mut c: Conn, r: Request, route: str, path: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let id = if path.len() > 1u64 { path[1].clone() } else { "" }
+    if path[0] == "sandboxes" && !id.is_empty() {
+        if !good_name(id) { fail wrong("Invalid sandbox ID") }
+        // Dropping a copy that is not here, and taking one over, need none here.
+        if !enter_holder(id) && route != "DELETE sandboxes/*/paused" && route != "POST sandboxes/*/adopt" { fail missing("there is no sandbox $id") }
+    }
+    if path[0] == "builds" && !id.is_empty() { let _ = node_build_here(id)? }
+    if path[0] == "artifacts" && route != "POST artifacts/*/prefetch" && route != "DELETE artifacts/*" { let _ = node_artifact_of(id)? }
+    match route {
+        "POST sandboxes" => return node_create(s, mut c)?,
+        "GET sandboxes" => {
+            let all: Vec<NodeRunning> = []
+            for team in team_ids() {
+                enter(team)
+                for l in listed() { if l.state != "snapshot" { all.push(node_sandbox(s, l.clone())) } }
+            }
+            return json_reply(200u16, all)
+        },
+        "GET sandboxes/*" => return json_reply(200u16, node_sandbox(s, found(id)?)),
+        "DELETE sandboxes/*" => stop(id)?,
+        "POST sandboxes/*/pause" => {
+            let ask: NodePause = read_json(mut c)?
+            pause_sandbox(id, ask.memory, s.me)?
+            return json_reply(200u16, node_sandbox(s, found(id)?))
+        },
+        "POST sandboxes/*/resume" => return node_resume(s, mut c, id)?,
+        "POST sandboxes/*/adopt" => {
+            let ask: NodeAdopt = read_json(mut c)?
+            if enter_holder(id) { fail Wrong { status: 409u16, why: "$id is here already" } }
+            enter("")
+            try { adopt(s, id, ask.source)? } catch {
+                Wrong { why, .. } => fail Wrong { status: 502u16, why: why.clone() },
+                Refused { why } => fail Wrong { status: 502u16, why: why.clone() },
+                std.sys.IoError { kind, path: at } => fail Wrong { status: 502u16, why: "$at: ${kind.message()}" },
+            }
+            if !enter_holder(id) { fail missing("there is no sandbox $id") }
+            return json_reply(200u16, node_sandbox(s, found(id)?))
+        },
+        "GET sandboxes/*/handover" => {
+            let dir = node_paused(id)?
+            let files: Vec<NodeFile> = []
+            for name in files_of(dir) {
+                if name == "moving" { continue }
+                let shown = if name.ends_with(".log") || name.ends_with(".jsonl") { name.clone() } else { "paused/$name" }
+                files.push(node_file(std.path.join(dir, name), shown)?)
+            }
+            return json_reply(200u16, NodeHandover { buildId: node_note(id).buildId, files })
+        },
+        "GET sandboxes/*/handover/**" => {
+            let dir = node_paused(id)?
+            let name = path[path.len() - 1u64].clone()
+            if !files_of(dir).contains(name) { fail missing("there is no such file") }
+            return send_extents(mut c, std.path.join(dir, name))?
+        },
+        "DELETE sandboxes/*/paused" => {
+            if enter_holder(id) {
+                if found(id)?.state == "running" { fail Wrong { status: 409u16, why: "$id is running" } }
+                std.sys.Fs.remove_tree(named(machines(), id)?)?
+                drop_route(id)
+            }
+        },
+        "POST sandboxes/*/deadline" => {
+            let ask: NodeDeadline = read_json(mut c)?
+            let note = node_note(id)
+            note.endAtMs = ask.endAtMs
+            note_node(id, note)?
+            set_lifetime(id, node_seconds(ask.endAtMs), "kill")?
+        },
+        "PUT sandboxes/*/network" => {
+            let ask: NodeNetwork = read_json(mut c)?
+            awake(found(id)?)?
+            change_rules(id, node_rules(ask), s.me)?
+        },
+        "POST sandboxes/*/snapshot" => return node_snapshot(s, mut c, id)?,
+        "GET sandboxes/*/metrics" => return node_metrics(s, r, id)?,
+        "GET sandboxes/*/logs" => return node_logs(r, id)?,
+        "POST sandboxes/*/processes" => return node_process(s, mut c, id)?,
+        "GET sandboxes/*/tunnel/*" => return node_tunnel(s, mut c, r, id, path[3])?,
+        "POST builds" => return node_begin(s, mut c)?,
+        "GET builds/*" => return node_status(s, r, node_build_here(id)?)?,
+        "DELETE builds/*" => {
+            let b = node_build_here(id)?
+            if b.status == "building" || b.status == "waiting" {
+                let _ = stop_build(build_dir(id)?)
+                b.status = "error"
+                b.reason = CANCELLED.clone()
+                note_build(b)?
+            }
+        },
+        "GET artifacts/*/manifest" => return json_reply(200u16, node_manifest(s, id)?),
+        "GET artifacts/*/files/**" => {
+            let b = node_artifact_of(id)?
+            let top = match path[3] { "image" => images(), "snapshot" => snapshots(), _ => fail missing("there is no such file") }
+            let dir = named(top, b.templateID)?
+            if path.len() != 5u64 || !files_of(dir).contains(path[4]) { fail missing("there is no such file") }
+            let at = std.path.join(dir, path[4])
+            return if r.param("sparse") == "true" { send_extents(mut c, at)? } else { send_part(mut c, r, at)? }
+        },
+        "POST artifacts/*/prefetch" => return node_prefetch(s, mut c, id)?,
+        "DELETE artifacts/*" => node_drop_artifact(id)?,
+        "PUT files/*/*" => { store_upload(mut c, path[2])?; publish_file(team_rel("uploads/${path[2]}"))? },
+        "GET files/*/*" => {
+            if !good_hash(path[2]) || !there(upload_path(path[2])) { fail missing("there is no such file") }
+            return send_part(mut c, r, upload_path(path[2]))?
+        },
+        "POST volumes/*" => { if !list_of_volumes().contains(id) { create_volume(id)? } },
+        "DELETE volumes/*" => { if list_of_volumes().contains(id) { remove_volume(id)? } },
+        "ANY volumes/*/content/**" => {
+            if path.len() != 4u64 { fail missing("there is no such address") }
+            return volume_call(mut c, r, id, path[3])?
+        },
+        _ => fail missing("there is no such address"),
+    }
+    empty_reply(204u16)
+}
+
+/// Goes to the folder of a driver's team where it is one of ours, and to our
+/// own where it is not.
+priv fn node_team(team: str) needs { Serving } {
+    enter(if team_ids().contains(team) || (is_node() && good_name(team)) { team.clone() } else { "" })
+}
+
+priv fn node_note(id: str) -> NodeNote needs { Stay } {
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(std.path.join(machines(), id), "node.json"))
+    let made = try std.json.decode<NodeNote>(read ?? "{}")
+    match made { .Ok(n) => n.clone(), .Err(_) => NodeNote {} }
+}
+
+priv fn note_node(id: str, note: NodeNote) needs { Stay } fails { Refused, std.sys.IoError } {
+    std.sys.Fs.write_atomic(std.path.join(named(machines(), id)?, "node.json"), std.bytes.of_str(std.json.encode(note)))?
+}
+
+/// The node ends a sandbox a minute after its driver would have, as vibemon's.
+priv fn node_seconds(end_ms: i64) -> u64 needs { std.sys.Clock } {
+    std.num.max(end_ms / 1000i64 - now_s() + 60i64, 1i64).to_u64()
+}
+
+priv fn node_sandbox(s: Server, l: Listed) -> NodeRunning needs { Stay } {
+    let d = detail_of(s, l.clone())
+    let life = life_in(std.path.join(machines(), l.name))
+    let note = node_note(l.name)
+    let team = if note.teamId.is_empty() { current_team() } else { note.teamId.clone() }
+    let template = if note.templateId.is_empty() { life.template.clone() } else { note.templateId.clone() }
+    let build = if note.buildId.is_empty() { build_of(template) } else { note.buildId.clone() }
+    NodeRunning {
+        sandboxId: l.name.clone(), teamId: team, templateId: template, buildId: build, state: d.state.clone(),
+        vcpus: d.cpuCount, memoryMb: d.memoryMB, diskMb: d.diskSizeMB, startedAtMs: started_ms(life),
+        endAtMs: if note.endAtMs > 0i64 { note.endAtMs } else { life.ends * 1000i64 },
+    }
+}
+
+priv fn node_rules(n: NodeNetwork) -> Network {
+    let rules: std.Map<str, Vec<Rule>> = std.Map.new()
+    for domain in n.rules.keys_view() {
+        let list: Vec<Rule> = []
+        for one in n.rules.get_cloned(domain) ?? [] { list.push(Rule { transform: .Some(Transform { headers: one.headers.clone() }) }) }
+        rules.insert(domain.clone(), list)
+    }
+    let proxy: Option<Upstream> = .None
+    if n.egressProxy is .Some(p) {
+        let tls: Option<UpstreamTls> = .None
+        if p.tls is .Some(t) { tls = .Some(UpstreamTls { enabled: t.enabled, serverName: t.serverName.clone(), caCert: t.caCert.clone() }) }
+        proxy = .Some(Upstream { address: p.address.clone(), username: p.username.clone() ?? "", password: p.password.clone() ?? "", tls })
+    }
+    Network { allowOut: .Some(n.allowOut.clone()), denyOut: .Some(n.denyOut.clone()), egressProxy: proxy, rules: .Some(rules) }
+}
+
+priv fn node_create(s: Server, mut c: Conn) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let ask: NodeCreate = read_json(mut c)?
+    if !good_name(ask.sandboxId) { fail wrong("Invalid sandbox ID") }
+    if ask.gpus > 0u32 { fail Wrong { status: 400u16, why: "this node has no GPUs to give", code: "unsupported" } }
+    if enter_holder(ask.sandboxId) { fail Wrong { status: 409u16, why: "${ask.sandboxId} is here already" } }
+    if there(draining()) { fail Wrong { status: 503u16, why: "this node is draining and starts no new sandbox" } }
+    node_team(ask.teamId)
+    // A build that was never made through a server is named by its template.
+    let made: Option<Built> = try built(ask.buildId)
+    let name = match made {
+        .Some(b) => b.templateID.clone(),
+        .None => if ask.buildId == NO_BUILD { ask.templateId.clone() } else { fail missing("there is no build ${ask.buildId}") },
+    }
+    let (snapshot, image) = template_of(name)?
+    // Booting afresh leaves the saved memory of the template aside.
+    if ask.coldBoot && image is .Some(_) { snapshot = .None }
+    let volume: Vec<str> = []
+    for m in ask.volumeMounts { mount_path(m.path)?; volume.push("${m.volumeId}:${m.path}") }
+    let buckets: Vec<RemoteMount> = []
+    for m in ask.s3Mounts { mount_path(m.path)?; buckets.push(asked_mount(m.clone())?) }
+    let wish = Wish { from: snapshot.clone(), image: image.clone(), net: false, volume: volume.clone(), mounts: buckets, bare: true }
+    if ask.vcpus > 0u32 { wish.cpus = ask.vcpus }
+    if ask.memoryMb > 0u64 { wish.memory = ask.memoryMb }
+    let k = kind_of(wish, s.me)?
+    if !k.mac.is_empty() { fail wrong("this template was saved with a network, which cannot be taken away") }
+    let rules = node_rules(ask.network)
+    k.egress = std.json.encode(policy_of(rules, true)? ?? Policy {})
+    proxy_vars(mut k.env)
+    if ask.init.envVars is .Some(vars) { for n in vars.keys_view() { set_in(mut k.env, "$n=${vars.get_view(n) ?? ""}") } }
+    if ask.init.defaultUser is .Some(u) { k.user = u.clone() }
+    if ask.init.defaultWorkdir is .Some(w) { k.place = w.clone() }
+    let seconds = node_seconds(ask.endAtMs)
+    let life = life_of(0u64, seconds, "kill", [], volume, name)?
+    life.asked = seconds
+    count_create("a")
+    begin_with(ask.sandboxId, k, life, s.me)?
+    claim(s, cluster_now()?, ask.sandboxId)?
+    count_create("+")
+    note_spawn(name)
+    note_node(ask.sandboxId, NodeNote { teamId: ask.teamId.clone(), templateId: ask.templateId.clone(), buildId: ask.buildId.clone(), endAtMs: ask.endAtMs })?
+    if !ask.init.envdAccessToken.is_empty() { note_private(std.path.join(named(machines(), ask.sandboxId)?, "access"), ask.init.envdAccessToken.clone())? }
+    json_reply(201u16, node_sandbox(s, found(ask.sandboxId)?))
+}
+
+priv fn node_resume(s: Server, mut c: Conn, id: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let ask: NodeResume = read_json(mut c)?
+    if ask.gpus > 0u32 { fail Wrong { status: 400u16, why: "this node has no GPUs to give", code: "unsupported" } }
+    if found(id)?.state == "running" { fail Wrong { status: 409u16, why: "$id is already running" } }
+    let _ = wake_sandbox(id, node_seconds(ask.endAtMs), !ask.coldBoot, s.me)?
+    let note = node_note(id)
+    note.endAtMs = ask.endAtMs
+    note_node(id, note)?
+    if !ask.init.envdAccessToken.is_empty() { note_private(std.path.join(named(machines(), id)?, "access"), ask.init.envdAccessToken.clone())? }
+    if ask.network is .Some(n) { change_rules(id, node_rules(n.clone()), s.me)? }
+    json_reply(200u16, node_sandbox(s, found(id)?))
+}
+
+/// The folder of a sandbox that is paused and may be read by a peer.
+priv fn node_paused(id: str) -> str needs { Stay } fails { Wrong, Refused } {
+    if found(id)?.state == "running" { fail Wrong { status: 409u16, why: "$id is not paused" } }
+    named(machines(), id)?
+}
+
+priv fn node_snapshot(s: Server, mut c: Conn, id: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let ask: NodeSnapshot = read_json(mut c)?
+    awake(found(id)?)?
+    let name = ask.templateId.clone()
+    if !good_name(name) || !good_name(ask.buildId) { fail wrong("Invalid templateId or buildId") }
+    if ask.memory {
+        snapshot_over(id, name, s.me)?
+        std.sys.Fs.write_atomic(std.path.join(std.path.join(snapshots(), name), "source"), std.bytes.of_str(id))?
+    } else { snapshot_disk(id, name, s.me)? }
+    note_build(Built { buildID: ask.buildId.clone(), templateID: name.clone(), status: "ready", createdAt: time_text(), finishedAt: time_text() })?
+    let held = hold_template(name)?
+    defer { release_shared(held) }
+    let t = template_in(held.text)
+    if t.id.is_empty() { t.id = random_letters(20u64) }
+    if t.createdAt.is_empty() { t.createdAt = time_text(); t.team = current_team() }
+    t.updatedAt = time_text()
+    t.builds.push(ask.buildId.clone())
+    note_template(held, t)?
+    json_reply(200u16, node_artifact(s, built(ask.buildId)?))
+}
+
+priv fn node_metrics(s: Server, r: Request, id: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let life = life_in(named(machines(), id)?)
+    let start = count_param(r, "start", (life.started * 1000i64).to_u64())?.to_i64()
+    let end = count_param(r, "end", (now_s() * 1000i64 + 999i64).to_u64())?.to_i64()
+    if start > end { fail wrong("start must not be after end") }
+    let all = metrics_history(id, start / 1000i64, end / 1000i64)?
+    if found(id)?.state == "running" && end / 1000i64 >= now_s() { all.push(metrics_of(id, s.me)?) }
+    let out: Vec<NodeSample> = []
+    for m in all {
+        out.push(NodeSample { timestampMs: m.timestampUnix * 1000i64, cpuCount: m.cpuCount, cpuUsedPct: m.cpuUsedPct, memUsed: m.memUsed, memTotal: m.memTotal, memCache: m.memCache, diskUsed: m.diskUsed, diskTotal: m.diskTotal })
+    }
+    json_reply(200u16, out)
+}
+
+priv fn ms_of(timestamp: str) -> i64 {
+    let made = try std.time.parse_rfc3339(timestamp)
+    match made { .Ok(t) => t.ns / 1_000_000i64, .Err(_) => 0i64 }
+}
+
+priv fn node_logs(r: Request, id: str) -> Reply needs { Serving } fails { Wrong, Refused } {
+    let level = r.param("level")
+    let search = r.param("search")
+    if !level.is_empty() && level != "debug" && level != "info" && level != "warn" && level != "error" { fail wrong("Invalid level: $level") }
+    let backward = match r.param("direction") { "" => true, "backward" => true, "forward" => false, other => fail wrong("Invalid direction: $other") }
+    let most = std.num.min(count_param(r, "limit", 1000u64)?, 1000u64)
+    let cursor = count_param(r, "cursor", 0u64)?.to_i64()
+    let lines = log_of_machine(id)?
+    let out: Vec<NodeLine> = []
+    for i in 0..lines.len() {
+        if out.len() >= most { break }
+        let l = lines[if backward { lines.len() - 1u64 - i } else { i }].clone()
+        let at = ms_of(l.timestamp)
+        if cursor > 0i64 && (if backward { at > cursor } else { at < cursor }) { continue }
+        if level_rank(l.level) < (if level.is_empty() { 0u64 } else { level_rank(level) }) { continue }
+        if !search.is_empty() && !std.text.contains(l.message, search) { continue }
+        out.push(NodeLine { timestampMs: at, level: l.level.clone(), message: l.message.clone() })
+    }
+    json_reply(200u16, out)
+}
+
+priv fn node_process(s: Server, mut c: Conn, id: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let ask: NodeProcess = read_json(mut c)?
+    awake(found(id)?)?
+    let config = Config { cmd: ask.cmd.clone(), args: ask.args.clone(), envs: ask.envs.clone(), cwd: ask.cwd.clone() ?? "" }
+    let user = ask.user.clone() ?? ""
+    try {
+        let job = start_process(id, if user == "user" { "" } else { user }, Begin { process: config }, s.me)?
+        return json_reply(201u16, NodeStarted { pid: job.id.to_u32() })
+    } catch {
+        Wrong { why, .. } => fail Wrong { status: 502u16, why: why.clone() },
+        Refused { why } => fail Wrong { status: 502u16, why: why.clone() },
+        std.sys.IoError { kind, path } => fail Wrong { status: 502u16, why: "$path: ${kind.message()}" },
+    }
+}
+
+/// Raw bytes between the caller and a port of the sandbox.
+priv fn node_tunnel(s: Server, mut c: Conn, r: Request, id: str, asked: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let port = std.num.parse_u64(asked) ?? 0u64
+    if port == 0u64 || port > 65_535u64 { fail wrong("Invalid port") }
+    if std.text.lower(r.header("upgrade")) != "vmon-tunnel" { fail wrong("this route upgrades to vmon-tunnel") }
+    awake(found(id)?)?
+    let cmd = command_in(id, Order { words: ["\x01join", "$port", "tell"], folder: "/", user: "root" }, s.me)?
+    defer { leave(cmd.line) }
+    // The guest says whether it is joined before anything goes either way.
+    let began = false
+    let until = now_s() + 10i64
+    while !began {
+        while next_piece(mut cmd)? is .Some(f) {
+            let said = std.text.from_utf8_lossy(f.body.view_of())
+            if f.kind == ERR && std.text.contains(said, "nothing listens") { fail Wrong { status: 502u16, why: "nothing listens on port $port", code: "port_closed" } }
+            if f.kind == ERR && std.text.contains(said, "joined") { began = true; break }
+        }
+        if began { break }
+        if cmd.over || now_s() > until { fail Wrong { status: 502u16, why: "the sandbox did not join port $port" } }
+        let came = wait([cmd.line], [TO_READ], 1000i32)
+        if came[0] != 0u8 && !hear(cmd.line, mut cmd.box) && cmd.box.at >= cmd.box.held.len() { fail Wrong { status: 502u16, why: "the sandbox's machine is gone" } }
+    }
+    c.open = false
+    c.answered = true
+    if !raw_send(mut c, std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: vmon-tunnel\r\nConnection: Upgrade\r\n\r\n")) { return done_reply() }
+    if c.held.len() > 0u64 { let _ = give_input(mut cmd, c.held.view_of()); c.held.consume(c.held.len()) }
+    while true {
+        while next_piece(mut cmd)? is .Some(f) {
+            if f.kind == OUT && !raw_send(mut c, f.body.view_of()) { return done_reply() }
+        }
+        if cmd.over { break }
+        let fds: [i32; 2] = [cmd.line, c.sock]
+        let came = wait(fds, [TO_READ, if cmd.ahead < AHEAD - 131_072 { TO_READ } else { 0u8 }], 1000i32)
+        if came[0] != 0u8 && !hear(cmd.line, mut cmd.box) && cmd.box.at >= cmd.box.held.len() { break }
+        if came[1] != 0u8 {
+            // The caller has no more to say; what listens may still answer.
+            if !more(mut c, 1) { let _ = send(cmd.line, IN, []); break }
+            let _ = give_input(mut cmd, c.held.view_of())
+            c.held.consume(c.held.len())
+        }
+    }
+    done_reply()
+}
+
+/// A cancelled build is kept as one that failed, for this reason.
+priv const CANCELLED: str = "the build was cancelled"
+
+/// Enters the team that has this build.
+priv fn node_build_here(id: str) -> Built needs { Serving } fails { Wrong, Refused } {
+    if !good_name(id) { fail wrong("Invalid build ID") }
+    for team in team_ids() {
+        enter(team)
+        let read: Option<Built> = try built(id)
+        if read is .Some(b) { return b.clone() }
+    }
+    enter("")
+    fail missing("there is no build $id")
+}
+
+priv fn node_begin(s: Server, mut c: Conn) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let ask: NodeBuild = read_json(mut c)?
+    if !good_name(ask.buildId) || !good_name(ask.templateId) { fail wrong("Invalid templateId or buildId") }
+    let from = Start { startCmd: ask.startCmd.clone() ?? "", readyCmd: ask.readyCmd.clone() ?? "", force: ask.force, fromImageRegistry: ask.from.registry.clone() }
+    match ask.from.kind {
+        "image" => from.fromImage = ask.from.image.clone(),
+        "build" => from.fromTemplate = node_build_here(ask.from.buildId)?.templateID.clone(),
+        other => fail wrong("unknown base '$other'"),
+    }
+    for step in ask.steps { from.steps.push(Step { r#type: step.r#type.clone(), args: step.args.clone(), filesHash: step.filesHash.clone() ?? "" }) }
+    // Files sent to this node wait in our own folder, whoever builds with them.
+    enter("")
+    let sent: Vec<str> = []
+    for step in from.steps { if good_hash(step.filesHash) && there(upload_path(step.filesHash)) { sent.push(step.filesHash.clone()) } }
+    node_team(ask.teamId)
+    for hash in sent {
+        enter("")
+        let at = upload_path(hash)
+        node_team(ask.teamId)
+        if !there(upload_path(hash)) { std.sys.Fs.make_dir_all(std.path.join(home(), "uploads"))?; let _ = std.sys.Fs.copy_file_with(at, upload_path(hash), std.sys.CopyOptions {})? }
+    }
+    let name = ask.templateId.clone()
+    let held = hold_template(name)?
+    {
+        defer { release_shared(held) }
+        let t = template_in(held.text)
+        if t.id.is_empty() { t.id = random_letters(20u64) }
+        if t.createdAt.is_empty() { t.createdAt = time_text(); t.team = current_team() }
+        t.updatedAt = time_text()
+        size_template(mut t, if ask.vcpus > 0u32 { .Some(ask.vcpus.to_i64()) } else { .None }, if ask.memoryMb > 0u64 { .Some(ask.memoryMb.to_i64()) } else { .None })?
+        if !t.builds.contains(ask.buildId) { t.builds.push(ask.buildId.clone()) }
+        note_build(Built { buildID: ask.buildId.clone(), templateID: name.clone(), createdAt: time_text(), tags: ["default"] })?
+        note_template(held, t)?
+    }
+    run_build(s, from, name, ask.buildId)?
+    empty_reply(202u16)
+}
+
+priv fn node_status(s: Server, r: Request, b: Built) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let from = count_param(r, "logsOffset", 0u64)?
+    let all = entries(b.clone(), 0u64)?
+    let logs: Vec<NodeEntry> = []
+    for i in std.num.min(from, all.len())..all.len() {
+        let e = all[i].clone()
+        logs.push(NodeEntry { timestampMs: ms_of(e.timestamp), level: e.level.clone(), step: if e.step.is_empty() { .None } else { .Some(e.step.clone()) }, message: e.message.clone() })
+    }
+    let status = if b.status == "error" && b.reason == CANCELLED { "cancelled" } else { b.status.clone() }
+    let reason: Option<NodeReason> = .None
+    if b.status == "error" { reason = .Some(NodeReason { message: if b.reason.is_empty() { "The build failed." } else { b.reason.clone() }, step: if b.step.is_empty() { .None } else { .Some(b.step.clone()) } }) }
+    let artifact: Option<NodeArtifact> = .None
+    if b.status == "ready" { artifact = .Some(node_artifact(s, b.clone())) }
+    json_reply(200u16, NodeStatus { buildId: b.buildID.clone(), status, logs, logsTotal: all.len(), reason, artifact })
+}
+
+/// The build whose files are still the ones of its template, in its team. A
+/// later build takes the place of an earlier one's files.
+priv fn node_artifact_of(id: str) -> Built needs { Serving } fails { Wrong, Refused } {
+    let b = node_build_here(id)?
+    if build_of(b.templateID) != id { fail missing("there are no files of build $id here") }
+    b
+}
+
+priv fn folder_bytes(dir: str) -> u64 needs { std.sys.Fs } {
+    let total = 0u64
+    for name in files_of(dir) {
+        let found: Option<std.sys.Stat> = try std.sys.Fs.stat(std.path.join(dir, name))
+        if found is .Some(st) { total += st.len }
+    }
+    total
+}
+
+priv fn node_artifact(s: Server, b: Built) -> NodeArtifact needs { Serving } {
+    let image = named_or_empty(images(), b.templateID)
+    let snapshot = named_or_empty(snapshots(), b.templateID)
+    let i = image_in(image) ?? Image {}
+    let env: std.Map<str, str> = std.Map.new()
+    for one in i.env { if (try std.text.split_once(one, "=")) is .Ok(p) { env.insert(p.before.clone(), p.after.clone()) } }
+    let t = template_info(b.templateID)
+    let arch = if std.os.host_cpu() is .Aarch64 { "aarch64" } else { "x86_64" }
+    NodeArtifact {
+        buildId: b.buildID.clone(), nodeId: s.node_id.clone(), arch: arch.clone(), backend: "vz", cpuBaseline: arch,
+        hasSnapshot: there(snapshot), bytes: folder_bytes(image) + folder_bytes(snapshot), vcpus: t.cpuCount, memoryMb: t.memoryMB,
+        diskMb: folder_bytes(image) / 1_048_576u64, defaultUser: i.user.clone(),
+        defaultWorkdir: if i.folder.is_empty() { .None } else { .Some(i.folder.clone()) }, env,
+    }
+}
+
+priv fn named_or_empty(top: str, name: str) -> str { if good_name(name) { std.path.join(top, name) } else { "" } }
+
+/// One stretch of a file that is not all zeros: where it starts and how long.
+/// Returns them with the file's size and vibemon's digest of them.
+priv fn extents_of(path: str) -> (Vec<Vec<u64>>, u64, str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer { let _ = try std.sys.Fs.close(move fd) }
+    let size = std.sys.Fs.size(fd)?
+    let out: Vec<Vec<u64>> = []
+    let at = 0u64
+    while at < size {
+        let into = std.bytes.Bytes.new()
+        let n = std.sys.Fs.read_at(fd, at, std.num.min(PIECE, size - at), mut into)?
+        if n == 0u64 { break }
+        if !all_zero(into.view_of()) {
+            let joined = false
+            if out.len() > 0u64 {
+                let last = out.len() - 1u64
+                if out[last][0] + out[last][1] == at { out[last][1] += n; joined = true }
+            }
+            if !joined { out.push([at, n]) }
+        }
+        at += n
+    }
+    // SHA-256 over every extent as offset, length and bytes, then the size; the
+    // numbers as eight bytes each, the low one first.
+    let h = std.crypto.Sha256.new()
+    for e in out {
+        h.update(eight(e[0]).view_of())
+        h.update(eight(e[1]).view_of())
+        let done = 0u64
+        while done < e[1] {
+            let into = std.bytes.Bytes.new()
+            let n = std.sys.Fs.read_at(fd, e[0] + done, std.num.min(PIECE, e[1] - done), mut into)?
+            if n == 0u64 { break }
+            h.update(into.view_of())
+            done += n
+        }
+    }
+    h.update(eight(size).view_of())
+    let digest: Vec<u8> = zeros(32)
+    h.finish_into(mut digest)
+    (out, size, hex_of(digest.view_of()))
+}
+
+priv fn eight(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let left = n
+    for _i in 0..8 { out.push((left % 256u64).to_u8()); left /= 256u64 }
+    out
+}
+
+priv fn node_file(at: str, shown: str) -> NodeFile needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (extents, size, sha256) = extents_of(at)?
+    NodeFile { path: shown.clone(), size, sha256, extents }
+}
+
+/// The bytes of a file from `from` to before `to`, after a head that told how many.
+priv fn send_stretch(mut c: Conn, fd: std.os.Fd, from: u64, to: u64) -> bool needs { std.sys.Fs, std.sys.Net } fails { std.sys.IoError } {
+    let at = from
+    while at < to {
+        let into = std.bytes.Bytes.new()
+        let n = std.sys.Fs.read_at(fd, at, std.num.min(PIECE, to - at), mut into)?
+        if n == 0u64 || !raw_send(mut c, into.view_of()) { c.open = false; return false }
+        at += n
+    }
+    true
+}
+
+/// The extents of a file, one after the other.
+priv fn send_extents(mut c: Conn, path: str) -> Reply needs { Serving } fails { std.sys.IoError } {
+    let (extents, _, _) = extents_of(path)?
+    let total = 0u64
+    for e in extents { total += e[1] }
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer { let _ = try std.sys.Fs.close(move fd) }
+    if !begin_answer(mut c, 200u16, "application/octet-stream", .Some(total), []) { return done_reply() }
+    for e in extents { if !send_stretch(mut c, fd, e[0], e[0] + e[1])? { break } }
+    done_reply()
+}
+
+/// A file as it is, or the one stretch of it that a Range asks for.
+priv fn send_part(mut c: Conn, r: Request, path: str) -> Reply needs { Serving } fails { Wrong, std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer { let _ = try std.sys.Fs.close(move fd) }
+    let size = std.sys.Fs.size(fd)?
+    let from = 0u64
+    let to = size
+    let asked = r.header("range")
+    let more_headers: Vec<str> = []
+    if asked.starts_with("bytes=") {
+        let p = std.text.split_once(asked[6u64..asked.len()], "-") ?? fail wrong("Invalid Range")
+        if p.before.is_empty() {
+            from = size - std.num.min(size, std.num.parse_u64(p.after) ?? 0u64)
+        } else {
+            from = std.num.parse_u64(p.before) ?? fail wrong("Invalid Range")
+            if !p.after.is_empty() { to = std.num.min(size, (std.num.parse_u64(p.after) ?? fail wrong("Invalid Range")) + 1u64) }
+        }
+        if from >= to { fail Wrong { status: 416u16, why: "the range is outside the file" } }
+        more_headers.push("Content-Range: bytes $from-${to - 1u64}/$size")
+    }
+    if begin_answer(mut c, if more_headers.is_empty() { 200u16 } else { 206u16 }, "application/octet-stream", .Some(to - from), more_headers) {
+        let _ = send_stretch(mut c, fd, from, to)?
+    }
+    done_reply()
+}
+
+priv fn node_manifest(s: Server, id: str) -> NodeManifest needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let b = node_artifact_of(id)?
+    let files: Vec<NodeFile> = []
+    for part in ["image", "snapshot"] {
+        let dir = named_or_empty(if part == "image" { images() } else { snapshots() }, b.templateID)
+        for name in files_of(dir) { files.push(node_file(std.path.join(dir, name), "$part/$name")?) }
+    }
+    NodeManifest { info: node_artifact(s, b), files }
+}
+
+/// Brings a build's image from a member that has it. The answer goes first, as
+/// the copy may take long. Our members are asked in turn, so the URLs in the
+/// request are not needed; what a member holds may not be told yet.
+priv fn node_prefetch(s: Server, mut c: Conn, id: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let b = node_build_here(id)?
+    let _ = body_all(mut c, MOST_JSON)?
+    let _ = begin_answer(mut c, 202u16, "application/json", .Some(0u64), [])
+    c.open = false
+    if !there(named(images(), b.templateID)?) {
+        std.sys.Fs.make_dir_all(images())?
+        let to = named(images(), b.templateID)?
+        for m in cluster_now()?.members {
+            if m.id == s.node_id || m.state != "alive" || there(to) { continue }
+            try { image_from(s, m, b.templateID, to)? } catch {
+                Wrong { why, .. } => log_line(main_home(), "error", why),
+                Refused { why } => log_line(main_home(), "error", why),
+                _ => ?,
+            }
+        }
+    }
+    done_reply()
+}
+
+/// Cancels the build if it still runs, and removes its files; nothing of a
+/// build that is not known, or that a later one has taken the place of.
+priv fn node_drop_artifact(id: str) needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let found_one: Option<Built> = try node_build_here(id)
+    let .Some(b) = found_one else { return }
+    if b.status == "building" { let _ = stop_build(build_dir(id)?) } else if build_of(b.templateID) != id { return }
+    for top in [images(), snapshots()] {
+        let dir = named(top, b.templateID)?
+        if there(dir) { std.sys.Fs.remove_tree(dir)? }
+    }
+    std.sys.Fs.remove_tree(build_dir(id)?)?
+}

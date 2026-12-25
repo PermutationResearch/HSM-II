@@ -123,20 +123,24 @@ others write is seen within a second or so. A written file is sent when it is
 closed or flushed, whole, as a store has no other way; the first write fetches
 it first. It is not a disk:
 
-- there are no links or devices. A mode, an owner and a time can be set, and
-  are kept as the object's metadata (`x-amz-meta-mode`, `-uid`, `-gid`,
-  `-mtime`, as s3fs and vibemon write them); a `ro` mount reads none, and
-  nothing is refused because of them;
-- a renamed file is copied by the store itself; a folder cannot be renamed
-  (`mv` then copies it, file by file);
+- a mode, an owner and a time are kept as metadata of the object, as s3fs and
+  vibemon keep them; what has none shows 644 (folders 755), where vibemon shows
+  666 to all;
+- there are no links or devices;
+- a renamed file is copied by the store itself, and a folder key by key, up to
+  10,000 keys (past that `mv` copies it); it is not done at one stroke;
 - if two write one file, the later send wins;
 - what a program had written and not closed when the machine stopped is sent
   then, as far as it got.
 
+A `ro` mount shows 444 (folders 555) and reads no metadata. An `overlay` mount
+is the guest's own overlayfs over a read-only one, as vibemon's: all may write,
+links and renames work, and what is written is on the machine's disk, so it
+goes with a fork or a copy and ends with the machine.
+
 A paused machine's mounts are made anew when it goes on, so a program that had a
-file open there has to open it again. A machine with an `overlay` bucket cannot
-be forked or copied from its snapshot; a copy of a `writeback` one may write
-only with `--rw`. A volume's files asked for through the API are fetched at each
+file open there has to open it again. A copy of a `writeback` one may write only
+with `--rw`. A volume's files asked for through the API are fetched at each
 request and a change is sent at once.
 
 ## Machines that stay
@@ -256,16 +260,21 @@ needs the key, in `X-API-KEY`: it is made at the first start, kept in
 `MICROVM_HOME/key` for you alone, and printed only by `microvm key`. A web page
 elsewhere gets no answer: the Host and Origin of a request are checked.
 
-Open `http://127.0.0.1:3999/` and type the key: the page lists the sandboxes
-(all, by state or by metadata), starts, pauses, resumes and stops them, sets
-when one ends, and shows each one's use, log, a plain terminal and its files,
-which can be looked at, added, renamed and deleted. It draws what was started in
-the last 24 hours, and the open sandbox's CPU, memory and disk over the last 5
-minutes, hour or day. Each machine's keeper writes those down every 5 seconds,
-at most 4 MiB of them, more than a day; `GET /sandboxes/ID/metrics?start=&end=`
-gives them, also of a paused sandbox. They go when the machine does. With the operator's key it
-also drains this Mac, and lists the teams, stops their sandboxes and deletes
-them.
+Open `http://127.0.0.1:3999/` and type a key. The operator's (`microvm key
+--admin`) shows what vibemon's console shows: an overview of the servers, every
+team's sandboxes (found by text, state or team), each with its facts, a plain
+terminal, its files, its CPU, memory and disk, and its log; the servers, which
+can be drained; and the teams, whose sandboxes can all be ended. A team's key
+shows that team's sandboxes alone, and what it started in the last 24 hours.
+
+The page is three files and no library. The key is kept for the browser tab
+only, never in an address or on the device (vibemon can keep it on the device;
+this does not). What a person or a sandbox wrote is shown as text, never as
+HTML. Its terminal shows plain text, so full-screen programs do not draw in it.
+
+Each machine's keeper writes down what it uses every 5 seconds, at most 4 MiB of
+that, more than a day; `GET /sandboxes/ID/metrics?start=&end=` gives it, also of
+a paused sandbox. It goes when the machine does.
 
 A sandbox is a machine, so `microvm list` shows it too. Its template is an image
 or a snapshot of that name. A sandbox from an image sees no folder of the Mac and
@@ -520,7 +529,9 @@ microvm serve --cluster-listen 10.0.0.4:7100 --cluster-secret-file secret --role
   address must be one the others reach, at the IP it advertises.
 - `--cluster-advertise` takes several addresses. The one that a member was last
   heard from is used; while there is none, they are tried in turn. Every member
-  tells every other that it lives, which is meant for tens of hosts.
+  tells every other that it lives, and whom it has itself heard in the last
+  second, so that one broken link does not make a member dead. This is meant for
+  tens of hosts.
 - Drivers keep a key-value store with Raft: a leader, a log on disk, a write
   acknowledged once a majority has it. Without a majority it refuses reads and
   writes. A value has at most 16 KiB, and a listing must fit a datagram, about a
@@ -557,8 +568,9 @@ microvm serve --cluster-listen 10.0.0.4:7100 --cluster-secret-file secret --role
   reach while that server is away.
 - A deleted team's sandboxes are ended on every server.
 - For the operator, any server answers for all: `/admin/sandboxes` and their
-  counts, `POST /admin/teams/ID/sandboxes/kill`, `/admin/cluster` with the last
-  fifty changes of the members, and `POST /admin/sandboxes/ID/migrate
+  counts, `/admin/teams`, `POST /admin/teams/ID/sandboxes/kill`,
+  `/admin/cluster` with every member, an hour of samples of their capacity and
+  the last fifty changes of the members, and `POST /admin/sandboxes/ID/migrate
   {"nodeID":"…"}`, which moves one as draining does, to the named server or to
   one with room.
 - Members' messages are signed with the secret, and requests between servers
@@ -570,6 +582,13 @@ microvm serve --cluster-listen 10.0.0.4:7100 --cluster-secret-file secret --role
   the list, and `microvm list --everywhere` (the sandboxes of every server, as
   the server on this computer tells them, at `MICROVM_API_URL`) on its error
   output.
+- vibemon's published node API is at `/node/v1` under its own paths and shapes
+  (its `ARCHITECTURE.md` 8.5), so that a driver written for it can work with
+  these nodes. It takes the cluster secret as a bearer token, which then crosses
+  the network as it is. Gossip and Raft here are our own: vibemon's servers and
+  these cannot be in one cluster. No GPUs, no zstd, and the digests of a
+  manifest write offsets and sizes as eight bytes, low first, which was not
+  checked against a vibemon program.
 - A node has no list of teams and no keys. A member that checked a caller's key
   says for which team it asks, under its proof; a node asked directly with a
   key passes the request to a member that has them.

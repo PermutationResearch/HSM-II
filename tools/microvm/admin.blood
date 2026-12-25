@@ -2,37 +2,11 @@
 /// prints them.
 namespace microvm
 
-/// A team's name in the letters of an address, as vibemon makes it.
-priv fn slugify(name: str) -> str {
-    let out: Vec<u8> = []
-    for b in std.bytes.of_str(name) {
-        if std.text.is_ascii_alnum(b) {
-            out.push(if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b })
-        } else if !out.is_empty() && out[out.len() - 1u64] != 45u8 { out.push(45u8) }
-    }
-    if !out.is_empty() && out[out.len() - 1u64] == 45u8 { let _ = try out.pop() }
-    if out.is_empty() { "team" } else { std.text.from_utf8_lossy(out.view_of()) }
-}
-
-/// The slug of a team; a later one of a name that reads the same gets `-2`.
-priv fn slug_of(id: str) -> str needs { std.sys.Fs, std.sys.Env } {
-    let taken: Vec<str> = []
-    for t in teams() {
-        let base = slugify(t.name)
-        let slug = base.clone()
-        let n = 1u64
-        while taken.contains(slug) { n += 1u64; slug = "$base-$n" }
-        if t.id == id { return slug }
-        taken.push(slug)
-    }
-    "local"
-}
-
 /// The team that is meant by its id, its slug or its name.
 priv fn team_meant(text: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Refused } {
     let all = teams()
     for t in all { if t.id == text { return t.id.clone() } }
-    for t in all { if slug_of(t.id) == text { return t.id.clone() } }
+    for t in all { if slug_of(t) == text { return t.id.clone() } }
     for t in all { if t.name == text { return t.id.clone() } }
     fail Refused { why: "team $text not found" }
 }
@@ -49,7 +23,7 @@ priv struct TeamRow {
 priv fn team_row(id: str) -> TeamRow needs { std.sys.Fs, std.sys.Env } {
     let t = team_of(id)
     TeamRow {
-        id: t.id.clone(), slug: slug_of(id), name: t.name.clone(), sandboxes: or_usual(t.maxSandboxes, 100u64),
+        id: t.id.clone(), slug: slug_of(t), name: t.name.clone(), sandboxes: or_usual(t.maxSandboxes, 100u64),
         builds: or_usual(t.maxBuilds, 20u64), vcpus: t.maxVcpus, memory_mb: t.maxMemoryMB, disk_mb: t.maxDiskMB,
         hours: or_usual(t.maxHours, 24u64), blocked: t.blocked, system: t.system,
     }
@@ -85,24 +59,11 @@ priv struct MadeUser { id: str, email: str }
 
 /// What `vmon admin` says when it has deleted a team.
 priv fn delete_team_said(id: str, force: bool, json: bool) -> str needs { Stay, Door } fails { Refused, std.sys.IoError } {
-    let slug = slug_of(id)
-    let was = current_team()
-    enter(id)
-    let sandboxes = 0u64
-    for l in listed() { if l.state != "snapshot" { sandboxes += 1u64 } }
-    let builds = building()
-    let templates_of_it = 0u64
-    for e in std.sys.Fs.list(templates()) ?? [] { if template_info(e.name).team == id { templates_of_it += 1u64 } }
-    let volumes_of_it = list_of_volumes().len()
-    let secrets_of_it = secrets().len()
-    let hooks_of_it = hooks().len()
-    let keys_of_it = keys().len()
-    enter(was)
-    end_team(id, force)?
+    let r = end_team(id, force)?
     if json {
-        return "${std.json.encode(DeletedTeam { id: id.clone(), slug: slug.clone(), sandboxes, builds, templates: templates_of_it, volumes: volumes_of_it, secrets: secrets_of_it, webhooks: hooks_of_it, apiKeys: keys_of_it })}\n"
+        return "${std.json.encode(DeletedTeam { id: id.clone(), slug: r.slug.clone(), sandboxes: r.killedSandboxes, builds: r.cancelledBuilds, templates: r.templates, volumes: r.volumes, secrets: r.secrets, webhooks: r.webhooks, apiKeys: r.apiKeys })}\n"
     }
-    "deleted team $slug ($id)\nkilled sandboxes=$sandboxes cancelled builds=$builds\nremoved templates=$templates_of_it volumes=$volumes_of_it secrets=$secrets_of_it webhooks=$hooks_of_it api keys=$keys_of_it\n"
+    "deleted team ${r.slug} ($id)\nkilled sandboxes=${r.killedSandboxes} cancelled builds=${r.cancelledBuilds}\nremoved templates=${r.templates} volumes=${r.volumes} secrets=${r.secrets} webhooks=${r.webhooks} api keys=${r.apiKeys}\n"
 }
 
 /// The flags of `vmon admin`'s subcommands; a limit that is not given stays.
@@ -131,10 +92,10 @@ priv fn admin_command(what: str, words: Vec<str>, f: AdminFlags) needs { Stay, D
             let name = std.text.trim(first).clone()
             if name.is_empty() { fail Refused { why: "team name must not be empty" } }
             let there: Option<str> = .None
-            for t in teams() { if slug_of(t.id) == slugify(name) { there = .Some(t.id.clone()) } }
+            for t in teams() { if slug_of(t) == slugify(name) { there = .Some(t.id.clone()) } }
             if f.if_missing && there is .Some(id) {
-                std.sys.Stdio.write_out(if f.json { "${std.json.encode(MadeTeam { id: id.clone(), name: team_of(id).name, slug: slug_of(id) })}\n" } else { "team    ${team_of(id).name} ($id)\nslug    ${slug_of(id)}\n" })?
-                std.sys.Stdio.eprintln("team ${slug_of(id)} already exists; left unchanged")
+                std.sys.Stdio.write_out(if f.json { "${std.json.encode(MadeTeam { id: id.clone(), name: team_of(id).name, slug: slug_of(team_of(id)) })}\n" } else { "team    ${team_of(id).name} ($id)\nslug    ${slug_of(team_of(id))}\n" })?
+                std.sys.Stdio.eprintln("team ${slug_of(team_of(id))} already exists; left unchanged")
                 return
             }
             let t = add_team(name, 0u64)?
@@ -147,7 +108,7 @@ priv fn admin_command(what: str, words: Vec<str>, f: AdminFlags) needs { Stay, D
             enter(t.id)
             let (_, key) = add_key("API key", .None)?
             enter(was)
-            std.sys.Stdio.write_out(if f.json { "${std.json.encode(MadeTeam { id: t.id.clone(), name: t.name.clone(), slug: slug_of(t.id), apiKey: key.clone() })}\n" } else { "team    ${t.name} (${t.id})\nslug    ${slug_of(t.id)}\napi key $key\n" })?
+            std.sys.Stdio.write_out(if f.json { "${std.json.encode(MadeTeam { id: t.id.clone(), name: t.name.clone(), slug: slug_of(t), apiKey: key.clone() })}\n" } else { "team    ${t.name} (${t.id})\nslug    ${slug_of(t)}\napi key $key\n" })?
         },
         "list-teams" => print_teams(f.json)?,
         "delete-team" => {

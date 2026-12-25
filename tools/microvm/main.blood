@@ -767,7 +767,7 @@ priv fn team_command(what: str, words: Vec<str>, force: bool, system: bool, if_m
         "unblock" => { block_team(first, false)?; std.sys.Stdio.write_out(team_line(first, json))? },
         "set-system" => { set_system(first, true)?; std.sys.Stdio.write_out(team_line(first, json))? },
         "unset-system" => { set_system(first, false)?; std.sys.Stdio.write_out(team_line(first, json))? },
-        "delete" => end_team(first, force)?,
+        "delete" => { let _ = end_team(first, force)? },
         "limit" => { limit_team(first, words[1..words.len()])?; std.sys.Stdio.write_out(team_line(first, json))? },
         "key" => {
             if team_of(first).id != first { fail Refused { why: "there is no team $first" } }

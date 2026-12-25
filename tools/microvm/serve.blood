@@ -7,6 +7,8 @@ priv extern service Door {
     fn fork() -> i32 = "mv_fork"
     fn reap() -> u32 = "mv_reap"
     fn keep(fd: i32) = "mv_keep"
+    fn watch_stop() = "mv_watch_stop"
+    fn stopped() -> i32 = "mv_stopped"
     fn open(path: [u8], write: i32) -> i32 = "mv_open"
     fn change(what: i32, path: [u8], mode: u64) -> i32 = "mv_change"
     fn look(path: [u8], list: i32, mut out: [u8]) -> i64 = "mv_look"
@@ -332,7 +334,7 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
         fail Wrong { status: 501u16, why: "Not implemented by this deployment" }
     }
     // As vibemon, whoever asks: there are none any more.
-    if top == "access-tokens" && (r.method == "POST" || r.method == "DELETE") { return fault_reply(410u16, "E2B_ACCESS_TOKEN is deprecated and no longer supported. Use an API key (E2B_API_KEY) instead. See https://e2b.dev/docs/migration/access-token-deprecation") }
+    if top == "access-tokens" && ((r.method == "POST" && seg.len() == 1) || (r.method == "DELETE" && seg.len() == 2)) { return fault_reply(410u16, "E2B_ACCESS_TOKEN is deprecated and no longer supported. Use an API key (E2B_API_KEY) instead. See https://e2b.dev/docs/migration/access-token-deprecation") }
     // The teams are a person's, not a team key's.
     if top == "teams" && seg.len() == 1 && r.method == "GET" { return teams_reply(s, r)? }
     need_key(s, r)?
@@ -408,7 +410,20 @@ pub fn serve(listen: str, port: u16, told: ServeSettings, cluster: ClusterOption
         }
     }
     let at_once = 0u32
+    let sampled = 0i64
+    // A cluster is told when this server is asked to stop, so that it keeps the
+    // sandboxes for a server that is back soon.
+    if !s.secret.is_empty() { Door.watch_stop() }
     while true {
+        if Door.stopped() != 0i32 {
+            try { let _ = ask_member(Cmd { op: "leave" })? } catch { Refused { why } => log_line(main_home(), "error", why) }
+            std.sys.Process.exit(0u8)
+        }
+        // A cluster's member samples them all instead.
+        if s.secret.is_empty() && now_s() >= sampled + 5i64 {
+            sampled = now_s()
+            let _ = try sample_alone()
+        }
         let came = wait([sock], [if at_once < MOST_AT_ONCE { TO_READ } else { 0u8 }], 200i32)
         let gone = Door.reap()
         at_once -= std.num.min(gone, at_once)
