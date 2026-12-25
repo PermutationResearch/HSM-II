@@ -113,9 +113,13 @@ priv fn bt_draw_pane(m: BtWinModel, pal: ChPalette, pane: PaneId, w: f32, h: f32
     }
     let body_st: ui.StyleId = v.style(ui.Style { clip_children: true })
     if head > 0.0 {
-        let head_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_fg(pal, 0.05)), pad: ui.Insets.xy(BT_BAR_PAD_PT, 2.0), color: .Some(ch_fg(pal, 0.65)), font: ui.Font.sized(11.0, ui.FACE_REGULAR), text_trim: .Cap })
-        v.text_box("head", m.panes[pi].title.clone(), .Fill, .Fixed { pt: head }, head_st)
-        v.decorative()
+        // A text box paints no ground of its own, so the row around it does.
+        let ground_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_fg(pal, 0.08)), pad: ui.Insets.xy(BT_BAR_PAD_PT, 2.0), clip_children: true })
+        let head_st: ui.StyleId = v.style(ui.Style { color: .Some(ch_fg(pal, 0.65)), font: ui.Font.sized(11.0, ui.FACE_REGULAR), text_trim: .Cap })
+        v.row("head_ground", ui.Box { style: ground_st, w: .Fill, h: .Fixed { pt: head }, align: .Center }) { mut v =>
+            v.text_box("head", m.panes[pi].title.clone(), .Fill, .Hug, head_st)
+            v.decorative()
+        }
     }
     v.col("bt_bar_body", ui.Box { style: body_st, w: .Fill, h: .Fixed { pt: h - head - bar } }) { mut v =>
         bt_view_term(m, pal, pi, w, mut v)
