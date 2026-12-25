@@ -34,6 +34,8 @@ priv struct BtExtra {
     reuse: str = "",
     /// The number of lines `keep` was last told to write down.
     lines_told: Option<u64> = .None,
+    /// The programs that run `tmux -CC`.
+    tmux: Vec<BtTmux> = [],
     /// Where `bterm ctl` asks, and what tells a window that somebody does.
     door: i32 = -1i32,
     wake: Vec<ui.FdWake> = [],
@@ -269,7 +271,7 @@ priv fn bt_fill_window(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64
 }
 
 /// Takes a tab off a window without ending its programs.
-priv fn bt_detach_tab(mut app: BtApp, win_id: u64, idx: u64, mux: view BtMux) needs { ui.WindowHost, pty.PtySys, std.os.Libc } {
+priv fn bt_detach_tab(mut app: BtApp, win_id: u64, idx: u64, mux: view BtMux) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.Log } {
     let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
     bt_clear_win_pointer_state(mut app.wins[wi])
     let gone: Vec<u64> = Vec.new<u64>()

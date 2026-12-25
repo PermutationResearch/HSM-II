@@ -196,7 +196,7 @@ priv fn bt_restart_pane(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u6
 
 /// Lets go of what a pane shows, leaving its place in the layout. Its kept
 /// program ends only when `end` says so.
-priv fn bt_take_pane(mut app: BtApp, wi: u64, pi: u64, end: bool, mux: view BtMux) needs { ui.WindowHost, pty.PtySys, std.os.Libc } {
+priv fn bt_take_pane(mut app: BtApp, wi: u64, pi: u64, end: bool, mux: view BtMux) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.Log } {
     bt_clear_win_pointer_state(mut app.wins[wi])
     let removed: Option<BtPaneEntry> = app.wins[wi].model.panes.try_remove(pi)
     let mux_id: u64 = 0u64
