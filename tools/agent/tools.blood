@@ -60,6 +60,7 @@ pub fn Shop.act(s: Shop, id: str, name: str, asked: str, mut far: Outside) -> st
 }
 
 priv fn Shop.perform(s: Shop, name: str, input: str, mut far: Outside) -> str needs { Machine } fails { Failed } {
+    if s.host_uri(name, input)? is .Some(said) { return said }
     match name {
         "bash" => {
             let a = given<Bash>(name, input)?
@@ -183,6 +184,8 @@ pub fn clip(text: str, most: u64) -> str {
 /// it need not run the command again.
 pub fn Shop.shown(s: Shop, text: str, most: u64) -> str needs { Machine } fails { Failed } {
     if text.len() <= most { return text.clone() }
+    // Masked before it is cut, so that no half of a secret is left.
+    let text = veil_of(s.root).hide(text)
     let path = std.path.join(s.scratch, "output-${std.sys.Clock.wall().ns}.txt")
     try { std.sys.Fs.write_atomic(path, text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
     "${clip(text, most)}\n[all of it is in $path]"

@@ -100,6 +100,32 @@ test("a secrets.yml that is no list is left out with a warning", async (t) => {
   assert.match(JSON.stringify(out), /secrets\.yml is not a list/u);
 });
 
+test("a job masks a secret that is held for the chat only", async (t) => {
+  const run = (body) => ({
+    calls: [
+      [
+        "bash",
+        {
+          command: `echo '${stand(JSON.stringify(body))}'; echo up`,
+          background: true,
+          name: "j",
+          ready: { log: "up" },
+        },
+      ],
+    ],
+  });
+  const l = await bench(t, [run, { say: "done" }], undefined);
+  await l.type([
+    [PROMPT, `use \u001b[200~${TOKEN}\u001b[201~`],
+    ["looks like a secret", "\r"],
+    ["@s:lock-1", " please\r", 0.5],
+    ["done", "\u0004", 0.8],
+  ]);
+  assert.ok(holding(l.env.AGENT_STATE, "up").some((path) => path.endsWith("j.log")));
+  assert.deepEqual(holding(l.env.AGENT_STATE, TOKEN), []);
+  assert.ok(!sent(l).includes(TOKEN));
+});
+
 test("a pasted key is held: Enter locks it for the chat, a name saves it", async (t) => {
   const echo = (body) => ({
     calls: [["bash", { command: `printf '%s' '${stand(JSON.stringify(body))}' >> got.txt` }]],

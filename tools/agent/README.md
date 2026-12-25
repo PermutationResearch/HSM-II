@@ -335,6 +335,11 @@ keychain (or, on Linux, in files only you can read). The person who is asked,
 your hooks, extensions and the log see placeholders too. `/commit` leaves out a
 file whose change holds a secret.
 
+The files we write of what a command printed (the whole of a long answer, the log
+of a background job) hold placeholders too, and a job's notes name its command
+with them. A file the command writes itself holds what the command put there; it
+is masked each time the model reads it, and in saved chats, exports and shares.
+
 - `auto`: a pasted key waits for you. Enter locks it for this chat, a name and
   Enter saves it as `@s:NAME`, Esc pastes it as text. Your `secrets.yml` counts too, where omp
   waits for `on`.
@@ -1046,8 +1051,8 @@ await a.lend({ stock: { description: "How many are left", run: () => 7 } });
 ```
 
 Both also have omp's `RpcClient` names (`setModel` or `set_model`, `getState`,
-`compact`, `switchSession` and so on). The wire beneath is our own, not omp's
-RPC protocol, so omp's clients do not drive it.
+`compact`, `switchSession` and so on). The wire beneath is our own; a program
+written for omp uses `--mode rpc`, below.
 
 Beneath them is `agent chat --json`. It takes `{"say": "..."}` a line and prints
 events: `text`, `thought`, `tool`, `result`, `note`, `question`, `done`. While it
@@ -1078,6 +1083,27 @@ your login can read it:
 `$DEEPSEEK_API_KEY` or `$AGENT_API_KEY` works as well. Only chats with Claude or
 a server can be forked. Codex and omp show their
 answer only when it is finished.
+
+### omp's RPC protocol
+
+`agent chat --mode rpc` and `--mode rpc-ui` speak the protocol of omp's
+`rpc.md`, so a program written for omp can drive this agent: `ready`, protocol 2
+with `rpc_chunk`, prompts and their results, the queue, session and history
+commands, host tools and host URLs, subagents, side questions, `bash`, and the
+`extension_ui_request` dialogs. `--no-ui` refuses what needs leave.
+
+Where it differs from omp, because this agent works differently:
+
+- A fork, `branch` or `navigate_tree` opens a copy of the chat; a chat has one
+  line of entries, numbered `m0`, `m1`, …, and no branch summaries.
+- `steer` goes in while a tool runs; with no tool left it starts the next turn.
+- Under `--no-ui` nothing that needs leave is done. Our approval default is ours,
+  not omp's.
+- `get_state` has no system prompt or tool list, and its counts of tokens are
+  those of the context. Subagents send `subagent_lifecycle` frames only.
+- A goal has no token budget and is not paused. `login` covers the makers' own
+  sign-ins; a key is typed in a terminal. `predict_word` answers nothing. Live
+  voice and dictation frames are not served.
 
 ## Another maker's agent program
 
@@ -1116,7 +1142,8 @@ In your own settings: `modelRoles.default`, `plan`, `smol` (titles) and
 `--resume`/`--session`/`-r` (a number, a name, or six or more letters of one),
 `--session-id`, `--session-dir`, `--no-session`, `--cwd`, `--add-dir`,
 `--max-time`, `--max-cost`, `--warn-cost`, `--approval-mode`, `--auto-approve`,
-`--mode`, `--export`, `--restore`, `--profile`, `--output-schema`.
+`--mode` (`text`, `json`, `rpc`, `rpc-ui`, `acp`), `--no-ui`, `--export`,
+`--restore`, `--profile`, `--output-schema`.
 For one run: `--config FILE` (JSON settings over yours), `--api-key` (only for
 the provider named), `--service-tier`, `--prompt-cache-key`,
 `--system-prompt`, `--system-prompt-template` (`{root}`, `{folder}`, `{system}`,
