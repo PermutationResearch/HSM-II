@@ -5,7 +5,7 @@ namespace agent
 /// It keeps nothing of the chat; whatever must stay it tells us.
 pub const EXT_HOST: str = r#"import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import childProcess, { execFileSync, spawn } from "node:child_process";
 import * as nodeModule from "node:module";
 import { join, basename, dirname } from "node:path";
@@ -266,6 +266,7 @@ const shortcuts = new Map();
 const flags = new Map();
 const providers = new Map();
 const renderers = new Map();
+const presenters = [];
 const backends = new Map();
 const handlers = new Map();
 const events = new Map();
@@ -282,7 +283,7 @@ const registry = () => ({
   commands: [...commands].map(([name, c]) => ({ name, about: c.description ?? "" })),
   shortcuts: [...shortcuts.keys()],
   flags: [...flags.keys()],
-  handlers: [...handlers.keys()],
+  handlers: [...handlers.keys(), ...(presenters.length ? ["transcript_presenter"] : [])],
   linkSchemes: [...linkSchemes.keys()],
   todo: [...backends.keys()],
   providers: [...providers].map(([name, c]) => ({
@@ -679,6 +680,8 @@ const composing = (message) => {
 };
 
 const ui = {
+  // What is printed stays in the terminal's scrollback, so nothing is redrawn.
+  refreshTranscript: () => {},
   composer,
   setEditorText,
   getEditorText: () => typed().text,
@@ -825,8 +828,40 @@ const startLive = ({ sdpOffer, voice, instructions, onPhase, onTranscript, onEnd
     act("live_start", { id, sdpOffer, voice, instructions });
   });
 
+// `ctx.sessionModes`: the chat does the change once the module hands back.
+const sessionModes = {
+  getState: () => ({ ...state().modes, goalObjective: state().goal || undefined }),
+  set: async (request) => {
+    const { mode, action } = request ?? {};
+    const refuse = (code, message) => ({ ok: false, code, message, state: sessionModes.getState() });
+    if (!state().modeControl) return refuse("disabled", "extensionHandlers.modeControl is off");
+    if ((mode === "plan" && !state().planOn) || (mode === "goal" && !state().goalOn))
+      return refuse("disabled", `${mode}.enabled is off`);
+    const known =
+      ["plan", "vibe", "goal", "loop"].includes(mode) &&
+      (action === "enter" || action === (mode === "goal" ? "drop" : "exit"));
+    const lacks =
+      action === "enter" &&
+      ((mode === "goal" && !request.objective) || (mode === "loop" && !request.prompt));
+    if (!known || lacks || request.condition || request.tokenBudget)
+      return refuse("invalid_request", "not a transition this program can make");
+    const next = action === "enter" ? "active" : "inactive";
+    const now = state();
+    const changed = now.modes[mode] !== next || (mode === "goal" && action === "enter");
+    if (changed) {
+      now.modes[mode] = next;
+      writeFileSync(join(hello.desk, "ext-state.json"), JSON.stringify(now));
+      act("later", { what: "mode", text: JSON.stringify(request) });
+    }
+    return { ok: true, changed };
+  },
+};
+
 const context = (who, signal) => ({
   ui,
+  get sessionModes() {
+    return state().screen ? sessionModes : undefined;
+  },
   get startLive() {
     return state().screen ? startLive : undefined;
   },
@@ -989,6 +1024,17 @@ const api = (who) => {
         throw new Error("a tool needs a name and execute");
       tools.set(def.name, { def, who });
       changed();
+    },
+    registerTranscriptPresenter: (present) => {
+      if (typeof present !== "function") throw new Error("a transcript presenter is a function");
+      const entry = { present, who, failed: false };
+      presenters.push(entry);
+      changed();
+      return () => {
+        const at = presenters.indexOf(entry);
+        if (at >= 0) presenters.splice(at, 1);
+        changed();
+      };
     },
     registerCommand: (name, def) => {
       commands.set(name, { ...def, who });
@@ -1260,7 +1306,7 @@ const dispatch = async (name, event, ctxSignal) => {
     let r;
     try {
       const signal = event.signal ?? ctxSignal;
-      r = await within(fn({ type: name, ...event, signal }, context(who, signal)), name === "session_shutdown" ? 2000 : name === "link_activate" ? 600000 : BUDGET);
+      r = await within(fn({ type: name, ...event, signal }, context(who, signal)), name === "session_shutdown" ? 2000 : name === "link_activate" ? 600000 : name === "tool_call" ? (hello.toolCallMs ?? BUDGET) : BUDGET);
     } catch (error) {
       report(who, `its ${name} handler`, error);
       // A guard that breaks must not let the call through.
@@ -1429,6 +1475,27 @@ const stream = async ({ id, provider, model, context: given }, signal) => {
   };
 };
 
+// The first presenter that answers for a block says how it is drawn.
+const spanned = (x) =>
+  String(Array.isArray(x) ? x.map((s) => s?.text ?? s ?? "").join("") : (x?.text ?? x ?? ""));
+const present = (block) => {
+  for (const entry of presenters) {
+    try {
+      const got = entry.present(block);
+      if (got === undefined) continue;
+      if (got === "full" || got === "compact" || got === "hidden") return { mode: got };
+      if (got?.compact)
+        return { mode: "compact", label: spanned(got.compact.label), rows: (got.compact.rows ?? []).map(spanned) };
+      throw new Error("a transcript presenter answered something it cannot");
+    } catch (error) {
+      if (!entry.failed) ui.notify(`transcript_presenter: ${error.message}`, "error");
+      entry.failed = true;
+      return { mode: "full" };
+    }
+  }
+  return {};
+};
+
 const work = async (message, signal) => {
   switch (message.type) {
     case "load":
@@ -1461,6 +1528,8 @@ const work = async (message, signal) => {
       return todo(message);
     case "composer":
       return composing(message);
+    case "present":
+      return present(message.block);
     case "stream":
       return stream(message, signal);
   }

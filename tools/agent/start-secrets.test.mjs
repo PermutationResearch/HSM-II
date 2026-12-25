@@ -32,9 +32,12 @@ test("agent secrets keeps a value that only the tools get", async (t) => {
   assert.notEqual(secrets(l, "short\n", "add", "tiny", "--stdin").status, 0);
   assert.notEqual(secrets(l, `${VALUE}\n`, "add", "lock-1", "--stdin").status, 0);
   assert.equal(secrets(l, "", "list").stdout, "db\n");
-  const vault = join(l.env.HOME, ".local/share/agent/secrets");
-  const [kept] = readdirSync(vault).filter((name) => name.startsWith("agent-secret-"));
-  assert.equal(statSync(join(vault, kept)).mode & 0o777, 0o600);
+  // A Mac has its keychain (here a stand-in), Linux a file nobody else may read.
+  if (process.platform === "linux") {
+    const vault = join(l.env.HOME, ".local/share/agent/secrets");
+    const [kept] = readdirSync(vault).filter((name) => name.startsWith("agent-secret-"));
+    assert.equal(statSync(join(vault, kept)).mode & 0o777, 0o600);
+  }
 
   const r = await l.pipe(`use @s:db, or ${VALUE}\n`);
   assert.equal(l.asked.length, 2, r.out + r.err);

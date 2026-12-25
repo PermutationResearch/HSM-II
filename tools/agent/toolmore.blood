@@ -34,6 +34,7 @@ pub fn Shop.tool_todo(s: Shop, input: str) -> str needs { Machine } fails { Fail
     if op == "view" { return tool_todo_shown(t) }
     match op {
         "init" => {
+            if !t.items.is_empty() { s.keep_file("replanned", "")? }
             t = Steps { items: [] }
             let phases: Vec<str> = []
             for p in a.list {

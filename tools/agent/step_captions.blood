@@ -1,0 +1,18 @@
+namespace agent
+
+// `display.stepSummaries`: a line in plain words under each step that called
+// tools, written by the tiny or smol role's model.
+
+pub fn Mind.caption_step(m: Mind, root: str, said: str, called: Vec<(str, str)>, answers: Vec<str>, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    if !knob_on(root, "display", "stepSummaries", false) { return }
+    let steps = std.text.join([ "${c.0} ${clip(c.1, 300)}" for c in called ], "\n")
+    let got = std.text.join([ clip(a, 600) for a in answers ], "\n")
+    let set = settings(root, "")?
+    let mind = m.clone()
+    let tiny = set.role("tiny")
+    let model: str = if tiny.is_empty() { set.role("smol") } else { tiny }
+    if !model.is_empty() { mind.model = model }
+    let quiet = v.hushed()
+    let asked = try mind.aside_answer([], "In at most twelve words of plain English, say what this step of a coding agent did. Answer with the caption only.\n\n${clip(said, 600)}\n\nCalls:\n$steps\n\nResults:\n$got", mut quiet)
+    if asked is .Ok(line) && !std.text.trim(line).is_empty() { v.rest()?; v.say("${DIM}◇ ${plain(one_line(std.text.trim(line), 160))}$OFF\n")? }
+}

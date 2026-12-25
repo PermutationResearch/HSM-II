@@ -61,7 +61,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     s.drop_launched()
     if s.may_launch_early() { me.early = .Some(s.clone()) }
     if me.how.room.on && me.used() > me.room && !me.promote(v)? { me.make_room(s, mut messages, mut v)? }
-    if shorten(mut messages) { me.save_talk(messages)? }
+    if shorten(mut messages, me.room) { me.save_talk(messages)? }
     if me.changed_orders(messages) is .Some(note) {
         append(kept, "$note\n")?
         messages.push(note)
@@ -70,6 +70,8 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         append(kept, "$note\n")?
         messages.push(note)
     }
+    let mounts = s.tool_command_news(far)
+    if !mounts.is_empty() { v.say("$DIM$mounts$OFF\n")? }
     me.watch = me.ripe_rules(m.watch)
     let late_note: str = ""
     // A handoff that waits asks for its own list.
@@ -82,6 +84,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     let tools: str = intent_offered(tracing, "${s.functions(far)}${context_offer(s)}")
     let turning = Turning {}
     let reminded = false
+    let nudged = false
     let total = Usage {}
     let retried = false
     let rounds = Rounds {}
@@ -99,12 +102,13 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         if budget_note(if me.how.unannounced { 0 } else { me.how.soft }, round) is .Some(note) { messages.push("{\"role\":\"user\",\"content\":${std.json.encode(note)}}"); append(kept, "${messages[messages.len() - 1]}\n")? }
         // Not between a question and its first answer: that is kept as one.
         if unsaved.is_empty() { me.within()? }
-        if shorten(mut messages) && unsaved.is_empty() { me.save_talk(messages)? }
+        if shorten(mut messages, me.room) && unsaved.is_empty() { me.save_talk(messages)? }
         v.tick()?
         me.probe(mut probe, messages)
-        if Addons.on() { tools = intent_offered(tracing, "${s.functions(far)}${context_offer(s)}") }
+        if knob_on(s.root, "context", "apply_tool_changes_immediately", false) { tools = intent_offered(tracing, "${s.functions(far)}${context_offer(s)}") }
         let _ = ext_emit(m.desk, "turn_start", "{}")?
-        let (going, offered) = me.as_begun(mut messages, tools)
+        let (as_said, offered) = me.as_begun(mut messages, tools)
+        let going = me.drawn_prompt(s.root, mut as_said)
         let got = if ext_hears(m.desk, "context") {
             let all: Vec<str> = [std.json.encode(x) for x in going]
             let r = ext_emit(m.desk, "context", "{\"messages\":[${std.text.join(all, ",")}]}")?
@@ -228,6 +232,16 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             for x in std.text.lines(pair) { messages.push(x.clone()) }
             continue
         }
+        // It ended with nothing to read: `features.unexpected_stop_detection`
+        // has it go on, once.
+        if !a.halted && a.whole && a.calls.is_empty() && a.said.is_empty() && !nudged && one_of(["on", "smart"], settings(s.root, "")?.word("", "features", "unexpected_stop_detection", "off")) {
+            nudged = true
+            let pair = "{\"role\":\"assistant\",\"content\":\"[stopped]\"$thought${a.native}}\n{\"role\":\"user\",\"content\":\"[You ended without an answer that can be read. Go on, or say what you did.]\"}"
+            append(kept, "$unsaved$pair\n")?
+            unsaved = ""
+            for x in std.text.lines(pair) { messages.push(x.clone()) }
+            continue
+        }
         if a.halted || a.calls.is_empty() {
             let _ = ext_emit(m.desk, "turn_end", "{}")?
             let said = if a.said.is_empty() { "[stopped]" } else { a.said.clone() }
@@ -253,6 +267,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             if !Halt.asked() {
                 let (asked_with, why) = intent_taken(tracing, c.function.arguments)
                 if !why.is_empty() { v.say("$DIM${plain(why)}$OFF\n")? }
+                v.presented(me.desk, s.root, c.id, c.function.name, asked_with, .None)?
                 v.call(c.function.name, asked_with)?
                 let sound = try std.json.Value.parse(c.function.arguments)
                 text = "Failed: the arguments are not JSON"
@@ -262,10 +277,15 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
                     let went = if c.function.name == "context" && s.may_use("context") && !s.switched_off().contains("context") { try turning.hear(c.function.arguments) } else if (c.function.name == "checkpoint" || c.function.name == "rewind") && knob_on(s.root, "checkpoint", "enabled", false) && s.may_use("context") { try turning.hear_checkpoint(c.function.name, c.function.arguments) } else { try s.act(c.id, c.function.name, c.function.arguments, mut far) }
                     text = match went { .Ok(t) => t.clone(), .Err(e) => "Failed: ${e.why}" }
                 }
+                v.presented(me.desk, s.root, c.id, c.function.name, asked_with, .Some(text.clone()))?
                 v.result(c.function.name, text)?
             }
             if !me.sees { text = s.described(text) }
-            answers.push(tool_message(c.id, text, me.sees, mut pictures))
+            let drawn: Option<str> = if me.sees && me.how.room.pictured_results { result_picture(c.function.name, text) } else { .None }
+            if drawn is .Some(picture) {
+                pictures.push(picture.clone())
+                answers.push(tool_message(c.id, "[the output is drawn in the picture that follows]", me.sees, mut pictures))
+            } else { answers.push(tool_message(c.id, text, me.sees, mut pictures)) }
             if !me.editor.is_empty() && one_of(["edit", "write", "apply_patch"], c.function.name) { me.model = me.editor.clone() }
         }
         // Together, since a request without its answers cannot be sent again.
@@ -297,6 +317,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             more.push("{\"role\":\"user\",\"content\":${std.json.encode(line)}}")
         }
         let called: Vec<(str, str)> = [(c.function.name.clone(), c.function.arguments.clone()) for c in a.calls]
+        me.caption_step(s.root, a.said, called, answers, mut v)?
         if listed.after(me.how.upkeep, called, s.open_steps()) is .Some(note) { more.push("{\"role\":\"user\",\"content\":${std.json.encode(note)}}") }
         if rounds.heard(me.how.circles, called) is .Some(steer) {
             v.rest()?

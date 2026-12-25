@@ -19,7 +19,7 @@ pub fn vault_name() -> str needs { std.sys.Env } { if in_files() { secrets_folde
 
 /// A secret, or nothing.
 pub fn secret_get(service: str, account: str) -> str needs { Machine } {
-    if in_files() { return std.text.trim(std.sys.Fs.read_text(secret_file(service, account)) ?? "") }
+    if in_files() { return start_unseal(std.text.trim(std.sys.Fs.read_text(secret_file(service, account)) ?? "")) }
     let cmd = keychain()
     for a in ["find-generic-password", "-s", service.clone(), "-a", account.clone(), "-w"] { std.sys.arg(mut cmd, a) }
     let got: Option<std.sys.Output> = try std.sys.Process.run(cmd)
@@ -72,7 +72,8 @@ pub fn secret_if(stored: Option<Vec<str>>, service: str, account: str) -> str ne
 /// Goes in as input: no list of running programs shows it.
 pub fn secret_put(service: str, account: str, text: str) needs { Machine } fails { Failed } {
     if in_files() {
-        try { write_secret(secret_file(service, account), std.bytes.of_str(text))? } catch { std.sys.IoError { kind, path } => fail Failed { why: "cannot store it in $path: ${kind.message()}" } }
+        let kept = start_seal(text, std.sys.Fs.read_text(secret_file(service, account)) ?? "")?
+        try { write_secret(secret_file(service, account), std.bytes.of_str(kept))? } catch { std.sys.IoError { kind, path } => fail Failed { why: "cannot store it in $path: ${kind.message()}" } }
         return
     }
     let cmd = keychain()
@@ -155,7 +156,8 @@ pub fn text_paster() -> std.sys.Command needs { std.sys.Env } {
 }
 
 /// Writes the picture on the clipboard to `path` and says `ok`.
-pub fn paster(path: str) -> std.sys.Command {
+pub fn paster(path: str) -> std.sys.Command needs { std.sys.Env } {
+    if std.sys.Env.var("PICTURE_PASTE_BIN") is .Some(p) { let cmd = std.sys.command(p); std.sys.arg(mut cmd, path.clone()); return cmd }
     if std.os.linux() {
         let cmd = std.sys.command("/bin/sh")
         for a in ["-c", "if [ -n \"$$WAYLAND_DISPLAY\" ]; then wl-paste -t image/png; else xclip -selection clipboard -t image/png -o; fi > \"$$1\" 2>/dev/null && [ -s \"$$1\" ] && echo ok", "paste", path.clone()] { std.sys.arg(mut cmd, a) }
@@ -191,7 +193,9 @@ priv fn to_jpeg(from: str, to: str) -> Vec<str> {
     if std.os.linux() {
         return ["/bin/sh", "-c", "m=$$(command -v magick || command -v convert) || { echo 'install ImageMagick to read pictures'; exit 1; }; exec \"$$m\" \"$$1[0]\" -auto-orient -background white -flatten -resize '1568x1568>' -quality 85 \"jpeg:$$2\"", "picture", from.clone(), to.clone()]
     }
-    ["/usr/bin/sips", "-s", "format", "jpeg", "-s", "formatOptions", "85", "-Z", "1568", from.clone(), "--out", to.clone()]
+    // `-Z` alone would also make a small picture larger.
+    let script: str = "m=$$(/usr/bin/sips -g pixelWidth -g pixelHeight \"$$1\" | awk '/pixel/ && $$2 > m { m = $$2 + 0 } END { print m + 0 }'); f=$$1; o=$$2; shift 2; [ \"$$m\" -gt 1568 ] && set -- -Z 1568; exec /usr/bin/sips -s format jpeg -s formatOptions 85 \"$$@\" \"$$f\" --out \"$$o\""
+    ["/bin/sh", "-c", script, "picture", from.clone(), to.clone()]
 }
 
 /// Prints the text of a PDF, with the number of each page.

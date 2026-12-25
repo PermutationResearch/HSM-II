@@ -426,6 +426,93 @@ test("a Hindsight server is asked and told, with the project's tag", async (t) =
   assert.match(back.out, /x: Doors/);
 });
 
+test("the names of a Hindsight bank, what it is told of itself, and what is written down", async (t) => {
+  const h = await far(t, ({ method, path }) =>
+    path.endsWith("/mental-models") && method === "GET"
+      ? { items: [{ id: "x", name: "Doors", content: "door ".repeat(400) }] }
+      : {},
+  );
+  const l = await mind(
+    t,
+    {
+      memory: { kind: "hindsight" },
+      hindsight: {
+        server: h.url,
+        every: 1,
+        bank_prefix: "team",
+        retain_context: "workshop",
+        retain_mission: "keep colours",
+        auto_seed: true,
+        model_chars: 600,
+        debug: true,
+      },
+    },
+    calling([]),
+  );
+  const r = await l.pipe("which door?\n");
+  assert.equal(r.code, 0, r.err);
+  const system = l.chats()[0].body.messages[0].content;
+  assert.match(system, /## Doors/);
+  assert.ok(system.length - system.indexOf("## Doors") < 900, "the models are cut short");
+  const kept = () => h.asked.find((x) => x.method === "POST" && x.path.endsWith("/memories"));
+  await until(kept, "the server to be told");
+  assert.equal(kept().path, "/v1/default/banks/team-agent/memories");
+  assert.equal(kept().body.items[0].context, "workshop");
+  assert.equal(h.asked.find((x) => x.method === "PUT").body.retain_mission, "keep colours");
+  await until(
+    () => h.asked.some((x) => x.method === "POST" && x.path.endsWith("/mental-models")),
+    "the models to be made",
+  );
+  const log = readFileSync(join(l.root, "state", "shared", "memory", "hindsight.log"), "utf8");
+  assert.match(log, /POST \/memories/);
+});
+
+test("how Hindsight is searched and told follows its settings", async (t) => {
+  const h = await far(t, ({ path }) =>
+    path.endsWith("/recall") ? { results: [{ text: "Use the green door" }] } : {},
+  );
+  const hindsight = {
+    server: h.url,
+    bank: "yard",
+    scope: "project",
+    mission: "doors",
+    budget: "high",
+    tokens: 333,
+    types: ["opinion"],
+    every: 2,
+    keep: "last-turn",
+    overlap: 0,
+    turns: 2,
+    longest: 40,
+  };
+  const l = await mind(t, { memory: { kind: "hindsight" }, hindsight }, calling([]));
+  await l.pipe("first door\nsecond door\n");
+  const told = () => h.asked.filter((x) => x.method === "POST" && x.path.endsWith("/memories"));
+  await until(() => told().length >= 1, "the server to be told");
+  const recall = h.asked.find((x) => x.path.endsWith("/recall"));
+  assert.equal(recall.path, "/v1/default/banks/yard-src/memories/recall");
+  assert.deepEqual(
+    [recall.body.budget, recall.body.max_tokens, recall.body.types, recall.body.tags],
+    ["high", 333, ["opinion"], undefined],
+  );
+  assert.ok(recall.body.query.length <= 40);
+  assert.equal(h.asked.find((x) => x.method === "PUT").body.mission, "doors");
+  assert.match(told()[0].body.items[0].content, /first door[^]*second door/);
+  assert.match(told()[0].body.items[0].document_id, /-2$/);
+
+  const quiet = await mind(
+    t,
+    {
+      memory: { kind: "hindsight" },
+      hindsight: { server: h.url, bank: "hush", every: 1, auto_recall: false, auto_retain: false },
+    },
+    calling([]),
+  );
+  await quiet.pipe("a door\n");
+  assert.ok(!h.asked.some((x) => x.path.includes("/hush/") && x.path.endsWith("/recall")));
+  assert.ok(!h.asked.some((x) => x.path.includes("/hush/") && x.path.endsWith("/memories")));
+});
+
 /** Makes a chat look as old as so many hours. */
 const age = (l, name, hours) => {
   const when = Date.now() / 1000 - hours * 3600;
@@ -481,6 +568,69 @@ test("a digest reads the chats that rest, once, and new chats begin with it", as
   const yes = await l.pipe("/memory sync\n/memory clear yes\n");
   assert.match(yes.out, /the memory is written from/);
   assert.match(yes.out, /forgotten; the facts are now in/);
+});
+
+test("which chats a digest reads, how much of them, and how much is told", async (t) => {
+  let bad = true;
+  const reader = (system, question) => {
+    if (system.startsWith("You read a finished talk"))
+      return `Building\n\n- ${/door \d/u.exec(question)}`;
+    if (!system.startsWith("You keep the long memory")) return undefined;
+    return bad
+      ? "sorry"
+      : JSON.stringify({ memory: "# All", summary: "Sixteen bytes on, then more." });
+  };
+  for (const [scan, read] of [
+    [6, ["door 5", "hello"]],
+    [3, ["hello"]],
+  ]) {
+    bad = true;
+    const digest = { rest_hours: 3, most_days: 3, scan, most_chats: 2, chat_tokens: 20 };
+    const l = await mind(
+      t,
+      {
+        memory: { kind: "digest" },
+        digest: { ...digest, most_notes: 1, summary_tokens: 4, write_retry_seconds: 0 },
+      },
+      reader,
+    );
+    for (let k = 1; k <= 6; k += 1) await l.pipe(`door ${k} ${"long ".repeat(100)}end\n`);
+    // One is too old, one not at rest even by the others' measure.
+    l.state()
+      .sort()
+      .forEach((n, k) => age(l, n, k === 5 ? 200 : 2));
+    const reads = () =>
+      l.asked.filter((a) => /You read a finished/u.test(a.body.messages[0].content));
+    await l.pipe("hello\n");
+    assert.equal(reads().length, 0, "none has rested for three hours");
+    await l.pipe("/memory sync\n");
+    const talks = reads().map((a) => a.body.messages[1].content);
+    assert.deepEqual(talks.map((x) => /door \d|hello/u.exec(x)[0]).sort(), read);
+    assert.ok(talks.every((x) => x.length < 200));
+    const writes = l.asked.filter((a) =>
+      /You keep the long memory/u.test(a.body.messages[0].content),
+    );
+    assert.equal(writes[0].body.messages[1].content.match(/^## /gmu).length, 1);
+    bad = false;
+    await l.pipe("/memory sync\n");
+    await l.pipe("again\n");
+    const system = l.chats().at(-1).body.messages[0].content;
+    assert.match(system, /Sixteen bytes on/);
+    assert.ok(!system.includes("then more"));
+  }
+});
+
+test("a bank's name and folder, how much it tells and whether it keeps talk", async (t) => {
+  const bank = { scope: "all", name: "yard", most: 1, tokens: 500, auto_retain: false, every: 1 };
+  const l = await mind(t, { memory: { kind: "bank" } });
+  const folder = join(l.root, "elsewhere");
+  l.set({ memory: { kind: "bank" }, bank: { ...bank, folder } });
+  await l.pipe("/memory add Green doors open inward\n/memory add Green doors have brass knobs\n");
+  assert.ok(existsSync(join(folder, "yard.db")), readdirSync(folder).join());
+  await l.pipe("how do the green doors open?\nand then?\n");
+  assert.equal(l.first(0).match(/Green doors/gu).length, 1, l.first(0));
+  const count = execFileSync("sqlite3", [join(folder, "yard.db"), "SELECT count(*) FROM memo"]);
+  assert.equal(count.toString().trim(), "2", "no talk was kept");
 });
 
 test("decisions are heard in what the person says and worked into three files", async (t) => {

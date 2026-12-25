@@ -81,7 +81,7 @@ priv fn receive(socket: i32) -> i32 needs { Disk, Passing } fails { Refused, std
 }
 
 /// Has `fusermount3` mount at `dir`, and gives the descriptor to serve.
-pub fn mount_fuse(dir: str, what: str, read_only: bool) -> std.os.Fd needs { Disk } fails { Refused, std.sys.IoError } {
+pub fn mount_fuse(dir: str, what: str, read_only: bool, more: str) -> std.os.Fd needs { Disk } fails { Refused, std.sys.IoError } {
     let (a, b) = std.sys.Unix.pair()?
     let mine = std.os.into_raw(move a)
     defer std.sys.Net.close_quiet(std.os.from_raw(mine))
@@ -93,7 +93,7 @@ pub fn mount_fuse(dir: str, what: str, read_only: bool) -> std.os.Fd needs { Dis
     let fd = match passed { .Ok(n) => n, .Err(e) => fail Refused { why: "cannot pass a socket on: ${e.message()}" } }
     // `env` sets the one variable it needs to find our socket.
     let cmd = std.sys.command("env")
-    let options = "${if read_only { "ro" } else { "rw" }},nosuid,nodev,default_permissions,subtype=checkout,fsname=127.0.0.1:/$what"
+    let options = "${if read_only { "ro" } else { "rw" }},nosuid,nodev,default_permissions,subtype=checkout,fsname=127.0.0.1:/$what$more"
     for x in ["_FUSE_COMMFD=$fd", "fusermount3", "-o", options.clone(), "--", dir.clone()] { std.sys.arg(mut cmd, x) }
     cmd.stderr = .Capture
     let done = try std.sys.Process.run_status(cmd)
@@ -151,6 +151,7 @@ pub struct Fused {
     /// Another machine's mount: `dev` is then a connection that carries what
     /// its kernel asks, and `inbox` what has come of the next request.
     pub remote: bool = false
+    pub fsync: bool = false
     pub inbox: std.bytes.Bytes
     /// Whose the files are shown to be, where they are mounted.
     pub uid: u32
@@ -170,9 +171,10 @@ priv fn Fused.attr(mut f: Fused, path: str, n: Node, mut out: std.bytes.Bytes) n
     add32(mut out, (at % 1_000_000_000).to_u32())
     add32(mut out, (at % 1_000_000_000).to_u32())
     add32(mut out, (changed % 1_000_000_000).to_u32())
-    let kind: u32 = if n.kind == DIR { 0o040000 } else if n.kind == LINK { 0o120000 } else { 0o100000 }
+    let kind: u32 = if n.kind == DIR { 0o040000 } else if n.kind == LINK { 0o120000 } else if n.kind == FIFO { 0o010000 } else if n.kind == SOCK { 0o140000 } else { 0o100000 }
     add32(mut out, kind + n.mode)
-    add32(mut out, if n.kind == DIR { 2 } else { 1 })
+    let id = f.x.node_id(path)
+    add32(mut out, if n.kind == DIR { 2 } else { f.x.links(id) })
     add32(mut out, f.uid)
     add32(mut out, f.gid)
     add32(mut out, 0)
@@ -258,12 +260,20 @@ priv fn Fused.act(mut f: Fused, mut cache: Cache, opcode: u32, path: str, body: 
             let made = make(mut f.x, path, name.0, LINK, 493, target, true)?
             return f.entry(made, mut out)
         },
-        // MKNOD, of plain files only
+        // MKNOD, of files, pipes and sockets; devices are refused
         8 => {
             let mode = word32(body, 0)
-            if mode / 4096 != 8 { return EINVAL }
-            let made = make(mut f.x, path, name_at(body, 16).0, FILE, mode % 4096, "", true)?
+            let kind: u32 = if mode / 4096 == 8 { FILE } else if mode / 4096 == 1 { FIFO } else if mode / 4096 == 12 { SOCK } else { return EINVAL }
+            let made = make(mut f.x, path, name_at(body, 16).0, kind, mode % 4096, "", true)?
             return f.entry(made, mut out)
+        },
+        // LINK
+        13 => {
+            let from = f.path_of(word64(body, 0)) ?? return ENOENT
+            let name = name_at(body, 8).0
+            if !plain(name) { return EINVAL }
+            f.x.link(from, join(path, name), mut cache)?
+            return f.entry(join(path, name), mut out)
         },
         // MKDIR
         9 => {
@@ -329,8 +339,10 @@ priv fn Fused.act(mut f: Fused, mut cache: Cache, opcode: u32, path: str, body: 
             add32(mut out, 4096)
             for _ in 0..7 { add32(mut out, 0) }
         },
-        // RELEASE, FSYNC, FSYNCDIR: all is on disk already
-        18 | 20 | 30 => {},
+        // FSYNC: written already, but perhaps not on the disk yet.
+        20 => if f.fsync && f.x.find(path) is .Some(n) && n.kind == FILE && !n.disk.is_empty() { sync_disk(n.disk)? },
+        // RELEASE, FSYNCDIR
+        18 | 30 => {},
         // OPENDIR
         27 => {
             f.next += 1
@@ -351,7 +363,7 @@ priv fn Fused.act(mut f: Fused, mut cache: Cache, opcode: u32, path: str, body: 
                 let size = 24 + (name.len() + 7) / 8 * 8
                 if out.len() + size > most { break }
                 k += 1
-                let kind: u32 = match f.x.find(child) { .Some(n) => if n.kind == DIR { 4 } else if n.kind == LINK { 10 } else { 8 }, .None => 0 }
+                let kind: u32 = match f.x.find(child) { .Some(n) => if n.kind == DIR { 4 } else if n.kind == LINK { 10 } else if n.kind == FIFO { 1 } else if n.kind == SOCK { 12 } else { 8 }, .None => 0 }
                 add64(mut out, f.x.node_id(child))
                 add64(mut out, k)
                 add32(mut out, name.len().to_u32())
@@ -496,7 +508,7 @@ pub fn fuse_relay(at: str, what: str, ticket: str, dir: str, read_only: bool) ne
     defer std.sys.Net.close_quiet(move server)
     std.sys.Net.send(server, "FUSE $what $ticket ${Mac.getuid()} ${Mac.getgid()}\n")?
     if answer_line(server)? != "ok" { fail Refused { why: "the server did not take the ticket", exit: 1 } }
-    let dev = mount_fuse(dir, what, read_only)?
+    let dev = mount_fuse(dir, what, read_only, ",noatime")?
     defer std.sys.Fs.close_quiet(move dev)
     say("mounted")?
     // Sending never waits, so that the server can always send to us.

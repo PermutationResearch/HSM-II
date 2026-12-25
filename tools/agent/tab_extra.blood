@@ -80,6 +80,17 @@ priv fn pictured(mut c: Cdp, how: str, full: bool) -> str needs { Machine } fail
     data
 }
 
+/// The picture at another size, drawn in a blank tab.
+pub fn resampled(mut c: Cdp, data: str, kind: str, wide: u64, high: u64) -> str needs { Machine } fails { Failed } {
+    let driven = c.tab.clone()
+    let own = text_at(c.ask("Target.createTarget", "{\"url\":\"about:blank\",\"background\":true}")?, "targetId")
+    c.attach(own)?
+    let went = try value_of(mut c, "new Promise(done => { const i = new Image(); i.onload = () => { const c = document.createElement('canvas'); c.width = $wide; c.height = $high; c.getContext('2d').drawImage(i, 0, 0, $wide, $high); done(c.toDataURL('image/$kind', 0.8).split(',')[1]) }; i.src = 'data:image/$kind;base64,$data' })", 60)
+    c.tab = driven
+    let _ = c.ask("Target.closeTarget", "{\"targetId\":${std.json.encode(own)}}")?
+    went?.as_str() ?? fail Failed { why: "the picture could not be made smaller" }
+}
+
 /// Compares in a blank tab, which the page compared cannot touch.
 priv fn compared(mut c: Cdp, before: str, after: str, level: u64) -> std.json.Value needs { Machine } fails { Failed } {
     let driven = c.tab.clone()
@@ -264,7 +275,14 @@ pub fn Shop.extra_tab(s: Shop, mut c: Cdp, a: Act, seconds: u64) -> str needs { 
             c.listen(200)?
             "scrolled"
         },
-        "devices" => "iphone: 390x844 at 3\npixel: 412x915 at 2.625\nipad: 820x1180 at 2\ndesktop: 1920x1080 at 1",
+        "devices" => {
+            let out = "iphone: 390x844 at 3\npixel: 412x915 at 2.625\ndesktop: 1920x1080 at 1\n"
+            for line in std.text.lines(DEVICES) {
+                let part = std.text.split(line, "|")
+                if part.len() == 6 { out.push("${part[0]}: ${part[1]}x${part[2]} at ${part[3]}\n") }
+            }
+            "${out}Any of them turned over is `NAME landscape`."
+        },
         "extract" => {
             let format = if a.format.is_empty() { "markdown" } else { a.format }
             if format != "markdown" && format != "text" { fail Failed { why: "format is markdown or text" } }

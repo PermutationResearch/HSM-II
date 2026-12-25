@@ -139,6 +139,9 @@ priv fn live_begin(set: Settings, name: str, desk: str, root: str, owner: i32, o
     let ws = start_dial(url, road, heads, desk)?
     let sock = ws.sock
     defer shut(sock)
+    // The machine stays awake for the whole call, listening and between turns.
+    let awake = start_awake_at(set.word("", "live", "sleepPrevention", "off"))
+    defer start_asleep(awake)
     live_on(ws, set, name, desk, root, owner, peer)?
 }
 
@@ -180,7 +183,7 @@ priv fn live_on(move ws: Ws, set: Settings, name: str, desk: str, root: str, own
         let o = OutLoud { set: set.clone(), name: name.clone(), desk: desk.clone(), last: std.sys.Clock.wall().ns, peer: .Some(id) }
         return o.peer_run(mut ws, root, owner, peer)?
     }
-    let ear = try std.sys.spawn_io(recorder_at(set, SPEAKING_RATE)?, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })
+    let ear = try std.sys.spawn_io(live_recorder(set, SPEAKING_RATE)?, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })
     match move ear {
         .Err(e) => fail Failed { why: "cannot record: ${e.kind.message()}" },
         .Ok(mic) => {

@@ -141,7 +141,8 @@ test("disabledExtensions, the extensions setting and --no-extensions", async (t)
   writeFileSync(join(l.root, "config", "more.ts"), module("more"));
   settings(l, {
     extensions: [join(l.root, "config", "more.ts")],
-    disabledExtensions: ["extension-module:two"],
+    disabledExtensions: ["extension-module:two", "extension-module:one"],
+    enabledExtensions: ["extension-module:one"],
   });
   const r = await l.type([["› ", String.fromCharCode(4)]]);
   const loaded = (name) => existsSync(join(l.root, `loaded-${name}`));
@@ -245,7 +246,11 @@ test("token, rate and cache segments, and the arrows of a Nerd font", async (t) 
   const l = await lab(t, [{ say: "answer" }]);
   settings(l, {
     symbolPreset: "nerd",
-    statusLine: { leftSegments: ["token_in", "token_out", "cache_read", "cache_hit"], rightSegments: [], separator: "powerline" },
+    statusLine: {
+      leftSegments: ["token_in", "token_out", "cache_read", "cache_hit"],
+      rightSegments: [],
+      separator: "powerline",
+    },
   });
   const r = await l.type([
     ["› ", "hi" + String.fromCharCode(13)],
@@ -253,4 +258,15 @@ test("token, rate and cache segments, and the arrows of a Nerd font", async (t) 
     ["cached", String.fromCharCode(4)],
   ]);
   assert.ok(r.out.includes("in 100  out 7  cached 60  60% cached"), r.err + r.out);
+});
+
+test("tui.input.copy bound to a key copies the line to the clipboard", async (t) => {
+  const l = await lab(t, []);
+  settings(l, {}, "tui.input.copy: Alt+U\n");
+  const r = await l.type([
+    ["› ", "take this\x1bu"],
+    ["copied 9 characters", "\x15\x04"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.ok(r.out.includes(`\x1b]52;c;${Buffer.from("take this").toString("base64")}\x07`));
 });

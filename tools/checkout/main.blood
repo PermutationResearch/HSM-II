@@ -1,7 +1,23 @@
 namespace checkout
 
 @derive(std.Json)
-pub struct Listed { name: str, path: str, source: str, created: str, dirty: bool }
+pub struct Listed {
+    name: str
+    path: str
+    source: str
+    created: str
+    dirty: bool
+    id: str
+    /// The capture it was opened on, which `new --base` takes.
+    base: str
+    touched: str
+    session: str
+    /// When it is removed for being applied; empty for never.
+    purge: str
+}
+
+@derive(std.Json)
+priv struct ListedSnap { id: u64, label: str, tree: str, commit: str, created: str, dependent_checkouts: Vec<str>, dependent_snapshots: Vec<u64> }
 
 @derive(std.Json)
 pub struct Named { pub path: str, pub status: str }
@@ -18,16 +34,27 @@ pub fn lines_of(changes: Vec<Change>) -> str { std.text.join(["${c.kind}\t${c.pa
 /// From about here a mounted checkout is the slower one to read through.
 priv const MANY_FILES: u64 = 5000
 
-priv fn listed(r: Record, dirty: bool) -> Listed { Listed { name: r.name.clone(), path: r.path.clone(), source: r.source.clone(), created: r.created.clone(), dirty } }
+priv fn Places.listed(p: Places, r: Record, dirty: bool) -> Listed needs { Disk } fails { Refused } {
+    let after = stale_delay()?
+    let purge = match r.stale { .Some(mark) if after > 0 => stamp(mark.at + after), _ => "" }
+    Listed { name: r.name.clone(), path: r.path.clone(), source: r.source.clone(), created: r.created.clone(), dirty, id: r.ident(), base: r.origin.clone(), touched: stamp(p.touched(r)?), session: r.session.clone(), purge }
+}
 
-priv fn list_snaps(snaps: Vec<Snap>, json: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    if json { say("{\"snapshots\":${std.json.encode(snaps)}}")? } else { for s in snaps { say("${s.id}  ${s.created}  ${s.label}")? } }
+priv fn Places.list_snaps(p: Places, snaps: Vec<Snap>, json: bool) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    if !json { for s in snaps { say("${s.id}  ${s.created}  ${s.label}")? }; return }
+    let all = p.records()?
+    let out: Vec<ListedSnap> = []
+    for s in snaps {
+        let on = dependents(all, s.id)
+        out.push(ListedSnap { id: s.id, label: s.label.clone(), tree: s.tree.clone(), commit: s.commit.clone(), created: s.created.clone(), dependent_checkouts: on.0.clone(), dependent_snapshots: on.1.clone() })
+    }
+    say("{\"snapshots\":${std.json.encode(out)}}")?
 }
 
 /// Whether this is one of the programs that others leave running.
 priv fn runs_alone(command: Command) -> bool {
     match command {
-        .Serve { action, .. } => action == "run" || action == "keep",
+        .Serve { action, .. } => action == "run" || action == "keep" || action == "guard" || action == "admin",
         .Mesh { action, .. } => action == "run",
         .LinkServe { .. } | .ShareServe { .. } => true,
         .Smb { wanted, .. } => wanted is .Some(_),
@@ -41,6 +68,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         say(if c.json { "{\"version\":\"$VERSION\",\"toolchain\":\"blood 0.0.19\"}" } else { "checkout $VERSION, built with blood 0.0.19" })?
         return 0
     }
+    let color = colored(c.color)?
     if c.command is .Help { verb } {
         let cmd = std.sys.command(program()?)
         if verb is .Some(name) {
@@ -48,11 +76,17 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             std.sys.arg(mut cmd, name.clone())
         }
         std.sys.arg(mut cmd, "--help")
+        if color { std.sys.arg(mut cmd, "--color=always") }
         cmd.stdout = .Inherit
         cmd.stderr = .Inherit
         let done = std.sys.Process.run_status(cmd)?
         return if done.status is .Code(code) && code == 0 { 0 } else { 2 }
     }
+    // These need no places of checkouts.
+    if c.command is .Config { action, words, local, global, show_origin, append } {
+        return config(ConfigAsked { action: action.clone(), words: words.clone(), local, global, show_origin, append }, c.json)?
+    }
+    if c.command is .Completion { shell, .. } { say(completion(shell)?)?; return 0 }
     // Git runs this from inside a server that is waiting for its answer, so it
     // must not ask the server anything.
     if c.command is .LinkPipe { socket, name } { link_pipe(socket, name)?; return 0 }
@@ -74,10 +108,27 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
     // hold delegations of files.
     let asks = !(c.command is .Serve { .. }) && !(c.command is .Ctl { .. })
     defer { if asks { let _ = p.control("flush") } }
+    // Those applied long enough ago go, before anything looks at them.
+    if asks && !(c.command is .Names { .. }) { p.purge_stale()? }
     match c.command {
-        .Version | .Help { .. } => {},
+        .Version | .Help { .. } | .Config { .. } | .Completion { .. } => {},
+        .Source { name } => {
+            let r = match name { .Some(n) => p.record(n)?.clone(), .None => p.holding(".")? }
+            if p.linked(r.source)? is .Some(_) { fail Refused { why: "checkout ${r.name} is one of another machine (${r.source}) and has no local folder", exit: 1 } }
+            say(if c.json { "{\"checkout\":${std.json.encode(r.name)},\"source\":${std.json.encode(r.source)}}" } else { r.source.clone() })?
+        },
+        .Names { kind } => for n in p.names(kind)? { say(n)? },
         .Update { check } => p.update(check)?,
-        .Serve { action, memory, write_memory, listen, allow, proto } => {
+        .Serve { action, memory, write_memory, listen, allow, proto, idle_exit, fsync, atime, allow_other, blob_cache, nfs_io_size, nfs_nointr, nfs_xattrs } => {
+            let given: Vec<(str, str)> = []
+            for (key, on) in [("fsync", fsync), ("atime", atime), ("allow_other", allow_other), ("nfs_nointr", nfs_nointr), ("nfs_xattrs", nfs_xattrs)] {
+                if on { given.push((key.clone(), "true")) }
+            }
+            if idle_exit is .Some(v) { given.push(("idle_exit", v.clone())) }
+            if blob_cache is .Some(v) { given.push(("blob_cache", v.clone())) }
+            if nfs_io_size is .Some(v) { given.push(("nfs_io_size", v.clone())) }
+            if action == "start" || action == "restart" { p.keep_options(given)? }
+            else if action != "run" && !given.is_empty() { fail Refused { why: "these options go with serve start or restart" } }
             if proto is .Some(chosen) { p.default_proto(chosen)? }
             if listen is .Some(at) {
                 if action != "start" && action != "restart" && action != "run" { fail Refused { why: "--listen goes with serve start or restart" } }
@@ -88,6 +139,9 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             if write_memory is .Some(m) { p.write_memory = size_of(m)? }
             return p.serve_command(action, limit, c.json)?
         },
+        .Bench { dir, proto } => p.bench(dir ?? "", proto, c.json)?,
+        .BenchIo { kind, file } => bench_io(kind, file)?,
+        .Tune { project, proto, runs, max_regression } => p.tune(project ?? "", proto, runs, max_regression, c.json)?,
         .Status => { return p.serve_command("status", p.memory, c.json)? },
         .Start => { return p.serve_command("start", p.memory, c.json)? },
         .Stop => { return p.serve_command("stop", p.memory, c.json)? },
@@ -119,32 +173,42 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         .Mesh { action, arg, relay, direct, name, listen } => p.mesh_command(action, arg, relay, direct ?? "", name, listen, c.json)?,
         .Link { host, remote_bin } => p.link(host, remote_bin)?,
         .Unlink { host } => p.unlink(host)?,
-        .New { dir, name, rev, with, from, take, rule, lazy, copy } => {
-            if p.linked(dir)? is .Some(found) {
+        .New { dir, name, rev, with, from, base, take, rule, lazy, copy } => {
+            if base.is_empty() && p.linked(dir)? is .Some(found) {
                 let r = p.open_linked(found.0, found.1, name.clone())?
-                say(if c.json { "{\"checkout\":${std.json.encode(listed(r, false))}}" } else { "${r.name}  <-  ${r.source}\n  ${r.path}" })?
+                say(if c.json { "{\"checkout\":${std.json.encode(p.listed(r, false)?)}}" } else { "${r.name}  <-  ${r.source}\n  ${r.path}" })?
                 return 0
             }
-            let made = p.open_either(Wish { dir: dir.clone(), name: name.clone(), rev: rev.clone(), with: with.clone(), from, take: take.clone(), rules: rule.clone(), lazy }, copy)?
+            let made = p.open_either(Wish { dir: dir.clone(), name: name.clone(), rev: rev.clone(), with: with.clone(), from, base: base.clone(), take: take.clone(), rules: rule.clone(), lazy }, copy)?
+            if made.record.jj.is_empty() && kind_of(std.path.join(made.record.source, ".jj")) is .Some(.Dir) {
+                std.sys.Stdio.eprintln("checkout: ${made.record.name} has no jj workspace; is `jj` installed?")
+            }
             let r = made.record
             if c.json {
-                say("{\"checkout\":${std.json.encode(listed(r, false))},\"files\":${made.files},\"caches\":${made.caches},\"left_out\":${std.json.encode(made.left_out)}}")?
+                say("{\"checkout\":${std.json.encode(p.listed(r, false)?)},\"files\":${made.files},\"caches\":${made.caches},\"left_out\":${std.json.encode(made.left_out)}}")?
             } else {
                 say("${r.name}  <-  ${r.source}\n  ${r.path}\n  ${made.files} files, ${made.caches} package folders")?
                 if !made.left_out.is_empty() { say("  left out: ${std.text.join(made.left_out, ", ")}")? }
                 if r.lazy && made.files > MANY_FILES { std.sys.Stdio.eprintln("${made.files} tracked files: `--copy` takes longer to open, and reads them several times faster than this mount") }
             }
         },
-        .Diff { name, patch, binary, snapshot, since } => {
+        .Diff { name, patch, binary, stat, name_only, since, words } => {
             let r = p.find(name)?.clone()
-            let from: Option<u64> = match since { .Some(n) => .Some(n), .None => snapshot }
+            // The parser takes `--` away, so it is looked for as it was given.
+            let given = std.os.args()
+            let after: u64 = 0
+            for k in 0..given.len() { if given[k] == "--" { after = given.len() - k - 1; break } }
+            let ahead = words.len() - std.num.min(after, words.len())
+            if ahead > 1 { fail Refused { why: "checkout diff CHECKOUT [SNAPSHOT] [-- PATH...]", exit: 2 } }
+            let from: Option<u64> = if ahead == 1 {
+                let n: Option<u64> = try std.num.parse_u64(words[0])
+                match n { .Some(id) => .Some(id), .None => fail Refused { why: "${words[0]} is no snapshot; paths go after --: checkout diff $name -- ${words[0]}", exit: 2 } }
+            } else { since }
             if from is .Some(id) { r.base = r.at(id)?.tree }
             let lock = hold(std.path.join(p.state, "$name/lock"))?
             defer std.sys.Fs.close_quiet(move lock)
-            if patch || binary { p.patch(r, binary)?; return 0 }
-            let done = p.work_done(r)?
-            say(if c.json { "{\"changes\":${std.json.encode(named(done.1))},\"kept_in_checkout\":${done.2}}" } else { lines_of(done.1) })?
-            if done.2 > 0 && !c.json { std.sys.Stdio.eprintln("${done.2} changed in .beads, which stay in the checkout") }
+            p.note_nested(r)?
+            p.diff(r, DiffAsked { patch, binary, stat, name_only, paths: [words[k].clone() for k in ahead..words.len()] }, c.json, color)?
         },
         .LinkServe { name, socket } => p.link_serve(name, socket)?,
         .LinkPipe { .. } => {},
@@ -164,7 +228,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             let tree = p.snapshot(r)?
             say(if c.json { "{\"store\":${std.json.encode(store)},\"tree\":\"$tree\"}" } else { "$store $tree" })?
         },
-        .Apply { name, dry_run, force, branch } => {
+        .Apply { name, dry_run, force, atomic, branch } => {
             let r = p.find(name)?
             let lock = hold(std.path.join(p.state, "$name/lock"))?
             defer std.sys.Fs.close_quiet(move lock)
@@ -176,20 +240,27 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
                     say(std.text.join(done.commits, "\n"))?
                     if !done.loose.is_empty() { std.sys.Stdio.eprintln("changed but not committed, so not on $b: ${std.text.join(done.loose, ", ")}") }
                 }
+                if !dry_run && done.loose.is_empty() { p.say_purge(name)? }
                 return 0
             }
-            let done = p.apply(r, dry_run, force)?
+            let all_or_none = atomic || (own_settings()?.apply ?? "merge") == "atomic"
+            p.note_nested(r)?
+            let done = p.apply(r, dry_run, force, all_or_none)?
             let stuck = !done.marked.is_empty() || !done.clashing.is_empty()
             if c.json {
                 say("{\"applied\":${std.json.encode(named(done.written))},\"marked\":${std.json.encode(done.marked)},\"clashing\":${std.json.encode(done.clashing)},\"dry_run\":$dry_run}")?
             } else if stuck {
+                for change in done.written { say("${mark(color, change.kind)}\t${change.path}")? }
                 for path in done.marked { say("both sides changed $path")? }
                 for path in done.clashing { say("both sides changed $path, and it cannot be merged")? }
-                std.sys.Stdio.eprintln("nothing was written to ${r.source}")
-                if !done.marked.is_empty() && !dry_run { std.sys.Stdio.eprintln("the conflicts are marked in ${r.path}; resolve them there, then run `checkout apply $name` again") }
+                if done.written.is_empty() { std.sys.Stdio.eprintln("nothing was written to ${r.source}") }
+                if !done.marked.is_empty() && !dry_run {
+                    std.sys.Stdio.eprintln("the conflicts are marked in ${if all_or_none { r.path.clone() } else { r.source.clone() }}; resolve them there, then run `checkout apply $name` again")
+                }
                 if !done.clashing.is_empty() { std.sys.Stdio.eprintln("`checkout apply $name --force` uses the checkout's version of the files that cannot be merged") }
-            } else if done.written.is_empty() { std.sys.Stdio.eprintln("nothing to apply") } else { say(lines_of(done.written))? }
+            } else if done.written.is_empty() { std.sys.Stdio.eprintln("nothing to apply") } else { for change in done.written { say("${mark(color, change.kind)}\t${change.path}")? } }
             if stuck { return 1 }
+            if !dry_run { p.say_purge(name)? }
         },
         .Land { name, dry_run, markers, rebase, skip_dirty } => {
             let r = p.find(name)?
@@ -206,6 +277,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
                 say("${done.branch}: ${done.old} -> ${done.commit}")?
             }
             if done.refused { return 1 }
+            if !dry_run && p.loose(p.record(name)?, done.commit)?.is_empty() { p.say_purge(name)? }
         },
         .Stats { since } => {
             let found = p.stats(duration(since)?)?
@@ -229,7 +301,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             if label is .Some(_) && at is .Some(_) { fail Refused { why: "-m labels a new snapshot, --at names an old one: give one of them" } }
             let start: Option<u64> = if label is .Some(text) { .Some(p.snap(r, text.clone())?.id) } else { at }
             let made = p.fork(p.find(from)?, match name { .Some(n) => Option.Some(n.clone()), .None => to.clone() }, start)?
-            say(if c.json { "{\"checkout\":${std.json.encode(listed(made, !p.work_done(made)?.1.is_empty()))}}" } else { "${made.name}  <-  $from\n  ${made.path}" })?
+            say(if c.json { "{\"checkout\":${std.json.encode(p.listed(made, !p.work_done(made)?.1.is_empty())?)}}" } else { "${made.name}  <-  $from\n  ${made.path}" })?
         },
         .Run { dir, rev, with, name, take, rule, keep, on, lazy, copy, words } => {
             if words.is_empty() { fail Refused { why: "say what to run: checkout run -- COMMAND" } }
@@ -264,19 +336,23 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         .Ls { dir, idle, no_diff } => {
             // A plain name is a checkout, if there is one; a folder can be given as ./name.
             if dir is .Some(d) && is_name(d) && kind_of(std.path.join(p.state, "$d/record.json")) is .Some(_) {
-                list_snaps(p.find(d)?.snaps, c.json)?
+                p.list_snaps(p.find(d)?.snaps, c.json)?
                 return 0
             }
             // A removed checkout is still known by its name, for its snapshots.
             if dir is .Some(d) && is_name(d) && kind_of(d) is .None {
                 let kept: Vec<Snap> = []
                 for h in p.records()? { if h.record.name == d { for s in h.record.snaps { kept.push(s.clone()) } } }
-                if !kept.is_empty() { list_snaps(kept, c.json)?; return 0 }
+                if !kept.is_empty() { p.list_snaps(kept, c.json)?; return 0 }
             }
             let found: Vec<Listed> = []
-            for r in p.matching(filter_of(dir, idle, no_diff)?)? { found.push(listed(r, !p.work_done(r)?.1.is_empty())) }
+            for r in p.matching(filter_of(dir, idle, no_diff)?)? { found.push(p.listed(r, !p.work_done(r)?.1.is_empty())?) }
             if c.json { say("{\"checkouts\":${std.json.encode(found)}}")? } else {
-                for l in found { say("${l.name}  ${if l.dirty { "changed" } else { "unchanged" }}  ${l.source}\n  ${l.path}")? }
+                for l in found {
+                    let session = if l.session.is_empty() { "" } else { "  session ${l.session}" }
+                    let purge = if l.purge.is_empty() { "" } else { "  removed at ${l.purge}" }
+                    say("${paint(color, "36", l.name)}  ${if l.dirty { paint(color, "33", "changed") } else { "unchanged" }}  ${l.source}$session$purge\n  ${l.path}")?
+                }
             }
         },
         .Plan { within, rule, on } => p.plan(within, rule, on, c.json)?,
@@ -288,29 +364,79 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         .Attach { within, to, name, lazy, remote_bin } => if lazy { p.attach_there(within, to, name, false, remote_bin)? } else { p.send(within, to, name, false, remote_bin, c.json)? },
         .Pull { name, from, dry_run, force } => { return p.pull(name, from, dry_run, force, c.json)? },
         .Push { name, to } => p.push(name, to, c.json)?,
-        .Prune { dir, idle, no_diff, dry_run, force } => p.prune(filter_of(dir, idle, no_diff)?, dry_run, force, c.json)?,
-        .Grep { pattern, within, glob, fixed_strings, ignore_case, context, max_count } => {
-            return p.grep(within, Search { pattern: pattern.clone(), glob: glob.clone(), fixed: fixed_strings, ignore_case, context, max_count }, c.json)?
+        .Prune { dir, idle, no_diff, dry_run, force, commits_only, drop_snapshots, sticky_snapshots } => p.prune(filter_of(dir, idle, no_diff)?, dry_run, force, removal(commits_only, drop_snapshots, sticky_snapshots)?, c.json)?,
+        .Grep { pattern, within, glob, fixed_strings, literal, ignore_case, multiline, exclude, kind, mode, before, after, context, max_columns, offset, max_count, max_count_per_file, max_file_size, path, hidden, no_ignore, node_modules, anchored, max_depth, workers } => {
+            let walk = Walked { under: match path { .Some(t) => std.text.trim_matches(t, "/"), .None => "" }, hidden, no_ignore, node_modules, max_depth: max_depth ?? 0, anchored, workers: workers ?? 0 }
+            // Naming either side replaces both of -C.
+            let around = context ?? 0
+            let either = before.is_some() || after.is_some()
+            return p.grep(within, Search {
+                pattern: pattern.clone(), glob: glob.clone(), fixed: fixed_strings || literal, ignore_case, multiline, exclude: exclude.clone(), kind: kind.clone(), mode: mode.clone(),
+                before: if either { before ?? 0 } else { around }, after: if either { after ?? 0 } else { around },
+                max_columns: max_columns ?? 0, offset: offset ?? 0, max_count: max_count ?? 0, per_file: max_count_per_file ?? 0,
+                max_file_size: match max_file_size { .Some(t) => size_of(t)?, .None => 0 }, walk,
+            }, c.json, color)?
         },
-        .Glob { pattern, within, kind, limit, mtime } => p.glob(pattern, within, kind.clone(), limit, mtime, c.json)?,
-        .Drop { snapshot } => p.release(snapshot)?,
-        .Rm { name, force } => {
+        .Glob { pattern, within, kind, limit, mtime, git_markers, path, hidden, no_ignore, node_modules, anchored, max_depth, workers } => {
+            let walk = Walked { under: match path { .Some(t) => std.text.trim_matches(t, "/"), .None => "" }, hidden, no_ignore, node_modules, max_depth: max_depth ?? 0, anchored, workers: workers ?? 0 }
+            p.glob(Globbing { pattern: pattern.clone(), kind: kind.clone(), limit, newest: mtime, git_markers, walk }, within, c.json)?
+        },
+        .Drop { snapshot, if_unused } => {
+            if if_unused {
+                let on = dependents(p.records()?, snapshot)
+                if !on.0.is_empty() || !on.1.is_empty() {
+                    let who = [n.clone() for n in on.0]
+                    for id in on.1 { who.push("snapshot $id") }
+                    fail Refused { why: "snapshot $snapshot is in use by ${std.text.join(who, ", ")}", exit: 1 }
+                }
+            }
+            p.release(snapshot)?
+        },
+        .Rm { name, force, if_id, if_touched, commits_only, drop_snapshots, sticky_snapshots } => {
             let r = p.record(name)?
             let lock = hold(std.path.join(p.state, "$name/lock"))?
             defer std.sys.Fs.close_quiet(move lock)
-            if !force {
-                let left = p.unsaved(r)?
-                if left > 0 { fail Refused { why: "$name has $left changed file(s) that were not applied; --force deletes them for good", exit: 1 } }
-            }
-            p.retire(r)?
-            if !r.snaps.is_empty() { std.sys.Stdio.eprintln("kept: snapshot(s) ${std.text.join(["${s.id}" for s in r.snaps], ", ")}; `checkout new --from ID` opens one, `checkout drop ID` releases it") }
+            // Not even --force removes another checkout than the one meant.
+            if if_id is .Some(id) && id != r.ident() { fail Refused { why: "$name is not the checkout $id any more; it was removed and made again", exit: 1 } }
+            if if_touched is .Some(at) && at != stamp(p.touched(r)?) { fail Refused { why: "$name has changed since $at", exit: 1 } }
+            let how = removal(commits_only, drop_snapshots, sticky_snapshots)?
+            if !force && p.guard_loss(r, how.commits)? is .Some(why) { fail Refused { why: "$name has $why; --force deletes them for good", exit: 1 } }
+            p.discard_checkout(r, how)?
+            if !how.drop_snaps && !r.snaps.is_empty() { std.sys.Stdio.eprintln("kept: snapshot(s) ${std.text.join(["${s.id}" for s in r.snaps], ", ")}; `checkout new --from ID` opens one, `checkout drop ID` releases it") }
         },
     }
     0
 }
 
+/// `--help` is answered before the options are read into a command, so to
+/// colour it the program is asked again, plainly.
+priv fn painted_help() -> Option<u8> needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let args = std.os.args()
+    let words: Vec<str> = []
+    let mode: str = "auto"
+    let help = false
+    let k: u64 = 0
+    while k < args.len() {
+        if args[k] == "--" { return .None }
+        if args[k] == "--color" && k + 1 < args.len() { mode = args[k + 1].clone(); k += 2; continue }
+        if args[k].starts_with("--color=") { mode = args[k]["--color=".len()..args[k].len()].clone(); k += 1; continue }
+        if args[k] == "--help" || args[k] == "-h" { help = true }
+        words.push(args[k].clone())
+        k += 1
+    }
+    if !help || !colored(mode)? { return .None }
+    let cmd = std.sys.command(program()?)
+    std.sys.arg(mut cmd, "--color=never")
+    for w in words { std.sys.arg(mut cmd, w) }
+    cmd.stdout = .Capture
+    cmd.stderr = .Inherit
+    let done = std.sys.Process.run_status(cmd)?
+    say(color_help(done.stdout))?
+    .Some(if done.status is .Code(code) && code == 0 { 0 } else { 2 })
+}
+
 pub fn main() -> u8 needs { std.sys.Host, std.os.Libc } {
-    provide { Mac, Passing, std.tasks.Tasks = std.tasks.PoolTasks } { try { run(cli.parse<Cli>(std.os.args())?)? } catch {
+    provide { Mac, Passing, std.tasks.Tasks = std.tasks.PoolTasks } { try { let coloring = painted_help()?; if coloring is .Some(code) { code } else { run(cli.parse<Cli>(std.os.args())?)? } } catch {
         Refused { why, exit } => { std.sys.Stdio.eprintln("checkout: $why"); exit },
         std.sys.IoError { kind, .. } if kind is .BrokenPipe => 0,
         std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("checkout: ${kind.message()}"); 1 },
@@ -345,6 +471,30 @@ priv fn Places.mesh_command(p: Places, action: str, arg: Option<str>, at: Option
         },
         _ => fail Refused { why: "checkout mesh setup|join|ls|rm|leave|up|down|relay" },
     }
+}
+
+/// Marks a checkout whose folder holds all it has, and says when it goes.
+priv fn Places.say_purge(p: Places, name: str) needs { Disk, std.sys.Stdio } fails { Refused } {
+    if p.mark_stale(name)? is .Some(at) { std.sys.Stdio.eprintln("$name is removed at ${stamp(at)} unless it changes before then") }
+}
+
+/// The checkout whose folder `dir` is in.
+priv fn Places.holding(p: Places, dir: str) -> Record needs { Disk } fails { Refused, std.sys.IoError } {
+    let here = std.sys.Fs.resolve(dir)?
+    for h in p.records()? {
+        if h.open && (here == h.record.path || here.starts_with("${h.record.path}/")) { return h.record.clone() }
+    }
+    fail Refused { why: "the current directory is not inside a checkout; name one", exit: 1 }
+}
+
+/// The names of the checkouts, or the numbers of the snapshots.
+priv fn Places.names(p: Places, kind: str) -> Vec<str> needs { Disk } fails { Refused, std.sys.IoError } {
+    let out: Vec<str> = []
+    for h in p.records()? {
+        if kind == "snapshots" { for s in h.record.snaps { let id = "${s.id}"; if !out.contains(id) { out.push(id) } } }
+        else if h.open { out.push(h.record.name.clone()) }
+    }
+    out
 }
 
 /// The short name of this machine, to join a mesh under.

@@ -11,37 +11,51 @@ pub struct Rule {
     pub from: str
 }
 
+pub fn check_rule(line: str) fails { Refused } { let _ = rule(line, "config")? }
+
 priv fn rule(line: str, from: str) -> Rule fails { Refused } {
     let text = std.text.trim(line)
-    for class in ["hidden", "local", "cache"] {
+    for class in ["hidden", "local", "cache", "source"] {
         if !text.starts_with("$class ") && !text.starts_with("$class\t") { continue }
         let pattern = std.text.trim(text[class.len()..text.len()])
         if !std.text.trim_matches(pattern, "/").is_empty() { return Rule { class: class.clone(), pattern, from: from.clone() } }
     }
-    fail Refused { why: "not a rule: $text ($from); write `hidden PATTERN`, `local PATTERN` or `cache PATTERN`" }
+    fail Refused { why: "not a rule: $text ($from); write `hidden PATTERN`, `local PATTERN`, `cache PATTERN` or `source PATTERN`" }
 }
 
 /// The rules of a folder, then the ones given on the command line. A later rule
-/// wins over an earlier one.
+/// wins over an earlier one; those `ovnfs` reads, the first of which wins
+/// there, are turned round for that.
 pub fn rules_of(source: str, given: Vec<str>) -> Vec<Rule> needs { Disk } fails { Refused } {
     let out: Vec<Rule> = []
+    // The user's own `.o2/ovnfs.yml` ranks below the folder's.
+    if std.sys.Env.var("HOME") is .Some(home) { add_block(mut out, std.path.join(home, ".o2/ovnfs.yml"), "~/.o2/ovnfs.yml")? }
     let own = std.path.join(source, ".checkout-rules")
     let ovnfs = std.path.join(source, ".o2/ovnfs.yml")
     if kind_of(own) is .Some(_) {
         add_lines(mut out, std.text.lines(read(own)?), ".checkout-rules")?
-    } else if kind_of(ovnfs) is .Some(_) {
-        // Rules already written for ovnfs: the block under `rules:`.
-        let block: Vec<str> = []
-        let inside = false
-        for line in std.text.lines(read(ovnfs)?) {
-            if line.starts_with("rules:") { inside = true }
-            else if inside && (line.starts_with(" ") || line.is_empty()) { block.push(line.clone()) }
-            else { inside = false }
-        }
-        add_lines(mut out, block, ".o2/ovnfs.yml")?
+    } else {
+        add_block(mut out, ovnfs, ".o2/ovnfs.yml")?
     }
-    for line in given { out.push(rule(line, "--rule")?) }
-    out
+    let k = given.len()
+    while k > 0 { k -= 1; out.push(rule(given[k], "--rule")?) }
+    expand(source, out)?
+}
+
+/// The block under `rules:` of an `ovnfs.yml`, if there is such a file.
+priv fn add_block(mut out: Vec<Rule>, path: str, from: str) needs { Disk } fails { Refused } {
+    if kind_of(path) is .None { return }
+    let block: Vec<str> = []
+    let inside = false
+    for line in std.text.lines(read(path)?) {
+        if line.starts_with("rules:") { inside = true }
+        else if inside && (line.starts_with(" ") || line.is_empty()) { block.push(line.clone()) }
+        else { inside = false }
+    }
+    let found: Vec<Rule> = []
+    add_lines(mut found, block, from)?
+    let k = found.len()
+    while k > 0 { k -= 1; out.push(found[k].clone()) }
 }
 
 priv fn add_lines(mut out: Vec<Rule>, lines: Vec<str>, file: str) fails { Refused } {

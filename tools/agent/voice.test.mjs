@@ -576,3 +576,39 @@ test("live.endpoint and live.apiKey take the call to a server of one's own", asy
   assert.equal(far.heads[0][1].authorization, "Bearer sk-own");
   s.type("\u000c");
 });
+
+test("a live call takes the speaker, the filters and the wake lock asked for", async (t) => {
+  const far = await server(t);
+  const l = await sound(t, { live: "far/talker", record: "", play: "" });
+  provider(l, far.url);
+  const at = join(l.root, "config", "config.json");
+  const c = JSON.parse(readFileSync(at, "utf8"));
+  c.live = {
+    outputDevice: "hw:7",
+    noiseSuppression: true,
+    autoGain: true,
+    sleepPrevention: "idle",
+  };
+  writeFileSync(at, JSON.stringify(c));
+  // Stand-ins that write down how they were started.
+  const started = join(l.root, "started");
+  for (const name of ["ffmpeg", "aplay", "systemd-inhibit"]) {
+    writeFileSync(
+      join(l.root, "bin", name),
+      `#!/bin/sh\necho "${name} $*" >> ${started}\nexec sleep 3\n`,
+      { mode: 0o755 },
+    );
+  }
+  l.env.PATH = `${join(l.root, "bin")}:${process.env.PATH}`;
+  const s = await typing(t, l, ...chat(l));
+  await s.see(/›/);
+  s.type("/live\r");
+  const said = await until(() => {
+    const all = existsSync(started) ? readFileSync(started, "utf8") : "";
+    return ["ffmpeg", "aplay", "systemd-inhibit"].every((n) => all.includes(n)) && all;
+  }, "all three were started");
+  assert.match(said, /ffmpeg .*-af afftdn,dynaudnorm/);
+  assert.match(said, /aplay -q -D hw:7 /);
+  assert.match(said, /systemd-inhibit --what=idle /);
+  s.type("\u000c");
+});

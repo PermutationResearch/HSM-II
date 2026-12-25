@@ -166,7 +166,7 @@ priv fn Shop.desk_turns(s: Shop, mut child: std.sys.IoChild, mut out: std.bytes.
 priv fn only_watches(a: Move) -> bool {
     if a.action == "menu" { return a.text.is_empty() }
     if a.action == "control" { return a.op == "state" || a.op.is_empty() }
-    a.path.is_empty() && one_of(["screenshot", "zoom", "ocr", "tree", "tree_delta", "find", "displays", "windows", "focused_window", "capabilities", "features", "element_at", "focused", "apps", "wait", "clipboard_read", "canvases", "render_canvas", "canvas_basis", "viewer_screenshot", "capture_scoped"], a.action)
+    a.path.is_empty() && one_of(["screenshot", "zoom", "ocr", "tree", "tree_delta", "find", "displays", "windows", "focused_window", "capabilities", "features", "element_at", "focused", "apps", "wait", "clipboard_read", "canvases", "render_canvas", "canvas_basis", "viewer_screenshot", "capture_scoped", "observe"], a.action)
 }
 
 /// One action a script asks for.
@@ -181,6 +181,12 @@ priv fn Shop.desk_step(s: Shop, args: std.json.Value, read_only: bool) -> str ne
 priv fn Shop.on_screen(s: Shop, x: u64, y: u64) -> (str, str) needs { Machine } fails { Failed } { s.real(x, y)? }
 
 /// Menus, and what is at a point or has the keyboard, by the screen reader's tree.
+/// Chooses in the menu that a click has just opened.
+pub fn Shop.from_menu(s: Shop, path: str) -> str needs { Machine } fails { Failed } {
+    std.sys.Clock.sleep(std.time.millis(400))
+    s.menu_or_point(Move { action: "menu", text: path.clone() })?
+}
+
 priv fn Shop.menu_or_point(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
     if !std.os.linux() {
         let words: Vec<str> = [mac_hands()?, a.action.clone()]
@@ -245,19 +251,25 @@ priv fn Shop.drag_path(s: Shop, a: Move) -> str needs { Machine } fails { Failed
 
 /// Puts text, or HTML, on the clipboard and pastes it with ctrl+v or cmd+v.
 priv fn Shop.paste_in(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
-    if a.html.is_empty() && a.text.is_empty() { fail Failed { why: "paste needs text or html" } }
-    // Into a field of the tree: it gets the keyboard first.
-    if !a.element.is_empty() { let _ = s.accessible(Move { action: "act", element: a.element.clone(), act: "focus" })? }
-    let kind = if a.html.is_empty() { "UTF8_STRING" } else { "text/html" }
-    let body = if a.html.is_empty() { a.text.clone() } else { a.html.clone() }
+    if a.html.is_empty() && a.text.is_empty() && a.markdown.is_empty() { fail Failed { why: "paste needs text, html or markdown" } }
+    let html = if a.markdown.is_empty() { a.html.clone() } else { markdown_html(a.markdown) }
+    // Into a field of the tree: the person reads all of it first, then the
+    // field gets the keyboard.
+    if !a.element.is_empty() {
+        let (kind, content) = if !a.markdown.is_empty() { ("markdown", a.markdown.clone()) } else if !a.html.is_empty() { ("html", a.html.clone()) } else { ("text", a.text.clone()) }
+        asked("paste this $kind into element ${a.element}: $content")?
+        let _ = s.accessible(Move { action: "act", element: a.element.clone(), act: "focus" })?
+    }
+    let kind = if html.is_empty() { "UTF8_STRING" } else { "text/html" }
+    let body = if html.is_empty() { a.text.clone() } else { html.clone() }
     if !std.os.linux() {
-        let _ = desk_run([mac_hands()?, "paste", if a.html.is_empty() { "text" } else { "html" }], body)?
+        let _ = desk_run([mac_hands()?, "paste", if html.is_empty() { "text" } else { "html" }], body)?
         let (key, held) = mac_keys(if a.keys.is_empty() { "cmd+v" } else { a.keys })
         let _ = desk_run([mac_hands()?, "key", key, held])?
         return "pasted"
     }
     let _ = if wayland() {
-        desk_run(["/bin/bash", "-c", "wl-copy ${if a.html.is_empty() { "" } else { "-t text/html" }} >/dev/null 2>&1"], body)?
+        desk_run(["/bin/bash", "-c", "wl-copy ${if html.is_empty() { "" } else { "-t text/html" }} >/dev/null 2>&1"], body)?
     } else { desk_run(["/bin/bash", "-c", "xclip -selection clipboard -t $kind -i >/dev/null 2>&1"], body)? }
     let _ = if wayland() { desk_run(["wtype", "-M", "ctrl", "-k", "v"])? } else {
         let keys: str = if a.keys.is_empty() { "ctrl+v" } else { x_keys(a.keys) }
@@ -279,15 +291,7 @@ priv fn Shop.frames_over(s: Shop, a: Move) -> str needs { Machine } fails { Fail
         let _ = desk_run(["/usr/bin/env", "ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "x11grab", "-framerate", "10", "-video_size", "${w}x$h", "-i", std.sys.Env.var("DISPLAY") ?? ":0", "-t", "$seconds", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-pix_fmt", "yuv420p", file.clone()])?
         return s.take_in(file, a.path)?
     }
-    let count = std.num.clamp(a.count, 2, 60)
-    let each = seconds.to_i64() * 1_000 / count.to_i64()
-    for k in 0..count {
-        let began = std.sys.Clock.wall().ns
-        let _ = s.computer(std.json.encode(Move { action: "screenshot", window: a.window.clone(), display: a.display.clone(), path: std.path.join(a.path, "frame-${if k < 9 { "0" } else { "" }}${k + 1}.jpg") }))?
-        let left = each - (std.sys.Clock.wall().ns - began) / 1_000_000
-        if left > 0 && k + 1 < count { std.sys.Clock.sleep(std.time.millis(left)) }
-    }
-    "wrote $count pictures to ${a.path}"
+    s.frame_feed(a)?
 }
 
 /// The Mac records a QuickTime file itself; an .mp4 is the same pictures
@@ -311,22 +315,41 @@ priv fn Shop.take_in(s: Shop, file: str, to: str) -> str needs { Machine } fails
     let _ = try std.sys.Fs.remove(file)
     if bytes.is_empty() { fail Failed { why: "nothing was recorded" } }
     s.put_coded(std.enc.base64_str(bytes, .Standard), to)?
+    if to.ends_with(".wav") { return "{\"scope\":\"system-output\",\"mimeType\":\"audio/wav\",\"byteLength\":${bytes.len()},\"path\":${std.json.encode(to)}}" }
     "wrote $to (${bytes.len()} bytes)"
 }
+
+/// Records until the time, the size or an interrupt ends it, then cuts the file
+/// to whole frames that fit.
+priv const RECORD: str = r#"command -v parec >/dev/null || { echo 'parec is not here' >&2; exit 1; }
+parec --latency-msec=100 -d @DEFAULT_MONITOR@ --file-format=wav "$2" & p=$!
+trap 'kill -INT $p 2>/dev/null' TERM INT
+n=0
+while kill -0 $p 2>/dev/null && [ $n -lt $(($1 * 10)) ] && [ $(stat -c %s "$2" 2>/dev/null || echo 0) -lt $3 ]; do sleep 0.1; n=$((n + 1)); done
+kill -INT $p 2>/dev/null
+wait $p
+python3 -I - "$2" "$3" <<'PY'
+import sys, wave
+path, most = sys.argv[1], int(sys.argv[2])
+with wave.open(path) as w:
+    kind = w.getparams()
+    frames = w.readframes((most - 44) // (kind.nchannels * kind.sampwidth))
+with wave.open(path, "wb") as w:
+    w.setparams(kind)
+    w.writeframes(frames)
+PY"#
 
 /// What the computer plays, as a WAV file. It asks each time.
 priv fn Shop.record_audio(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
     if !a.path.ends_with(".wav") { fail Failed { why: "record_audio needs a path that ends in .wav" } }
-    let seconds = std.num.clamp(a.seconds.to_u64(), 1, 300)
-    let said = Person.ask(Ask { kind: "allow", text: "Let the model record everything this computer plays for $seconds second(s)?" }) ?? fail Failed { why: "only the person can allow that, and nobody is there" }
-    if !one_of(["y", "yes", "a", "always"], std.text.lower(std.text.trim(said))) { fail Failed { why: "The person did not allow this" } }
+    let ms = if a.duration_ms > 0 { std.num.clamp(a.duration_ms, 1, 300_000) } else { std.num.clamp(a.seconds.to_u64(), 1, 300) * 1_000 }
+    let seconds = (ms + 999) / 1_000
+    let most = if a.max_bytes == 0 { 57_600_044 } else { std.num.clamp(a.max_bytes, 48, 57_600_044) }
+    asked("record everything this computer plays for $seconds second(s), at most $most bytes")?
     let file = std.path.join(s.scratch, ".sound-${std.sys.Clock.wall().ns}.wav")
-    if !std.os.linux() {
-        let _ = desk_run([mac_sound()?, "$seconds", file.clone()])?
-        return s.take_in(file, a.path)?
-    }
-    // Stopped by the clock, which `timeout` says with 124.
-    let _ = desk_run(["/bin/bash", "-c", "command -v parec >/dev/null || { echo 'parec is not here' >&2; exit 1; }; timeout -s INT \"$$1\" parec --latency-msec=100 -d @DEFAULT_MONITOR@ --file-format=wav \"$$2\"; r=$$?; [ $$r = 124 ] || [ $$r = 0 ] || exit $$r", "record", "$seconds", file.clone()])?
+    let _ = if std.os.linux() {
+        desk_run(["/bin/bash", "-c", RECORD.clone(), "record", "$seconds", file.clone(), "$most"])?
+    } else { desk_run([mac_sound()?, "$seconds", file.clone(), "$most"])? }
     s.take_in(file, a.path)?
 }
 

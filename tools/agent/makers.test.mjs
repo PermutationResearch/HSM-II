@@ -382,3 +382,20 @@ test("disabledProviders and enabledModels keep models from use", async (t) => {
   assert.match((await h.ask("groq/x", env)).err, /groq\/x is not one of enabledModels/);
   assert.equal(s.got.length, 2);
 });
+
+test("providers.kimiApiFormat: Kimi Code is spoken to either way", async (t) => {
+  const at = await stand(t);
+  for (const [format, path] of [
+    [undefined, "/chat/completions"],
+    ["openai", "/chat/completions"],
+    ["anthropic", "/messages"],
+  ]) {
+    const h = home(t);
+    h.settings({
+      providers: { "kimi-code": { url: `${at.url}/coding/v1` }, kimiApiFormat: format },
+    });
+    const ran = await h.ask("kimi-code/kimi-for-coding", { KIMI_API_KEY: "k-9" });
+    assert.match(ran.out, /hi/, ran.err);
+    assert.equal(at.got.at(-1).path, `/coding/v1${path}`);
+  }
+});

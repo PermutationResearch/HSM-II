@@ -43,8 +43,12 @@ what we use `ovnfs` for.
   agent confined to its checkout cannot change where `apply` writes, or have
   its own Git settings run.
 - **`apply` is a three-way merge** against the folder as it is at that moment.
-  If anything conflicts, nothing is written to the folder. The conflict markers
-  go in the checkout, to be resolved there before `apply` runs again.
+  As `ovnfs apply` does, it writes every path that merges and puts conflict
+  markers into the text files of the folder that both sides changed; those wait
+  until the markers are gone. What cannot carry markers is left as it is until
+  `--force`. It exits 1 if anything is left. With `--atomic`, or `apply: atomic`
+  in the settings, nothing is written to the folder unless all of it merges, and
+  the markers go in the checkout, to be resolved there before `apply` runs again.
   Applies of two checkouts of a folder take turns.
 - `apply` needs Git 2.50 or newer. Older versions follow renames in this merge
   and cannot be told not to.
@@ -78,7 +82,17 @@ must name the path without `*`.
 
 `explain [DIR|CHECKOUT] PATH` prints the class of a path and what decided it.
 `--take SRC:PATH` copies a file or folder from anywhere to PATH in the checkout,
-where it stays. `run` takes `--name`, `--rule` and `--take` too.
+where it stays. It does not replace a file that is there, except one that `--with`
+brought. `run` takes `--name`, `--rule` and `--take` too.
+
+In `.o2/ovnfs.yml`, `~/.o2/ovnfs.yml` and `--rule`, as `ovnfs` reads them, the
+first rule that matches wins; in `.checkout-rules` the last does. A rule may use
+`ovnfs`'s predicates: `tracked`, `untracked`, `ignored`, `dir`, `cachedir`,
+`venvdir`, `secret`, `size > 100MB`, joined with `!`, `&`, `|` and parentheses.
+These are settled for the paths there are when the checkout opens. No rule brings
+a secret in, where `ovnfs` copies them by default. `local: frozen` copies `local`
+paths into a mounted checkout as it opens; without it they are read from the
+folder until written.
 
 ## Finding and clearing checkouts
 
@@ -91,16 +105,49 @@ checkout; ignored files do not count. `prune` needs at least one of the three,
 keeps checkouts with changes that are neither applied nor in a snapshot (unless
 `--force`), and leaves snapshots, as `rm` does.
 
+`rm` and `prune` keep a checkout with changes that were neither applied nor held
+in a snapshot, and keep its snapshots. `ovnfs` refuses only commits that nothing
+else keeps, and releases snapshots nothing uses: `--commits-only` and
+`--drop-snapshots` do that once, `rm_guard: commits` and
+`sticky_snapshots: false` in the settings always. `--sticky-snapshots` keeps
+them whatever the settings say. `rm --if-id ID` and `--if-touched TIME`, both as
+`ls --json` shows them, remove only the checkout that was looked at;
+`drop --if-unused` refuses while something sits on the snapshot.
+
+A checkout whose folder holds all it has, after `apply` or `land`, is removed 24
+hours later by the next command, unless its files or commit changed. `ls` shows
+when. `stale_purge` in the settings sets the delay; `0` turns this off.
+
 ## Searching
 
     checkout grep 'TODO|FIXME' fix-dates --glob '*.rs' -i -C 2 --max-count 5
-    checkout glob '*.test.mjs' . --type file --limit 20 --mtime
+    checkout glob '**/*.test.{mjs,ts}' . --type file --limit 20 --mtime
 
-`grep` is `git grep -E` (`-F` for plain text) over a folder or a checkout,
-without ignored files; in a folder, secrets and `.env` examples are skipped too.
-It exits 1 if nothing matched. `glob` lists the matching files, links and
-folders, by name, or newest first with `--mtime`; `--type` is `file`, `dir` or
-`symlink`. Both take `--json`.
+`grep` is `git grep -E` (`-F` or `--literal` for plain text) over a folder or a
+checkout, without ignored files, and in a folder without the files that usually
+hold secrets. It exits 1 if nothing matched. As in `ovnfs`, both skip names that
+start with a dot (`--hidden`), `node_modules` (`--node-modules`, or name it in
+the pattern) and `.git`, and take `--no-ignore`, `--anchored`, `--max-depth`,
+`--path` and `--workers`. `grep` also takes `--glob`, `--exclude`, `--type`,
+`--mode content|filesWithMatches|count`, `-A`, `-B`, `-C`, `--max-columns`,
+`--offset`, `--max-count` (in all), `--max-count-per-file` and `--max-file-size`
+(4M of each file unless told). `--multiline` lets a match span lines; it needs
+Perl, and the pattern is then a Perl one. `glob` lists files, links and folders,
+a folder with a slash after it; `--git-markers --hidden` shows `.git` entries.
+
+## Daily use
+
+    checkout config set apply atomic       or get, unset, list, edit; --global
+    checkout source                        the folder of the checkout you are in
+    source <(checkout completion bash)     or zsh, fish
+    checkout diff fix-dates --stat -- src  lines per file, below one path
+    checkout new --base fix-dates          what it started from, to compare with
+
+`config` keeps the program's own settings in `~/.config/checkouts/settings` and
+`rules`, `env.*` and `cache.*` in the project's `.o2/ovnfs.yml`, or with
+`--global` in `~/.o2/ovnfs.yml`. `--color auto|always|never` colours output;
+`auto` colours a terminal, and follows `NO_COLOR` and `CLICOLOR_FORCE`. `ls`
+shows the agent session that opened a checkout, taken from `PI_SESSION_ID`.
 
 ## Throwaway runs
 
@@ -137,6 +184,8 @@ kept there. What it writes stays there, for `pull`. It also needs `git` there.
 - While the link is down (this Mac asleep or off), files already read work and
   the others fail to read. The next command naming the checkout starts the link
   again. `rm` here ends it, and leaves their checkout with what it had read.
+- `grep` there asks this machine which of the files not read yet hold the
+  pattern, and fetches only those (`--multiline` reads them all).
 - `--copy` copies every file instead, so that it works without this Mac; `send`
   does the same by itself, and says why, where no checkout can be mounted there
   or there is no program for that machine.
@@ -203,6 +252,23 @@ port has been taken, or after a restart of the machine, what `mount` and `new`
 had mounted is mounted again, until `unmount` or `rm` says otherwise, and a file
 that was open is then lost. FUSE mounts and `smb` end with their server either
 way. `serve.test.mjs` passes this with the NFS clients of Linux and of macOS.
+
+`serve start` and `restart` take the daemon settings of `ovnfs`; each is also a
+line of the settings file and, but for `proto`, `CHECKOUTS_` and its name in
+the environment. What one `start` or `restart` is given holds until the next.
+
+    --fsync                 what a mount asks to have safe reaches the disk
+    --atime                 mounts update access times; they are `noatime` else
+    --allow-other           FUSE: other users may use the mount, where
+                            `/etc/fuse.conf` has `user_allow_other`
+    --blob-cache SIZE       most kept in memory of what was read (`--memory`)
+    --write-memory SIZE     small writes held in memory (`ovnfs`'s `--memory`)
+    --nfs-io-size SIZE      bytes in one NFS read or write, 4K to 1M
+    --nfs-nointr            macOS: `hard,nointr` mounts
+    --nfs-xattrs            keep `._` files on disk, which is always done here
+
+Unlike ovnfs, `memory` is what was read and `write_memory` what was written, the
+sizes are 256M and 0 unless set, and a transfer is 512K.
 
 The server, its watcher and the links kept for `send` end by themselves within
 about 10 s of their state folder being removed, and are not started again. A
@@ -318,8 +384,20 @@ It keeps open files and byte-range locks, and may hand a client a file to cache
 (a read delegation), which it asks back when the file is changed by NFSv3, FUSE
 or a `checkout` command. Locks and opens are lost when the server restarts; the
 client then opens its files again. It refuses, as ovnfs does, share
-reservations, named attributes and minor versions other than 0. Unlike ovnfs it
-also refuses hard links, FIFOs and sockets, and one mount shows one checkout.
+reservations, named attributes and minor versions other than 0. Unlike ovnfs,
+one mount shows one checkout.
+
+A server with no checkout ends after ten minutes, unless `serve install` keeps
+it or `--listen` lets others in; `serve start --idle-exit TIME`, or `idle_exit`
+in the settings, sets the time, and `0` keeps it. Beside NFS mounts, which hang
+while their server is gone, a guardian runs as with `ovnfs`: it starts a server
+that died, once in five minutes at most, until the last mount goes or `serve
+stop`.
+
+`checkout mount @all DIR` mounts one folder, by NFSv4.0, that holds every
+checkout under its name, those made later too. Where only root may mount, as on
+Linux, run it as one who may, or take the line of `checkout ticket @all` (for a
+machine listed with `--allow`).
 
 ## Holding small writes
 
@@ -366,24 +444,28 @@ It prints the share, the port, the user `checkout` and a password made for this
 run, then answers SMB 3.1.1, or SMB 2.1 to a client that does not offer it:
 
     smbclient //127.0.0.1/fix-dates -p PORT -U checkout%PASSWORD
-    mount -t cifs //127.0.0.1/fix-dates /mnt -o port=PORT,user=checkout,vers=2.1
+    mount -t cifs //127.0.0.1/fix-dates /mnt -o port=PORT,user=checkout,vers=3.1.1
 
 - It listens on 127.0.0.1 unless `--listen` says otherwise. The password is
   proven by NTLMv2 and never sent. What passes is signed if the client asks, and
   **encrypted if the client asks** (SMB 3.1.1, AES-128-GCM); the server does not
   insist, so from another machine use `--client-protection=encrypt` or `seal`.
-  3.1.1 is spoken only to a client that offers to sign with HMAC-SHA256, as
-  Samba does.
+  What is not encrypted is signed with HMAC-SHA256 for a client that offers it,
+  as Samba does, else with AES-CMAC, as Linux expects.
 - Byte-range locks are kept among those connected, and a client that would wait
   for one waits. Programs on this machine read and write without asking.
+- A client that asks for an SMB lease may cache what it reads of a file, and is
+  told to drop it when the file changes: at once for what an SMB client does,
+  within half a second for what is done beside the server. No write or handle
+  leases, and none for folders.
 - A watcher is told what SMB clients change as they do it: added, removed,
   modified, renamed. What is done beside the server is found by comparing the
   folder, twice a second while someone waits, so a file made and removed between
   two looks is not told.
 - Links in the checkout are not shown: following one here could lead out of it.
-- Tested on Linux with `smbclient` and `smbtorture`'s `smb2.lock` and
-  `smb2.notify` tests named in `smb.test.mjs`, not with the kernel's `cifs`,
-  macOS or Windows.
+- Tested with `smbclient`, `smbtorture`'s `smb2.lock` and `smb2.notify` tests
+  named in `smb.test.mjs`, and Linux's own `cifs` in a virtual machine
+  (`cifs.test.mjs`), and `mount_smbfs` on a Mac; not with Windows.
 
 ## Mounted checkouts
 
@@ -493,6 +575,17 @@ hosted for you, as `ovnfs` hosts one: run your own, which does the same work.
 - The relay is given as a number, `ADDRESS:PORT`: names are not looked up. It
   keeps nothing on disk.
 
+## Admin socket
+
+A program that keeps one connection open, as with `ovnfs`, dials the `socket`
+that `serve status --json` shows: frames of a length in four bytes, little end
+first, and that much JSON, at most 16 MiB. It says `{"hello":{"client":"NAME"}}`
+and gets `{"welcome":{...}}` of version 5, then sends `{"id":N,"OP":{...}}` for
+`{"id":N,"ok":...}` or `{"id":N,"error":{"code":...,"message":...}}`, and
+`{"cancel":N}`. `subscribe` is followed by `{"event":{NAME:{...}}}` frames. The
+operations and their arguments are those of `checkout ctl`; the fields of the
+answers are what `checkout --json` prints.
+
 ## Events, settings and version
 
     checkout subscribe                                  what happens, one JSON line each
@@ -545,6 +638,13 @@ are.
 - For work to be committed, open the checkout with `--rev HEAD`. Otherwise it
   also holds your own uncommitted edits, and `git commit -a` there takes them.
 
+A mount by NFS or FUSE takes hard links, named pipes and sockets; SMB shows
+neither pipes nor sockets and cannot link. What goes through a pipe or a socket
+stays with whoever mounted, and neither is ever in `diff`, `apply` or a
+snapshot. Device nodes are refused. A hard link becomes two equal files when it
+is applied, and after a restart of the server a mount counts its two names as
+two files, though they remain one on disk.
+
 ## Not carried over from ovnfs
 
 - A hosted relay: you run `checkout mesh relay` yourself, which does the same
@@ -555,12 +655,28 @@ are.
 - On Linux it builds only with Blood's Linux branch, `feat/blood-port-linux`, and
   a copy copies the data, where macOS shares it.
 
-A repository inside the folder is left out and named when you open the checkout.
+Submodules and repositories inside the folder come with their files and a git
+directory of their own, so `git` works in them in the checkout, and forks take
+them as they are. What you do inside one is for git there: `diff`, `apply` and
+`land` say so and leave it, and `rm` asks for `--force` while it holds work. Where
+it cannot be given (no commit yet, or a git directory kept somewhere else) it is
+left out and named. `--rev`, `--from` and `--base` start them empty.
 
 `rm` deletes the files for good, so it asks for `--force` if changes were neither
 applied nor in a snapshot.
 
 ## Speed
+
+    checkout bench [DIR]          the same reading and writing on a disk and a mount
+    checkout tune [--project DIR] [--proto P] [--runs N] [--max-regression SHARE]
+
+`bench` reads and writes a 32 MiB file in 1 MiB and 4 KiB pieces, in folders of
+its own that it removes. `tune` measures your settings, then protocols and NFS
+transfer sizes (and, with `--project`, held writes and `cargo build` three
+times), each on a server and a mount that are thrown away. A setting that loses
+more than `--max-regression` on any one workload is out; of the rest the best
+mean wins, no gain counting for more than twice. It is written to your settings
+only if you answer yes.
 
 A Git repository of 20,001 tracked files (80 MB) and 60,000 package files (240 MB),
 made for this, on an 8-CPU Linux machine with ext4, medians of three runs:
@@ -603,7 +719,7 @@ more), three runs each: `new` 5.2 to 6.1 s, `rm` 0.2 to 0.3 s; `ovnfs new` took
 
 ## Tests
 
-    blood build -o checkout && node --test cli.test.mjs serve.test.mjs mesh.test.mjs update.test.mjs verbs.test.mjs fuse.test.mjs remotefs.test.mjs send.test.mjs linked.test.mjs smb.test.mjs
+    blood build -o checkout && node --test cli.test.mjs serve.test.mjs mesh.test.mjs update.test.mjs verbs.test.mjs fuse.test.mjs remotefs.test.mjs send.test.mjs linked.test.mjs smb.test.mjs cifs.test.mjs
 
 `serve.test.mjs` mounts for real and starts an `sshd` of its own on 127.0.0.1.
 Where there is no `mount_nfs`, mounts are by FUSE and what needs NFS is skipped.

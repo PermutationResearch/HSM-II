@@ -197,6 +197,8 @@ priv fn maker_of(k: u64, tls: str) -> Provider needs { std.sys.Fs, std.sys.Env }
     let url = if other.is_empty() { filled_address(MAKERS[k].1) } else { other.clone() }
     let p = Provider { name: name.clone(), url, tongue: MAKERS[k].2, env: envs[0].clone(), tls: tls.clone(), pictures: name != "deepseek" }
     for i in 1..envs.len() { p.also.push(envs[i].clone()) }
+    // Kimi Code speaks both ways at one address.
+    if name.starts_with("kimi-code") && knob_word("", "providers", "kimiApiFormat", "auto") == "anthropic" { p.tongue = .Claude }
     // Others that speak Claude's way know nothing of its newest additions.
     p.plain = p.tongue is .Claude && name != "anthropic"
     p.wants = if !MAKERS[k].4.is_empty() && MAKERS[k].1.is_empty() { MAKERS[k].4.clone() } else { unfilled(MAKERS[k].1) }

@@ -1,7 +1,7 @@
 // `--engine acp:…`: another company's agent program over the Agent Client
 // Protocol, against a stand-in one.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   existsSync,
@@ -26,7 +26,8 @@ const say = (text) =>
 let open;
 for await (const line of createInterface({ input: process.stdin })) {
   const m = JSON.parse(line);
-  appendFileSync("got.jsonl", line + "\\n");
+  // Where it may only look, the folder cannot be written to.
+  try { appendFileSync("got.jsonl", line + "\\n"); } catch {}
   if (m.method === "session/new" && process.argv[2] === "locked") out({ id: m.id, error: { code: -32000, message: "Authentication required" } });
   else if (m.method === "initialize") out({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: false } } });
   else if (m.method === "session/new") out({ id: m.id, result: { sessionId: "s1" } });
@@ -106,7 +107,7 @@ function lab(t, settings = {}) {
       .trim()
       .split("\n")
       .map((l) => JSON.parse(l));
-  return { root, work, chat, got };
+  return { root, work, env, chat, got };
 }
 
 test("its words are shown, and it gets the folder and nothing of ours", async (t) => {
@@ -184,4 +185,20 @@ test("one that cannot sign in is said so, with what to do", async (t) => {
   await c.until(() => c.all().includes("could not sign in"));
   await c.end();
   assert.match(c.all(), /Sign in with its own command first[^]*cannot read the keychain/);
+});
+
+test("ask takes another's program too, and prints only its answer", async (t) => {
+  const l = lab(t);
+  const ask = (...words) =>
+    spawnSync(BIN, ["ask", "hi", "--dir", l.work, "--engine", "acp:node fake.mjs", ...words], {
+      env: l.env,
+      encoding: "utf8",
+    });
+  const answered = ask("--network", "all");
+  assert.equal(answered.status, 0, answered.stderr);
+  assert.equal(answered.stdout, "hello from outside\n");
+  assert.ok(!existsSync(join(l.work, "got.jsonl")), "it may only look");
+  const shut = ask();
+  assert.notEqual(shut.status, 0);
+  assert.match(shut.stderr, /--network all/);
 });

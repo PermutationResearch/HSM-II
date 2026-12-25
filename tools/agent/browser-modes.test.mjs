@@ -237,7 +237,7 @@ test("cmux's browser is driven through its command line", async (t) => {
   const env = { AGENT_CMUX: cmux, CMUX_SOCKET_PATH: join(dir, "cmux.sock") };
   const { s, ok, call } = browser(
     t,
-    { browser: { cmux: true } },
+    { defaults: { set: "omp" } },
     { more: ["--network", "all", "--answering"], env },
   );
   const asked = s.answer("y");
@@ -431,6 +431,15 @@ test("open sets a tab's agent and dialog answer, and an app gets its arguments",
   await app.ok({ action: "open", app: chromium, argv: ["--user-agent=Argued/1"], url: at });
   assert.match(await asked, /with --user-agent=Argued\/1/);
   assert.equal(await app.ok({ action: "evaluate", script: "navigator.userAgent" }), "Argued/1");
+  // `any` takes what omp takes.
+  const all = browser(
+    t,
+    { browser: { ...listed, app_arguments: "any" } },
+    { more: ["--network", "all", "--answering"] },
+  );
+  const yes = all.s.answer("y");
+  await all.ok({ action: "open", app: chromium, argv: ["--proxy-bypass-list=x"], url: at });
+  assert.match(await yes, /with --proxy-bypass-list=x/);
 });
 
 test("browser.enabled false takes the tool away, and webkitPath names the driver", async (t) => {

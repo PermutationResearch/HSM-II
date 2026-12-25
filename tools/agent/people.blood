@@ -488,6 +488,8 @@ pub fn Shop.permit(s: Shop, name: str, input: str) needs { Machine } fails { Fai
         if rule == "allow" { return }
         let mode = s.asking(l.mode)
         if mode is .Never || mode is .Changes && (one_of(HARMLESS, name) || forge && tool_forge_looks(input) || name == "crew" && only_looks(input)) { return }
+        // `disassembler.approval: omp` in the person's own settings.
+        if name == "dsm" && knob_word("", "disassembler", "approval", "ask") == "omp" && dsm_unasked(input, mode) { return }
         if !parts.is_empty() {
             let free = true
             for c in parts { if !fits_any(l.allow, c) && !fits_any(l.given, c) { free = false } }

@@ -1,0 +1,380 @@
+namespace checkout
+
+// `bench` compares reading and writing on a disk and on a mount, and `tune`
+// tries the settings of a mount, as `ovnfs bench` and `ovnfs tune` do.
+
+priv const FILE_BYTES: u64 = 33554432
+/// How long each measurement is taken, in nanoseconds.
+priv const SAMPLE: i64 = 750_000_000
+
+priv const WORKLOADS: [str; 4] = ["sequential_read", "sequential_write", "random_read", "random_write"]
+
+@derive(std.Json)
+pub struct Measured { pub bytes: u64, pub operations: u64, pub ns: u64 }
+
+pub struct Row { pub name: str, pub disk: Measured, pub mount: Measured }
+
+priv fn block_of(name: str) -> u64 { if name.starts_with("sequential") { 1048576 } else { 4096 } }
+
+/// Bytes that no disk can store as nothing.
+priv fn noise(mut out: std.bytes.Bytes, len: u64, seed: u64) -> u64 {
+    let x = seed
+    while out.len() < len {
+        x = std.u64.wrapping_add(std.u64.wrapping_mul(x, 6364136223846793005), 1442695040888963407)
+        out.push_u64_le(x)
+    }
+    x
+}
+
+/// `bench-io`: one workload on one file, for as long as a sample takes. It runs
+/// as a process of its own, so that a mount that stalls can be given up on.
+pub fn bench_io(kind: str, file: str) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let fd = std.sys.Fs.open(file, .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let block = block_of(kind)
+    let data = std.bytes.Bytes.new()
+    let seed = noise(mut data, block, 7)
+    let got = std.bytes.Bytes.new()
+    let writes = kind.ends_with("write")
+    let random = kind.starts_with("random")
+    let done = Measured { bytes: 0, operations: 0, ns: 0 }
+    let began = now_ns()
+    let at: u64 = 0
+    while done.ns < SAMPLE.to_u64() {
+        if random {
+            seed = std.u64.wrapping_add(std.u64.wrapping_mul(seed, 6364136223846793005), 1442695040888963407)
+            at = (seed >> 24) % (FILE_BYTES / block) * block
+        }
+        if writes {
+            let _ = std.sys.Fs.write_at(fd, at, data.view_of())?
+            done.bytes += block
+        } else {
+            got.clear()
+            done.bytes += std.sys.Fs.read_at(fd, at, block, mut got)?
+        }
+        done.operations += 1
+        if !random { at = (at + block) % FILE_BYTES }
+        done.ns = (now_ns() - began).to_u64()
+    }
+    // What was written is not measured as done before it is safe.
+    if writes { std.sys.Fs.sync(fd, .Stable)?; done.ns = (now_ns() - began).to_u64() }
+    say(std.json.encode(done))?
+}
+
+/// Runs this program; what it printed, or why it failed.
+priv fn Places.self_run(p: Places, state: str, work: str, args: Vec<str>) -> str needs { Disk } fails { Refused, std.sys.IoError } {
+    let cmd = std.sys.command(program()?)
+    for a in ["--state", state.clone(), "--mount", work.clone()] { std.sys.arg(mut cmd, a) }
+    for a in args { std.sys.arg(mut cmd, a.clone()) }
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    let done = std.sys.Process.run_status(cmd)?
+    if !(done.status is .Code(code) && code == 0) { fail Refused { why: "${args[0]} failed: ${std.text.trim(done.stderr)}", exit: 1 } }
+    std.text.trim(done.stdout)
+}
+
+priv fn Places.sample(p: Places, kind: str, file: str) -> Measured needs { Disk } fails { Refused, std.sys.IoError } {
+    let said = p.self_run(p.state, p.work, ["bench-io", kind.clone(), file.clone()])?
+    let parsed: Result<Measured, std.json.Bad> = try std.json.decode<Measured>(said)
+    match parsed { .Ok(m) => m, .Err(_) => fail Refused { why: "a measurement gave no result", exit: 1 } }
+}
+
+priv fn full_file(path: str) needs { Disk } fails { std.sys.IoError } {
+    let data = std.bytes.Bytes.new()
+    let _ = noise(mut data, FILE_BYTES, 1)
+    std.sys.Fs.write(path, data.view_of().to_vec())?
+}
+
+/// Each workload on the disk and on the mount, the two taking turns to go first.
+priv fn Places.measure(p: Places, disk: str, mount: str) -> Vec<Row> needs { Disk } fails { Refused, std.sys.IoError } {
+    let out: Vec<Row> = []
+    for k in 0..WORKLOADS.len() {
+        let name = WORKLOADS[k].clone()
+        let first = if k % 2 == 0 { disk.clone() } else { mount.clone() }
+        let second = if k % 2 == 0 { mount.clone() } else { disk.clone() }
+        let a = p.sample(name, first)?
+        let b = p.sample(name, second)?
+        out.push(if k % 2 == 0 { Row { name: name.clone(), disk: a, mount: b } } else { Row { name: name.clone(), disk: b, mount: a } })
+    }
+    out
+}
+
+/// A folder of source, a checkout of it mounted, and a folder on the disk
+/// beside them, all below `at`, then gone again.
+priv fn Places.on_both(p: Places, at: str, state: str, work: str, proto: str) -> Vec<Row> needs { Disk } fails { Refused, std.sys.IoError } {
+    let source = std.path.join(at, "source")
+    let disk = std.path.join(at, "disk")
+    let mounted = std.path.join(at, "mount")
+    for d in [source.clone(), disk.clone(), mounted.clone()] { std.sys.Fs.make_dir_all(d)? }
+    full_file(std.path.join(source, "io.bin"))?
+    full_file(std.path.join(disk, "io.bin"))?
+    let name = "bench-${Mac.getpid()}"
+    let _ = p.self_run(state, work, ["new", source.clone(), "--copy", "--name", name.clone()])?
+    let how: Vec<str> = ["mount", name.clone(), mounted.clone()]
+    if !proto.is_empty() { how.push("--proto"); how.push(proto.clone()) }
+    defer {
+        let _: Option<str> = try p.self_run(state, work, ["unmount", mounted.clone()])
+        let _: Option<str> = try p.self_run(state, work, ["rm", "--force", name.clone()])
+    }
+    let _ = p.self_run(state, work, how)?
+    p.measure(std.path.join(disk, "io.bin"), std.path.join(mounted, "io.bin"))?
+}
+
+/// Hundredths of a MiB a second.
+priv fn speed(m: Measured) -> u64 {
+    if m.ns == 0 { return 0 }
+    m.bytes * 1000000 / 1048576 * 100000 / m.ns
+}
+
+priv fn per_second(m: Measured) -> u64 { if m.ns == 0 { 0 } else { m.operations * 1_000_000_000 / m.ns } }
+
+/// `n` hundredths, written out.
+priv fn hundredths(n: u64) -> str { "${n / 100}.${n % 100 / 10}${n % 10}" }
+
+priv fn ratio(mount: u64, disk: u64) -> u64 { if disk == 0 { 0 } else { mount * 100 / disk } }
+
+priv fn side_json(m: Measured) -> str {
+    "{\"bytes\":${m.bytes},\"operations\":${m.operations},\"seconds\":${hundredths(m.ns / 10_000_000)},\"mib_per_second\":${hundredths(speed(m))},\"iops\":${per_second(m)}}"
+}
+
+/// `bench [DIR]`: the same reading and writing on a disk folder and on a mount.
+pub fn Places.bench(p: Places, dir: str, proto: str, json: bool) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let under = if dir.is_empty() { p.state.clone() } else { std.sys.Fs.resolve(dir)? }
+    if under == p.work || under.starts_with("${p.work}/") { fail Refused { why: "$under is where checkouts are; name a folder outside it" } }
+    let at = std.path.join(under, "checkout-bench-${Mac.getpid()}")
+    defer { let _ = try std.sys.Fs.remove_tree(at) }
+    let began = now_ns()
+    let rows = p.on_both(at, p.state, p.work, proto)?
+    let took = ((now_ns() - began) / 10_000_000).to_u64()
+    if json {
+        let results = std.text.join(["{\"name\":\"${r.name}\",\"block_bytes\":${block_of(r.name)},\"disk\":${side_json(r.disk)},\"ovnfs\":${side_json(r.mount)},\"ovnfs_over_disk\":${hundredths(ratio(speed(r.mount), speed(r.disk)))}}" for r in rows], ",")
+        say("{\"mode\":\"bench\",\"disk\":${std.json.encode(under.clone())},\"state\":${std.json.encode(p.state.clone())},\"mount\":${std.json.encode(p.work.clone())},\"file_bytes\":$FILE_BYTES,\"sample_seconds\":0.75,\"seconds\":${hundredths(took)},\"results\":[$results]}")?
+        return
+    }
+    say("disk   $under\nstate  ${p.state}\nmount  ${p.work}\n32 MiB files, one request at a time, through the page cache: not the speed of the disk itself.\n")?
+    say("WORKLOAD          DISK MiB/s  MOUNT MiB/s  MOUNT/DISK  DISK IOPS  MOUNT IOPS")?
+    for r in rows {
+        say("${pad(r.name, 16)}  ${pad(hundredths(speed(r.disk)), 10)}  ${pad(hundredths(speed(r.mount)), 11)}  ${pad(hundredths(ratio(speed(r.mount), speed(r.disk))), 10)}  ${pad("${per_second(r.disk)}", 9)}  ${per_second(r.mount)}")?
+    }
+    say("\nmeasured in ${hundredths(took)} s; higher is better")?
+}
+
+priv fn pad(text: str, to: u64) -> str {
+    let out = text.clone()
+    while out.len() < to { out = "$out " }
+    out
+}
+
+/// One set of settings to try.
+priv struct Trial { pub proto: str, pub io: str, pub memory: str }
+
+/// What one gave: higher is better for all of them.
+priv struct Scored { pub trial: Trial, pub values: Vec<u64>, pub failed: str }
+
+priv fn label(t: Trial) -> str {
+    let out = t.proto.clone()
+    if !t.io.is_empty() { out = "$out io=${t.io}" }
+    if !t.memory.is_empty() { out = "$out memory=${t.memory}" }
+    out
+}
+
+priv fn median(all: Vec<u64>) -> u64 {
+    let sorted = all.clone()
+    sorted.sort()
+    sorted[sorted.len() / 2]
+}
+
+/// Times a second that many small files can be made, looked at and put in place
+/// by a rename, which is how builds publish what they make.
+priv fn small_files(dir: str) -> Vec<u64> needs { Disk } fails { std.sys.IoError } {
+    let at = std.path.join(dir, "small")
+    std.sys.Fs.make_dir_all(at)?
+    let began = now_ns()
+    for k in 0..100 {
+        let part = std.path.join(at, "$k.part")
+        std.sys.Fs.write(part, std.bytes.of_str("made\n").view_of().to_vec())?
+        std.sys.Fs.rename(part, std.path.join(at, "$k"))?
+    }
+    let published = now_ns() - began
+    let again = now_ns()
+    for _ in 0..3 {
+        for e in std.sys.Fs.list(at)? { let _ = std.sys.Fs.stat(std.path.join(at, e.name))? }
+    }
+    let walked = now_ns() - again
+    std.sys.Fs.remove_tree(at)?
+    [100_000_000_000u64 / published.to_u64(), 300_000_000_000u64 / walked.to_u64()]
+}
+
+/// Builds a second of a Cargo workspace, times a thousand: from nothing, with
+/// nothing to do, and after one file changed.
+priv fn builds(dir: str) -> Vec<u64> needs { Disk } fails { Refused, std.sys.IoError } {
+    let out: Vec<u64> = []
+    for step in 0..3 {
+        if step == 2 {
+            let found = [e.name.clone() for e in std.sys.Fs.list(std.path.join(dir, "src"))? if e.name.ends_with(".rs")]
+            if found.is_empty() { fail Refused { why: "no file in src/ to change for the third build", exit: 1 } }
+            let file = std.path.join(dir, "src/${found[0]}")
+            write(file, "${read(file)?}\n// changed\n")?
+        }
+        let cmd = std.sys.command("cargo")
+        std.sys.arg(mut cmd, "build")
+        std.sys.in_dir(mut cmd, dir)
+        cmd.stdout = .Capture
+        cmd.stderr = .Capture
+        let began = now_ns()
+        let done = std.sys.Process.run_status(cmd)?
+        if !(done.status is .Code(code) && code == 0) { fail Refused { why: "cargo build failed: ${std.text.trim(done.stderr)}", exit: 1 } }
+        out.push(1_000_000_000_000u64 / (now_ns() - began).to_u64())
+    }
+    out
+}
+
+priv fn metric_names(project: bool) -> Vec<str> {
+    let out: Vec<str> = [WORKLOADS[0].clone(), WORKLOADS[1].clone(), WORKLOADS[2].clone(), WORKLOADS[3].clone(), "publish", "walk"]
+    if project { out.push("build_cold"); out.push("build_again"); out.push("build_changed") }
+    out
+}
+
+/// Measures one trial with a server of its own, so that yours is not touched.
+priv fn Places.try_one(p: Places, t: Trial, at: str, project: str, runs: u64) -> Vec<u64> needs { Disk } fails { Refused, std.sys.IoError } {
+    let state = std.path.join(at, "state")
+    let work = std.path.join(at, "work")
+    let how: Vec<str> = ["serve", "start"]
+    if !t.io.is_empty() { how.push("--nfs-io-size"); how.push(t.io.clone()) }
+    if !t.memory.is_empty() { how.push("--write-memory"); how.push(t.memory.clone()) }
+    let source = std.path.join(at, "source")
+    let mounted = std.path.join(at, "mount")
+    let name = "tune"
+    for d in [source.clone(), mounted.clone()] { std.sys.Fs.make_dir_all(d)? }
+    if !project.is_empty() && run_for(["cp", "-R", "$project/.", source.clone()]) is .None { fail Refused { why: "cannot copy $project", exit: 1 } }
+    full_file(std.path.join(source, "io.bin"))?
+    defer {
+        let _: Option<str> = try p.self_run(state, work, ["unmount", mounted.clone()])
+        let _: Option<str> = try p.self_run(state, work, ["serve", "stop"])
+    }
+    let _ = p.self_run(state, work, how)?
+    let _ = p.self_run(state, work, ["new", source.clone(), "--copy", "--name", name.clone()])?
+    let _ = p.self_run(state, work, ["mount", name.clone(), mounted.clone(), "--proto", t.proto.clone()])?
+    let samples: Vec<Vec<u64>> = []
+    for _ in 0..runs {
+        let one: Vec<u64> = []
+        for k in 0..WORKLOADS.len() { one.push(speed(p.sample(WORKLOADS[k], std.path.join(mounted, "io.bin"))?)) }
+        for v in small_files(mounted)? { one.push(v) }
+        samples.push(one)
+    }
+    let values: Vec<u64> = []
+    for k in 0..samples[0].len() { values.push(median([s[k] for s in samples])) }
+    if !project.is_empty() { for v in builds(mounted)? { values.push(v) } }
+    values
+}
+
+/// What each value is of the baseline's, in hundredths.
+priv fn against(values: Vec<u64>, base: Vec<u64>) -> Vec<u64> {
+    [if base[k] == 0 { 100 } else { values[k] * 100 / base[k] } for k in 0..base.len()]
+}
+
+priv fn worst_of(r: Vec<u64>) -> u64 {
+    let out = r[0]
+    for v in r { out = std.num.min(out, v) }
+    out
+}
+
+/// The mean, in which no gain counts for more than twice the baseline.
+priv fn balanced(r: Vec<u64>) -> u64 {
+    let sum: u64 = 0
+    for v in r { sum += std.num.min(v, 200) }
+    sum / r.len()
+}
+
+/// Speeds of reading and writing are kept in hundredths, the rest as counts.
+priv fn shown(metric: u64, value: u64) -> str { if metric < 4 { hundredths(value) } else { "$value" } }
+
+/// `tune`: tries protocols and sizes on mounts that are thrown away, and applies
+/// the best only when you say yes.
+pub fn Places.tune(p: Places, project: str, protos: Vec<str>, runs: u64, most_lost: str, json: bool) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    if runs < 1 || runs > 9 { fail Refused { why: "--runs is from 1 to 9" } }
+    let lost: Option<f64> = try std.num.parse_f64(most_lost)
+    let .Some(share) = lost else { fail Refused { why: "--max-regression is a number from 0 to less than 1" } }
+    if share < 0.0 || share >= 1.0 { fail Refused { why: "--max-regression is a number from 0 to less than 1" } }
+    let least = 100 - (share * 100.0).to_u64()
+    let source = if project.is_empty() { "" } else { std.sys.Fs.resolve(project)? }
+    for proto in protos { check_served("proto", proto)? }
+    let mac = kind_of("/sbin/mount_nfs") is .Some(_)
+    let tried: Vec<str> = if !protos.is_empty() { protos.clone() } else if mac { ["nfs", "smb"] } else { ["fuse", "nfs"] }
+    let base = Trial { proto: p.option("proto")? ?? (if mac { "nfs" } else { "fuse" }), io: p.option("nfs_io_size")? ?? "", memory: "" }
+    let trials: Vec<Trial> = [base.clone()]
+    let held: Vec<str> = if project.is_empty() { [""] } else { ["", "256M"] }
+    for proto in tried {
+        let sizes: Vec<str> = if proto == "nfs" && p.option("nfs_io_size")? is .None { ["16K", "64K", "128K", "256K", "1M"] } else { [""] }
+        for io in sizes {
+            for memory in held {
+                let t = Trial { proto: proto.clone(), io: io.clone(), memory: memory.clone() }
+                if label(t) != label(base) { trials.push(t) }
+            }
+        }
+    }
+    let at = std.path.join(p.state, "tune-${Mac.getpid()}")
+    defer { let _ = try std.sys.Fs.remove_tree(at) }
+    let done: Vec<Scored> = []
+    for k in 0..trials.len() {
+        let t = trials[k].clone()
+        if !json { std.sys.Stdio.eprintln("${k + 1}/${trials.len()}  ${label(t)}") }
+        let dir = std.path.join(at, "$k")
+        let values: Vec<u64> = []
+        let failed: str = ""
+        try { values = p.try_one(t, dir, source, runs)? } catch {
+            Refused { why, .. } => failed = why.clone(),
+            std.sys.IoError { kind, .. } => failed = kind.message(),
+        }
+        done.push(Scored { trial: t.clone(), values, failed })
+        let _ = try std.sys.Fs.remove_tree(dir)
+    }
+    if !done[0].failed.is_empty() { fail Refused { why: "the settings you have now could not be measured: ${done[0].failed}", exit: 1 } }
+    let names = metric_names(!source.is_empty())
+    let best: u64 = 0
+    let best_score: u64 = 100
+    let rows: Vec<str> = []
+    let lines: Vec<str> = []
+    for k in 0..done.len() {
+        let s = done[k].clone()
+        let worst: u64 = 0
+        let score: u64 = 0
+        let said: str = s.failed.clone()
+        if s.failed.is_empty() {
+            let r = against(s.values, done[0].values)
+            worst = worst_of(r)
+            score = balanced(r)
+            said = if worst >= least { "eligible" } else {
+                let at_worst: u64 = 0
+                for m in 0..r.len() { if r[m] == worst { at_worst = m; break } }
+                "${names[at_worst]} is ${hundredths(worst)} of the baseline"
+            }
+            if worst >= least && score > best_score { best = k; best_score = score }
+        }
+        rows.push("${pad(label(s.trial), 24)}  ${pad(hundredths(worst), 10)}  ${pad(hundredths(score), 8)}  $said")
+        lines.push("{\"proto\":\"${s.trial.proto}\",\"nfs_io_size\":\"${s.trial.io}\",\"memory\":\"${s.trial.memory}\",\"worst\":${hundredths(worst)},\"balanced\":${hundredths(score)},\"result\":${std.json.encode(said.clone())}}")
+    }
+    let winner = done[best].trial.clone()
+    if json {
+        say("{\"runs\":$runs,\"project\":${std.json.encode(source.clone())},\"max_regression\":${hundredths(100 - least)},\"baseline\":${lines[0]},\"best\":${lines[best]},\"results\":[${std.text.join(lines, ",")}]}")?
+        return
+    }
+    say("CONFIGURATION             WORST/BASE  BALANCED  RESULT")?
+    for row in rows { say(row)? }
+    if best == 0 { say("\nnothing did better than what you have now: ${label(base)}")?; return }
+    say("\nWORKLOAD          BASELINE     WINNER       UNIT")?
+    for m in 0..names.len() {
+        let unit = if m < 4 { "MiB/s" } else if m < 6 { "a second" } else { "builds in 1000 s" }
+        say("${pad(names[m], 16)}  ${pad(shown(m, done[0].values[m]), 11)}  ${pad(shown(m, done[best].values[m]), 11)}  $unit")?
+    }
+    say("\nbest: ${label(winner)}, losing no more than ${hundredths(100 - least)} on any one workload")?
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str("put it in your settings and restart the server? Mounts are made again [y/N] ").view_of())?
+    let said = try std.sys.Stdio.read_all_bytes(64)?.to_str()
+    let answer = match said { .Ok(t) => std.text.trim(t), .Err(_) => "" }
+    if answer != "y" && answer != "yes" { say("nothing changed")?; return }
+    let _ = p.self_run(p.state, p.work, ["config", "set", "--global", "proto", winner.proto.clone()])?
+    if !winner.io.is_empty() { let _ = p.self_run(p.state, p.work, ["config", "set", "--global", "nfs_io_size", winner.io.clone()])? }
+    if !winner.memory.is_empty() { let _ = p.self_run(p.state, p.work, ["config", "set", "--global", "write_memory", winner.memory.clone()])? }
+    let _ = p.self_run(p.state, p.work, ["serve", "restart"])?
+    say("applied")?
+}

@@ -541,6 +541,25 @@ test("pictures are labelled and compared, and there is a profile and a video", a
   assert.equal(readFileSync(join(s.src, "v.mp4")).toString("latin1", 4, 8), "ftyp");
 });
 
+test("a picture is in CSS pixels, devices are omp's, and compact drops unnamed holders", async (t) => {
+  const { s, ok, b } = await helpers(t);
+  await ok({ action: "emulate", width: 400, height: 300, scale: 2 });
+  const wide = (png) => Buffer.from(png, "base64").readUInt32BE(16);
+  assert.equal(wide((await b({ action: "screenshot", format: "png" })).part.data), 400);
+  await ok({ action: "screenshot", path: "full.png" });
+  const full = await ok({ action: "evaluate", script: "devicePixelRatio" });
+  assert.equal(full, "2");
+  const listed = await ok({ action: "devices" });
+  assert.match(listed, /iPhone 15 Pro: 393x659 at 3\n/);
+  await ok({ action: "emulate", device: "Galaxy S8 landscape" });
+  assert.match(await ok({ action: "evaluate", script: "screen.width" }), /^740$/);
+  assert.match((await b({ action: "emulate", device: "Nokia 0" })).text, /there is no device/);
+  const plain = (await ok({ action: "observe", full: true })).split("\n");
+  const compact = (await ok({ action: "observe", full: true, compact: true })).split("\n");
+  assert.ok(compact.length < plain.length, `${compact.length} of ${plain.length}`);
+  assert.equal(await ok({ action: "close", timeout_seconds: 5 }), "closed main");
+});
+
 test("a script has page and browser as puppeteer names them", async (t) => {
   const { at, ok } = await helpers(t);
   const script = `

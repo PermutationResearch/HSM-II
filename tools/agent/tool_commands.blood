@@ -1,0 +1,241 @@
+namespace agent
+
+// `tools.commands`: the tools that are used rarely are commands of bash, and
+// only a line about each is sent with every request. A command leaves what it
+// was asked in a folder; the agent, which waits for the shell, does the call
+// and leaves the answer beside it.
+
+/// Tools that stay tools of their own. `ssh` would hide the program.
+priv const TOOL_KEPT: [str; 21] = ["read", "write", "bash", "edit", "apply_patch", "glob", "code_grep", "code_search", "find", "eval", "task", "crew", "wait", "learn", "manage_skill", "context", "job", "ask", "message", "ssh", "skill"]
+
+/// What the shell does for each of them. `__tool NAME ARGUMENTS`.
+priv const TOOL_CALLER: str = r#"__tool() {
+  local d="$TMPDIR/tool-calls" n="$1" i=0 a c r
+  shift
+  c="$d/new-$BASHPID-$RANDOM"; r="$d/req-${c##*/new-}"
+  mkdir -p "$c"
+  for a in "$@"; do printf %s "$a" > "$c/$i"; i=$((i+1)); done
+  if [ $i = 0 ] && { [ -p /dev/stdin ] || [ -f /dev/stdin ]; }; then cat > "$c/stdin"; fi
+  printf %s "$n" > "$c/name"
+  mv "$c" "$r"
+  while [ ! -f "$r/code" ]; do sleep 0.05; done
+  cat "$r/out"
+  a=$(cat "$r/code")
+  rm -rf "$r"
+  return "$a"
+}
+export -f __tool
+"#
+
+/// Letters, digits, `_` and `-`: what a command's name is made of here.
+priv fn tool_name_byte(b: u8) -> bool { b >= 48 && b <= 57 || b >= 97 && b <= 122 || b >= 65 && b <= 90 || b == 95 || b == 45 }
+
+/// Whether a tool is mounted as a command where `tools.commands` is on.
+priv fn tool_mounts(name: str) -> bool {
+    if one_of(TOOL_KEPT, name) || name.is_empty() { return false }
+    for i in 0..name.len() { if !tool_name_byte(name.byte(i)) { return false } }
+    true
+}
+
+/// The tools that are commands now; none unless the setting is on and bash is
+/// there to run them.
+priv fn Shop.tool_mounted(s: Shop, list: Vec<std.json.Value>) -> Vec<std.json.Value> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<std.json.Value> = []
+    if !knob_on("", "tools", "commands", false) { return out }
+    let shell = false
+    for t in list { if text_at(t, "name") == "bash" { shell = true } }
+    if !shell { return out }
+    for t in list { if tool_mounts(text_at(t, "name")) { out.push(t.clone()) } }
+    out
+}
+
+priv fn tool_first_sentence(about: str) -> str {
+    let line = std.text.split(about, "\n")
+    let first = if line.is_empty() { "" } else { line[0] }
+    match place(first, ". ", 0) { .Some(at) => first[0..at + 1].clone(), .None => clip(first, 160) }
+}
+
+/// What `NAME --help` says, from the tool's schema.
+priv fn tool_help(t: std.json.Value) -> str {
+    let name = text_at(t, "name")
+    let schema = dig(t, ["inputSchema"])
+    let out = "$name '{JSON}' | $name --key value ...\n${text_at(t, "description")}\n"
+    let required: Vec<str> = []
+    for x in parts_of(dig(schema, ["required"])) { required.push(x.as_str() ?? "") }
+    let properties = std.json.decode<std.Map<str, std.json.Value>>(dig(schema, ["properties"]).encode()) ?? std.Map.new()
+    for key in properties.keys_view() {
+        let one = properties.get_cloned(key.clone()) ?? std.json.Value.Null
+        let about = text_at(one, "description")
+        let choices: Vec<str> = []
+        for x in parts_of(dig(one, ["enum"])) { choices.push(x.as_str() ?? x.encode()) }
+        out.push("\n  --$key <${text_at(one, "type")}>${if required.contains(key) { " (required)" } else { "" }}${if about.is_empty() { "" } else { " $about" }}${if choices.is_empty() { "" } else { " One of: ${std.text.join(choices, ", ")}." }}")
+    }
+    "$out\n"
+}
+
+/// Takes the mounted tools out of the list and says in `bash` what they are.
+/// `dynamic` names those of MCP servers and extensions.
+pub fn Shop.tool_commands_offered(s: Shop, list: Vec<std.json.Value>, dynamic: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let mounted = s.tool_mounted(list)
+    let names: Vec<str> = []
+    for t in mounted { names.push(text_at(t, "name").clone()) }
+    // `tools.commandDocs`: whose help is in the prompt; `catalog` (usual) none.
+    let docs = knob_word("", "tools", "commandDocs", "catalog")
+    let globs = tool_words("", "tools", "commandInline")
+    let lines: Vec<str> = []
+    for t in mounted {
+        let name = text_at(t, "name")
+        let asked = false
+        for g in globs { if glob_fits(g, name) { asked = true } }
+        let inline = docs == "inline" || docs == "builtins" && (!dynamic.contains(name) || asked)
+        lines.push(if inline { tool_help(t) } else { "- $name: ${tool_first_sentence(text_at(t, "description"))}" })
+    }
+    let out: Vec<str> = []
+    for t in list {
+        let name = text_at(t, "name")
+        if names.contains(name) { continue }
+        if name != "bash" || mounted.is_empty() { out.push(t.encode()); continue }
+        let about = "${text_at(t, "description")}\n\nThese tools are commands of this shell, not functions. `NAME --help` says their arguments; call one with `NAME '{JSON}'` or `NAME --key value`.\n${std.text.join(lines, "\n")}"
+        out.push(with_more(t.encode(), std.json.Value.parse("{\"description\":${std.json.encode(about)}}") ?? std.json.Value.Null))
+    }
+    out
+}
+
+/// The mounted commands that a command line names.
+pub fn Shop.tool_commanded(s: Shop, command: str, far: Outside) -> Vec<std.json.Value> needs { std.sys.Fs, std.sys.Env } {
+    if !knob_on("", "tools", "commands", false) { return [] }
+    let mounted = s.tool_mounted(s.tool_offered(far).0)
+    let words: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..command.len() {
+        if tool_name_byte(command.byte(i)) { continue }
+        if i > from { words.push(command[from..i].clone()) }
+        from = i + 1
+    }
+    if command.len() > from { words.push(command[from..command.len()].clone()) }
+    let out: Vec<std.json.Value> = []
+    for t in mounted { if words.contains(text_at(t, "name")) { out.push(t.clone()) } }
+    out
+}
+
+/// A value given as a word: as it is for a string, else read as JSON.
+priv fn tool_command_value(kind: str, v: str) -> str {
+    if kind == "string" { return std.json.encode(v) }
+    let read = try std.json.Value.parse(v)
+    match read { .Ok(j) => j.encode(), .Err(_) => std.json.encode(v) }
+}
+
+/// The arguments of a command, as the tool takes them.
+priv fn tool_command_args(t: std.json.Value, given: Vec<str>, stdin: str) -> str fails { Failed } {
+    if given.is_empty() {
+        let text = std.text.trim(stdin)
+        return if text.is_empty() { "{}" } else { (std.json.Value.parse(text) ?? fail Failed { why: "what was piped in is not JSON" }).encode() }
+    }
+    if given.len() == 1 && std.text.trim(given[0]).starts_with("{") {
+        return (std.json.Value.parse(given[0]) ?? fail Failed { why: "the arguments are not JSON" }).encode()
+    }
+    let schema = dig(t, ["inputSchema"])
+    let required = parts_of(dig(schema, ["required"]))
+    let parts: Vec<str> = []
+    let k: u64 = 0
+    while k < given.len() {
+        let a = given[k].clone()
+        let key: str = ""
+        let value: Option<str> = .None
+        if a.starts_with("--") {
+            let name = a[2..a.len()].clone()
+            match place(name, "=", 0) {
+                .Some(at) => { key = name[0..at].clone(); value = .Some(name[at + 1..name.len()].clone()) },
+                .None => { key = name; if k + 1 < given.len() && !given[k + 1].starts_with("--") { k += 1; value = .Some(given[k].clone()) } },
+            }
+        } else if required.len() == 1 && given.len() == 1 {
+            key = (required[0].as_str() ?? "").clone()
+            value = .Some(a)
+        } else { fail Failed { why: "say which argument `$a` is: --key value; see --help" } }
+        let kind = text_at(dig(schema, ["properties", key.clone()]), "type")
+        let said: str = match value {
+            .None => "true",
+            .Some(v) => tool_command_value(kind, v),
+        }
+        parts.push("${std.json.encode(key)}:$said")
+        k += 1
+    }
+    "{${std.text.join(parts, ",")}}"
+}
+
+/// Does what one command asked for, and says the exit status and the answer.
+priv fn Shop.tool_command_answer(s: Shop, at: str, mounted: Vec<std.json.Value>, id: str, mut far: Outside) -> (i32, str) needs { Machine } fails { Failed } {
+    let name = std.sys.Fs.read_text(std.path.join(at, "name")) ?? ""
+    let given: Vec<str> = []
+    while std.sys.Fs.exists(std.path.join(at, "${given.len()}")) ?? false { given.push(std.sys.Fs.read_text(std.path.join(at, "${given.len()}")) ?? "") }
+    for t in mounted {
+        if text_at(t, "name") != name { continue }
+        if given.contains("--help") { return (0i32, tool_help(t)) }
+        let args = try tool_command_args(t, given, std.sys.Fs.read_text(std.path.join(at, "stdin")) ?? "")
+        match args {
+            .Err(e) => return (2i32, "${e.why}\n"),
+            .Ok(a) => {
+                let got = try s.act(id.clone(), name.clone(), a.clone(), mut far)
+                return match got { .Ok(text) => (0i32, "$text\n"), .Err(e) => (1i32, "${e.why}\n") }
+            },
+        }
+    }
+    (127i32, "$name is no tool here\n")
+}
+
+/// Runs a command line that uses mounted tools: as a job, so that the agent is
+/// free to do what the commands ask.
+pub fn Shop.tool_shell(s: Shop, command: str, mounted: Vec<std.json.Value>, seconds: u64, mut far: Outside) -> Ran needs { Machine } fails { Failed } {
+    let calls = std.path.join(s.scratch, "tool-calls")
+    let _ = try std.sys.Fs.make_dir_all(calls)
+    let define: str = TOOL_CALLER.clone()
+    for t in mounted { let name = text_at(t, "name"); define.push("$name() { __tool $name \"$$@\"; }\nexport -f $name\n") }
+    let name = "cells-commands-${std.sys.Clock.wall().ns}"
+    let _ = s.begin_job("$define$command", name, false)?
+    let base = std.path.join(s.jobs_folder(), name)
+    let until = std.sys.Clock.wall().ns + (if seconds == 0 { 86_400 } else { seconds }).to_i64() * 1_000_000_000
+    let done: u64 = 0
+    let note: str = ""
+    while job_goes(base) {
+        let asked = false
+        for e in std.sys.Fs.list(calls) ?? [] {
+            if !e.name.starts_with("req-") { continue }
+            let at = std.path.join(calls, e.name)
+            if std.sys.Fs.exists(std.path.join(at, "code")) ?? false { continue }
+            done += 1
+            asked = true
+            let answer = s.tool_command_answer(at, mounted, "command-$done", mut far)?
+            let _ = try std.sys.Fs.write_atomic(std.path.join(at, "out"), answer.1)
+            let _ = try std.sys.Fs.write_atomic(std.path.join(at, "code"), "${answer.0}")
+        }
+        if Halt.asked() || std.sys.Clock.wall().ns > until {
+            note = "stopped after $seconds seconds"
+            stop_job(base, 2)
+            break
+        }
+        if !asked { std.sys.Clock.sleep(std.time.millis(20)) }
+    }
+    let text = std.sys.Fs.read_text("$base.log") ?? ""
+    let code = std.num.parse_u64(std.text.trim(std.sys.Fs.read_text("$base.exit") ?? "")) ?? 1
+    // It is a command of this call, not a job to report on.
+    for end in ["json", "log", "mode", "state", "told", "exit", "stop", "heard"] { let _ = try std.sys.Fs.remove("$base.$end") }
+    Ran { code: code.to_i32(), text, note }
+}
+
+/// `tools.commandNotices`: which tools of MCP servers and extensions became
+/// commands, or stopped being one, since this was last said.
+pub fn Shop.tool_command_news(s: Shop, far: Outside) -> str needs { std.sys.Fs, std.sys.Env } {
+    if !knob_on("", "tools", "commandNotices", false) { return "" }
+    let got = s.tool_offered(far)
+    let now: Vec<str> = []
+    for t in s.tool_mounted(got.0) { let name = text_at(t, "name"); if got.1.contains(name) { now.push(name.clone()) } }
+    let path = std.path.join(s.desk(), "commands-mounted")
+    let before = std.text.lines(std.sys.Fs.read_text(path) ?? "")
+    let added: Vec<str> = []
+    let gone: Vec<str> = []
+    for n in now { if !before.contains(n) { added.push(n.clone()) } }
+    for n in before { if !now.contains(n) { gone.push(n.clone()) } }
+    if added.is_empty() && gone.is_empty() { return "" }
+    let _ = try std.sys.Fs.write_atomic(path, std.text.join(now, "\n"))
+    "${if added.is_empty() { "" } else { "[now commands of bash: ${std.text.join(added, ", ")}]" }}${if gone.is_empty() { "" } else { "[no longer commands: ${std.text.join(gone, ", ")}]" }}"
+}

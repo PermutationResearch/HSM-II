@@ -136,16 +136,16 @@ test("a conflict writes nothing to the folder until it is resolved in the checko
   l.edit("b", "changed\n");
   l.put("a", "mine\n");
   const before = l.state();
-  const first = l.run("apply", "c");
+  const first = l.run("apply", "c", "--atomic");
   assert.equal(first.status, 1);
   assert.equal(
     readFileSync(join(l.work, "a"), "utf8"),
     "<<<<<<< folder\nmine\n=======\ntheirs\n>>>>>>> checkout\n",
   );
-  assert.match(l.run("apply", "c").stderr, /conflict markers are left in a/);
+  assert.match(l.run("apply", "c", "--atomic").stderr, /conflict markers are left in a/);
   assert.deepEqual(l.state(), before);
   l.edit("a", "both\n");
-  l.ok("apply", "c");
+  l.ok("apply", "c", "--atomic");
   assert.deepEqual([l.has("a"), l.has("b")], ["both\n", "changed\n"]);
 });
 
@@ -158,10 +158,13 @@ test("what cannot be merged needs --force", (t) => {
   l.put("bin", Buffer.from([0, 3]));
   l.put("gone", "x\nedited\n");
   const before = l.state();
-  assert.deepEqual(JSON.parse(l.run("--json", "apply", "c").stdout).clashing, ["bin", "gone"]);
-  assert.equal(l.run("apply", "c").status, 1);
+  assert.deepEqual(JSON.parse(l.run("--json", "apply", "c", "--atomic").stdout).clashing, [
+    "bin",
+    "gone",
+  ]);
+  assert.equal(l.run("apply", "c", "--atomic").status, 1);
   assert.deepEqual(l.state(), before);
-  l.ok("apply", "c", "--force");
+  l.ok("apply", "c", "--atomic", "--force");
   assert.deepEqual(readFileSync(join(l.src, "bin")), Buffer.from([0, 2]));
   assert.ok(!existsSync(join(l.src, "gone")));
   assert.equal(l.has("other"), "p\n");
@@ -739,7 +742,7 @@ test("glob lists paths by pattern, type, age and number", (t) => {
   assert.deepEqual(list("*.js"), ["src/a.js", "src/deep/b.js"]);
   assert.deepEqual(list("src/*.js"), ["src/a.js"]);
   assert.deepEqual(list("*.js", ".", "--mtime", "--limit", "1"), ["src/a.js"]);
-  assert.deepEqual(list("*", "src", "--type", "dir"), ["deep"]);
+  assert.deepEqual(list("*", "src", "--type", "dir"), ["deep/"]);
   assert.deepEqual(list("*.md", ".", "--type", "symlink"), ["link.md"]);
   assert.equal(l.ok("glob", ".env"), "");
   l.ok("new", ".", "--name", "c");
@@ -957,7 +960,7 @@ test("an edit in the folder does not follow a file to the name the checkout gave
   l.edit("new", text);
   l.put("old", text.replace("line 3", "edited"));
   const before = l.state();
-  assert.notEqual(l.run("apply", "c").status, 0);
+  assert.notEqual(l.run("apply", "c", "--atomic").status, 0);
   assert.deepEqual(l.state(), before);
 });
 

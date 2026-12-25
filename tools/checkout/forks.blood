@@ -54,6 +54,11 @@ pub fn Places.fork(p: Places, r: Record, given: Option<str>, id: Option<u64>) ->
     record.created = std.time.format_rfc3339(std.sys.Clock.wall())
     // What was sent elsewhere stays linked to the first only.
     record.remotes = []
+    record.id = "${std.sys.Clock.wall().ns}"
+    record.from_snap = id ?? 0
+    record.session = std.sys.Env.var("PI_SESSION_ID") ?? ""
+    record.stale = .None
+    record.in_folder = []
     if kind_of(own) is .Some(_) || kind_of(record.path) is .Some(_) { fail Refused { why: "there is a checkout $name already", exit: 1 } }
     // Under a name no command accepts, until its record no longer names the first checkout.
     let half = std.path.join(p.state, ".fork-$name")
@@ -93,6 +98,11 @@ pub fn Places.fork(p: Places, r: Record, given: Option<str>, id: Option<u64>) ->
             fail Refused { why, exit }
         },
         std.sys.IoError { kind, .. } => fail Refused { why: "cannot copy ${r.name}: ${kind.message()}" },
+    }
+    p.link_git(record)?
+    if !record.jj.is_empty() {
+        record.jj = p.add_jj(record, if record.lazy { p.upper(record.name) } else { record.path.clone() })
+        p.save(record)?
     }
     p.note("fork", name, r.name)?
     record

@@ -3,6 +3,9 @@ namespace checkout
 /// Kinds of node, numbered as NFS numbers them.
 pub const FILE: u32 = 1
 pub const DIR: u32 = 2
+// The numbers NFS gives the two kinds that are no more than a name and a mode.
+pub const SOCK: u32 = 6
+pub const FIFO: u32 = 7
 pub const LINK: u32 = 5
 
 /// One file, folder or link as it is now.
@@ -44,6 +47,8 @@ pub struct Export {
     /// Node ids, which file handles hold, both ways.
     pub paths: Vec<str>
     pub ids: Map<str, u64>
+    /// All the names of an id that was given more than one by a hard link.
+    pub aliases: Map<u64, Vec<str>>
     /// Ids given or moved that are not written down yet.
     pub fresh: Vec<u64>
     /// Files named `._` that the source tracks, where there is no tree to say.
@@ -55,7 +60,7 @@ pub struct Export {
 }
 
 pub fn Export.empty(name: str, upper: str, store: str) -> Export {
-    Export { name: name.clone(), read_only: false, upper: upper.clone(), store: store.clone(), tree: Map.new(), kids: Map.new(), gone: Map.new(), gone_file: "", linked: false, borrowed: [], rules: [], paths: [""], ids: Map.new(), fresh: [], kept: Map.new(), dropped: Map.new(), dropped_file: "" }
+    Export { name: name.clone(), read_only: false, upper: upper.clone(), store: store.clone(), tree: Map.new(), kids: Map.new(), gone: Map.new(), gone_file: "", linked: false, borrowed: [], rules: [], paths: [""], ids: Map.new(), aliases: Map.new(), fresh: [], kept: Map.new(), dropped: Map.new(), dropped_file: "" }
 }
 
 pub fn Export.closed(e: Export) -> bool { e.read_only || e.upper.is_empty() }
@@ -110,7 +115,9 @@ priv fn Export.hidden(e: Export, path: str) -> bool {
 pub fn on_disk(path: str, own: bool) -> Option<Node> needs { Disk } {
     let s = try std.sys.Fs.lstat(path)
     if s is .Ok(st) {
-        let kind = match st.kind { .File => FILE, .Dir => DIR, .Symlink => LINK, .Other => 0 }
+        // The mode still says which of the other kinds it is.
+        let other = st.mode.to_u64() / 4096
+        let kind = match st.kind { .File => FILE, .Dir => DIR, .Symlink => LINK, .Other => if other == 1 { FIFO } else if other == 12 { SOCK } else { 0 } }
         if kind == 0 { return .None }
         return .Some(Node { kind, mode: st.mode.to_u64().to_u32() % 4096, size: st.len, mtime: st.modified.ns, ctime: st.changed.ns, disk: path.clone(), oid: "", own })
     }
@@ -224,8 +231,46 @@ pub fn add_path(file: str, path: str) needs { Disk } fails { std.sys.IoError } {
     let _ = std.sys.Fs.write_at(fd, end, line.view_of())?
 }
 
+/// Has `name` mean the file `id` means, which it was just linked to.
+pub fn Export.name_also(mut e: Export, id: u64, name: str) {
+    let names = e.aliases.shift_remove(id) ?? [e.paths[id - 1].clone()]
+    names.push(name.clone())
+    e.aliases.insert(id, names)
+    e.ids.insert(name.clone(), id)
+}
+
+/// How many names the file `id` has here.
+pub fn Export.links(e: Export, id: u64) -> u32 {
+    match e.aliases.get_view(id) { .Some(names) => names.len().to_u32(), .None => 1 }
+}
+
+/// Takes one name of a linked file away; its id stays with another.
+pub fn Export.unname(mut e: Export, path: str) {
+    let id = e.ids.lookup(path) ?? return
+    let had = e.aliases.shift_remove(id) ?? return
+    let names = [n.clone() for n in had if n != path]
+    let _ = e.ids.remove(path)
+    if e.paths[id - 1] == path {
+        e.paths[id - 1] = names[0].clone()
+        e.fresh.push(id)
+    }
+    if names.len() > 1 { e.aliases.insert(id, names) }
+}
+
 /// Gives a renamed node, and all below it, its new path, keeping the ids.
 pub fn Export.moved(mut e: Export, from: str, to: str) {
+    for id in e.aliases.keys_view().to_vec() {
+        let had = e.aliases.shift_remove(id) ?? continue
+        let names: Vec<str> = []
+        for n in had {
+            if n != from && !n.starts_with("$from/") { names.push(n.clone()); continue }
+            let now = "$to${n[from.len()..n.len()]}"
+            let _ = e.ids.remove(n)
+            e.ids.insert(now.clone(), id)
+            names.push(now)
+        }
+        e.aliases.insert(id, names)
+    }
     for k in 1..e.paths.len() {
         let path = e.paths[k].clone()
         let now: str = if path == from { to.clone() } else if path.starts_with("$from/") { "$to${path[from.len()..path.len()]}" } else { continue }

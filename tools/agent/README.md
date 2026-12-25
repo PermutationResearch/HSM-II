@@ -152,20 +152,23 @@ forbidden, never what is allowed.
 
 Parts of `config.json`, with what is done when they are unset.
 
-| Part                            | What it sets                                                                                                                                   |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `retry`                         | 10 tries with backoff and `Retry-After`; `fallback_chains` from a model or `provider/*` to stand-ins; `wait_for_usage_reset`                   |
-| `loop_guard`, `tool_loop_guard` | An answer that repeats itself is stopped; the same call 5 times is pointed out                                                                 |
-| `compaction`                    | Thresholds, per model too; `method_order` of `shake`, `soft`, `handoff` and `remote` (`remote_endpoint`); superseded reads are dropped         |
-| `sampling`, `tier`              | `temperature`, `top_p`, `top_k`, `min_p`, penalties, `text_verbosity`, `openrouter_variant`, service tiers                                     |
-| `advisor`                       | With `enabled` and a `model` (or `advisor` of `models`), a second model reads each turn and can send the agent on                              |
-| `prewalk`                       | With `enabled`, plan with the chat's model and hand to `into` (or `smol` of `models`) at the first change; `/prewalk`                          |
-| `task`                          | `max_concurrency`, `disabled_agents`, `agent_model_overrides`, `soft_request_budget` (by kind too), `max_runtime_ms`                           |
-| `keywords`                      | `ultrathink`, `chillax`, `orchestrate`, `workflowz` and `jevify` as words of their own                                                         |
-| `chat`                          | `personality`, `model_in_prompt`, `workspace_tree`, `skillful`, `thinking_budgets`, `omit_thinking`; thoughts are shown unless `hide_thinking` |
-| `todo`, `plan`, `goal`, `ttsr`  | `enabled: false` turns each off; `plan.default_on_startup` begins in plan mode                                                                 |
+| Part                            | What it sets                                                                                                                                          |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `retry`                         | 10 tries with backoff and `Retry-After`; `fallback_chains` from a model or `provider/*` to stand-ins; `wait_for_usage_reset`                          |
+| `loop_guard`, `tool_loop_guard` | An answer that repeats itself is stopped; the same call 5 times is pointed out                                                                        |
+| `compaction`                    | Thresholds, per model too; `method_order` of `shake`, `soft`, `handoff`, `remote` (`remote_endpoint`) and `snapcompact`; superseded reads are dropped |
+| `sampling`, `tier`              | `temperature`, `top_p`, `top_k`, `min_p`, penalties, `text_verbosity`, `openrouter_variant`, service tiers                                            |
+| `advisor`                       | With `enabled` and a `model` (or `advisor` of `models`), a second model reads each turn and can send the agent on                                     |
+| `prewalk`                       | With `enabled`, plan with the chat's model and hand to `into` (or `smol` of `models`) at the first change; `/prewalk`                                 |
+| `task`                          | `max_concurrency`, `disabled_agents`, `agent_model_overrides`, `soft_request_budget` (by kind too), `max_runtime_ms`                                  |
+| `keywords`                      | `ultrathink`, `chillax`, `orchestrate`, `workflowz` and `jevify` as words of their own                                                                |
+| `chat`                          | `personality`, `model_in_prompt`, `workspace_tree`, `skillful`, `thinking_budgets`, `omit_thinking`; thoughts are shown unless `hide_thinking`        |
+| `todo`, `plan`, `goal`, `ttsr`  | `enabled: false` turns each off; `plan.default_on_startup` begins in plan mode                                                                        |
 
 ### Where the defaults differ from omp's
+
+Summing up does not draw pictures (`snapcompact`) unless `method_order` names it
+or `defaults.set` is `omp`.
 
 Ours are kept where omp's would spend money or remove a limit unasked, and where
 they keep work apart or remembered, as our tools did before.
@@ -181,6 +184,12 @@ limit of a helper: limits on time and money stay.
 | Helpers' own checkouts | off        | on for writers   |
 | Memory                 | off        | plain memory on  |
 | Cache warming          | while idle | off              |
+| A tab inside cmux      | in cmux    | our Chrome       |
+
+Of the desktop and browser settings these stay ours even so: pictures are at
+most 1280x896 (omp 3840x2400, which it then makes smaller for Claude), and
+`browser.webkit` is off, since omp's WebKit is its own engine and ours is the
+system's, which does less than Chrome.
 
 ### Helpers (`task`)
 
@@ -233,6 +242,7 @@ can use them.
 | `async_enabled`                   | The maker's summary is asked for at 80% of the threshold, and may go unused; a paid request (off)                                                               |
 | `auto_continue`                   | After an answer that outgrew the room, sums up and tells the model to go on; paid requests (off)                                                                |
 | `experimental_context_management` | No summary: a new window keeps the notes, the latest request and the last steps; `new_context` asks for one, and `history://current/full` has all that was said |
+| `method_order: snapcompact`       | No model is asked: the older talk is drawn onto pictures (ASCII only). `/compact snapcompact`; `snapcompact.shape`, `tool_results`, `system_prompt`             |
 
 What the model or the maker takes to sum up counts in the chat's cost and
 against `--budget`. `retry.first_event_seconds` also bounds the maker's summary,
@@ -306,7 +316,8 @@ and `glab`, and `read` opens `issue://`, `pr://` and `mr://` (kept for a while:
 resolve, retry) asks you each time, whatever the approval mode; `always` counts
 for that one only. To let one through without asking, name it in your own
 settings: `{"github": {"allow": ["pr_create"]}}`. A project's settings cannot.
-`pr_checkout` makes a worktree in `.agent/worktrees/`, or under `worktree.base`,
+`pr_checkout` makes a worktree in `.agent/worktrees/`, or under `worktree.base`
+(where the copies of `/wt` and of helpers then go too),
 with git's hooks off; a push runs the hooks of your main checkout. They have been
 tried against stand-ins for `gh` and `glab`, not against a real forge.
 
@@ -458,8 +469,34 @@ The tools have the settings of omp, under its names, such as
   fields one after the other; an editor over ACP that shows forms gets the whole
   form at once.
 
-A project may set only the parts for `edit`, `read`, `grep` and `shellMinimizer`,
-and may add to what is forbidden.
+- `tools.commands` (off unless set; omp: on): tools that are used rarely are
+  commands of bash, with `NAME --help`, `NAME '{JSON}'` or `NAME --key value`,
+  and only one line about each is sent with a request. `tools.commandDocs` is
+  `catalog` (usual), `builtins` or `inline`; `tools.commandInline` names tools
+  of servers and extensions whose help `builtins` also sends;
+  `tools.commandNotices` says when such a tool becomes a command. A call made
+  this way is approved and logged as any other. It works in commands that are
+  not run in a terminal or as a job.
+- `chat.think` `auto`: before each task the judge (`models.judge`) says how
+  hard to think; `providers.autoThinkingMaxEffort` is the most it may say
+  (`xhigh`, or `max`). Without a judge the server's usual is used.
+- `providers.kimiApiFormat`: `anthropic` speaks to Kimi Code with Claude's
+  messages; `openai` and `auto` with chat completions.
+- In a cell of `eval`, `workpool(agent, name, context, model, fresh_agents)`
+  gives items to helpers: `push(...)`, `status()`, `peek()`, `close()`. A new
+  helper while there is room, then round robin to those there are. With
+  `fresh_agents`, or `eval.workpool.freshAgents`, each item gets a new helper.
+  Their answers come as any helper's do.
+- `shellMinimizer.sourceOutlineLevel`: `cat` of one long source file keeps the
+  declarations and leaves out bodies (`default`: those `read` would leave out;
+  `aggressive`: all); the whole output stays in a file.
+- `shellMinimizer.settingsPath` (yours only): a JSON file of your own filters,
+  `{"programs": {"NAME": {"drop": ["PATTERN"]}}}`. Lines of that program's
+  output that fit a pattern are left out. The format is ours; omp's manual gives
+  none. `shellMinimizer.legacyFilters` is not read: the manual does not say what
+  the older filters are.
+  A project may set only the parts for `edit`, `read`, `grep` and `shellMinimizer`,
+  and may add to what is forbidden.
 
 ### Everyday commands
 
@@ -709,6 +746,9 @@ is kept. Known secrets are taken out first, but not every secret can be known.
 - `bank.scope` is `project`, `all` or `both`; `bank.embed` is a model such as
   `ollama/nomic-embed-text`. `bank.ties`, `bank.voices`, `bank.judge` and `bank.cache`
   turn on more ways to search.
+- `hindsight.bank_prefix`, `retain_context` and `retain_mission` shape the bank and
+  what is told it; `auto_seed` makes missing mental models as a chat opens,
+  `model_chars` bounds what they add, and `debug` writes each request down.
 - `hindsight.scope` is the same; with `both` each memory has the project's tag. What
   cannot be sent waits on the disk for a week. `HINDSIGHT_API_URL` and the other
   variables of Hindsight go before the settings.
@@ -1159,14 +1199,16 @@ reaches everything. Only `http`, `https`, `data:` and `about:blank` are opened.
 | `browser.screenshotDir`   | Where every picture of a page is also kept                                         |
 | `browser.apps`            | Paths of programs, such as Electron apps, to start                                 |
 | `browser.appArgs`         | More words for those                                                               |
-| `browser.app_arguments`   | `true`: the model may add switches of its own to them                              |
+| `browser.app_arguments`   | `true`: the model may add switches of looks and sound to them; `any`: every switch |
 
 An `open` that names no `app` takes the first of these that the settings ask for:
 the relay, `cdpUrl`, Blood Terminal, cmux, WebKit, our own Chrome. All but the
 last two need the network `all`, since our rule does not hold them; without it the tab is
 ours and the answer says so. `AGENT_BROWSER_RELAY` (0, 1, `only`),
 `AGENT_BROWSER_CMUX`, `AGENT_BROWSER_WEBKIT` and `AGENT_BROWSER_WEBKIT_PATH`
-override the settings. `persist` tabs are neither closed nor frozen.
+override the settings. `persist` tabs are neither closed nor frozen. omp takes the
+same order with cmux and its WebKit on by default; `browser.cmux: true` and
+`browser.webkit: true` give it.
 
 Inside Blood Terminal (`app: "tern"`, and by itself unless `browser.tern` is
 `false` or `AGENT_BROWSER_TERN=0`) a tab is a browser pane, driven through `bterm
@@ -1180,6 +1222,12 @@ WebKit is driven through WebDriver (`WPEWebDriver` or `WebKitWebDriver` on Linux
 takes none, so it needs the network `all`. It clicks, types, reads, waits,
 scripts, takes pictures and keeps tabs; requests, routes, emulation, PDF,
 recording and downloads are Chrome's alone, and it says so.
+
+omp ships its own WebKit instead, a patched engine run by a program of its own:
+tabs there can be shown in a window, pages see no automation flag, and the
+console and every request are read from the engine. None of that is here, since
+a stock WebDriver gives none of it, and building that engine is not part of this
+port.
 
 `screenshot` gives PNG, or JPEG with `format` or a `.jpg` path, at a `quality`
 of 1 to 100; WebKit and cmux give PNG only. `open` with `downloads`, a folder of
@@ -1208,7 +1256,8 @@ settings say `browser.app_arguments: true` (a project cannot), and then it takes
 only switches that change looks and sound, such as `--window-size=800,600`,
 `--user-agent=NAME` or `--disable-gpu`: nothing that runs or loads a program,
 writes a file or opens the app up. You see them before you say yes. Put anything
-else in `browser.appArgs`. `react_tree`, `react_inspect`, `react_suspense` and
+else in `browser.appArgs`, or set `browser.app_arguments: any`, which takes every
+switch, as omp does. `react_tree`, `react_inspect`, `react_suspense` and
 `react_renders` read a React page, and `webmcp_*` the tools a page offers.
 
 Your own Chrome, without a debugging port: `agent browser-relay install` writes
@@ -1280,6 +1329,13 @@ database is closed. With IDA as the backend and `ida.python` set, `exec` has
 program.
 rizin, radare2, IDA and Binary Ninja are told our names, comments and made
 functions before they answer; IDA and Binary Ninja the types too.
+
+Two settings of your own (a project's cannot set them) take omp's way with
+`dsm`. `disassembler.approval: "omp"` asks less under `--approve`: reading is
+never asked about, and under `changes` neither are our own notes; only `exec`
+is. `disassembler.writeDatabase: true` also writes renames, comments and types
+into an `.i64`, `.idb` or `.bndb` file on `save` and `close`; without it those
+files are never changed, and the notes are ours.
 
 An IDA `.i64` or `.idb` opens under the `ida` backend, a `.bndb` under `binja`.
 Edits left alone for ten seconds are saved when the database is next used. With
@@ -1358,6 +1414,19 @@ takes a lease for a `gesture`, a list of pointer and key steps, in one go or
 held between calls (`gesture_start`, `gesture_advance`, `gesture_refresh`,
 `gesture_finish`), and `viewer_screenshot` or `capture_scoped` takes one window's
 picture for a named purpose. You are asked for each of these.
+`viewer_screenshot` takes only a window of a remote viewer it knows.
+`capture_scoped` gives an `observationId`, which canvas actions take as `basis`
+so that marks are placed by the pixels of that picture.
+
+`observe` gives the picture and the tree in one call. `frames` asks you, then
+writes up to 120 pictures at `fps` 1 to 15 (default 5), no larger than
+`max_width` and `max_height` (1280x720), and says each one's size, time and how
+many turns were missed. `record_audio` stops at `seconds` or `max_bytes`; on a
+Mac the size bounds the sound and the file's own header comes on top.
+`present_canvas` lasts `duration_ms` and goes when the window moves or changes
+size. `paste` takes `markdown`, rendered to HTML first; into an element it shows
+you the content and asks. `click` with `menu` is a right click that then chooses
+that command.
 
 You come first. While the desktop is in use a small program listens for your
 own keys and buttons. Input is sent only after five quiet seconds, stops when
@@ -1467,6 +1536,17 @@ is new, and sends that and a comment after a `yes`.
 
 [`issues`](../issues/README.md) does this for whole repositories: it watches them,
 sorts and labels issues, and reviews pull requests.
+
+A program that starts `agent` may give a run more, in its environment:
+
+- `AGENT_SHOP_ENV`: variables of the model's commands, as JSON. `$SCRATCH` in a
+  value is their folder of temporary files.
+- `AGENT_SHOP_ALSO`, `AGENT_SHOP_SHOW`: folders, one a line, that they may also
+  write (caches), or must be able to read (on Linux, for what is in your home).
+- `AGENT_TAKE`: `SRC:PATH` lines that a new checkout is given with `--take`.
+- `AGENT_AGAIN`: a command that prepares a checkout again before it is gone on with.
+- `AGENT_AFTER_YES`: a command that `post` runs after your `yes` and before it
+  posts. If it fails, nothing is posted.
 
 ## Helpers, a second model and MCP servers
 
@@ -1642,6 +1722,21 @@ with the chat of this folder that was cut off in the middle of an answer.
 `{"chat": {"titles": true}}` has the model name each chat, or `"titles": "fast"`
 a cheaper one.
 
+- `branch_summary.enabled` false stops `/tree` asking what to take along;
+  `branch_summary.reserve_tokens` (16384) is the room kept free for the summary.
+- A tool that an extension turns on or off is offered or gone from your next
+  question on, so that the server's cache holds;
+  `context.apply_tool_changes_immediately` changes the list at once.
+- `features.unexpected_stop_detection` `on` (or `smart`) has a model that ends
+  with no visible answer go on, once.
+- `plan.autosave` keeps each plan that is carried out in `.agent/plans`, or in
+  `plan.autosave_dir`.
+- `loop.mode` says what happens between the rounds of `/loop`: `prompt` (the
+  question only), `compact` or `reset`.
+- `title.generator` (`fork` or `tiny`) names chats as `chat.titles` does;
+  `title.refresh_after_prompts` and `title.refresh_on_replan` make a made title
+  anew, and `title.icons` `emoji` heads it with one.
+
 ## Rounds
 
 `/plan-go TASK` plans and goes ahead at once. `/plan-review` opens the plan in
@@ -1768,3 +1863,11 @@ sealed bytes only; the link's part after `#` is the key. `share.redactSecrets`
 (on) hides keys first. `share.store: "gist"` keeps the sealed bytes in a secret
 gist instead. Unset, `sessions share` makes a plain gist after you have read it.
 `stream.serverUrl` is the server of `agent stream`.
+
+### Sealed keys, telemetry and vault notes
+
+| Setting                       | What it does                                                                                                                                                 |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `auth.encrypt`                | Seals the keys of the file store (Linux without a keychain) under a master key that `secret-tool` holds. `OMP_AUTH_ENCRYPT=1` or `0` says it for one run.    |
+| `telemetry.otlpExportEnabled` | On unless `false`, and sends nothing unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set: one span for each answered question, with the model and the cost, no text. |
+| `vault.enabled`               | `read` and `write` take `vault://NAME/path` for a note of an Obsidian vault, found with the `obsidian` program.                                              |

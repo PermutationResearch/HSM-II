@@ -418,6 +418,46 @@ def load(path):
   assert.match((await decompiled).text, /return secret_check\(x\)/);
 });
 
+test("by setting, omp's tiers ask less and a saved database is written into", async (t) => {
+  const s = server(t, ["--answering"], {
+    settings: {
+      tools: { approvalMode: "write" },
+      disassembler: { backend: "binja", approval: "omp", writeDatabase: true },
+      binja: { python: "./fake/python" },
+    },
+  });
+  built(s);
+  writeFileSync(join(s.src, "prog.bndb"), "a database");
+  standIn(join(s.src, "fake"), "python", 'PYTHONPATH=fake exec python3 "$@"');
+  writeFileSync(
+    join(s.src, "fake/binaryninja.py"),
+    `class F:
+    def __init__(self, start, name): self.start, self.name = start, name
+class V:
+    def __init__(self, path): self.path, self.functions = path, [F(0x20, "gate")]
+    def get_functions_containing(self, a): return [f for f in self.functions if f.start == a]
+    def get_functions_by_name(self, n): return [f for f in self.functions if f.name == n]
+    def save_auto_snapshot(self): open(self.path, "a").write("\\n" + " ".join(f.name for f in self.functions))
+def load(path): return V(path)
+`,
+  );
+  const d = async (args) => {
+    const r = await s.call("dsm", { path: "prog.bndb", ...args });
+    assert.equal(r.bad, false, `${JSON.stringify(args)}: ${r.text}`);
+    return r.text;
+  };
+  // Nobody answers here, so what is done was not asked about.
+  await d({ action: "open" });
+  await d({ action: "rename", target: "gate", name: "door" });
+  assert.match(await d({ action: "functions" }), /door/);
+  assert.equal(readFileSync(join(s.src, "prog.bndb"), "utf8"), "a database");
+  assert.match(await d({ action: "save" }), /wrote into/);
+  assert.equal(readFileSync(join(s.src, "prog.bndb"), "utf8"), "a database\ndoor");
+  const run = s.call("dsm", { path: "prog.bndb", action: "exec", code: "1" });
+  assert.match(await s.answer("n"), /dsm/);
+  assert.equal((await run).bad, true);
+});
+
 const R2 = (() => {
   try {
     return execFileSync("r2", ["-v"]).toString().split("\n")[0];
@@ -770,4 +810,13 @@ test("Ghidra and Java are fetched after a yes, and only as their checksums say",
   wrong = false;
   const good = await s.call("dsm", { action: "decompile", path: "prog", target: "gate" });
   assert.match(good.text, /fetched, JAVA_HOME=jdk-9/, good.text);
+  // Where the Java kit cannot be had, the answer says what to do instead.
+  const none = server(t, ["--network", "all", "--answering"], {
+    settings: { ghidra: { download: true }, disassembler: { backend: "binutils" } },
+    env: { AGENT_JDK_RELEASES: "http://127.0.0.1:1/jdk", JAVA_HOME: undefined },
+  });
+  built(none);
+  const call = none.call("dsm", { action: "decompile", path: "prog", target: "gate" });
+  await none.answer("y");
+  assert.match((await call).text, /Install JDK 25 yourself and set JAVA_HOME/);
 });

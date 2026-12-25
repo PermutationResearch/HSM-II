@@ -67,3 +67,19 @@ test("a key of one's own jumps to the branch before", async (t) => {
   ]);
   assert.equal(r.code, 0, r.err + r.out);
 });
+
+test("a key of one's own jumps to the branch after", async (t) => {
+  const l = await lab(t, [...ANSWERS, { say: "answer three" }]);
+  settle(l, {}, "app.tree.previousBranch: alt+w\napp.tree.nextBranch: alt+y\n");
+  const r = await two(l, [
+    ["showing all", ESC, 0.4],
+    ["", "/back 2\r", 0.6],
+    ["", "\x15third question\r", 0.8],
+    ["answer three", "/tree\r", 0.8],
+    ["showing branches", ESC + "w", 0.4],
+    ["", ESC + "y", 0.4],
+    ["", "\r", 0.4],
+    ["you are there", "\x15\x04", 0.8],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+});

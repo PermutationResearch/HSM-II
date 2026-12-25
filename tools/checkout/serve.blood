@@ -195,15 +195,21 @@ priv fn Share.command(mut s: Share, mut devices: Map<i32, Fused>, line: str, por
 
 /// Uses up the ticket named `ticket` if it is for `what`, and gives the export.
 pub fn Places.redeem(p: Places, tickets: str, what: str, ticket: str) -> Option<Export> needs { Disk } fails { Refused, std.sys.IoError, std.Malformed } {
-    if !is_name(ticket) { return .None }
-    let file = std.path.join(tickets, ticket)
-    let said = std.sys.Fs.read_text(file)?
-    std.sys.Fs.remove(file)?
+    let said = claim(tickets, ticket)? ?? return .None
     // A ticket for `ro:NAME` gives NAME and takes no changes.
     if said != what && said != "ro:$what" { return .None }
     let x = p.export(what)?
     x.read_only = said != what
     .Some(x)
+}
+
+/// What the ticket named `ticket` is for; it cannot be used again.
+pub fn claim(tickets: str, ticket: str) -> Option<str> needs { Disk } fails { std.sys.IoError, std.Malformed } {
+    if !is_name(ticket) { return .None }
+    let file = std.path.join(tickets, ticket)
+    let said = std.sys.Fs.read_text(file)?
+    std.sys.Fs.remove(file)?
+    .Some(said)
 }
 
 /// `FUSE WHAT TICKET UID GID`: a machine with no `mount_nfs` has mounted, or is
@@ -232,10 +238,11 @@ priv fn mount_here(p: Places, line: str, mut poll: std.sys.Poller, mut devices: 
     try {
         let x = p.export(words[1])?
         x.read_only = words[1].starts_with("snap:")
-        let dev = mount_fuse(words[2], words[1], x.closed())?
+        let more = "${if p.turned_on("atime")? { "" } else { ",noatime" }}${if p.turned_on("allow_other")? { ",allow_other" } else { "" }}"
+        let dev = mount_fuse(words[2], words[1], x.closed(), more)?
         let fd = std.os.into_raw(move dev)
         std.sys.Poll.register(mut poll, fd, std.sys.Token { raw: fd.to_i64().to_u64() }, std.sys.Interest.of(.Readable))?
-        devices.insert(fd, Fused { dev: fd, x, listings: Map.new(), inbox: std.bytes.Bytes.new(), uid: Mac.getuid(), gid: Mac.getgid() })
+        devices.insert(fd, Fused { dev: fd, x, listings: Map.new(), inbox: std.bytes.Bytes.new(), uid: Mac.getuid(), gid: Mac.getgid(), fsync: p.turned_on("fsync")? })
         "ok"
     } catch {
         Refused { why, .. } => why.clone(),
@@ -255,6 +262,14 @@ priv fn same_door(before: Option<Before>) -> Option<std.os.Fd> needs { Disk } {
         .Ok(fd) => .Some(move fd),
         .Err(_) => .None,
     }
+}
+
+priv fn Places.has_checkouts(p: Places) -> bool needs { Disk } {
+    let found: Option<Vec<Held>> = try p.records()
+    // What cannot be read is taken to be there.
+    let all = found ?? return true
+    for h in all { if h.open { return true } }
+    false
 }
 
 /// Serves until told to stop.
@@ -297,6 +312,7 @@ pub fn Places.serve(p: Places, limit: u64) needs { Disk, std.sys.Poll, std.sys.S
         exports: Map.new(), next: 0, nonce: if taken_up { match before { .Some(b) => b.nonce, .None => 0 } } else { random_u64()? }, verifier: random_u64()?, live: live.clone(), uid: Mac.getuid(), gid: Mac.getgid(),
         cache: Cache { blobs: Map.new(), bytes: 0, limit, dir: std.path.join(dir, "cache"), held: Unwritten.none(p.write_memory) },
         tickets: std.path.join(dir, "tickets"), state: p.state.clone(),
+        fsync: p.turned_on("fsync")?,
         v4: V4.new((random_u64()? % 4294967296).to_u32(), now_ns()),
     }
     if taken_up {
@@ -321,14 +337,25 @@ pub fn Places.serve(p: Places, limit: u64) needs { Disk, std.sys.Poll, std.sys.S
     let buffer: Vec<u8> = [0u8 for _ in 0..1052672]
     let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
     let running = true
+    let idle = p.idle_limit()?
+    // Since when there has been no checkout; 0 while there is one.
+    let empty_since: i64 = 0
     while running {
         // While something is held, wake in time to write it out; else now and
         // then, to see that what we serve is still there.
-        let waited: u64 = if share.cache.held.bytes == 0 { LOOK_EVERY } else { std.num.max(share.cache.held.since + HELD_FOR - now_ns(), 1000000).to_u64() }
+        let waited: u64 = if share.cache.held.bytes == 0 { if idle > 0 { std.num.min(LOOK_EVERY, idle.to_u64()) } else { LOOK_EVERY } } else { std.num.max(share.cache.held.since + HELD_FOR - now_ns(), 1000000).to_u64() }
         let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(waited))?
         if kind_of(p.state) is .None {
             std.sys.Stdio.eprintln("${p.state} is gone; ending")
             break
+        }
+        if idle > 0 {
+            if share.exports.len() > 0 || !devices.is_empty() || p.has_checkouts() { empty_since = 0 }
+            else if empty_since == 0 { empty_since = now_ns() }
+            else if now_ns() - empty_since >= idle {
+                std.sys.Stdio.eprintln("no checkout for a while; ending")
+                break
+            }
         }
         if share.cache.held.bytes > 0 && now_ns() - share.cache.held.since >= HELD_FOR { share.cache.held.flush_all() }
         if ready.is_empty() { share.look() }

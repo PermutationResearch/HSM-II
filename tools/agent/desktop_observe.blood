@@ -1,0 +1,226 @@
+namespace agent
+
+// Looking with what omp says about the picture: the picture and the tree in one
+// call, one private frame of a window with its observation id, a bounded feed
+// of frames, and one frame of a remote viewer.
+
+/// What a picture was of, kept so that drawings can be placed by its pixels.
+@derive(std.Json)
+pub struct Observation { pub window: str = "", pub scale: f64 = 1.0 }
+
+/// What `captureScoped` says about its frame, in omp's names.
+@derive(std.Json)
+priv struct ScopedFrame {
+    target: str,
+    observationId: str,
+    acquiredMs: i64,
+    timestampKind: str,
+    width: u64,
+    height: u64,
+    coordinateWidth: u64,
+    coordinateHeight: u64,
+    windowIsolated: bool,
+}
+
+/// One frame of a feed.
+@derive(std.Json)
+priv struct Sample { sequence: u64, dropped: u64, acquiredMs: i64, width: u64, height: u64, path: str }
+
+/// Names of programs that show another computer.
+priv const VIEWERS: str = "vncviewer tigervnc tightvnc realvnc vinagre remmina krdc gvncviewer virt-viewer remote-viewer xfreerdp wlfreerdp rdesktop nomachine nxplayer anydesk teamviewer rustdesk moonlight scrcpy spicy parsec"
+priv const MAC_VIEWERS: str = "screen sharing|microsoft remote desktop|windows app|vnc viewer|tigervnc|jump desktop|screens|royal tsx|anydesk|teamviewer|rustdesk|moonlight|scrcpy|parsec|nomachine"
+
+priv fn looked_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+/// A picture with the words that go with it.
+priv fn worded(picture: str, words: str) -> str { "$picture\n$words" }
+
+/// The window's title in `windows`, which its program also names its tree by.
+priv fn Shop.title_of(s: Shop, id: str) -> str needs { Machine } fails { Failed } {
+    let number = window_id(id)?
+    for line in std.text.lines(s.listed_windows(Move { action: "windows" })?) {
+        let words = std.text.split_whitespace(line)
+        if words.len() > 1 && words[0] == number { return std.text.join([words[k].clone() for k in 1..words.len()], " ") }
+    }
+    ""
+}
+
+/// `observe`: what a window or the screen looks like and the elements in it,
+/// from one call. `silent` leaves the picture out.
+priv fn Shop.observed(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    let name = if !a.name.is_empty() || a.window.is_empty() { a.name.clone() } else {
+        // Programs are named in the tree by their program, or else by the window.
+        s.title_of(a.window)?
+    }
+    let tree = s.accessible(Move { action: "tree", name: name.clone(), depth: a.depth })?
+    // A program is not always named after its window: then all of them.
+    if a.name.is_empty() && !name.is_empty() && std.text.trim(tree).is_empty() { tree = s.accessible(Move { action: "tree", depth: a.depth })? }
+    if a.silent { return tree }
+    let picture = s.capture(Move { action: "screenshot", window: a.window.clone(), display: a.display.clone() })?
+    worded(picture, hidden(tree))
+}
+
+/// The observation a `basis` names: the window, and picture pixels to window pixels.
+pub fn Shop.observation(s: Shop, id: str) -> Observation needs { std.sys.Fs } fails { Failed } {
+    for c in std.text.chars(id) { if !(std.text.is_alphanumeric(c) || c == '-') { fail Failed { why: "basis is an observationId" } } }
+    let text = file_text(s.scoped_file("$id.json")) ?? fail Failed { why: "there is no observation $id; take `capture_scoped` again" }
+    let .Ok(found) = try std.json.decode<Observation>(text) else { fail Failed { why: "there is no observation $id" } }
+    found
+}
+
+/// One private frame of a window, after a yes for that window alone.
+priv fn Shop.scoped_frame(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    if a.window.is_empty() || a.text.is_empty() { fail Failed { why: "capture_scoped needs window and text, what it is for" } }
+    let id = window_id(a.window)?
+    let (_, _, w, h) = window_box(id)?
+    s.dismiss_canvas()?
+    asked("take a picture of window $id, to ${a.text}")?
+    let picture = if a.silent { "" } else { s.capture(Move { action: "screenshot", window: id.clone(), path: a.path.clone() })? }
+    let wide = s.shown_width(w, h)?
+    let seen = "observation-${std.sys.Clock.wall().ns}"
+    put_text(s.scoped_file("$seen.json"), std.json.encode(Observation { window: id.clone(), scale: wide.to_f64() / std.num.max(w, 1).to_f64() }))?
+    let words = std.json.encode(ScopedFrame { target: "window $id", observationId: seen, acquiredMs: looked_ms(), timestampKind: "read", width: w, height: h, coordinateWidth: wide, coordinateHeight: h * wide / std.num.max(w, 1), windowIsolated: false })
+    if picture.is_empty() { words } else if picture.starts_with(PICTURE) { worded(picture, words) } else { "$picture\n$words" }
+}
+
+/// Whether the window belongs to a program that shows another computer.
+priv fn Shop.viewer_of(s: Shop, id: str) -> str needs { Machine } fails { Failed } {
+    let program = if std.os.linux() {
+        std.text.lower(desk_run(["xprop", "-id", id.clone(), "WM_CLASS"])?)
+    } else {
+        std.text.lower(s.title_of(id)?)
+    }
+    let found = if std.os.linux() {
+        [v.clone() for v in std.text.split(VIEWERS, " ") if program.contains(v)]
+    } else {
+        [v.clone() for v in std.text.split(MAC_VIEWERS, "|") if program.starts_with(v)]
+    }
+    if found.is_empty() { fail Failed { why: "window $id is not a remote viewer we know; use capture_scoped for another window" } }
+    found[0].clone()
+}
+
+/// One picture of a connected viewer, after a yes, with what it was taken of.
+priv fn Shop.viewer_frame(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    if a.window.is_empty() || a.text.is_empty() { fail Failed { why: "viewer_screenshot needs window and text, what it is for" } }
+    let id = window_id(a.window)?
+    let viewer = s.viewer_of(id)?
+    let (_, _, w, h) = window_box(id)?
+    s.dismiss_canvas()?
+    asked("take a picture of viewer window $id ($viewer), to ${a.text}")?
+    let picture = s.capture(Move { action: "screenshot", window: id.clone(), path: a.path.clone() })?
+    let title = s.title_of(id)?
+    let words = "{\"viewer\":${std.json.encode(viewer)},\"title\":${std.json.encode(title)},\"width\":$w,\"height\":$h,\"acquiredMs\":${looked_ms()}}"
+    if picture.starts_with(PICTURE) { worded(picture, words) } else { "$picture\n$words" }
+}
+
+/// Pictures over a while, `fps` to a second, into a folder; a feed of at most
+/// 120 frames, none wider or higher than asked.
+pub fn Shop.frame_feed(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    let count = std.num.clamp(a.count, 1, 120)
+    let most_wide = std.num.clamp(if a.max_width == 0 { 1_280 } else { a.max_width }, 1, 2_048)
+    let most_high = std.num.clamp(if a.max_height == 0 { 720 } else { a.max_height }, 1, 2_048)
+    let fps = std.num.clamp(if a.fps == 0 { 5 } else { a.fps }, 1, 15)
+    // `fps`, or else the pictures spread over `seconds`.
+    let each = if a.fps == 0 && a.seconds > 0.0 { (std.num.min(a.seconds, 120.0) * 1000.0).to_u64().to_i64() / count.to_i64() } else { 1_000 / fps.to_i64() }
+    // Not past the given time, or two minutes, once the first frame is taken.
+    let longest = if a.duration_ms == 0 { std.num.min(each * count.to_i64() + 1_000, 120_000) } else { std.num.clamp(a.duration_ms, 1, 120_000).to_i64() }
+    asked("take $count pictures of ${if !a.window.is_empty() { "window ${a.window}" } else if !a.display.is_empty() { "display ${a.display}" } else { "your screen" }}, at most ${most_wide}x$most_high, into ${a.path}")?
+    let samples: Vec<Sample> = []
+    let first = looked_ms()
+    let dropped: u64 = 0
+    for k in 0..count {
+        let began = looked_ms()
+        if k > 0 && began - first > longest || Halt.asked() { break }
+        let number = if k < 9 { "00${k + 1}" } else if k < 99 { "0${k + 1}" } else { "${k + 1}" }
+        let path = std.path.join(a.path, "frame-$number.jpg")
+        let (wide, high) = s.capture_within(Move { action: "screenshot", window: a.window.clone(), display: a.display.clone(), path: path.clone() }, most_wide, most_high)?
+        samples.push(Sample { sequence: k + 1, dropped, acquiredMs: began, width: wide, height: high, path })
+        let left = each - (looked_ms() - began)
+        // A frame that took longer than its turn costs the turns it ran over.
+        if left < 0 { dropped += (-left / std.num.max(each, 1)).to_u64() } else if k + 1 < count { std.sys.Clock.sleep(std.time.millis(left)) }
+    }
+    "wrote ${samples.len()} pictures to ${a.path}\n${std.json.encode(samples)}"
+}
+
+/// Markdown as the HTML a field takes: headings, lists, fenced code, and in a
+/// line `code`, **bold**, *italic* and [links](address).
+pub fn markdown_html(text: str) -> str {
+    let out: str = ""
+    let list: str = ""
+    let fenced = false
+    for line in std.text.lines(text) {
+        let bare = std.text.trim(line)
+        if bare.starts_with("```") {
+            out.push(if fenced { "</code></pre>" } else { "<pre><code>" })
+            fenced = !fenced
+            continue
+        }
+        if fenced { out.push("${escaped(line)}\n"); continue }
+        let hashes: u64 = 0
+        while hashes < 6 && bare[hashes..bare.len()].starts_with("#") { hashes += 1 }
+        let ordered = std.text.find(bare, ". ") ?? 0
+        let kind = if bare.starts_with("- ") || bare.starts_with("* ") { "ul" } else if ordered > 0 && digits(bare[0..ordered]) { "ol" } else { "" }
+        if kind != list {
+            if !list.is_empty() { out.push("</$list>") }
+            if !kind.is_empty() { out.push("<$kind>") }
+            list = kind.clone()
+        }
+        if !kind.is_empty() {
+            out.push("<li>${inline_html(bare[(if kind == "ul" { 2 } else { ordered + 2 })..bare.len()].clone())}</li>")
+        } else if hashes > 0 && bare[hashes..bare.len()].starts_with(" ") {
+            out.push("<h$hashes>${inline_html(bare[hashes + 1..bare.len()].clone())}</h$hashes>")
+        } else if !bare.is_empty() {
+            out.push("<p>${inline_html(bare)}</p>")
+        }
+    }
+    if !list.is_empty() { out.push("</$list>") }
+    if fenced { out.push("</code></pre>") }
+    out
+}
+
+priv fn digits(word: str) -> bool {
+    for c in std.text.chars(word) { if !(c >= '0' && c <= '9') { return false } }
+    true
+}
+
+priv fn inline_html(text: str) -> str {
+    let out = escaped(text)
+    for (mark, tag) in [("`", "code"), ("**", "strong"), ("*", "em")] {
+        let parts = std.text.split(out, mark)
+        // A mark without its pair stays as it is written.
+        if parts.len() < 3 { continue }
+        let made = parts[0].clone()
+        for k in 1..parts.len() {
+            if k % 2 == 1 && k + 1 < parts.len() { made.push("<$tag>${parts[k]}</$tag>") } else if k % 2 == 1 { made.push("$mark${parts[k]}") } else { made.push(parts[k]) }
+        }
+        out = made
+    }
+    linked(out)
+}
+
+priv fn linked(text: str) -> str {
+    let parts = std.text.split(text, "](")
+    if parts.len() < 2 { return text.clone() }
+    let made = parts[0].clone()
+    for k in 1..parts.len() {
+        let o = std.text.rfind(made, "[") ?? made.len()
+        let c = std.text.find(parts[k], ")") ?? parts[k].len()
+        if o < made.len() && c < parts[k].len() {
+            let words = made[o + 1..made.len()].clone()
+            let before = made[0..o].clone()
+            let address = std.text.replace(parts[k][0..c].clone(), "\"", "%22")
+            made = "$before<a href=\"$address\">$words</a>${parts[k][c + 1..parts[k].len()]}"
+        } else { made = "$made](${parts[k]}" }
+    }
+    made
+}
+
+/// The actions of this file, or nothing for another.
+pub fn Shop.observing(s: Shop, a: Move) -> Option<str> needs { Machine } fails { Failed } {
+    match a.action {
+        "observe" => .Some(s.observed(a)?),
+        "capture_scoped" => .Some(s.scoped_frame(a)?),
+        "viewer_screenshot" => .Some(s.viewer_frame(a)?),
+        _ => .None,
+    }
+}

@@ -21,7 +21,7 @@ priv enum Command {
         minutes: u64 = 30,
         @cli.Command(help: "What commands may reach: none, local (this computer) or all")
         network: str = "none",
-        @cli.Command(help: "claude, codex, omp or local")
+        @cli.Command(help: "claude, codex, omp, local or acp:NAME")
         engine: str = "claude",
         model: str = "",
         @cli.Command(help: "For local: an OpenAI-style server. $$AGENT_API_KEY is its key")
@@ -201,6 +201,8 @@ priv enum Command {
         dir: str = ".",
         @cli.Command(help: "Names and addresses only")
         compact: bool = false,
+        @cli.Command(help: "Only what is from the last day, week, month or year")
+        recency: str = "",
     },
     /// Ask one question about a folder. The model reads and searches, and changes nothing.
     Ask {
@@ -217,8 +219,12 @@ priv enum Command {
         json: bool = false,
         @cli.Command(help: "Answer with JSON that fits this JSON Schema: the text, or a file")
         schema: str = "",
+        @cli.Command(help: "With --schema: strict (exit 4 if it does not fit) or permissive (take it and warn); unset exits 2")
+        schema_mode: str = "",
         @cli.Command(help: "How much to think, in the engine's words, such as low or high")
         think: str = "",
+        @cli.Command(help: "For acp: another's program reaches its service only with all")
+        network: str = "none",
     },
     /// Talk with a model that works in a folder, with the same confined tools.
     /// What is not given here comes from `agent config`.
@@ -327,6 +333,10 @@ priv enum Command {
         dry_run: bool = false,
         @cli.Command(help: "The project")
         dir: str = ".",
+        @cli.Command(help: "For list: as JSON")
+        json: bool = false,
+        @cli.Command(short: "l", help: "The same as --scope project")
+        local: bool = false,
     },
     /// Your chats: list, show, watch, say, export, pack, unpack, anonymize, share, import, move, delete, clean, record, play.
     Sessions {
@@ -392,6 +402,17 @@ priv enum Command {
         from: str = "",
         @cli.Command(short: "c", help: "Only say what there is")
         check: bool = false,
+        @cli.Command(help: "Follow releases only, from now on")
+        stable: bool = false,
+        @cli.Command(help: "Follow the newest, releases to try out too, from now on")
+        canary: bool = false,
+        @cli.Command(short: "l", help: "Update the packs that were added, not the program")
+        plugins: bool = false,
+    },
+    /// omp's `--alias`: adds `alias NAME` for a profile to the shell's start file.
+    Shortcut {
+        name: str,
+        profile: str = "",
     },
     /// Print what a shell needs to complete our commands: bash, zsh or fish.
     Completions {
@@ -425,6 +446,8 @@ priv enum Command {
         @cli.Command(help: "What it may reach: none, local (this computer) or all")
         network: str = "none",
         looking: bool = false,
+        @cli.Command(help: "Do not read your shell's start files")
+        no_snapshot: bool = false,
         @cli.Command(help: "Run only this")
         run: str = "",
         @cli.Command(short: "C", help: "The folder, as omp names it")
@@ -589,6 +612,8 @@ priv enum Command {
         @cli.Command(help: "Where a relay of your own listens; 127.0.0.1:0 if left out")
         bind: str = "",
         dir: str = ".",
+        @cli.Command(help: "Line by line; ours is so already")
+        no_tui: bool = false,
     },
     /// Where shared chats and their guests meet. It cannot read what it passes on.
     Relay {
@@ -1092,9 +1117,9 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Token { provider, account, list, raw: _, force_refresh } => token_cli(provider, account, list, force_refresh)?,
         .RenderSystem { dir, tool, tool_prompts } => render_system(dir, tool, tool_prompts)?,
         .Auth { what, file, show } => auth_cli(what, file, show)?,
-        .Search { query, provider, limit, dir, compact } => search_cli(query, limit, provider, dir, compact)?,
-        .Ask { question, dir, budget, minutes, engine, model, url, json, schema, think } => {
-            ask(question, dir, engine_of(engine)?, model, url, Limits { budget, minutes }, json, me, schema, think)?
+        .Search { query, provider, limit, dir, compact, recency } => search_cli(query, limit, provider, dir, compact, recency)?,
+        .Ask { question, dir, budget, minutes, engine, model, url, json, schema, think, schema_mode, network } => {
+            ask(question, dir, engine_of(engine)?, model, outer_or(engine, url), Limits { budget, minutes }, json, me, schema, think, schema_mode, network)?
         },
         .Chat { dir, say, resume, restore, fork: from, network, engine, model, think, url, budget, warn, minutes, worktree, helpers, mcp, approve, add, web, tools, advisor, planner, system, profile, fleeting, json, acp, extension, flag, hook, trusted_extension, no_extensions, motion, spinner_interval, max_fps, hide_thinking } => {
             // An exact list: what it names, and nothing that is found by itself.
@@ -1121,13 +1146,14 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
             code
         },
         .Mcp { what, name, words } => manage_servers(what, name, words)?,
-        .Pack { what, from, more, force, enable, disable, fix, scope, dry_run, dir } => pack(PackWords { what: what.clone(), from: from.clone(), more: more.clone(), force, scope: scope.clone(), dry: dry_run, root: dir.clone(), enable: enable.clone(), disable: disable.clone(), fix })?,
+        .Pack { what, from, more, force, enable, disable, fix, scope, dry_run, dir, json, local } => pack(PackWords { json, what: what.clone(), from: from.clone(), more: more.clone(), force, scope: if local && scope.is_empty() { "project" } else { scope.clone() }, dry: dry_run, root: dir.clone(), enable: enable.clone(), disable: disable.clone(), fix })?,
         .Sessions { what, name, days, yes, words } => sessions(what, name, words, days, yes, me)?,
         .Skill { what, words, global, yes, json, sort, scope, tag, dry_run, allow_secrets, registry, undo } => skill_cli(SkillWords { what: what.clone(), words: [x.clone() for x in words], global, yes, json, scope: scope.clone(), tag: tag.clone(), dry: dry_run, allow_secrets, registry: registry.clone(), undo }, sort)?,
         .Ssh { what, host } => manage_hosts(what, host)?,
         .Schedule { what, name, say, dir, every, at } => schedule(what, name, say, dir, every, at, me)?,
         .Setup => setup()?,
-        .Update { from, check } => update(from, check, me)?,
+        .Update { from, check, stable, canary, plugins } => start_update_as(from, check, stable, canary, plugins, me)?,
+        .Shortcut { name, profile } => start_shortcut(name, profile, me)?,
         .Completions { shell } => {
             let kind: cli.Shell = match shell { "bash" => .Bash, "zsh" => .Zsh, "fish" => .Fish, _ => fail Failed { why: "it is agent completions bash, zsh or fish" } }
             std.sys.Stdio.write_out(cli.complete(cli.describe<Cli>("agent"), kind))?
@@ -1140,7 +1166,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         },
         .Debug { name } => debug_report(name)?,
         .Try { tool, input, dir, change } => try_tool(tool, input, dir, change)?,
-        .Shell { dir, network, looking, run: command, cwd } => shell_here(if cwd.is_empty() { dir.clone() } else { cwd.clone() }, network_of(network)?, command, looking)?,
+        .Shell { dir, network, looking, no_snapshot, run: command, cwd } => shell_here(if cwd.is_empty() { dir.clone() } else { cwd.clone() }, network_of(network)?, command, looking, no_snapshot)?,
         .Kinds { what } => manage_kinds(what, "", false, false)?,
         .Agents { what, force, json, dir, user, project } => {
             if user && project { fail Failed { why: "--user or --project, not both" } }
@@ -1176,7 +1202,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Collab { what, id, view: look, json } => collab_cli(what, id, look, json)?,
         .Relay { bind, trust_proxy_headers, owner, open_clips, token } => if token { std.sys.Stdio.write_out("${own_token("relay", false)?}\n")?; 0 } else { relay(bind, trust_proxy_headers, owner.to_i32(), open_clips)? },
         .Room { desk, root, id, title, relay: at, web, bind, look } => hold_room(RoomWords { desk: desk.clone(), root: root.clone(), id: id.clone(), title: title.clone(), relay: at.clone(), web: web.clone(), bind: bind.clone(), look, stream: false, me: me.clone() })?,
-        .Stream { title, server, bind, dir } => {
+        .Stream { title, server, bind, dir, no_tui: _ } => {
             let root = std.sys.Fs.resolve(dir)?
             if streamed(root) { fail Failed { why: "$root is streamed already" } }
             let set = settings(root, "")?
