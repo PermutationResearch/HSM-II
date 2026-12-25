@@ -7,7 +7,7 @@ namespace checkout
 
 /// The keys that set the server and the places. They go to the user's
 /// settings file; every other key goes to an `.o2/ovnfs.yml`.
-priv const DAEMON_KEYS: [str; 20] = ["state", "mount", "proto", "memory", "write_memory", "fsync", "blob_cache", "atime", "allow_other", "nfs_io_size", "nfs_nointr", "nfs_xattrs", "git_remotes", "git_hooks", "local", "stale_purge", "idle_exit", "apply", "rm_guard", "sticky_snapshots"]
+priv const DAEMON_KEYS: [str; 21] = ["smb_write_cache", "state", "mount", "proto", "memory", "write_memory", "fsync", "blob_cache", "atime", "allow_other", "nfs_io_size", "nfs_nointr", "nfs_xattrs", "git_remotes", "git_hooks", "local", "stale_purge", "idle_exit", "apply", "rm_guard", "sticky_snapshots"]
 
 /// The exit codes of `git config`, which `ovnfs config` follows.
 priv const UNSET_GET: u8 = 1
@@ -387,7 +387,7 @@ priv fn cfg_check(name: str, values: Vec<str>) fails { Refused } {
     }
     let key = cfg_key(name)?
     if !cfg_many(key) && !one { fail Refused { why: "$name takes one value", exit: 2 } }
-    if one_of(name, ["fsync", "atime", "allow_other", "nfs_nointr", "nfs_xattrs", "git_remotes", "git_hooks", "sticky_snapshots"]) && values[0] != "true" && values[0] != "false" {
+    if one_of(name, ["fsync", "atime", "allow_other", "nfs_nointr", "nfs_xattrs", "git_remotes", "git_hooks", "sticky_snapshots", "smb_write_cache"]) && values[0] != "true" && values[0] != "false" {
         fail Refused { why: "$name is true or false", exit: 2 }
     }
     if one_of(name, ["memory", "write_memory", "blob_cache", "nfs_io_size"]) { let _ = size_of(values[0])? }

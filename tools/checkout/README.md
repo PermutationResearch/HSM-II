@@ -453,10 +453,14 @@ run, then answers SMB 3.1.1, or SMB 2.1 to a client that does not offer it:
   as Samba does, else with AES-CMAC, as Linux expects.
 - Byte-range locks are kept among those connected, and a client that would wait
   for one waits. Programs on this machine read and write without asking.
-- A client that asks for an SMB lease may cache what it reads of a file, and is
-  told to drop it when the file changes: at once for what an SMB client does,
-  within half a second for what is done beside the server. No write or handle
-  leases, and none for folders.
+- A client that asks for an SMB lease may cache what it reads of a file and keep
+  the handle after its program closed it. When someone else opens the file, or
+  it changes beside the server (seen within half a second), the lease is broken,
+  and an open waits up to 35 seconds for a client that has to answer. With
+  `smb_write_cache: true` in the settings (or `CHECKOUTS_SMB_WRITE_CACHE=1`) a
+  client that is alone with a file may also cache what it writes; off by
+  default, since programs here read the checkout's files without asking. No
+  oplocks of the old kind and no folder leases.
 - A watcher is told what SMB clients change as they do it: added, removed,
   modified, renamed. What is done beside the server is found by comparing the
   folder, twice a second while someone waits, so a file made and removed between
