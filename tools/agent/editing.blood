@@ -116,6 +116,8 @@ pub fn Shop.edit_call(s: Shop, input: str, mut far: Outside) -> str needs { Mach
 
 /// The text of a file that may be edited.
 pub fn Shop.editable(s: Shop, path: str) -> str needs { Machine } fails { Failed } {
+    if !path.starts_with("local://") && place(path, "://", 0) is .Some(_) { fail Failed { why: "$path cannot be edited: of the addresses only local:// is a file" } }
+    if s.special(s.local_path(path))? is .Some(kind) { fail Failed { why: "Cannot edit '$path': it is $kind, not a regular file or directory." } }
     let text = s.text_of(path)?
     if text.contains("\u{FFFD}") { fail Failed { why: "$path is not UTF-8 text; change it with a command" } }
     s.guard_generated(path, text)?

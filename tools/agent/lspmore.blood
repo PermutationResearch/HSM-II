@@ -4,7 +4,7 @@ namespace agent
 // diagnostics of the whole project) and its settings.
 
 @derive(std.Json)
-priv struct MoreCall { action: str, path: str = "", to: str = "", method: str = "", params: str = "", timeout: f64 = 0.0 }
+priv struct MoreCall { action: str, path: str = "", to: str = "", method: str = "", params: str = "", apply: bool = true, timeout: f64 = 0.0 }
 
 /// The seconds a language server gets: what the call says, or
 /// `lsp.requestTimeout` and at least 20; within 5 and 300 and `tools.maxTimeout`.
@@ -57,6 +57,18 @@ pub fn Shop.lsp_more(s: Shop, input: str, mut o: Outside) -> Option<str> needs {
             let ran = s.run(["/bin/bash", "-c", CHECK_ALL.clone()], std.num.max(s.lsp_wait(a.timeout).to_u64(), 120), false, 4_194_304)?
             .Some(s.spilled(std.text.trim(ran.text))?)
         },
+        "diagnostics" if a.path.contains("*") || a.path.contains("?") || a.path.contains("{") => {
+            let files = s.tool_files(a.path, "file", false, true)?
+            if files.is_empty() { fail Failed { why: "no files fit ${a.path}" } }
+            let out: str = ""
+            let n = std.num.min(files.len(), 20)
+            for f in files[0..n] {
+                let found = try s.wrong_in(f, mut o)
+                out.push(match found { .Ok(all) => if all.is_empty() { "$f: nothing is wrong\n" } else { "${std.text.join(all, "\n")}\n" }, .Err(e) => "$f: ${e.why}\n" })
+            }
+            if files.len() > n { out.push("[${files.len() - n} more files not checked]\n") }
+            .Some(s.spilled(std.text.trim(out))?)
+        },
         "capabilities" | "request" => {
             if whole { fail Failed { why: "say which server with `path`, a file of its language" } }
             let (_, kind) = s.language(a.path)?
@@ -70,15 +82,22 @@ pub fn Shop.lsp_more(s: Shop, input: str, mut o: Outside) -> Option<str> needs {
         },
         "rename_file" => {
             if a.to.is_empty() || whole { fail Failed { why: "rename_file needs `path` and `to`" } }
-            if s.looking { fail Failed { why: "this is plan mode: nothing may be changed" } }
+            if s.looking && a.apply { fail Failed { why: "this is plan mode: nothing may be changed" } }
+            // Before the server's changes are written: the move itself must be able to happen.
+            let there = s.run(["/bin/bash", "-c", "[ -e \"$$1\" ] || { echo \"$$1 is not there\"; exit; }; [ ! -e \"$$2\" ] || echo \"$$2 is there already\"", "mv", a.path.clone(), a.to.clone()], 10)?
+            if !std.text.trim(there.text).is_empty() { fail Failed { why: "${std.text.trim(there.text)}; nothing was changed" } }
             let full = [file_uri(full_path(a.path, s.root)), file_uri(full_path(a.to, s.root))]
             let files = "{\"files\":[{\"oldUri\":${std.json.encode(full[0])},\"newUri\":${std.json.encode(full[1])}}]}"
             let changed: Vec<str> = []
             let server = try o.speaker(s, a.path)
             if server is .Ok(k) {
                 let edit = try o.peers[k].ask("workspace/willRenameFiles", files, s.lsp_wait(a.timeout))
-                if edit is .Ok(e) && e is .Object { .. } { changed = s.carry_out(e)? }
+                if edit is .Ok(e) && e is .Object { .. } {
+                    if !a.apply { return .Some("rename preview, nothing changed: ${a.path} to ${a.to}\n${s.planned(e)}") }
+                    changed = s.carry_out(e)?
+                }
             }
+            if !a.apply { return .Some("rename preview, nothing changed: ${a.path} to ${a.to}") }
             let _ = s.told(["/bin/bash", "-c", "mkdir -p -- \"$$(dirname -- \"$$2\")\" && mv -n -- \"$$1\" \"$$2\" && [ ! -e \"$$1\" ]", "mv", a.path.clone(), a.to.clone()])?
             if server is .Ok(k) { let _ = try o.peers[k].tell("workspace/didRenameFiles", files) }
             .Some("moved ${a.path} to ${a.to}${if changed.is_empty() { "" } else { "; updated ${std.text.join(changed, ", ")}" }}")

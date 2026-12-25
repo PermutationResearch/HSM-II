@@ -121,7 +121,7 @@ priv fn Shop.perform(s: Shop, name: str, input: str, mut far: Outside) -> str ne
 /// Reading and writing also happen inside the sandbox, so that neither a link
 /// nor `..` leads anywhere a command could not go.
 pub fn Shop.text_of(s: Shop, path: str) -> str needs { Machine } fails { Failed } {
-    let ran = s.run(["/bin/cat", "--", path.clone()], 30)?
+    let ran = s.run(["/bin/cat", "--", s.local_path(path)], 30)?
     if ran.code != 0 { fail Failed { why: std.text.trim(ran.text) } }
     ran.text
 }
@@ -132,7 +132,7 @@ pub fn Shop.put(s: Shop, path: str, text: str) needs { Machine } fails { Failed 
     let had = try s.text_of(path)
     let from = std.path.join(s.scratch, ".incoming")
     try { std.sys.Fs.write_atomic(from, text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
-    let ran = s.run(["/bin/bash", "-c", "mkdir -p -- \"$$(dirname -- \"$$2\")\" && cat < \"$$1\" > \"$$2\"", "put", from, path.clone()], 30)?
+    let ran = s.run(["/bin/bash", "-c", "mkdir -p -- \"$$(dirname -- \"$$2\")\" && cat < \"$$1\" > \"$$2\"", "put", from, s.local_path(path)], 30)?
     if ran.code != 0 { fail Failed { why: std.text.trim(ran.text) } }
     match had { .Ok(before) => s.commit_wrote(path, before, text, false), .Err(_) => s.commit_wrote(path, "", text, true) }
 }

@@ -156,6 +156,8 @@ def log(*a): print(*a)
 def phase(title): print('== '+title)
 g={'__name__':'__main__','tool':_Tool(),'read':read,'write':write,'env':env,'agent':agent,'completion':completion,'wait':wait,'judge':judge,'judge_batch':judge_batch,'workpool':workpool,'log':log,'phase':phase}
 loop=asyncio.new_event_loop()
+def _no_input(*a): raise RuntimeError('a cell cannot read from the keyboard: put the value in the code')
+g['input']=_no_input
 while True:
     line=sys.stdin.readline()
     if not line: break
@@ -229,7 +231,9 @@ agent:(prompt,more={})=>host('task',{tasks:[{...more,task:prompt}],wait:true}),
 completion:(prompt,more={})=>handle(host('completion',{...more,prompt}),more.schema!==undefined),wait:settled,
 judge:async(state,questions)=>JSON.parse(await host('judge',{state,questions})),judgeBatch,log:(...a)=>console.log(...a),phase:t=>console.log('== '+t),workpool}));
 // Code with `await` runs as a function, which gives back its last expression.
-const awaited=code=>{const all=code.replace(/[;\s]+$/,'');for(let k=all.length-1;k>=-1;k--){if(k>=0&&all[k]!=='\n'&&all[k]!==';')continue;const tail=all.slice(k+1);if(/^\s*(const|let|var|function|class|return|if|for|while|throw|try)\b/.test(tail))continue;const made='(async()=>{'+all.slice(0,k+1)+'\nreturn ('+tail+'\n)})()';try{new vm.Script(made);return made}catch{}}return '(async()=>{'+code+'\n})()'};
+// What the cell declares at the left edge stays for later cells.
+const kept=code=>{let out='';for(const m of code.matchAll(/^(?:(?:const|let|var)\s+(\{[^}=]*\}|\[[^\]=]*\]|[A-Za-z_$][\w$]*)|(?:async\s+)?function\b\s*\*?\s*([A-Za-z_$][\w$]*)|class\s+([A-Za-z_$][\w$]*))/gm))for(const n of (m[1]||m[2]||m[3]).match(/[A-Za-z_$][\w$]*/g))if(!/^(default|class|new|function|if|for|in|this|return|delete|typeof|import|export|const|let|var)$/.test(n))out+='\ntry{globalThis.'+n+'='+n+'}catch{}';return out};
+const awaited=code=>{const all=code.replace(/[;\s]+$/,'');for(let k=all.length-1;k>=-1;k--){if(k>=0&&all[k]!=='\n'&&all[k]!==';')continue;const tail=all.slice(k+1);if(/^\s*(const|let|var|function|class|return|if|for|while|throw|try)\b/.test(tail))continue;const made='(async()=>{'+all.slice(0,k+1)+kept(code)+'\nreturn ('+tail+'\n)})()';try{new vm.Script(made);return made}catch{}}return '(async()=>{'+code+kept(code)+'\n})()'};
 let q=Promise.resolve();require('readline').createInterface({input:process.stdin}).on('line',l=>{const c=JSON.parse(l);if('ok' in c){waits.shift()(c);return}q=q.then(async()=>{END=c.end;POOL={most:c.most,fresh:c.fresh};DEFINES=c.defines;for(const w of c.servers||[]){const[s,p]=w.split('.'),t=pre=>new Proxy(Object.create(null),{get:(o,n)=>n in o?o[n]:args=>host(pre+n,args||{})});if(p)g[s][p]=t(s+'__'+p+'_');else g[s]=t(s+'__')}let ok='ok';try{const filename=c.file||'cell';g.require=c.file?createRequire(path.resolve(c.file)):require;let v;try{v=vm.runInContext(c.code,g,{filename})}catch(e){if(e.name!=='SyntaxError'||!/await/.test(c.code))throw e;v=vm.runInContext(awaited(c.code),g,{filename})}v=await v;if(v!==undefined)console.log(typeof v==='string'?v:util.inspect(v))}catch(e){console.log(e&&e.stack||e);ok='failed'}console.log('\n'+c.end+' '+ok)})});"#
 
 @derive(std.Json)
@@ -403,7 +407,8 @@ priv fn Shop.tool_cell_follow(s: Shop, name: str, mut run: CellRun, leave: i64, 
         if !job_goes(base) { let _ = try std.sys.Fs.remove(kept); fail Failed { why: "it ended: ${clip(all, 4_000)}" } }
         if Halt.asked() || std.sys.Clock.wall().ns > run.until {
             // A cell cannot be interrupted, so what it had is lost with it.
-            let _ = try std.sys.Fs.write_atomic("$base.stop", "")
+            // Waited for, or the next cell is sent to a kernel on its way out.
+            stop_job(base, 2)
             let _ = try std.sys.Fs.remove(kept)
             fail Failed { why: "${run.note} stopped after ${run.limit} seconds, and what earlier cells set is gone: ${clip(all, 4_000)}" }
         }

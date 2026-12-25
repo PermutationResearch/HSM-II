@@ -83,7 +83,7 @@ pub fn Shop.row_written(s: Shop, path: str, content: str) -> Option<str> needs {
         let n = row ?? fail Failed { why: "say which row to delete: DATABASE:TABLE:NUMBER" }
         sql = "DELETE FROM $table WHERE rowid=$n;"
     } else {
-        let v = std.json.Value.parse(content) ?? fail Failed { why: "a row is a JSON object with its columns" }
+        let v = std.json.Value.parse(content) ?? std.json.Value.parse(plain_json(content)) ?? fail Failed { why: "a row is a JSON object with its columns" }
         let rows: Vec<std.json.Value> = if v.is_object() { [v] } else { parts_of(v) }
         if rows.is_empty() || row is .Some(_) && rows.len() != 1 { fail Failed { why: "a row is a JSON object with its columns" } }
         for r in rows {
@@ -102,6 +102,51 @@ pub fn Shop.row_written(s: Shop, path: str, content: str) -> Option<str> needs {
     if said == "0" { fail Failed { why: "there is no such row" } }
     .Some("$said row${if said == "1" { "" } else { "s" }} changed")
 }
+
+/// The parts of JSON5 that a model writes, as JSON: comments, single quotes,
+/// commas before a closing bracket, and names without quotes.
+priv fn plain_json(text: str) -> str {
+    let out: str = ""
+    // A comma is held until what follows shows that it is wanted.
+    let comma = false
+    let from: u64 = 0
+    let k: u64 = 0
+    while k < text.len() {
+        let b = text.byte(k)
+        let next = if k + 1 < text.len() { text.byte(k + 1) } else { 0 }
+        let comment = b == 47 && (next == 47 || next == 42)
+        if !(comment || b == 34 || b == 39 || b == 44 || word_byte(b) || comma && (b == 93 || b == 125)) { k += 1; continue }
+        out.push(text[from..k])
+        if comment {
+            let end = if next == 47 { std.text.find_from(text, "\n", k) ?? text.len() } else { (std.text.find_from(text, "*/", k + 2) ?? (text.len() - 2)) + 2 }
+            k = end
+            from = k
+            continue
+        }
+        if comma && b != 93 && b != 125 { out.push(",") }
+        comma = b == 44
+        let end = k + 1
+        if b == 34 || b == 39 {
+            // To the closing quote, past what is escaped.
+            while end < text.len() && text.byte(end) != b { end += if text.byte(end) == 92 { 2 } else { 1 } }
+            if end >= text.len() { return text.clone() }
+            let inside = text[k + 1..end].clone()
+            out.push(if b == 34 { "\"$inside\"" } else { "\"${std.text.replace(std.text.replace(std.text.replace(inside, "\\'", "'"), "\\\"", "\""), "\"", "\\\"")}\"" })
+            end += 1
+        } else if word_byte(b) {
+            while end < text.len() && word_byte(text.byte(end)) { end += 1 }
+            let word = text[k..end].clone()
+            out.push(if std.text.trim_start(text[end..text.len()]).starts_with(":") { "\"$word\"" } else { word })
+        } else if b != 44 { out.push(text[k..end]) }
+        k = end
+        from = k
+    }
+    out.push(text[from..text.len()])
+    out
+}
+
+/// What a name without quotes is made of; digits too, so that a number is one.
+priv fn word_byte(b: u8) -> bool { b >= 97 && b <= 122 || b >= 65 && b <= 90 || b >= 48 && b <= 57 || b == 95 || b == 36 }
 
 priv fn sql_name(name: str) -> str { "\"${std.text.replace(name, "\"", "\"\"")}\"" }
 

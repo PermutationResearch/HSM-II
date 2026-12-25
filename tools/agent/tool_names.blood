@@ -67,9 +67,6 @@ pub fn tool_as_ours(name: str, args: str) -> str fails { Failed } {
     if name != "lsp" { return args.clone() }
     let action = text_at(v, "action")
     let apply = dig(v, ["apply"]).as_bool()
-    if (action == "rename" || action == "rename_file") && apply == .Some(false) {
-        fail Failed { why: "a rename is not previewed here: nothing was changed. Use references to see what it touches, then rename without `apply`" }
-    }
     let query: str = match action { "request" => "method", "symbols" | "find" => "symbol", _ => "query" }
     let out = tool_renamed(args, v, [("file", "path"), ("new_name", "to"), ("payload", "params"), ("query", query)])
     // omp picks a fix by number or title in `query`, and does it with `apply`.
