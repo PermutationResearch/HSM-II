@@ -11,7 +11,7 @@ namespace agent
 /// `list:PART.KEY`, or `drop`.
 pub struct StartFlag { pub on: str, pub flag: str, pub short: str = "", pub value: str = "", pub help: str, pub act: str = "" }
 
-const START_FLAGS: [StartFlag; 115] = [
+const START_FLAGS: [StartFlag; 117] = [
     StartFlag { on: "chat ask run render-system", flag: "--print", short: "-p", value: "", help: "Ask the last word, print the answer and leave", act: "" },
     StartFlag { on: "chat ask run render-system", flag: "--continue", short: "-c", value: "", help: "Go on with the latest chat", act: "as:--resume=last" },
     StartFlag { on: "chat ask run render-system", flag: "--resume", short: "-r", value: "[ID]", help: "Go on with a chat; with none named, ask which", act: "as:--resume" },
@@ -34,7 +34,7 @@ const START_FLAGS: [StartFlag; 115] = [
     StartFlag { on: "chat ask run render-system", flag: "--print-thoughts", short: "", value: "", help: "Show what the model thought", act: "set:chat.thoughts=true;chat.hide_thinking=false" },
     StartFlag { on: "chat ask run render-system", flag: "--hide-thinking", short: "", value: "", help: "Hide what the model thought", act: "set:chat.thoughts=false;chat.hide_thinking=true" },
     StartFlag { on: "chat ask run render-system", flag: "--no-memory", short: "", value: "", help: "Keep and recall nothing", act: "set:chat.memory=false" },
-    StartFlag { on: "chat ask run render-system", flag: "--offline", short: "", value: "", help: "No web, no update notice", act: "set:chat.web=false;update.notify=\"off\"" },
+    StartFlag { on: "chat ask run render-system", flag: "--offline", short: "", value: "", help: "No web, no update notice, no other models for small work, judging, commits or advice", act: "set:chat.web=false;update.notify=\"off\";modelRoles.smol=\"\";modelRoles.judge=\"\";modelRoles.commit=\"\";modelRoles.advisor=\"\";advisor.model=\"\"" },
     StartFlag { on: "chat ask run render-system", flag: "--prewalk-into", short: "", value: "MODEL", help: "The model prewalk hands the work to", act: "value:prewalk.into" },
     StartFlag { on: "chat ask run render-system", flag: "--skills", short: "", value: "PATTERNS", help: "Only the skills that match", act: "list:skills.includeSkills" },
     StartFlag { on: "chat ask run render-system", flag: "--skill", short: "", value: "PATH", help: "One more skill. May be repeated", act: "list:skills.extra" },
@@ -119,6 +119,8 @@ const START_FLAGS: [StartFlag; 115] = [
     StartFlag { on: "bench", flag: "--cache-prefix-bytes", short: "", value: "N", help: "The same as --bytes", act: "as:--bytes" },
     StartFlag { on: "sessions", flag: "--cwd", short: "", value: "DIR", help: "The folder to go on in", act: "" },
     StartFlag { on: "sessions", flag: "--out", short: "-o", value: "DIR", help: "The folder to write into", act: "" },
+    StartFlag { on: "sessions", flag: "--speed", short: "-s", value: "N", help: "play: how many times as fast", act: "" },
+    StartFlag { on: "sessions", flag: "--idle-limit", short: "-i", value: "SECONDS", help: "play: the longest quiet stretch", act: "" },
     StartFlag { on: "sessions", flag: "--plain", short: "", value: "", help: "Show plain text: ours does already", act: "drop" },
     StartFlag { on: "sessions", flag: "--gist", short: "", value: "", help: "Share as a secret gist: ours does already", act: "drop" },
     StartFlag { on: "seek", flag: "--quiet", short: "-q", value: "", help: "We print no progress: changes nothing", act: "drop" },

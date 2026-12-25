@@ -290,6 +290,8 @@ test("a chat is recorded and played again", async (t) => {
   const words = ["sessions", "record", "tape", l.src, "--model", "m", "--url", l.url];
   await typed(l, keys, words);
   assert.match((await typed(l, [], ["sessions", "play", "tape"])).out, /on tape/);
+  // With no file named it is the newest recording.
+  assert.match((await typed(l, [], ["play"])).out, /on tape/);
 });
 
 test("the model goes back to a mark, or starts afresh, with its findings only", async (t) => {

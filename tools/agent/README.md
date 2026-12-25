@@ -1802,7 +1802,8 @@ agent cannot change.
     agent sessions anonymize CHAT FILE   packed, without the names and keys we know of
     agent sessions share CHAT            a GitHub gist, after you have read it and typed yes
     agent sessions watch|say CHAT        follow an open chat from another terminal, or steer it
-    agent sessions record|play FILE      a whole chat in the terminal, with its timing
+    agent sessions record FILE           a whole chat in the terminal, with its timing
+    agent play [FILE] [-s N] [-i SECONDS]  show it again; space pauses, q quits
     agent sessions move|delete|clean     delete and clean do it only with --yes
 
 An unpacked chat keeps none of the rights it had: no network, no other folders,
