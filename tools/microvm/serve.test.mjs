@@ -2,7 +2,7 @@
 // this computer, so these are plain requests in its documented shapes.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, statSync, symlinkSync, readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -65,7 +65,11 @@ test("a sandbox is made, seen, paused, woken, copied, saved and ended", { skip }
   image(b, "tiny");
   const s = await server(b);
   await s.want(404, "POST", "/sandboxes", { templateID: "none" });
-  await s.want(202, "POST", "/v3/templates", { name: "tiny", cpuCount: 1, memoryMB: 192 });
+  const tiny = await s.want(202, "POST", "/v3/templates", {
+    name: "tiny",
+    cpuCount: 1,
+    memoryMB: 192,
+  });
   await s.want(400, "POST", "/sandboxes", {
     templateID: "tiny",
     network: { denyOut: ["example.com"] },
@@ -77,21 +81,25 @@ test("a sandbox is made, seen, paused, woken, copied, saved and ended", { skip }
     metadata: { who: "test a" },
     envVars: { GREETING: "hi" },
   };
-  const made = await s.want(201, "POST", "/sandboxes", ask, { "Idempotency-Key": "once" });
+  const made = await s.want(201, "POST", "/v2/sandboxes", ask, { "Idempotency-Key": "once" });
   const id = made.sandboxID;
   assert.match(id, /^i[a-z0-9]{20}$/);
   assert.ok(made.envdAccessToken);
-  const again = await s.want(201, "POST", "/sandboxes", ask, { "Idempotency-Key": "once" });
+  const again = await s.want(201, "POST", "/v2/sandboxes", ask, { "Idempotency-Key": "once" });
   assert.equal(again.sandboxID, id);
   // The key stands for that request only, as vibemon keeps it.
   const other = await s.want(
     409,
     "POST",
-    "/sandboxes",
+    "/v2/sandboxes",
     { templateID: "tiny" },
     { "Idempotency-Key": "once" },
   );
   assert.equal(other.error_code, "idempotency_request_mismatch");
+  // The old path takes no notice of a key, as vibemon's.
+  const unkept = await s.want(201, "POST", "/sandboxes", ask, { "Idempotency-Key": "once" });
+  assert.notEqual(unkept.sandboxID, id);
+  await s.want(204, "DELETE", `/sandboxes/${unkept.sandboxID}`);
   assert.equal(b.ok("exec", id, "--", "/probe", "env", "GREETING").split("\n")[0], "hi");
 
   const found = await s.want(
@@ -107,7 +115,7 @@ test("a sandbox is made, seen, paused, woken, copied, saved and ended", { skip }
   const detail = await s.want(200, "GET", `/sandboxes/${id}`);
   assert.deepEqual(
     [detail.state, detail.templateID, detail.metadata.who],
-    ["running", "tiny", "test a"],
+    ["running", tiny.templateID, "test a"],
   );
   assert.ok(Date.parse(detail.endAt) - Date.parse(detail.startedAt) >= 599_000);
 
@@ -128,14 +136,15 @@ test("a sandbox is made, seen, paused, woken, copied, saved and ended", { skip }
   await s.want(409, "POST", `/sandboxes/${id}/resume`, {});
 
   const snap = await s.want(201, "POST", `/sandboxes/${id}/snapshots`, { name: "kept" });
-  assert.equal(snap.snapshotID, "kept");
+  assert.equal(snap.snapshotID, `${snap.snapshotID.split("/")[0]}/kept:default`);
+  assert.deepEqual(snap.names, [snap.snapshotID]);
   assert.deepEqual(
     (await s.want(200, "GET", "/snapshots")).map((x) => x.snapshotID),
-    ["kept"],
+    [snap.snapshotID],
   );
   // One more machine at a time, as machines are heavy.
   const [fork] = await s.want(201, "POST", `/sandboxes/${id}/fork`, { count: 1, timeout: 60 });
-  assert.equal(fork.sandbox.templateID, "tiny");
+  assert.equal(fork.sandbox.templateID, tiny.templateID);
   await s.want(204, "DELETE", `/sandboxes/${fork.sandbox.sandboxID}`);
   const copy = await s.want(201, "POST", "/sandboxes", { templateID: "kept", timeout: 60 });
   const logs = await s.want(200, "GET", `/sandboxes/${id}/logs`);
@@ -192,7 +201,8 @@ test(
       memoryMB: 192,
     });
     const { templateID: id, buildID } = made;
-    assert.deepEqual([id, made.names, made.tags], ["mine", ["mine"], ["v1"]]);
+    assert.match(id, /^[a-z0-9]{20}$/);
+    assert.deepEqual([made.names, made.tags], [["local/mine"], ["v1"]]);
 
     const files = b.folder("files");
     writeFileSync(join(files, "hello"), "sent\n");
@@ -238,7 +248,7 @@ test(
       [shown.cpuCount, shown.memoryMB, shown.buildCount, shown.spawnCount],
       [1, 192, 1, 1],
     );
-    assert.ok((await s.want(200, "GET", "/templates")).some((x) => x.templateID === "mine"));
+    assert.ok((await s.want(200, "GET", "/templates")).some((x) => x.templateID === id));
     await s.want(200, "GET", `/templates/aliases/mine`);
     await s.want(201, "POST", "/templates/tags", { target: "mine", tags: ["old"] });
     assert.deepEqual((await s.want(200, "GET", `/templates/mine/tags`)).map((x) => x.tag).sort(), [
@@ -293,10 +303,15 @@ test("volumes and webhooks are made and used through the server", { skip }, asyn
   // A machine may leave links behind; nothing outside is reached through one.
   const inside = join(b.home, "volumes", "data");
   symlinkSync("/etc", join(inside, "out"));
-  symlinkSync("/etc/hosts", join(inside, "hosts"));
+  const outside = join(b.folder("outside"), "kept");
+  writeFileSync(outside, "outside\n");
+  symlinkSync(outside, join(inside, "hosts"));
   await s.want(400, "GET", at("file", "/out/hosts"), undefined, bearer);
   await s.want(400, "GET", at("file", "/hosts"), undefined, bearer);
-  await s.want(400, "PUT", at("file", "/hosts"), "x", bearer);
+  // As vibemon: the name is taken, and writing over it would follow the link.
+  await s.want(409, "PUT", at("file", "/hosts"), "x", bearer);
+  await s.want(400, "PUT", at("file", "/hosts", "&force=true"), "x", bearer);
+  assert.equal(readFileSync(outside, "utf8"), "outside\n");
   await s.want(400, "GET", at("file", "/a/../../x"), undefined, bearer);
   await s.want(204, "DELETE", at("path", "/hosts"), undefined, bearer);
 

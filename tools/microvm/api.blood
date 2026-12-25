@@ -97,7 +97,7 @@ priv fn told_rules(dir: str) -> Option<Policy> needs { std.sys.Env, std.sys.Fs }
 }
 
 /// New rules for a sandbox that has some: they hold from its next connection on.
-priv fn change_rules(id: str, n: Network, me: str) needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+priv fn change_rules(id: str, n: Network) needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
     let dir = named(machines(), id)?
     let k = kind_in(dir) ?? fail unknown(id)
     if !k.mac.is_empty() {
@@ -235,10 +235,6 @@ priv struct ShownNetwork {
 @derive(std.Json)
 priv struct Snapshot { snapshotID: str, names: Vec<str> }
 
-priv fn out_has(all: Vec<Snapshot>, name: str) -> bool {
-    for one in all { if one.snapshotID == name { return true } }
-    false
-}
 
 /// The sandbox that a saved machine was made from, as far as it was noted.
 priv fn source_of(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
@@ -669,6 +665,10 @@ priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fa
     // What this node was asked to start, and what became of it.
     count_create("a")
     begin_with(id, k, life, s.me)?
+    // Without a snapshot nothing of the template's service is going yet.
+    let service = std.path.join(std.path.join(images(), snapshot ?? image ?? ""), "service.json")
+    if there(service) { std.sys.Fs.write_atomic(std.path.join(std.path.join(machines(), id), "service.json"), std.sys.Fs.read(service)?)? }
+    if snapshot is .None { start_again(id, s.me)? }
     count_create("+")
     if ask.envVars is .Some(vars) { if vars.len() > 0u64 { leave_envs(id, s.me) } }
     note_spawn(snapshot ?? image ?? "")
@@ -702,7 +702,11 @@ priv fn wake_sandbox(id: str, seconds: u64, memory: bool, me: str) -> bool needs
         std.sys.Fs.remove(saved)?
     }
     note_life(dir, life)?
-    woken(id, me)?
+    let cold = there(std.path.join(dir, "cold"))
+    let started = woken(id, me)?
+    // Woken from its disk alone, it starts its service again.
+    if cold { start_again(id, me)? }
+    started
 }
 
 /// A running sandbox that is to live longer; never shorter than it would.
@@ -762,7 +766,7 @@ priv fn sandbox_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Repl
     if r.method == "PUT" && what == "network" {
         let n: Network = read_json(mut c)?
         awake(l)?
-        change_rules(id, n, s.me)?
+        change_rules(id, n)?
         return empty_reply(204u16)
     }
     if !post { fail missing("there is no such address") }
@@ -799,20 +803,47 @@ priv fn sandbox_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Repl
         "fork" => return fork_reply(s, id, ask, life)?,
         "snapshots" => {
             awake(l)?
-            let name = match ask.name { .Some(n) => snapshot_name(checked_name(n)?), .None => new_id("snap") }
+            let (name, tag) = match ask.name { .Some(n) => snapshot_asked(checked_name(n)?)?, .None => (new_id("snap"), "") }
             if ask.memory ?? true {
                 snapshot_over(id, name, s.me)?
                 std.sys.Fs.write_atomic(std.path.join(std.path.join(snapshots(), name), "source"), std.bytes.of_str(id))?
             } else { snapshot_disk(id, name, s.me)? }
-            return json_reply(201u16, Snapshot { snapshotID: name.clone(), names: if ask.name is .Some(_) { [name.clone()] } else { [] } })
+            // What the disk alone was kept as may be a name of the team's own.
+            if !tag.is_empty() && tag != "default" { tag_snapshot(if ask.memory ?? true { name.clone() } else { keyed(name) }, tag)? }
+            return json_reply(201u16, snapshot_shown(name, tag, ask.name is .Some(_)))
         },
         _ => fail missing("there is no such address"),
     }
     empty_reply(204u16)
 }
 
-/// A name of E2B, such as `me/thing:v1`, as one that a snapshot can have.
-priv fn snapshot_name(text: str) -> str { if good_name(text) { text.clone() } else { name_from(text) } }
+/// The name and tag in `[TEAM/]NAME[:TAG]`, where TEAM can only be one's own.
+priv fn snapshot_asked(whole: str) -> (str, str) needs { Stay } fails { Wrong } {
+    let p = std.text.split_once(whole, ":") ?? std.text.Pair { before: whole.clone(), after: "" }
+    let q = std.text.split_once(p.before, "/") ?? std.text.Pair { before: "", after: p.before.clone() }
+    let own = team_of(current_team()).name
+    if !q.before.is_empty() && q.before != own { fail wrong("namespace '${q.before}' does not match the team slug '$own'") }
+    (if good_name(q.after) { q.after.clone() } else { name_from(q.after) }, p.after.clone())
+}
+
+/// Points a tag other than `default` at a snapshot.
+priv fn tag_snapshot(name: str, tag: str) needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+    let held = hold_template(name)?
+    defer { release_shared(held) }
+    let t = template_in(held.text)
+    if !t.team.is_empty() && t.team != current_team() { fail Wrong { status: 409u16, why: "Alias '$name' is already used" } }
+    t.team = current_team()
+    tag_template(mut t, tag, name)
+    note_template(held, t)?
+}
+
+/// A snapshot as vibemon names it: `TEAM/NAME:TAG` when it was given a name,
+/// else its id with the tag.
+priv fn snapshot_shown(name: str, tag: str, named: bool) -> Snapshot needs { Stay } {
+    let tagged = "$name:${if tag.is_empty() { "default" } else { tag.clone() }}"
+    let id = if named { "${team_of(current_team()).name}/$tagged" } else { tagged }
+    Snapshot { snapshotID: id.clone(), names: if named { [id] } else { [] } }
+}
 
 @derive(std.Json)
 priv struct Forked {
@@ -847,31 +878,37 @@ priv fn fork_reply(s: Server, id: str, ask: Change, life: Life) -> Reply needs {
 
 priv fn snapshot_route(r: Request) -> Reply needs { Stay } fails { Wrong } {
     if r.method != "GET" { fail missing("there is no such address") }
-    let out: Vec<Snapshot> = []
+    let out: Vec<str> = []
     let said = r.param("name")
-    let only = if said.is_empty() { "" } else { snapshot_name(checked_name(said)?) }
+    let only = if said.is_empty() { "" } else { snapshot_asked(checked_name(said)?)?.0 }
     let from = r.param("sandboxID")
     for l in listed() {
-        if l.state == "snapshot" && (only.is_empty() || l.name == only) && (from.is_empty() || source_of(l.name) == from) { out.push(Snapshot { snapshotID: l.name.clone(), names: [l.name.clone()] }) }
+        if l.state == "snapshot" && (only.is_empty() || l.name == only) && (from.is_empty() || source_of(l.name) == from) { out.push(l.name.clone()) }
     }
     for name in owned_names("snapshot") {
-        if (only.is_empty() || name == only) && from.is_empty() && !there(std.path.join(snapshots(), name)) { out.push(Snapshot { snapshotID: name.clone(), names: [name.clone()] }) }
+        if (only.is_empty() || name == only) && from.is_empty() && !there(std.path.join(snapshots(), name)) { out.push(name.clone()) }
     }
     // One of the disk alone is kept as an image, which says whose disk it was.
-    for name in template_names() {
-        if (!only.is_empty() && name != only) || !may_change(name) || out_has(out, name) { continue }
-        let .Some(of) = disk_snapshot_of(name) else { continue }
-        if from.is_empty() || of == from { out.push(Snapshot { snapshotID: name.clone(), names: [name.clone()] }) }
+    let images_of: std.Map<str, str> = std.Map.new()
+    for key in template_names() {
+        let name = alias_of(key)
+        if (!only.is_empty() && name != only) || !may_change(key) || out.contains(name) { continue }
+        let .Some(of) = disk_snapshot_of(key) else { continue }
+        if from.is_empty() || of == from { out.push(name.clone()); images_of.insert(name.clone(), key.clone()) }
     }
     // Newest first, as vibemon lists them.
     let keys: std.Map<str, str> = std.Map.new()
-    for one in out {
-        let found: Option<std.sys.Stat> = try std.sys.Fs.stat(std.path.join(snapshots(), one.snapshotID))
-        let image: Option<std.sys.Stat> = try std.sys.Fs.stat(std.path.join(images(), one.snapshotID))
+    let all: Vec<Snapshot> = []
+    for name in out {
+        let found: Option<std.sys.Stat> = try std.sys.Fs.stat(std.path.join(snapshots(), name))
+        let image: Option<std.sys.Stat> = try std.sys.Fs.stat(std.path.join(images(), images_of.get(name) ?? name.clone()))
         let made: i64 = match found { .Some(st) => st.modified.ns, .None => match image { .Some(st) => st.modified.ns, .None => 0i64 } }
-        keys.insert(one.snapshotID.clone(), "${made + 1_000_000_000_000_000_000i64}__${one.snapshotID}")
+        // Those that were given no name have one that new_id made.
+        let one = snapshot_shown(name, "", !name.starts_with("snap-"))
+        keys.insert(one.snapshotID.clone(), "${made + 1_000_000_000_000_000_000i64}__$name")
+        all.push(move one)
     }
-    paged(r, mut out, { x => keys.get(x.snapshotID) ?? x.snapshotID.clone() }, 100u64, 100u64, true)?
+    paged(r, mut all, { x => keys.get(x.snapshotID) ?? x.snapshotID.clone() }, 100u64, 100u64, true)?
 }
 
 @derive(std.Json)

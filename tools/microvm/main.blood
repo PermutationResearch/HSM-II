@@ -515,21 +515,44 @@ priv fn made_ready(image: str, name: str, start: str, ready: str, me: str, guard
     let k = Kind { shares: [Share { folder: empty }], kernel: guest_kernel()?, memory: 1024, mac: new_mac()? }
     k.quiet = true
     from_image(image, mut k)?
+    std.sys.Fs.write_atomic(std.path.join(named(images(), image)?, "service.json"), std.bytes.of_str(std.json.encode(Service { start: start.clone(), ready: ready.clone() })))?
     if guarded { guard(mut k) }
     if there(named(snapshots(), name)?) { forget(name)? }
     let place = if k.place.is_empty() { "/" } else { k.place.clone() }
     let machine = "build-${std.sys.Clock.wall().ns}"
     begin(machine, k, me)?
     defer { quietly_stop(machine) }
+    start_service(machine, start, ready, place, me)?
+    snapshot(machine, name, me)?
+}
+
+/// What a template starts and waits for, kept beside the image for a machine that
+/// starts from its disk alone, which has none of it going.
+@derive(std.Json)
+pub struct Service { pub start: str = "", pub ready: str = "" }
+
+/// Starts the service of a machine that was started from the disk alone, if its
+/// template has one.
+pub fn start_again(machine: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(std.path.join(machines(), machine), "service.json"))
+    let .Some(text) = read else { return }
+    let s = std.json.decode<Service>(text) ?? Service {}
+    if s.start.is_empty() { return }
+    let place = match kind_in(std.path.join(machines(), machine)) { .Some(k) => if k.place.is_empty() { "/" } else { k.place.clone() }, .None => "/" }
+    start_service(machine, s.start, s.ready, place, me)?
+}
+
+/// Starts a service and waits until it is ready, as vibemon waits: every two
+/// seconds for up to ten minutes, and 20 seconds for a service of which nothing
+/// says when it is ready.
+priv fn start_service(machine: str, start: str, ready: str, place: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
     let o = Order { words: ["/bin/sh", "-c", start.clone()], folder: place.clone() }
     o.detached = true
     let _ = exec(machine, o, false, 0u32, me)?
-    // As vibemon waits: every two seconds for up to ten minutes, and 20 seconds
-    // for a service of which nothing says when it is ready.
     let check = if std.text.trim(ready).is_empty() { "sleep 20" } else { ready.clone() }
     let until = std.sys.Clock.wall().ns + 600_000_000_000i64
     while std.sys.Clock.wall().ns < until {
-        if exec(machine, Order { words: ["/bin/sh", "-c", check.clone()], folder: place.clone() }, false, 600u32, me)? == 0u8 { snapshot(machine, name, me)?; return }
+        if exec(machine, Order { words: ["/bin/sh", "-c", check.clone()], folder: place.clone() }, false, 600u32, me)? == 0u8 { return }
         for j in jobs_of(machine)? {
             // One that ends well has done what it was for, such as starting a daemon.
             if j.over && j.code != 0 { let _ = logs(machine, j.id, false)?; fail Refused { why: "$start ended with ${j.code} before it was ready; its image is there" } }

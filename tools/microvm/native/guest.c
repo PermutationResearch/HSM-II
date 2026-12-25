@@ -22,8 +22,11 @@ extern int rmdir(const char *), link(const char *, const char *), mknod(const ch
 extern int statfs(const char *, void *), usleep(unsigned), rename(const char *, const char *), *__errno_location(void);
 extern int inotify_init1(int), inotify_add_watch(int, const char *, unsigned);
 extern long lseek(int, long, int), atol(const char *);
+extern int ftruncate(int, long);
 extern long llistxattr(const char *, char *, size_t), lgetxattr(const char *, const char *, void *, size_t);
 extern int fsetxattr(int, const char *, const void *, size_t, int), lremovexattr(const char *, const char *);
+extern int lsetxattr(const char *, const char *, const void *, size_t, int);
+extern void *realloc(void *, size_t);
 extern int getpagesize(void), swapon(const char *, int);
 extern long sysconf(int);
 extern char *strstr(const char *, const char *);
@@ -460,21 +463,69 @@ static int skip(unsigned long n) {
   return 1;
 }
 
-// Unpacks a tar archive from the input into a folder. A name that starts with
-// ".wh." removes the rest of it, as layers of images do. Links on the disk are
-// followed: all of this is the machine's own.
+// What a layer is remembered by until all of it is read: texts one after another,
+// each ended by a zero byte.
+struct texts { char *at; size_t n, room; };
+
+static int keep(struct texts *t, const void *bytes, size_t n) {
+  if (t->n + n > t->room) {
+    size_t room = (t->room + n) * 2;
+    char *more = realloc(t->at, room);
+    if (!more) return 0;
+    t->at = more;
+    t->room = room;
+  }
+  memcpy(t->at + t->n, bytes, n);
+  t->n += n;
+  return 1;
+}
+
+static int keep_text(struct texts *t, const char *text) { return keep(t, text, strlen(text) + 1); }
+
+// Whether the layer made `path`, or something under it.
+static int made_by(const struct texts *t, const char *path, size_t n) {
+  for (size_t at = 0; at < t->n; at += strlen(t->at + at) + 1)
+    if (!strncmp(t->at + at, path, n) && (!t->at[at + n] || t->at[at + n] == '/')) return 1;
+  return 0;
+}
+
+// Takes away from the folder at `path` all that the layer did not make.
+static void clear_lower(char *path, size_t n, const struct texts *made) {
+  void *d = opendir(n ? path : "/");
+  if (!d) return;
+  for (char *e; (e = readdir(d)); ) {
+    size_t k = strlen(e + 19);
+    if (!strcmp(e + 19, ".") || !strcmp(e + 19, "..") || n + k + 2 > 4096) continue;
+    path[n] = '/';
+    memcpy(path + n + 1, e + 19, k + 1);
+    if (!made_by(made, path, n + 1 + k)) tear_down(path, n + 1 + k);
+    else if (is_folder(path)) clear_lower(path, n + 1 + k, made);
+    path[n] = 0;
+  }
+  closedir(d);
+}
+
+// Unpacks a tar archive from the input into a folder, with owners, modes, times
+// and attributes. A name that starts with ".wh." removes the rest of it, as
+// layers of images do, and ".wh..wh..opq" all that was in its folder before this
+// archive. Links on the disk are followed: all of this is the machine's own.
 static int unpack(const char *to) {
   static char path[4200], linked[4200], name[4200], link_name[4200], pax[1 << 16], piece[65536];
   byte head[512];
   int long_name = 0, long_link = 0, bad = 0, blank = 0;
   unsigned long big = 0;
   int has_big = 0;
+  // What a pax header says of the entry after it.
+  long pax_uid = -1, pax_gid = -1, pax_time = -1;
+  struct { const char *name, *value; size_t n; } attribute[32];
+  int attributes = 0;
+  struct texts made = {0, 0, 0}, emptied = {0, 0, 0}, folders = {0, 0, 0};
   size_t top = strlen(to);
   if (top > 100) return 1;
   if (top == 1) top = 0;
   memcpy(path, to, top); memcpy(linked, to, top);
   while (fill(0, (char *)head, 512)) {
-    if (!head[0]) { if (++blank == 2) return skip(1 << 30), bad; continue; }
+    if (!head[0]) { if (++blank == 2) { skip(1 << 30); break; } continue; }
     blank = 0;
     unsigned long size = has_big ? big : number_of(head + 124, 12), rest = (512 - size % 512) % 512;
     char kind = head[156];
@@ -499,6 +550,19 @@ static int unpack(const char *to) {
         if (!strncmp(is, "path=", 5) && end - k < 4100) { memcpy(name, is + 5, end - k - 4); long_name = 1; }
         if (!strncmp(is, "linkpath=", 9) && end - k < 4100) { memcpy(link_name, is + 9, end - k - 8); long_link = 1; }
         if (!strncmp(is, "size=", 5)) { big = 0; for (char *c = is + 5; *c; c++) big = big * 10 + (*c - '0'); has_big = 1; }
+        if (!strncmp(is, "uid=", 4)) pax_uid = atol(is + 4);
+        if (!strncmp(is, "gid=", 4)) pax_gid = atol(is + 4);
+        if (!strncmp(is, "mtime=", 6)) pax_time = atol(is + 6);
+        if (!strncmp(is, "SCHILY.xattr.", 13) && attributes < 32) {
+          char *value = is + 13;
+          while (*value && *value != '=') value++;
+          if (*value) {
+            *value++ = 0;
+            attribute[attributes].name = is + 13;
+            attribute[attributes].value = value;
+            attribute[attributes++].n = pax + end - value;
+          }
+        }
         at += n;
       }
       continue;
@@ -506,7 +570,7 @@ static int unpack(const char *to) {
     if (kind == 'g') { if (!skip(size + rest)) return 1; continue; }
     if (!long_name) {
       size_t n = 0;
-      if (!strncmp((char *)head + 257, "ustar", 5) && head[345]) { while (n < 155 && head[345 + n]) { name[n] = head[345 + n]; n++; } name[n++] = '/'; }
+      if (!strncmp((char *)head + 257, "ustar", 6) && !head[262] && head[345]) { while (n < 155 && head[345 + n]) { name[n] = head[345 + n]; n++; } name[n++] = '/'; }
       for (int i = 0; i < 100 && head[i]; i++) name[n++] = head[i];
       name[n] = 0;
     }
@@ -522,20 +586,37 @@ static int unpack(const char *to) {
     size_t whole_n = n ? top + 1 + n : top ? top : 1, last = whole_n;
     path[whole_n] = 0;
     while (last && path[last - 1] != '/') last--;
-    unsigned uid = number_of(head + 108, 8), gid = number_of(head + 116, 8), mode = number_of(head + 100, 8) & 07777;
+    unsigned uid = pax_uid < 0 ? number_of(head + 108, 8) : (unsigned long)pax_uid, gid = pax_gid < 0 ? number_of(head + 116, 8) : (unsigned long)pax_gid, mode = number_of(head + 100, 8) & 07777;
+    long changed = pax_time < 0 ? (long)number_of(head + 136, 12) : pax_time;
+    int noted = attributes;
+    pax_uid = pax_gid = pax_time = -1;
+    attributes = 0;
     if (kind == '1' || kind == '2') size = rest = 0;
+    // Where the data that follows belongs: all of it at the start, or for GNU's
+    // sparse files in parts, which are listed in the header and in blocks after it.
+    static unsigned long parts[4096][2];
+    int count = 1;
+    unsigned long full = 0;
+    parts[0][0] = 0; parts[0][1] = size;
+    if (kind == 'S') {
+      static byte block[512];
+      const byte *map = head + 386;
+      full = number_of(head + 483, 12);
+      count = 0;
+      for (int n = 4, more = head[482]; ; map = block, n = 21, more = block[504]) {
+        for (int i = 0; i < n && map[i * 24]; i++, count++) {
+          if (count == 4096) return 1;
+          parts[count][0] = number_of(map + i * 24, 12);
+          parts[count][1] = number_of(map + i * 24 + 12, 12);
+        }
+        if (!more) break;
+        if (!fill(0, (char *)block, 512)) return 1;
+      }
+    }
     if (!strncmp(path + last, ".wh.", 4)) {
       if (!strcmp(path + last, ".wh..wh..opq")) {
         path[last - 1] = 0;
-        void *d = opendir(last > 1 ? path : "/");
-        for (char *e; d && (e = readdir(d)); ) {
-          size_t k = strlen(e + 19);
-          if (!strcmp(e + 19, ".") || !strcmp(e + 19, "..")) continue;
-          path[last - 1] = '/';
-          memcpy(path + last, e + 19, k + 1);
-          tear_down(path, last + k);
-        }
-        if (d) closedir(d);
+        if (!keep_text(&emptied, path)) return 1;
       } else {
         for (size_t i = last; i <= whole_n - 4; i++) path[i] = path[i + 4];
         tear_down(path, whole_n - 4);
@@ -561,21 +642,44 @@ static int unpack(const char *to) {
       } else failed = (f = open(path, WRONLY | CREATE | EXCL | CLOEXEC, 0600)) < 0;
     }
     if (failed) { complain("make", path); bad = 1; }
-    while (size) {
-      size_t part = size < sizeof piece ? size : sizeof piece;
-      if (!fill(0, piece, part)) return 1;
-      if (f >= 0 && !whole(f, piece, part)) { complain("write", path); close(f); return 1; }
-      size -= part;
+    for (int i = 0; i < count; i++) {
+      if (f >= 0 && kind == 'S') lseek(f, parts[i][0], 0);
+      for (unsigned long left = parts[i][1]; left; ) {
+        size_t part = left < sizeof piece ? left : sizeof piece;
+        if (!fill(0, piece, part)) return 1;
+        if (f >= 0 && !whole(f, piece, part)) { complain("write", path); close(f); return 1; }
+        left -= part;
+      }
     }
+    if (f >= 0 && kind == 'S' && ftruncate(f, full)) { complain("write", path); bad = 1; }
     close(f);
     if (!skip(rest)) return 1;
-    if (kind == '1' || failed) continue;
+    if (failed) continue;
+    if (!keep_text(&made, path)) return 1;
+    if (kind == '1') continue; // a hard link has what its other name has
     lchown(path, uid, gid);
     if (kind != '2') chmod(path, mode); // after the owner, which clears setuid
-    long when[4] = {0, 0, number_of(head + 136, 12), 0};
-    when[0] = when[2];
-    utimensat(-100, path, when, 0x100);
+    for (int i = 0; i < noted; i++) // and after it too, which clears capabilities
+      if (lsetxattr(path, attribute[i].name, attribute[i].value, attribute[i].n, 0)) { complain("set an attribute of", path); bad = 1; }
+    long when[4] = {changed, 0, changed, 0};
+    // A folder's time is set when nothing more is put in it.
+    if (kind == '5') { if (!keep(&folders, &changed, sizeof changed) || !keep_text(&folders, path)) return 1; }
+    else utimensat(-100, path, when, 0x100);
   }
+  for (size_t at = 0; at < emptied.n; at += strlen(emptied.at + at) + 1) {
+    size_t n = strlen(emptied.at + at);
+    memcpy(path, emptied.at + at, n + 1);
+    clear_lower(path, n, &made);
+  }
+  for (size_t at = 0; at < folders.n; ) {
+    long when[4] = {0, 0, 0, 0};
+    memcpy(&when[0], folders.at + at, sizeof(long));
+    when[2] = when[0];
+    at += sizeof(long);
+    utimensat(-100, folders.at + at, when, 0x100);
+    at += strlen(folders.at + at) + 1;
+  }
+  free(made.at); free(emptied.at); free(folders.at);
   return bad;
 }
 
@@ -1189,12 +1293,52 @@ static int freeze_group(const char *name, struct frozen *f, char *list, size_t *
   return 1;
 }
 
+// This program's group as a folder; empty when it is the top one.
+static void own_group(char *to, size_t cap) {
+  char text[512];
+  long n = read_file("/proc/self/cgroup", text, sizeof text);
+  to[0] = 0;
+  for (long i = 0; i + 4 <= n; i++) {
+    if ((i && text[i - 1] != '\n') || strncmp(text + i, "0::/", 4)) continue;
+    char below[256];
+    size_t k = 0;
+    for (long c = i + 4; c < n && text[c] != '\n' && k + 1 < sizeof below; c++) below[k++] = text[c];
+    below[k] = 0;
+    if (k) snprintf(to, cap, "/sys/fs/cgroup/%s", below);
+  }
+}
+
+// Every group right below `at` but the system's own.
+static int freeze_below(const char *at, const char *own, long most, struct frozen *f, char *list, size_t *have) {
+  char path[512];
+  snprintf(path, sizeof path, "%s/%s", groups, at);
+  void *d = opendir(path);
+  if (!d) return *at ? 0 : failed("list", path);
+  for (char *e; (e = readdir(d)); ) {
+    const char *name = e + 19;
+    if (e[18] != 4 /* a folder */ || name[0] == '.') continue;
+    char below[256];
+    snprintf(below, sizeof below, "%s%s%s", at, *at ? "/" : "", name);
+    char folder[512];
+    snprintf(folder, sizeof folder, "%s/%s", groups, below);
+    size_t n = strlen(folder);
+    if (!strncmp(own, folder, n) && (!own[n] || own[n] == '/')) continue;
+    if (!*at && !strcmp(name, "system.slice")) continue;
+    if (f->visited >= (unsigned long)most) { f->truncated = 1; break; }
+    f->visited++;
+    if (!strcmp(name, "system") || !strcmp(name, "init.scope") || !strncmp(name, "systemd-", 8)) { f->allowed++; continue; }
+    freeze_group(below, f, list, have);
+  }
+  closedir(d);
+  return 0;
+}
+
 static int programs_stopped_or_not(int on, int hierarchy, long wait_ms, long most) {
   static char list[1 << 16];
   struct frozen f;
   memset(&f, 0, sizeof f);
   unsigned long began = now_ms();
-  int grouped = groups[0] && !beside;
+  int grouped = groups[0] != 0;
   if (!grouped) {
     int bad = all_signalled(on);
     if (bad) return bad;
@@ -1218,18 +1362,14 @@ static int programs_stopped_or_not(int on, int hierarchy, long wait_ms, long mos
       freeze_group("user", &f, list, &have);
       freeze_group("ptys", &f, list, &have);
     } else {
-      void *d = opendir(groups);
-      if (!d) return failed("list", groups);
+      // What holds this program is gone into and not frozen; so is where an
+      // init keeps its services, as that is where envd is one in vibemon.
+      char own[300];
+      own_group(own, sizeof own);
       if (most <= 0) most = 4096;
-      for (char *e; (e = readdir(d)); ) {
-        const char *name = e + 19;
-        if (e[18] != 4 /* a folder */ || name[0] == '.') continue;
-        if (f.visited >= (unsigned long)most) { f.truncated = 1; break; }
-        f.visited++;
-        if (!strcmp(name, "system") || !strcmp(name, "init.scope") || !strncmp(name, "systemd-", 8)) { f.allowed++; continue; }
-        freeze_group(name, &f, list, &have);
-      }
-      closedir(d);
+      int bad = freeze_below("", own, most, &f, list, &have);
+      if (!bad) bad = freeze_below("system.slice", own, most, &f, list, &have);
+      if (bad) return bad;
     }
     int to = open(frozen_list(), WRONLY | CREATE | 01000 /* truncate */ | CLOEXEC, 0600);
     if (to >= 0) { write(to, list, have); close(to); }
@@ -1987,7 +2127,7 @@ static void start(int id, char *body, unsigned n) {
     dup2(tty < 0 ? in[0] : tty, 0); dup2(tty < 0 ? out[1] : tty, 1); dup2(tty < 0 ? err[1] : tty, 2);
     if (tty >= 0) ioctl(0, 0x540e, 0);
     // What the server runs for itself stays outside, and so does a builtin.
-    if (groups[0] && !beside && (flags & (32 | 4)) != 32 && command[0][0] != 1) {
+    if (groups[0] && (flags & (32 | 4)) != 32 && command[0][0] != 1) {
       char procs[256];
       snprintf(procs, sizeof procs, "%s/%s/cgroup.procs", groups, tty < 0 ? "user" : "ptys");
       put(procs, "0", 1);
@@ -2199,6 +2339,8 @@ _Noreturn static void service(void) {
   if (trouble) { tell('f', 0, trouble, strlen(trouble)); end(); }
   beside = getpid();
   put("/proc/self/oom_score_adj", "-1000", 5);
+  byte there[256];
+  if (!stat("/sys/fs/cgroup/cgroup.controllers", there)) program_groups("/sys/fs/cgroup");
 #endif
   serve();
 }
@@ -2215,6 +2357,9 @@ int main(int argc, char **argv) {
   test_volumes = getenv("MV_VOLUMES");
   // A control group that a test made: each machine takes a folder in it.
   const char *top = getenv("MV_CGROUP");
+  // Or the top one itself, where a test has a real init's groups beside them.
+  const char *whole = getenv("MV_CGROUP_TOP");
+  if (whole && *whole) program_groups(whole), top = 0;
   for (int i = 0; top && i < 1000; i++) {
     char mine[200];
     snprintf(mine, sizeof mine, "%s/mv%u", top, getpid() * 1000 + i);

@@ -19,6 +19,9 @@ pub struct Template {
     pub team: str = ""
     /// Its builds through the server, oldest first.
     pub builds: Vec<str> = []
+    /// The name its team knows it by, where that is not the name it is kept
+    /// under, as another had that one first.
+    @std.Json(omit_empty: true) pub alias: str = ""
     /// Its E2B template ID; empty in one of before, whose ID comes from its name.
     pub id: str = ""
 }
@@ -127,15 +130,19 @@ pub fn template_named(text: str) -> str needs { Stay } {
 /// a name or an ID, perhaps with a team and a tag. Empty when nothing was said.
 pub fn shown_template(said: str) -> str needs { Stay } {
     if said.is_empty() { return "" }
-    template_id(shown_alias(said))
+    template_id(key_said(said))
 }
 
 /// The name of that template.
 pub fn shown_alias(said: str) -> str needs { Stay } {
     if said.is_empty() { return "" }
+    alias_of(key_said(said))
+}
+
+priv fn key_said(said: str) -> str needs { Stay } {
     let p = std.text.split_once(said, ":") ?? std.text.Pair { before: said.clone(), after: "" }
     let q = std.text.split_once(p.before, "/") ?? std.text.Pair { before: "", after: p.before.clone() }
-    template_named(q.after)
+    template_named(keyed(q.after))
 }
 
 /// What is known of a template is changed between this and `release_shared`.
@@ -161,16 +168,54 @@ pub fn note_spawn(name: str) needs { Stay } {
     } catch { Refused { .. } => false, std.sys.IoError { .. } => false }
 }
 
+/// The name that a team knows a template by.
+pub fn alias_of(key: str) -> str needs { Stay } {
+    let t = template_info(key)
+    if t.alias.is_empty() { key.clone() } else { t.alias.clone() }
+}
+
+/// Where a team's template of this name is kept when the name itself is taken.
+priv fn scoped_key(team: str, alias: str) -> str { "t-${hash_of("$team\n$alias")[0..32]}" }
+
+/// Where the team keeps its own template of this name, or "" when it has none.
+/// Each team has names of its own, as in vibemon. One made before that was so is
+/// kept under its name.
+pub fn team_key(team: str, alias: str) -> str needs { Stay } {
+    if team.is_empty() || !good_name(alias) { return "" }
+    let plain = template_info(alias)
+    if plain.team == team && plain.alias.is_empty() { return alias.clone() }
+    let scoped = scoped_key(team, alias)
+    if template_info(scoped).team == team { scoped } else { "" }
+}
+
+/// What the team in use means by a name or an id of a template.
+pub fn keyed(text: str) -> str needs { Stay } {
+    let own = team_key(current_team(), text)
+    if own.is_empty() { text.clone() } else { own }
+}
+
+/// Where the team in use is to keep a template that it makes under this name.
+pub fn new_key(alias: str) -> str needs { Stay } {
+    let team = current_team()
+    if team.is_empty() { return alias.clone() }
+    let own = team_key(team, alias)
+    if !own.is_empty() { return own }
+    if !template_names_all().contains(alias) || there(std.path.join(snapshots(), alias)) { alias.clone() } else { scoped_key(team, alias) }
+}
+
+/// The image or snapshot that a tag of the template kept as `key` stands for.
+priv fn tagged_target(key: str, tag: str, text: str) -> str needs { Stay } fails { Refused } {
+    let plain = tag.is_empty() || tag == "default" || tag == "latest"
+    let wanted = if tag.is_empty() { "default" } else { tag.clone() }
+    for t in template_info(key).tags { if t.tag == wanted { return t.target.clone() } }
+    if !plain { fail Refused { why: "there is no template $text" } }
+    key.clone()
+}
+
 /// A name, with or without `:tag`, as the image or snapshot it stands for.
 pub fn resolve_template(text: str) -> str needs { Stay } fails { Refused } {
     let p = std.text.split_once(text, ":") ?? std.text.Pair { before: text.clone(), after: "" }
-    let named = template_named(p.before)
-    if p.after.is_empty() || p.after == "default" || p.after == "latest" {
-        for t in template_info(named).tags { if t.tag == (if p.after.is_empty() { "default" } else { p.after.clone() }) { return t.target.clone() } }
-        return named
-    }
-    for t in template_info(named).tags { if t.tag == p.after { return t.target.clone() } }
-    fail Refused { why: "there is no template $text" }
+    tagged_target(template_named(keyed(p.before)), p.after, text)?
 }
 
 /// The template that the team in use means by `text`, if it may start from it.
@@ -178,14 +223,43 @@ pub fn resolve_template(text: str) -> str needs { Stay } fails { Refused } {
 /// when that team is a system team.
 pub fn usable_template(text: str) -> Option<str> needs { Stay } fails { Refused } {
     let team = current_team()
-    let p = std.text.split_once(text, "/") ?? std.text.Pair { before: "", after: text.clone() }
-    let real = resolve_template(p.after)?
+    let p = std.text.split_once(text, ":") ?? std.text.Pair { before: text.clone(), after: "" }
+    let q = std.text.split_once(p.before, "/") ?? std.text.Pair { before: "", after: p.before.clone() }
+    let key = ""
+    let named_so = !q.before.is_empty()
+    let by_id = template_named(q.after)
+    if !named_so && by_id != q.after {
+        key = by_id
+    } else if named_so {
+        let theirs = ""
+        for id in team_ids() { if team_of(id).name == q.before { theirs = id.clone() } }
+        key = team_key(theirs, q.after)
+        if key.is_empty() {
+            // The operator's go by the name of the team that has no id, and so
+            // does a snapshot, which its team keeps by name alone.
+            let own = q.before == team_of(team).name || q.before == team_of("").name
+            // A name with a slash that names no team is a name of its own.
+            return usable_template(if own { "${q.after}:${p.after}" } else { name_from(text) })?
+        }
+    } else {
+        key = team_key(team, q.after)
+        // A team's snapshot is kept by its name alone, whoever else has that name.
+        if key.is_empty() && !team.is_empty() && there(std.path.join(snapshots(), q.after)) && p.after.is_empty() { return .Some(q.after.clone()) }
+        if key.is_empty() {
+            let t = template_info(q.after)
+            key = q.after.clone()
+            // Not the operator's: a system team's public one goes by its bare name.
+            if !t.team.is_empty() && t.team != team {
+                for id in team_ids() {
+                    let shared = team_key(id, q.after)
+                    if !shared.is_empty() && team_of(id).system && template_info(shared).isPublic { key = shared }
+                }
+            }
+        }
+    }
+    let real = tagged_target(key, p.after, text)?
     let t = template_info(real)
-    let theirs = !t.team.is_empty() && t.team != team
-    let named_so = !p.before.is_empty() && !t.team.is_empty() && team_of(t.team).name == p.before
-    // A name with a slash that names no team is a name of its own.
-    if !p.before.is_empty() && !named_so { return usable_template(name_from(text))? }
-    if team.is_empty() || !theirs { return .Some(real) }
+    if team.is_empty() || t.team.is_empty() || t.team == team { return .Some(real) }
     if t.isPublic && (named_so || team_of(t.team).system) { .Some(real) } else { .None }
 }
 
@@ -257,19 +331,27 @@ pub fn kept_for() -> i64 needs { std.sys.Env } {
 /// The most steps of builds that are kept, as vibemon keeps them.
 priv const MOST_STEPS: u64 = 48u64
 
-priv struct StepKept { at: i64, path: str }
+priv struct StepKept { at: i64, path: str, bytes: u64 }
 
-/// The kilobytes that `df` or `du` says: the word at `at` of its last line.
-priv fn kilobytes(program: str, how: str, what: str, at: u64) -> u64 needs { Stay } {
-    let cmd = std.sys.command(program)
-    std.sys.arg(mut cmd, how.clone())
-    std.sys.arg(mut cmd, what.clone())
-    let ran = try std.sys.run_bytes(cmd, 4096)
-    let .Ok(r) = move ran else { return 0u64 }
-    let lines = std.text.split(std.text.trim(std.text.from_utf8_lossy(r.stdout.view_of())), "\n")
-    let w = std.text.split_whitespace(lines[lines.len() - 1u64])
-    if at >= w.len() { return 0u64 }
-    std.num.parse_u64(w[at]) ?? 0u64
+/// What a file takes of the disk. A clone is counted whole, though it shares what
+/// it has not changed with what it was made from, so the sum is at most too high.
+priv fn taken(path: str) -> u64 needs { std.os.Libc } {
+    let st = std.sys.CStat { words: [0i64; 18] }
+    if std.os.lstat_code(path, mut st) != 0i32 { 0u64 } else { std.sys.stat_blocks(st).to_u64() * 512u64 }
+}
+
+/// How much the kept steps may take: MICROVM_STEP_CACHE_MB, or else a tenth of
+/// the disk they are on, as in vibemon.
+priv fn most_step_bytes() -> u64 needs { Stay } fails { std.sys.IoError } {
+    let said = std.num.parse_u64(env_of("STEP_CACHE_MB") ?? "") ?? 0u64
+    if said > 0u64 { return said * 1_048_576u64 }
+    let cmd = std.sys.command("/bin/df")
+    for a in ["-Pk", main_home()] { std.sys.arg(mut cmd, a) }
+    let ran = with_input(cmd, "")?
+    // The second line: name, size in KiB, used, free.
+    let words: Vec<str> = []
+    for w in std.text.split(std.text.lines(ran.stdout).get(1u64) ?? "", " ") { if !w.is_empty() { words.push(w.clone()) } }
+    (std.num.parse_u64(words.get(1u64) ?? "") ?? 0u64) * 1024u64 / 10u64
 }
 
 /// Throws away what builds left that is older than that, and of the kept steps
@@ -291,16 +373,17 @@ priv fn trim_steps() needs { Stay } fails { Refused, std.sys.IoError } {
     for e in std.sys.Fs.list(steps()) ?? [] {
         let path = std.path.join(steps(), e.name)
         let found: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
-        if found is .Some(s) { kept.push(StepKept { at: s.modified.ns, path: path.clone() }) }
+        if found is .Some(s) { kept.push(StepKept { at: s.modified.ns, path: path.clone(), bytes: taken(std.path.join(path, "disk")) }) }
     }
     kept.sort_by { a, b => std.Ord.cmp(b.at, a.at) }
-    let told = env_of("STEP_CACHE_MB") ?? ""
-    let most = count(told, "STEP_CACHE_MB")? * 1_024u64
-    if !told.is_empty() && most == 0u64 { most = kilobytes("/bin/df", "-Pk", steps(), 1u64) / 10u64 }
-    let used = 0u64
-    for i in 0..kept.len() {
-        if !told.is_empty() { used += kilobytes("/usr/bin/du", "-sk", kept[i].path, 0u64) }
-        if i >= MOST_STEPS || used > most && !told.is_empty() { std.sys.Fs.remove_tree(kept[i].path)? }
+    let bytes: u64 = 0
+    for k in kept { bytes += k.bytes }
+    let most = most_step_bytes()?
+    let left = kept.len()
+    while left > 0u64 && (left > MOST_STEPS || bytes > most) {
+        left -= 1u64
+        bytes -= kept[left].bytes
+        std.sys.Fs.remove_tree(kept[left].path)?
     }
 }
 

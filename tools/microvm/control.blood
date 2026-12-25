@@ -8,7 +8,7 @@ namespace microvm
 priv const MOST_REQUEST: u64 = 65_536u64
 
 /// What the keeper still has to do for a request.
-priv enum Asked { Done, Frame { kind: u8, body: Vec<u8> } }
+priv enum Asked { Done, Frame { kind: u8, body: Vec<u8> }, Disk { name: str } }
 
 priv fn answered(id: u64, result: str) -> str { "{\"id\":$id,\"ok\":true,\"result\":$result}\n" }
 
@@ -31,7 +31,7 @@ priv fn next_line(mut b: Inbox) -> Option<str> {
 priv struct Request1 { id: u64, out: str, asked: Asked }
 
 /// Reads one request and does what needs only the machine's own folder.
-priv fn control_request(dir: str, kind: Kind, since: i64, line: str) -> Request1 needs { Stay } {
+priv fn control_request(name: str, dir: str, kind: Kind, since: i64, line: str) -> Request1 needs { Stay } {
     let v = std.json.Value.parse(line) ?? std.json.Value.Null
     let id = field(v, "id").as_u64() ?? 0u64
     let params = field(v, "params")
@@ -54,6 +54,20 @@ priv fn control_request(dir: str, kind: Kind, since: i64, line: str) -> Request1
             body.push_bytes(std.bytes.of_str(name))
             asked = .Frame { kind: SNAPSHOT, body }
         }
+    } else if method == "disk_snapshot" {
+        let as_name = field(params, "name").as_str() ?? ""
+        if !good_name(as_name) { out = refused(id, "bad_request", "disk_snapshot params.name must be a name") } else { asked = .Disk { name: as_name.clone() } }
+    } else if method == "set_net_policy" {
+        // The rules as `PUT /sandboxes/{id}/network` takes them.
+        let policy = field(params, "policy")
+        let read = try std.json.decode<Network>(std.json.encode(policy.clone()))
+        if !std.json.Value.is_object(policy.clone()) { out = refused(id, "bad_request", "set_net_policy params.policy must be an object") } else if read is .Ok(n) {
+            out = try { change_rules(name, n.clone())?; answered(id, "{}") } catch {
+                Wrong { why, .. } => refused(id, "bad_request", why),
+                Refused { why } => refused(id, "internal", why),
+                std.sys.IoError { kind: trouble, path } => refused(id, "internal", "$path: ${trouble.message()}"),
+            }
+        } else { out = refused(id, "bad_request", "set_net_policy params.policy cannot be read") }
     } else if method == "quit" {
         asked = .Frame { kind: DROP, body: [] }
     } else if method == "metrics" {

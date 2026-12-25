@@ -154,6 +154,8 @@ priv struct Stage {
     /// a step has to run.
     disk: str
     machine: str = ""
+    /// Set by FRESH: the steps after it are done again, kept or not.
+    fresh: bool = false
     shell: Vec<str> = ["/bin/sh", "-c"]
     args: Vec<str> = []
 }
@@ -290,6 +292,8 @@ priv fn step(b: Build, work: str, l: Line, first: Vec<str>, without: Without, mu
             set_in(mut stages[n].args, arg_of(l.rest, b.args, known))
         },
         "USER" => stages[n].image.user = std.text.join(words_in(l.rest, vars), ""),
+        // Written by the API for a step that is to be done again.
+        "FRESH" => stages[n].fresh = true,
         "SHELL" => stages[n].shell = std.json.decode<Vec<str>>(l.rest) ?? fail Refused { why: "line ${l.at}: write SHELL [\"…\"]" },
         "CMD" => stages[n].image.command = listed_words(l.rest, stages[n].shell),
         "ENTRYPOINT" => { stages[n].image.entry = listed_words(l.rest, stages[n].shell); stages[n].image.command = [] },
@@ -328,7 +332,7 @@ priv fn key_of(what: str, s: Stage) -> str { hash_of("${s.image.key}\n$what") }
 priv fn to_do(b: Build, l: Line, what: str, mut s: Stage) -> bool needs { Stay } {
     let key = key_of(what, s)
     let dir = std.path.join(steps(), key)
-    let old = there(dir) && !b.fresh && s.machine.is_empty()
+    let old = there(dir) && !b.fresh && !s.fresh && s.machine.is_empty()
     std.sys.Stdio.eprintln("[${l.at}] ${l.word} ${l.rest}${if old { " (kept)" } else { "" }}")
     if old {
         s.image.key = key
