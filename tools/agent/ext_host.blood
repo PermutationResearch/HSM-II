@@ -161,6 +161,7 @@ const Type = {
   Optional: (x) => ({ ...schema(x), [OPTIONAL]: true }),
 };
 const StringEnum = (values, more) => ({ type: "string", enum: [...values], ...more });
+// End of schemas. (client/sdk reads the block between the two marks.)
 
 class AssistantMessageEventStream {
   queue = [];

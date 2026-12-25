@@ -500,12 +500,16 @@ priv fn all_models() -> Vec<str> needs { Machine } {
     if text_at(had, "set") == set && (dig(had, ["at"]).as_i64() ?? 0) > now / 1_000_000_000 - 900 { return words_in(dig(had, ["models"])) }
     let out: Vec<str> = [n.clone() for n in names_in(own_part("models") ?? std.json.Value.Null)]
     let stored = secret_names("agent-chat")
+    let levels: Vec<str> = []
     for p in places() ?? [] {
         if p.url.is_empty() || (try p.keys(stored.clone())) is .Err(_) { continue }
-        for x in p.offered(if on_this_mac(p.url) { 2 } else { 20 }) ?? [] { out.push("${p.name}/$x") }
+        let key = (p.keys() ?? [""])[0].clone()
+        let text = p.list_text(key, if on_this_mac(p.url) { 2 } else { 20 }) ?? continue
+        for x in p.names_offered(text) ?? [] { out.push("${p.name}/$x") }
+        for (name, said) in efforts_listed(p.name, text) { levels.push("${std.json.encode(name)}:${std.json.encode(said)}") }
     }
     let _ = try std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")
-    let _ = try std.sys.Fs.write_atomic(file, "{\"at\":${now / 1_000_000_000},\"set\":\"$set\",\"models\":${std.json.encode(out)}}")
+    let _ = try std.sys.Fs.write_atomic(file, "{\"at\":${now / 1_000_000_000},\"set\":\"$set\",\"models\":${std.json.encode(out)},\"efforts\":{${std.text.join(levels, ",")}}}")
     out
 }
 
@@ -594,7 +598,7 @@ pub fn Gate.route(g: Gate, mut c: Caller) needs { Serving } fails { Wrong } {
             "/v1/pi/models" => {
                 let served: Vec<str> = []
                 for m in all_models() { if k.whole || (try k.choices(m)) is .Ok(_) { served.push(m.clone()) } }
-                c.answer(200, pi_specs(served))
+                c.answer(200, pi_specs(served, std.json.Value.parse(std.sys.Fs.read_text(std.path.join(std.path.parent(desk_of("x")) ?? ".", "gateway-models.json")) ?? "") ?? std.json.Value.Null))
             },
             "/v1/tunnel" => g.tunnel(mut c)?,
             _ => if c.path.starts_with("/v1/videos/") { g.film(mut c, k)? } else { fail Wrong { status: 404, why: "there is nothing at ${plain(c.path)}" } },
