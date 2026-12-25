@@ -445,7 +445,10 @@ The tools have the settings of omp, under its names, such as
 - `worktree.onStart` (off, ask, create), `onExit` (keep, ask, remove, force),
   `clone` (off unless set: it copies `.env` too), `cleanSource` (stashes) and
   `isolation.backend` say where separate copies are made and what becomes of
-  them; `ovnfs.path` names the `checkout` program.
+  them; `ovnfs.path` names the `checkout` program. The backend goes for the
+  copies of helpers that write too: `overlayfs` is a mounted checkout; `apfs`,
+  `reflink`, `btrfs`, `zfs` and `rcopy` are `checkout new --copy --backend`;
+  `auto`, `projfs` and `block-clone` (Windows's) are a plain copy.
 - A commit of more than `commit.mapReduceThreshold` tokens is summed up part by
   part first (`mapBatchTokenBudget`, kept `cacheTtlDays`), and the changelog line
   is written from the diff (`changelogMaxDiffChars`).

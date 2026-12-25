@@ -34,6 +34,12 @@ what we use `ovnfs` for.
   such a checkout takes as much space as the folder. A folder without Git is always
   copied, and so is one that cannot be mounted (you are told why). `--lazy`
   fails in that case instead.
+- **`--backend` says how `--copy` copies**: `apfs` (`clonefile`), `reflink`
+  (`cp --reflink=auto` on Linux), `btrfs` (a snapshot, if the folder is a
+  subvolume), `zfs` (a clone, if it is a dataset's mount point; needs the right
+  to make them) or `rcopy` (nothing shared). btrfs and zfs fall back to
+  `reflink`. What Git ignores is removed from a snapshot, as a copy never had
+  it. Both are tested with stand-in programs only.
 - **You get the files as they are**, with edits not yet committed, and package
   folders such as `node_modules`. Other ignored files stay behind unless you ask
   for them: `--with target`.

@@ -216,6 +216,8 @@ pub struct Wish {
     pub base: str = ""
     /// The git folder that has `rev`, where the source has not got it.
     pub commits_from: str = ""
+    /// How `--copy` copies; see `backend.blood`.
+    pub how: str = ""
 }
 
 /// `forked` names the checkout this one is a fork of, if it is.
@@ -317,6 +319,15 @@ pub fn Places.open(p: Places, w: Wish) -> Opened needs { Disk } fails { Refused,
     }
 }
 
+priv fn drop_tree(path: str) needs { Disk } fails { Refused } {
+    if kind_of(path) is .None { return }
+    try { std.sys.Fs.remove_tree(path)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot remove $path: ${kind.message()}" } }
+}
+
+priv fn drop_file(path: str) needs { Disk } fails { Refused } {
+    try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot remove $path: ${kind.message()}" } }
+}
+
 pub fn Places.unused(p: Places, stem: str) -> str needs { Disk } fails { Refused } {
     for n in 1..10000 {
         let name = "$stem-$n"
@@ -336,8 +347,13 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
         record.path = p.upper(record.name)
     }
     let ours = p.repo(record)
-    folder(record.path)?
+    // A snapshot brings everything along; what a copy leaves out is removed.
+    let whole = !w.lazy && w.rev.is_empty() && origin.is_none() && whole_tree(w.how, record.source, record.path)
+    if !whole { folder(record.path)? }
     let theirs = std.path.join(record.path, ".git")
+    if whole {
+        if kind_of(theirs) is .Some(.Dir) { drop_tree(theirs)? } else if kind_of(theirs) is .Some(_) { drop_file(theirs)? }
+    }
     let objects: str = ""
     // macOS keeps what a mount cannot hold (file attributes) in `._` files.
     let ignored: str = "._*\n"
@@ -396,6 +412,7 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
             let kind = kind_of(std.path.join(record.source, path)) ?? continue
             let class = if known.contains(path) { tracked_class(record.rules, path, kind is .Dir) } else { class_of(record.rules, path, kind is .Dir) }
             if class == "hidden" {
+                if whole { drop_tree(std.path.join(record.path, path))? }
                 if w.lazy { ours.git(["update-index", "--force-remove", "--", path.clone()])? }
                 left.push(path.clone())
                 continue
@@ -403,6 +420,7 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
             if class == "cache" { fail Refused { why: "a cache rule reaches $path, which Git does not ignore; writing through it would change your files" } }
             if kind is .Dir {
                 // A repository of its own.
+                if whole { drop_tree(std.path.join(record.path, path))? }
                 if !carry(record.source, record.path, path, record.rules, mut inside)? {
                     // Git only needs the empty folder.
                     if !w.lazy { folder(std.path.join(record.path, path))? }
@@ -412,11 +430,19 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
             }
             // A lazy one reads it from Git when it is asked for.
             if w.lazy { unread += 1; continue }
+            if whole { files += 1; continue }
             make_above(record.path, path, mut made)?
             wanted.push(path.clone())
         }
-        files = wanted.len()
-        clone_all([ (std.path.join(record.source, path), std.path.join(record.path, path)) for path in wanted ])?
+        if !whole { files = wanted.len() }
+        clone_with(w.how, [ (std.path.join(record.source, path), std.path.join(record.path, path)) for path in wanted ])?
+        // What Git ignores was never to be handed over.
+        if whole && tracked {
+            for path in items(from.git(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])?) {
+                let held = std.path.join(record.path, path)
+                if kind_of(held) is .Some(.Dir) { drop_tree(held)? } else if kind_of(held) is .Some(_) { drop_file(held)? }
+            }
+        }
     } else {
         if !head.is_empty() { Repo { store: theirs.clone(), tree: record.path.clone() }.git(["read-tree", "--reset", head.clone()])? }
         ours.git(["read-tree", "--reset", if tree.is_empty() { head.clone() } else { tree.clone() }])?

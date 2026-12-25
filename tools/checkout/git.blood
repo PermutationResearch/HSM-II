@@ -192,6 +192,7 @@ priv fn copy(from: str, to: str) needs { Disk } fails { Refused } {
 /// takes seconds, to a process that outlives us. That one also takes what an
 /// earlier one did not finish.
 pub fn discard(work: str, path: str) needs { Disk } fails { Refused, std.sys.IoError } {
+    zfs_release(path)?
     if kind_of(path) is .None { return }
     std.sys.Fs.rename(path, std.path.join(work, "$REMOVED${std.sys.Clock.wall().ns}"))?
     let cmd = std.sys.command("/bin/sh")

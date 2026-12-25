@@ -37,6 +37,8 @@ pub enum Command {
         lazy: bool,
         @cli.Command(help: "Copy the files up front, with no mount")
         copy: bool,
+        @cli.Command(help: "With --copy, how: apfs, reflink, btrfs, zfs or rcopy", value_name: "HOW")
+        backend: str = "",
     },
     /// Show which class a path gets, and which rule decided.
     Explain {
