@@ -1,0 +1,447 @@
+namespace agent
+
+// Where a block of code begins and ends, for `N*` of a hashline edit and for the
+// folds of a summary. Each line is read for its brackets with strings, comments
+// and heredocs left out, then the block is followed by brackets and
+// indentation. `measure/blocks.py` compares it with tree-sitter.
+
+/// The endings `read` sums up, which are those the rules below know.
+pub const TOOL_CODE: [str; 33] = [".rs", ".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".java", ".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".rb", ".php", ".swift", ".kt", ".scala", ".lua", ".sh", ".blood", ".zig", ".dart", ".m", ".ex", ".exs", ".clj", ".vue", ".svelte", ".sql"]
+
+/// Words that begin a block whose members should stay visible.
+priv const TOOL_HOLDERS: [str; 14] = ["class ", "struct ", "enum ", "interface ", "trait ", "impl ", "impl<", "namespace ", "mod ", "module ", "type ", "extern ", "object ", "layer "]
+
+/// How a language writes what is not code.
+priv struct Lang { name: str, slash: bool = false, hash: bool = false, dash: bool = false, semi: bool = false, nested: bool = false, triple: bool = false, spans: str = "", words: bool = false, markup: bool = false }
+
+priv fn lang_of(path: str) -> Lang {
+    let name = std.text.lower(path)
+    let end = name[(std.text.rfind(name, ".") ?? 0u64)..name.len()].clone()
+    if one_of([".py", ".pyi"], end) { return Lang { name: "python", hash: true, triple: true } }
+    if one_of([".yaml", ".yml"], end) { return Lang { name: "yaml", hash: true } }
+    if end == ".rb" { return Lang { name: "ruby", hash: true, spans: "\"'", words: true } }
+    if one_of([".ex", ".exs"], end) { return Lang { name: "elixir", hash: true, triple: true, spans: "\"", words: true } }
+    if one_of([".sh", ".bash", ".zsh"], end) { return Lang { name: "shell", hash: true, spans: "\"'", words: true } }
+    if end == ".lua" { return Lang { name: "lua", dash: true, words: true } }
+    if end == ".sql" { return Lang { name: "sql", dash: true, slash: true, spans: "'\"" } }
+    if one_of([".clj", ".cljs", ".cljc", ".edn", ".lisp", ".el"], end) { return Lang { name: "lisp", semi: true, spans: "\"" } }
+    if one_of([".vue", ".svelte", ".astro", ".html"], end) { return Lang { name: "markup", slash: true, spans: "`", markup: true } }
+    if end == ".rs" { return Lang { name: "rust", slash: true, nested: true, spans: "\"" } }
+    if one_of([".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"], end) { return Lang { name: "js", slash: true, spans: "`" } }
+    if one_of([".jsx", ".tsx"], end) { return Lang { name: "jsx", slash: true, spans: "`" } }
+    if one_of([".swift", ".kt", ".kts", ".scala"], end) { return Lang { name: if end == ".scala" { "scala" } else { "swift" }, slash: true, nested: true, triple: true } }
+    if end == ".dart" { return Lang { name: "dart", slash: true, triple: true } }
+    if end == ".php" { return Lang { name: "php", slash: true, hash: true, spans: "\"'" } }
+    if end == ".cs" { return Lang { name: "csharp", slash: true, triple: true } }
+    if end == ".go" { return Lang { name: "go", slash: true, spans: "`" } }
+    if end == ".zig" { return Lang { name: "zig", slash: true } }
+    Lang { name: "c", slash: true }
+}
+
+/// One line as the rules see it.
+priv struct Row {
+    /// The line without comments, and with strings emptied.
+    code: str
+    /// Brackets open before and after it.
+    before: u64
+    after: u64
+    indent: u64
+    /// It has a comment and nothing else.
+    comment: bool
+    /// It ends inside a string, a comment or a heredoc.
+    open: bool
+    /// It begins inside one.
+    inside: bool
+}
+
+/// What a line was left in.
+priv struct Lexing { comment: u64 = 0, quote: str = "", escapes: bool = true, here: str = "", brackets: Vec<str> = [], script: bool = false }
+
+priv fn span_at(cs: [std.text.Char], i: u64, what: str) -> bool {
+    let k = i
+    for c in what.chars() {
+        if k >= cs.len() || cs[k] != c { return false }
+        k += 1
+    }
+    true
+}
+
+/// The bracket a character opens, or "".
+priv fn opening(c: std.text.Char) -> str { if c == '{' { "{" } else if c == '(' { "(" } else if c == '[' { "[" } else { "" } }
+
+priv fn quoted_as(c: std.text.Char) -> str { if c == '"' { "\"" } else if c == '`' { "`" } else { "'" } }
+
+priv fn span_word(c: std.text.Char) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' }
+
+/// Where `quote` closes on this line, searching from `i`.
+priv fn closes(cs: [std.text.Char], i: u64, quote: std.text.Char) -> Option<u64> {
+    let k = i
+    while k < cs.len() {
+        if cs[k] == '\\' { k += 2; continue }
+        if cs[k] == quote { return .Some(k) }
+        k += 1
+    }
+    .None
+}
+
+/// The word that ends a heredoc begun at `i`, just past its `<<`.
+priv fn here_word(cs: [std.text.Char], i: u64) -> str {
+    let k = i
+    while k < cs.len() && (cs[k] == '-' || cs[k] == '~' || cs[k] == ' ' || cs[k] == '"' || cs[k] == '\'' || cs[k] == '\\') { k += 1 }
+    let word: str = ""
+    while k < cs.len() && span_word(cs[k]) { word.push_char(cs[k]); k += 1 }
+    if word.is_empty() || cs[i] == ' ' && !(word == std.text.upper(word)) || word.starts_with("0") || word.starts_with("1") { "" } else { word }
+}
+
+/// Whether a `/` here begins a pattern and not a division.
+priv fn pattern_here(code: str) -> bool {
+    let t = std.text.trim(code)
+    if t.is_empty() { return true }
+    for end in ["(", ",", "=", ":", "[", "!", "&", "|", "?", "{", ";", "return", "+", "~"] { if t.ends_with(end) { return true } }
+    false
+}
+
+priv fn read_line(line: str, lang: Lang, mut state: Lexing) -> Row {
+    let cs: Vec<std.text.Char> = [c for c in line.chars()]
+    let code: str = ""
+    let before = state.brackets.len()
+    let inside = state.comment > 0 || !state.quote.is_empty() || !state.here.is_empty()
+    let comment = state.comment > 0
+    let indent = line.len() - std.text.trim_start(line).len()
+    if !state.here.is_empty() {
+        if std.text.trim(std.text.trim_matches(std.text.trim(line), ";")) == state.here { state.here = ""; code.push("\"") }
+        return Row { code, before, after: before, indent, comment: false, open: !state.here.is_empty(), inside }
+    }
+    // Text between tags is not code: its quotes open nothing.
+    if lang.markup {
+        let t = std.text.trim(line)
+        if t.starts_with("<script") { state.script = true }
+        if t.starts_with("</script") { state.script = false }
+    }
+    let plain_text = lang.markup && !state.script
+    let heredoc: str = ""
+    let i: u64 = 0
+    while i < cs.len() {
+        let c = cs[i]
+        if state.comment > 0 {
+            if lang.dash && lang.name == "lua" && span_at(cs, i, "]]") || lang.markup && span_at(cs, i, "-->") { state.comment = 0; i += if lang.markup { 3 } else { 2 } }
+            else if lang.slash && span_at(cs, i, "*/") { state.comment -= 1; i += 2 }
+            else if lang.nested && span_at(cs, i, "/*") { state.comment += 1; i += 2 }
+            else { i += 1 }
+            continue
+        }
+        if !state.quote.is_empty() {
+            if state.escapes && c == '\\' { i += 2; continue }
+            if span_at(cs, i, state.quote) {
+                i += state.quote.len()
+                state.quote = ""
+                code.push("\"")
+                continue
+            }
+            // Code within a string: its quotes and brackets are its own.
+            if state.quote == "`" && span_at(cs, i, "$${") { state.brackets.push("$$"); state.quote = ""; i += 2; continue }
+            if state.quote == "\"" && (lang.name == "ruby" || lang.name == "elixir") && span_at(cs, i, "#{") { state.brackets.push("#"); state.quote = ""; i += 2; continue }
+            i += 1
+            continue
+        }
+        if plain_text {
+            if span_at(cs, i, "<!--") { state.comment = 1; i += 4; continue }
+            if !opening(c).is_empty() { state.brackets.push(opening(c)) }
+            if (c == '}' || c == ')' || c == ']') && state.brackets.len() > 0 { let _: Option<str> = try state.brackets.pop() }
+            code.push_char(c)
+            i += 1
+            continue
+        }
+        let spaced = i == 0 || cs[i - 1] == ' ' || cs[i - 1] == '\t' || cs[i - 1] == ';'
+        // A line of a multi-line Zig string.
+        if lang.name == "zig" && span_at(cs, i, "\\\\") { code.push("\""); break }
+        if lang.slash && span_at(cs, i, "//") || lang.semi && c == ';' { break }
+        if lang.dash && span_at(cs, i, "--") {
+            if lang.name == "lua" && span_at(cs, i + 2, "[[") { state.comment = 1; i += 4; continue }
+            break
+        }
+        if lang.hash && c == '#' && !(lang.name == "php" && span_at(cs, i, "#[")) && (lang.name != "shell" || spaced) { break }
+        if lang.slash && span_at(cs, i, "/*") { state.comment = 1; i += 2; continue }
+        if lang.name == "sql" && span_at(cs, i, "$$$$") { state.quote = "$$$$"; state.escapes = false; code.push("\""); i += 2; continue }
+        if lang.name == "ruby" && i == 0 && span_at(cs, i, "=begin") { state.quote = "=end"; state.escapes = false; break }
+        if lang.triple && (span_at(cs, i, "\"\"\"") || span_at(cs, i, "'''")) {
+            state.quote = if c == '"' { "\"\"\"" } else { "'''" }
+            state.escapes = lang.name != "csharp"
+            code.push("\"")
+            i += 3
+            continue
+        }
+        if lang.name == "lua" && span_at(cs, i, "[[") { state.quote = "]]"; state.escapes = false; code.push("\""); i += 2; continue }
+        if lang.name == "rust" && c == 'r' && (i == 0 || !span_word(cs[i - 1]) || cs[i - 1] == 'b') {
+            let k = i + 1
+            let hashes: str = ""
+            while k < cs.len() && cs[k] == '#' { hashes.push("#"); k += 1 }
+            if k < cs.len() && cs[k] == '"' { state.quote = "\"$hashes"; state.escapes = false; code.push("\""); i = k + 1; continue }
+        }
+        if lang.name == "csharp" && c == '@' && (span_at(cs, i, "@\"") || span_at(cs, i, "@$$\"")) || lang.name == "csharp" && span_at(cs, i, "$$@\"") {
+            state.quote = "\""
+            state.escapes = false
+            code.push("\"")
+            i += if span_at(cs, i, "@\"") { 2 } else { 3 }
+            continue
+        }
+        if (lang.name == "shell" || lang.name == "ruby") && span_at(cs, i, "<<") && !span_at(cs, i, "<<<") && (lang.name == "shell" || spaced) {
+            let word = here_word(cs, i + 2)
+            if !word.is_empty() { heredoc = word }
+        }
+        if lang.name == "ruby" && c == '%' {
+            let k = if i + 1 < cs.len() && (cs[i + 1] == 'w' || cs[i + 1] == 'i' || cs[i + 1] == 'q' || cs[i + 1] == 'Q' || cs[i + 1] == 'r') { i + 2 } else { i + 1 }
+            if k < cs.len() && (k > i + 1 || cs[k] == '(' || cs[k] == '[' || cs[k] == '{') && !span_word(cs[k]) && cs[k] != ' ' {
+                state.quote = if cs[k] == '(' { ")" } else if cs[k] == '[' { "]" } else if cs[k] == '{' { "}" } else if cs[k] == '<' { ">" } else if cs[k] == '!' { "!" } else { "|" }
+                state.escapes = true
+                code.push("\"")
+                i = k + 1
+                continue
+            }
+        }
+        if lang.name == "ruby" && c == '?' && i + 1 < cs.len() && (i == 0 || cs[i - 1] == ' ' || cs[i - 1] == '(') && (cs[i + 1] == '"' || cs[i + 1] == '\'' || cs[i + 1] == '{' || cs[i + 1] == '(') { i += 2; continue }
+        if lang.name == "php" && span_at(cs, i, "<<<") { heredoc = here_word(cs, i + 3) }
+        if c == '\\' && (lang.name == "lisp" || lang.name == "shell") { i += 2; continue }
+        if c == '"' || c == '\'' || c == '`' && (lang.spans.contains("`") || lang.name == "shell") {
+            // A quote after a letter or digit is a mark, a lifetime or a prime.
+            let mark = c == '\'' && (lang.name == "lisp" || (lang.name == "rust" || lang.name == "scala" || lang.name == "swift" || lang.name == "zig") && !(span_at(cs, i + 1, "\\") || i + 2 < cs.len() && cs[i + 2] == '\''))
+            if !mark {
+                if closes(cs, i + 1, c) is .Some(k) && !(c == '`' && span_at(cs, i + 1, "$${")) && !(lang.name == "ruby" || lang.name == "elixir" || c == '`') {
+                    code.push("\"\"")
+                    i = k + 1
+                    continue
+                }
+                if lang.spans.contains(quoted_as(c)) {
+                    state.quote = quoted_as(c)
+                    state.escapes = !(c == '\'' && (lang.name == "shell" || lang.name == "sql")) && !(c == '`' && lang.name == "go")
+                    code.push("\"")
+                    i += 1
+                    continue
+                }
+                if closes(cs, i + 1, c) is .Some(k) { code.push("\"\""); i = k + 1; continue }
+            }
+        }
+        if c == '/' && (lang.name == "js" || lang.name == "jsx" || lang.name == "ruby" || lang.name == "markup") && pattern_here(code) && !span_at(cs, i, "//") {
+            let k = i + 1
+            let class = false
+            while k < cs.len() && (class || cs[k] != '/') {
+                if cs[k] == '\\' { k += 2; continue }
+                if cs[k] == '[' { class = true }
+                if cs[k] == ']' { class = false }
+                k += 1
+            }
+            if k < cs.len() { code.push("\"\""); i = k + 1; continue }
+        }
+        if !opening(c).is_empty() { state.brackets.push(opening(c)) }
+        if c == '}' || c == ')' || c == ']' {
+            let open = if c == '}' { "{" } else if c == ')' { "(" } else { "[" }
+            if state.brackets.len() > 0 {
+                let top = state.brackets[state.brackets.len() - 1].clone()
+                if c == '}' && (top == "$$" || top == "#") {
+                    let _: Option<str> = try state.brackets.pop()
+                    state.quote = if top == "$$" { "`" } else { "\"" }
+                    state.escapes = true
+                    i += 1
+                    continue
+                }
+                // One that closes nothing, as after a `case` pattern, is let be.
+                if top == open { let _: Option<str> = try state.brackets.pop() }
+            }
+        }
+        code.push_char(c)
+        i += 1
+    }
+    state.here = heredoc
+    let text = std.text.trim(code)
+    Row { code: text.clone(), before, after: state.brackets.len(), indent, comment: text.is_empty() && (comment || !std.text.trim(line).is_empty()), open: state.comment > 0 || !state.quote.is_empty() || !state.here.is_empty(), inside }
+}
+
+priv fn span_rows(lines: [str], lang: Lang) -> Vec<Row> {
+    let state = Lexing {}
+    [read_line(l, lang, mut state) for l in lines]
+}
+
+priv fn span_closer(code: str) -> bool { code.starts_with(")") || code.starts_with("]") || code.starts_with("}") }
+
+/// `code` begins with the word, not merely with its letters.
+priv fn span_begins(code: str, word: str) -> bool {
+    if !code.starts_with(word) { return false }
+    if code.len() == word.len() { return true }
+    let rest = code[word.len()..code.len()].clone()
+    for c in rest.chars() { return !span_word(c) }
+    true
+}
+
+priv fn any_word(code: str, words: [str]) -> bool {
+    for w in words { if span_begins(code, w) { return true } }
+    false
+}
+
+/// Whether the statement begun on `first` goes on from `last` to `next`.
+priv fn goes_on(lang: Lang, first: Row, last: Row, next: Row) -> bool {
+    if next.indent > first.indent { return true }
+    if next.indent < first.indent { return false }
+    let n = next.code
+    let l = last.code
+    // A list may stand at the indent of its key.
+    if lang.name == "yaml" { return n.starts_with("- ") && first.code.ends_with(":") && !first.code.starts_with("- ") }
+    if lang.name == "python" {
+        return any_word(n, ["else", "elif", "except", "finally"]) && any_word(first.code, ["if", "for", "while", "try", "async"]) || l.ends_with("\\")
+    }
+    if lang.words {
+        // A clause of a larger block is what is under it, and no more.
+        if any_word(first.code, ["else", "elseif", "elif", "rescue", "ensure", "when"]) || lang.name != "ruby" && span_begins(first.code, "elsif") { return n == ";;" }
+        if n == ";;" { return first.code.ends_with(")") }
+        if any_word(n, ["and", "or"]) { return true }
+        if span_begins(first.code, "elsif") && n == "end" { return false }
+        if any_word(n, ["end", "fi", "done", "esac", "else", "elsif", "elseif", "elif", "rescue", "ensure", "when", "then", "do", "until"]) { return true }
+        if span_closer(n) || n.starts_with("{") && !(l.ends_with(",") || l.ends_with("}")) || n.starts_with("|") || n.starts_with("&&") || n.starts_with(".") { return true }
+        return l.ends_with("\\") || l.ends_with("|") || l.ends_with("&&") || l.ends_with("=") || l.ends_with(",") && !(next.before > 0)
+    }
+    if lang.name == "sql" { return !(l.ends_with(";") || span_closer(n) || next.before > 0 && l.ends_with(",")) }
+    if span_closer(n) { return false }
+    // One rule after another, as in a style sheet: `.name {` begins anew.
+    if l.ends_with("}") && n.ends_with("{") && !any_word(n, ["else", "catch", "finally"]) { return false }
+    if lang.name == "zig" && n.starts_with("\"") && l.ends_with("\"") { return true }
+    if l.ends_with(",") && !n.starts_with("{") && !n.starts_with(".") { return false }
+    if any_word(n, ["else", "catch", "finally", "where", "extends", "implements", "throws", "with"]) { return true }
+    if any_word(n, ["while"]) && span_begins(first.code, "do") { return true }
+    // What ends with these is complete: the next one stands beside it.
+    if l.ends_with(";") || l.ends_with(",") || l.ends_with("{") { return false }
+    if n.starts_with("{") { return !l.ends_with("}") }
+    // Where statements end with `;`, a line with no end goes on: a return type by itself.
+    if (lang.name == "c" || lang.name == "csharp") && !first.code.starts_with("#") && !n.starts_with("#") && !(l.ends_with("}") || l.ends_with(":") || l.ends_with(")")) && !l.is_empty() { return true }
+    for front in [".", "?", ":", "&&", "||", "|", "+", "->", "=>", "/>", ">"] { if n.starts_with(front) && !n.starts_with("::") { return true } }
+    for end in ["=", "=>", "&&", "||", "+", "- ", "->", "."] { if l.ends_with(end) { return true } }
+    false
+}
+
+/// The last row of the block that begins on row `j`, counted from 0.
+priv fn reaches(rows: [Row], j: u64, lang: Lang) -> u64 {
+    let first = rows[j]
+    let end = j
+    // A later line of a Zig string is only itself.
+    if lang.name == "zig" && j > 0 && first.code.starts_with("\"") && rows[j - 1].code.starts_with("\"") { return j }
+    while end + 1 < rows.len() {
+        if rows[end].after > first.before || rows[end].open { end += 1; continue }
+        if lang.name == "lisp" { break }
+        let next = end + 1
+        while next < rows.len() && rows[next].code.is_empty() && !rows[next].open { next += 1 }
+        if next >= rows.len() || rows[next].before < first.before || !goes_on(lang, first, rows[end], rows[next]) { break }
+        end = next
+        // What closes a keyword block is its last line.
+        if lang.words && rows[next].indent == first.indent && any_word(rows[next].code, ["end", "fi", "done", "esac"]) { break }
+    }
+    end
+}
+
+/// A whole line that only marks what follows: `@x`, or `[x]` in C#.
+priv fn attribute(code: str, lang: Lang) -> bool {
+    if lang.name == "csharp" { return code.starts_with("[") && code.ends_with("]") }
+    code.starts_with("@") && !code.contains(" class ") && (code.ends_with(")") || !code.contains(" "))
+}
+
+/// The `#endif` of the `#if` on row `j`.
+priv fn endif_of(rows: [Row], j: u64) -> u64 {
+    let deep: u64 = 0
+    for k in j..rows.len() {
+        let c = rows[k].code
+        if c.starts_with("#if") { deep += 1 }
+        if c.starts_with("#endif") { deep -= 1 }
+        if deep == 0 { return k }
+    }
+    j
+}
+
+/// The row that closes the element whose tag opens row `j`, or `j`.
+priv fn closing_tag(rows: [Row], j: u64) -> u64 {
+    let c = rows[j].code
+    let name: str = ""
+    for x in c[1..c.len()].chars() {
+        if !(span_word(x) || x == '-' || x == ':' || x == '.') { break }
+        name.push_char(x)
+    }
+    if name.is_empty() || c.contains("</$name>") || c.ends_with("/>") { return j }
+    for k in j + 1..rows.len() {
+        if rows[k].indent == rows[j].indent && rows[k].code.starts_with("</$name") { return k }
+    }
+    j
+}
+
+/// Where the item begins that the attributes and doc comments at `i` belong to.
+priv fn item_of(rows: [Row], lines: [str], i: u64, lang: Lang) -> u64 {
+    let j = i
+    let base = rows[i].before
+    while j + 1 < rows.len() {
+        let t = std.text.trim_start(lines[j])
+        let leads = lang.name == "rust" && t.starts_with("#[") || (lang.name == "rust" || lang.name == "zig") && (t.starts_with("///") || t.starts_with("/**") || rows[j].comment) || lang.name != "rust" && attribute(rows[j].code, lang) || j > i && (rows[j].comment || rows[j].code.is_empty())
+        if !leads && !(j > i && rows[j - 1].after > base) { break }
+        j += 1
+    }
+    j
+}
+
+/// The last line of the block that begins on line `n`.
+pub fn block_end(lines: [str], n: u64, path: str) -> u64 fails { Failed } {
+    let lang = lang_of(path)
+    let rows = span_rows(lines, lang)
+    let i = n - 1
+    let row = rows[i]
+    let t = std.text.trim_start(lines[i])
+    let doc = (lang.name == "rust" || lang.name == "zig") && (t.starts_with("///") || t.starts_with("/**"))
+    if !doc && (row.code.is_empty() || span_closer(row.code) || row.inside) { fail Failed { why: "line $n does not begin a block; give a range" } }
+    // What follows an attribute belongs to it, as the tree has it.
+    if (lang.name == "csharp" || lang.name == "swift" || lang.name == "dart") && i > 0 && attribute(rows[i - 1].code, lang) && !attribute(row.code, lang) { fail Failed { why: "line $n belongs to the attribute above it; begin there" } }
+    // A link of a chain is a block only where it leaves a bracket open.
+    if row.code.starts_with(".") && !lang.words && row.after <= row.before { fail Failed { why: "line $n is within a chain; give a range" } }
+    let j = item_of(rows, lines, i, lang)
+    let end = if (lang.name == "c" || lang.name == "csharp") && rows[j].code.starts_with("#if") { endif_of(rows, j) } else if (lang.markup || lang.name == "jsx") && rows[j].code.starts_with("<") && closing_tag(rows, j) > j { closing_tag(rows, j) } else { reaches(rows, j, lang) }
+    if end == i { fail Failed { why: "line $n is a block of one line; give it as $n.=$n" } }
+    end + 1
+}
+
+priv fn tool_holder(code: str) -> bool {
+    if code == "public:" || code == "private:" || code == "protected:" { return true }
+    let t = code.clone()
+    for front in ["pub ", "pub(crate) ", "export ", "default ", "abstract ", "public ", "private ", "final ", "data ", "sealed "] { if t.starts_with(front) { t = t[front.len()..t.len()].clone() } }
+    for word in TOOL_HOLDERS { if t.starts_with(word) { return true } }
+    false
+}
+
+/// The spans that may be left out, as first and last line counted from 0.
+pub fn tool_folds(lines: [str], path: str, body: u64, comment: u64) -> Vec<(u64, u64)> {
+    let lang = lang_of(path)
+    let rows = span_rows(lines, lang)
+    let out: Vec<(u64, u64)> = []
+    let k: u64 = 0
+    while k < rows.len() {
+        if rows[k].comment {
+            let to = k
+            while to + 1 < rows.len() && rows[to + 1].comment { to += 1 }
+            // Its first line says what it is about.
+            if to - k + 1 >= comment { out.push((k + 1, to)) }
+            k = to + 1
+            continue
+        }
+        let code = rows[k].code
+        // The sections of a component hold it all: what is inside them is summed up.
+        if code.is_empty() || span_closer(code) || rows[k].inside || tool_holder(code) || lang.markup && (code.starts_with("<script") || code.starts_with("<style") || code.starts_with("<template")) { k += 1; continue }
+        let tag = if (lang.markup || lang.name == "jsx") && code.starts_with("<") { closing_tag(rows, k) } else { k }
+        let end = if tag > k { tag } else { reaches(rows, k, lang) }
+        if end < k + body { k += 1; continue }
+        // A header may take several lines; the last of them stays.
+        let head = k
+        for h in k..end {
+            let c = rows[h].code
+            if rows[h].indent != rows[k].indent && !(rows[h].after > rows[k].before) { break }
+            if tag > k && c.ends_with(">") || tag == k && c.ends_with("{") || lang.name == "python" && c.ends_with(":") && rows[h].after == rows[k].before || lang.name == "scala" && c.ends_with("=") && rows[h].after == rows[k].before { head = h; break }
+        }
+        // A closing line stays, so that the shape is seen.
+        let last = end
+        let shut = rows[end].code
+        if rows[end].indent == rows[k].indent && end > head && (span_closer(shut) || any_word(shut, ["end", "fi", "done", "esac"]) || shut.starts_with("</")) { last = end - 1 }
+        let opens = head + 1 < rows.len() && rows[head + 1].indent > rows[k].indent || rows[head].after > rows[k].before
+        if opens && last >= head + body { out.push((head + 1, last)); k = last + 1 } else { k += 1 }
+    }
+    out
+}

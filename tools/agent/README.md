@@ -485,7 +485,10 @@ The tools have the settings of omp, under its names, such as
   `provider`; engines in `web.exclude` stay out.
 - `read` of a whole code file of 100 lines or more keeps the declarations and
   leaves long bodies and comments out, saying which lines to ask for
-  (`read.summarize.*`). Blocks are told by indentation and brackets.
+  (`read.summarize.*`). Blocks, here and for `N*` of a hashline edit, are told
+  by brackets, indentation and each language's strings, comments and heredocs.
+  `python3 measure/blocks.py` compares them with tree-sitter: scala, dart,
+  objective-c, elixir, vue, svelte and above all sql agree less than the rest.
 - `bash` stops after 300 seconds, or `timeout` up to 3600 (`tools.maxTimeout`).
   Long output keeps its head and tail with all of it in a file
   (`tools.artifact…`), and progress lines of common programs are left out
@@ -538,7 +541,9 @@ The tools have the settings of omp, under its names, such as
   them as `cell__NAME`; they run in the cell's kernel, not in the helper.
 - In a cell, `completion(prompt, model, system, schema)` asks a model once,
   with no tools: `model` is `smol`, `default` or `slow`; with a JSON `schema`
-  the answer comes as data. `judge(state, questions)` answers questions by id
+  the answer comes as data. It gives a handle at once, with the question in a
+  process of its own: `wait(timeout)`, `status`, `done`, `cancel` and
+  `attempts`, `await` in Python, and `wait([…])` for several. `judge(state, questions)` answers questions by id
   of type `bool`, `choice` or `score` with `models.judge`, or the chat's model.
 - `judge_batch(states, questions)`, `judgeBatch` in JavaScript, judges many
   states: `drain` (with `timeout`), `status`, `results`, `failed`, `cancel`,

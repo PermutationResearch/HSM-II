@@ -1193,7 +1193,8 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Logout { name } => vendor_sign("logout", name)?,
         .Voice { what, name } => voice_setup(what, name)?,
         .MemoryWork { what, name, more } => memory_work(what, name, more, me)?,
-        .Hand { folder } => run_hand(folder, me)?,
+        // A `completion()` handle's folder holds its question.
+        .Hand { folder } => if std.sys.Fs.exists(std.path.join(folder, "ask.json")) ?? false { cell_ask(folder)? } else { run_hand(folder, me)? },
         .McpShare { key, keep } => share_server(key, keep, me)?,
         .BrowserKeep { chrome, folder, owner, near, far, args } => keep_browser(chrome, folder, Reachable { near, far }, owner.to_i32(), args)?,
         .BrowserRelay { what, dir, port } => match what { "install" => { relay_install(dir, port)?; 0 }, "serve" => relay_serve(dir)?, "chill" => { relay_chill()?; 0 }, "sync" => { relay_sync(dir)?; 0 }, _ => fail Failed { why: "browser-relay install, sync, serve or chill" } },
