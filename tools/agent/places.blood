@@ -68,8 +68,17 @@ priv fn host_of(url: str) -> str {
 }
 
 /// The person's own settings. A project may not say where our words go.
+/// A part of config.json, with what `--config` gives for this run over it.
 priv fn own_part(part: str) -> std.json.Value needs { std.sys.Fs, std.sys.Env } fails { Failed } {
-    dig(settings_file(std.path.join(settings_folder(), "config.json"))?, [part.clone()])
+    let own = dig(settings_file(std.path.join(settings_folder(), "config.json"))?, [part.clone()])
+    let given = dig(std.json.Value.parse(std.sys.Env.var("AGENT_OVERLAY") ?? "") ?? std.json.Value.Null, [part.clone()])
+    if given is .Null { return own }
+    // A part that is not an object is wrapped under its own name.
+    if !(dig(given, [part.clone()]) is .Null) && names_in(given).len() == 1 { return dig(given, [part.clone()]) }
+    let fields: Vec<str> = []
+    for n in names_in(own) { if dig(given, [n.clone()]) is .Null { fields.push("${std.json.encode(n)}:${dig(own, [n.clone()]).encode()}") } }
+    for n in names_in(given) { fields.push("${std.json.encode(n)}:${dig(given, [n.clone()]).encode()}") }
+    std.json.Value.parse("{${std.text.join(fields, ",")}}") ?? own
 }
 
 priv fn tongue_named(word: str) -> Tongue fails { Failed } {

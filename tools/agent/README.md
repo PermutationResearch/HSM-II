@@ -695,8 +695,8 @@ Only that one renews a sign-in, and the word that renews it never leaves it:
 
     agent broker serve [--bind 127.0.0.1:8765] [--trust-proxy-headers]
     agent broker token [--regenerate]
-    agent broker login PROVIDER|URL [ACCOUNT] [--via user@host]
-    agent broker logout PROVIDER [ACCOUNT]
+    agent broker login [PROVIDER|URL] [ACCOUNT] [--via user@host]
+    agent broker logout [PROVIDER] [ACCOUNT]     # with no provider, pick by number
     agent broker list
     agent broker import FILE|FOLDER  keys in JSON
     agent broker migrate --from-local [--include-oauth] [--include-env] [--dry-run]
@@ -1850,7 +1850,7 @@ helpers, `-m` the model, or say what to fix).
     agent find QUERY [FOLDER] [-k WORD] [--json]
     agent render [CHAT]
     agent clip [FILE] [-t TITLE] [-d TEXT] [--server URL]
-    agent dry-balance [MODEL] [--count N] [--json]
+    agent dry-balance [MODEL] [--count N] [--json] [--bench] [--concurrency N]
 
 `compress` asks a model to rewrite a file densely and then what the draft lost;
 a draft that still lacks something replaces nothing. `render` is `sessions show`
@@ -1864,6 +1864,13 @@ with the address, and only until the relay ends. Nothing goes to omp's service.
 
 Chats are spread over a provider's stored accounts: each chat begins on one and
 passes to the next when it is used up. `dry-balance` shows that spread.
+
+`dry-balance --bench` sends one short request on each key, `--concurrency` of
+them at once, and says which answered and how fast; the server may bill it.
+`models`, `usage` and `dry-balance` take `--config FILE` as a chat does.
+`models` and `usage` also take `-e FILE` and `--no-extensions`, so that a
+provider an extension registers is listed, and `models --kind chat|all` (the
+servers we ask name no other kind). These are not in `--help`.
 
 ## Pictures
 
