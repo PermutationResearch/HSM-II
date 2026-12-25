@@ -2355,7 +2355,7 @@ int main(int argc, char **argv) {
   const char *top = getenv("MV_CGROUP");
   // Or the top one itself, where a test has a real init's groups beside them.
   const char *whole = getenv("MV_CGROUP_TOP");
-  if (whole) program_groups(whole), top = 0;
+  if (whole && *whole) program_groups(whole), top = 0;
   for (int i = 0; top && i < 1000; i++) {
     char mine[200];
     snprintf(mine, sizeof mine, "%s/mv%u", top, getpid() * 1000 + i);
