@@ -276,6 +276,34 @@ test("the terminal's own prompt shows the parts the settings name", { skip }, as
   }
 });
 
+test("the files pane follows the folder of the pane you work in", { skip }, async (t) => {
+  const m = machine(t);
+  for (const name of ["one", "two"]) {
+    mkdirSync(path.join(m.root, name));
+    writeFileSync(path.join(m.root, name, `in-${name}.txt`), "");
+  }
+  // A shell that says which folder it is in.
+  m.env.SHELL = "/bin/bash";
+  await m.start();
+  await run(m, "1.1", `cd '${path.join(m.root, "one")}'`, "$");
+  await until(() => m.pane("1.1").cwd.endsWith("/one"), "the folder");
+  m.ok("do", "show_files");
+  await until(() => m.panes().length === 2, "the files pane");
+  const files = m.panes().find((p) => p.pane !== 1);
+  const id = `${files.window}.${files.pane}`;
+  await shows(m, id, "in-one.txt");
+  m.ok("focus", "1.1");
+  await run(m, "1.1", `cd '${path.join(m.root, "two")}'`, "$");
+  await shows(m, id, "in-two.txt");
+  m.ok("focus", id);
+  m.ok("type", id, "P");
+  await shows(m, id, "pinned");
+  m.ok("focus", "1.1");
+  await run(m, "1.1", `cd '${path.join(m.root, "one")}'`, "$");
+  await sleep(4500);
+  assert.match(m.ok("text", id), /in-two\.txt/);
+});
+
 test("a closed tab is reopened as it was laid out", { skip }, async (t) => {
   const m = machine(t);
   await m.start();

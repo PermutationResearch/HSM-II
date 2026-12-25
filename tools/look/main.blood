@@ -41,6 +41,11 @@ priv struct Here {
     /// The letters a folder's list is narrowed to, and which folder's.
     only: str = "",
     only_in: str = "",
+    /// Opened without a folder, so it goes where the person works.
+    follows: bool = false,
+    pinned: bool = false,
+    /// The last folder it went to for that reason.
+    followed: str = "",
 }
 
 priv fn page_of(place: Place, here: Here) -> Page needs { Disk } fails { Failed } {
@@ -54,7 +59,7 @@ priv fn page_of(place: Place, here: Here) -> Page needs { Disk } fails { Failed 
         .Choice(_) => fail Failed { why: "nothing to open there" },
         .Card { .. } => Page { place: .Nowhere, title: "", rows: [] },
         .Cards(kind) => Page { place: place.clone(), title: if kind == "waiting" { "Waiting for you" } else if kind == "parked" { "Parked panes" } else if kind == "agents" { "Agent jobs" } else { "All panes" }, rows: cards(kind)? },
-        .Folder(dir) => Page { place: place.clone(), title: "$dir${if !here.only.is_empty() && here.only_in == dir { "  · only “${here.only}”" } else { "" }}${if here.sort == 1 { "  · newest first" } else if here.sort == 2 { "  · largest first" } else if here.sort == 3 { "  · your order" } else { "" }}", rows: narrowed(listed(dir, here.hidden, here.sort)?, here, dir) },
+        .Folder(dir) => Page { place: place.clone(), title: "$dir${if here.pinned { "  · pinned" } else { "" }}${if !here.only.is_empty() && here.only_in == dir { "  · only “${here.only}”" } else { "" }}${if here.sort == 1 { "  · newest first" } else if here.sort == 2 { "  · largest first" } else if here.sort == 3 { "  · your order" } else { "" }}", rows: narrowed(listed(dir, here.hidden, here.sort)?, here, dir) },
         .File(path) => if path.ends_with(".jsonl") || path.ends_with(".ndjson") {
             Page { place: .Records(path.clone()), title: path.clone(), rows: records(path)? }
         } else { Page { place: place.clone(), title: path.clone(), rows: file(path)?, text: true } },
@@ -305,7 +310,7 @@ priv fn run(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, tty: std.os.
         }
         if !typed(500i32) {
             if measure(mut s, tty) { s.move_by(0) }
-            if std.sys.Clock.wall().ns - read_at > 2_000_000_000 { again(mut s, here); read_at = std.sys.Clock.wall().ns }
+            if std.sys.Clock.wall().ns - read_at > 2_000_000_000 { follow(mut s, mut here); again(mut s, here); read_at = std.sys.Clock.wall().ns }
             continue
         }
         let into = std.bytes.Bytes.new()
@@ -502,6 +507,7 @@ priv fn run(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, tty: std.os.
                         "/" => { s.asking = .Find; s.words = "" },
                         "n" => s.find_next(),
                         "." => if place is .Folder(_) { here.hidden = !here.hidden; again(mut s, here) },
+                        "P" => if place is .Folder(_) { here.pinned = !here.pinned; again(mut s, here) },
                         "g" => if place is .Folder(dir) {
                             let root = try root_of(dir)
                             match root { .Ok(r) => { here.root = r.clone(); go(mut s, .Changes, here) }, .Err(e) => s.said = e.why.clone() }
@@ -625,7 +631,7 @@ priv fn start(all: [str]) -> u8 needs { All } fails { Failed, std.sys.IoError } 
     // `FILE:LINE`, as compilers write it, opens the file there.
     let (name, line) = if mode.is_empty() && !(std.sys.Fs.exists(asked) ?? true) { at_line(asked) } else { (asked.clone(), 0u64) }
     let path = std.sys.Fs.resolve(name)?
-    let here = Here {}
+    let here = Here { follows: all.is_empty() && std.sys.Env.var("HSM_BTERM") is .Some(_) }
     let place = match mode {
         "changes" => { here.root = root_of(path)?; Place.Changes },
         "find" => { here.root = path.clone(); Place.Folder(path) },

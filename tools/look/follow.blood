@@ -1,0 +1,29 @@
+/// The folder list follows the pane you work in: when the terminal's focus is
+/// on another pane whose folder changed, the list shows that folder. `P` pins it.
+namespace look
+
+/// What `bterm ctl ls --json` tells of a pane that is wanted here.
+@derive(std.Json)
+priv struct Worked { focused: bool, kept: str, cwd: str }
+
+/// The folder of the focused pane, unless that pane is this one.
+priv fn worked_in() -> Option<str> needs { Disk } {
+    let text = try bterm_says(["ls", "--json"])
+    let .Ok(printed) = text else { return .None }
+    let listed = try std.json.decode<Vec<Worked>>(printed)
+    let .Ok(panes) = listed else { return .None }
+    let own = std.sys.Env.var("KEEP_NAME") ?? ""
+    for p in panes { if p.focused && p.kept != own && !p.cwd.is_empty() { return .Some(p.cwd.clone()) } }
+    .None
+}
+
+/// Only the first list follows: what you walked into stays.
+priv fn follow(mut s: State, mut here: Here) needs { Disk } {
+    if !here.follows || here.pinned || s.pages.len() != 1 || !(s.pages[0].place is .Folder(_)) { return }
+    let .Some(dir) = worked_in() else { return }
+    if dir == here.followed { return }
+    here.followed = dir.clone()
+    if s.pages[0].place == Place.Folder(dir.clone()) { return }
+    let got = try page_of(.Folder(dir), here)
+    if got is .Ok(p) { s.pages[0] = p.clone(); s.move_by(0) }
+}
