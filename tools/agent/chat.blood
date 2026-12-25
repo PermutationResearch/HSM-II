@@ -198,6 +198,8 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
         std.sys.Fs.make_dir_all(std.path.parent(desk) ?? desk)?
         std.sys.Fs.create_dir_mode(desk, 448)?
     }
+    // Before anything of a pack is loaded.
+    if !again { ask_overrides(root)? }
     // Before the model is looked for, since an extension may serve it.
     let loaded: Result<str, Failed> = try ext_load(desk, root, w.extensions, w.flags, Person.there())
     let unloaded = match loaded { .Ok(_) => "", .Err(e) => e.why.clone() }
@@ -588,6 +590,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     hush(t.mind.desk)
     Halt.rearm()
     v.begin()
+    t.read_along(mut v)
     t.mind.within()?
     let veil = veil_of(t.kept.root)
     if Addons.noted("secrets-warned").is_empty() {
@@ -666,6 +669,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
         .Err(e) => { v.rest()?; v.trouble = e.why.clone(); v.say("$RED${plain(e.why)}$OFF\n")?; v.tells(Fed { kind: "error", text: e.why.clone() }); tell("error", text, v.long() && t.set.word("", "error", "notify", "off") != "off") },
     }
     append(std.path.join(t.mind.desk, "turns.jsonl"), "${std.json.encode(Exchange { asked: text.clone(), said: v.last.clone(), at, era })}\n")?
+    if t.broke { if !v.aloud.is_empty() { hush(t.mind.desk) } }
     // Summed up in the middle of this turn: what was before it goes too.
     if t.mind.era() != era { t.collapse_shown(v, 1)? }
     if !t.broke { if v.screen { t.read_out(v) }; t.memory_hears(text); if v.screen && (t.set.yes("chat", "predict") || t.set.yes("composer", "predictions")) && !t.fleeting { memory_begin(t.mind.me, ["predict", t.name.clone()]) } }
