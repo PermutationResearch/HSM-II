@@ -294,7 +294,7 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
             if who_has(peers.view_of(), f.channel) is .Some(i) {
                 if !peers[i].keep_as.is_empty() {
                     if f.kind == EXIT {
-                        let why = kept_disk(h.name, peers[i].keep_as, f.body.len() == 1u64 && f.body[0] == 0u8)
+                        let why = kept_disk(h.name, peers[i].keep_as, !f.body.is_empty() && f.body[0] == 0u8)
                         say_to(mut peers[i], if why.is_empty() { READY } else { REFUSAL }, std.bytes.of_str(why))
                         peers[i].keep_as = ""
                         peers[i].channel = 0u8
