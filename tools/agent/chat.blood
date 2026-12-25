@@ -142,6 +142,10 @@ pub struct Talk {
     /// Go on until this is reached, and this command succeeds.
     goal: str = ""
     proof: str = ""
+    goal_paused: bool = false
+    /// The tokens the goal may use, none for 0, counted from `goal_from`.
+    goal_limit: u64 = 0
+    goal_from: u64 = 0
     /// Ask this again and again: how often still, and every so many seconds.
     again_ask: str = ""
     /// Rounds of `/loop` begun so far.
@@ -649,8 +653,9 @@ pub fn Talk.follow(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std
         }
     }
     let round: u64 = 0
-    while !t.goal.is_empty() && !t.broke {
+    while !t.goal.is_empty() && !t.goal_paused && !t.broke {
         round += 1
+        if t.goal_spent() && !v.last.contains("GOAL REACHED") { t.goal_paused = true; t.ext_goal()?; v.say("${DIM}the goal's budget of ${t.goal_limit} tokens is spent; /goal budget N gives it more, /goal resume goes on$OFF\n")?; break }
         if round > 50 { v.say("${DIM}50 rounds and no end; /goal starts again$OFF\n")?; t.goal = ""; t.ext_goal()?; return }
         let claimed = v.last.contains("GOAL REACHED")
         let why: str = "You have not said GOAL REACHED. Go on, or say what stops you."

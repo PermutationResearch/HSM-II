@@ -484,19 +484,23 @@ fn Rpc.command(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } f
             r.order(if on { "/slow" } else { "/normal" }, "plain", kind, id, if on { "on" } else { "off" })
         },
         "goal" => match text_at(v, "op") {
-            "get" => { let goal = text_at(r.state, "goal"); r.done(id, kind, "{\"goal\":${if goal.is_empty() { "null" } else { "{\"objective\":${quote(goal)},\"status\":\"active\"}" }}}")? },
+            // The state kept from the last run is out of date, so it is asked for.
+            "get" => r.tell("\"get\":\"state\"", "goal", kind, id),
             "create" => {
                 let objective = text_at(v, "objective")
-                if objective.is_empty() || dig(v, ["token_budget"]).as_i64() is .Some(_) { r.wrong(id, kind, if objective.is_empty() { "`objective` is missing" } else { "a goal has no token budget here" })?; return }
+                let budget = dig(v, ["token_budget"]).as_i64()
+                if objective.is_empty() || (budget ?? 1) <= 0 { r.wrong(id, kind, if objective.is_empty() { "`objective` is missing" } else { "`token_budget` must be a positive integer" })?; return }
                 if r.busy { r.wrong(id, kind, "the agent is working", "session_busy")?; return }
-                r.done(id, kind, "{\"goal\":{\"objective\":${quote(objective)},\"status\":\"active\"}}")?
+                r.done(id, kind, "{\"goal\":{\"objective\":${quote(objective)},\"status\":\"active\"${match budget { .Some(n) => ",\"tokenBudget\":$n", .None => "" }}}}")?
                 r.started = false
                 r.slash = .None
                 r.begin()?
-                r.tell("\"say\":${quote("/goal $objective")}", "slash", "prompt", "")
+                r.tell("\"say\":${quote(match budget { .Some(n) => "/goal budget $n $objective", .None => "/goal $objective" })}", "slash", "prompt", "")
             },
+            "pause" => if r.busy { r.wrong(id, kind, "the agent is working", "session_busy")? } else { r.order("/goal pause", "plain", kind, id, "") },
+            "resume" => if r.busy { r.wrong(id, kind, "the agent is working", "session_busy")? } else { r.tell("\"get\":\"state\"", "goal", kind, id, "resume") },
             "drop" => if r.busy { r.wrong(id, kind, "the agent is working", "session_busy")? } else { r.order("/goal off", "plain", kind, id, "") },
-            other => r.wrong(id, kind, "a goal here is created, read or dropped, not ${other}d")?,
+            other => r.wrong(id, kind, "a goal is created, read, paused, resumed or dropped, not ${other}")?,
         },
         "set_ask_dialog" => r.done(id, kind, "{\"enabled\":${dig(v, ["enabled"]).as_bool() ?? false}}")?,
         "get_available_commands" => if r.busy { r.done(id, kind, "{\"commands\":[]}")? } else { r.tell("\"get\":\"commands\"", "commands", kind, id) },
@@ -511,10 +515,14 @@ fn Rpc.command(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } f
         "set_label" => r.read(id, kind, "${text_at(v, "entryId")} ${text_at(v, "label")}")?,
         "branch" | "fork" | "navigate_tree" => {
             if r.busy { r.wrong(id, kind, "the agent is working", "session_busy")?; return }
-            if dig(v, ["summarize"]).as_bool() == .Some(true) { r.wrong(id, kind, "a branch left behind is not summed up here")?; return }
-            if kind == "fork" && text_at(v, "entryId").is_empty() { r.order("/fork", "switch", kind, id, "") } else { r.read(id, kind, text_at(v, "entryId"))? }
+            let about = if dig(v, ["summarize"]).as_bool() == .Some(true) { " sum ${std.text.replace(text_at(v, "customInstructions"), "\n", " ")}" } else { "" }
+            if kind == "fork" && text_at(v, "entryId").is_empty() { r.order("/fork", "switch", kind, id, "") } else { r.read(id, kind, "${text_at(v, "entryId")}$about")? }
         },
-        "abort_branch_summary" | "abort_retry" => r.done(id, kind, "")?,
+        "abort_branch_summary" => {
+            if !r.summing.is_empty() { r.out.push("{\"stop\":true}") }
+            r.done(id, kind, "")?
+        },
+        "abort_retry" => r.done(id, kind, "")?,
         "set_todos" => r.set_todos(id, dig(v, ["phases"]))?,
         "set_host_tools" => {
             let all: Vec<str> = []

@@ -154,17 +154,26 @@ test("/v1/pi/models offers the thinking levels for a maker's API and for no othe
         up: { url: "http://127.0.0.1:9/v1", key_env: "UPKEY" },
         maker: { url: "http://127.0.0.1:9/v1", key_env: "UPKEY", api: "anthropic" },
       },
-      models: { thinker: "maker/m", plain: "up/m" },
+      models: {
+        thinker: "maker/claude-sonnet-5-5",
+        older: "maker/claude-3-5-haiku",
+        set: { model: "maker/mine", think: "high" },
+        plain: "up/claude-sonnet-5-5",
+      },
     },
   });
   const { models } = (await g.ask("/v1/pi/models")).json;
-  const of = (name) => models.find((x) => x.provider === name);
-  assert.deepEqual(of("maker")?.thinking, {
+  const of = (provider, id) => models.find((x) => x.provider === provider && x.id === id);
+  const known = of("maker", "claude-sonnet-5-5");
+  assert.deepEqual(known?.thinking, {
     efforts: ["minimal", "low", "medium", "high", "xhigh", "max"],
     mode: "effort",
   });
-  assert.equal(of("maker").reasoning, true);
-  assert.equal(of("up")?.thinking, undefined);
+  assert.equal(known.reasoning, true);
+  assert.equal(of("maker", "mine")?.reasoning, true);
+  // A model not known to think, and one behind another's API, are offered none.
+  assert.equal(of("maker", "claude-3-5-haiku")?.thinking, undefined);
+  assert.equal(of("up", "claude-sonnet-5-5")?.thinking, undefined);
 });
 
 test("a chat over pi-native sends its requests through the delta tunnel", async (t) => {
