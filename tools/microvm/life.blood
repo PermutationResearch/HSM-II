@@ -28,6 +28,8 @@ pub struct Life {
     /// wakes the machine gives it again, and when it last went on after a pause.
     pub asked: u64 = 0u64
     pub woke: i64 = 0i64
+    /// What `allow_internet_access` said, if it was said.
+    pub internet: Option<bool> = .None
     /// Its ports may be reached without a key.
     pub public_traffic: bool = false
     /// The Host header that its ports are to see.

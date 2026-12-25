@@ -33,6 +33,8 @@ pub struct Built {
     pub start: str = ""
     pub ready: str = ""
     pub fresh: bool = false
+    /// The tags it was announced with.
+    pub tags: Vec<str> = []
 }
 
 priv fn templates() -> str needs { std.sys.Env } { std.path.join(main_home(), "templates") }
@@ -131,7 +133,7 @@ pub fn usable_template(text: str) -> Option<str> needs { Stay } fails { Refused 
     let real = resolve_template(p.after)?
     let t = template_info(real)
     let theirs = !t.team.is_empty() && t.team != team
-    let named_so = !p.before.is_empty() && theirs && team_of(t.team).name == p.before
+    let named_so = !p.before.is_empty() && !t.team.is_empty() && team_of(t.team).name == p.before
     // A name with a slash that names no team is a name of its own.
     if !p.before.is_empty() && !named_so { return usable_template(name_from(text))? }
     if team.is_empty() || !theirs { return .Some(real) }

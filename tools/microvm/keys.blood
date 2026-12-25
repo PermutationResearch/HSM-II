@@ -18,6 +18,8 @@ pub struct Key {
     /// Empty for the operator's team.
     pub team: str = ""
     pub madeBy: Option<Maker> = .None
+    /// The key itself, sealed, for one that `/teams` gives out again.
+    pub sealed: str = ""
     /// When it was last used, to the minute; 0 for never.
     pub usedAt: i64 = 0i64
 }
@@ -96,6 +98,22 @@ pub fn add_key(name: str, by: Option<Maker>) -> (Key, str) needs { Stay } fails 
     all.push(k.clone())
     put_shared(held, std.json.encode(all))?
     (k, value)
+}
+
+/// The key of the team in use that `/teams` hands to this person: the newest
+/// one made for that, or else a new one.
+pub fn own_key(by: Maker) -> str needs { Stay } fails { Refused, std.sys.IoError } {
+    let kept = ""
+    for k in keys() { if !k.sealed.is_empty() && k.madeBy is .Some(m) && m.id == by.id { kept = unsealed(k.sealed) } }
+    if !kept.is_empty() { return kept }
+    let (made, value) = add_key("CLI (${by.email})", .Some(by.clone()))?
+    let sealed = seal(value)?
+    let held = hold_shared("keys.json")?
+    defer { release_shared(held) }
+    let all = keys_in(held.text)
+    for i in 0..all.len() { if all[i].id == made.id { all[i].sealed = sealed.clone() } }
+    put_shared(held, std.json.encode(all))?
+    value
 }
 
 /// Renames a key, or with no name takes it away.

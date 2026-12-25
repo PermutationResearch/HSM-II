@@ -869,7 +869,7 @@ await step("the operator sees and moves the sandboxes of every server", async ()
     `not all of them: ${all}`,
   );
   const counts = (await asked("GET", "/admin/sandboxes/running-counts")).json;
-  assert(counts.find((x) => x.teamID === team)?.runningSandboxCount === 3, JSON.stringify(counts));
+  assert(counts[team] === 3, JSON.stringify(counts));
   assert((await asked("GET", `/admin/sandboxes/${ids[0]}`)).status === 200, "not found");
   const where = async (id) => {
     for (const m of await members(n1)) {

@@ -169,7 +169,7 @@ priv fn login_page(status: u16, next: str, said: str) -> Reply {
     let form = if next.is_empty() { "" } else {
         "<form method=\"post\" action=\"/docs/api/cli\"><input type=\"hidden\" name=\"next\" value=\"${in_html(next)}\"><p><label>Email <input name=\"email\" type=\"email\" required></label></p><p><label>Password <input name=\"password\" type=\"password\" required></label></p><button>Sign in</button></form>"
     }
-    Reply { status, kind: "text/html; charset=utf-8", body: "<!doctype html><meta charset=\"utf-8\"><title>Sign in</title><link rel=\"stylesheet\" href=\"/page.css\"><h1>Sign in to microvm</h1><p>${in_html(said)}</p>$form" }
+    Reply { status, kind: "text/html; charset=utf-8", body: "<!doctype html><meta charset=\"utf-8\"><title>Sign in to the E2B CLI</title><link rel=\"stylesheet\" href=\"/page.css\"><h1>Sign in to the E2B CLI</h1><p>${in_html(said)}</p>$form" }
 }
 
 priv fn form_body(mut c: Conn) -> std.Map<str, str> needs { std.sys.Net, std.sys.Clock, Machine } fails { Wrong } {
@@ -218,17 +218,17 @@ priv fn encoded(text: str) -> str {
 /// `/docs/api/cli`: the form that a program sends the user's browser to.
 priv fn login_route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     if r.method == "GET" {
-        if r.param("state") == "success" { return login_page(200u16, "", "You are signed in as ${unescaped(r.param("email"))}. You can close this window.") }
+        if r.param("state") == "success" { return login_page(200u16, "", "The CLI is now signed in as ${unescaped(r.param("email"))}. You can close this window.") }
         let error = unescaped(r.param("error"))
         if !error.is_empty() { return login_page(200u16, "", error) }
         let next = unescaped(r.param("next"))
-        if !local_callback(next) { return login_page(400u16, "", "Start the sign-in from the program that wants it.") }
+        if !local_callback(next) { return login_page(400u16, "", "Start the sign-in from the CLI with e2b auth login.") }
         return login_page(200u16, next, "")
     }
     if r.method != "POST" { fail missing("there is no such address") }
     let form = form_body(mut c)?
     let next = form.get("next") ?? ""
-    if !local_callback(next) { return login_page(400u16, "", "That is not a program on this computer.") }
+    if !local_callback(next) { return login_page(400u16, "", "Invalid CLI callback.") }
     let mail = std.text.lower(form.get("email") ?? "")
     let password = form.get("password") ?? ""
     let found: Option<User> = .None
@@ -237,8 +237,8 @@ priv fn login_route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving
     let salt = match found { .Some(u) => u.salt.clone(), .None => "0000000000000000" }
     let hash = password_hash(password, salt)?
     let right = match found { .Some(u) => same(u.hash, hash), .None => false }
-    if !right { return login_page(401u16, next, "Wrong email or password.") }
-    let u = found ?? return login_page(401u16, next, "Wrong email or password.")
+    if !right { return login_page(401u16, next, "Invalid email or password.") }
+    let u = found ?? return login_page(401u16, next, "Invalid email or password.")
     let again = new_again(u.id)?
     let base = "${scheme(s, r.header("host"))}://${r.header("host")}"
     let mark = if std.text.contains(next, "?") { "&" } else { "?" }

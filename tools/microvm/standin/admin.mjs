@@ -163,6 +163,12 @@ await step("signing in, and what a token opens", async () => {
   const bearer = { Authorization: `Bearer ${got.get("accessToken")}` };
   const teams = await (await fetch(`${url}/teams`, { headers: bearer })).json();
   assert.equal(teams[0].teamID, process.env.TEAM_ID);
+  assert.equal(teams[0].isDefault, true);
+  // The key that comes with a team works, and is the same the next time.
+  const byKey = { "X-API-KEY": teams[0].apiKey };
+  assert.equal((await fetch(`${url}/sandboxes`, { headers: byKey })).status, 200);
+  const later = await (await fetch(`${url}/teams`, { headers: bearer })).json();
+  assert.equal(later[0].apiKey, teams[0].apiKey);
   // A key that a person makes has their name on it.
   const theirKey = await (
     await fetch(`${url}/api-keys`, {
@@ -248,16 +254,18 @@ await step("a second team has its own things, and only those", async () => {
   assert.equal((await into(other.sandboxId, user)).status, 401);
   await Secret.create("theirs", "v", theirs);
   assert.ok(!(await Secret.list().nextItems()).some((s) => s.name === "theirs"));
-  assert.equal((await api("GET", "/teams", team)).json[0].teamID, process.env.TEAM_ID);
+  // As vibemon: the list of teams is for a person who signed in, not for a key.
+  assert.equal((await api("GET", "/teams", team)).status, 401);
   // Keys are not looked after with a key of the team, as vibemon has it.
   assert.equal((await api("GET", "/api-keys", team)).status, 401);
   assert.equal((await api("POST", "/api-keys", team)).status, 401);
   const acting = { ...admin, "X-Team-ID": process.env.TEAM_ID };
-  assert.equal((await api("GET", "/api-keys", acting)).json.length, 1);
+  // Its own, and the one that `/teams` made for the person above.
+  assert.equal((await api("GET", "/api-keys", acting)).json.length, 2);
   assert.equal((await api("GET", "/admin/teams", admin)).json.length, 2);
   assert.equal((await api("GET", `/admin/sandboxes/${other.sandboxId}`, admin)).status, 200);
   const counts = (await api("GET", "/admin/sandboxes/running-counts", admin)).json;
-  assert.equal(counts.find((c) => c.teamID === process.env.TEAM_ID).runningSandboxCount, 1);
+  assert.equal(counts[process.env.TEAM_ID], 1);
   const all = (await api("GET", "/admin/sandboxes", admin)).json.map((s) => s.sandboxID);
   assert.ok(all.includes(other.sandboxId) && all.includes(box.sandboxId));
   assert.equal((await api("GET", "/admin/cluster", admin)).json.members.length, 1);
@@ -350,10 +358,10 @@ await step("teams and people, from the command line", async () => {
   assert.equal((await api("GET", "/sandboxes", key)).status, 200);
   cli("team", "limit", id, "vcpus=1", "hours=1");
   const big = await api("POST", "/sandboxes", key, { templateID: "base" });
-  assert.match(big.text, /at most 1 CPUs/);
+  assert.match(big.text, /Template requires 2 vCPUs, the team limit is 1/);
   cli("team", "limit", id, "vcpus=0", "memory=64");
   const hungry = await api("POST", "/sandboxes", key, { templateID: "base" });
-  assert.match(hungry.text, /at most 64 MB/);
+  assert.match(hungry.text, /Template requires \d+ MiB of memory, the team limit is 64 MiB/);
   cli("team", "limit", id, "memory=0");
   const long = await api("POST", "/sandboxes", key, { templateID: "base", timeout: 3601 });
   assert.match(long.text, /greater than 1 hours/);
@@ -412,7 +420,15 @@ await step("teams and people, from the command line", async () => {
   });
   const token = new URL(r.headers.get("location")).searchParams.get("accessToken");
   const bearer = { Authorization: `Bearer ${token}`, "X-Team-ID": id };
-  assert.equal((await api("GET", "/teams", bearer)).json[0].teamID, id);
+  // Every team the person is in, the first of them the default.
+  const joined = (await api("GET", "/teams", bearer)).json;
+  assert.deepEqual(
+    joined.map((t) => [t.teamID === id, t.isDefault]),
+    [
+      [false, true],
+      [true, false],
+    ],
+  );
   cli("user", "delete", "b@example.test");
   assert.equal((await api("GET", "/teams", bearer)).status, 401);
 
@@ -430,13 +446,15 @@ await step("teams and people, from the command line", async () => {
   // A team's template is its own until it is public.
   assert.equal((await api("POST", "/v3/templates", key, { name: "betas" })).status, 202);
   const other = { "X-API-KEY": cli("team", "key", cli("team", "create", "gamma"), "ci") };
-  assert.equal((await api("POST", "/v3/templates", other, { name: "betas" })).status, 400);
+  const taken = await api("POST", "/v3/templates", other, { name: "betas" });
+  assert.deepEqual([taken.status, taken.json.message], [409, "Alias 'betas' is already used"]);
   assert.equal((await api("GET", "/templates/betas", key)).status, 200);
   assert.equal((await api("GET", "/templates/betas")).status, 200);
   assert.equal((await api("GET", "/templates/betas", other)).status, 404);
   assert.equal((await api("DELETE", "/templates/betas", other)).status, 404);
   assert.equal((await api("PATCH", "/templates/betas", key, { public: true })).status, 200);
-  assert.equal((await api("GET", "/templates/betas", other)).status, 200);
+  // Public: known to others, and still not theirs to look after.
+  assert.equal((await api("GET", "/templates/betas", other)).status, 403);
 
   // Is a name free: 404 where it is, 403 where it is another team's.
   const alias = (name, who) => api("GET", `/templates/aliases/${name}`, who);
@@ -452,7 +470,10 @@ await step("teams and people, from the command line", async () => {
   );
   const named = await api("POST", "/v3/templates", key, { name: "no dots.here" });
   assert.equal(named.status, 400);
-  assert.equal(named.json.message, "invalid alias 'no dots.here': must match ^[a-z0-9-_]+$");
+  assert.equal(
+    named.json.message,
+    "Invalid name: invalid alias 'no dots.here': must match ^[a-z0-9-_]+$",
+  );
 
   // Tags, as vibemon takes and refuses them.
   const listed = async () =>
@@ -1080,7 +1101,7 @@ await step(
       await no(400, message, "POST", "/v3/templates", { name: "sized", ...size });
     }
     // Names: E2B's older clients add the client's; others are no name at all.
-    assert.equal((await detail(`${id}-local`)).sandboxID, id);
+    assert.equal((await detail(`${id}-6532622b`)).sandboxID, id);
     await no(400, "Invalid sandbox ID", "GET", "/sandboxes/no.name");
     // A lifetime may be set shorter or longer; refreshing only makes it longer.
     const at = `/sandboxes/${id}`;
@@ -1128,7 +1149,7 @@ await step(
     within(await left(id), 5, 16);
     // A key that was claimed: at once again, another request, and one that was lost.
     const keyed = (body) =>
-      api("POST", "/sandboxes", { ...user, "Idempotency-Key": "race1" }, body);
+      api("POST", "/v2/sandboxes", { ...user, "Idempotency-Key": "race1" }, body);
     const mine = [];
     for (const r of await Promise.all([keyed(base), keyed(base)])) {
       if (r.status === 201) mine.push(r.json.sandboxID);
@@ -1182,6 +1203,147 @@ await step(
   60_000,
 );
 
+await step(
+  "sandbox endpoints answer as vibemon's do",
+  async () => {
+    const no = async (status, message, method, path, headers = user, body) => {
+      const r = await api(method, path, headers, body);
+      assert.deepEqual(
+        [r.status, r.json?.message],
+        [status, message],
+        `${method} ${path}: ${r.text}`,
+      );
+    };
+    // Who asks.
+    await no(401, "authorization header is missing", "GET", "/sandboxes", {});
+    await no(
+      401,
+      'API key is malformed: expected the "e2b_" prefix, visit https://docs.e2b.dev/api-key for more information',
+      "GET",
+      "/sandboxes",
+      { "X-API-KEY": "nope" },
+    );
+    const invalid =
+      "Invalid API key, please visit https://docs.e2b.dev/api-key for more information.";
+    await no(401, `${invalid}\nInvalid API key format`, "GET", "/sandboxes", {
+      "X-API-KEY": "e2b_short",
+    });
+    await no(401, `${invalid}\nCannot get the team for the given API key`, "GET", "/sandboxes", {
+      "X-API-KEY": `e2b_${"0".repeat(40)}`,
+    });
+    await no(401, "Invalid or expired access token", "GET", "/sandboxes", {
+      Authorization: "Bearer x.y.z",
+    });
+    await no(401, "Invalid admin token", "GET", "/admin/sandboxes", { "X-Admin-Token": "x" });
+    await no(401, "authorization header is missing", "GET", "/nodes", {});
+    const bad = await api("POST", "/sandboxes", user, "{");
+    assert.ok(bad.status === 400 && bad.json.message.startsWith("validation error: "), bad.text);
+    // A sandbox as it is made, shown and listed.
+    const made = await api("POST", "/v2/sandboxes", user, {
+      templateID: "base",
+      metadata: { "a b": "c&d" },
+      network: { allowPublicTraffic: true, maskRequestHost: "localhost:${PORT}" },
+    });
+    assert.equal(made.status, 201, made.text);
+    const id = made.json.sandboxID;
+    assert.equal(made.json.clientID, "6532622b");
+    assert.ok(!("trafficAccessToken" in made.json), "a public one needs no traffic token");
+    const detail = (await api("GET", `/sandboxes/${id}-6532622b`)).json;
+    assert.equal(detail.sandboxID, id);
+    assert.equal(detail.allowInternetAccess, null);
+    assert.equal(detail.network.allowPublicTraffic, true);
+    assert.equal(detail.network.maskRequestHost, "localhost:${PORT}");
+    const left = (Date.parse(detail.endAt) - Date.now()) / 1000;
+    assert.ok(left > 280 && left <= 301, `${left}`);
+    // E2B's clients escape the filter twice; a list tells less than one sandbox does.
+    const twice = (text) => encodeURIComponent(encodeURIComponent(text));
+    const once = `${twice("a b")}=${twice("c&d")}`;
+    for (const path of ["/v2/sandboxes", "/sandboxes"]) {
+      const found = (await api("GET", `${path}?metadata=${encodeURIComponent(once)}`)).json;
+      assert.deepEqual(
+        found.map((s) => s.sandboxID),
+        [id],
+      );
+      for (const hidden of ["envdAccessToken", "network", "lifecycle", "domain", "teamID"])
+        assert.ok(!(hidden in found[0]), `${path} tells ${hidden}`);
+    }
+    await no(400, "Invalid metadata filter", "GET", "/v2/sandboxes?metadata=k%3D%25zz");
+    // The older list has the metadata filter alone.
+    const older = await api("GET", "/sandboxes?state=asleep&template=none");
+    assert.ok(
+      older.json.some((s) => s.sandboxID === id),
+      older.text,
+    );
+    await no(400, "limit must be an integer", "GET", "/v2/sandboxes?limit=ten");
+    await no(400, "Invalid startedAfter: expected RFC 3339", "GET", "/v2/sandboxes?startedAfter=x");
+    const at = `/sandboxes/${id}`;
+    await no(400, "start must be an integer", "GET", `${at}/metrics?start=x`);
+    await no(400, "end must be >= 0", "GET", `${at}/metrics?end=-1`);
+    await no(400, "limit must be an integer", "GET", `${at}/logs?limit=x`);
+    await no(400, "cursor must be >= 0", "GET", `/v2${at}/logs?cursor=-1`);
+    await no(400, "limit must be between 0 and 1000", "GET", `/v2${at}/logs?limit=1001`);
+    assert.deepEqual((await api("GET", `${at}/logs?limit=-1&start=-5`)).json.logs, []);
+    const many = Array.from({ length: 101 }, (_, i) => `s${i}`).join(",");
+    await no(
+      400,
+      "at most 100 sandbox IDs are allowed",
+      "GET",
+      `/sandboxes/metrics?sandbox_ids=${many}`,
+    );
+    // E2B's sizes of header rules.
+    const rules = (rules) => ({ templateID: "base", network: { rules } });
+    const domains = Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`d${i}.test`, []]));
+    await no(
+      400,
+      "network rules may target at most 10 domains",
+      "POST",
+      "/sandboxes",
+      user,
+      rules(domains),
+    );
+    await no(
+      400,
+      "at most 1 rule per domain is allowed (a.test)",
+      "POST",
+      "/sandboxes",
+      user,
+      rules({ "a.test": [{}, {}] }),
+    );
+    const headers = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`x-${i}`, "v"]));
+    await no(
+      400,
+      "a rule may set at most 20 headers",
+      "POST",
+      "/sandboxes",
+      user,
+      rules({ "a.test": [{ transform: { headers } }] }),
+    );
+    // A repeat gets the first answer, also once that sandbox has ended.
+    const key = { ...user, "Idempotency-Key": "again1" };
+    const first = await api("POST", "/v2/sandboxes", key, { templateID: "base" });
+    await api("DELETE", `/sandboxes/${first.json.sandboxID}`);
+    const second = await api("POST", "/v2/sandboxes", key, { templateID: "base" });
+    assert.deepEqual([second.status, second.json], [201, first.json]);
+    // The operator's view.
+    const listed = (await api("GET", `/admin/sandboxes?id=${id}`, admin)).json;
+    assert.deepEqual(
+      [listed.length, listed[0].teamID, listed[0].nodeID, listed[0].gpus],
+      [1, "local", "local", 0],
+    );
+    assert.deepEqual((await api("GET", `/admin/sandboxes/${id}`, admin)).json, {
+      sandboxID: id,
+      teamID: "local",
+      state: "running",
+    });
+    await no(404, "team 'nobody' not found", "POST", "/admin/teams/nobody/sandboxes/kill", admin);
+    await api("POST", `${at}/pause`, user, {});
+    const paused = (await api("GET", at)).json;
+    assert.ok(paused.state === "paused" && !("domain" in paused) && !("volumeMounts" in paused));
+    await api("DELETE", at);
+  },
+  90_000,
+);
+
 await step("what E2B refuses, is refused in its words", async () => {
   const no = async (status, message, method, path, headers = user, body) => {
     const r = await api(method, path, headers, body);
@@ -1230,14 +1392,14 @@ await step("what E2B refuses, is refused in its words", async () => {
   await no(400, "timeout is required", "POST", `${at}/timeout`, user, {});
   // A key stands for one request.
   const once = { ...user, "Idempotency-Key": "once1" };
-  const made = await api("POST", "/sandboxes", once, { templateID: "base" });
-  const again = await api("POST", "/sandboxes", once, { templateID: "base" });
+  const made = await api("POST", "/v2/sandboxes", once, { templateID: "base" });
+  const again = await api("POST", "/v2/sandboxes", once, { templateID: "base" });
   assert.equal(again.json.sandboxID, made.json.sandboxID, again.text);
   const reused = "Idempotency-Key was already used with a different request";
-  await no(409, reused, "POST", "/sandboxes", once, { templateID: "base", timeout: 99 });
+  await no(409, reused, "POST", "/v2/sandboxes", once, { templateID: "base", timeout: 99 });
   const shape = "Idempotency-Key must match ^[a-z0-9]{1,255}$";
   const bad = { ...user, "Idempotency-Key": "No-such" };
-  await no(400, shape, "POST", "/sandboxes", bad, { templateID: "base" });
+  await no(400, shape, "POST", "/v2/sandboxes", bad, { templateID: "base" });
   await no(400, "start must be >= 0", "GET", `${at}/metrics?start=-1`);
   await no(400, "start must not be after end", "GET", `${at}/metrics?start=5&end=4`);
   // A long range gives one sample of each stretch of it, the latest.
@@ -1372,7 +1534,7 @@ await step("build steps through the API run as vibemon runs them", async () => {
   const hash = "cd".repeat(32);
   const steps = [
     { type: "ENV", args: ["A", "x", "B", "$A-y"] },
-    { type: "ARG", args: ["C"] },
+    { type: "ARG", args: ["C", ""] },
     run('test "$B" = x-y && test -z "$C" && test "$(id -un)" = root'),
     run('test "$(id -un)" = nobody', "nobody"),
     // The user of one step does not stay for the next.
@@ -1394,7 +1556,7 @@ await step("build steps through the API run as vibemon runs them", async () => {
   await api("DELETE", "/templates/stepped");
   for (const [step, message] of [
     [{ type: "FETCH", args: ["x"] }, /command type FETCH is not implemented/],
-    [{ type: "ENV", args: ["A"] }, /ENV expects key\/value pairs, got 1 args/],
+    [{ type: "ENV", args: ["A"] }, /invalid step 1 \(ENV\): expected key\/value pairs/],
   ]) {
     const { json } = await api("POST", "/v3/templates", user, { name: "stepped" });
     const at = `/v2/templates/stepped/builds/${json.buildID}`;
@@ -1516,10 +1678,17 @@ await step("a deleted template leaves nothing, and old steps go", async () => {
   assert.equal((await api("DELETE", "/templates/swept")).status, 204);
   assert.equal(Number(left("builds")), before);
   const hash = "ab".repeat(32);
-  const file = () => api("GET", `/templates/swept/files/${hash}`);
+  const file = () => api("GET", `/templates/base/files/${hash}`);
   const sent = await file();
   assert.equal(sent.json.present, false);
-  await fetch(sent.json.url, { method: "PUT", body: "a file for a build" });
+  const put = (url, body) => fetch(url, { method: "PUT", body });
+  const plain = await put(sent.json.url, "a file for a build");
+  assert.equal((await plain.json()).message, "upload must be a tar or gzip-compressed tar archive");
+  const forged = await put(sent.json.url.replace(/expires=\d+/, "expires=1"), "x");
+  assert.equal(forged.status, 403);
+  assert.equal((await forged.json()).message, "invalid or expired upload signature");
+  // An empty tar is one.
+  assert.equal((await put(sent.json.url, new Uint8Array(1024))).status, 200);
   assert.equal((await file()).json.present, true);
   // No more than 48 steps are kept: those used last.
   const steps = `${process.env.MICROVM_HOME}/steps`;
@@ -2620,4 +2789,196 @@ await step("the server starts anew and finds its sandboxes", async () => {
   assert.equal((await api("GET", "/nodes", admin)).status, 401);
 });
 await box.kill();
+
+await step("template endpoints answer as vibemon's do", async () => {
+  const no = async (status, message, method, path, body, who = user) => {
+    const r = await api(method, path, who, body);
+    assert.deepEqual([r.status, r.json.message], [status, message], `${method} ${path}`);
+  };
+  const v3 = "/v3/templates";
+  await no(400, "Name is required", "POST", v3, {});
+  await no(400, "Name must be at most 128 characters", "POST", v3, { name: "a".repeat(129) });
+  const elsewhere = "Namespace 'nobody' does not match the team namespace 'local'";
+  await no(400, elsewhere, "POST", v3, { name: "nobody/shape" });
+  const barred = "You are not allowed to access this team";
+  await no(403, barred, "POST", v3, { name: "shape", teamID: "nobody" });
+  await no(403, barred, "GET", "/templates?teamID=nobody");
+  const made = await api("POST", v3, user, { name: "shape:v2", tags: ["V3"] });
+  assert.equal(made.status, 202);
+  const { buildID, ...rest } = made.json;
+  assert.deepEqual(rest, {
+    templateID: "shape",
+    public: false,
+    names: ["local/shape"],
+    tags: ["v2", "v3"],
+    aliases: ["shape"],
+  });
+  const plain = await api("POST", v3, user, { name: "local/shape" });
+  assert.deepEqual(plain.json.tags, ["default"]);
+  const at = `/templates/shape/builds/${buildID}`;
+  const start = `/v2${at}`;
+  const neither = "must specify either fromImage or fromTemplate";
+  await no(400, neither, "POST", start, {});
+  const both = "cannot specify both fromImage and fromTemplate";
+  await no(400, both, "POST", start, { fromImage: "base", fromTemplate: "base" });
+  await no(404, "build 'gone' not found", "POST", "/v2/templates/shape/builds/gone", {
+    fromImage: "base",
+  });
+  const hash = "0".repeat(64);
+  for (const [steps, message] of [
+    [[{ type: "HEALTHCHECK" }], "command type HEALTHCHECK is not implemented"],
+    [[{ type: "env", args: ["K"] }], "invalid step 1 (env): expected key/value pairs"],
+    [[{ type: "RUN" }], "invalid step 1 (RUN): expected [command, user?]"],
+    [[{ type: "COPY", args: ["a", "/b"] }], "invalid step 1 (COPY): filesHash is required"],
+    [
+      [{ type: "COPY", args: ["a", "/b", "", "999"], filesHash: hash }],
+      "invalid step 1 (COPY): invalid mode '999'",
+    ],
+    [
+      [{ type: "ADD", args: ["a", "/b"], filesHash: hash }],
+      `files for step 1 (${hash}) were not uploaded`,
+    ],
+  ]) {
+    await no(400, message, "POST", start, { fromImage: "base", steps });
+  }
+  await no(400, "template 'none-such' not found", "POST", start, { fromTemplate: "none-such" });
+  // One that waits has no lines.
+  const waiting = await api("GET", `${at}/status`);
+  assert.deepEqual(waiting.json, {
+    logs: [],
+    logEntries: [],
+    templateID: "shape",
+    buildID,
+    status: "waiting",
+  });
+  for (const [query, message] of [
+    ["status?logsOffset=-1", "logsOffset must not be negative"],
+    ["status?limit=101", "limit must be between 0 and 100"],
+    ["status?level=loud", "invalid log level 'loud'"],
+    ["logs?cursor=-1", "cursor must not be negative"],
+    ["logs?direction=up", "invalid direction 'up'"],
+    ["logs?source=old", "invalid source 'old'"],
+  ]) {
+    await no(400, message, "GET", `${at}/${query}`);
+  }
+  await no(400, "Invalid files hash", "GET", "/templates/shape/files/abc");
+  await no(404, "template 'none-such' not found", "GET", `/templates/none-such/files/${hash}`);
+  // The list, whole and in parts.
+  const all = (await api("GET", "/templates")).json;
+  const one = all.find((t) => t.templateID === "shape");
+  assert.deepEqual([one.names, one.aliases, one.createdBy], [["local/shape"], ["shape"], null]);
+  assert.deepEqual([one.lastSpawnedAt, one.buildStatus, one.buildCount], [null, "waiting", 2]);
+  assert.ok(!("builds" in one));
+  const first = await api("GET", "/v2/templates?limit=1");
+  assert.equal(first.json.length, 1);
+  const token = first.headers.get("x-next-token");
+  const second = await api("GET", `/v2/templates?limit=1&nextToken=${token}`);
+  assert.notEqual(second.json[0].templateID, first.json[0].templateID);
+  await no(400, "limit must be between 1 and 100", "GET", "/v2/templates?limit=0");
+  await no(400, "Invalid next token", "GET", "/v2/templates?nextToken=%25");
+  const detail = await api("GET", "/templates/shape?limit=1");
+  assert.equal(detail.json.builds.length, 1);
+  assert.ok(detail.headers.get("x-next-token"));
+  assert.ok("diskSizeMB" in detail.json.builds[0] && !("finishedAt" in detail.json.builds[0]));
+  const v1 = await api("PATCH", "/templates/shape", user, { public: true });
+  assert.deepEqual([v1.status, v1.text], [200, ""]);
+  const v2 = await api("PATCH", "/v2/templates/shape", user, { public: false });
+  assert.deepEqual(v2.json, { names: ["local/shape"] });
+  assert.equal((await api("DELETE", "/templates/shape")).status, 204);
+});
+await step("a volume's files, as vibemon keeps them", async () => {
+  await api("POST", "/volumes", user, { name: "files" });
+  const taken = await api("POST", "/volumes", user, { name: "files" });
+  const exists = "Volume with name 'files' already exists";
+  assert.deepEqual([taken.status, taken.json.message], [409, exists]);
+  const gone = await api("GET", "/volumes/gone", user);
+  assert.deepEqual([gone.status, gone.json.message], [404, "Volume 'gone' not found"]);
+  const { token } = (await api("GET", "/volumes/files", user)).json;
+  const call = async (method, op, query, body) => {
+    const r = await fetch(`${url}/volumecontent/files/${op}?${query}`, {
+      method,
+      body,
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const text = await r.text();
+    return [r.status, text.startsWith("{") || text.startsWith("[") ? JSON.parse(text) : text];
+  };
+  const refused = async (method, op, query, status, code, message, body) =>
+    assert.deepEqual(await call(method, op, query, body), [status, { code, message }]);
+  // The folders above a file are made, and a file that is there stays.
+  assert.equal((await call("PUT", "file", "path=/a/b.txt", "one"))[0], 201);
+  const there = "path /a/b.txt already exists";
+  await refused("PUT", "file", "path=/a/b.txt", 409, "conflict", there, "two");
+  assert.equal((await call("PUT", "file", "path=/a/b.txt&force=true&mode=384", "two"))[0], 201);
+  assert.deepEqual(await call("GET", "file", "path=a/b.txt"), [200, "two"]);
+  assert.equal((await call("GET", "path", "path=/a/b.txt"))[1].mode, 384);
+  const owned = await call("PATCH", "path", "path=/a/b.txt", '{"uid":1234,"gid":1235}');
+  assert.deepEqual([owned[1].uid, owned[1].gid], [1234, 1235]);
+  await refused("GET", "file", "path=/none", 404, "not_found", "path /none not found");
+  await refused("GET", "file", "path=/a", 400, "invalid", "/a is not a file");
+  await refused("GET", "dir", "path=/a/b.txt", 400, "invalid", "/a/b.txt is not a directory");
+  await refused("GET", "dir", "", 400, "invalid", "missing path");
+  await refused("GET", "what", "path=/", 404, "not_found", "unknown operation 'what'");
+  await refused("POST", "file", "path=/x", 405, "invalid", "POST file is not supported");
+  await refused("DELETE", "path", "path=/", 400, "invalid", "cannot delete the volume root");
+  assert.equal((await call("DELETE", "path", "path=/a"))[0], 204);
+  await refused("GET", "path", "path=/a", 404, "not_found", "path /a not found");
+  assert.equal((await api("DELETE", "/volumes/files", user)).status, 204);
+});
+await step("secrets, keys, events and webhooks, as vibemon answers them", async () => {
+  const no = async (status, message, method, path, body, who = user) => {
+    const r = await api(method, path, who, body);
+    assert.deepEqual([r.status, r.json.message], [status, message], `${method} ${path}`);
+  };
+  for (const name of ["first-one", "second-one"]) {
+    await api("POST", "/secrets", user, { name, value: "v" });
+  }
+  const page = await api("GET", "/secrets?limit=1");
+  assert.equal(page.json[0].name, "second-one");
+  const rest = await api("GET", `/secrets?nextToken=${page.headers.get("x-next-token")}`);
+  assert.equal(rest.json[0].name, "first-one");
+  await no(400, "limit must be between 1 and 100", "GET", "/secrets?limit=101");
+  const missing = "authorization header is missing";
+  await no(
+    401,
+    missing,
+    "POST",
+    "/api-keys",
+    { name: "by-admin" },
+    {
+      "X-Admin-Token": "given-for-this-test-only",
+      "X-Team-ID": "local",
+    },
+  );
+  await no(400, "offset must be a non-negative integer", "GET", "/events/sandboxes?offset=-1");
+  const killed = "sandbox.lifecycle.killed";
+  const some = await api("GET", `/events/sandboxes?types[]=${killed}&limit=3`);
+  assert.ok(some.json.length > 0 && some.json.every((e) => e.type === killed), some.text);
+  const hook = { name: "h", events: [killed], signatureSecret: "s" };
+  const at = "/events/webhooks";
+  await no(400, "url must be an absolute URL", "POST", at, { ...hook, url: "nowhere" });
+  await no(400, "url must be an http or https URL", "POST", at, { ...hook, url: "ftp://a/b" });
+});
+await step("signing in, access tokens and nodes, in vibemon's words", async () => {
+  const gone = await api("POST", "/access-tokens", {}, { name: "old" });
+  assert.equal(gone.status, 410);
+  assert.match(gone.json.message, /^E2B_ACCESS_TOKEN is deprecated/);
+  const page = await fetch(`${url}/docs/api/cli?next=https%3A%2F%2Felsewhere`);
+  assert.equal(page.status, 400);
+  assert.match(await page.text(), /Start the sign-in from the CLI with e2b auth login/);
+  const own = { "X-Admin-Token": "given-for-this-test-only" };
+  const [node] = (await api("GET", "/nodes", own)).json;
+  assert.equal(node.id, "local");
+  assert.ok(node.metrics.memoryTotalBytes > 0 && node.metrics.cpuCount > 0);
+  assert.ok(node.maxSandboxes > 0 && node.machineInfo.cpuArchitecture);
+  const no = async (status, message, path, body) => {
+    const r = await api("POST", path, own, body);
+    assert.deepEqual([r.status, r.json.message], [status, message], path);
+  };
+  await no(404, "node 'n9' not found", "/nodes/n9", { status: "ready" });
+  await no(400, "status is required", "/nodes/local", {});
+  const standby = "node status 'standby' cannot be set by an operator";
+  await no(400, standby, "/nodes/local", { status: "standby" });
+  await no(400, "invalid node status 'resting'", "/nodes/local", { status: "resting" });
+});
 done();

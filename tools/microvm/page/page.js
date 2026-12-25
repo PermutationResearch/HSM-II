@@ -241,7 +241,7 @@ async function showTeams() {
   $("teams").replaceChildren(
     ...teams.map((t) => {
       const id = t.teamID;
-      const running = counts.find((c) => c.teamID === id)?.runningSandboxCount ?? 0;
+      const running = counts[id] ?? 0;
       const item = make("li", `${t.name}: ${running} running `);
       const act = (text, question, run) =>
         item.append(

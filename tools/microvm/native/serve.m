@@ -63,7 +63,7 @@ static int above(char *path, const char **name) {
 int32_t mv_open(const uint8_t *path, size_t n, int32_t write) {
   char a[PATH_MAX];
   if (!text_of(a, path, n)) return -EINVAL;
-  int fd = write ? open(a, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW_ANY | O_CLOEXEC, 0644) : open(a, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC);
+  int fd = write ? open(a, O_WRONLY | O_CREAT | (write == 2 ? O_EXCL : O_TRUNC) | O_NOFOLLOW_ANY | O_CLOEXEC, 0644) : open(a, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC);
   if (fd < 0) return -errno;
   struct stat s;
   if (fstat(fd, &s) || !S_ISREG(s.st_mode)) { close(fd); return -EISDIR; }
@@ -97,6 +97,7 @@ int32_t mv_change(int32_t what, const uint8_t *path, size_t n, uint64_t mode) {
   if (what == 0) bad = mkdirat(dir, name, mode & 0777) ? errno : 0;
   else if (what == 1) bad = remove_at(dir, name, 0);
   else if (what == 2) bad = fchmodat(dir, name, mode & 0777, AT_SYMLINK_NOFOLLOW) ? errno : 0;
+  else if (what == 3) bad = fchownat(dir, name, (uid_t)(mode >> 32), (gid_t)(uint32_t)mode, AT_SYMLINK_NOFOLLOW) ? errno : 0;
   close(dir);
   return bad;
 }

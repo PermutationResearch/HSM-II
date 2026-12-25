@@ -27,9 +27,9 @@ priv fn level_rank(level: str) -> u64 {
 
 /// A number of the query, zero or more; `fallback` when it is not said.
 priv fn count_param(r: Request, name: str, fallback: u64) -> u64 fails { Wrong } {
-    let said = r.param(name)
-    if said.is_empty() { return fallback }
-    std.num.parse_u64(said) ?? fail wrong("$name must be >= 0")
+    let n = query_int(r, name)? ?? return fallback
+    if n < 0i64 { fail wrong("$name must be >= 0") }
+    n.to_u64()
 }
 
 priv fn logs_reply(id: str, r: Request) -> Reply needs { Stay } fails { Wrong, Refused } {
@@ -37,11 +37,14 @@ priv fn logs_reply(id: str, r: Request) -> Reply needs { Stay } fails { Wrong, R
     let search = r.param("search")
     let new = r.path.starts_with("/v2/")
     // From the time `cursor` names, or `start` of the older address, in ms.
-    let cursor = count_param(r, if new { "cursor" } else { "start" }, 0u64)?
-    let most = count_param(r, "limit", 1000u64)?
+    // The older address takes a negative start for none, and no lines for a
+    // negative limit.
+    let cursor = if new { count_param(r, "cursor", 0u64)? } else { std.num.max(query_int(r, "start")? ?? 0i64, 0i64).to_u64() }
+    let asked = query_int(r, "limit")? ?? 1000i64
+    if new && (asked < 0i64 || asked > 1000i64) { fail wrong("limit must be between 0 and 1000") }
+    let most = std.num.max(asked, 0i64).to_u64()
     let backward = new && match r.param("direction") { "" => true, "backward" => true, "forward" => false, other => fail wrong("Invalid direction: $other") }
     if new {
-        if most > 1000u64 { fail wrong("limit must be between 0 and 1000") }
         if !level.is_empty() && level != "debug" && level != "info" && level != "warn" && level != "error" { fail wrong("Invalid level: $level") }
         if search.len() > 256u64 { fail wrong("search must be at most 256 characters") }
     }
@@ -71,8 +74,13 @@ priv fn event_route(mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Ser
     let all = events_of(seg.get(2u64) ?? "")
     if r.param("orderAsc") != "true" { all.reverse() }
     let types: Vec<str> = []
-    for p in std.text.split(r.query, "&") { if p.starts_with("types=") { for t in std.text.split(unescaped(p[6..p.len()].clone()), ",") { types.push(t.clone()) } } }
-    let skip = count_param(r, "offset", 0u64)?
+    for name in ["types", "types[]"] {
+        for given in r.params(name) {
+            for t in std.text.split(given, ",") { if !std.text.trim(t).is_empty() { types.push(std.text.trim(t).clone()) } }
+        }
+    }
+    let said = r.param("offset")
+    let skip = if said.is_empty() { 0u64 } else { std.num.parse_u64(said) ?? fail wrong("offset must be a non-negative integer") }
     let most = count_param(r, "limit", 10u64)?
     if most < 1u64 || most > 100u64 { fail wrong("limit must be between 1 and 100") }
     let order = r.param("orderAsc")
@@ -100,6 +108,9 @@ priv fn hook_shown(h: Hook) -> HookShown { HookShown { id: h.id.clone(), teamId:
 priv fn check_hook(h: Hook) fails { Wrong } {
     let name = std.text.trim(h.name)
     if name.is_empty() || name.len() > 255u64 { fail wrong("name must be 1-255 characters") }
+    let at = std.text.lower(std.text.trim(h.url))
+    if !std.text.contains(at, "://") { fail wrong("url must be an absolute URL") }
+    if !(at.starts_with("http://") || at.starts_with("https://")) { fail wrong("url must be an http or https URL") }
     if h.url.len() > 2048u64 { fail wrong("url must be at most 2048 characters") }
     if h.events.is_empty() { fail wrong("events must not be empty") }
     let known = ["sandbox.lifecycle.created", "sandbox.lifecycle.killed", "sandbox.lifecycle.updated", "sandbox.lifecycle.paused", "sandbox.lifecycle.resumed", "sandbox.lifecycle.checkpointed"]
@@ -162,7 +173,7 @@ priv fn team_id(text: str) -> str needs { Stay } fails { Wrong } {
     for t in teams() { if t.id == text { return text.clone() } }
     // A node has no list: the member that asks has checked that there is one.
     if is_node() && good_name(text) { return text.clone() }
-    fail missing("there is no team $text")
+    fail missing("team '$text' not found")
 }
 
 @derive(std.Json)
@@ -177,9 +188,25 @@ priv fn running_count() -> u64 needs { Stay } {
     n
 }
 
-/// The teams that the asker may see: its own.
-priv fn teams_reply() -> Reply needs { Stay } {
-    let all: Vec<TeamShown> = [team_shown(current_team())]
+/// The teams of the person who is signed in, each with a key to use it; the
+/// first is the default.
+priv fn teams_reply(s: Server, r: Request) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let bearer = r.header("authorization")
+    if !bearer.starts_with("Bearer ") { fail Wrong { status: 401u16, why: "authorization header is missing" } }
+    let u = user_of_token(s.key, bearer[7..bearer.len()].clone()) ?? fail Wrong { status: 401u16, why: "Invalid or expired access token" }
+    let by = Maker { id: u.id.clone(), email: u.email.clone() }
+    let all: Vec<TeamShown> = []
+    let there = team_ids()
+    for i in 0..u.teams.len() {
+        let id = u.teams[i].clone()
+        if !there.contains(id) { continue }
+        enter(id)
+        let shown = team_shown(id)
+        shown.apiKey = own_key(by)?
+        shown.isDefault = all.is_empty()
+        all.push(shown)
+    }
+    enter("")
     json_reply(200u16, all)
 }
 
@@ -239,7 +266,6 @@ priv fn seconds_param(r: Request, name: str, fallback: i64) -> i64 fails { Wrong
 priv fn team_route(r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong } {
     let own = if current_team().is_empty() { "local" } else { current_team() }
     if r.method != "GET" { fail missing("there is no such address") }
-    if seg.len() == 1 { return teams_reply() }
     let rest = seg.len() == 3 || seg.len() == 4 && seg[3] == "max"
     if !rest || seg[2] != "metrics" { fail missing("there is no such address") }
     if seg[1] != own { fail Wrong { status: 403u16, why: "You don't have access to the metrics of team '${seg[1]}'" } }
@@ -310,7 +336,20 @@ priv struct Killed { killedCount: u64, failedCount: u64 }
 priv struct Cancelled { cancelledCount: u64, failedCount: u64 }
 
 @derive(std.Json)
-priv struct Counts { teamID: str = "local", runningSandboxCount: u64 }
+priv struct Owned { sandboxID: str, teamID: str, state: str }
+
+/// Running sandboxes by team; a team with none is not named.
+priv fn running_counts() -> std.Map<str, u64> needs { Serving } {
+    let out: std.Map<str, u64> = std.Map.new()
+    let was = current_team()
+    for team in team_ids() {
+        enter(team)
+        let n = running_count()
+        if n > 0u64 { out.insert(team_of(team).id.clone(), n) }
+    }
+    enter(was)
+    out
+}
 
 /// Ends every build that is still going.
 priv fn cancel_builds() -> Cancelled needs { Stay } fails { Refused, std.sys.IoError } {
@@ -348,9 +387,20 @@ priv fn stop_group(pid: u64) -> bool needs { std.sys.Process } {
 /// Every team's sandboxes, or how many each has running.
 priv fn every_team(s: Server, r: Request) -> Vec<Detail> needs { Serving } fails { Wrong } {
     let out: Vec<Detail> = []
+    let only = r.param("team")
+    let one = r.param("id")
     for team in team_ids() {
         enter(team)
-        for d in sandboxes(s, r)? { out.push(d.clone()) }
+        let t = team_of(team)
+        if !only.is_empty() && only != t.id { continue }
+        for d in sandboxes(s, r)? {
+            if !one.is_empty() && one != d.sandboxID { continue }
+            let owned = d.clone()
+            owned.teamID = t.id.clone()
+            owned.teamName = t.name.clone()
+            owned.nodeID = if s.node_id.is_empty() { "local" } else { s.node_id.clone() }
+            out.push(owned)
+        }
     }
     enter("")
     out
@@ -366,17 +416,11 @@ priv fn admin_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply 
     }
     if get && what == "sandboxes" {
         if seg.len() == 2 { let all = every_team(s, r)?; return sandbox_page(s, r, mut all, 500u64, 1000u64)? }
-        if seg[2] == "running-counts" {
-            let all: Vec<Counts> = []
-            for team in team_ids() {
-                enter(team)
-                all.push(Counts { teamID: team_of(team).id, runningSandboxCount: running_count() })
-            }
-            return json_reply(200u16, all)
-        }
+        if seg[2] == "running-counts" { return json_reply(200u16, running_counts()) }
         let _ = named(machines(), seg[2])?
         enter_team_of(seg[2])?
-        return json_reply(200u16, detail_of(s, found(seg[2])?))
+        let l = found(seg[2])?
+        return json_reply(200u16, Owned { sandboxID: l.name.clone(), teamID: team_of(current_team()).id, state: if l.state == "running" { "running" } else { "paused" } })
     }
     if what == "teams" && seg.len() >= 3 {
         let team = team_id(seg[2])?
@@ -419,21 +463,57 @@ priv fn admin_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply 
 @derive(std.Json)
 priv struct Cluster { members: Vec<Node>, history: Vec<str> = [] }
 
-/// This Mac, as the one node there is. A draining one starts no new sandbox.
 @derive(std.Json)
-priv struct Node { nodeID: str = "local", id: str = "local", clusterID: str = "local", status: str, sandboxCount: u64, version: str = "0.2.0" }
+priv struct MachineInfo { cpuFamily: str, cpuModel: str, cpuModelName: str, cpuArchitecture: str }
+
+@derive(std.Json)
+priv struct NodeMetrics {
+    allocatedCPU: u64, cpuPercent: u64 = 0u64, cpuCount: u64, allocatedMemoryBytes: u64, memoryUsedBytes: u64, memoryTotalBytes: u64
+    hugePagesTotal: u64 = 0u64, hugePagesUsed: u64 = 0u64, hugePagesReserved: u64 = 0u64, hugePageSizeBytes: u64 = 0u64, disks: Vec<str> = []
+}
+
+/// A node as E2B writes one. This Mac is the one node there is where there is no
+/// cluster; a draining one starts no new sandbox.
+@derive(std.Json)
+priv struct Node {
+    nodeID: str, id: str, serviceInstanceID: str, clusterID: str, version: str = "0.2.0", commit: str = "0.2.0"
+    machineInfo: MachineInfo, status: str, statusChangedAt: str, sandboxCount: u64, maxSandboxes: u64, outstandingWork: u64
+    metrics: NodeMetrics
+    createSuccesses: u64 = 0u64, createFails: u64 = 0u64, sandboxStartingCount: u64 = 0u64
+}
 
 @derive(std.Json)
 priv struct NodeAsk { status: str = "" }
 
 priv fn draining() -> str needs { std.sys.Env } { std.path.join(main_home(), "draining") }
 
+priv fn node_of(id: str, cluster: str, status: str, sandboxes: u64, arch: str, cpus: u64, memory_mb: u64, vcpus_used: u64, memory_used_mb: u64) -> Node needs { std.sys.Clock } {
+    let used = memory_used_mb * 1_048_576u64
+    Node {
+        nodeID: id.clone(), id: id.clone(), serviceInstanceID: id.clone(), clusterID: cluster.clone(),
+        machineInfo: MachineInfo { cpuFamily: arch.clone(), cpuModel: arch.clone(), cpuModelName: arch.clone(), cpuArchitecture: arch.clone() },
+        status: status.clone(), statusChangedAt: time_text(), sandboxCount: sandboxes,
+        // vibemon's: twice the memory, at 512 MiB a sandbox.
+        maxSandboxes: memory_mb * 2u64 / 512u64, outstandingWork: sandboxes,
+        metrics: NodeMetrics { allocatedCPU: vcpus_used, cpuCount: cpus, allocatedMemoryBytes: used, memoryUsedBytes: used, memoryTotalBytes: memory_mb * 1_048_576u64 },
+    }
+}
+
 priv fn node() -> Node needs { Serving } {
     let n = 0u64
     let was = current_team()
     for team in team_ids() { enter(team); n += running_count() }
     enter(was)
-    Node { status: if there(draining()) { "draining" } else { "ready" }, sandboxCount: n }
+    let arch = if std.os.host_cpu() is .Aarch64 { "aarch64" } else { "x86_64" }
+    node_of("local", "local", if there(draining()) { "draining" } else { "ready" }, n, arch, host_cpus(), host_memory_mb(), 0u64, 0u64)
+}
+
+/// The status that an operator may set, refused in vibemon's words.
+priv fn node_status_asked(said: str) -> str fails { Wrong } {
+    if said.is_empty() { fail wrong("status is required") }
+    if said == "connecting" || said == "standby" || said == "shutting_down" { fail wrong("node status '$said' cannot be set by an operator") }
+    if said != "ready" && said != "draining" && said != "unhealthy" { fail wrong("invalid node status '$said'") }
+    said.clone()
 }
 
 priv fn node_route(mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
@@ -441,12 +521,12 @@ priv fn node_route(mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serv
         let all: Vec<Node> = [node()]
         return json_reply(200u16, all)
     }
-    if seg.len() != 2u64 || seg[1] != "local" { fail missing("there is no such node") }
+    if seg.len() != 2u64 { fail missing("there is no such address") }
+    if seg[1] != "local" { fail missing("node '${seg[1]}' not found") }
     if r.method == "GET" { return json_reply(200u16, node()) }
     if r.method != "POST" { fail missing("there is no such address") }
     let ask: NodeAsk = read_json(mut c)?
-    if ask.status == "draining" { std.sys.Fs.write_atomic(draining(), [])? } else if ask.status == "ready" {
-        if there(draining()) { std.sys.Fs.remove(draining())? }
-    } else { fail wrong("status is ready or draining") }
+    let status = node_status_asked(ask.status)?
+    if status != "ready" { std.sys.Fs.write_atomic(draining(), [])? } else if there(draining()) { std.sys.Fs.remove(draining())? }
     empty_reply(204u16)
 }

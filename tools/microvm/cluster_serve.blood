@@ -577,9 +577,6 @@ priv struct KillCount {
     @std.Json(omit_empty: true) missing: Vec<str> = []
 }
 
-@derive(std.Json)
-priv struct RunningCount { teamID: str, runningSandboxCount: u64 }
-
 /// What one member answered.
 priv struct PeerSaid { id: str, text: str }
 
@@ -655,19 +652,12 @@ priv fn cluster_admin(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Opti
         return .Some(named_missing(sandbox_page(s, r, mut all, 500u64, 1000u64)?, others.missing))
     }
     if get && what == "sandboxes" && seg.len() == 3u64 && seg[2] == "running-counts" {
-        let sum: std.Map<str, u64> = std.Map.new()
-        for d in every_team(s, r)? { if d.state == "running" { sum.insert(d.clientID.clone(), 0u64) } }
-        let mine: Vec<RunningCount> = []
-        for team in team_ids() {
-            enter(team)
-            mine.push(RunningCount { teamID: team_of(team).id, runningSandboxCount: running_count() })
-        }
-        enter("")
+        let mine = running_counts()
         let others = ask_all(s, "GET", "/admin/sandboxes/running-counts")?
         for o in others.said {
-            let made = try std.json.decode<Vec<RunningCount>>(o.text)
+            let made = try std.json.decode<std.Map<str, u64>>(o.text)
             match made {
-                .Ok(theirs) => for t in theirs { for i in 0..mine.len() { if mine[i].teamID == t.teamID { mine[i].runningSandboxCount += t.runningSandboxCount } } },
+                .Ok(theirs) => for team in theirs.keys_view() { mine.insert(team.clone(), (mine.get_cloned(team) ?? 0u64) + (theirs.get_cloned(team) ?? 0u64)) },
                 .Err(_) => others.missing.push(o.id.clone()),
             }
         }
@@ -720,19 +710,25 @@ priv fn move_sandbox(s: Server, id: str, wanted: str) needs { Serving } fails { 
 
 // Nodes ------------------------------------------------------------------------------
 
+/// A member as E2B writes a node, with what the cluster knows of it beside.
 @derive(std.Json)
 priv struct ClusterNode {
-    nodeID: str, id: str, clusterID: str, status: str, sandboxCount: u64, version: str
+    nodeID: str, id: str, serviceInstanceID: str, clusterID: str, version: str, commit: str
+    machineInfo: MachineInfo, status: str, statusChangedAt: str, sandboxCount: u64, maxSandboxes: u64, outstandingWork: u64
+    metrics: NodeMetrics
+    createSuccesses: u64 = 0u64, createFails: u64 = 0u64, sandboxStartingCount: u64 = 0u64
     role: str, arch: str, cpuCount: u64, memoryMB: u64, addresses: Vec<str>, leader: bool
     @std.Json(omit_empty: true) sandboxes: Option<Vec<str>> = .None
 }
 
 priv fn cluster_node(st: Answer, m: Member) -> ClusterNode needs { Stay } fails { Wrong } {
+    // Without a majority the store cannot be read; what members say still can.
+    let n = node_of(m.id, st.cluster, status_word(m, if st.leader.is_empty() { "" } else { set_status(m.id)? }), m.sandboxes, m.arch, m.cpus, m.memory_mb, m.vcpus_used, m.memory_used)
     ClusterNode {
-        nodeID: m.id.clone(), id: m.id.clone(), clusterID: st.cluster.clone(), // Without a majority the store cannot be read; what members say still can.
-        status: status_word(m, if st.leader.is_empty() { "" } else { set_status(m.id)? }),
-        sandboxCount: m.sandboxes, version: "0.2.0", role: m.role.clone(), arch: m.arch.clone(), cpuCount: m.cpus,
-        memoryMB: m.memory_mb, addresses: m.addrs.clone(), leader: st.leader == m.id,
+        nodeID: n.nodeID.clone(), id: n.id.clone(), serviceInstanceID: n.serviceInstanceID.clone(), clusterID: n.clusterID.clone(), version: n.version.clone(), commit: n.commit.clone(),
+        machineInfo: n.machineInfo.clone(), status: n.status.clone(), statusChangedAt: n.statusChangedAt.clone(), sandboxCount: n.sandboxCount,
+        maxSandboxes: n.maxSandboxes, outstandingWork: n.outstandingWork, metrics: n.metrics.clone(),
+        role: m.role.clone(), arch: m.arch.clone(), cpuCount: m.cpus, memoryMB: m.memory_mb, addresses: m.addrs.clone(), leader: st.leader == m.id,
     }
 }
 
@@ -748,7 +744,7 @@ priv fn cluster_nodes(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Repl
     }
     if seg.len() != 2 { fail missing("there is no such address") }
     let id = if seg[1] == "local" { s.node_id.clone() } else { seg[1].clone() }
-    let m = member_named(st, id) ?? fail missing("there is no node $id")
+    let m = member_named(st, id) ?? fail missing("node '$id' not found")
     if r.method == "GET" {
         let n = cluster_node(st, m)?
         let all = store(Cmd { op: "list", key: "sbx/" })?
@@ -759,11 +755,8 @@ priv fn cluster_nodes(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Repl
     }
     if r.method != "POST" { fail missing("there is no such address") }
     let ask: StatusChange = read_json(mut c)?
-    match ask.status {
-        "ready" => store_del("node/$id/status")?,
-        "draining" | "unhealthy" => store_set("node/$id/status", ask.status, 0u64)?,
-        _ => fail wrong("status is ready, draining or unhealthy"),
-    }
+    let status = node_status_asked(ask.status)?
+    if status == "ready" { store_del("node/$id/status")? } else { store_set("node/$id/status", status, 0u64)? }
     empty_reply(204u16)
 }
 
@@ -1177,7 +1170,7 @@ pub fn cluster_upkeep(s: Server) needs { Serving } {
 
 
 @derive(std.Json)
-priv struct Seen { sandboxID: str, state: str, templateID: str, clientID: str = "local" }
+priv struct Seen { sandboxID: str, state: str, templateID: str, teamID: str = "" }
 
 @derive(std.Json)
 priv struct InUse { why: str = "" }
@@ -1258,7 +1251,7 @@ pub fn list_everywhere(json: bool, state: Option<str>) needs { Stay, std.sys.Std
         all = kept
     }
     if json { std.sys.Stdio.write_out("${std.json.encode(all)}\n")? } else {
-        for s in all { std.sys.Stdio.write_out("${s.sandboxID}  ${s.state}  ${s.templateID}  team ${s.clientID}\n")? }
+        for s in all { std.sys.Stdio.write_out("${s.sandboxID}  ${s.state}  ${s.templateID}  team ${s.teamID}\n")? }
     }
     if !missing.is_empty() { std.sys.Stdio.eprintln("this list is short: these servers did not answer: ${std.text.join(missing, ", ")}") }
 }

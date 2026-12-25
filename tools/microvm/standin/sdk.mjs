@@ -467,7 +467,8 @@ await step("network rules, a change of them, and a secret added on the way out",
     await ruled.updateNetwork({});
     assert.equal(await status(ruled, "https://example.org"), "200 200");
     await ruled.updateNetwork({ denyOut: ["0.0.0.0/0"] });
-    assert.equal((await ruled.getInfo()).allowInternetAccess, true);
+    // As vibemon: a change that does not say leaves nothing said.
+    assert.equal((await ruled.getInfo()).allowInternetAccess, undefined);
     assert.equal(await status(ruled, "https://example.com"), "000 403");
   } finally {
     await ruled.kill();
