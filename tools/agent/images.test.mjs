@@ -273,6 +273,8 @@ const elsewhere = Object.values(networkInterfaces())
   .find((x) => x.family === "IPv4" && !x.internal)?.address;
 
 test("images.urls.bindHost: the pictures are served to another address", async (t) => {
+  // It opens a port to the network, which is for a throwaway machine and not a person's own.
+  if (process.platform !== "linux") return t.skip("opens a port to the network");
   if (!elsewhere) return t.skip("this machine has only the loopback address");
   const l = await lab(t);
   l.set({ urls: { enabled: true, backends: ["direct"], bindHost: elsewhere } });
@@ -282,7 +284,8 @@ test("images.urls.bindHost: the pictures are served to another address", async (
 });
 
 test("images.urls.ssh*: the pictures are reached through a tunnel to an sshd", async (t) => {
-  if (process.platform !== "linux" || !existsSync("/usr/sbin/sshd")) return t.skip("no sshd");
+  // It writes to the known_hosts of whoever runs it, so only a throwaway test machine asks for it.
+  if (!process.env.AGENT_TEST_SSHD) return t.skip("AGENT_TEST_SSHD is not set");
   const l = await lab(t);
   const at = (name) => join(l.root, name);
   const keygen = (name) =>

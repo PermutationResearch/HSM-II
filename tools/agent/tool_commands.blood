@@ -37,15 +37,30 @@ priv fn tool_mounts(name: str) -> bool {
     true
 }
 
+/// The command a tool is: a server that is one name is `mcp-NAME`.
+priv fn tool_command_name(name: str) -> str {
+    if name.ends_with("__tools") { "mcp-${name[0..name.len() - 7]}" } else { name.clone() }
+}
+
+/// `tools.commands`, which omp has on: here only when set, or with omp's
+/// choices (`defaults.set`).
+priv fn tool_commands_on() -> bool needs { std.sys.Fs, std.sys.Env } { knob_on("", "tools", "commands", knob_word("", "defaults", "set", "") == "omp") }
+
 /// The tools that are commands now; none unless the setting is on and bash is
 /// there to run them.
 priv fn Shop.tool_mounted(s: Shop, list: Vec<std.json.Value>) -> Vec<std.json.Value> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<std.json.Value> = []
-    if !knob_on("", "tools", "commands", false) { return out }
+    if !tool_commands_on() { return out }
     let shell = false
     for t in list { if text_at(t, "name") == "bash" { shell = true } }
     if !shell { return out }
-    for t in list { if tool_mounts(text_at(t, "name")) { out.push(t.clone()) } }
+    for t in list {
+        let name = text_at(t, "name")
+        if !tool_mounts(name) { continue }
+        if !name.ends_with("__tools") { out.push(t.clone()); continue }
+        let command = tool_command_name(name)
+        out.push(std.json.Value.parse(changed(t, "name", .Some(std.json.encode(command)))) ?? t.clone())
+    }
     out
 }
 
@@ -93,7 +108,7 @@ pub fn Shop.tool_commands_offered(s: Shop, list: Vec<std.json.Value>, dynamic: V
     let out: Vec<str> = []
     for t in list {
         let name = text_at(t, "name")
-        if names.contains(name) { continue }
+        if names.contains(tool_command_name(name)) { continue }
         if name != "bash" || mounted.is_empty() { out.push(t.encode()); continue }
         let about = "${text_at(t, "description")}\n\nThese tools are commands of this shell, not functions. `NAME --help` says their arguments; call one with `NAME '{JSON}'` or `NAME --key value`.\n${std.text.join(lines, "\n")}"
         out.push(with_more(t.encode(), std.json.Value.parse("{\"description\":${std.json.encode(about)}}") ?? std.json.Value.Null))
@@ -103,7 +118,7 @@ pub fn Shop.tool_commands_offered(s: Shop, list: Vec<std.json.Value>, dynamic: V
 
 /// The mounted commands that a command line names.
 pub fn Shop.tool_commanded(s: Shop, command: str, far: Outside) -> Vec<std.json.Value> needs { std.sys.Fs, std.sys.Env } {
-    if !knob_on("", "tools", "commands", false) { return [] }
+    if !tool_commands_on() { return [] }
     let mounted = s.tool_mounted(s.tool_offered(far).0)
     let words: Vec<str> = []
     let from: u64 = 0
@@ -170,8 +185,10 @@ priv fn Shop.tool_command_answer(s: Shop, at: str, mounted: Vec<std.json.Value>,
     while std.sys.Fs.exists(std.path.join(at, "${given.len()}")) ?? false { given.push(std.sys.Fs.read_text(std.path.join(at, "${given.len()}")) ?? "") }
     for t in mounted {
         if text_at(t, "name") != name { continue }
+        let stdin = std.sys.Fs.read_text(std.path.join(at, "stdin")) ?? ""
+        if name.starts_with("mcp-") { return s.start_server_command(id, name[4..name.len()].clone(), given, stdin, mut far)? }
         if given.contains("--help") { return (0i32, tool_help(t)) }
-        let args = try tool_command_args(t, given, std.sys.Fs.read_text(std.path.join(at, "stdin")) ?? "")
+        let args = try tool_command_args(t, given, stdin)
         match args {
             .Err(e) => return (2i32, "${e.why}\n"),
             .Ok(a) => {
@@ -238,4 +255,23 @@ pub fn Shop.tool_command_news(s: Shop, far: Outside) -> str needs { std.sys.Fs, 
     if added.is_empty() && gone.is_empty() { return "" }
     let _ = try std.sys.Fs.write_atomic(path, std.text.join(now, "\n"))
     "${if added.is_empty() { "" } else { "[now commands of bash: ${std.text.join(added, ", ")}]" }}${if gone.is_empty() { "" } else { "[no longer commands: ${std.text.join(gone, ", ")}]" }}"
+}
+
+/// `mcp-NAME [GROUP] TOOL ...`, of a server that is one name.
+priv fn Shop.start_server_command(s: Shop, id: str, server: str, given: Vec<str>, stdin: str, mut far: Outside) -> (i32, str) needs { Machine } fails { Failed } {
+    let .Some(found) = far.start_server_tool(server, given) else {
+        let group: str = if given.is_empty() || given[0].starts_with("--") { "" } else { given[0].clone() }
+        return (if given.contains("--help") || given.is_empty() { 0i32 } else { 127i32 }, far.start_server_help(server, group))
+    }
+    let all = far.start_server_schema(found.0)
+    let rest: Vec<str> = [given[k].clone() for k in found.1..given.len()]
+    if rest.contains("--help") { return (0i32, tool_help(all)) }
+    let args = try tool_command_args(all, rest, stdin)
+    match args {
+        .Err(e) => (2i32, "${e.why}\n"),
+        .Ok(a) => {
+            let got = try s.act(id.clone(), found.0.clone(), a.clone(), mut far)
+            match got { .Ok(text) => (0i32, "$text\n"), .Err(e) => (1i32, "${e.why}\n") }
+        },
+    }
 }

@@ -72,7 +72,9 @@ priv fn bank_sql(root: str, bank: str, sql: str) -> Vec<std.json.Value> needs { 
     if new { try { private_folder(banks_folder(root))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot make ${banks_folder(root)}: ${kind.message()}" } } }
     let cmd = std.sys.command("/usr/bin/sqlite3")
     for a in ["-batch", "-bail", "-init", "/dev/null", "-cmd", ".timeout 8000", "-json", file.clone()] { std.sys.arg(mut cmd, a) }
-    let ran = try { talk(cmd, "${if new { BANK_TABLES } else { "" }}$sql\n")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run sqlite3: ${kind.message()}" } }
+    // Taken at once: a lock that is raised from reading to writing is refused
+    // without waiting where another chat makes the same tables.
+    let ran = try { talk(cmd, "${if new { "BEGIN IMMEDIATE;\n${BANK_TABLES}COMMIT;\n" } else { "" }}$sql\n")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run sqlite3: ${kind.message()}" } }
     if ran.code != 0 { fail Failed { why: "the memory bank $bank: ${clip(std.text.trim(ran.note), 400)}" } }
     let text = std.text.trim(ran.text)
     if text.is_empty() { return [] }
@@ -288,6 +290,8 @@ priv fn bank_search(root: str, bank: str, query: str, most: u64) -> Vec<Memo> ne
 /// A failing embedding server is told once for each reason; words go on working.
 priv fn embed_trouble(root: str, why: str) needs { Machine } {
     let at = std.path.join(memory_state(), "embed-${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("${embed_word(root)} $why")))[0..12]}")
+    // `bank.debug` writes down every failure, not the first of its kind.
+    if knob_on(root, "bank", "debug", false) { let _ = try append(std.path.join(memory_state(), "bank.log"), "embeddings: ${one_line(why, 600)}\n") }
     if std.sys.Fs.exists(at) ?? false { return }
     let _ = try std.sys.Fs.write_atomic(at, "")
     memory_trouble(root, "bank: searching by words only: $why")
@@ -373,7 +377,7 @@ priv fn memo_line(m: Memo, query: str) -> str { "- ${std.text.replace(glimpse(m.
 
 /// Has a model say of each memory whether it is of use for what is asked.
 priv fn bank_judged(root: str, query: str, move found: Vec<Memo>, h: Helpers) -> Vec<Memo> needs { Machine } {
-    if found.is_empty() || !(settings(root, "") ?? return found).yes("bank", "judge") { return found }
+    if found.is_empty() || !bank_llm(root) || !(settings(root, "") ?? return found).yes("bank", "judge") { return found }
     let list = std.text.join(["${k + 1}. ${one_line(glimpse(found[k].content, query, 500), 500)}" for k in 0..found.len()], "\n")
     let said = try worker_of(root, h).asked(root, "You judge whether notes from earlier work are of use for a task. Answer with one line for each note: its number, a colon, and relevant, irrelevant or uncertain. Nothing else.", "The task:\n${clip(query, 4_000)}\n\nThe notes:\n$list")
     let .Ok(text) = said else { return found }
@@ -415,6 +419,7 @@ pub fn bank_reflect(root: str, query: str, context: str, h: Helpers) -> str need
     let found = bank_found(root, ask, bank_most(root))?
     if found.is_empty() { return "No relevant information found to reflect on." }
     let notes = std.text.join(["- (${day_of(m.made)}, ${m.source}) ${clip(m.content, 3_000)}" for m in found], "\n")
+    if !bank_llm(root) { return notes }
     worker_of(root, h).asked(root, "You answer from notes that were kept from earlier work, and from nothing else. Put together what belongs together, say which notes disagree, and say plainly when they do not answer the question. Be brief.", "The notes:\n$notes\n\nThe question: $ask")?
 }
 
@@ -462,7 +467,7 @@ priv fn bank_add(root: str, bank: str, store: str, content: str, look: str, sour
             }
         }
     }
-    let _ = bank_sql(root, bank, "BEGIN; INSERT INTO memo(id, store, kind, content, look, source, veracity, importance, made, changed, chat, context) VALUES (${sql_text(id)}, ${sql_text(store)}, ${sql_text(kind)}, ${sql_text(text)}, ${sql_text(seen)}, ${sql_text(source)}, ${sql_text(veracity)}, $importance, $now, $now, ${sql_text(chat)}, ${sql_text(hidden(context))}); ${ties}DELETE FROM answer; COMMIT;")?
+    let _ = bank_sql(root, bank, "BEGIN IMMEDIATE; INSERT INTO memo(id, store, kind, content, look, source, veracity, importance, made, changed, chat, context) VALUES (${sql_text(id)}, ${sql_text(store)}, ${sql_text(kind)}, ${sql_text(text)}, ${sql_text(seen)}, ${sql_text(source)}, ${sql_text(veracity)}, $importance, $now, $now, ${sql_text(chat)}, ${sql_text(hidden(context))}); ${ties}DELETE FROM answer; COMMIT;")?
     if (try embed_all(root, bank)) is .Err(e) { embed_trouble(root, e.why) }
     id
 }
@@ -543,6 +548,9 @@ pub fn bank_page(root: str, id: str) -> str needs { Machine } fails { Failed } {
 
 priv const FACTS_FROM: str = "You draw lasting facts from a talk between a person and a coding agent: what the person wants or decided, limits they set, reasons, how things are named and connected, lessons that cost time. Leave out what was only true for the moment, what the code itself shows, and every secret. Write one fact a line, each beginning with \"- \", each understandable by itself, at most eight. If there is none, answer NONE."
 
+/// `bank.llm_mode: none` asks no model about what is kept.
+priv fn bank_llm(root: str) -> bool needs { std.sys.Fs, std.sys.Env } { knob_word(root, "bank", "llm_mode", "online") != "none" }
+
 /// Keeps the turns since the last time, and what a model draws from them.
 pub fn bank_hears(name: str, root: str, w: Worker) needs { Machine } fails { Failed } {
     let all = exchanges(name)
@@ -559,7 +567,7 @@ pub fn bank_hears(name: str, root: str, w: Worker) needs { Machine } fails { Fai
     let id = bank_add(root, bank, "working", std.text.join(whole, "\n\n"), std.text.join(bare, "\n"), "chat", "unknown", 0.5, "talk", name, "")?
     // From here on it is kept; the facts are only a gain.
     try { std.sys.Fs.write_atomic(std.path.join(desk_of(name), "heard"), "${all.len()}")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot note how far the chat was heard: ${kind.message()}" } }
-    if !memory_yes(settings(root, "")?, "bank", "facts") { return }
+    if !memory_yes(settings(root, "")?, "bank", "facts") || !bank_llm(root) { return }
     let said = w.asked(root, FACTS_FROM, "The talk:\n\n${std.text.join(whole, "\n\n")}")?
     for l in std.text.lines(said) {
         let line = std.text.trim(l)
@@ -575,6 +583,7 @@ pub fn bank_tidy(root: str, w: Worker, now: bool) -> str needs { Machine } fails
     let bank = bank_to(root, false)
     if !(std.sys.Fs.exists(bank_file(root, bank)) ?? false) { return "nothing to put together" }
     if (try embed_all(root, bank)) is .Err(e) { embed_trouble(root, e.why) }
+    if !bank_llm(root) { return "nothing to put together: bank.llm_mode is none" }
     let at = std.sys.Clock.wall().ns / 1_000_000_000
     let _ = bank_sql(root, bank, "UPDATE memo SET tier=CASE WHEN made < ${at - 180 * 86_400} THEN 3 WHEN made < ${at - 30 * 86_400} THEN 2 ELSE 1 END WHERE store='episodic';")?
     let done: u64 = 0

@@ -190,6 +190,8 @@ priv fn Shop.ask_engine(s: Shop, a: WebAsk, engine: str, keyless: bool) -> WebRe
     if key.is_empty() { key = start_search_key(engine) }
     if key.is_empty() && !(keyless && one_of(KEYLESS, engine)) { fail Failed { why: if engine == "searxng" { "set searxng.endpoint to its address" } else if one_of(KEYLESS, engine) { "it has no key, and web.keyless is off" } else { "it has no key" } } }
     let q = std.json.encode(a.query)
+    let (words, filters) = web_sifted(engine, a.query)
+    let sifted = std.json.encode(words)
     let n = a.n
     let bearer = if key.is_empty() || engine == "searxng" { "" } else { head("Authorization", "Bearer $key")? }
     match engine {
@@ -200,7 +202,7 @@ priv fn Shop.ask_engine(s: Shop, a: WebAsk, engine: str, keyless: bool) -> WebRe
         },
         "tavily" => {
             let (base, near) = a.at(engine, "https://api.tavily.com")
-            hits_from((s.fetch("$base/search", "$AS_JSON$bearer", "{\"query\":$q,\"max_results\":$n${tool_web_since(engine, a.tune.recency)}}", near, a.seconds)?).1, ["results"], mut f.hits)
+            hits_from((s.fetch("$base/search", "$AS_JSON$bearer", "{\"query\":$sifted,\"max_results\":$n$filters${tool_web_since(engine, a.tune.recency)}}", near, a.seconds)?).1, ["results"], mut f.hits)
         },
         "exa" => {
             s.pace(a)?
@@ -211,7 +213,7 @@ priv fn Shop.ask_engine(s: Shop, a: WebAsk, engine: str, keyless: bool) -> WebRe
                 let (base, near) = a.at(engine, "https://api.exa.ai")
                 let mode = a.set.word("", "exa", "searchMode", "")
                 let how = if mode.is_empty() { "" } else { ",\"type\":${std.json.encode(mode)}" }
-                hits_from((s.fetch("$base/search", "$AS_JSON${head("x-api-key", key)?}", "{\"query\":$q,\"numResults\":$n$how,\"contents\":{\"summary\":true}}", near, a.seconds)?).1, ["results"], mut f.hits)
+                hits_from((s.fetch("$base/search", "$AS_JSON${head("x-api-key", key)?}", "{\"query\":$sifted,\"numResults\":$n$how$filters,\"contents\":{\"summary\":true}}", near, a.seconds)?).1, ["results"], mut f.hits)
             }
         },
         "perplexity" => s.perplexity(a, key, mut f)?,
@@ -221,7 +223,7 @@ priv fn Shop.ask_engine(s: Shop, a: WebAsk, engine: str, keyless: bool) -> WebRe
         },
         "sofya" => {
             let (base, near) = a.at(engine, "https://sofya.co/v1")
-            hits_from((s.fetch("$base/search", "$AS_JSON$bearer", "{\"query\":$q,\"max_results\":$n}", near, a.seconds)?).1, ["results"], mut f.hits)
+            hits_from((s.fetch("$base/search", "$AS_JSON$bearer", "{\"query\":$sifted,\"max_results\":$n$filters}", near, a.seconds)?).1, ["results"], mut f.hits)
         },
         "firecrawl" => {
             let (base, near) = a.at(engine, firecrawl_base())
@@ -230,7 +232,7 @@ priv fn Shop.ask_engine(s: Shop, a: WebAsk, engine: str, keyless: bool) -> WebRe
         "keenable" => {
             let (base, near) = a.at(engine, "https://api.keenable.ai/v1")
             let (url, headers) = if key.is_empty() { ("$base/search/public", "${AS_JSON}header = \"X-Keenable-Title: code-agent\"\n") } else { ("$base/search", "$AS_JSON${head("X-API-Key", key)?}") }
-            hits_from((s.fetch(url, headers, "{\"query\":$q}", near, a.seconds)?).1, ["results"], mut f.hits)
+            hits_from((s.fetch(url, headers, "{\"query\":$sifted$filters}", near, a.seconds)?).1, ["results"], mut f.hits)
         },
         "jina" => {
             let (base, near) = a.at(engine, "https://s.jina.ai")

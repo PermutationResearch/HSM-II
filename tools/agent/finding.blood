@@ -296,7 +296,10 @@ pub fn Shop.find(s: Shop, input: str) -> str needs { Machine } fails { Failed } 
 priv fn Shop.judged_by_model(s: Shop, asked: str, seconds: u64) -> std.json.Value needs { Machine } fails { Failed } {
     let named = knob_word(s.root, "find", "verifyModel", "")
     let model = if named.is_empty() { s.helpers.model.clone() } else { named }
-    let a = aside("find", s.root, .Local, model, s.helpers.url, s.helpers.me)?
+    let a = aside("find", s.root, .Local, kept_home(s.root, "no_judge", s.helpers.model, model), s.helpers.url, s.helpers.me)?
+    // `judgment.attempt_timeout_ms` bounds each request to the judge.
+    let attempt = knob_number(s.root, "judgment", "attempt_timeout_ms", 0.0)
+    let seconds = if attempt > 0.0 { std.num.min(seconds, std.num.max((attempt.to_u64() + 999) / 1_000, 1)) } else { seconds }
     let got = try a.mind.post(["{\"role\":\"user\",\"content\":${std.json.encode(asked)}}"], "", seconds)
     a.end()
     let _ = try std.sys.Fs.remove_tree(a.mind.desk)

@@ -246,6 +246,7 @@ pub fn Shop.extra_tab(s: Shop, mut c: Cdp, a: Act, seconds: u64) -> str needs { 
             step.count = 2
             s.on_tab(mut c, step)?
         },
+        "act" | "expect" => s.judged_page(mut c, a)?,
         "count" => "${matching(mut c, a.selector)?.len()}",
         "query" => "[${std.text.join(["\"e$id\"" for id in matching(mut c, a.selector)?], ",")}]",
         "box" => on(mut c, element(mut c, a.selector, a.id, seconds)?, "function(){const r=this.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height}}", "")?,

@@ -5,7 +5,9 @@ import { BIN } from "./chat-bench.mjs";
 
 /** `omp --mode rpc ...`, with our program in omp's place. */
 export function rpc(t, l, args = [], mode = "rpc") {
-  const words = ["chat", "--mode", mode, "--model", "m", "--url", l.url, ...args, l.src];
+  // A chat gone on has its model already.
+  const fresh = args.includes("--resume") ? [] : ["--model", "m", "--url", l.url];
+  const words = ["chat", "--mode", mode, ...fresh, ...args, l.src];
   const child = spawn(BIN, words, { env: l.env, cwd: l.src });
   const frames = [];
   const chunks = new Map();

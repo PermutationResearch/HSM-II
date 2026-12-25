@@ -61,6 +61,9 @@ priv fn remark(lang: str) -> str {
     }
 }
 
+/// Whether `coloured` knows the comments, and so the code, of a language.
+pub fn knows_language(lang: str) -> bool { !remark(lang).is_empty() }
+
 /// A line of code with its strings, numbers, words and comments in colour. One
 /// in a language we do not know has one colour.
 pub fn coloured(line: str, lang: str) -> str {

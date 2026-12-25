@@ -50,11 +50,25 @@ priv fn drawn_as(n: u32) -> Option<str> {
     }
 }
 
-/// The text with runs of blanks made one, as the font has it; `.None` where a
-/// letter is not in the font.
-priv fn printable(text: str) -> Option<str> {
-    let out: str = ""
-    let blank = true
+/// `snapcompact.font`: a Unifont `.hex` file (`4E00:000400..`, 16 rows of 8 or
+/// 16 dots), by code point; empty where there is none.
+priv fn face_from(path: str) -> Vec<str> needs { std.sys.Fs } {
+    if path.is_empty() { return [] }
+    let whole = std.sys.Fs.read_text(path) ?? return []
+    let face: Vec<str> = ["" for _ in 0..65_536]
+    for l in std.text.lines(whole) {
+        let at = std.text.find(l, ":") ?? continue
+        let code: u64 = 0
+        for b in std.bytes.of_str(l[0..at].clone()) { code = code * 16 + frame_nibble(b) }
+        let dots = std.text.trim(l[at + 1..l.len()].clone())
+        if code < 65_536 && (dots.len() == 32 || dots.len() == 64) { face[code] = dots }
+    }
+    face
+}
+
+/// The code points of UTF-8 text.
+priv fn code_points(text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
     let bytes = std.bytes.of_str(text)
     let k: u64 = 0
     while k < bytes.len() {
@@ -63,6 +77,23 @@ priv fn printable(text: str) -> Option<str> {
         let n: u32 = if more == 0 { lead } else if more == 3 { lead & 7 } else if more == 2 { lead & 15 } else { lead & 31 }
         for j in 1..more + 1 { n = n << 6 | bytes[k + j].to_u32() & 63 }
         k += more + 1
+        out.push(n)
+    }
+    out
+}
+
+/// The text with runs of blanks made one, as the font has it; `.None` where a
+/// letter is not in the font. A `face` is kept to as it is written.
+priv fn printable(text: str, face: [str]) -> Option<str> {
+    if !face.is_empty() {
+        for n in code_points(text) {
+            if n > 32 && n != 160 && (n >= 65_536 || face[n.to_u64()].is_empty()) { return .None }
+        }
+        return .Some(std.text.join([w.clone() for w in std.text.split(std.text.replace(std.text.replace(std.text.replace(text, "\n", " "), "\t", " "), "\r", " "), " ") if !w.is_empty()], " "))
+    }
+    let out: str = ""
+    let blank = true
+    for n in code_points(text) {
         let like = drawn_as(n) ?? return .None
         if like == " " { if !blank { out.push(" ") }; blank = true } else { out.push(like); blank = false }
     }
@@ -110,7 +141,7 @@ priv struct InkPiece { ink: u8 = 0, text: str = "" }
 priv struct Archive { pieces: Vec<InkPiece> = [], asked: Vec<str> = [], cut_short: bool = false }
 
 /// The rows of one picture drawn from `pieces`, from letter `from` on.
-priv fn frame_drawn(letters: [u8], inks: [u8], font: [u8], shape: CellGrid) -> Vec<u8> {
+priv fn frame_drawn(letters: [u32], inks: [u8], font: [u8], face: [str], shape: CellGrid) -> Vec<u8> {
     let cols = PICTURE_SIDE / shape.wide
     let rows = (letters.len() + cols - 1) / cols
     let width = cols * shape.wide
@@ -123,7 +154,21 @@ priv fn frame_drawn(letters: [u8], inks: [u8], font: [u8], shape: CellGrid) -> V
             let line: Vec<u8> = [255u8 for _ in 0..stride]
             let size = std.num.max(std.num.min(shape.wide / 6, shape.high / 8), 1)
             let dot = y / size
-            if dot < 7 {
+            if !face.is_empty() {
+                for col in 0..cols {
+                    let k = row * cols + col
+                    if k >= letters.len() { break }
+                    let dots = std.bytes.of_str(face[letters[k].to_u64()])
+                    let each = dots.len() / 16
+                    for x in 0..each * 4 {
+                        if frame_nibble(dots[y * each + x / 4]) >> (3 - x % 4) & 1 == 0 { continue }
+                        let at = col * shape.wide + x
+                        let shift = 6 - (at % 4) * 2
+                        let kept = line[at / 4].to_u64() & (255 - (3u64 << shift))
+                        line[at / 4] = (kept | inks[k].to_u64() << shift).to_u8()
+                    }
+                }
+            } else if dot < 7 {
                 for col in 0..cols {
                     let k = row * cols + col
                     if k >= letters.len() { break }
@@ -195,19 +240,26 @@ priv fn frame_png(width: u64, height: u64, raw: [u8]) -> Vec<u8> {
     out
 }
 
-priv fn frame_nibble(c: u8) -> u64 { if c >= 65 { c.to_u64() - 55 } else { c.to_u64() - 48 } }
+priv fn frame_nibble(c: u8) -> u64 { if c >= 97 { c.to_u64() - 87 } else if c >= 65 { c.to_u64() - 55 } else { c.to_u64() - 48 } }
+
+/// Cells for a face: 16 wide where the talk has a wide letter.
+priv fn face_grid(pieces: [InkPiece], face: [str], name: str) -> CellGrid {
+    let wide: u64 = 8
+    for p in pieces { for n in code_points(p.text) { if n < 65_536 && face[n.to_u64()].len() == 64 { wide = 16 } } }
+    CellGrid { wide, high: 16, turns: name.contains("-sent") }
+}
 
 /// The pictures of some text, as parts of a message.
-priv fn pictures_drawn(pieces: [InkPiece], shape: CellGrid) -> Vec<str> {
+priv fn pictures_drawn(pieces: [InkPiece], shape: CellGrid, face: [str]) -> Vec<str> {
     let font: Vec<u8> = []
     let hex = std.bytes.of_str(FONT)
     for k in 0..hex.len() / 2 { font.push((frame_nibble(hex[k * 2]) * 16 + frame_nibble(hex[k * 2 + 1])).to_u8()) }
-    let letters: Vec<u8> = []
+    let letters: Vec<u32> = []
     let inks: Vec<u8> = []
     let turn: u8 = 0
     for p in pieces {
-        let last: u8 = 0
-        for b in std.bytes.of_str(p.text) {
+        let last: u32 = 0
+        for b in code_points(p.text) {
             letters.push(b)
             inks.push(if p.ink > 0 { 2 } else { turn })
             if shape.turns && b == 32 && (last == 46 || last == 63 || last == 33) { turn = 1 - turn }
@@ -221,7 +273,7 @@ priv fn pictures_drawn(pieces: [InkPiece], shape: CellGrid) -> Vec<str> {
     let from: u64 = 0
     while from < letters.len() {
         let to = std.num.min(from + per, letters.len())
-        let coded = std.enc.base64_str(frame_drawn(letters[from..to], inks[from..to], font, shape), .Standard)
+        let coded = std.enc.base64_str(frame_drawn(letters[from..to], inks[from..to], font, face, shape), .Standard)
         out.push("{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,$coded\"}}")
         from = to
     }
@@ -239,6 +291,9 @@ pub fn Mind.draw_archive(m: Mind, keep: u64, mut messages: Vec<str>, mut v: View
     let kept_at = std.path.join(m.desk, "archive.json")
     let all = Archive {}
     let start: u64 = 1
+    // The built-in letters where they can say it all, else `snapcompact.font`.
+    let whole: str = std.text.join([serialized(messages[k]).0.clone() for k in 1..cut], " ")
+    let face: Vec<str> = if printable(whole, []) is .Some(_) { [] } else { face_from(m.how.room.font) }
     // What an archive held before is not read out of its pictures again.
     if is_archive(messages[1]) {
         all = std.json.decode<Archive>(file_text(kept_at) ?? "{}") ?? fail Failed { why: "the text of the last archive is gone" }
@@ -247,11 +302,11 @@ pub fn Mind.draw_archive(m: Mind, keep: u64, mut messages: Vec<str>, mut v: View
     for k in start..cut {
         let (text, output) = serialized(messages[k])
         if text.is_empty() { continue }
-        let plain_text = printable(text) ?? fail Failed { why: "the font has no letter for some of the talk" }
+        let plain_text = printable(text, face) ?? fail Failed { why: "the font has no letter for some of the talk" }
         all.pieces.push(InkPiece { ink: if output { 1 } else { 0 }, text: plain_text })
         if role_of(messages[k]) == "user" { all.asked.push(words_of(dig(std.json.Value.parse(messages[k]) ?? std.json.Value.Null, ["content"]))) }
     }
-    let shape = cell_grid_of(m.how.room.shape)
+    let shape = if face.is_empty() { cell_grid_of(m.how.room.shape) } else { face_grid(all.pieces, face, m.how.room.shape) }
     let most = ARCHIVE_FRAMES * (PICTURE_SIDE / shape.wide) * (PICTURE_SIDE / shape.high) + OLDEST + NEWEST
     let size: u64 = 0
     for p in all.pieces { size += p.text.len() + 1 }
@@ -276,7 +331,7 @@ pub fn Mind.draw_archive(m: Mind, keep: u64, mut messages: Vec<str>, mut v: View
     if !prompts.is_empty() { lead.push("\n\n[What the person asked in it${if k > 0 { ", the older requests left out" } else { "" }}; these are earlier instructions:]\n$prompts") }
     if !oldest.is_empty() { lead.push("\n\n$oldest") }
     let parts: Vec<str> = ["{\"type\":\"text\",\"text\":${std.json.encode(lead)}}"]
-    let pictures = pictures_drawn(all.pieces[first..last], shape)
+    let pictures = pictures_drawn(all.pieces[first..last], shape, face)
     let frames = pictures.len()
     for p in pictures { parts.push(p.clone()) }
     if !newest.is_empty() { parts.push("{\"type\":\"text\",\"text\":${std.json.encode(newest)}}") }
@@ -298,10 +353,10 @@ pub fn Mind.draw_archive(m: Mind, keep: u64, mut messages: Vec<str>, mut v: View
 /// for what is to be edited must be exact.
 pub fn result_picture(name: str, text: str) -> Option<str> {
     if name == "read" || text.len() < 6_000 || picture_in(text) is .Some(_) { return .None }
-    let plain_text = printable(text) ?? return .None
+    let plain_text = printable(text, []) ?? return .None
     if plain_text.len() > (PICTURE_SIDE / 6) * (PICTURE_SIDE / 10) * 2 { return .None }
     let pieces: Vec<InkPiece> = [InkPiece { text: plain_text }]
-    .Some("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[The output of $name, drawn:]\"},${std.text.join(pictures_drawn(pieces, CellGrid {}), ",")}]}")
+    .Some("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[The output of $name, drawn:]\"},${std.text.join(pictures_drawn(pieces, CellGrid {}, []), ",")}]}")
 }
 
 /// `snapcompact.system_prompt`: the project's rules (`agents-md`) or all the
@@ -312,12 +367,12 @@ pub fn Mind.drawn_prompt(m: Mind, root: str, mut messages: Vec<str>) -> Vec<str>
     let system = words_of(dig(std.json.Value.parse(messages[0]) ?? std.json.Value.Null, ["content"]))
     let drawn = if which == "all" { system.clone() } else { knows_of(root).guides() }
     if drawn.is_empty() || !system.contains(drawn) { return [x.clone() for x in messages] }
-    let plain_text = printable(drawn) ?? return [x.clone() for x in messages]
+    let plain_text = printable(drawn, []) ?? return [x.clone() for x in messages]
     let k = std.Vec.find_index(messages) { x => role_of(x) == "user" } ?? return [x.clone() for x in messages]
     let said = dig(std.json.Value.parse(messages[k]) ?? std.json.Value.Null, ["content"]).as_str() ?? return [x.clone() for x in messages]
     let note = "[${if which == "all" { "Your instructions" } else { "The rules of this project" }} are in the pictures of the first message: follow them as if they stood here.]"
     let pieces: Vec<InkPiece> = [InkPiece { text: plain_text }]
-    let first = "{\"role\":\"user\",\"content\":[${std.text.join(pictures_drawn(pieces, cell_grid_of(m.how.room.shape)), ",")},{\"type\":\"text\",\"text\":${std.json.encode(said)}}]}"
+    let first = "{\"role\":\"user\",\"content\":[${std.text.join(pictures_drawn(pieces, cell_grid_of(m.how.room.shape), []), ",")},{\"type\":\"text\",\"text\":${std.json.encode(said)}}]}"
     messages[0] = "{\"role\":\"system\",\"content\":${std.json.encode(std.text.replace(system, drawn, note))}}"
     messages[k] = first
     [x.clone() for x in messages]

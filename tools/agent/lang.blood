@@ -172,10 +172,21 @@ pub fn Outside.speaker(mut o: Outside, s: Shop, path: str) -> u64 needs { Machin
     let (which, _) = s.language(path)?
     for k in 0..o.peers.len() { if o.peers[k].name == "the $which server" { return k } }
     let set = s.set_server("lsp", path)?
-    let p = match set { .Some(x) => s.peer("the $which server", "exec \"$$@\"", x.1)?, .None => s.peer("the $which server", LANGUAGES, [which, path.clone(), if knob_on(s.root, "lsp", "localBinaries", true) { "local" } else { "path" }])? }
+    let launcher = if set is .None { LANGUAGES } else { "exec \"$$@\"" }
+    let more: Vec<str> = match set { .Some(x) => x.1.clone(), .None => [which.clone(), path.clone(), if knob_on(s.root, "lsp", "localBinaries", true) { "local" } else { "path" }] }
+    // A server another chat left warm, if there is one and it is free.
+    let shared = true
+    let p = match s.lsp_shared("the $which server", launcher, more) { .Some(x) => x, .None => { shared = false; s.peer("the $which server", launcher, more)? } }
     let begin = match set { .Some(x) => { let i = dig(x.3, ["initOptions"]); if i is .Null { i = dig(x.3, ["initializationOptions"]) }; if i is .Null { "{}" } else { i.encode() } }, .None => "{\"enable\":true,\"lint\":false}" }
     let root = file_uri(s.root)
-    let went = try p.ask("initialize", "{\"processId\":null,\"rootUri\":${std.json.encode(root)},\"workspaceFolders\":[{\"uri\":${std.json.encode(root)},\"name\":\"project\"}],\"initializationOptions\":$begin,\"capabilities\":{\"window\":{\"workDoneProgress\":true},\"workspace\":{\"applyEdit\":true,\"configuration\":true,\"workspaceEdit\":{\"documentChanges\":true}},\"textDocument\":{\"publishDiagnostics\":{},\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]},\"documentSymbol\":{\"hierarchicalDocumentSymbolSupport\":true},\"rename\":{},\"codeAction\":{\"codeActionLiteralSupport\":{\"codeActionKind\":{\"valueSet\":[]}},\"resolveSupport\":{\"properties\":[\"edit\"]},\"dataSupport\":true}}}}")
+    let greeting = "{\"processId\":null,\"rootUri\":${std.json.encode(root)},\"workspaceFolders\":[{\"uri\":${std.json.encode(root)},\"name\":\"project\"}],\"initializationOptions\":$begin,\"capabilities\":{\"window\":{\"workDoneProgress\":true},\"workspace\":{\"applyEdit\":true,\"configuration\":true,\"workspaceEdit\":{\"documentChanges\":true}},\"textDocument\":{\"publishDiagnostics\":{},\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]},\"documentSymbol\":{\"hierarchicalDocumentSymbolSupport\":true},\"rename\":{},\"codeAction\":{\"codeActionLiteralSupport\":{\"codeActionKind\":{\"valueSet\":[]}},\"resolveSupport\":{\"properties\":[\"edit\"]},\"dataSupport\":true}}}}"
+    let went = try p.ask("initialize", greeting)
+    // The held server was busy, or its holder gone: one of our own.
+    if shared && went is .Err(_) {
+        p.end()
+        p = s.peer("the $which server", launcher, more)?
+        went = try p.ask("initialize", greeting)
+    }
     if went is .Ok(v) { p.can = dig(v, ["capabilities"]).encode(); let _ = try p.tell("initialized", "{}") }
     if set is .Some(x) && !(dig(x.3, ["settings"]) is .Null) { let _ = try p.tell("workspace/didChangeConfiguration", "{\"settings\":${dig(x.3, ["settings"]).encode()}}") }
     if went is .Err(e) { let why = e.why.clone(); p.end(); fail Failed { why } }

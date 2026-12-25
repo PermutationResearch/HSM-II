@@ -32,7 +32,9 @@ const agent = (l, ...words) => spawnSync(BIN, words, { env: l.env, encoding: "ut
 // The same steps with and without ast-grep installed.
 for (const installed of [true, false]) {
   const name = installed ? "with ast-grep" : "piece by piece, without ast-grep";
-  test(`code is found and rewritten by its shape, ${name}`, async (t) => {
+  const skip =
+    installed && spawnSync("ast-grep", ["--version"]).status !== 0 && "ast-grep is not installed";
+  test(`code is found and rewritten by its shape, ${name}`, { skip }, async (t) => {
     const paths = ["**/*.ts"];
     const ops = [{ pat: "log($A, $$$REST)", out: "say($$$REST, $A)" }];
     const l = await lab(t, [
@@ -45,8 +47,7 @@ for (const installed of [true, false]) {
       { calls: [["resolve", { reason: "say is the new name" }]] },
       { say: "done" },
     ]);
-    if (installed) assert.equal(spawnSync("ast-grep", ["--version"], { env: l.env }).status, 0);
-    else l.env.PATH = "/usr/bin:/bin";
+    if (!installed) l.env.PATH = "/usr/bin:/bin";
     const text = 'log(\n  "a, b",\n  f(1, 2), x);\n// log(no, no)\nsame(p, q); same( r , r );\n';
     writeFileSync(join(l.src, "a.ts"), text);
     await l.pipe("go\n");

@@ -68,23 +68,28 @@ priv fn Peer.last_words(mut p: Peer) -> str {
     if said.is_empty() { "it did not say why" } else { clip(said, 800) }
 }
 
+/// Takes the first whole message out of what has arrived, if there is one.
+pub fn peer_frame(from_whom: str, mut got: std.bytes.Bytes) -> Option<std.json.Value> fails { Failed } {
+    while true {
+        let text = std.text.from_utf8_lossy(got.view_range(0, std.num.min(got.len(), 400)))
+        let head = place(text, "\r\n\r\n", 0) ?? return .None
+        let from = place(std.text.lower(text[0..head]), "content-length:", 0) ?? fail Failed { why: "$from_whom says something that is not understood: ${clip(text, 200)}" }
+        let to = place(text, "\r\n", from) ?? head
+        let size = std.text.parse_u64(std.text.trim(text[from + 15..to])) ?? 0
+        if size > 67_108_864 { fail Failed { why: "$from_whom answered with more than 64 MB" } }
+        if got.len() < head + 4 + size { return .None }
+        let read = try std.json.Value.parse(std.text.from_utf8_lossy(got.view_range(head + 4, head + 4 + size)))
+        got.consume(head + 4 + size)
+        if read is .Ok(v) { return .Some(v.clone()) }
+    }
+    .None
+}
+
 /// The next message, or none if none comes in time.
 pub fn Peer.next(mut p: Peer, within_ns: i64) -> Option<std.json.Value> needs { Machine } fails { Failed } {
     let until = std.sys.Clock.wall().ns + within_ns
     while true {
-        let text = std.text.from_utf8_lossy(p.got.view_range(0, std.num.min(p.got.len(), 400)))
-        if place(text, "\r\n\r\n", 0) is .Some(head) {
-            let from = place(std.text.lower(text[0..head]), "content-length:", 0) ?? fail Failed { why: "${p.name} says something that is not understood: ${clip(text, 200)}" }
-            let to = place(text, "\r\n", from) ?? head
-            let size = std.text.parse_u64(std.text.trim(text[from + 15..to])) ?? 0
-            if size > 67_108_864 { fail Failed { why: "${p.name} answered with more than 64 MB" } }
-            if p.got.len() >= head + 4 + size {
-                let read = try std.json.Value.parse(std.text.from_utf8_lossy(p.got.view_range(head + 4, head + 4 + size)))
-                p.got.consume(head + 4 + size)
-                if read is .Ok(v) { return .Some(v.clone()) }
-                continue
-            }
-        }
+        if peer_frame(p.name, mut p.got)? is .Some(v) { return .Some(v) }
         if Halt.asked() { fail Failed { why: "stopped by the person" } }
         let n = try p.child.read_stdout_within(mut p.got, 50_000_000)
         let _ = try p.child.read_stderr_within(mut p.err, 1_000_000)
@@ -99,7 +104,7 @@ pub fn Peer.next(mut p: Peer, within_ns: i64) -> Option<std.json.Value> needs { 
 }
 
 /// Takes note of a message of a language server that is not an answer.
-priv fn Peer.heed(mut p: Peer, m: std.json.Value) needs { Machine } fails { Failed } {
+pub fn Peer.heed(mut p: Peer, m: std.json.Value) needs { Machine } fails { Failed } {
     let method = text_at(m, "method")
     let with = dig(m, ["params"])
     match method {
