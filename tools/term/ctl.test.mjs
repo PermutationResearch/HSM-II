@@ -1072,13 +1072,14 @@ test("a colour scheme is imported from a web address", { skip }, async (t) => {
   assert.match(m.ok("theme", "colors"), /background 16 32 48/);
 });
 
-test("the agent is found on the PATH of a login shell", { skip }, async (t) => {
+test("the agent is found on the PATH your startup files make", { skip }, async (t) => {
   const m = machine(t);
   const bin = path.join(m.root, "from-profile");
   mkdirSync(bin);
   writeFileSync(path.join(bin, "code-agent"), "#!/bin/sh\necho found-by-profile\nsleep 60\n");
   chmodSync(path.join(bin, "code-agent"), 0o755);
-  writeFileSync(path.join(m.root, ".zprofile"), `export PATH="${bin}:$PATH"\n`);
+  // An interactive login shell reads this, and a login shell alone does not.
+  writeFileSync(path.join(m.root, ".zshrc"), `export PATH="${bin}:$PATH"\n`);
   await m.start();
   await shows(m, m.ok("agent"), "found-by-profile");
 });
@@ -2282,4 +2283,32 @@ test("a bigger font leaves the programs fewer columns", { skip }, async (t) => {
   await sleep(500);
   const big = await columns("second");
   assert.ok(big < small, `${big} columns after ${small}`);
+});
+
+test("each command in view is a block with its end and its time", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  await shows(m, "1.1", "$");
+  m.ok("set", "command_blocks", "true");
+  const marks = (words, code, rest = "") =>
+    `printf '\\033]133;A\\007> \\033]133;B\\007${words}\\033]133;C\\007\\n'; ${rest}printf '\\033]133;D;${code}\\007'`;
+  m.ok("type", "1.1", `clear; ${marks("quick", 0, "echo out; ")}`, "--enter");
+  await until(() => m.ok("blocks").includes("quick"), "the first block");
+  m.ok("type", "1.1", marks("slow", 3, "echo late; sleep 1; "), "--enter");
+  await until(() => /✗ 3 · [1-9]\.\d s\tslow/.test(m.ok("blocks")), "the slow one's end and time");
+  assert.match(m.ok("blocks"), /^\d+\t✓\tquick$/m);
+
+  // Clicks on the badge copy the output, and the command beside it.
+  const at = m.panes()[0];
+  const clicked = (dx, said) =>
+    until(() => {
+      for (let y = at.y + 4; y < at.y + 200; y += 6) {
+        m.ok("click", String(at.x + at.w - dx), String(y));
+        if (m.ok("toast").includes(said)) return true;
+      }
+      return false;
+    }, said);
+  await clicked(20, "Output copied");
+  await clicked(41, "Command copied");
+
 });

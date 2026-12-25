@@ -4,6 +4,10 @@ namespace bterm
 
 priv struct BtCommand {
     input: vt.AbsPoint,
+    /// Stays the same while rows above are dropped.
+    id: vt.RowId,
+    /// The first row of its prompt.
+    prompt: u64,
     /// Where its output begins; none while it is still being typed.
     from: Option<vt.AbsPoint> = .None,
     /// Where its output ends; none while it runs.
@@ -13,12 +17,13 @@ priv struct BtCommand {
 
 priv fn bt_commands(term: vt.Terminal) -> Vec<BtCommand> {
     let out: Vec<BtCommand> = Vec.new<BtCommand>()
+    let prompt: Option<u64> = .None
     for i in 0u64..term.prompt_marks_len() {
         let .Some(mark) = term.prompt_mark_at(i) else { continue }
         let at: vt.AbsPoint = vt.AbsPoint.new(mark.abs_row, mark.col)
         match mark.phase {
-            .Prompt => {},
-            .Input => out.push(BtCommand { input: at }),
+            .Prompt => prompt = .Some(mark.abs_row),
+            .Input => { out.push(BtCommand { input: at, id: mark.row_id, prompt: prompt ?? mark.abs_row }); prompt = .None },
             // The first of these is the output's start (133;C), the next its end (133;D).
             .Output { exit_code } => if !out.is_empty() {
                 let last: u64 = out.len() - 1u64

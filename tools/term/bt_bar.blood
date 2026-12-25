@@ -105,7 +105,7 @@ priv fn bt_draw_pane(m: BtWinModel, pal: ChPalette, pane: PaneId, w: f32, h: f32
     let head: f32 = bt_head_h(m, h)
     let bar: f32 = bt_bar_h(m.panes[pi].reports, w, h)
     if head == 0.0 && bar == 0.0 {
-        ui.terminal.view_pane(m.panes[pi].state, mut v)
+        bt_view_term(m, pal, pi, w, mut v)
         return
     }
     let body_st: ui.StyleId = v.style(ui.Style { clip_children: true })
@@ -115,7 +115,7 @@ priv fn bt_draw_pane(m: BtWinModel, pal: ChPalette, pane: PaneId, w: f32, h: f32
         v.decorative()
     }
     v.col("bt_bar_body", ui.Box { style: body_st, w: .Fill, h: .Fixed { pt: h - head - bar } }) { mut v =>
-        ui.terminal.view_pane(m.panes[pi].state, mut v)
+        bt_view_term(m, pal, pi, w, mut v)
     }
     if bar == 0.0 { return }
     let shown: BtBarShown = bt_bar_fit(m.panes[pi].reports.bar, w)
