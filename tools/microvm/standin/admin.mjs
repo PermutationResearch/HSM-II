@@ -2316,6 +2316,12 @@ await step(
     await store.run("images", "--remove", "shared-one");
     await store.run("fetch", "shared-one");
     assert.match(await store.run("images"), /shared-one/);
+    // Half a pair of keys is a mistake, not a reason to look elsewhere.
+    await assert.rejects(publish({ AWS_ACCESS_KEY_ID: "ASIAFAKE" }), /set together/);
+    await assert.rejects(
+      publish({ AWS_EC2_METADATA_DISABLED: "true" }),
+      /metadata is turned off/,
+    );
     // Keys are not asked of another machine without TLS.
     await assert.rejects(
       publish({ AWS_CONTAINER_CREDENTIALS_FULL_URI: "http://192.0.2.1/keys" }),
