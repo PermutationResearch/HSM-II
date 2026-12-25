@@ -804,12 +804,16 @@ priv fn sandbox_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Repl
         "snapshots" => {
             awake(l)?
             let (name, tag) = match ask.name { .Some(n) => snapshot_asked(checked_name(n)?)?, .None => (new_id("snap"), "") }
+            let wanted = if tag.is_empty() { "default" } else { tag.clone() }
             if ask.memory ?? true {
-                snapshot_over(id, name, s.me)?
-                std.sys.Fs.write_atomic(std.path.join(std.path.join(snapshots(), name), "source"), std.bytes.of_str(id))?
-            } else { snapshot_disk(id, name, s.me)? }
-            // What the disk alone was kept as may be a name of the team's own.
-            if !tag.is_empty() && tag != "default" { tag_snapshot(if ask.memory ?? true { name.clone() } else { keyed(name) }, tag)? }
+                let into = snapshot_under(id, name, wanted, s.me)?
+                std.sys.Fs.write_atomic(std.path.join(std.path.join(snapshots(), into), "source"), std.bytes.of_str(id))?
+                if ask.name is .Some(_) { tag_snapshot(new_key(name), name, wanted, into)? }
+            } else {
+                snapshot_disk(id, name, s.me)?
+                // What the disk alone was kept as may be a name of the team's own.
+                if ask.name is .Some(_) { tag_snapshot(keyed(name), name, wanted, keyed(name))? }
+            }
             return json_reply(201u16, snapshot_shown(name, tag, ask.name is .Some(_)))
         },
         _ => fail missing("there is no such address"),
@@ -826,15 +830,75 @@ priv fn snapshot_asked(whole: str) -> (str, str) needs { Stay } fails { Wrong } 
     (if good_name(q.after) { q.after.clone() } else { name_from(q.after) }, p.after.clone())
 }
 
-/// Points a tag other than `default` at a snapshot.
-priv fn tag_snapshot(name: str, tag: str) needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
-    let held = hold_template(name)?
+/// Takes a memory snapshot under `name`, and says which folder it is in. A name
+/// in use gets one more, as in vibemon: what other tags stand for stays, and one
+/// taken under another tag than `default` leaves the name to the default one,
+/// where there is one.
+priv fn snapshot_under(id: str, name: str, tag: str, me: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
+    let into = new_id("snap-was")
+    snapshot(id, into, me)?
+    if there(std.path.join(snapshots(), name)) {
+        let key = new_key(name)
+        let tags = template_info(key).tags
+        let by_default = false
+        for t in tags { if t.tag == "default" { by_default = true } }
+        if tag != "default" && by_default { return into.clone() }
+        let held = false
+        for t in tags { if t.tag != tag && t.target == name { held = true } }
+        if held {
+            let before = new_id("snap-was")
+            move_snapshot(name, before)?
+            retarget(key, name, before)?
+        } else {
+            forget(name)?
+        }
+    }
+    move_snapshot(into, name)?
+    name.clone()
+}
+
+/// The tags that stood for `from` stand for `to`.
+priv fn retarget(key: str, from: str, to: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let held = hold_template(key)?
+    defer { release_shared(held) }
+    let t = template_in(held.text)
+    let tags: Vec<TagMade> = []
+    for o in t.tags {
+        let one = o.clone()
+        if one.target == from { one.target = to.clone() }
+        tags.push(move one)
+    }
+    t.tags = tags
+    note_template(held, t)?
+}
+
+/// Points a tag of the team's template kept as `key` at a snapshot.
+priv fn tag_snapshot(key: str, name: str, tag: str, target: str) needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+    let held = hold_template(key)?
     defer { release_shared(held) }
     let t = template_in(held.text)
     if !t.team.is_empty() && t.team != current_team() { fail Wrong { status: 409u16, why: "Alias '$name' is already used" } }
     t.team = current_team()
-    tag_template(mut t, tag, name)
+    if key != name { t.alias = name.clone() }
+    tag_template(mut t, tag, target)
     note_template(held, t)?
+}
+
+/// A snapshot as the list has it: under each of its tags, and known by the one
+/// that was taken last.
+priv fn listed_snapshot(name: str) -> Snapshot needs { Stay } {
+    // Those that were given no name have one that new_id made.
+    let named = !name.starts_with("snap-")
+    let tags = template_info(keyed(name)).tags
+    if !named || tags.is_empty() { return snapshot_shown(name, "", named) }
+    let last = tags[tags.len() - 1u64].clone()
+    let tag = last.tag.clone()
+    for t in tags { if t.tag == "default" && t.target == last.target { tag = "default" } }
+    let one = snapshot_shown(name.clone(), tag, true)
+    let names: Vec<str> = []
+    for t in tags { names.push(snapshot_shown(name.clone(), t.tag.clone(), true).snapshotID.clone()) }
+    one.names = names
+    one
 }
 
 /// A snapshot as vibemon names it: `TEAM/NAME:TAG` when it was given a name,
@@ -883,10 +947,10 @@ priv fn snapshot_route(r: Request) -> Reply needs { Stay } fails { Wrong } {
     let only = if said.is_empty() { "" } else { snapshot_asked(checked_name(said)?)?.0 }
     let from = r.param("sandboxID")
     for l in listed() {
-        if l.state == "snapshot" && (only.is_empty() || l.name == only) && (from.is_empty() || source_of(l.name) == from) { out.push(l.name.clone()) }
+        if l.state == "snapshot" && !l.name.starts_with("snap-was-") && (only.is_empty() || l.name == only) && (from.is_empty() || source_of(l.name) == from) { out.push(l.name.clone()) }
     }
     for name in owned_names("snapshot") {
-        if (only.is_empty() || name == only) && from.is_empty() && !there(std.path.join(snapshots(), name)) { out.push(name.clone()) }
+        if !name.starts_with("snap-was-") && (only.is_empty() || name == only) && from.is_empty() && !there(std.path.join(snapshots(), name)) { out.push(name.clone()) }
     }
     // One of the disk alone is kept as an image, which says whose disk it was.
     let images_of: std.Map<str, str> = std.Map.new()
@@ -903,8 +967,7 @@ priv fn snapshot_route(r: Request) -> Reply needs { Stay } fails { Wrong } {
         let found: Option<std.sys.Stat> = try std.sys.Fs.stat(std.path.join(snapshots(), name))
         let image: Option<std.sys.Stat> = try std.sys.Fs.stat(std.path.join(images(), images_of.get(name) ?? name.clone()))
         let made: i64 = match found { .Some(st) => st.modified.ns, .None => match image { .Some(st) => st.modified.ns, .None => 0i64 } }
-        // Those that were given no name have one that new_id made.
-        let one = snapshot_shown(name, "", !name.starts_with("snap-"))
+        let one = listed_snapshot(name)
         keys.insert(one.snapshotID.clone(), "${made + 1_000_000_000_000_000_000i64}__$name")
         all.push(move one)
     }

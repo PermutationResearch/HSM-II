@@ -289,7 +289,8 @@ pub fn template_names_all() -> Vec<str> needs { Stay } {
         for e in std.sys.Fs.list(top) ?? [] {
             if !e.name.ends_with(suffix) { continue }
             let name = e.name[0..e.name.len() - suffix.len()].clone()
-            if good_name(name) && !out.contains(name) { out.push(name.clone()) }
+            // What a snapshot's earlier tags stand for is no template of its own.
+            if good_name(name) && !name.starts_with("snap-was-") && !out.contains(name) { out.push(name.clone()) }
         }
     }
     out.sort_by { a, b => std.Ord.cmp(a, b) }
@@ -300,6 +301,9 @@ pub fn remove_template(name: str) needs { Stay } fails { Refused, std.sys.IoErro
     if !template_names().contains(name) { fail Refused { why: "there is no template $name" } }
     if there(named(images(), name)?) { remove_image(name)? }
     if there(named(snapshots(), name)?) { forget(name)? }
+    for t in template_info(name).tags {
+        if t.target.starts_with("snap-was-") && there(named(snapshots(), t.target)?) { forget(t.target)? }
+    }
     let info = std.path.join(templates(), "$name.json")
     if there(info) {
         let held = hold_template(name)?
