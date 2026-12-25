@@ -378,6 +378,23 @@ test("migrate, import, logout and list", async (t) => {
   );
 });
 
+test("login and logout with no provider ask which by number", async (t) => {
+  const w = await world(t);
+  const home = w.machine("home");
+  const file = join(w.root, "keys.json");
+  writeFileSync(file, JSON.stringify({ openrouter: "or-1" }));
+  assert.equal((await home.run(["broker", "import", file])).code, 0);
+  const login = await home.run(["broker", "login"], "99\n");
+  assert.equal(login.code, 2, login.out);
+  assert.match(login.err, /^\d+\) far$/mu);
+  assert.match(login.err, /not one of the numbers/u);
+  const out = await home.run(["broker", "logout"], "1\n");
+  assert.equal(out.code, 0, out.err);
+  assert.match(out.err, /^1\) openrouter$/mu);
+  assert.equal(out.out, "1 put away");
+  assert.match((await home.run(["broker", "logout"], "1\n")).err, /no provider to choose/u);
+});
+
 test("usage reported by others is kept apart, by who and since when", async (t) => {
   const w = await world(t);
   const b = await serve(t, w.machine("home"));

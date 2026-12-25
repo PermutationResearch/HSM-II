@@ -519,3 +519,11 @@ test("systemone goes to the server of its model, under both names", async (t) =>
     assert.equal(g.asked.at(-1).body.model, "judge");
   }
 });
+
+test("an answer that is not streamed says what it cost, where the price is known", async (t) => {
+  const g = await gate(t, [{ say: "Priced." }], { keys: { chat: { price: [1, 2, 0.5] } } });
+  const talk = { model: "chat/m1", messages: [{ role: "user", content: "hi" }] };
+  const r = await g.ask("/v1/chat/completions", talk);
+  // 40 tokens read and 60 from the cache, 7 written, per million.
+  assert.equal(r.headers.get("x-litellm-response-cost"), "0.000084");
+});

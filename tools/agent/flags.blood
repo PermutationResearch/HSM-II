@@ -98,6 +98,7 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.
         let env: Vec<(str, str)> = if args[0] == "find" && (std.sys.Env.var("AGENT_OVERLAY") ?? "").is_empty() { [("AGENT_OVERLAY", "{\"find\":{\"enabled\":\"on\"}}")] } else { [] }
         return Start { words: words.clone(), env }
     }
+    if !args.is_empty() && one_of(["models", "usage", "dry-balance"], args[0]) { return listing_start(args)? }
     if args.is_empty() || !one_of(["chat", "ask", "run", "render-system"], args[0]) { return Start { words: [a.clone() for a in args] } }
     let chat = args[0] == "chat"
     let words: Vec<str> = [args[0].clone()]
@@ -272,4 +273,39 @@ pub fn start_again(me: str, s: Start) -> u8 needs { std.sys.Env, std.sys.Process
         .Err(_) => { std.sys.Stdio.eprintln("agent: cannot start $me"); 1 },
     }
     code
+}
+
+/// The flags of `models`, `usage` and `dry-balance` that are handed on in the
+/// environment: the list of commands is too long to derive more of them.
+priv fn listing_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Failed } {
+    let words: Vec<str> = []
+    let turned: Vec<Turned9> = []
+    let extensions: Vec<str> = []
+    let only = false
+    let bench = false
+    let at_once: str = "4"
+    let kind: str = ""
+    let k: u64 = 0
+    while k < args.len() {
+        let cut = std.text.find(args[k], "=") ?? args[k].len()
+        let name = args[k][0..cut].clone()
+        let takes = name == "--config" || args[0] != "dry-balance" && (name == "-e" || name == "--extension") || args[0] == "models" && name == "--kind" || args[0] == "dry-balance" && name == "--concurrency"
+        if takes {
+            let value: str = if cut < args[k].len() { args[k][cut + 1..args[k].len()].clone() } else { "" }
+            if cut == args[k].len() {
+                if k + 1 >= args.len() { fail Failed { why: "$name takes a value" } }
+                k += 1
+                value = args[k].clone()
+            }
+            if name == "--config" { file_settings(value, mut turned)? } else if name == "--kind" { kind = value.clone() } else if name == "--concurrency" { at_once = value.clone() } else { extensions.push(value.clone()) }
+        } else if args[0] != "dry-balance" && name == "--no-extensions" { only = true } else if args[0] == "dry-balance" && name == "--bench" { bench = true } else { words.push(args[k].clone()) }
+        k += 1
+    }
+    let env: Vec<(str, str)> = []
+    if !turned.is_empty() { env.push(("AGENT_OVERLAY", overlay_of(turned))) }
+    if !extensions.is_empty() { env.push(("AGENT_LIST_EXT", std.text.join(extensions, "\n"))) }
+    if only { env.push(("AGENT_LIST_ONLY", "1")) }
+    if bench { env.push(("AGENT_LIST_BENCH", at_once.clone())) }
+    if !kind.is_empty() { env.push(("AGENT_LIST_KIND", kind.clone())) }
+    Start { words, env }
 }

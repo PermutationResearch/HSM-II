@@ -1193,7 +1193,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .McpShare { key, keep } => share_server(key, keep, me)?,
         .BrowserKeep { chrome, folder, owner, near, far, args } => keep_browser(chrome, folder, Reachable { near, far }, owner.to_i32(), args)?,
         .BrowserRelay { what, dir, port } => match what { "install" => { relay_install(dir, port)?; 0 }, "serve" => relay_serve(dir)?, "chill" => { relay_chill()?; 0 }, _ => fail Failed { why: "browser-relay install, serve or chill" } },
-        .Models { first, pattern, json } => start_models(first, pattern, json)?,
+        .Models { first, pattern, json } => models_listed(first, pattern, json)?,
         .Key { what, name, account } => manage_keys(what, name, account)?,
         .Gateway { what, bind, clients, no_auth, trust_proxy_headers, regenerate, json, strict } => gateway(what, bind, clients, no_auth, trust_proxy_headers, regenerate, json, me, strict)?,
         .Secrets { action, name, newname, stdin } => secrets_command(action, name, newname, stdin)?,
@@ -1208,7 +1208,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
             let set = settings(root, "")?
             hold_room(RoomWords { desk: "", root: root.clone(), id: "stream-${Posix.pid()}", title: clip(if title.is_empty() { std.path.file_name(root) ?? "" } else { title.clone() }, 120), relay: relay_url(if server.is_empty() { set.word(set.word("", "stream", "serverUrl", ""), "stream", "relay", "") } else { server.clone() }), web: set.word("", "collab", "address", ""), bind: if bind.is_empty() { set.word("", "collab", "bind", "") } else { bind.clone() }, look: true, stream: true, me: me.clone(), hide: set.list("stream", "hide") })?
         },
-        .Usage { first, target, provider, redact, history, days, json } => usage_cli(first, if provider.is_empty() { target.clone() } else { provider.clone() }, redact, history, days, json)?,
+        .Usage { first, target, provider, redact, history, days, json } => usage_listed(first, if provider.is_empty() { target.clone() } else { provider.clone() }, redact, history, days, json)?,
         .Stats { days, json, serve, bind, port, host: at, summary } => if (serve || port > 0) && !summary && !json { stand("usage", if port > 0 { "$at:$port" } else { bind.clone() }, .Usage, false)?; 0 } else { stats(days, json)? },
         .Bench { models, prompt, times, profile, par, detailed, cache, bytes, prefix, max_tokens, service_tier, account, cache_pairs, cache_concurrency, json, url } => bench(BenchWords { what: "speed", account, pairs: std.num.min(cache_pairs, 1000), together: std.num.min(cache_concurrency, 64), models: [ m.clone() for m in models ], url: url.clone(), me: me.clone(), json, par: std.num.clamp(if detailed && par < 2 { 4 } else { par }, 1, 64), most: max_tokens, tier: service_tier.clone(), profile: profile.clone(), prompt: prompt.clone(), times: std.num.min(times, 1000), detailed, cache, bytes: std.num.clamp(if cache && bytes == 32768 { 8192 } else { bytes }, 100, 4_000_000), prefix: if prefix.is_empty() { "" } else { file_text(prefix) ?? fail Failed { why: "cannot read $prefix" } } })?,
         .IfBench { models, turns, length, nya_max, seed, max_tokens, par, json, url } => bench(BenchWords { what: "follow", models: [ m.clone() for m in models ], url: url.clone(), me: me.clone(), json, par, most: max_tokens, turns: std.num.clamp(turns, 1, 200), length, sound: std.num.clamp(nya_max, 1, 100), seed })?,

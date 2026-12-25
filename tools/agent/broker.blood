@@ -634,12 +634,20 @@ pub fn broker(w: BrokerWords) -> u8 needs { Serving } fails { Failed, std.sys.Io
             refreshes_finish()
         },
         "token" => { let t = own_token("broker", w.again)?; std.sys.Stdio.write_out(if w.json { "{\"token\":\"$t\"}\n" } else { "$t\n" })? },
-        "login" => return w.login()?,
+        "login" => {
+            let name = if w.name.is_empty() { broker_pick([ p.name.clone() for p in places()? if !p.url.is_empty() && !on_this_mac(p.url) ])? } else { w.name.clone() }
+            return BrokerWords { name, ..w.clone() }.login()?
+        },
         "logout" => {
-            if w.name.is_empty() { fail Failed { why: "it is agent broker logout PROVIDER [ACCOUNT]; agent broker list shows them" } }
+            let name: str = w.name.clone()
+            if name.is_empty() {
+                let stored: Vec<str> = []
+                for h in held() { if !stored.contains(h.provider) && dig(ledger(), ["off", h.id.clone()]) is .Null { stored.push(h.provider.clone()) } }
+                name = broker_pick(stored)?
+            }
             let n: u64 = 0
-            for h in held() { if (h.provider == w.name || h.provider == "mcp:${w.name}") && (w.account.is_empty() || h.account == w.account) { note_in(["off", h.id.clone()], .Some("{\"cause\":\"logged out by user\",\"at\":${now_ms()}}"))?; n += 1 } }
-            if n == 0 { fail Failed { why: "there is nothing kept for ${w.name}" } }
+            for h in held() { if (h.provider == name || h.provider == "mcp:$name") && (w.account.is_empty() || h.account == w.account) { note_in(["off", h.id.clone()], .Some("{\"cause\":\"logged out by user\",\"at\":${now_ms()}}"))?; n += 1 } }
+            if n == 0 { fail Failed { why: "there is nothing kept for $name" } }
             std.sys.Stdio.write_out("$n put away\n")?
         },
         "list" => {
@@ -705,8 +713,23 @@ priv fn tell_rows(rows: Vec<str>, json: bool, verb: str, done: str, dry: bool) n
 }
 
 /// Signs in on the computer of the broker: here, or over ssh.
+/// omp's numbered picker, for `login` and `logout` with no provider named.
+priv fn broker_pick(names: Vec<str>) -> str needs { std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if names.is_empty() { fail Failed { why: "there is no provider to choose from" } }
+    for k in 0..names.len() { std.sys.Stdio.eprintln("${k + 1}) ${names[k]}") }
+    std.sys.Stdio.eprintln("Which one? A number:")
+    let said = std.bytes.Bytes.new()
+    while !std.text.from_utf8_lossy(said.view_of()).contains("\n") {
+        if std.sys.Stdio.read_in(mut said)? == 0 { break }
+    }
+    let all = std.text.from_utf8_lossy(said.view_of())
+    let line = std.text.trim(all[0..std.text.find(all, "\n") ?? all.len()])
+    let n = (try std.num.parse_u64(line)).ok() ?? 0
+    if n == 0 || n > names.len() { fail Failed { why: "that is not one of the numbers above" } }
+    names[n - 1].clone()
+}
+
 priv fn BrokerWords.login(w: BrokerWords) -> u8 needs { Serving } fails { Failed, std.sys.IoError } {
-    if w.name.is_empty() { fail Failed { why: "it is agent broker login PROVIDER [ACCOUNT], or the address of an MCP server" } }
     let far = w.name.starts_with("https://") || w.name.starts_with("http://")
     if !w.via.is_empty() {
         for x in [w.via.clone(), w.name.clone(), w.account.clone()] { if x.starts_with("-") || x.contains("'") || x.contains("\n") { fail Failed { why: "$x is no name" } } }
