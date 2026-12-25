@@ -601,3 +601,62 @@ test("eval.tools.enabled: a helper calls a tool that a cell defined", async (t) 
     assert.match(heard(l).at(-1), /heard QUIET/, language);
   }
 });
+
+test("task wake: all holds the first answer for the last", async (t) => {
+  for (const [wake, both] of [
+    ["all", true],
+    ["each", false],
+  ]) {
+    const l = await crew(t, async (who, body) => {
+      const n = rounds(body);
+      if (who !== "main") {
+        if (who.includes("slow")) await new Promise((done) => setTimeout(done, 1500));
+        return `answer ${who.includes("slow") ? "slow" : "fast"}`;
+      }
+      if (n === 0)
+        return [
+          [
+            "task",
+            {
+              context: "Count.",
+              wake,
+              tasks: [
+                { name: "a", task: "fast" },
+                { name: "b", task: "slow" },
+              ],
+            },
+          ],
+        ];
+      return n === 1 ? [["wait", {}]] : "Done.";
+    });
+    await l.chat("go\n");
+    const got = heard(l).at(-1);
+    assert.match(got, /answer fast/);
+    assert.equal(/answer slow/.test(got), both, got);
+  }
+});
+
+test("task solutionSpace is what a judged effort goes by", async (t) => {
+  const judged = [];
+  const l = await crew(
+    t,
+    (who, body) => {
+      const n = rounds(body);
+      if (who !== "main") {
+        if (!body.tools) judged.push(who);
+        return body.tools ? "done" : '{"effort":"high"}';
+      }
+      if (n === 0)
+        return [
+          [
+            "task",
+            { context: "C.", tasks: [{ name: "a", task: "go", solutionSpace: "cause open" }] },
+          ],
+        ];
+      return n === 1 ? [["wait", {}]] : "Done.";
+    },
+    { chat: { think: "auto" }, models: { judge: "weigher" } },
+  );
+  await l.chat("go\n");
+  assert.ok(judged.includes("cause open"), JSON.stringify(judged));
+});
