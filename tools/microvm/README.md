@@ -175,7 +175,7 @@ The framework's side needs **macOS 14 or later**; an older Mac is told so.
 from it, and unlike a saved machine it can be published.
 
 What a command leaves running goes on after it, through a pause and in copies.
-Up to 253 commands run at once. A command is stopped when its time is up or when
+Up to 253 commands run at once, one fewer while the machine's egress proxy runs. A command is stopped when its time is up or when
 nobody waits for it any more. `--detach` starts one that nobody has to wait for:
 
     microvm exec build --detach -- npm run dev      prints its number
