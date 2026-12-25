@@ -69,7 +69,7 @@ fn host_of(url: str) -> str {
 
 /// The person's own settings. A project may not say where our words go.
 /// A part of config.json, with what `--config` gives for this run over it.
-priv fn own_part(part: str) -> std.json.Value needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+fn own_part(part: str) -> std.json.Value needs { std.sys.Fs, std.sys.Env } fails { Failed } {
     let own = dig(settings_file(std.path.join(settings_folder(), "config.json"))?, [part.clone()])
     let given = dig(std.json.Value.parse(std.sys.Env.var("AGENT_OVERLAY") ?? "") ?? std.json.Value.Null, [part.clone()])
     if given is .Null { return own }
@@ -247,7 +247,7 @@ pub fn Mind.choice(m: Mind) -> Choice needs { Machine } fails { Failed } {
     c
 }
 
-priv fn sound_key(key: str) -> str fails { Failed } {
+fn sound_key(key: str) -> str fails { Failed } {
     if key.contains("\n") || key.contains("\"") || key.contains("\\") { fail Failed { why: "the key has characters no key has" } }
     key.clone()
 }

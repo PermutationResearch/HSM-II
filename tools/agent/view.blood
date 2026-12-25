@@ -15,6 +15,10 @@ pub struct View {
     pub working: Working = Working {}
     pub gallery: Gallery = Gallery {}
     pub drawn_pictures: u64 = 0
+    /// `dev.perfSampling`: where the longest stall of the keyboard is kept.
+    pub stall_file: str = ""
+    pub beat_at: i64 = 0
+    pub stalled: i64 = 0
     /// Part of an answer is on the screen.
     priv spoke: bool = false
     /// The last row is the one that says what is going on.

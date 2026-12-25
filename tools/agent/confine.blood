@@ -319,7 +319,7 @@ pub fn Shop.confined(s: Shop, words: [str], terminal: bool) -> std.sys.Command n
     let cmd = std.sys.command(all[0])
     for k in 1..all.len() { std.sys.arg(mut cmd, all[k]) }
     std.sys.in_dir(mut cmd, s.root)
-    let env: Vec<str> = ["TMPDIR=${s.scratch}", "HOME=$home", "SHELL=/bin/bash", "TERM=dumb", "GIT_TERMINAL_PROMPT=0", "GIT_PAGER=cat", "PAGER=cat", "NO_COLOR=1"]
+    let env: Vec<str> = ["TMPDIR=${s.scratch}", "HOME=$home", "SHELL=/bin/bash", "TERM=dumb", "GIT_TERMINAL_PROMPT=0", "GIT_PAGER=cat", "PAGER=cat", "NO_COLOR=1", "AGENT_INSIDE=1"]
     for name in ["PATH", "USER", "LOGNAME", "LANG", "LC_ALL"] {
         if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
     }

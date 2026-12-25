@@ -180,6 +180,8 @@ pub fn start_gc(g: StartGc) -> u8 needs { Machine, std.sys.Stdio } fails { Faile
             if g.apply {
                 let into = std.path.join(state, "archive")
                 std.sys.Fs.make_dir_all(into)?
+                // What recaps said is not kept in the archive.
+                let _ = try std.sys.Fs.remove(std.path.join(at, "recaps.txt"))
                 std.sys.Fs.rename(at, std.path.join(into, c.name))?
             }
             continue
