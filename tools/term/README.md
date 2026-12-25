@@ -238,3 +238,9 @@ the terminal (and `tools/agent` as `code-agent`); `update back` builds what was
 there before. Nothing is checked or installed on its own.
 
 `bterm FOLDER` starts there, and `-e COMMAND` runs a command, as `--cmd` does.
+
+## Moving panes and tabs
+
+Drag a tab along the bar to change its place. Drag a pane with Cmd and Option
+held, or by its header once `pane_headers = true`, onto another pane: the middle
+swaps them, an edge splits there, and the tab bar gives it a tab of its own.

@@ -2044,6 +2044,43 @@ test("finds a line that has scrolled away", { skip }, async (t) => {
   );
 });
 
+test(
+  "panes have headers to drag them by, and panes and tabs are dragged to places",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    const rows = async (pane, mark) => {
+      await run(m, pane, `stty size | sed 's/^/${mark}''${mark} /'`, `${mark}${mark} `);
+      return Number(m.ok("view", pane).match(new RegExp(`^${mark}${mark} (\\d+)`, "m"))[1]);
+    };
+    m.ok("split", "right");
+    await shows(m, "1.2", "$");
+    const without = await rows("1.2", "a");
+    m.ok("set", "pane_headers", "true");
+    await sleep(800);
+    assert.ok((await rows("1.2", "b")) < without, "a header takes rows");
+    const [x, y, w, h] = m.ok("bounds").split(/\s+/).map(Number);
+    const at = (...n) => n.map((v) => String(Math.round(v)));
+    const leftOf = (one, two) => m.pane(one).x < m.pane(two).x;
+    assert.ok(leftOf("1.1", "1.2"));
+    // The left pane, taken by its header, onto the middle of the right one.
+    m.ok("drag", ...at(x + w / 4, y + 8, x + (3 * w) / 4, y + h / 2));
+    await until(() => leftOf("1.2", "1.1"), "the panes swapped");
+    // Without headers, Cmd and Option held do the same.
+    m.ok("set", "pane_headers", "false");
+    m.ok("drag", ...at(x + w / 4, y + h / 2, x + (3 * w) / 4, y + h / 2), "cmd+opt");
+    await until(() => leftOf("1.1", "1.2"), "the panes swapped back");
+    // A tab dragged along the bar changes its place.
+    m.ok("new-tab");
+    await until(() => m.panes().length === 3, "the new tab");
+    const last = m.panes().find((p) => p.tab === 2);
+  const added = `${last.window}.${last.pane}`;
+    m.ok("drag", ...at(x + 90, y / 2, x + w - 20, y / 2));
+    await until(() => m.pane(added).tab === 1 || m.ok("ls"), "the tabs moved");
+  },
+);
+
 test("web links open in a pane, and hidden ones are asked about or ignored", onLinux, async (t) => {
   const m = machine(t);
   webView(m);

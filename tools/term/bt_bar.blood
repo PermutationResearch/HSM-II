@@ -1,9 +1,11 @@
-/// The bar an agent asks for under its pane: where it works, what it costs, the
+/// What a pane's cell holds besides its program: a header to take it by, and
+/// the bar an agent asks for under its pane: where it works, what it costs, the
 /// model, and Send. The words come from the program's OSC 7501 report `composer`
 /// (`keep.Reports.bar`).
 namespace bterm
 
 priv const BT_BAR_H_PT: f32 = 24.0
+priv const BT_HEAD_H_PT: f32 = 20.0
 /// The part at the right end that sends: its width, and the space after it.
 priv const BT_SEND_W_PT: f32 = 44.0
 priv const BT_BAR_PAD_PT: f32 = 6.0
@@ -66,6 +68,18 @@ priv fn bt_bar_h(reports: keep.Reports, w: f32, h: f32) -> f32 {
     if !reports.bar.is_empty() && h > BT_BAR_H_PT * 4.0 && w > 160.0 { BT_BAR_H_PT } else { 0.0 }
 }
 
+/// The height a header takes: with `pane_headers`, in a tab of several panes.
+priv fn bt_head_h(m: BtWinModel, h: f32) -> f32 {
+    if !m.cfg.pane_headers || h <= BT_HEAD_H_PT * 4.0 { return 0.0 }
+    if ly_compute_rects(m.ws, bt_ws_bounds(m), BT_DIVIDER_PT).panes.len() > 1u64 { BT_HEAD_H_PT } else { 0.0 }
+}
+
+/// The cell less its header: where the program's points are counted from.
+priv fn bt_body(m: BtWinModel, at: LyPaneRect) -> LyRect {
+    let head: f32 = bt_head_h(m, at.rect.h)
+    LyRect { x: at.rect.x, y: at.rect.y + head, w: at.rect.w, h: at.rect.h - head }
+}
+
 /// Whether a press at this point of the window is on Send in this pane's rect.
 priv fn bt_on_send(rect: LyRect, x: f32, y: f32) -> bool {
     x >= rect.x + rect.w - BT_SEND_W_PT - BT_BAR_PAD_PT * 2.0 && x < rect.x + rect.w && y >= rect.y + rect.h - BT_BAR_H_PT
@@ -85,18 +99,26 @@ priv fn bt_bar_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f32
     true
 }
 
-/// A pane with its bar, when it has one.
+/// A pane with its header and its bar, when it has them.
 priv fn bt_draw_pane(m: BtWinModel, pal: ChPalette, pane: PaneId, w: f32, h: f32, mut v: ui.View<BtMsg>) {
     let .Some(pi) = bt_find_pane_idx(m.panes.view_of(), pane) else { return }
-    if bt_bar_h(m.panes[pi].reports, w, h) == 0.0 {
+    let head: f32 = bt_head_h(m, h)
+    let bar: f32 = bt_bar_h(m.panes[pi].reports, w, h)
+    if head == 0.0 && bar == 0.0 {
         ui.terminal.view_pane(m.panes[pi].state, mut v)
         return
     }
-    let shown: BtBarShown = bt_bar_fit(m.panes[pi].reports.bar, w)
     let body_st: ui.StyleId = v.style(ui.Style { clip_children: true })
-    v.col("bt_bar_body", ui.Box { style: body_st, w: .Fill, h: .Fixed { pt: h - BT_BAR_H_PT } }) { mut v =>
+    if head > 0.0 {
+        let head_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_fg(pal, 0.05)), pad: ui.Insets.xy(BT_BAR_PAD_PT, 2.0), color: .Some(ch_fg(pal, 0.65)), font: ui.Font.sized(11.0, ui.FACE_REGULAR), text_trim: .Cap })
+        v.text_box("head", m.panes[pi].title.clone(), .Fill, .Fixed { pt: head }, head_st)
+        v.decorative()
+    }
+    v.col("bt_bar_body", ui.Box { style: body_st, w: .Fill, h: .Fixed { pt: h - head - bar } }) { mut v =>
         ui.terminal.view_pane(m.panes[pi].state, mut v)
     }
+    if bar == 0.0 { return }
+    let shown: BtBarShown = bt_bar_fit(m.panes[pi].reports.bar, w)
     let dim_st: ui.StyleId = v.style(ui.Style { color: .Some(ch_fg(pal, 0.6)), font: ui.Font.sized(11.0, ui.FACE_REGULAR), text_trim: .Cap })
     let chip_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_fg(pal, 0.07)), radius: 5.0, pad: ui.Insets.xy(4.0, 2.0), color: .Some(ch_fg(pal, 0.75)), font: ui.Font.sized(11.0, ui.FACE_REGULAR), text_trim: .Cap })
     let send_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_accent(0.85)), radius: 5.0, pad: ui.Insets.xy(6.0, 2.0), color: .Some(ch_bg(pal, 1.0)), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) })

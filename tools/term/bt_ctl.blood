@@ -72,7 +72,7 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl click|pointer X Y | scroll X Y DY    the mouse in the window
   bterm ctl inspect [--json]                     that, the layouts and the sessions not shown
   bterm ctl send-pane PANE session NAME|window N  a pane to another session or window
-  bterm ctl drag X1 Y1 X2 Y2                     the mouse drawn across the window
+  bterm ctl drag X1 Y1 X2 Y2 [HELD]              the mouse drawn across the window
   bterm ctl write TEXT                           typed into the window itself
   bterm ctl toast                                what the window says at the moment
   bterm ctl theme list | set NAME | colors       the colours
@@ -606,13 +606,7 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
                     continue
                 }
                 let chord: BtChord = km_parse_chord(part, app.platform) ?? return bt_refuse("$part is not a key")
-                let shift: u32 = if chord.shift { 2u32 } else { 0u32 }
-                let alt: u32 = if chord.alt { 4u32 } else { 0u32 }
-                // Which bit Ctrl and Cmd are depends on the platform.
-                let mac: bool = app.platform is ui.terminal.HostPlatform.MacOs
-                let ctrl: u32 = if chord.ctrl { if mac { 8u32 } else { 1u32 } } else { 0u32 }
-                let cmd_key: u32 = if chord.super_key { if mac { 1u32 } else { 8u32 } } else { 0u32 }
-                let ev: ui.engine.HostEvent = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: shift | alt | ctrl | cmd_key, a: chord.key, b: 0i32, t_ns: now_ns }
+                let ev: ui.engine.HostEvent = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: bt_chord_mods(chord, app.platform), a: chord.key, b: 0i32, t_ns: now_ns }
                 let _ = bt_handle_host_event(mut app, win_id, ev, "", mux, now_ns)
             }
             bt_done("")
@@ -645,12 +639,16 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
         },
         // As the window system would tell it: a move there, then the button or the wheel.
         "drag" => {
-            if words.len() != 4u64 { return bt_refuse("drag X1 Y1 X2 Y2") }
+            if words.len() != 4u64 && words.len() != 5u64 { return bt_refuse("drag X1 Y1 X2 Y2 [HELD]") }
+            // Keys held through it, such as cmd+opt.
+            let held: u32 = if words.len() == 5u64 {
+                bt_chord_mods(km_parse_chord("${words[4u64]}+a", app.platform) ?? return bt_refuse("${words[4u64]} is not a key"), app.platform)
+            } else { 0u32 }
             let at: Vec<i32> = Vec.new<i32>()
-            for w in words { at.push((std.num.parse_i32(w) ?? return bt_refuse("$w is not a number")) * 16i32) }
+            for i in 0u64..4u64 { at.push((std.num.parse_i32(words[i]) ?? return bt_refuse("${words[i]} is not a number")) * 16i32) }
             let steps: Vec<(u32, u64)> = [(ui.engine.EV_MOVE, 0u64), (ui.engine.EV_DOWN, 0u64), (ui.engine.EV_MOVE, 2u64), (ui.engine.EV_UP, 2u64)]
             for (kind, from) in steps {
-                let _ = bt_handle_host_event(mut app, win_id, ui.engine.HostEvent { kind, mods: 0u32, a: at[from], b: at[from + 1u64], t_ns: now_ns }, "", mux, now_ns)
+                let _ = bt_handle_host_event(mut app, win_id, ui.engine.HostEvent { kind, mods: held, a: at[from], b: at[from + 1u64], t_ns: now_ns }, "", mux, now_ns)
             }
             // What the drag selected.
             let now: u64 = bt_find_win_idx(app.wins.view_of(), win_id) ?? return bt_refuse("the window has gone")
@@ -857,6 +855,16 @@ priv fn bt_ctl_theme(mut app: BtApp, win_id: u64, words: [str], mux: view BtMux,
         },
         _ => bt_refuse("theme list | set NAME | colors | import FILE|URL [--name NAME]"),
     }
+}
+
+/// The host's bits for the keys held with `chord`; Ctrl and Cmd differ by platform.
+priv fn bt_chord_mods(chord: BtChord, platform: ui.terminal.HostPlatform) -> u32 {
+    let mac: bool = platform is ui.terminal.HostPlatform.MacOs
+    let shift: u32 = if chord.shift { 2u32 } else { 0u32 }
+    let alt: u32 = if chord.alt { 4u32 } else { 0u32 }
+    let ctrl: u32 = if chord.ctrl { if mac { 8u32 } else { 1u32 } } else { 0u32 }
+    let cmd_key: u32 = if chord.super_key { if mac { 1u32 } else { 8u32 } } else { 0u32 }
+    shift | alt | ctrl | cmd_key
 }
 
 /// Opens the door `bterm ctl` asks through, once there is a window to be woken.
