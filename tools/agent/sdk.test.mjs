@@ -36,3 +36,22 @@ test("a chat gone on keeps its model, and the program sees what is at hand", asy
   const names = data(2).map((x) => x.name);
   for (const name of ["read", "bash", "write"]) assert.ok(names.includes(name), out.out);
 });
+
+test("a program's session can count as a helper of its own", async (t) => {
+  const offered = async (...flags) => {
+    const l = await lab(t, [{ say: "ok" }]);
+    const chat = rpc(t, l, ["--helpers", "3", ...flags]);
+    await chat.wait((f) => f.type === "ready");
+    await chat.prompt("hello");
+    assert.equal(await chat.close(), 0, chat.errors());
+    return l.asked[0].body.tools.map((x) => x.name ?? x.function.name);
+  };
+  assert.ok((await offered()).includes("crew"));
+  const below = await offered(
+    "--task-depth=5",
+    "--parent-task-prefix",
+    "Host",
+    "--no-bind-process-state",
+  );
+  assert.ok(!below.includes("crew"), below.join(" "));
+});

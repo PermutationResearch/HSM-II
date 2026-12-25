@@ -369,8 +369,15 @@ test("migrate, import, logout and list", async (t) => {
   assert.match(two.find((r) => r.provider === "anthropic").why, /subscription/);
   assert.equal(two.find((r) => r.provider === "openai").imported, true);
   assert.equal((await home.run(["broker", "logout", "openrouter"])).code, 0);
-  const { credentials } = JSON.parse((await home.run(["broker", "list", "--json"])).out);
-  assert.equal(credentials.find((c) => c.provider === "openrouter").disabled, true);
+  // omp's shape, `[{id, name}]`, with the kept accounts beside each.
+  const listed = JSON.parse((await home.run(["broker", "list", "--json"])).out);
+  const openrouter = listed.find((p) => p.id === "openrouter");
+  assert.equal(openrouter.name, "openrouter");
+  assert.equal(openrouter.accounts[0].disabled, true);
+  assert.match(
+    (await home.run(["broker", "list"])).out,
+    /^Available providers:\n[\s\S]*openrouter\n {4}/u,
+  );
   const dry = await home.run(["broker", "login", "far", "--via", "me@host", "--dry-run"]);
   assert.match(
     dry.out,

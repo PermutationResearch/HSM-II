@@ -1857,7 +1857,14 @@ writes the helper kinds out to change (`--user`, `--project`, `--dir`, `-f`,
 rights. Of omp's start flags, `-p`, `--goal`, `--allow-home`, `--plugin-dir`,
 `--agent-name` (rules may name `agents:`), `--prewalk`, `--no-pty`,
 `--provider-session-id` and `--from-claude` are taken too; a chat started in your
-home folder goes to an empty one unless `--allow-home` is given.
+home folder goes to an empty one unless `--allow-home` is given. All the flags
+that are read before the list of commands are one table, `start_table.blood`,
+from which the reading, `--help` and the completions are made: a new one is one
+line there.
+
+A program that runs a session on another's behalf gives `--task-depth N` (the
+session counts as a helper N levels down, so fewer are left below it) and
+`--parent-task-prefix NAME` (its helpers' names begin so).
 
 `agent secrets add NAME` keeps a value (`--stdin` for a pipe) for chats to use as
 `@s:NAME`; `list`, `rm` and `rename` manage them. See `secrets.enabled` above.
@@ -1894,7 +1901,7 @@ them at once, and says which answered and how fast; the server may bill it.
 `models`, `usage` and `dry-balance` take `--config FILE` as a chat does.
 `models` and `usage` also take `-e FILE` and `--no-extensions`, so that a
 provider an extension registers is listed, and `models --kind chat|all` (the
-servers we ask name no other kind). These are not in `--help`.
+servers we ask name no other kind).
 
 ## Pictures
 
@@ -1937,8 +1944,8 @@ gist instead. Unset, `sessions share` makes a plain gist after you have read it.
 
 ### Sealed keys, telemetry and vault notes
 
-| Setting                       | What it does                                                                                                                                                 |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `auth.encrypt`                | Seals the keys of the file store (Linux without a keychain) under a master key that `secret-tool` holds. `OMP_AUTH_ENCRYPT=1` or `0` says it for one run.    |
+| Setting                       | What it does                                                                                                                                                                               |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `auth.encrypt`                | Seals the keys of the file store (Linux without a keychain) under a master key that `secret-tool` holds. `OMP_AUTH_ENCRYPT=1` or `0` says it for one run.                                  |
 | `telemetry.otlpExportEnabled` | On unless `false`, and sends nothing unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set: one span, two metrics and a log record for each answered question, with the model and the cost, no text. |
-| `vault.enabled`               | `read` and `write` take `vault://NAME/path` for a note of an Obsidian vault, found with the `obsidian` program.                                              |
+| `vault.enabled`               | `read` and `write` take `vault://NAME/path` for a note of an Obsidian vault, found with the `obsidian` program.                                                                            |

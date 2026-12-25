@@ -247,8 +247,8 @@ priv fn Shop.hire(s: Shop, t: Task, share: f64) -> str needs { Machine } fails {
     }
     let write = t.write ?? kind.write
     if write && s.looking { fail Failed { why: "this is plan mode: nothing may be changed" } }
-    let name = t.name.clone()
-    let base = if t.kind.is_empty() { "helper" } else { t.kind.clone() }
+    let name = session_named(t.name)
+    let base = session_named(if t.kind.is_empty() { "helper" } else { t.kind })
     let n: u64 = 1
     while name.is_empty() || t.name.is_empty() && (std.sys.Fs.exists(std.path.join(s.crew_folder(), name)) ?? false) { name = "$base-$n"; n += 1 }
     if !plain_name(name) { fail Failed { why: "a name has only letters, digits, - and _" } }
