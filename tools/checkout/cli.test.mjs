@@ -47,7 +47,7 @@ test("a checkout has the files as they are, packages, and no secrets", (t) => {
       ".env",
       "keys/server.pem",
     ].map(here),
-    [true, true, true, false, false, false, false],
+    [true, true, true, false, true, false, false],
   );
   assert.equal(l.ok("diff", "c"), "", "what was already changed is not the checkout's doing");
   const git = (...a) => execFileSync("git", a, { cwd: l.work, encoding: "utf8" }).trimEnd();
@@ -593,7 +593,7 @@ test("explain names the class of a path and what decided it", (t) => {
   assert.equal(say(".env")[0], "hidden");
   assert.equal(say(".env", "--rule", "local .env")[0], "hidden");
   assert.equal(say("node_modules/x")[0], "cache");
-  assert.equal(say("out/x")[0], "ignored");
+  assert.equal(say("out/x")[0], "local");
   assert.equal(say("src/a.log", "--rule", "hidden **/*.log")[0], "hidden");
   l.ok("new", ".", "--name", "c", "--rule", "cache out");
   assert.equal(say("c", "out/x")[0], "cache");
@@ -994,5 +994,5 @@ test("a copy follows the folder's caches where a `cache` rule says so", (t) => {
   // Without the rule a copy is as the folder was, as ovnfs's cache paths are.
   assert.equal(read("kept", "node_modules/n/new.js"), null);
   assert.equal(read("kept", "node_modules/m/old.js"), "old");
-  assert.equal(read("kept", "target/built"), null);
+  assert.equal(read("kept", "target/built"), "old");
 });
