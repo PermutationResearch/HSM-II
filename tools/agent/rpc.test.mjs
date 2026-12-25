@@ -471,7 +471,7 @@ test("goals, handoff, the lease, sign-out and the rest", async (t) => {
   const l = await lab(t, [{ say: "working on it" }, { say: "noted" }, { say: "the handoff" }]);
   const c = rpc(t, l);
   await c.wait((f) => f.type === "ready");
-  assert.deepEqual(await c.data("goal", { op: "get" }), { goal: null });
+  assert.deepEqual(await c.data("goal", { op: "get" }), { goal: null, state: null });
   assert.equal(
     (await c.call("goal", { op: "create", objective: "x", token_budget: 0 })).success,
     false,

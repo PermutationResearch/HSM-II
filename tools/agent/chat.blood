@@ -158,6 +158,8 @@ pub struct Talk {
     goal_carried: u64 = 0
     goal_claimed: bool = false
     goal_idle: bool = false
+    /// The goal came with a chat gone to, and has yet to be taken up.
+    goal_moved: bool = false
     /// Ask this again and again: how often still, and every so many seconds.
     again_ask: str = ""
     /// Rounds of `/loop` begun so far.
@@ -369,6 +371,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     Addons.note("picking_keys", picking_keys()?)
     for said in line.bind()? { v.say("${DIM}keybindings: ${plain(said)}$OFF\n")? }
     t.ext_begin(mut v)?
+    t.goal_moved_on(mut v)?
     if links_on(t.set) && !ext_named(t.mind.desk, "linkSchemes").is_empty() && key_bytes("alt-o") is .Some(k) { line.keys.push((k, "/links")) }
     let foot = if v.screen { t.tell_bar(); t.foot() } else { "" }
     if !t.draft.is_empty() { if v.screen { line.put(t.draft) } else { v.say("${plain(t.draft)}\n")? }; t.draft = "" }
@@ -722,9 +725,7 @@ pub fn Talk.follow(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std
         }
     }
     let round: u64 = 0
-    // `goal.continuation_modes`: where a goal goes on by itself.
-    let modes: Vec<str> = match t.set.value("goal", "continuation_modes") { .Some(_) => t.set.list("goal", "continuation_modes"), .None => ["interactive"] }
-    let goes = modes.contains(if v.wire is .None { "interactive" } else { "rpc" })
+    let goes = t.goal_goes(if v.wire is .None { "interactive" } else { "rpc" })
     while !t.goal.is_empty() && !t.goal_paused && !t.broke {
         round += 1
         let claimed = t.goal_claimed || v.last.contains("GOAL REACHED")

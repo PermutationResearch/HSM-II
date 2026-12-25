@@ -4,6 +4,8 @@ namespace agent
 
 /// Commands that change the chat, so a run that is going on is stopped first.
 const RPC_MOVES: [str; 3] = ["new_session", "switch_session", "open_session"]
+/// The commands after which another chat is open.
+pub const RPC_CHANGES: [str; 5] = ["new_session", "switch_session", "open_session", "branch", "fork"]
 
 /// Commands the child can take only between runs.
 const RPC_BETWEEN: [str; 13] = ["set_model", "cycle_model", "set_thinking_level", "cycle_thinking_level", "set_fast_mode", "set_slow_mode", "set_host_tools", "set_session_name", "export_html", "bash", "set_auto_compaction", "set_auto_retry", "set_cache_warming"]
@@ -492,14 +494,12 @@ fn Rpc.command(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } f
                 let objective = text_at(v, "objective")
                 let budget = dig(v, ["token_budget"]).as_i64()
                 if objective.is_empty() || (budget ?? 1) <= 0 { r.wrong(id, kind, if objective.is_empty() { "`objective` is missing" } else { "`token_budget` must be a positive integer" })?; return }
-                if r.busy { r.wrong(id, kind, "the agent is working", "session_busy")?; return }
                 let say: str = match budget { .Some(n) => "/goal budget $n $objective", .None => "/goal set $objective" }
-                let made = "{\"goal\":{\"objective\":${quote(objective)},\"status\":\"active\"${match budget { .Some(n) => ",\"tokenBudget\":$n", .None => "" }},\"tokensUsed\":0}}"
-                r.tell("\"get\":\"state\"", "goal", kind, id, "{\"say\":${quote(say)},\"data\":$made}")
+                r.goal_asked(id, kind, "create", say, goal_object(objective, false, (budget ?? 0).to_u64(), 0))?
             },
-            "pause" => if r.busy { r.wrong(id, kind, "the agent is working", "session_busy")? } else { r.order("/goal pause", "plain", kind, id, "") },
-            "resume" => if r.busy { r.wrong(id, kind, "the agent is working", "session_busy")? } else { r.tell("\"get\":\"state\"", "goal", kind, id, "{\"say\":\"/goal resume\",\"data\":{}}") },
-            "drop" => if r.busy { r.wrong(id, kind, "the agent is working", "session_busy")? } else { r.order("/goal off", "plain", kind, id, "") },
+            "pause" => r.goal_asked(id, kind, "pause", "/goal pause", "null")?,
+            "resume" => r.goal_asked(id, kind, "resume", "/goal resume", "null")?,
+            "drop" => r.goal_asked(id, kind, "drop", "/goal drop", "null")?,
             other => r.wrong(id, kind, "a goal is created, read, paused, resumed or dropped, not ${other}")?,
         },
         "set_ask_dialog" => r.done(id, kind, "{\"enabled\":${dig(v, ["enabled"]).as_bool() ?? false}}")?,
@@ -749,4 +749,10 @@ pub fn Shop.host_uri(s: Shop, name: str, input: str) -> Option<str> needs { Mach
 
 fn btw_record(head: str, answer: str, status: str) -> str needs { std.sys.Clock } {
     "{$head,\"answer\":${quote(answer)},\"status\":\"$status\",\"updatedAt\":${rpc_now()},\"leafId\":null}"
+}
+
+/// Every change of a goal begins by asking the chat how it stands.
+priv fn Rpc.goal_asked(mut r: Rpc, id: str, kind: str, op: str, say: str, goal: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    if r.busy { r.wrong(id, kind, "the agent is working", "session_busy")?; return }
+    r.tell("\"get\":\"state\"", "goal", kind, id, "{\"op\":\"$op\",\"say\":${quote(say)},\"goal\":$goal}")
 }
