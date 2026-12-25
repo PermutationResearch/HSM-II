@@ -140,8 +140,8 @@ pub fn start_grep(g: StartGrep) -> u8 needs { Machine, std.sys.Stdio } fails { F
 /// What `agent worktree` was asked for.
 pub struct StartTree { pub what: str, pub path: str, pub commit: str, pub dir: str, pub branch: str, pub force_branch: str, pub detach: bool, pub quiet: bool, pub all: bool, pub dry: bool, pub json: bool }
 
-/// `agent worktree`: the private copies we keep (`list`, `clear`), and `add` of
-/// a Git worktree.
+/// `agent worktree`: the private copies and the Git worktrees we manage
+/// (`list`, `clear`), and `add` of a Git worktree.
 pub fn start_worktree(t: StartTree) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let words: Vec<str> = if t.json { ["--json"] } else { [] }
     match t.what {
@@ -161,7 +161,75 @@ pub fn start_worktree(t: StartTree) -> u8 needs { Machine, std.sys.Stdio } fails
         },
         _ => fail Failed { why: "worktree list, clear or add" },
     }
-    start_tool(checkout_bin(), words)?
+    let cmd = std.sys.command(checkout_bin())
+    for w in words { std.sys.arg(mut cmd, w) }
+    let ran = talk(cmd, "")?
+    if !ran.note.is_empty() { std.sys.Stdio.eprintln(std.text.trim(ran.note)) }
+    let rows: Vec<str> = []
+    for tree in start_managed_trees()? {
+        let kept = tree.changed && !t.all
+        if t.what == "clear" && !kept && !t.dry {
+            let words: Vec<str> = ["-C", tree.main.clone(), "worktree", "remove"]
+            if t.all { words.push("--force") }
+            words.push(tree.path.clone())
+            let went = start_git_run(words)?
+            if went.code != 0 { std.sys.Stdio.eprintln("${plain(tree.path)} stays: ${plain(std.text.trim(went.note))}"); continue }
+        }
+        let what: str = if t.what == "list" { if tree.changed { "has changes" } else { "clean" } } else if kept { "kept: it has changes (--all removes it)" } else if t.dry { "would be removed" } else { "removed" }
+        rows.push(if t.json { "{\"path\":${std.json.encode(tree.path)},\"branch\":${std.json.encode(tree.branch)},\"state\":${std.json.encode(what)}}" } else { "git  ${plain(tree.path)}  ${plain(tree.branch)}  $what" })
+    }
+    if t.json {
+        let copies = std.json.Value.parse(ran.text) ?? std.json.Value.Null
+        std.sys.Stdio.write_out("{\"copies\":${copies.encode()},\"git\":[${std.text.join(rows, ",")}]}\n")?
+    } else {
+        std.sys.Stdio.write_out(ran.text)?
+        for r in rows { std.sys.Stdio.write_out("$r\n")? }
+    }
+    ran.code.to_u8()
+}
+
+/// A Git worktree this program made: where it is, its branch, the main folder of
+/// its repository, and whether removing it would lose anything.
+priv struct StartManaged { path: str, branch: str, main: str, changed: bool }
+
+priv fn start_git_run(words: [str]) -> Ran needs { Machine } fails { Failed, std.sys.IoError } {
+    let cmd = std.sys.command("git")
+    for w in words { std.sys.arg(mut cmd, w) }
+    talk(cmd, "")?
+}
+
+/// The worktrees under `.agent/worktrees` of this repository (pull requests
+/// checked out), and under `worktree.base`, whichever repository they are of.
+priv fn start_managed_trees() -> Vec<StartManaged> needs { Machine } fails { Failed, std.sys.IoError } {
+    let here = std.sys.Fs.resolve(".")?
+    let folders: Vec<str> = []
+    let top = start_git_run(["-C", here.clone(), "rev-parse", "--show-toplevel"])?
+    if top.code == 0 { folders.push(std.path.join(std.text.trim(top.text), ".agent/worktrees")) }
+    let base = wt_base(here)
+    if !base.is_empty() { folders.push(base) }
+    let out: Vec<StartManaged> = []
+    for folder in folders {
+        for e in std.sys.Fs.list(folder) ?? [] {
+            let at = std.path.join(folder, e.name)
+            // A copy of a worktree also has a `.git` file; Git lists only the real one.
+            if !(std.sys.Fs.exists(std.path.join(at, ".git")) ?? false) { continue }
+            let listed = start_git_run(["-C", at.clone(), "worktree", "list", "--porcelain"])?
+            let real = std.sys.Fs.resolve(at) ?? at.clone()
+            let main: str = ""
+            let branch: str = ""
+            let found = false
+            let current: str = ""
+            for l in std.text.lines(listed.text) {
+                if l.starts_with("worktree ") { current = l[9..l.len()].clone(); if main.is_empty() { main = current.clone() }; if current == real { found = true } }
+                if current == real && l.starts_with("branch refs/heads/") { branch = l[18..l.len()].clone() }
+            }
+            if !found || main == real { continue }
+            let status = start_git_run(["-C", at.clone(), "status", "--porcelain"])?
+            // With no branch, its own commits would be lost with it.
+            out.push(StartManaged { path: at.clone(), branch: if branch.is_empty() { "(detached)" } else { branch.clone() }, main, changed: branch.is_empty() || status.code != 0 || !std.text.trim(status.text).is_empty() })
+        }
+    }
+    out
 }
 
 /// `agent mv SOURCE DESTINATION`: the folder, and the chats that belong to it.
@@ -211,13 +279,17 @@ pub fn start_session_words(args: [str]) -> Vec<str> {
     let out: Vec<str> = ["sessions"]
     let from: u64 = 1
     if args.len() > 1 && args[1] == "import-claude" { out.push("import"); out.push("claude"); from = 2 }
+    let json = false
+    let to: str = ""
     let k = from
     while k < args.len() {
         let w = args[k].clone()
         k += 1
         // Where to go on is the word after, as `unpack` and `import` take it.
-        if w == "--cwd" && k < args.len() { out.push(args[k].clone()); k += 1 } else if w.starts_with("--cwd=") { out.push(w[6..w.len()].clone()) } else { out.push(w) }
+        if w == "--cwd" && k < args.len() { out.push(args[k].clone()); k += 1 } else if w.starts_with("--cwd=") { out.push(w[6..w.len()].clone()) } else if w == "--to" && k < args.len() { to = args[k].clone(); k += 1 } else if w.starts_with("--to=") { to = w[5..w.len()].clone() } else if w == "--json" { json = true } else if w != "--" { out.push(w) }
     }
+    if out.len() > 1 && out[1] == "lease" && json { out[1] = "lease-json" }
+    if !to.is_empty() { out.push(to) }
     out
 }
 
@@ -266,12 +338,32 @@ priv fn start_anonymize_words(rest: [str]) -> Vec<str> {
 
 
 /// `agent bash`, `sh` and `zsh`: the shell of this computer, with the person's
-/// own rights, as omp's built-in engine has.
+/// own rights. omp's `bash` and `sh` are a bash 5, so an older one on `PATH` is
+/// passed over for a newer one if there is one.
 pub fn start_shim(program: str, args: [str]) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
-    let cmd = std.sys.command(program)
+    let newer = if program == "zsh" { "" } else { start_new_bash()? }
+    let cmd = std.sys.command(if newer.is_empty() { program.clone() } else { newer.clone() })
+    if program == "sh" && !newer.is_empty() { std.sys.arg(mut cmd, "--posix") }
     for a in args { std.sys.arg(mut cmd, a) }
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
     match child.wait()? { .Code { code } => code, _ => 1 }
+}
+
+/// The first bash of version 5 or later, or nothing.
+priv fn start_new_bash() -> str needs { Machine } fails { Failed, std.sys.IoError } {
+    let folders = std.sys.Env.var("PATH") ?? ""
+    let places: Vec<str> = [std.path.join(f, "bash") for f in std.text.split(folders, ":") if !f.is_empty()]
+    places.push("/opt/homebrew/bin/bash")
+    places.push("/usr/local/bin/bash")
+    for p in places {
+        if !(std.sys.Fs.exists(p) ?? false) { continue }
+        let cmd = std.sys.command(p.clone())
+        for w in ["--norc", "-c", "echo $$BASH_VERSINFO"] { std.sys.arg(mut cmd, w) }
+        let said = try talk(cmd, "")
+        let .Ok(ran) = said else { continue }
+        if (std.num.parse_u64(std.text.trim(ran.text)) ?? 0) >= 5 { return p.clone() }
+    }
+    ""
 }
 
 /// We ask no Spotlight, print no progress, and judge with our own model.
@@ -281,11 +373,25 @@ priv fn start_find_words(rest: [str]) -> Vec<str> {
     out
 }
 
-/// A session's transcript, the latest if none is named.
+/// A session's transcript, the latest if none is named. What shapes the drawing
+/// travels as `name=value` words, which no flag of `sessions` would take.
 priv fn start_render_words(rest: [str]) -> Vec<str> {
-    let out: Vec<str> = ["sessions", "show"]
-    if rest.is_empty() || rest[0].starts_with("-") { out.push("last") }
-    for r in start_respelled("sessions", rest) { out.push(r.clone()) }
+    let chat: str = "last"
+    let opts: Vec<str> = []
+    let k: u64 = 0
+    while k < rest.len() {
+        let w = rest[k].clone()
+        k += 1
+        let cut = std.text.find(w, "=") ?? w.len()
+        let name: str = match w[0..cut] { "-w" | "--width" => "width", "--height" => "height", "--repaint" => "repaint", "-t" | "--timing" => "timing", "-q" | "--quiet" => "quiet", "--plain" => "plain", _ => "" }
+        if name.is_empty() { if w.starts_with("-") { opts.push(w) } else { chat = w }; continue }
+        if !one_of(["width", "height", "repaint"], name) { opts.push(name); continue }
+        let value: str = if cut < w.len() { w[cut + 1..w.len()].clone() } else if k < rest.len() { k += 1; rest[k - 1].clone() } else { "" }
+        opts.push("$name=$value")
+    }
+    // `--` keeps the words from being read as flags.
+    let out: Vec<str> = ["sessions", "render", chat, "--"]
+    for o in opts { out.push(o.clone()) }
     out
 }
 

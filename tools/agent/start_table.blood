@@ -8,10 +8,10 @@ namespace agent
 /// `on` names the commands, `value` what follows the flag (in brackets when it
 /// may be left out), and `act` what omp_start does with it where no code of its
 /// own does: `as:` another spelling, `set:PART.KEY=JSON;…`, `value:PART.KEY`,
-/// `list:PART.KEY`, or `drop`.
+/// `list:PART.KEY`, `env:NAME` (kept in that variable for the command), or `drop`.
 pub struct StartFlag { pub on: str, pub flag: str, pub short: str = "", pub value: str = "", pub help: str, pub act: str = "" }
 
-const START_FLAGS: [StartFlag; 102] = [
+const START_FLAGS: [StartFlag; 107] = [
     StartFlag { on: "chat ask run render-system", flag: "--print", short: "-p", value: "", help: "Ask the last word, print the answer and leave", act: "" },
     StartFlag { on: "chat ask run render-system", flag: "--continue", short: "-c", value: "", help: "Go on with the latest chat", act: "as:--resume=last" },
     StartFlag { on: "chat ask run render-system", flag: "--resume", short: "-r", value: "[ID]", help: "Go on with a chat; with none named, ask which", act: "as:--resume" },
@@ -108,9 +108,14 @@ const START_FLAGS: [StartFlag; 102] = [
     StartFlag { on: "sessions", flag: "--out", short: "-o", value: "DIR", help: "The folder to write into", act: "" },
     StartFlag { on: "sessions", flag: "--plain", short: "", value: "", help: "Show plain text: ours does already", act: "drop" },
     StartFlag { on: "sessions", flag: "--gist", short: "", value: "", help: "Share as a secret gist: ours does already", act: "drop" },
-    StartFlag { on: "seek", flag: "--quiet", short: "-q", value: "", help: "We print no progress: changes nothing", act: "drop" },
     StartFlag { on: "seek", flag: "--no-spotlight", short: "", value: "", help: "We ask no search ranking: changes nothing", act: "drop" },
-    StartFlag { on: "seek", flag: "--offline", short: "", value: "", help: "We judge with our own model: changes nothing", act: "drop" },
+    StartFlag { on: "seek", flag: "--offline", short: "", value: "", help: "Ask no judge and no search ranking", act: "env:AGENT_FIND_NO_JUDGE" },
+    StartFlag { on: "seek", flag: "--no-judge", short: "", value: "", help: "Ask no model; nothing is judged then", act: "env:AGENT_FIND_NO_JUDGE" },
+    StartFlag { on: "seek", flag: "--hidden", short: "", value: "", help: "Search files and folders whose names begin with a dot too", act: "env:AGENT_FIND_HIDDEN" },
+    StartFlag { on: "seek", flag: "--quiet", short: "-q", value: "", help: "Do not say what is being done", act: "env:AGENT_FIND_QUIET" },
+    StartFlag { on: "stats", flag: "--predictions", short: "", value: "", help: "How often a predicted next message was the one sent", act: "env:AGENT_STATS_PREDICTIONS" },
+    StartFlag { on: "stats", flag: "--as-json", short: "-j", value: "", help: "The same as --json", act: "env:AGENT_STATS_JSON" },
+    StartFlag { on: "size-bench", flag: "--probe-par", short: "", value: "N", help: "How many requests of one model at once; 12 if not said", act: "env:AGENT_PROBE_PAR" },
     StartFlag { on: "chat", flag: "--task-depth", value: "N", help: "Count as a helper this many levels down (a program's own sessions)" },
     StartFlag { on: "chat", flag: "--parent-task-prefix", value: "NAME", help: "Begin the names of its helpers with this" },
     StartFlag { on: "chat", flag: "--no-bind-process-state", help: "Every session is a process of its own: changes nothing" },
@@ -145,6 +150,28 @@ pub fn start_split(command: str, words: [str]) -> (Vec<str>, Vec<(str, str)>) fa
         got.push((f.flag.clone(), value))
     }
     (rest, got)
+}
+
+/// Takes out of `words` the flags of `command` that are kept in variables, for
+/// commands whose own list of flags is left as it is.
+pub fn start_variables(command: str, words: [str]) -> (Vec<str>, Vec<(str, str)>) fails { Failed } {
+    let rest: Vec<str> = []
+    let env: Vec<(str, str)> = []
+    let k: u64 = 0
+    while k < words.len() {
+        let word = words[k].clone()
+        k += 1
+        if word == "--" { rest.push(word); while k < words.len() { rest.push(words[k].clone()); k += 1 }; break }
+        let cut = std.text.find(word, "=") ?? word.len()
+        let f = match start_flag(command, word[0..cut]) { .Some(x) if x.act.starts_with("env:") => x.clone(), _ => { rest.push(word); continue } }
+        let value: str = if cut < word.len() { word[cut + 1..word.len()].clone() } else if f.value.is_empty() { "1" } else {
+            if k >= words.len() { fail Failed { why: "${f.flag} takes a value" } }
+            k += 1
+            words[k - 1].clone()
+        }
+        env.push((f.act[4..f.act.len()].clone(), value))
+    }
+    (rest, env)
 }
 
 /// The words of an alias of a command of ours, with omp's flags spelled our way

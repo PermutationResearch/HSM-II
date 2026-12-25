@@ -1837,24 +1837,32 @@ Python, `dbus-daemon` and `xrandr`; `desktop-extra.test.mjs` also `ffmpeg` and
 `agent read PATH[:LINES]` shows a file or an address as the model would see it.
 `agent grep PATTERN [PATH]` searches with Git, in a repository or not (`-g`,
 `-C`, `-l`, `-f`, `-c`, `--no-gitignore`). `agent worktree list|clear` shows and
-removes the private copies we keep (`clear` leaves those with changes unless
-`--all`), and `worktree add PATH [COMMIT]` adds a Git worktree. `agent mv FROM
+removes the private copies we keep and the Git worktrees we made (pull requests
+under `.agent/worktrees/`, and any under `worktree.base`; `clear` leaves those
+with changes unless `--all`, `-n` only says), and `worktree add PATH [COMMIT]`
+adds a Git worktree. `agent mv FROM
 TO` moves a folder together with the chats that belong to it. `models
 [ls|find|refresh|PROVIDER] [PATTERN] [--json]` and `session
-pack|unpack|import-claude` take omp's words, as do `acp`, `anonymize`, `share`
+pack|unpack|moved|lease|import-claude` take omp's words (`moved CHAT --to WHERE`
+marks the copy here: going on with it starts a new one; `lease ID… --json` says
+which a running program has open), as do `acp`, `anonymize`, `share`
 and `play`, and `bench --runs --prefill-bytes --cache-prefix-file`.
 
 `agent gc` says what it would tidy and `--apply` does it: cold chats go to
 `archive/` (naming one brings it back), leftovers of commands and marks of dead
 chats go, and with `--strip` or `--compress` (Mac only) old talks lose what only
-their server could use or are compressed in place. It deletes no chat, unlike
-`sessions clean`. Ages and counts: `gc.*` in the settings, or omp's flags.
+their server could use or are compressed in place. Memory banks have their
+database logs emptied (`--wal`); we keep no blobs. It deletes no chat, unlike
+`sessions clean`. Leftovers are touched only with `--stale` or `gc.stale`. Ages
+and counts: `gc.*` in the settings, or omp's flags, with omp's defaults.
 
 `agent commit` has the model commit what changed (`--push`, `--dry-run`,
 `--no-changelog`, `-c`, `-m`); it asks nothing on the way. `agent agents unpack`
 writes the helper kinds out to change (`--user`, `--project`, `--dir`, `-f`,
 `--json`). `agent bash`, `sh` and `zsh` run this computer's shells with your own
-rights. Of omp's start flags, `-p`, `--goal`, `--allow-home`, `--plugin-dir`,
+rights. omp carries its own bash 5.3 and we do not: the first bash of version 5
+or later on `PATH` or from Homebrew is used, and a computer with none runs what
+it has. Of omp's start flags, `-p`, `--goal`, `--allow-home`, `--plugin-dir`,
 `--agent-name` (rules may name `agents:`), `--prewalk`, `--no-pty`,
 `--provider-session-id` and `--from-claude` are taken too; a chat started in your
 home folder goes to an empty one unless `--allow-home` is given. All the flags
@@ -1878,14 +1886,29 @@ helpers, `-m` the model, or say what to fix).
 
     agent compress FILE... [-i | -o OUT] [-r ROUNDS] [-m MODEL]
     agent ttsr list|test SNIPPET|scan FOLDER [-r RULE] [--json] [-v]
-    agent find QUERY [FOLDER] [-k WORD] [--json]
-    agent render [CHAT]
+    agent find QUERY [FOLDER|omp://] [-k WORD] [--hidden] [--json] [-q]
+               [--no-judge] [--offline]
+    agent render [CHAT] [-w COLS] [--height ROWS] [-t] [--repaint N] [--plain] [-q]
     agent clip [FILE] [-t TITLE] [-d TEXT] [--server URL]
     agent dry-balance [MODEL] [--count N] [--json] [--bench] [--concurrency N]
 
 `compress` asks a model to rewrite a file densely and then what the draft lost;
-a draft that still lacks something replaces nothing. `render` is `sessions show`
-and has no timing of tool calls.
+a draft that still lacks something replaces nothing. `render` draws a chat, the
+latest if none is named, as it stands in a terminal: the questions and answers,
+without the calls between them. `find --no-judge` asks nobody and so finds
+nothing, as omp does; `--no-spotlight` changes nothing.
+
+`agent read omp://` lists the parts of this manual, `omp://NAME` shows one (a
+selector goes after a `/`, as `omp://saved-chats/:1-5`), and the model reads
+them the same way. The manual is the `README.md` beside the program.
+
+`agent stats` also takes `-j`, and `--predictions`: how often a predicted next
+message was sent as it was offered. Only the counts are kept.
+
+`agent size-bench MODEL…` runs `--par` models at once (all of them if not said)
+with `--probe-par` requests of each under way (12). `--json` gives per model the
+curve from famous to obscure, the median error of the wrong years and every
+answer. It does not turn this into a count of parameters as omp does.
 
 `clip` takes the newest `sessions record`. With no server set it only says where
 the file is. A server is `--server`, else `stream.serverUrl`, else

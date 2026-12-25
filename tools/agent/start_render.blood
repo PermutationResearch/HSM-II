@@ -1,0 +1,74 @@
+namespace agent
+
+// omp's `render`: a chat drawn as it stands in a terminal.
+
+/// A text without the sequences that colour it or lead somewhere.
+priv fn without_looks(text: str) -> str {
+    let parts = std.text.split(text, "\u{1b}")
+    let out: str = parts[0].clone()
+    for k in 1..parts.len() {
+        let p = parts[k].clone()
+        // `[…letter` colours and moves; `]…BEL` or `]…ESC\` is a link.
+        let at: u64 = 1
+        if p.starts_with("[") {
+            while at < p.len() && !(p.byte(at) >= 64 && p.byte(at) <= 126) { at += 1 }
+            at += 1
+        } else if p.starts_with("]") {
+            while at < p.len() && p.byte(at) != 7 { at += 1 }
+            at += 1
+        }
+        if at < p.len() { out.push(p[at..p.len()]) }
+    }
+    out
+}
+
+priv fn render_ms(from: i64) -> str needs { std.sys.Clock } { std.text.fmt_f64_fixed((std.sys.Clock.wall().ns - from).to_f64() / 1_000_000.0, 1) }
+
+pub fn render_chat(name: str, words: [str]) -> () needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let cols: u64 = 0
+    let rows: u64 = 0
+    let repaints: u64 = 0
+    let timing = false
+    let quiet = false
+    let plainly = false
+    for w in words {
+        let cut = std.text.find(w, "=") ?? w.len()
+        let n = if cut < w.len() { std.num.parse_u64(w[cut + 1..w.len()]) ?? fail Failed { why: "--${w[0..cut]} takes a number" } } else { 0 }
+        match w[0..cut] {
+            "width" => cols = n,
+            "height" => rows = n,
+            "repaint" => repaints = std.num.min(n, 1_000),
+            "timing" => timing = true,
+            "quiet" => quiet = true,
+            "plain" => plainly = true,
+            _ => fail Failed { why: "render does not take $w" },
+        }
+    }
+    if cols == 0 { cols = std.num.parse_u64(std.sys.Env.var("COLUMNS") ?? "") ?? 80 }
+    if rows == 0 { rows = std.num.parse_u64(std.sys.Env.var("LINES") ?? "") ?? 24 }
+    let began = std.sys.Clock.wall().ns
+    let _ = exchanges(name)
+    let loaded = render_ms(began)
+    let drew = std.sys.Clock.wall().ns
+    let frame = reprinted(name, std.num.clamp(cols, 20, 1_000))
+    // Without the clearing of the screen that a repaint starts with.
+    let first = std.text.replace(uncleared(frame), "\r\n", "\n")
+    let text = if plainly { without_looks(first) } else { first }
+    let drawn = render_ms(drew)
+    let wrote = std.sys.Clock.wall().ns
+    if !quiet { std.sys.Stdio.write_out(text)? }
+    let written = render_ms(wrote)
+    if timing { std.sys.Stdio.eprintln("load $loaded ms, draw $drawn ms, write $written ms, ${text.len()} bytes, ${cols}x$rows") }
+    for k in 0..repaints {
+        let again = std.sys.Clock.wall().ns
+        let whole = reprinted(name, std.num.clamp(cols, 20, 1_000))
+        if !quiet { std.sys.Stdio.write_out(if plainly { without_looks(whole) } else { whole.clone() })? }
+        std.sys.Stdio.eprintln("repaint ${k + 1}: ${render_ms(again)} ms, ${whole.len()} bytes")
+    }
+}
+
+/// The frame after what clears the screen and the scrollback.
+priv fn uncleared(frame: str) -> str {
+    let mark = "\u{1b}[3J"
+    match place(frame, mark, 0) { .Some(at) => frame[at + mark.len()..frame.len()].clone(), .None => frame.clone() }
+}

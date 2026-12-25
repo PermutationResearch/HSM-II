@@ -491,14 +491,26 @@ priv fn BenchWords.show_recall(w: BenchWords) -> u8 needs { Benching, std.os.Lib
     let jobs: Vec<BenchJob> = []
     // Fewer questions still come from every step.
     for m in w.models { for i in 0..w.probes { jobs.push(BenchJob { model: m.clone(), work: "recall", n: if w.probes == 96 { i } else { i / 2 * 48 / ((w.probes + 1) / 2) * 2 + i % 2 } }) } }
-    let all = w.all_of(jobs, w.par)?
-    if w.json { std.sys.Stdio.write_out("${std.json.encode(all)}\n")? }
+    // `--par` models at once, all of them if not said, each with `--probe-par`
+    // requests under way.
+    let at_once = if w.together == 0 { w.models.len() } else { std.num.min(w.together, w.models.len()) }
+    let all: Vec<Trial> = []
+    let from: u64 = 0
+    while from < jobs.len() {
+        let to = std.num.min(from + at_once * w.probes, jobs.len())
+        // One of each model in turn, so that each has its share under way.
+        let group: Vec<BenchJob> = []
+        for i in 0..w.probes { for m in 0..(to - from) / w.probes { group.push(jobs[from + m * w.probes + i].clone()) } }
+        for s in w.all_of(group, (to - from) / w.probes * w.par)? { all.push(s.clone()) }
+        from = to
+    }
     let failed = false
+    let summed: Vec<str> = []
     for m in w.models {
         let mine = [ s.clone() for s in all if s.model == m ]
         let bad = [ s.clone() for s in mine if s.broke() ]
         if !bad.is_empty() || mine.is_empty() { failed = true }
-        if w.json { continue }
+        if w.json { summed.push(recall_summary(m, mine)); continue }
         if bad.len() == mine.len() { std.sys.Stdio.write_out("${padded(plain(m), 34)} failed: ${if bad.is_empty() { "nothing came back" } else { plain(bad[0].why) }}\n")?; continue }
         let steps: Vec<str> = []
         for t in 0..6 {
@@ -510,7 +522,28 @@ priv fn BenchWords.show_recall(w: BenchWords) -> u8 needs { Benching, std.os.Lib
         std.sys.Stdio.write_out("${padded(plain(m), 34)} knows ${fixed(known(mine, "facts"), 0)}% of the years (famous to obscure: ${std.text.join(steps, " ")}), ${fixed(known(mine, "books"), 0)}% of the lines; ${size_said(known(mine, "facts"))}${dollars(mine)}\n")?
         if !bad.is_empty() { std.sys.Stdio.write_out("  ${bad.len()} were not answered: ${plain(one_line(bad[0].why, 200))}\n")? }
     }
+    if w.json { std.sys.Stdio.write_out("{\"models\":[${std.text.join(summed, ",")}],\"shots\":${std.json.encode(all)}}\n")? }
     if failed { 1 } else { 0 }
+}
+
+/// What `--json` says of one model: the curve from famous to obscure, both
+/// shares, how far the wrong years were off and what that says of its size.
+priv fn recall_summary(model: str, mine: [Trial]) -> str {
+    let tiers: Vec<str> = []
+    for t in 0..6 {
+        let at: Vec<Trial> = [s.clone() for s in mine if s.work == "facts" && s.size == t]
+        tiers.push(fixed(known(at, "facts"), 0))
+    }
+    let misses: Vec<u64> = []
+    for s in mine {
+        if s.work != "facts" || s.ok || s.broke() { continue }
+        let said = std.num.parse_u64(std.text.trim_matches(std.text.trim(s.said), ".")) ?? continue
+        let year = std.num.parse_u64(s.wanted) ?? continue
+        misses.push(if said > year { said - year } else { year - said })
+    }
+    misses.sort()
+    let miss = if misses.is_empty() { "null" } else { "${misses[misses.len() / 2]}" }
+    "{\"model\":${std.json.encode(model)},\"facts\":${fixed(known(mine, "facts"), 1)},\"books\":${fixed(known(mine, "books"), 1)},\"tiers\":[${std.text.join(tiers, ",")}],\"median_year_miss\":$miss,\"estimate\":${std.json.encode(size_said(known(mine, "facts")))}}"
 }
 
 /// Models of a size that is known, and what share of the years they gave: the
