@@ -253,16 +253,21 @@ needs the key, in `X-API-KEY`: it is made at the first start, kept in
 `MICROVM_HOME/key` for you alone, and printed only by `microvm key`. A web page
 elsewhere gets no answer: the Host and Origin of a request are checked.
 
-Open `http://127.0.0.1:3999/` and type the key: the page lists the sandboxes
-(all, by state or by metadata), starts, pauses, resumes and stops them, sets
-when one ends, and shows each one's use, log, a plain terminal and its files,
-which can be looked at, added, renamed and deleted. It draws what was started in
-the last 24 hours, and the open sandbox's CPU, memory and disk over the last 5
-minutes, hour or day. Each machine's keeper writes those down every 5 seconds,
-at most 4 MiB of them, more than a day; `GET /sandboxes/ID/metrics?start=&end=`
-gives them, also of a paused sandbox. They go when the machine does. With the operator's key it
-also drains this Mac, and lists the teams, stops their sandboxes and deletes
-them.
+Open `http://127.0.0.1:3999/` and type a key. The operator's (`microvm key
+--admin`) shows what vibemon's console shows: an overview of the servers, every
+team's sandboxes (found by text, state or team), each with its facts, a plain
+terminal, its files, its CPU, memory and disk, and its log; the servers, which
+can be drained; and the teams, whose sandboxes can all be ended. A team's key
+shows that team's sandboxes alone, and what it started in the last 24 hours.
+
+The page is three files and no library. The key is kept for the browser tab
+only, never in an address or on the device (vibemon can keep it on the device;
+this does not). What a person or a sandbox wrote is shown as text, never as
+HTML. Its terminal shows plain text, so full-screen programs do not draw in it.
+
+Each machine's keeper writes down what it uses every 5 seconds, at most 4 MiB of
+that, more than a day; `GET /sandboxes/ID/metrics?start=&end=` gives it, also of
+a paused sandbox. It goes when the machine does.
 
 A sandbox is a machine, so `microvm list` shows it too. Its template is an image
 or a snapshot of that name. A sandbox from an image sees no folder of the Mac and
