@@ -25,7 +25,7 @@ pub fn usage_line(set: Settings, took: str, note: str) -> str {
 
 /// Says so when a request found nothing in the cache that an earlier one of this
 /// chat had filled.
-pub fn View.mark_cache(mut v: View, desk: str, u: Usage) needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+pub fn View.mark_cache(mut v: View, desk: str, u: Usage) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Failed } {
     if !v.cache_marked || u.prompt_tokens == 0 { return }
     let warm = std.path.join(desk, "cache-warm")
     if u.prompt_cache_hit_tokens > 0 { let _ = try std.sys.Fs.write_atomic(warm, "") } else if (try std.sys.Fs.remove(warm)) is .Ok(_) {

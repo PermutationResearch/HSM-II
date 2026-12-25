@@ -281,6 +281,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     v.read_shown = knob_on(t.kept.root, "read", "toolResultPreview", false)
     v.read_marked = knob_on(t.kept.root, "read", "renderMarkdown", false)
     v.activity = t.set.word("", "display", "toolActivity", "detailed")
+    v.smooth = t.set.yes("display", "smoothStreaming")
     if links_on(t.set) { v.claimed = [x.as_str() ?? "" for x in ext_named(t.mind.desk, "linkSchemes")] }
     let reach = match t.kept.network { .None => "no network", .Local => "this computer only", .All => "full network" }
     if !t.set.on_or("startup", "quiet", false) {

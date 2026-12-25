@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { BIN, lab } from "./chat-bench.mjs";
+import { BIN, lab, PTY } from "./chat-bench.mjs";
 
 /**
  * A chat whose main model and helpers are played by `answer(who, body)`, where
@@ -64,10 +64,22 @@ async function crew(t, answer, config = {}) {
     const [code] = await once(child, "close");
     return { code, out };
   };
+  // The same chat in a terminal: steps of [wait for this, then type that, delay].
+  const screen = async (steps) => {
+    const words = ["chat", l.src, "--model", "m", "--url", url, "--helpers", "3"];
+    const args = ["-c", PTY, JSON.stringify(steps), BIN, ...words];
+    const child = spawn("python3", args, { env: { ...l.env, TERM: "xterm-256color" } });
+    let out = "";
+    for (const s of [child.stdout, child.stderr])
+      s.setEncoding("utf8").on("data", (x) => (out += x));
+    const [code] = await once(child, "close");
+    return { code, out };
+  };
   const file = (name) => join(l.src, name);
   return {
     ...l,
     chat,
+    screen,
     asked,
     file,
     copies: () => readdirSync(join(l.root, "work")).filter((n) => !n.startsWith(".")),
@@ -360,4 +372,44 @@ test("task starts helpers under omp's fields, with what all should know", async 
     given.find((b) => b.messages[1].content.includes(word)).messages[0].content;
   assert.match(rules("\n\none"), /what you change is merged/);
   assert.match(rules("\n\ntwo"), /You can change nothing there/);
+});
+
+test("display.pinnedAgents lists helpers at work, with their last call if asked", async (t) => {
+  for (const [subagentLivePreview, preview] of [
+    [true, /└ read .*greet\.txt/],
+    [false, null],
+  ]) {
+    const l = await crew(
+      t,
+      async (who, body) => {
+        if (who === "main")
+          return rounds(body)
+            ? "It is under way."
+            : [["crew", { tasks: [{ what: "look", name: "eye" }], background: true }]];
+        if (!rounds(body)) return [["read", { path: "greet.txt" }]];
+        await new Promise((r) => setTimeout(r, 30_000).unref());
+        return "done";
+      },
+      { display: { pinnedAgents: "collapsed", subagentLivePreview } },
+    );
+    const r = await l.screen([
+      ["› ", "go\r"],
+      ["under way", "/jobs\r", 3],
+      ["◆ eye at work", "\x04", 1],
+      ["", "\x04", 0.5],
+    ]);
+    assert.match(r.out, /◆ eye at work/);
+    if (preview)
+      assert.match(
+        r.out,
+        preview,
+        JSON.stringify([
+          l.asked.map((x) => [x.who, x.body.messages.at(-1).content]),
+          execFileSync("sh", ["-c", `cat ${l.root}/state/*/crew/eye/log.jsonl`], {
+            encoding: "utf8",
+          }),
+        ]),
+      );
+    else assert.doesNotMatch(r.out, /└ read/);
+  }
 });
