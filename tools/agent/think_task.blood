@@ -44,10 +44,12 @@ pub fn tasking(root: str) -> Tasking needs { std.sys.Fs, std.sys.Env } {
     let t = Tasking {}
     let .Ok(s) = try settings(root, "") else { return t }
     let ms = s.number(-1.0, "task", "max_runtime_ms", 0.0)
+    // Unset is our usual time; 0 is omp's word for no limit.
+    let unlimited = ms == 0.0 && s.value("task", "max_runtime_ms") is .Some(_)
     Tasking {
         capped: said(s, "cap_effort_at_parent", true), steps: said(s, "steps", false), structured: said(s, "structured", false), isolated: said(s, "isolation_enabled", true), merge: s.word("", "task", "isolation_merge", t.merge), commits: s.word("", "task", "isolation_commits", t.commits), lsp: said(s, "enable_lsp", true),
         most: s.number(-1.0, "task", "max_concurrency", t.most.to_f64()).to_u64(), depth: s.number(-1.0, "task", "max_recursion_depth", t.depth.to_f64()).to_u64(),
-        seconds: if ms > 0.0 { std.num.max(ms / 1000.0, 1.0).to_u64() } else { t.seconds },
+        seconds: if ms > 0.0 { std.num.max(ms / 1000.0, 1.0).to_u64() } else if unlimited { 31_536_000 } else { t.seconds },
         soft: s.number(-1.0, "task", "soft_request_budget", t.soft.to_f64()).to_u64(), off: s.list("task", "disabled_agents"), notice: said(s, "soft_request_budget_notice", true),
         batch: said(s, "batch", true), apply: said(s, "isolation_apply", true), effort: s.yes("task", "enable_effort"), max_effort: s.word("", "task", "max_effort", t.max_effort), eager: s.word("", "task", "eager", t.eager), budgets: s.value("task", "agent_soft_request_budget") ?? std.json.Value.Null, models: s.value("task", "agent_model_overrides") ?? std.json.Value.Null,
     }

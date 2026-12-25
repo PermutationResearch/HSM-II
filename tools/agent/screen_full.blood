@@ -16,6 +16,8 @@ priv const HIGH_ON: str = "\u{1b}[7m"
 priv const HIGH_OFF: str = "\u{1b}[27m"
 
 pub struct Full {
+    /// `symbolPreset: ascii`.
+    pub ascii: bool = false
     pub on: bool = false
     /// Where the talk is written down.
     pub log: str = ""
@@ -99,7 +101,7 @@ priv fn tui_yes(s: Settings, key: str) -> bool { if s.value("tui", key) is .Some
 pub fn full_of(s: Settings, desk: str) -> Full fails { Failed } {
     let screen = s.word("", "tui", "screen", "inline")
     if screen != "inline" && screen != "fullscreen" { fail Failed { why: "tui.screen is inline or fullscreen" } }
-    Full { on: screen == "fullscreen", log: std.path.join(desk, "transcript"), wheel: s.number(-1.0, "tui", "wheelLines", 3.0).to_u64(), bar: tui_yes(s, "scrollbar"), copies: tui_yes(s, "copyOnSelect"), mouse: tui_yes(s, "fullscreenMouse"), prints: tui_yes(s, "exitTranscript"), keys: full_keys() }
+    Full { on: screen == "fullscreen", log: std.path.join(desk, "transcript"), wheel: s.number(-1.0, "tui", "wheelLines", 3.0).to_u64(), bar: tui_yes(s, "scrollbar"), copies: tui_yes(s, "copyOnSelect"), mouse: tui_yes(s, "fullscreenMouse"), prints: tui_yes(s, "exitTranscript"), ascii: s.word("", "chat", "symbolPreset", "unicode") == "ascii", keys: full_keys() }
 }
 
 /// Takes the other screen; again after anything that gave it back.
@@ -292,7 +294,7 @@ pub fn Full.frame(mut f: Full, cols: u64, high: u64, prompt: [str], row: u64, co
     for k in 0..f.high {
         if f.top + k < f.rows.len() { out.push(if f.hinting { f.tagged(f.top + k) } else { f.painted(f.top + k) }) }
         out.push("\u{1b}[0m\u{1b}[K")
-        if f.bar && most_up > 0 { out.push("\u{1b}[${cols}G\u{1b}[2m${if k >= thumb_at && k < thumb_at + thumb { "┃" } else { "│" }}\u{1b}[22m") }
+        if f.bar && most_up > 0 { out.push("\u{1b}[${cols}G\u{1b}[2m${if k >= thumb_at && k < thumb_at + thumb { if f.ascii { "#" } else { "┃" } } else if f.ascii { "|" } else { "│" }}\u{1b}[22m") }
         out.push("\r\n")
     }
     let k: u64 = 0

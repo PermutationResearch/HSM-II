@@ -63,7 +63,8 @@ test("wait.idleTimeout is how long wait blocks", async (t) => {
       ["bash", { command: "sleep 60", background: true }],
       ["wait", {}],
     ],
-    { wait: { idleTimeout: "9s" } },
+    // The job is not to be waited for once the chat is over.
+    { wait: { idleTimeout: "9s" }, async: { printWake: false } },
   );
   assert.ok(ms >= 9000 && ms < 45000, `${ms} ${said[1]}`);
 });

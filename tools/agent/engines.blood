@@ -81,7 +81,7 @@ priv fn Mind.hear_codex(m: Mind, s: Shop, prompt: str, mut child: std.sys.IoChil
                 2 => {
                     turn.talk = text_at(dig(e, ["result", "thread"]), "id")
                     if turn.talk.is_empty() { fail Failed { why: "codex did not name its talk" } }
-                    let think = if m.think.is_empty() { "" } else { ",\"effort\":${std.json.encode(m.think)}" }
+                    let think = if m.think.is_empty() { "" } else { ",\"effort\":${std.json.encode(sent_effort(m.think))}" }
                     tell_line(mut child, "{\"id\":3,\"method\":\"turn/start\",\"params\":{\"threadId\":${std.json.encode(turn.talk)},\"input\":[{\"type\":\"text\",\"text\":${std.json.encode(prompt)}}]$think}}")?
                 },
                 _ => {},

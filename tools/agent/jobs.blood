@@ -4,8 +4,18 @@ namespace agent
 /// functions and aliases. Written when it ends, and read by the next.
 priv const SHELL: str = r#"shopt -s expand_aliases
 s="$TMPDIR/.shell"; [ -f "$s" ] && . "$s" >/dev/null 2>&1
-trap 'c=$?; { export -p; declare -f; alias; printf "cd %q\n" "$PWD"; } > "$s" 2>/dev/null; exit $c' EXIT
-eval "$1""#
+trap '__shell_end=$?; trap - DEBUG; unset -f __trace; { export -p; declare -f; alias; printf "cd %q\n" "$PWD"; } > "$s" 2>/dev/null; exit $__shell_end' EXIT
+# `display.shellVisualization`: bash 5 or later tells each command to the file $2.
+if [ -n "$2" ] && [ "${BASH_VERSINFO:-0}" -ge 5 ] 2>/dev/null; then eval "$3"; fi
+eval "$1"
+{ __shell_end=$?; (exit "$__shell_end"); } 2>/dev/null"#
+
+/// Told to bash only, since another shell may not read it: a `DEBUG` trap that
+/// keeps `$?` and `$_` as the command before left them.
+priv const TRACE: str = r#"if exec {__t}>"$2"; then
+  __trace() { printf '%s\t%s\t%s\t%s\t%s\n' "$EPOCHREALTIME" "$1" "$BASHPID" "$((${#FUNCNAME[@]}-1))" "${BASH_COMMAND//$'\n'/ }" >&"$__t"; : "$2"; }
+  set -T; trap '{ __trace "$?" "$_"; } 2>/dev/null' DEBUG
+fi"#
 
 pub fn shell_words(command: str) -> Vec<str> { ["/bin/bash", "-c", SHELL.clone(), "bash", command.clone()] }
 
@@ -21,11 +31,12 @@ fi
 
 /// The words for a command of the model: with `bash.direnv`, in the project's
 /// environment.
-pub fn Shop.shell_call(s: Shop, command: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+pub fn Shop.shell_call(s: Shop, command: str, trace: str = "") -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     // `shellCommandPrefix` goes before the command as it runs, not before what
     // is approved: the person's setting only.
     let prefix = knob_word(s.root, "shellCommandPrefix", "shellCommandPrefix", "")
     let words = shell_words(if prefix.is_empty() { command.clone() } else { "$prefix $command" })
+    if !trace.is_empty() { words.push(trace.clone()); words.push(TRACE.clone()) }
     // `shellPath`: a shell that reads bash, by its full path.
     let other = knob_word(s.root, "shellPath", "shellPath", "")
     if other.starts_with("/") { words[0] = other }
@@ -80,7 +91,7 @@ priv fn letters_only(name: str) -> bool {
 pub fn Shop.begin_job(s: Shop, command: str, wanted: str, terminal: bool, stays: str = "session", ready: Ready = Ready {}, notify: str = "") -> str needs { Machine } fails { Failed } {
     if !letters_only(wanted) { fail Failed { why: "a job's name has at most 48 letters, digits, dots, - and _" } }
     if !one_of(MODES, stays) { fail Failed { why: "stays is session, detached or persist" } }
-    for p in [notify.clone(), ready.log.clone()] { if !p.is_empty() && matcher_of(p) is .None { fail Failed { why: "not a pattern: $p" } } }
+    if !ready.log.is_empty() && matcher_of(ready.log) is .None { fail Failed { why: "not a pattern: ${ready.log}" } }
     // The kernels of eval are no jobs of the person's.
     if !wanted.starts_with("cells-") {
         let most = knob_number(s.root, "async", "maxJobs", 100.0).to_u64()
@@ -375,10 +386,18 @@ pub fn news_in(desk: str) -> str needs { Machine } {
         let new = told[from..told.len()].clone()
         let over = !ended.is_empty() && !heard.ends_with("!")
         if new.is_empty() && !over { continue }
-        if !new.is_empty() { out.push("[the job $name printed: ${std.text.trim(new)}]\n") }
+        if !new.is_empty() {
+            out.push("[the job $name printed: ${std.text.trim(new)}]\n")
+            block_waits("async-notify", "job $name printed", std.text.trim(new))
+        }
         // A service that outlives the chat says it ended only where its owner
         // is to be told (`launch.ownerNotifications`).
-        if over && ((file_text("$base.mode") ?? "session") == "session" || knob_on("", "launch", "ownerNotifications", true)) { out.push("[the job $name ended with $ended]\n") }
+        let mode = file_text("$base.mode") ?? "session"
+        if over && (mode == "session" || knob_on("", "launch", "ownerNotifications", true)) {
+            out.push("[the job $name ended with $ended]\n")
+            // One that outlives the chat is a supervised process to omp.
+            block_waits(if mode == "session" { "async-result" } else { "launch-completion" }, "job $name ended with $ended", "")
+        }
         let _ = try std.sys.Fs.write_atomic("$base.heard", "${told.len()}${if ended.is_empty() { "" } else { "!" }}")
     }
     out
@@ -387,13 +406,14 @@ pub fn news_in(desk: str) -> str needs { Machine } {
 /// `async.printWake`: where nobody will type any more, waits for the chat's
 /// own jobs and says whether one has something to tell.
 pub fn Shop.job_owed(s: Shop) -> bool needs { Machine } {
-    if !knob_on("", "async", "printWake", false) { return false }
+    if !knob_on("", "async", "printWake", true) { return false }
     let folder = std.path.join(s.desk(), "jobs")
     let bases: Vec<str> = []
     for e in std.sys.Fs.list(folder) ?? [] {
-        if e.name.ends_with(".json") { bases.push(std.path.join(folder, e.name[0..e.name.len() - 5].clone())) }
+        // A named job is a service or a kernel of eval, which would never end.
+        if e.name.starts_with("job-") && e.name.ends_with(".json") { bases.push(std.path.join(folder, e.name[0..e.name.len() - 5].clone())) }
     }
-    // Services are not waited for. A job has its own deadline; this is the most.
+    // A job has its own deadline; this is the most.
     let until = std.sys.Clock.wall().ns + 3_600_000_000_000
     for base in bases {
         while (file_text("$base.mode") ?? "session") == "session" && job_goes(base) && std.sys.Clock.wall().ns < until { std.sys.Clock.sleep(std.time.millis(200)) }

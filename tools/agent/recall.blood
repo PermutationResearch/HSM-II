@@ -280,6 +280,8 @@ pub fn folder_name(root: str) -> str {
 /// `agent memory-work`: what is done beside the chats, one after the other for
 /// each project.
 pub fn memory_work(what: str, name: str, more: str, me: str) -> u8 needs { Machine } fails { Failed, std.sys.IoError } {
+    // One request of `find` to its judge: of no chat.
+    if what == "judge" { return find_judge_job(name, me)? }
     let k = kept_of(name)?
     let kind = memory_kind(k.root)
     // One chat of a digest is read while others are.

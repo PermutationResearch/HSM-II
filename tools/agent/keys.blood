@@ -131,7 +131,8 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let state: str = std.text.replace(status, VIM_SEGMENT, mode_word)
         // The frame takes the chat's colour, and Vim's mode over it.
         let tint: str = if line.vim && line.normal { if line.v.anchor.is_none() { "\u{1b}[33m" } else { "\u{1b}[35m" } } else { help.accent.clone() }
-        let around = if shape_of_extension(shape) && Addons.on() { framed_by_extension(desk, shape, text, cols, state) } else { framed(shape, text, cols, state, help.ime_safe, tint) }
+        let ascii = Addons.noted("ascii") == "on"
+        let around = if shape_of_extension(shape) && Addons.on() { framed_by_extension(desk, shape, text, cols, state) } else { framed(shape, text, cols, state, help.ime_safe, tint, ascii) }
         let r = around.rows.clone()
         let shown_status: str = if around.holds_status { "" } else { state }
         // Only what fits; the part with the cursor when not all of it does.
@@ -161,13 +162,12 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             }
             if last - first + extra.len() > most { extra = [] }
         }
-        for x in extra { out.push("\r\n$x") }
+        for x in extra { out.push("\r\n${if ascii { ascii_marks(x) } else { x.clone() }}") }
         line.clicks = []
         for k in 0..extra.len() {
-            // A helper's row opens what /crew says of it.
-            let at = std.text.find(extra[k], "◆ ") ?? continue
-            let end = std.text.find(extra[k], " at work") ?? continue
-            line.clicks.push((last - r.row + k, "/crew ${extra[k][at + "◆ ".len()..end]}"))
+            // A helper's row opens it; the row below them shows all or few.
+            let pin = pin_at(extra[k]) ?? continue
+            line.clicks.push((last - r.row + k, "/pinned ${pin[1..pin.len()]}"))
         }
         let below = last - 1 - r.row + extra.len()
         if below > 0 { out.push("\u{1b}[${below}A") }
@@ -186,7 +186,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         // A question's text box starts as the prompt does.
         Addons.note("dialog_vim", if !line.vim { "" } else if help.starts_normal { "normal" } else { "insert" })
         // What is left of the prompt once it is done with.
-        let done: str = if !line.full.on { "$out\r\n" } else if asked is .Nothing || asked is .Complete || asked is .Drop || asked is .Quit { "" } else { line.full.note_down("$BLUE› $OFF${line.text}\n"); line.full.follow(cols, high) }
+        let done: str = if !line.full.on { "$out\r\n" } else if asked is .Nothing || asked is .Complete || asked is .Drop || asked is .Quit { "" } else { line.full.note_down("$BLUE${if ascii { ">" } else { "›" }} $OFF${line.text}\n"); line.full.follow(cols, high) }
         match asked {
             .Send => { std.sys.Stdio.write_out(done)?; let text = line.text.clone(); line.next(); if !nexts.is_empty() && !text.is_empty() { note_prediction(nexts, text) }; return .Text { text } },
             .Quit => { if line.may_quit(std.sys.Clock.wall().ns) { std.sys.Stdio.write_out(done)?; return .End }; asked = .Nothing; continue },
@@ -255,7 +255,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         if nexts.is_empty() && file_text(std.path.join(desk, "next")) is .Some(x) { nexts = std.json.decode<Vec<str>>(x) ?? []; line.asks = nexts.clone(); if !nexts.is_empty() { line.next_ask = nexts[0].clone() } }
         match got {
             .Ok(n) => if n == 0 { return .End },
-            .Err(e) => if e.kind is .TimedOut { line.settle(); if Addons.on() { let _ = try ext_drain(desk) }; if !spoken.on && line.text.is_empty() && something_new(desk) is .Some(text) { std.sys.Stdio.write_out("\r\x1b[J› ${std.text.replace(plain(text), "\n", "\r\n")}\r\n")?; return .Text { text } }; if due > 0 && line.text.is_empty() && std.sys.Clock.wall().ns >= due { std.sys.Stdio.write_out("\r\x1b[J")?; return .Due }; Person.attend() } else { fail e },
+            .Err(e) => if e.kind is .TimedOut { line.settle(); if Addons.on() { let _ = try ext_drain(desk) }; if !spoken.on && line.text.is_empty() && something_new(desk) is .Some(text) { std.sys.Stdio.write_out(if Addons.noted("blocks").is_empty() { "\r\x1b[J› ${std.text.replace(plain(text), "\n", "\r\n")}\r\n" } else { "\r\x1b[J" })?; return .Text { text } }; if due > 0 && line.text.is_empty() && std.sys.Clock.wall().ns >= due { std.sys.Stdio.write_out("\r\x1b[J")?; return .Due }; Person.attend() } else { fail e },
         }
         if bytes.len() > 0 { line.note = "" }
         let left: Vec<u8> = []

@@ -569,6 +569,12 @@ pub fn Shop.crew_news(s: Shop) -> str needs { Machine } {
         let folder = std.path.join(s.crew_folder(), x)
         if !at_work(folder) && !(std.sys.Fs.exists(std.path.join(folder, "told")) ?? true) { names.push(x.clone()) }
     }
+    // The model is told until it asks; the block is drawn once.
+    let new: Vec<str> = [n.clone() for n in names if !Addons.noted("crew-drawn").contains(" $n ")]
+    if !new.is_empty() {
+        Addons.note("crew-drawn", "${Addons.noted("crew-drawn")}${std.text.join([" $n " for n in new], "")}")
+        block_waits("async-result", "finished meanwhile: ${std.text.join(new, ", ")}", "")
+    }
     if names.is_empty() { "" } else { "[Finished meanwhile: ${std.text.join(names, ", ")}. `crew` with `wait` gets what they say.]\n\n" }
 }
 

@@ -18,7 +18,13 @@ const put = (path, value) => {
   mkdirSync(join(path, ".."), { recursive: true });
   writeFileSync(path, typeof value === "string" ? value : JSON.stringify(value));
 };
-const config = (l, value) => put(join(l.root, "config", "config.json"), value);
+// The forge tools are off until the settings say so.
+const config = (l, value) =>
+  put(join(l.root, "config", "config.json"), {
+    ...value,
+    github: { enabled: true, ...value.github },
+    gitlab: { enabled: true, ...value.gitlab },
+  });
 
 /** A program that logs its words and answers by the first pattern they fit. */
 function standIn(l, name, table) {
@@ -46,6 +52,7 @@ process.exit(code ?? 0);
 `,
   );
   chmodSync(bin, 0o755);
+  if (!existsSync(join(l.root, "config", "config.json"))) config(l, {});
   l.env[name === "gh" ? "GH_BIN" : "GLAB_BIN"] = bin;
   l.env.XDG_CACHE_HOME = join(l.root, "cache");
   return () =>

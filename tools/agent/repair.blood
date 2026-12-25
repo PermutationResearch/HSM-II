@@ -25,7 +25,7 @@ if [ -n "$l" ]; then has ast-grep || exit 3; ast-grep run --lang "$l" --kind ERR
 exit 0"#
 
 /// What does not parse, "" when it does, nothing when it cannot be told.
-priv fn Shop.repair_read(s: Shop, path: str) -> Option<str> needs { Machine } {
+pub fn Shop.repair_read(s: Shop, path: str) -> Option<str> needs { Machine } {
     let file = if path.starts_with("-") { "./$path" } else { path.clone() }
     let went = try s.run(["/bin/bash", "-c", REPAIR_PARSES.clone(), "parse", file], 20)
     let .Ok(ran) = went else { return .None }

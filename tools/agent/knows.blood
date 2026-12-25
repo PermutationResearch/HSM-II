@@ -465,6 +465,14 @@ priv fn Settings.stored(s: Settings, part: str, key: str) -> Option<std.json.Val
     match setting_in(preset, part, key) { .Some(v) => .Some(v.clone()), .None => .None }
 }
 
+/// The same settings with one more thing held for as long as this run lasts.
+pub fn Settings.held(s: Settings, part: str, key: str, value: str) -> Settings {
+    let had = s.run.get_view(part) ?? std.json.Value.Null
+    let held: str = set_at(if had.is_object() { had.encode() } else { "{}" }, key, std.json.encode(value))
+    let all: str = set_at(if s.run.is_object() { s.run.encode() } else { "{}" }, part, held)
+    Settings { run: std.json.Value.parse(all) ?? s.run.clone(), ..s.clone() }
+}
+
 /// What this run's flags say of it, and nothing else.
 pub fn Settings.for_run(s: Settings, part: str, key: str) -> Option<std.json.Value> { setting_in(s.run, part, key) }
 
@@ -509,7 +517,9 @@ pub fn Settings.stricter(s: Settings, key: str) -> Vec<str> {
 pub fn configure(key: str, value: str, unset: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let path = std.path.join(settings_folder(), "config.json")
     let now = settings_file(path)?
-    let (key, value) = start_checked(key, value)?
+    let named: Vec<str> = [k.clone() for k in std.text.split(key, ".")]
+    let held = value.is_empty() && !(dig(now, named) is .Null)
+    let (key, value) = start_checked(key, value, held)?
     if key.is_empty() {
         std.sys.Stdio.eprintln(path)
         std.sys.Stdio.write_out("${laid_out(now, "")}\n")?

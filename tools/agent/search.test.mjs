@@ -65,6 +65,8 @@ async function stand(t) {
     if (at.endsWith("/v2/scrape"))
       return res.end(JSON.stringify({ data: { markdown: "# Scraped" } }));
     if (at.startsWith("/reader/")) return res.end("read by jina");
+    if (at.endsWith("/v1/extract"))
+      return res.end(JSON.stringify({ results: [{ full_content: "read by parallel" }] }));
     if (at.endsWith("/responses") && at.startsWith("/openai")) {
       const annotations = [{ type: "url_citation", url: HIT.url, title: HIT.title }];
       const content = [{ type: "output_text", text: "OpenAI says", annotations }];
@@ -306,6 +308,22 @@ test("web.fetch chooses who reads a page, and fetch.enabled whether any", async 
   assert.equal(l.got.at(-1).body.url, page);
   l.settings({}, { fetch: ["jina"] });
   assert.match((await s.call("read", { path: page })).text, /read by jina/);
+  for (const [fetch, seen] of [
+    ["local", /Duck/],
+    ["auto", /Duck/],
+    ["parallel", /needs PARALLEL_API_KEY/],
+  ]) {
+    l.settings({}, { fetch });
+    assert.match((await s.call("read", { path: page })).text, seen);
+  }
+  const keyed = shop(t, ["--web", "--network", "local"], {
+    ...l.env,
+    PARALLEL_API_KEY: "p",
+    AGENT_CONFIG: join(l.root, "config"),
+  });
+  l.settings({}, { fetch: "parallel" });
+  assert.match((await keyed.call("read", { path: page })).text, /read by parallel/);
+  assert.deepEqual(l.got.at(-1).body.urls, [page]);
   l.settings({ fetch: { enabled: false } });
   assert.match((await s.call("read", { path: page })).text, /reading pages is turned off/);
 });

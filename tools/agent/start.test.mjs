@@ -85,6 +85,56 @@ test("config set refuses what omp refuses, and takes omp's names", (t) => {
   assert.equal(set("providers.mine.url", "http://127.0.0.1:1").status, 0);
 });
 
+test("a slip after a known group is refused, and the nearest name is said", (t) => {
+  const l = lab(t);
+  const run = (...a) => l.run(["config", ...a]);
+  for (const [key, near] of [
+    ["retry.nonsense", undefined],
+    ["retry.maxRetrie", "retry.maxRetries"],
+    ["maxRetries", "retry.maxRetries"],
+    ["advisor.enabeld", "advisor.enabled"],
+    ["providers.openaiWebsocket", "providers.openaiWebsockets"],
+  ]) {
+    for (const out of [run("set", key, "1"), run("get", key), run("reset", key)]) {
+      assert.equal(out.status, 2, `${key}: ${out.stdout}${out.stderr}`);
+      assert.match(out.stderr, /Unknown setting: /u);
+      if (near) assert.ok(out.stderr.includes(`did you mean ${near}?`), out.stderr);
+    }
+  }
+  assert.equal(run("set", "retry", '{"nonsense":1}').status, 2);
+  assert.equal(run("set", "retry", '{"maxRetries":1}').status, 0);
+  for (const [key, value] of [
+    ["modelRoles.mine", "m1"],
+    ["modelTags.mine", '{"name":"M"}'],
+    ["models.fast", "a/b"],
+    ["providers.anthropic.headers.x", "y"],
+    ["providers.work", '{"url":"http://127.0.0.1:1"}'],
+    ["retry.fallback_chains.default", '["a/b"]'],
+    ["retry.fallbackChains.default", '["a/b"]'],
+    ["chat.thinking_budgets.high", "9"],
+    ["chat.thinkingBudgets.high", "9"],
+    ["task.agentModelOverrides.task", "a/b"],
+    ["mcp.notifications", "true"],
+  ])
+    assert.equal(run("set", key, value).status, 0, key);
+});
+
+test("a settings file with a name nothing reads still loads, with a warning once", (t) => {
+  const l = lab(t);
+  mkdirSync(join(l.root, "config"), { recursive: true });
+  const path = join(l.root, "config", "config.json");
+  writeFileSync(path, '{"retry":{"maxRetrie":3},"theme":{"dark":"x"},"chat":{"model":"m1"}}');
+  const out = l.run(["config", "get", "chat.model"]);
+  assert.equal(out.status, 0, out.stderr);
+  assert.equal(out.stdout, "m1\n");
+  assert.equal(out.stderr.match(/Unknown setting/gu).length, 1, out.stderr);
+  assert.match(out.stderr, /retry\.maxRetrie \(did you mean retry\.maxRetries\?\)/u);
+  // It can be read and taken out, and then nothing is said.
+  assert.equal(l.run(["config", "get", "retry.maxRetrie"]).stdout, "3\n");
+  assert.equal(l.run(["config", "reset", "retry.maxRetrie"]).status, 0);
+  assert.equal(l.run(["config", "get", "chat.model"]).stderr, "");
+});
+
 test("read shows a file as the model would, with lines", (t) => {
   const l = lab(t);
   writeFileSync(join(l.src, "a.txt"), "one\ntwo\nthree\n");

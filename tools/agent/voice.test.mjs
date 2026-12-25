@@ -571,6 +571,14 @@ test("agent say speaks as tts.localVoice and tts.localSpeed say, the speed kept 
   const r = await run(l, ["say", "hi"]);
   assert.equal(r.code, 0, r.err);
   assert.equal(readFileSync(l.played, "utf8"), "nora 1.30\n");
+  // omp's `speech.speed` stands for it, within the same bounds.
+  writeFileSync(
+    file,
+    JSON.stringify({ ...set, voice: { ...set.voice, voice: "nora", speed: 0.1 } }),
+  );
+  const low = await run(l, ["say", "hi"]);
+  assert.equal(low.code, 0, low.err);
+  assert.equal(readFileSync(l.played, "utf8"), "nora 1.30\nnora 0.80\n");
 });
 
 test("speech.voice and speech.speed read the answers", async (t) => {
@@ -772,10 +780,13 @@ const ANSWER = `(async (sdp) => {
 
 const noChromium = spawnSync("chromium", ["--version"]).error && "needs chromium";
 
-test(
-  "/live with a server of one's own carries the sound over WebRTC",
-  { skip: noChromium },
-  async (t) => {
+// Chrome takes the call for a server of one's own, and for any server where
+// the echo is to be taken out.
+for (const [asked, live] of [
+  ["a server of one's own", (url) => ({ endpoint: url })],
+  ["live.echoCancellation", () => ({ echoCancellation: true })],
+]) {
+  test(`/live with ${asked} carries the sound over WebRTC`, { skip: noChromium }, async (t) => {
     const run_there = await answerer(t);
     const far = await server(t);
     far.answer = (offer) => run_there(`${ANSWER}(${JSON.stringify(offer)})`);
@@ -783,7 +794,7 @@ test(
     provider(l, far.url);
     const at = join(l.root, "config", "config.json");
     const c = JSON.parse(readFileSync(at, "utf8"));
-    c.live = { endpoint: far.url };
+    c.live = live(far.url);
     c.browser = {
       args: ["--use-fake-device-for-media-stream", "--disable-features=WebRtcHideLocalIpsWithMdns"],
     };
@@ -801,8 +812,8 @@ test(
     }
     assert.ok(bytes > 0, "the microphone's sound arrives");
     s.type("\u000c");
-  },
-);
+  });
+}
 
 test("a host of the RPC protocol holds a live call of its own", async (t) => {
   const far = await server(t, (m, s) => {
@@ -959,5 +970,6 @@ test("say --model with a local name speaks with the system's voice, and says so"
   const r = await run(l, words);
   assert.equal(r.code, 0, r.err);
   assert.match(r.err, /no local\/phonon-31m here/);
-  assert.doesNotMatch(readFileSync(log, "utf8"), /-v/);
+  // omp's voice by the system's of the same sex and accent.
+  assert.match(readFileSync(log, "utf8"), /-v en-us\+f1/);
 });

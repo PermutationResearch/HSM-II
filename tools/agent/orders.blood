@@ -1,6 +1,6 @@
 namespace agent
 
-priv const ORDERS: [(str, str); 94] = [
+priv const ORDERS: [(str, str); 95] = [
     ("/name", "the same as /title"),
     ("/reload", "the same as /restart"),
     ("/sitrep", "where the work stands, asked beside the talk; words after it say what to look at"),
@@ -41,6 +41,7 @@ priv const ORDERS: [(str, str); 94] = [
     ("/diff", "what has changed in the folder"),
     ("/todo", "the model's list of steps"),
     ("/links", "open a link of the replies; also alt-o"),
+    ("/replay", "the steps of the last traced command again, at their pace; /replay now at once"),
     ("/jobs", "commands that go on by themselves; /jobs stop NAME"),
     ("/crew", "the helpers; /crew NAME shows one, /crew NAME TEXT tells it something, /crew stop|apply|drop|diff NAME"),
     ("/vibe", "only direct: the model gives all work to helpers; again to end it"),
@@ -349,6 +350,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
         },
         "/local" => t.local_files(v)?,
         "/redraw" => t.redraw(mut v)?,
+        "/replay" => v.replay(rest)?,
         "/pinned" => t.pinned_clicked(rest, v)?,
         "/retry" => {
             let all = exchanges(t.name)
@@ -492,7 +494,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             if word == "/sitrep" { t.ask_beside("Situation report. Focus on ${if rest.is_empty() { "the whole session" } else { rest.clone() }}: what was asked, what is done and checked, what is left, and what is in the way.", mut v)?; return .Stay }
             for s in t.skills {
                 if !t.set.on_or("skills", "enableSkillCommands", true) { break }
-                if word == "/${s.name}" { t.turn("${if s.own { "Read the skill ${s.name} with the `skill` tool" } else { "Read ${s.path}" }} and work by it.${if rest.is_empty() { "" } else { "\n\n$rest" }}", mut v)?; return .Stay }
+                if word == "/${s.name}" { v.custom_block(t.mind.desk, t.kept.root, "skill-prompt", "skill ${s.name}", rest)?; t.turn(skill_order(s.name, s.own, s.path, rest), mut v)?; return .Stay }
             }
             fail Failed { why: "there is no $word; see /help" }
         },
@@ -562,8 +564,15 @@ priv fn Talk.model_role(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio
     // A server that has a name is saved under it, so a new chat finds it.
     let full = all[model.at].clone()
     for p in places()? { if p.url == std.text.trim_matches(t.kept.url, "/") { full = "${p.name}/${all[model.at]}"; break } }
-    try { configure("modelRoles.${roles[role.at]}", std.json.encode(full), false)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "the role was not saved: ${kind.message()}" }, _ => ? }
-    t.set = settings(t.kept.root, "")?
+    // `modelRoleStorage`: `project` is kept for this run too, as a folder's file
+    // may not name models here.
+    if t.set.word("", "", "modelRoleStorage", "global") == "global" {
+        try { configure("modelRoles.${roles[role.at]}", std.json.encode(full), false)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "the role was not saved: ${kind.message()}" }, _ => ? }
+        t.set = settings(t.kept.root, "")?
+    } else {
+        t.set = t.set.held("modelRoles", roles[role.at], full)
+        v.say("${DIM}for this run only: modelRoleStorage is not global$OFF\n")?
+    }
     if roles[role.at] == "default" { t.kept.model = full.clone(); t.mind.model = full.clone(); t.settle()? }
     v.say("${DIM}${plain(roles[role.at])}: ${plain(full)}$OFF\n")?
 }
@@ -692,8 +701,11 @@ priv fn unfolded(mut all: Vec<str>, mut rows: Vec<str>, head: str) needs { Machi
     rows = shown
 }
 
-pub fn Talk.pasted(t: Talk) -> str needs { Machine } fails { Failed } {
-    let path = std.path.join(t.shop.scratch, "pasted-${std.sys.Clock.wall().ns}.png")
+pub fn Talk.pasted(t: Talk) -> str needs { Machine } fails { Failed } { t.shop.clipboard_picture()? }
+
+/// The picture on the clipboard, in a file.
+pub fn Shop.clipboard_picture(s: Shop) -> str needs { Machine } fails { Failed } {
+    let path = std.path.join(s.scratch, "pasted-${std.sys.Clock.wall().ns}.png")
     let ran = try { talk(paster(path), "")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot read the clipboard: ${kind.message()}" } }
     if std.text.trim(ran.text) != "ok" || !(std.sys.Fs.exists(path) ?? false) { fail Failed { why: "there is no picture on the clipboard" } }
     path

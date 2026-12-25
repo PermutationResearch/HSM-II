@@ -167,7 +167,17 @@ func ask(_ body: [String: Any]) async {
     }
     do {
         do {
-            try await answer(session(rules, tools, entries))
+            // Apple's model now and then stops with an error of its own (-1, with
+            // no reason). While nothing is said it is asked again, at last without
+            // the tools if they have given something.
+            for k in 1...4 {
+                do {
+                    try await answer(session(rules, k == 4 && !results.isEmpty ? [] : tools, entries))
+                    break
+                } catch {
+                    if (error as NSError).code != -1 || !said.isEmpty || k == 4 { throw error }
+                }
+            }
         } catch LanguageModelSession.GenerationError.exceededContextWindowSize {
             note = "(too long for Apple's model: asked without tools, earlier turns and most of the rules)\n"
             said = ""

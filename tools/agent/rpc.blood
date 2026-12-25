@@ -454,7 +454,7 @@ fn Rpc.hear(mut r: Rpc, text: str) needs { Machine, std.sys.Stdio } fails { std.
         "tool" => r.tool(words, dig(v, ["input"]))?,
         "result" => r.result(text_at(v, "tool"), words)?,
         "asked" => { r.started = false; r.user(words, "")? },
-        "goal" => r.event("goal_updated", ",\"goal\":${dig(v, ["goal"]).encode()}")?,
+        "goal" => r.event("goal_updated", ",${goal_answer(dig(v, ["goal"]).encode())}")?,
         "note" => if r.slash is .Some(_) && !r.started { r.line("{\"type\":\"command_output\",\"text\":${quote(words)}}")? } else { r.event("notice", ",\"level\":\"info\",\"message\":${quote(words)}")? },
         "error" => r.event("notice", ",\"level\":\"error\",\"message\":${quote(words)}")?,
         "question" => r.question(v)?,
@@ -489,7 +489,8 @@ fn Rpc.opened(mut r: Rpc, name: str) needs { Machine, std.sys.Stdio } fails { st
     if r.restarted is .Some(told) {
         let a = told.clone()
         r.restarted = .None
-        r.switched(a)?
+        // The chat gone to may have a goal to take up, which is asked first.
+        if one_of(RPC_CHANGES, a.command) { r.tell("\"get\":\"state\"", "moved", a.command, a.ticket, a.arg) } else { r.switched(a)? }
     }
 }
 
@@ -505,7 +506,32 @@ fn Rpc.switched(mut r: Rpc, a: RpcAsked) needs { Machine, std.sys.Stdio } fails 
         _ => "{\"cancelled\":false}",
     }
     r.done(a.ticket, a.command, data)?
-    r.drain()?
+    if dig(r.state, ["goalComes"]).as_bool() ?? false { r.goal_run("/goal resume")? } else { r.drain()? }
+}
+
+/// A `goal` command, once the chat has said how it stands.
+fn Rpc.goal_replied(mut r: Rpc, a: RpcAsked) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let now = goal_json(r.state)
+    if a.arg.is_empty() { r.done(a.ticket, a.command, "{${goal_answer(now)}}")?; return }
+    let asked = std.json.Value.parse(a.arg) ?? std.json.Value.Null
+    let op = text_at(asked, "op")
+    let has = !text_at(r.state, "goal").is_empty()
+    let refused = if op == "create" || op == "resume" { text_at(r.state, "goalRefusal") } else { "" }
+    let why: str = if !refused.is_empty() { refused } else if op == "create" && has { "there is a goal already, active or paused" } else if op != "create" && op != "drop" && !has { "there is no goal" } else { "" }
+    if !why.is_empty() { r.wrong(a.ticket, a.command, why)?; return }
+    let after: str = if op == "create" { dig(asked, ["goal"]).encode() } else if op == "drop" { "null" } else { goal_object(text_at(r.state, "goal"), op == "pause", number_at(r.state, "goalBudget"), number_at(r.state, "goalUsed")) }
+    r.done(a.ticket, a.command, "{${goal_answer(after)}}")?
+    let say = text_at(asked, "say")
+    // Pausing and dropping start no run, and their own answer is not waited for.
+    if op == "pause" || op == "drop" { r.order(say, "lent", "", "") } else { r.goal_run(say)? }
+}
+
+/// A run of the goal that no prompt asked for.
+fn Rpc.goal_run(mut r: Rpc, say: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    r.started = false
+    r.slash = .None
+    r.begin()?
+    r.tell("\"say\":${quote(say)}", "slash", "prompt", "")
 }
 
 fn Rpc.replied(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
@@ -529,20 +555,10 @@ fn Rpc.replied(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } f
         "cache" => if ok { r.state = data },
         "models" => { if ok { r.models = [m.as_str() ?? "" for m in parts_of(data)] }; if !a.command.is_empty() { r.models_answer(a)? } },
         "state" => { if ok { r.state = data }; let now = r.state_of(); r.done(a.ticket, a.command, now)? },
+        "moved" => { if ok { r.state = data }; r.switched(a)? },
         "goal" => {
             if ok { r.state = data }
-            if a.arg.is_empty() { r.done(a.ticket, a.command, "{\"goal\":${goal_json(r.state)}}")?; return }
-            // `create` and `resume`, once the chat has said how it stands.
-            let asked = std.json.Value.parse(a.arg) ?? std.json.Value.Null
-            let creates = dig(asked, ["data"]).get_view("goal") is .Some(_)
-            let has = !text_at(r.state, "goal").is_empty()
-            let why = if !text_at(r.state, "goalRefusal").is_empty() { text_at(r.state, "goalRefusal") } else if creates && has { "there is a goal already, active or paused" } else if !creates && !has { "there is no goal" } else { "" }
-            if !why.is_empty() { r.wrong(a.ticket, a.command, why)?; return }
-            r.done(a.ticket, a.command, dig(asked, ["data"]).encode())?
-            r.started = false
-            r.slash = .None
-            r.begin()?
-            r.tell("\"say\":${quote(text_at(asked, "say"))}", "slash", "prompt", "")
+            r.goal_replied(a)?
         },
         "commands" => r.done(a.ticket, a.command, "{\"commands\":${commands_of(data)}}")?,
         "found" => if ok { r.done(a.ticket, a.command, data.encode())? } else { r.wrong(a.ticket, a.command, why)? },

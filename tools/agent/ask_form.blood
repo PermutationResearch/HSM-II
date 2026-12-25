@@ -1,13 +1,15 @@
 namespace agent
 
-// `ask` with a whole HTML form, as omp has it. An editor that can show a form
-// gets all of it at once; everywhere else, also in a terminal and on the shared
-// page, the fields are asked one after the other and each is checked.
+// `ask` with a whole HTML form, as omp has it. A terminal shows it on one
+// screen and an editor that can show forms gets it whole; on the shared page and
+// elsewhere the fields are asked one after the other and each is checked.
 
 priv struct AskTag { name: str, attrs: Vec<(str, str)> = [], closing: bool = false, text: str = "" }
 
+@derive(std.Json)
 priv struct AskOption { value: str, label: str, on: bool = false }
 
+@derive(std.Json)
 priv struct AskField {
     name: str
     /// radio, checkbox, select, many, card, hidden, textarea, or an input type.
@@ -319,6 +321,7 @@ priv struct AskTimed { said: str, late: bool = false }
 
 /// What the person added to an answer: `-- words` after it, or `?3 -- words`
 /// about an option without choosing it.
+@derive(std.Json)
 priv struct AskNote { name: str, option: str, value: str = "", unchosen: bool = false, text: str }
 
 /// An answer and the note after it.
@@ -459,19 +462,64 @@ priv fn ask_indented(answers: [(str, str)]) -> str {
     if all.is_empty() { "{}" } else { "{\n${std.text.join(all, ",\n")}\n}" }
 }
 
+/// A deck holds cards alone, each with a name of its own.
+priv fn ask_bad_deck(html: str, fields: [AskField]) -> Option<str> {
+    let cards: u64 = 0
+    let nameless: u64 = 0
+    for t in ask_tags(html) { if t.name == "card" && !t.closing { cards += 1; if t.get("name").is_empty() { nameless += 1 } } }
+    if cards == 0 { return .None }
+    if nameless > 0 { return .Some("every <card> of a <booldeck> needs a `name`") }
+    let seen: Vec<str> = []
+    for f in fields {
+        if f.kind != "card" && f.kind != "hidden" { return .Some("a <booldeck> form holds only cards; `${f.name}` belongs in a form of its own") }
+        if seen.contains(f.name) { return .Some("two cards are both named `${f.name}`") }
+        seen.push(f.name.clone())
+    }
+    .None
+}
+
 /// `ask` with `html`: the person fills in the form.
 pub fn Shop.ask_form(s: Shop, html: str, quiet: bool, wait: u64) -> str needs { Machine } fails { Failed } {
     let fields = ask_parse(html)
     let named = false
     for f in fields { if f.kind != "hidden" { named = true } }
     if !named { fail Failed { why: "the form has no control with a `name`, so there is nothing to answer" } }
+    if ask_bad_deck(html, fields) is .Some(why) { fail Failed { why } }
     let answers: Vec<(str, str)> = []
     let first = fields[0].context.clone()
-    let whole = Person.ask(Ask { kind: "form", text: if first.is_empty() { "A form to fill in" } else { std.text.trim(first).clone() }, choices: [ask_schema(fields)], quiet, wait })
-    let late = false
+    let title: str = if first.is_empty() { "A form to fill in" } else { std.text.trim(first).clone() }
+    // A terminal gets the screen's state beside the schema, and the pictures.
+    let drawn: Vec<str> = []
+    for f in fields {
+        let seen = s.ask_drawn(f.pictures)?
+        if !seen.is_empty() { drawn.push(ask_title(f)); for l in seen { drawn.push(l.clone()) } }
+    }
+    let shown = ask_begun(fields)
     let notes: Vec<AskNote> = []
-    // Nothing back means there is no editor that shows forms.
-    if whole is .Some(said) && !said.is_empty() {
+    let late = false
+    let screened = false
+    let whole: Option<str> = .None
+    while true {
+        whole = Person.ask(Ask { kind: "form", text: title.clone(), choices: [ask_schema(fields), std.json.encode(shown)], quiet, wait, lines: drawn.clone() })
+        let said = whole ?? ""
+        if !said.starts_with(ASK_SCREEN) { break }
+        screened = true
+        drawn = []
+        shown = std.json.decode<AskShown>(said[ASK_SCREEN.len()..said.len()]) ?? fail Failed { why: "Ask tool was cancelled by the user" }
+        if shown.did == "paste" {
+            match (try s.clipboard_picture()) { .Ok(path) => shown.pasted = path.clone(), .Err(e) => shown.told = e.why.clone() }
+            shown.did = ""
+            continue
+        }
+        break
+    }
+    if screened {
+        if shown.did == "stop" { fail Failed { why: "Ask tool was cancelled by the user" } }
+        late = shown.did == "late"
+        for i in 0..fields.len() { answers.push((fields[i].name.clone(), ask_value(fields[i], shown.state[i]))) }
+        notes = ask_notes(shown)
+    } else if whole is .Some(said) && !said.is_empty() {
+        // Nothing back means there is no editor that shows forms.
         let v = std.json.Value.parse(said) ?? fail Failed { why: "Ask tool was cancelled by the user" }
         for f in fields { answers.push((f.name.clone(), ask_from_editor(f, v))) }
     } else {
@@ -483,7 +531,7 @@ pub fn Shop.ask_form(s: Shop, html: str, quiet: bool, wait: u64) -> str needs { 
         }
     }
     let noted: Vec<str> = ["- ${n.name} / ${n.option}${if n.unchosen { " (not chosen)" } else { "" }}: ${n.text}" for n in notes]
-    "${if late { "No answer before the timeout; submitted the form's current values:" } else { "User answers:" }}\n${ask_indented(answers)}${if noted.is_empty() { "" } else { "\nOption notes:\n${std.text.join(noted, "\n")}" }}"
+    s.ask_pictured("${if late { "No answer before the timeout; submitted the form's current values:" } else { "User answers:" }}\n${ask_indented(answers)}${if noted.is_empty() { "" } else { "\nOption notes:\n${std.text.join(noted, "\n")}" }}", shown.pictures)?
 }
 
 priv const ASK_MOST_PICTURE: u64 = 10_485_760
