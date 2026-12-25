@@ -388,10 +388,11 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
         if !head.is_empty() { write(std.path.join(theirs, "objects/info/alternates"), "$objects\n${ours.store}/objects\n")? }
     }
     if w.rev.is_empty() && tree.is_empty() {
+        // What Git tracks, as the folder's own index says: ours takes in the rest.
+        let known: Map<str, bool> = Map.new()
+        if tracked { for path in items(ask(record.source, ["ls-files", "-z", "--cached"])? ?? "") { known.insert(path.clone(), true) } }
         // Only what changed since the source's index was written gets read.
         if w.lazy { from.git(["add", "-A"])? }
-        let known: Map<str, bool> = Map.new()
-        if tracked { for path in items(from.git(["ls-files", "-z", "--cached"])?) { known.insert(path.clone(), true) } }
         for path in items(from.git(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate"])?) {
             let kind = kind_of(std.path.join(record.source, path)) ?? continue
             let class = if known.contains(path) { tracked_class(record.rules, path, kind is .Dir) } else { class_of(record.rules, path, kind is .Dir) }

@@ -69,6 +69,15 @@ test("new: no untracked secret is in a checkout, and a tracked one is local", (t
   assert.match(l.ok("explain", ".", ".npmrc"), /never copied/);
 });
 
+test("new: a mounted checkout has no untracked secret either", (t) => {
+  const l = folder(t);
+  const made = l.run("new", ".", "--name", "c", "--lazy");
+  if (made.status !== 0) return t.skip("nothing can be mounted here");
+  assert.deepEqual(there(l.work, SECRET), []);
+  assert.deepEqual(there(l.work, PLAIN), PLAIN);
+  assert.deepEqual(there(l.work, TRACKED), TRACKED);
+});
+
 test("grep prints no secret of a folder", (t) => {
   const l = folder(t);
   for (const extra of [[], ["--multiline"]]) {
