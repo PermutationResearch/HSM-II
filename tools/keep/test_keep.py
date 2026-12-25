@@ -189,7 +189,7 @@ class Keep(unittest.TestCase):
         w = Window(self.home, "a", "/bin/sh", "-c", "echo remembered; sleep 60")
         w.until("remembered")
         self.wait_for(lambda: os.path.exists(self.home + "/a.lines"))
-        self.assertEqual(os.stat(self.home + "/a.lines").st_mode & 0o077 and os.stat(self.home).st_mode & 0o077, 0)
+        self.assertEqual(os.stat(self.home + "/a.lines").st_mode & 0o777, 0o600)
         self.killed("a")
         w.code()
         w = Window(self.home, "a", "/bin/sh", "-c", "echo fresh; sleep 60")
@@ -200,6 +200,79 @@ class Keep(unittest.TestCase):
         # Ended for good, it leaves nothing.
         self.keep("end", "a")
         self.wait_for(lambda: not os.path.exists(self.home + "/a.lines"))
+
+    def written(self, name="a"):
+        try:
+            with open(self.home + "/" + name + ".lines", "rb") as f:
+                return f.read()
+        except FileNotFoundError:
+            return None
+
+    def test_the_lines_are_not_written_through_a_link(self):
+        os.mkdir(self.home, 0o700)
+        other = self.home + "/other"
+        with open(other, "w") as f:
+            f.write("mine")
+        os.symlink(other, self.home + "/a.lines")
+        w = Window(self.home, "a", "/bin/sh", "-c", "echo there; sleep 60")
+        w.until("there")
+        self.wait_for(lambda: not os.path.islink(self.home + "/a.lines") and b"there" in (self.written() or b""))
+        self.assertEqual(os.stat(self.home + "/a.lines").st_mode & 0o777, 0o600)
+        with open(other) as f:
+            self.assertEqual(f.read(), "mine")
+        w.shut()
+
+    def test_nothing_is_written_from_the_other_screen_or_at_a_password_prompt(self):
+        say = "echo plain; sleep 2; printf '\\033[?1049h'; echo in-an-editor; read a; printf '\\033[?1049l'; stty -echo; echo while-hidden; read b; stty echo; echo after; sleep 60"
+        w = Window(self.home, "a", "/bin/sh", "-c", say)
+        w.until("in-an-editor")
+        self.wait_for(lambda: b"plain" in (self.written() or b""))
+        time.sleep(1.5)
+        self.assertNotIn(b"in-an-editor", self.written())
+        w.type("\n")
+        w.until("while-hidden")
+        time.sleep(2.5)
+        self.assertNotIn(b"while-hidden", self.written())
+        w.type("\n")
+        w.until("after")
+        self.wait_for(lambda: b"after" in self.written())
+        self.assertNotIn(b"in-an-editor", self.written())
+        w.shut()
+
+    def test_a_program_that_ends_takes_its_lines_along(self):
+        w = Window(self.home, "a", "/bin/sh", "-c", "echo here; read x; exit 3")
+        w.until("here")
+        self.wait_for(lambda: self.written() is not None)
+        w.type("\n")
+        self.assertEqual(w.code(), 3)
+        self.wait_for(lambda: self.written() is None)
+
+    def test_how_many_lines_are_kept_is_set_and_none_removes_them(self):
+        self.assertEqual(self.keep("lines", "2").returncode, 0)
+        w = Window(self.home, "a", "/bin/sh", "-c", "seq 1001 1100; sleep 60")
+        w.until("1100")
+        self.wait_for(lambda: b"1100" in (self.written() or b""))
+        self.assertIn(b"1076", self.written())
+        self.assertNotIn(b"1070", self.written())
+        self.assertEqual(self.keep("lines", "0").returncode, 0)
+        self.assertIsNone(self.written())
+        w.type("x\n")
+        time.sleep(2.5)
+        self.assertIsNone(self.written())
+        w.shut()
+
+    def test_old_leftovers_are_cleared(self):
+        os.mkdir(self.home, 0o700)
+        for name, days in [("old", 8), ("young", 6)]:
+            with open(self.home + "/" + name + ".lines", "w") as f:
+                f.write("left")
+            then = time.time() - days * 86400
+            os.utime(self.home + "/" + name + ".lines", (then, then))
+        w = Window(self.home, "a", "/bin/sh", "-c", "echo here; sleep 60")
+        w.until("here")
+        self.assertIsNone(self.written("old"))
+        self.assertIsNotNone(self.written("young"))
+        w.shut()
 
     def test_pictures_are_shown_again_and_iterm2_ones_are_understood(self):
         png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgGAWjYBQAAAQAAAGbcwxZAAAAAElFTkSuQmCC"

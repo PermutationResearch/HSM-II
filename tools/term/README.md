@@ -137,6 +137,14 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
 - "Hibernate Pane" and "Wake Pane" stop and continue the pane's programs.
 - With shell integration the cursor is a bar at a zsh or bash prompt.
 - `widgets = "dir branch clock load usage"` puts those lines under the side list.
+- `keep_lines` (3000) is how many lines of each pane's scrollback `keep` writes
+  to disk, to show again after a crash or a restart of the computer; 0 writes
+  nothing and removes what is there. See "What is kept on disk" in
+  [`../keep/README.md`](../keep/README.md).
+- `tmux -CC` (also `tmux -CC attach`) shows each tmux window as a tab and its
+  panes as panes, with what was on them. Typing goes to tmux, panes closed here
+  are killed there, and Escape in the pane tmux runs in detaches. Dragging a
+  divider does not resize tmux's panes.
 - `native_prompt = true` draws the prompt in zsh, bash and fish from the parts
   in `prompt_segments` (`dir,git,status,duration,host,time`; bash has no
   duration) in the `prompt_style` `lean` or `blocks`. A change shows at the next

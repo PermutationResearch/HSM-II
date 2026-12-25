@@ -304,6 +304,71 @@ test("the files pane follows the folder of the pane you work in", { skip }, asyn
   assert.match(m.ok("text", id), /in-two\.txt/);
 });
 
+test("keep_lines says how much of a pane goes to disk, and 0 removes it", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  await run(m, "1.1", "echo on-$((40 + 2))", "on-42");
+  const lines = path.join(m.env.HSM_KEEP_DIR, `${m.pane("1.1").kept}.lines`);
+  await until(() => existsSync(lines) && readFileSync(lines, "utf8").includes("on-42"), "a copy");
+  m.ok("set", "keep_lines", "0");
+  await until(() => !existsSync(lines), "the copy to go");
+  await run(m, "1.1", "echo off-$((40 + 3))", "off-43");
+  await sleep(2500);
+  assert.equal(existsSync(lines), false);
+});
+
+const TMUX = ["/usr/bin/tmux", "/opt/homebrew/bin/tmux"].find((p) => existsSync(p));
+
+test(
+  "tmux -CC shows its windows as tabs and its panes as panes",
+  { skip: skip || !TMUX },
+  async (t) => {
+    const m = machine(t);
+    const sock = path.join(m.root, "tmux.sock");
+    const tmux = (...words) =>
+      execFileSync(TMUX, ["-S", sock, ...words], { env: m.env, encoding: "utf8" });
+    t.after(() => spawnSync(TMUX, ["-S", sock, "kill-server"], { env: m.env }));
+    tmux("-f", "/dev/null", "new-session", "-d", "-s", "work", "-n", "first", "/bin/sh");
+    tmux("send-keys", "-t", "work", "echo before-$((40 + 2))", "Enter");
+    tmux("split-window", "-h", "-t", "work", "/bin/sh");
+    tmux("new-window", "-d", "-t", "work", "-n", "second", "/bin/sh");
+    await m.start();
+    await run(m, "1.1", `'${TMUX}' -S '${sock}' -CC attach -t work; echo gone-$((40 + 3))`, "$");
+    const theirs = () => m.panes().filter((p) => `${p.window}.${p.pane}` !== "1.1");
+    await until(() => theirs().length === 3, `tmux's panes (${JSON.stringify(m.panes())})`);
+    const tab = (name) => theirs().filter((p) => p.tab_name === name);
+    assert.equal(tab("first").length, 2);
+    assert.equal(tab("second").length, 1);
+    // Side by side, as tmux has them, and the session's window shows.
+    const [left, right] = tab("first").sort((a, b) => a.x - b.x);
+    assert.equal(left.y, right.y);
+    assert.ok(left.x < right.x && left.shown);
+    const id = (p) => `${p.window}.${p.pane}`;
+    // What was on the screen before, and what is typed now.
+    await until(() => m.ok("text", id(left)).includes("before-42"), "the earlier screen");
+    m.ok("type", id(right), "echo typed-$((40 + 4))", "--enter");
+    await until(() => m.ok("text", id(right)).includes("typed-44"), "what was typed");
+    // Changes made in tmux show.
+    tmux("split-window", "-v", "-t", "work:second", "/bin/sh");
+    await until(() => tab("second").length === 2, "the split made in tmux");
+    tmux("rename-window", "-t", "work:second", "renamed");
+    await until(() => tab("renamed").length === 2, "the new name");
+    tmux("kill-window", "-t", "work:renamed");
+    await until(() => theirs().length === 2, "the closed window");
+    // A pane closed here is killed in tmux.
+    m.ok("close-pane", id(tab("first").sort((a, b) => a.x - b.x)[1]));
+    await until(
+      () => tmux("list-panes", "-t", "work:first").trim().split("\n").length === 1,
+      "the pane to go in tmux",
+    );
+    // Escape in the pane tmux runs in leaves it, and the session goes on.
+    m.ok("type", "1.1", "\u001b");
+    await until(() => m.panes().length === 1, "the detach");
+    await until(() => m.ok("text", "1.1").includes("gone-43"), "the shell again");
+    assert.match(tmux("list-windows", "-t", "work"), /first/);
+  },
+);
+
 test("a closed tab is reopened as it was laid out", { skip }, async (t) => {
   const m = machine(t);
   await m.start();

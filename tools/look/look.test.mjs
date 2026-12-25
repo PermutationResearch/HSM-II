@@ -110,7 +110,7 @@ test("narrows a folder's list to the names typed", () => {
   writeFileSync(path.join(dir, "keepme.txt"), "x\n");
   const w = open("narrow", dir);
   w.see("a.txt");
-  w.type("/keep");
+  w.type("tkeep");
   w.see("only “keep”");
   assert.doesNotMatch(w.screen(), /a\.txt/);
   w.press("enter");
@@ -118,7 +118,7 @@ test("narrows a folder's list to the names typed", () => {
   w.see("1  x");
   w.press("left");
   w.see("keepme.txt");
-  w.type("/");
+  w.type("t");
   w.press("enter");
   w.see("a.txt");
   w.type("q");
@@ -357,9 +357,6 @@ test("marks what Git says of files, and makes, renames and sorts them", () => {
   w.see("Rename or move to: a.txt");
   w.press("backspace", "backspace", "backspace", "backspace", "backspace");
   w.type("made");
-  w.press("enter");
-  // The list is still narrowed to the letters typed above: / and enter show all of it.
-  w.type("/");
   w.press("enter");
   w.see("sub/");
   until(() => existsSync(path.join(dir, "made/a.txt")));
