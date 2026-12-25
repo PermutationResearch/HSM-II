@@ -336,7 +336,8 @@ With `context` the model marks a point before a long search, and goes back to it
 only what it found, or forgets the whole talk but its own summary. This needs a
 server; Claude, codex and omp keep their talk themselves.
 
-`ast_grep` finds code by its shape and `ast_edit` rewrites it: `log($A, $$$REST)`
+`ast_grep`, once `astGrep.enabled` says so, finds code by its shape and
+`ast_edit` rewrites it: `log($A, $$$REST)`
 fits a call of `log` whatever its spaces and line breaks. `ast_edit` only shows
 what would change until `resolve` applies it; `reject` drops it. With `ast-grep`
 installed it matches by syntax tree, as omp does; without it, piece by piece.
@@ -352,7 +353,7 @@ note with it, and `?2 -- words` notes option 2 without choosing it. A terminal o
 kitty or iTerm draws the form's pictures from files and `data:` addresses; one
 elsewhere is not fetched.
 
-With `--web`, `github` and `gitlab` take omp's operations, through your own `gh`
+With `--web` and `github.enabled` or `gitlab.enabled`, `github` and `gitlab` take omp's operations, through your own `gh`
 and `glab`, and `read` opens `issue://`, `pr://` and `mr://` (kept for a while:
 `github.cache`). Whatever writes on the server (create, update, push, note,
 resolve, retry) asks you each time, whatever the approval mode; `always` counts
@@ -462,8 +463,8 @@ The tools have the settings of omp, under its names, such as
   `read.renderMarkdown` a Markdown file as it is meant to look.
 - `launch.persist` lets a named job outlive the chat; with
   `launch.ownerNotifications` false such a job's end is not told to the model.
-  With `async.printWake`, a piped run waits for its jobs and gives the model one
-  more turn.
+  A piped run waits for its background jobs (not named ones) and gives the model
+  one more turn, unless `async.printWake` is false.
 - omp's argument names are taken too: `pty` (bash), `case` (grep), `file`,
   `new_name`, `query`, `apply` and `payload` (lsp). A rename is not previewed:
   `apply: false` changes nothing and says so.
@@ -496,7 +497,8 @@ The tools have the settings of omp, under its names, such as
   that says `allow`.
 - `find` (a question in plain words, judged by a model) is offered with
   `find.enabled` `on`, or when `find.verifyModel` names the judge.
-- `glob.enabled`, `grep.enabled` and the like switch a tool off;
+- `glob.enabled`, `grep.enabled` and the like switch a tool off (`github.enabled`,
+  `gitlab.enabled` and `astGrep.enabled` switch one on);
   `grep.contextBefore` and `contextAfter` add lines around matches.
 - `lsp.diagnosticsOnWrite` (on), `diagnosticsOnEdit`, `formatOnWrite`,
   `requestTimeout`, `localBinaries`.

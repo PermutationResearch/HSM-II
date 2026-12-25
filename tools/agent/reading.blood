@@ -35,6 +35,8 @@ priv fn range_word(word: str) -> Option<(u64, u64)> {
 /// Takes the selectors off the end of a path. What is not one stays.
 pub fn picked(path: str) -> Selected {
     let p = Selected { path: path.clone(), ranges: [] }
+    // A line number on its own, which with `raw` is that one line.
+    let lone = false
     while true {
         let found: Option<u64> = try std.text.rfind(p.path, ":")
         let at = found ?? break
@@ -57,14 +59,73 @@ pub fn picked(path: str) -> Selected {
             if w.starts_with("-") {
                 let n = std.num.parse_u64(w[1..w.len()]) ?? 0
                 if n == 0 { sound = false } else { tail = n }
-            } else if range_word(w) is .Some(r) { ranges.push(r) } else { sound = false }
+            } else if range_word(w) is .Some(r) { ranges.push(r); let bare: Option<u64> = try std.num.parse_u64(w); lone = bare is .Some(_) } else { sound = false }
         }
         if !sound || ranges.is_empty() && tail == 0 { break }
         p.ranges = ranges
         p.tail = tail
         p.path = head
     }
+    if p.raw && lone && p.ranges.len() == 1 { p.ranges[0] = (p.ranges[0].0, p.ranges[0].0) }
     p
+}
+
+/// Why the end of a path is no line selector, when it was meant as one.
+priv fn bad_selector(word: str) -> Option<str> {
+    let shaped = !word.is_empty() && (word.byte(0) >= 48 && word.byte(0) <= 57 || word.starts_with("-") || word.starts_with("L"))
+    for k in 0..word.len() { let b = word.byte(k); if !(b >= 48 && b <= 57 || b == 45 || b == 43 || b == 46 || b == 44 || b == 76) { shaped = false } }
+    if !shaped { return .None }
+    for one in std.text.split(word, ",") {
+        if range_word(one) is .Some(_) { continue }
+        let text = std.text.replace(std.text.replace(one, "L", ""), "..", "-")
+        let parts = std.text.split(std.text.replace(text, "+", "-"), "-")
+        if parts[0] == "0" || !text.contains("+") && parts.len() == 2 && parts[1] == "0" { return .Some("Line selector 0 is invalid; lines are 1-indexed. Use :1.") }
+        if text.contains("+") { return .Some("Line selector $one is invalid; the count after + must be at least 1.") }
+        return .Some("Line selector $one is invalid; a range is A-B with B at or after A.")
+    }
+    .None
+}
+
+/// Files that take what follows a colon for themselves.
+priv fn has_parts(file: str) -> bool {
+    let name = std.text.lower(file)
+    for end in [".zip", ".jar", ".war", ".ear", ".apk", ".whl", ".tar", ".tgz", ".gz", ".db", ".sqlite", ".sqlite3", ".xlsx", ".so", ".o", ".dylib", ".exe", ".dll", ".bin", ".elf"] { if name.ends_with(end) { return true } }
+    false
+}
+
+priv fn Shop.there(s: Shop, path: str) -> bool needs { Machine } fails { Failed } { s.run(["/bin/test", "-e", path.clone()], 10)?.code == 0 }
+
+/// What a path is when it is neither a file nor a folder: reading it could
+/// wait for ever, and writing it is not writing a file.
+pub fn Shop.special(s: Shop, path: str) -> Option<str> needs { Machine } fails { Failed } {
+    let ran = s.run(["/bin/bash", "-c", "[ -p \"$$1\" ] && echo 'a FIFO'; [ -S \"$$1\" ] && echo 'a socket'; [ -c \"$$1\" ] && echo 'a character device'; [ -b \"$$1\" ] && echo 'a block device'; true", "kind", path.clone()], 10)?
+    let said = std.text.trim(ran.text)
+    if said.is_empty() { .None } else { .Some(said.clone()) }
+}
+
+/// Each path of a `;` list, with its own selector; one that fails says so.
+priv fn Shop.read_each(s: Shop, a: ReadCall) -> str needs { Machine } fails { Failed } {
+    let out: str = ""
+    let any = false
+    for one in std.text.split(a.path, ";") {
+        let path = std.text.trim(one)
+        if path.is_empty() { continue }
+        let said: str = match (try s.read_call("{\"path\":${std.json.encode(path)},\"from\":${a.from},\"lines\":${a.lines}}")) {
+            .Ok(t) => { any = true; if t.starts_with(PICTURE) { "[a picture; read it on its own]" } else { t.clone() } },
+            .Err(e) => "Failed: ${e.why}",
+        }
+        out.push("## $path\n$said${if said.ends_with("\n") { "" } else { "\n" }}")
+    }
+    if !any { fail Failed { why: std.text.trim(out).clone() } }
+    out
+}
+
+/// The one file of the project whose path ends in this one.
+priv fn Shop.ending_in(s: Shop, path: str) -> Option<str> needs { Machine } fails { Failed } {
+    let tail = if path.starts_with("./") { path[2..path.len()].clone() } else { path.clone() }
+    if tail.is_empty() || tail.starts_with("/") || tail.starts_with("~") { return .None }
+    let found = [f.clone() for f in s.tool_files("")? if f.ends_with("/$tail")]
+    if found.len() == 1 { .Some(found[0].clone()) } else { .None }
 }
 
 /// A line cut at `tools.outputMaxColumns` bytes; 0 leaves it whole.
@@ -95,11 +156,35 @@ pub fn Shop.read_call(s: Shop, input: str) -> str needs { Machine } fails { Fail
         return s.asked_about(a.path[0..at].clone(), a.path[at + 3..a.path.len()].clone())?
     }
     let p = Selected { path: a.path.clone(), ranges: [] }
+    let resolved: str = ""
     // A file of that very name is read as it is.
-    if s.run(["/bin/test", "-e", a.path.clone()], 10)?.code != 0 { p = picked(a.path) }
+    if !s.there(a.path)? {
+        p = picked(a.path)
+        let colon = place(a.path, ":", 0) ?? a.path.len()
+        let parted = colon < a.path.len() && has_parts(a.path[0..colon].clone()) && s.there(a.path[0..colon].clone())?
+        let far = (place(a.path, "://", 0) ?? a.path.len()) < (place(a.path, ";", 0) ?? a.path.len())
+        if !parted && !far && a.path.contains(";") { return s.read_each(a)? }
+        if !parted && !p.path.contains("://") && !s.there(p.path)? {
+            let last = std.text.rfind(a.path, ":") ?? a.path.len()
+            if last < a.path.len() && s.there(a.path[0..last].clone())? {
+                if bad_selector(a.path[last + 1..a.path.len()].clone()) is .Some(why) { fail Failed { why } }
+            }
+            if s.ending_in(p.path)? is .Some(found) {
+                resolved = "[Path '${p.path}' not found; resolved to '$found' via suffix match]\n"
+                p.path = found
+            }
+        }
+    }
     if p.conflicts { return s.conflicts("{\"path\":${std.json.encode(p.path)}}")? }
+    if s.special(p.path)? is .Some(kind) { fail Failed { why: "Cannot read '${p.path}': it is $kind, not a regular file or directory." } }
     let whole = s.read_any(p.path)?
-    if whole.starts_with(PICTURE) || s.is_folder(p.path)? { return whole }
+    if whole.starts_with(PICTURE) { return whole }
+    if s.is_folder(p.path)? { return "$resolved$whole" }
+    if !p.raw {
+        for k in 0..std.num.min(whole.len(), 8_000) {
+            if whole.byte(k) == 0 { return "$resolved[${p.path} is a binary file; `${p.path}:raw` reads it as text]" }
+        }
+    }
     let lines = std.text.lines(whole)
     if lines.is_empty() { return "[the file is empty]" }
     let n = lines.len()
@@ -123,11 +208,11 @@ pub fn Shop.read_call(s: Shop, input: str) -> str needs { Machine } fails { Fail
     let numbers = !p.raw && (hashed || by_lines(s.root) || knob_on(s.root, "read", "lineNumbers", true))
     let marks = by_lines(s.root)
     if !p.raw && a.from == 0 && a.lines == 0 && p.ranges.is_empty() && p.tail == 0 && !p.path.contains(":") {
-        if s.tool_summary(p.path, whole, lines, numbers, hashed)? is .Some(said) { return said }
+        if s.tool_summary(p.path, whole, lines, numbers, hashed)? is .Some(said) { return "$resolved$said" }
     }
     // A memory is one long line, and all of it was asked for.
     let cut = if p.raw || p.path.starts_with("memory://") { 0 } else { knob_number(s.root, "tools", "outputMaxColumns", 768.0).to_u64() }
-    let out: str = if hashed { "[${p.path}#${file_tag(whole)}]\n" } else { "" }
+    let out: str = if hashed { "$resolved[${p.path}#${file_tag(whole)}]\n" } else { resolved.clone() }
     let done: u64 = 0
     for r in wanted {
         let k = r.0

@@ -10,7 +10,7 @@ priv fn ending(path: str) -> str {
 
 priv const PICTURES: [str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "heic", "tiff", "bmp"]
 priv const PAPERS: [str; 7] = ["doc", "docx", "rtf", "odt", "html", "htm", "webarchive"]
-priv const ARCHIVES: [str; 6] = ["zip", "jar", "tar", "tgz", "gz", "whl"]
+priv const ARCHIVES: [str; 9] = ["zip", "jar", "war", "ear", "apk", "tar", "tgz", "gz", "whl"]
 priv const TABLES: [str; 3] = ["db", "sqlite", "sqlite3"]
 
 /// A file, or part of one, as text for the model. Everything runs inside the
@@ -30,7 +30,7 @@ pub fn Shop.read_any(s: Shop, path: str) -> str needs { Machine } fails { Failed
     if kind == "pptx" { return s.told(["/bin/bash", "-c", "for f in $$(unzip -Z1 \"$$1\" | grep -E '^ppt/slides/slide[0-9]+\\.xml$$' | sort -t e -k 4 -V); do echo \"## $$f\"; unzip -p \"$$1\" \"$$f\" | sed -e 's/<\\/a:p>/\\\n/g' -e 's/<[^>]*>//g'; done", "slides", file])? }
     if kind == "xlsx" { return s.sheets(file, part)? }
     if one_of(ARCHIVES, kind) {
-        let zip = kind == "zip" || kind == "jar" || kind == "whl"
+        let zip = one_of(["zip", "jar", "war", "ear", "apk", "whl"], kind)
         if kind == "gz" && !std.text.lower(file).ends_with(".tar.gz") { return s.told(["/usr/bin/gzip", "-dc", file])? }
         if part.is_empty() { return s.told(if zip { ["/usr/bin/unzip", "-l", file] } else { ["/usr/bin/tar", "-tvf", file] })? }
         return s.told(if zip { ["/usr/bin/unzip", "-p", file, part] } else { ["/usr/bin/tar", "-xOf", file, part] })?
@@ -183,18 +183,34 @@ pub fn Shop.tool_files(s: Shop, wanted: str, kind: str = "file", hidden: bool = 
 
 pub fn Shop.glob(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
     let a = given<Glob>("glob", input)?
+    if a.limit == 0 { fail Failed { why: "limit must be a positive integer" } }
     // omp puts the pattern in `path`; several with `;` between them.
-    let found = s.tool_files(if a.pattern.is_empty() { a.path.clone() } else { a.pattern.clone() }, a.kind, a.hidden, a.gitignore)?
+    let wanted: str = if a.pattern.is_empty() { a.path.clone() } else { a.pattern.clone() }
+    let found = s.tool_files(wanted, a.kind, a.hidden, a.gitignore)?
+    // A name without wildcards that fits nothing and is nowhere was mistyped.
+    let missing: Vec<str> = []
+    let asked: u64 = 0
+    for part in std.text.split(wanted, ";") {
+        let one = std.text.trim(part)
+        if one.is_empty() { continue }
+        asked += 1
+        if one == "." || one == "/" || one.contains("*") || one.contains("?") || one.contains("{") || one.contains("[") { continue }
+        let fits = false
+        for f in found { if glob_fits(one, f) || f.starts_with("$one/") { fits = true; break } }
+        if !fits && s.run(["/bin/test", "-e", one.clone()], 10)?.code != 0 { missing.push(one.clone()) }
+    }
+    if !missing.is_empty() && missing.len() == asked { fail Failed { why: "Path not found: ${std.text.join(missing, ", ")}" } }
+    let skipped: str = if missing.is_empty() { "" } else { "\nSkipped missing paths: ${std.text.join(missing, ", ")}" }
     if a.newest {
         let times: Vec<(i64, str)> = []
         for f in found { let got = try std.sys.Fs.stat(std.path.join(s.root, f)); times.push((match got { .Ok(x) => x.modified.ns, .Err(_) => 0 }, f.clone())) }
         std.Vec.sort_by(mut times) { x, y => y.0.cmp(x.0) }
         found = [t.1.clone() for t in times]
     }
-    if found.is_empty() { return "No files." }
-    let n = std.num.min(found.len(), std.num.clamp(a.limit, 1, 200))
+    if found.is_empty() { return "No files.$skipped" }
+    let n = std.num.min(found.len(), std.num.min(a.limit, 200))
     let shown: Vec<str> = [if a.kind == "folder" { "$f/" } else { f.clone() } for f in found[0..n]]
-    "${tool_tree(shown)}${if n < found.len() { "\n[${found.len() - n} more]" } else { "" }}"
+    "${tool_tree(shown)}${if n < found.len() { "\n[${found.len() - n} more]" } else { "" }}$skipped"
 }
 
 /// `*` within a name, `**` across folders, `?`, and `{a,b}`. A pattern without

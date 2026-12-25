@@ -42,9 +42,9 @@ priv fn commit_kept(at: str, days: f64) -> Option<str> needs { std.sys.Fs, std.s
 pub fn commit_summed(root: str, diff: str, model: str, me: str) -> str needs { Machine } {
     if !knob_on(root, "commit", "mapReduceEnabled", true) { return "" }
     // In tokens, taken as four bytes each.
-    let most = knob_number(root, "commit", "mapReduceThreshold", 50_000.0).to_u64() * 4
+    let most = knob_number(root, "commit", "mapReduceThreshold", 5_000.0).to_u64() * 4
     if diff.len() <= most { return "" }
-    let room = std.num.max(knob_number(root, "commit", "mapBatchTokenBudget", 12_000.0).to_u64() * 4, 1_000)
+    let room = std.num.max(knob_number(root, "commit", "mapBatchTokenBudget", 16_000.0).to_u64() * 4, 1_000)
     let cache = knob_on(root, "commit", "cacheEnabled", true)
     let days = knob_number(root, "commit", "cacheTtlDays", 14.0)
     let folder = desk_of("commit-cache")

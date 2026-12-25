@@ -80,7 +80,7 @@ priv fn letters_only(name: str) -> bool {
 pub fn Shop.begin_job(s: Shop, command: str, wanted: str, terminal: bool, stays: str = "session", ready: Ready = Ready {}, notify: str = "") -> str needs { Machine } fails { Failed } {
     if !letters_only(wanted) { fail Failed { why: "a job's name has at most 48 letters, digits, dots, - and _" } }
     if !one_of(MODES, stays) { fail Failed { why: "stays is session, detached or persist" } }
-    for p in [notify.clone(), ready.log.clone()] { if !p.is_empty() && matcher_of(p) is .None { fail Failed { why: "not a pattern: $p" } } }
+    if !ready.log.is_empty() && matcher_of(ready.log) is .None { fail Failed { why: "not a pattern: ${ready.log}" } }
     // The kernels of eval are no jobs of the person's.
     if !wanted.starts_with("cells-") {
         let most = knob_number(s.root, "async", "maxJobs", 100.0).to_u64()
@@ -395,13 +395,14 @@ pub fn news_in(desk: str) -> str needs { Machine } {
 /// `async.printWake`: where nobody will type any more, waits for the chat's
 /// own jobs and says whether one has something to tell.
 pub fn Shop.job_owed(s: Shop) -> bool needs { Machine } {
-    if !knob_on("", "async", "printWake", false) { return false }
+    if !knob_on("", "async", "printWake", true) { return false }
     let folder = std.path.join(s.desk(), "jobs")
     let bases: Vec<str> = []
     for e in std.sys.Fs.list(folder) ?? [] {
-        if e.name.ends_with(".json") { bases.push(std.path.join(folder, e.name[0..e.name.len() - 5].clone())) }
+        // A named job is a service or a kernel of eval, which would never end.
+        if e.name.starts_with("job-") && e.name.ends_with(".json") { bases.push(std.path.join(folder, e.name[0..e.name.len() - 5].clone())) }
     }
-    // Services are not waited for. A job has its own deadline; this is the most.
+    // A job has its own deadline; this is the most.
     let until = std.sys.Clock.wall().ns + 3_600_000_000_000
     for base in bases {
         while (file_text("$base.mode") ?? "session") == "session" && job_goes(base) && std.sys.Clock.wall().ns < until { std.sys.Clock.sleep(std.time.millis(200)) }
