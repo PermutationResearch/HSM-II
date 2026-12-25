@@ -304,6 +304,19 @@ test("the files pane follows the folder of the pane you work in", { skip }, asyn
   assert.match(m.ok("text", id), /in-two\.txt/);
 });
 
+test("keep_lines says how much of a pane goes to disk, and 0 removes it", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  await run(m, "1.1", "echo on-$((40 + 2))", "on-42");
+  const lines = path.join(m.env.HSM_KEEP_DIR, `${m.pane("1.1").kept}.lines`);
+  await until(() => existsSync(lines) && readFileSync(lines, "utf8").includes("on-42"), "a copy");
+  m.ok("set", "keep_lines", "0");
+  await until(() => !existsSync(lines), "the copy to go");
+  await run(m, "1.1", "echo off-$((40 + 3))", "off-43");
+  await sleep(2500);
+  assert.equal(existsSync(lines), false);
+});
+
 test("a closed tab is reopened as it was laid out", { skip }, async (t) => {
   const m = machine(t);
   await m.start();

@@ -32,6 +32,8 @@ priv struct BtExtra {
     alive: Vec<BtKept> = [],
     /// The name the next new program takes, so that it finds its old lines.
     reuse: str = "",
+    /// The number of lines `keep` was last told to write down.
+    lines_told: Option<u64> = .None,
     /// Where `bterm ctl` asks, and what tells a window that somebody does.
     door: i32 = -1i32,
     wake: Vec<ui.FdWake> = [],

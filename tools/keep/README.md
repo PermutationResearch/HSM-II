@@ -36,11 +36,8 @@ The two talk over a Unix socket in `~/.local/state/keep` (or `HSM_KEEP_DIR`),
 which only its owner may enter. An idle program costs about 5 MB for its keeper
 and 3 MB for the window's side; after a lot of output the keeper holds about 10 MB.
 
-Programs do not survive a restart of the Mac, but their screen and last 3,000
-lines do, with the pictures on the screen: a keeper writes them to `NAME.lines` in its folder after output rests,
-and the next keeper of that name puts them back above the new program. A program
-that ends with exit code 0, or that `keep end` ends, takes the file with it.
-Pictures with a number (`i=`) come back to a window that attaches; iTerm2's
+Programs do not survive a restart of the Mac, but what they showed can; see
+"What is kept on disk". Pictures with a number (`i=`) come back to a window that attaches; iTerm2's
 `OSC 1337 File` pictures are turned into such ones. The lock that `bterm` shows at a password prompt does not appear.
 
     blood test && blood build -o keep && python3 -m unittest test_keep.py
@@ -63,3 +60,25 @@ browser. It prints the address, with its key after `#`, and the same as a code
 for a phone. Only this machine reaches it unless `--listen` says otherwise. What
 is shown and typed is sealed with that key (AES-256-GCM); the page itself is not,
 so someone who can change the traffic, not only read it, could change the page. `keep again` and `keep at-login on` bring it back after a restart.
+
+## What is kept on disk
+
+All of it is in keep's folder (`HSM_KEEP_DIR`, else `keep` under
+`XDG_STATE_HOME` or `~/.local/state`), which only its owner may enter.
+
+- `NAME.lines`: what the program's screen and scrollback showed, with the
+  pictures on the screen, so that it can be put back above the new program when
+  the keeper died without warning (a crash, a kill, a restart of the computer).
+  **Whatever was on the screen is in it, secrets too.** It is written after
+  output rests for a second, and at least every 15 seconds while output goes on;
+  it can be read only by its owner (mode 0600).
+  - `keep lines N` sets how many lines of scrollback go in, at most and by
+    default 3000; the screen itself is always in. `keep lines 0` writes none and
+    removes what is there. Blood Terminal sets it from `keep_lines`.
+  - Nothing is written from the alternate screen (editors, pagers), nor while the
+    terminal hides what is typed the way password prompts do.
+  - It is removed when the program ends, however it ends. One that no keeper has
+    written to for 7 days is removed when a keeper next starts.
+- `keep-lines`: that number.
+- `NAME.again`: the folder and words of a program that asked to start again.
+- Recordings, only of programs for which `keep record NAME on` was said.

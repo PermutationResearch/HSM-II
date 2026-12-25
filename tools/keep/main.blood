@@ -6,6 +6,8 @@ Usage:
   keep run NAME [-- PROGRAM ARGS...]    show a program here, starting it when it does not run yet
   keep list [--json]                    what is kept, and how each says it is doing
   keep end NAME                         end a program
+  keep lines N                          write the last N lines of each program to disk, for
+                                        when its keeper dies; 0: none, and remove them
   keep serve [--listen ADDRESS:PORT]    show and type into them from a web browser; prints
                                         the address and its code for a phone
   keep qr TEXT                          TEXT as a code a camera reads
@@ -61,6 +63,10 @@ priv fn run(all: [str], me: str) -> u8 needs { Keep, pty.PtySys, std.sys.Stdio, 
         return 0u8
     }
     if first == "at-boot" { boot_offer(me)?; return 0u8 }
+    if first == "lines" && all.len() == 2 {
+        keep_lines(std.num.parse_u64(all[1]) ?? fail Failed { why: "lines takes a number; 0 writes nothing down" })?
+        return 0u8
+    }
     if first == "at-login" { at_login(if all.len() > 1 { all[1].clone() } else { "status" }, me)?; return 0u8 }
     if first == "again" && all.len() > 1 { again(all[1], !(all.len() > 2 && all[2] == "--off"))?; return 0u8 }
     if all.len() < 2 || !one_of(first, ["run", "end", "hold", "start", "show", "type", "press", "wait", "record"]) {
