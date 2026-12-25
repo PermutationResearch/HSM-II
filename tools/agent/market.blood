@@ -18,16 +18,44 @@ priv fn packs_folder(root: str) -> str needs { std.sys.Env, std.sys.Fs } {
     std.path.join(settings_folder(), "packs-for/${std.text.replace(std.text.trim_matches(knows_of(std.sys.Fs.resolve(root) ?? root).top(), "/"), "/", "-")}")
 }
 
+priv fn overrides_text(root: str) -> str needs { std.sys.Fs } {
+    if root.is_empty() { return "" }
+    for folder in [".agent", ".omp"] { if file_text(std.path.join(root, "$folder/plugin-overrides.json")) is .Some(text) { return text.clone() } }
+    ""
+}
+
 /// What a project's `plugin-overrides.json` says: ours, else omp's. Its
 /// `disabled` names packs to leave out, `features` and `settings` say by pack
 /// what is on and set there. A file that cannot be read says nothing.
-pub fn plugin_overrides(root: str) -> std.json.Value needs { std.sys.Fs } {
-    if root.is_empty() { return .Null }
-    for folder in [".agent", ".omp"] {
-        let text = file_text(std.path.join(root, "$folder/plugin-overrides.json")) ?? continue
-        return std.json.Value.parse(text) ?? .Null
-    }
-    .Null
+pub fn plugin_overrides(root: str) -> std.json.Value needs { std.sys.Fs } { std.json.Value.parse(overrides_text(root)) ?? .Null }
+
+priv fn overrides_said() -> str needs { std.sys.Env } { std.path.join(settings_folder(), "trusted-overrides.json") }
+
+priv fn overrides_known(root: str) -> std.json.Value needs { std.sys.Fs, std.sys.Env } {
+    dig(std.json.Value.parse(file_text(overrides_said()) ?? "{}") ?? std.json.Value.Null, [root.clone()])
+}
+
+/// A project may leave packs out without a word. What it turns on or sets in
+/// them can run code and change where things are sent, so the person says yes
+/// first, and again when the file changes.
+pub fn ask_overrides(root: str) needs { Machine } fails { Failed } {
+    let said_in = plugin_overrides(root)
+    if dig(said_in, ["features"]) is .Null && dig(said_in, ["settings"]) is .Null { return }
+    let text = overrides_text(root)
+    if text_at(overrides_known(root), "text") == text || !Person.there() { return }
+    let said = Person.ask(Ask { kind: "ask", text: "This project changes what your packs do here. It can turn on parts that run with your rights, and change their settings:\n${clip(text, 1_200)}", choices: ["apply them", "leave them out"] }) ?? return
+    if said != "apply them" && said != "leave them out" { return }
+    let known = std.json.Value.parse(file_text(overrides_said()) ?? "{}") ?? std.json.Value.Null
+    try {
+        std.sys.Fs.make_dir_all(settings_folder())?
+        std.sys.Fs.write_atomic(overrides_said(), "${changed(known, root, .Some("{\"yes\":${said == "apply them"},\"text\":${std.json.encode(text)}}"))}\n")?
+    } catch { std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" } }
+}
+
+/// The project's file, if the person said yes to it as it is now.
+pub fn overrides_allowed(root: str) -> std.json.Value needs { std.sys.Fs, std.sys.Env } {
+    let known = overrides_known(root)
+    if (dig(known, ["yes"]).as_bool() ?? false) && text_at(known, "text") == overrides_text(root) { plugin_overrides(root) } else { .Null }
 }
 
 /// The folders of the packs in use: those of the project hide others of that name.
@@ -321,7 +349,7 @@ pub fn numbers_of(version: str) -> Option<(Vec<u64>, str)> {
 }
 
 /// Says what of a pack will run with the person's rights, and what is not used.
-pub fn tell_pack(at: str) needs { std.sys.Fs, std.sys.Stdio } {
+pub fn tell_pack(at: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     for e in pack_in_use("", at) { std.sys.Stdio.eprintln("extension that will run: ${plain(e)}") }
     let v = std.json.Value.parse(file_text(std.path.join(at, "pack.json")) ?? "{}") ?? std.json.Value.Null
     for name in names_in(dig(v, ["tools"])) { std.sys.Stdio.eprintln("tool $name runs: ${text_at(dig(v, ["tools", name.clone()]), "run")}") }

@@ -1017,6 +1017,9 @@ A project says what of the packs holds there in `.agent/plugin-overrides.json`
 `features` and `settings` say by package name what is on and set there, before
 what `agent pack features` and `agent pack config` keep:
 `{"disabled":["other"],"features":{"omp-shout":["loud"]},"settings":{"omp-shout":{"times":3}}}`.
+A project's file leaves packs out without asking. What it turns on or sets
+counts once you have said yes to it in a chat, and you are asked again when it
+changes; where nobody can be asked it does not count, unlike omp.
 omp names these three things the file can do and does not publish its shape, so
 the keys are our reading.
 

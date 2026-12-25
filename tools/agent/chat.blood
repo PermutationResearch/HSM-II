@@ -194,6 +194,8 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
         std.sys.Fs.make_dir_all(std.path.parent(desk) ?? desk)?
         std.sys.Fs.create_dir_mode(desk, 448)?
     }
+    // Before anything of a pack is loaded.
+    if !again { ask_overrides(root)? }
     // Before the model is looked for, since an extension may serve it.
     let loaded: Result<str, Failed> = try ext_load(desk, root, w.extensions, w.flags, Person.there())
     let unloaded = match loaded { .Ok(_) => "", .Err(e) => e.why.clone() }

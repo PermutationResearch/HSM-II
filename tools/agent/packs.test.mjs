@@ -226,8 +226,17 @@ test("a project's plugin-overrides.json sets a pack's features and settings ther
     },
   });
 
-  const said = await l.pipe("go\n");
-  assert.equal(said.code, 0, said.err);
+  // Where nobody can be asked, what a project turns on does not count.
+  const unasked = await l.pipe("go\n");
+  assert.equal(unasked.code, 0, unasked.err);
+  assert.ok(!offered(l).includes("loud") && offered(l).includes("soft"), unasked.out);
+  l.asked.length = 0;
+  const said = await l.type([
+    ["apply them", "1\r"],
+    ["› ", "go\r"],
+    ["done", "\x04"],
+  ]);
+  assert.equal(said.code, 0, said.err + said.out);
   assert.ok(offered(l).includes("loud"), said.out + said.err);
   assert.ok(!offered(l).includes("soft"));
   assert.deepEqual(answers(l, 1), ["yo! v1.0.0 3 undefined", "ADA"]);
