@@ -38,7 +38,8 @@ pub struct Memo {
 /// `both` writes to the project's and finds in both.
 pub fn bank_scope(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
     let word = (settings(root, "") ?? return "project").word("", "bank", "scope", "project")
-    if one_of(["project", "all", "both"], word) { word } else { "project" }
+    // omp's words for the three are taken too.
+    match word { "all" | "global" => "all", "both" | "per-project-tagged" => "both", _ => "project" }
 }
 
 pub fn banks_folder(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
@@ -376,8 +377,13 @@ pub fn glimpse(text: str, query: str, most: u64) -> str {
 priv fn memo_line(m: Memo, query: str) -> str { "- ${std.text.replace(glimpse(m.content, query, 500), "\n", "\n  ")} (id: ${m.id}) [${m.source}] (${day_of(m.made)}) c:${std.text.fmt_f64_fixed(m.score, 2)}" }
 
 /// Has a model say of each memory whether it is of use for what is asked.
+/// `true`, omp's `on`, and its `auto` where a judge is named.
+priv fn bank_judging(s: Settings) -> bool needs { std.sys.Env } {
+    s.yes("bank", "judge") || s.word("", "bank", "judge", "off") == "on" || s.word("", "bank", "judge", "off") == "auto" && !s.role("judge").is_empty()
+}
+
 priv fn bank_judged(root: str, query: str, move found: Vec<Memo>, h: Helpers) -> Vec<Memo> needs { Machine } {
-    if found.is_empty() || !bank_llm(root) || !(settings(root, "") ?? return found).yes("bank", "judge") { return found }
+    if found.is_empty() || !bank_llm(root) || !bank_judging(settings(root, "") ?? return found) { return found }
     let list = std.text.join(["${k + 1}. ${one_line(glimpse(found[k].content, query, 500), 500)}" for k in 0..found.len()], "\n")
     let said = try worker_of(root, h).asked(root, "You judge whether notes from earlier work are of use for a task. Answer with one line for each note: its number, a colon, and relevant, irrelevant or uncertain. Nothing else.", "The task:\n${clip(query, 4_000)}\n\nThe notes:\n$list")
     let .Ok(text) = said else { return found }

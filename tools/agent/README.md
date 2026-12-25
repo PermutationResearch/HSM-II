@@ -1981,6 +1981,10 @@ Python, `dbus-daemon` and `xrandr`; `desktop-extra.test.mjs` also `ffmpeg` and
 
 `agent config` takes omp's `list`, `get KEY`, `set KEY VALUE`, `reset KEY` and
 `path` (`--json`; `list --scope global|project`), besides `config KEY [VALUE]`.
+A setting of omp's may be written under omp's name (it is kept under ours), and
+`set` refuses a value of the wrong type, a choice omp does not have, and a name
+whose first part is no group of settings. Unlike omp, a slip in the rest of a
+name is written as given.
 `agent read PATH[:LINES]` shows a file or an address as the model would see it.
 `agent grep PATTERN [PATH]` searches with Git, in a repository or not (`-g`,
 `-C`, `-l`, `-f`, `-c`, `--no-gitignore`). `agent worktree list|clear` shows and

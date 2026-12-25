@@ -236,6 +236,8 @@ pub fn Mind.choice(m: Mind) -> Choice needs { Machine } fails { Failed } {
     // without one gets the usual effort.
     if c.think.is_empty() || c.think == "auto" { c.think = m.think.clone() }
     if c.think == "auto" { c.think = "high" }
+    // omp's word for no thinking.
+    if c.think == "off" { c.think = "none" }
     c.think = lowered(c.think, [m.how.ceiling.clone()])
     c.cache = m.how.cache_ttl.clone()
     let shown = m.how.ask.shown.clone()
