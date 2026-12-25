@@ -42,6 +42,8 @@ pub fn draw_talk(name: str, desk: str, root: str, cols: u64, mut v: View) needs 
         let block = block_of_question(all[k].asked)
         w.say(if block is .None { "\n$BLUE› $OFF${plain(all[k].asked)}\n\n" } else { "\n" })?
         w.begin()
+        w.reply = k + 1
+        w.live = false
         w.narrowed(cols)
         if block is .Some(b) { w.custom_block(desk, root, b.0, b.1, b.2)?; w.say("\n")? }
         let at = all[k].at

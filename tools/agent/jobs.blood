@@ -4,8 +4,18 @@ namespace agent
 /// functions and aliases. Written when it ends, and read by the next.
 priv const SHELL: str = r#"shopt -s expand_aliases
 s="$TMPDIR/.shell"; [ -f "$s" ] && . "$s" >/dev/null 2>&1
-trap 'c=$?; { export -p; declare -f; alias; printf "cd %q\n" "$PWD"; } > "$s" 2>/dev/null; exit $c' EXIT
-eval "$1""#
+trap '__shell_end=$?; trap - DEBUG; unset -f __trace; { export -p; declare -f; alias; printf "cd %q\n" "$PWD"; } > "$s" 2>/dev/null; exit $__shell_end' EXIT
+# `display.shellVisualization`: bash 5 or later tells each command to the file $2.
+if [ -n "$2" ] && [ "${BASH_VERSINFO:-0}" -ge 5 ] 2>/dev/null; then eval "$3"; fi
+eval "$1"
+{ __shell_end=$?; (exit "$__shell_end"); } 2>/dev/null"#
+
+/// Told to bash only, since another shell may not read it: a `DEBUG` trap that
+/// keeps `$?` and `$_` as the command before left them.
+priv const TRACE: str = r#"if exec {__t}>"$2"; then
+  __trace() { printf '%s\t%s\t%s\t%s\t%s\n' "$EPOCHREALTIME" "$1" "$BASHPID" "$((${#FUNCNAME[@]}-1))" "${BASH_COMMAND//$'\n'/ }" >&"$__t"; : "$2"; }
+  set -T; trap '{ __trace "$?" "$_"; } 2>/dev/null' DEBUG
+fi"#
 
 pub fn shell_words(command: str) -> Vec<str> { ["/bin/bash", "-c", SHELL.clone(), "bash", command.clone()] }
 
@@ -21,11 +31,12 @@ fi
 
 /// The words for a command of the model: with `bash.direnv`, in the project's
 /// environment.
-pub fn Shop.shell_call(s: Shop, command: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+pub fn Shop.shell_call(s: Shop, command: str, trace: str = "") -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     // `shellCommandPrefix` goes before the command as it runs, not before what
     // is approved: the person's setting only.
     let prefix = knob_word(s.root, "shellCommandPrefix", "shellCommandPrefix", "")
     let words = shell_words(if prefix.is_empty() { command.clone() } else { "$prefix $command" })
+    if !trace.is_empty() { words.push(trace.clone()); words.push(TRACE.clone()) }
     // `shellPath`: a shell that reads bash, by its full path.
     let other = knob_word(s.root, "shellPath", "shellPath", "")
     if other.starts_with("/") { words[0] = other }

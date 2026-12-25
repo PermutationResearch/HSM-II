@@ -81,7 +81,9 @@ priv fn Shop.perform(s: Shop, name: str, input: str, mut far: Outside) -> str ne
             let seconds = s.seconds(if a.timeout >= 0.0 { a.timeout } else { a.timeout_seconds })
             // `tools.commands`: a line that uses a mounted tool waits for it here.
             let mounted = if a.terminal { [] } else { s.tool_commanded(a.command, far) }
-            let ran = if mounted.is_empty() { s.run(s.shell_call(a.command), seconds, a.terminal, std.num.max(most, 1_024))? } else { s.tool_shell(a.command, mounted, seconds, mut far)? }
+            let trace = if a.terminal || !mounted.is_empty() { "" } else { s.trace_file() }
+            let ran = if mounted.is_empty() { s.run(s.shell_call(a.command, trace), seconds, a.terminal, std.num.max(most, 1_024))? } else { s.tool_shell(a.command, mounted, seconds, mut far)? }
+            shell_traced(trace, a.command)
             let end = if !ran.note.is_empty() { "\n[${ran.note}]" } else if ran.code != 0 { "\n[exit ${ran.code}]" } else { "" }
             let text = "${s.spilled(s.minimal(a.command, ran.text)?)?}$end"
             if ran.code != 0 { fail Failed { why: text } }

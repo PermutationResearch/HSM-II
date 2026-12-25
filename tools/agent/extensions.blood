@@ -143,8 +143,10 @@ pub fn ext_present(desk: str, block: str) -> std.json.Value needs { Machine } fa
 
 /// What modules make of a block of a reply before it is drawn
 /// (`registerAssistantTextRenderer`); the text as it is if none answers.
-pub fn ext_rendered(desk: str, text: str, index: u64) -> str needs { Machine } {
-    let body = "\"type\":\"assistant_text\",\"text\":${std.json.encode(text)},\"contentIndex\":$index,\"timestamp\":${std.sys.Clock.wall().ns / 1_000_000}"
+/// `reply` numbers it in the chat: the same while it streams and when the talk
+/// is drawn again.
+pub fn ext_rendered(desk: str, text: str, index: u64, reply: u64, streaming: bool) -> str needs { Machine } {
+    let body = "\"type\":\"assistant_text\",\"text\":${std.json.encode(text)},\"contentIndex\":$index,\"timestamp\":$reply,\"streaming\":$streaming"
     let got = try ext_ask(desk, body, 5_000)
     let v = match got { .Ok(.Some(x)) => x.clone(), _ => std.json.Value.Null }
     if dig(v, ["text"]) is .Null { text.clone() } else { text_at(v, "text") }
