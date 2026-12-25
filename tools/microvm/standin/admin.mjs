@@ -1753,6 +1753,11 @@ await step("private registries: a password, Amazon, Google, and a mirror", async
   let full = false;
   const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   let login = "";
+  const layers = [1, 2, 3, 4].map((n) => Buffer.alloc(300_000 + n, `layer ${n}`));
+  const blobs = new Map(layers.map((b) => [`/v2/team/tool/blobs/${sha(b)}`, b]));
+  let held = 0;
+  let most = 0;
+  const cut = new Set();
   const registry = createServer((q, a) => {
     let body = "";
     q.on("data", (d) => (body += d));
@@ -1769,8 +1774,35 @@ await step("private registries: a password, Amazon, Google, and a mirror", async
       }
       if (q.url.endsWith("/manifests/1")) return a.end(manifest);
       if (q.url.endsWith(sha(config))) return a.end(config);
-      a.writeHead(404).end();
+      const blob = blobs.get(q.url);
+      if (!blob) return a.writeHead(404).end();
+      // The second layer goes through another address.
+      if (blob === layers[1])
+        return a.writeHead(307, { Location: `/moved${q.url}` }).end("see there");
+      return give(q, a, blob);
     });
+  });
+  // Slow enough to be seen side by side; each breaks off once, in the middle.
+  function give(q, a, blob) {
+    const from = Number(/bytes=(\d+)-/.exec(q.headers.range ?? "")?.[1] ?? 0);
+    most = Math.max(most, ++held);
+    a.on("close", () => held--);
+    a.writeHead(from ? 206 : 200, {
+      "Content-Length": blob.length - from,
+      ...(from && { "Content-Range": `bytes ${from}-${blob.length - 1}/${blob.length}` }),
+    });
+    setTimeout(() => {
+      if (cut.has(blob)) return a.end(blob.subarray(from));
+      cut.add(blob);
+      a.write(blob.subarray(from, from + 100_000), () => setTimeout(() => a.destroy(), 100));
+    }, 300);
+  }
+  const moved = registry.listeners("request")[0];
+  registry.removeAllListeners("request");
+  registry.on("request", (q, a) => {
+    if (!q.url.startsWith("/moved")) return moved(q, a);
+    seen.push({ url: q.url, headers: q.headers });
+    give(q, a, blobs.get(q.url.slice("/moved".length)));
   });
   await new Promise((done_) => registry.listen(0, "127.0.0.1", done_));
   const at = `127.0.0.1:${registry.address().port}`;
@@ -1862,6 +1894,23 @@ await step("private registries: a password, Amazon, Google, and a mirror", async
   full = false;
   manifest = Buffer.concat([plain, Buffer.alloc(5 * 1024 * 1024, " ")]);
   assert.match(await pulls(image), /manifest larger than 4 MiB/);
+  manifest = plain;
+
+  // Layers come three at once, and one that broke off goes on where it stopped.
+  const tar = "application/vnd.oci.image.layer.v1.tar";
+  manifest = Buffer.from(
+    JSON.stringify({
+      config: { digest: sha(config), size: config.length },
+      layers: layers.map((b) => ({ mediaType: tar, digest: sha(b), size: b.length })),
+    }),
+  );
+  seen.length = 0;
+  assert.match(await pulls(image), /mke2fs/);
+  assert.equal(most, 3);
+  for (const b of layers) {
+    const asked = seen.filter((r) => r.url.endsWith(sha(b))).map((r) => r.headers.range ?? "");
+    assert.ok(asked.includes("bytes=100000-"), `${asked}`);
+  }
   manifest = plain;
 
   // Docker Hub's images are asked of the mirror first.

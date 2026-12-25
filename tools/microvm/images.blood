@@ -102,17 +102,27 @@ priv fn fetch(url: str, header: str, accept: str, to: str, about: str) -> u64 ne
     let leave = header.clone()
     for _ in 0..10u64 {
         let code = fetch_one(at, leave, accept, to, about)?
-        if !(code == 301u64 || code == 302u64 || code == 303u64 || code == 307u64 || code == 308u64) { return code }
-        let next = sent_to(about)
-        let scheme = if at.starts_with("https://") { "https" } else { "http" }
-        let after = std.text.split_once(at, "://") ?? fail Refused { why: "$at is not an address" }
-        let origin = "$scheme://${(std.text.split_once(after.after, "/") ?? std.text.Pair { before: after.after.clone(), after: "" }).before}"
-        if next.starts_with("//") { next = "$scheme:$next" } else if next.starts_with("/") { next = "$origin$next" }
-        if !(next.starts_with("https://") || (scheme == "http" && next.starts_with("http://"))) { fail Refused { why: "$at sends on to an address that is not $scheme" } }
-        if !next.starts_with("$origin/") { leave = "" }
-        at = next
+        if !sends_on(code) { return code }
+        let next = next_place(at, sent_to(about))?
+        if !next.1 { leave = "" }
+        at = next.0.clone()
     }
     fail Refused { why: "$url sends on too many times" }
+}
+
+priv fn sends_on(code: u64) -> bool { code == 301u64 || code == 302u64 || code == 303u64 || code == 307u64 || code == 308u64 }
+
+/// The address that `at` sends on to, and whether it is at the same place, so
+/// that the leave to read may go with it.
+priv fn next_place(at: str, said: str) -> (str, bool) fails { Refused } {
+    let next = said.clone()
+    let scheme = if at.starts_with("https://") { "https" } else { "http" }
+    let after = std.text.split_once(at, "://") ?? fail Refused { why: "$at is not an address" }
+    let origin = "$scheme://${(std.text.split_once(after.after, "/") ?? std.text.Pair { before: after.after.clone(), after: "" }).before}"
+    if next.starts_with("//") { next = "$scheme:$next" } else if next.starts_with("/") { next = "$origin$next" }
+    if !(next.starts_with("https://") || (scheme == "http" && next.starts_with("http://"))) { fail Refused { why: "$at sends on to an address that is not $scheme" } }
+    let same = next.starts_with("$origin/")
+    (next, same)
 }
 
 /// Where the last answer says to go instead.
@@ -215,6 +225,107 @@ priv const LAYERS: str = "application/vnd.docker.image.rootfs.diff.tar.gzip appl
 
 priv const MANIFESTS: str = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
 
+/// As many layers come at once, as in vibemon, and as often is one asked for.
+priv const AT_ONCE: u64 = 3u64
+priv const ATTEMPTS: u64 = 6u64
+
+/// A layer on its way.
+priv struct Part { digest: str, to: str, about: str, url: str, leave: str, tries: u64 = 0, hops: u64 = 0, had: u64 = 0, here: bool = false }
+
+/// A value in curl's settings, where a quote or a new line would let whoever
+/// chose it give curl more to do.
+priv fn curl_quoted(value: str) -> str fails { Refused } {
+    for b in std.bytes.of_str(value) { if b < 32u8 || b == 34u8 || b == 92u8 { fail Refused { why: "the registry said something that is no address" } } }
+    "\"$value\""
+}
+
+/// Fetches the layers, some at once, each into `work/packed-N`. One that broke
+/// off goes on from what is here of it, and each is checked against its hash.
+priv fn get_layers(r: Registry, digests: Vec<str>, work: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let scheme = if r.at.host.starts_with("localhost") || r.at.host.starts_with("127.0.0.1") { "http" } else { "https" }
+    let parts: Vec<Part> = []
+    for i in 0..digests.len() {
+        parts.push(Part { digest: digests[i].clone(), to: std.path.join(work, "packed-$i"), about: std.path.join(work, "about-$i"), url: "$scheme://${r.at.host}/v2/${r.at.path}/blobs/${digests[i]}", leave: r.leave.clone() })
+    }
+    while true {
+        let asked: Vec<u64> = []
+        let text = ""
+        let wait: u64 = 0
+        for i in 0..parts.len() {
+            if parts[i].here { continue }
+            let p = "${if asked.is_empty() { "" } else { "next\n" }}url = ${curl_quoted(parts[i].url)?}\noutput = ${curl_quoted(parts[i].to)?}\ndump-header = ${curl_quoted(parts[i].about)?}\n"
+            p = "${p}globoff\nfail\nproto = \"=${if parts[i].url.starts_with("https://") { "https" } else { "http" }}\"\nwrite-out = \"%{urlnum} %{http_code} %{exitcode}\\n\"\nheader = \"Accept: */*\"\n"
+            if !parts[i].leave.is_empty() { p = "${p}header = ${curl_quoted("Authorization: ${parts[i].leave}")?}\n" }
+            let held = outward(parts[i].url)?
+            let k = 0u64
+            while k + 1u64 < held.len() { p = "$p${held[k][2..held[k].len()]} = ${curl_quoted(held[k + 1u64])?}\n"; k += 2u64 }
+            parts[i].had = size_of(parts[i].to)?
+            if parts[i].had > 0u64 { p = "${p}continue-at = -\n" }
+            text = "$text$p"
+            wait = std.num.max(wait, parts[i].tries)
+            asked.push(i)
+        }
+        if asked.is_empty() { break }
+        if wait > 0u64 { std.sys.Clock.sleep(std.time.millis((1000u64 << std.num.min(wait - 1u64, 5u64)).to_i64())) }
+        let cmd = std.sys.command("/usr/bin/curl")
+        for a in ["-sS", "--parallel", "--parallel-immediate", "--parallel-max", "$AT_ONCE", "-K", "-"] { std.sys.arg(mut cmd, a) }
+        let ran: Option<std.sys.Output> = try with_input(cmd, text)
+        let .Some(o) = ran else { fail Refused { why: "cannot run curl" } }
+        let answered: u64 = 0
+        for line in std.text.split(std.text.trim(o.stdout), "\n") {
+            let w: Vec<str> = []
+            for x in std.text.split(line.clone(), " ") { w.push(x.clone()) }
+            if w.len() != 3u64 { continue }
+            let n = std.num.parse_u64(w[0]) ?? asked.len()
+            if n >= asked.len() { continue }
+            let i = asked[n]
+            let code = std.num.parse_u64(w[1]) ?? 0u64
+            let went = std.num.parse_u64(w[2]) ?? 1u64
+            answered += 1u64
+            after_answer(mut parts, i, code, went)?
+        }
+        if answered == 0u64 { fail Refused { why: "cannot fetch from ${r.at.host}: ${std.text.trim(o.stderr)}" } }
+    }
+}
+
+/// What one answer of curl means for a layer: it is here, is to be asked for
+/// again or elsewhere, or cannot be had.
+priv fn after_answer(mut parts: Vec<Part>, i: u64, code: u64, went: u64) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let digest = parts[i].digest.clone()
+    if sends_on(code) {
+        parts[i].hops += 1u64
+        if parts[i].hops > 10u64 { fail Refused { why: "${parts[i].url} sends on too many times" } }
+        let next = next_place(parts[i].url, sent_to(parts[i].about))?
+        if !next.1 { parts[i].leave = "" }
+        parts[i].url = next.0.clone()
+        // What came with the answer is no part of the layer.
+        if size_of(parts[i].to)? > parts[i].had {
+            let fd = std.sys.Fs.open(parts[i].to, .ReadWriteCreate)?
+            let cut = try std.sys.Fs.truncate(fd, parts[i].had)
+            std.sys.Fs.close(move fd)?
+            cut?
+        }
+        return
+    }
+    if went == 0u64 && (code == 200u64 || code == 206u64) {
+        let h = std.crypto.Sha256.new()
+        hash_into(mut h, parts[i].to)?
+        if "sha256:${hex_end(h)}" != digest { fail Refused { why: "what the registry sent for $digest is something else" } }
+        parts[i].here = true
+        return
+    }
+    // The registry does not go on from the middle: from the start, then.
+    let again = went == 33u64 || code == 416u64
+    if again && there(parts[i].to) { std.sys.Fs.remove(parts[i].to)? }
+    let broken = went == 7u64 || went == 16u64 || went == 18u64 || went == 28u64 || went == 52u64 || went == 55u64 || went == 56u64 || went == 92u64
+    parts[i].tries += 1u64
+    if !(again || broken || code == 408u64 || code == 429u64 || code >= 500u64) || parts[i].tries >= ATTEMPTS { fail Refused { why: "the layer $digest cannot be had (status $code, curl $went)" } }
+    std.sys.Stdio.eprintln("microvm: a layer broke off (status $code, curl $went); asking again (${parts[i].tries + 1u64} of $ATTEMPTS)")
+}
+
+/// How much of a file is here.
+priv fn size_of(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } { if there(path) { std.sys.Fs.stat(path)?.len } else { 0u64 } }
+
 /// Makes sure that an image is here, and says its name.
 pub fn image_named(text: str, size: u64, me: str, auth: str) -> str needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
     // What a login fetches is asked for again each time, so that no one gets it
@@ -277,6 +388,9 @@ pub fn pull(text: str, name: str, size: u64, me: str, auth: str) needs { Stay, s
         of: text.clone(), key: hash_of("$size ${m.config.digest}"), env: s.config.Env ?? [], folder: s.config.WorkingDir.clone(),
         user: s.config.User.clone(), entry: s.config.Entrypoint ?? [], command: s.config.Cmd ?? [],
     }
+    let digests: Vec<str> = []
+    for l in m.layers { digests.push(l.digest.clone()) }
+    get_layers(r, digests, work)?
     let whole = std.path.join(work, "image")
     std.sys.Fs.create_dir_mode(whole, 448)?
     let disk = std.path.join(whole, "disk")
@@ -288,8 +402,7 @@ pub fn pull(text: str, name: str, size: u64, me: str, auth: str) needs { Stay, s
     for l in m.layers {
         n += 1
         std.sys.Stdio.eprintln("$text: layer $n of ${m.layers.len()}, ${l.size / 1_048_576} MiB")
-        let packed = std.path.join(work, "packed")
-        get_exactly(mut r, "blobs", l.digest, "*/*", packed)?
+        let packed = std.path.join(work, "packed-${n - 1u64}")
         unpack_into(machine, packed, std.path.join(work, "layer"), "/", me)?
     }
     keep_disk(machine, disk, me)?
