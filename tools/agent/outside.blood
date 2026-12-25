@@ -203,7 +203,7 @@ pub fn Shop.tool_offered(s: Shop, o: Outside) -> (Vec<std.json.Value>, Vec<str>)
         let name = text_at(list[k], "name")
         if seen.contains(name) || off.contains(name) || !s.may_use(name) || ours && !ext_active(desk, name) { continue }
         seen.push(name.clone())
-        if in_cells && name == "eval" {
+        if name == "eval" && (in_cells || s.start_archived()) {
             let about = "${text_at(list[k], "description")}${s.start_mcp_about(o)}"
             out.push(std.json.Value.parse(changed(list[k], "description", .Some(std.json.encode(about)))) ?? list[k].clone())
             continue
