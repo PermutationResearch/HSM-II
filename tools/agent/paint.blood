@@ -11,6 +11,8 @@ pub struct MdLook {
     pub frame: Option<bool> = .None
     /// Mermaid blocks drawn in characters.
     pub art: bool = false
+    /// `symbolPreset: ascii`, for what is drawn of a chart.
+    pub ascii: bool = false
     /// Without the space kept at the left edge (`tui.tight`).
     pub tight: bool = false
     /// Bars under a table of numbers.
@@ -181,7 +183,7 @@ priv fn Paint.word(mut p: Paint, word: str, mut out: str) {
                 p.drawing = false
                 p.hidden = true
                 let art = mermaid_art(p.chart, p.cols - std.num.min(p.cols, 2))
-                for line in if art.is_empty() { p.chart } else { art } { out.push("${p.edge()}$line\n") }
+                for line in if art.is_empty() { p.chart } else { art } { out.push("${p.edge()}${if p.look.ascii && !art.is_empty() { ascii_marks(line) } else { line.clone() }}\n") }
                 p.chart = []
                 return
             }
@@ -366,7 +368,7 @@ pub fn md_look(s: Settings) -> MdLook needs { Machine } {
     // Bars where no picture can be shown; where one can, `View.show_embeds`
     // draws the chart.
     let graph: bool = (graphics_kind().is_empty() || !picture_look(s, "").on) && s.word("", "tui", "autoGraph", "auto") != "off"
-    MdLook { tight: s.yes("tui", "tight"), colorful: s.yes("tui", "colorfulMarkdown"), frame, art, graph, big: kitty && s.yes("tui", "textSizing") }
+    MdLook { ascii: s.word("", "chat", "symbolPreset", "unicode") == "ascii", tight: s.yes("tui", "tight"), colorful: s.yes("tui", "colorfulMarkdown"), frame, art, graph, big: kitty && s.yes("tui", "textSizing") }
 }
 
 /// A number as a table writes it: `1,200`, `$3.5`, `40%`.

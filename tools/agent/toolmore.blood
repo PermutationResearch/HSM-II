@@ -39,7 +39,7 @@ pub fn Shop.tool_todo(s: Shop, input: str) -> str needs { Machine } fails { Fail
             let phases: Vec<str> = []
             for p in a.list {
                 let name = if p.phase.is_empty() { "Tasks" } else { p.phase.clone() }
-                if phases.contains(name) { fail Failed { why: "Errors: the phase $name is given twice" } }
+                if phases.contains(name) { fail Failed { why: "Errors: Duplicate phase \"$name\" in init list" } }
                 phases.push(name.clone())
                 for x in p.items { t.items.push(Step { text: x.clone(), phase: name.clone() }) }
             }
@@ -47,17 +47,27 @@ pub fn Shop.tool_todo(s: Shop, input: str) -> str needs { Machine } fails { Fail
                 if items.is_empty() && dig(v, ["list"]) is .Null { fail Failed { why: "Errors: init needs `list` or `items`" } }
                 for x in items { t.items.push(Step { text: x.clone(), phase: if a.phase.is_empty() { "Tasks" } else { a.phase.clone() } }) }
             }
+            // Two tasks of one name could not be told apart afterwards.
+            let texts: Vec<str> = []
+            for x in t.items {
+                if texts.contains(x.text) { fail Failed { why: "Errors: Duplicate task \"${x.text}\" in init list" } }
+                texts.push(x.text.clone())
+            }
         },
         "append" => {
             if items.is_empty() { fail Failed { why: "Errors: append needs `items`" } }
             let phase = a.phase.clone()
+            if phase.is_empty() && !(dig(v, ["phase"]) is .Null) { fail Failed { why: "Errors: Missing phase name for append operation" } }
             if phase.is_empty() {
                 for x in t.items { if x.state == "doing" && phase.is_empty() { phase = x.phase.clone() } }
                 for x in t.items { if x.state == "open" && phase.is_empty() { phase = x.phase.clone() } }
                 if phase.is_empty() && !t.items.is_empty() { phase = t.items[t.items.len() - 1].phase.clone() }
                 if phase.is_empty() { phase = "Tasks" }
             }
-            for x in items { if !tool_todo_has(t, x) { t.items.push(Step { text: x.clone(), phase: phase.clone() }) } }
+            for x in items {
+                if tool_todo_has(t, x) { fail Failed { why: "Errors: Task \"$x\" already exists" } }
+                t.items.push(Step { text: x.clone(), phase: phase.clone() })
+            }
         },
         "start" | "done" | "drop" | "rm" => {
             if op == "start" && a.task.is_empty() { fail Failed { why: "Errors: start needs `task`" } }
@@ -171,6 +181,7 @@ pub fn Shop.tool_wait(s: Shop) -> str needs { Machine } fails { Failed } {
     let since: std.Map<str, i64> = std.Map.new()
     while true {
         for j in jobs {
+            s.widget_author(j.1)
             if !job_goes(j.1) {
                 let _ = try std.sys.Fs.remove(mark)
                 return s.job("{\"action\":\"output\",\"name\":${std.json.encode(j.0)}}")?

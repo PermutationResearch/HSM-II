@@ -97,13 +97,35 @@ func ask(_ body: [String: Any]) async {
     }
     let rules = messages.filter { $0["role"] as? String == "system" }.map { words($0["content"]) }.joined(separator: "\n\n")
     let talk = messages.filter { $0["role"] as? String != "system" }
-    let last = talk.last
-    let asked = last?["role"] as? String == "user"
-    let prompt = asked ? words(last?["content"]) : "Continue, using the results of the tools above."
+    // The turn that is going on: all since the last answer without a call. Its
+    // question and what the tools gave go to the model in words, as it otherwise
+    // forgets that it has asked and calls the same tool again.
+    let turn = (talk.lastIndex { $0["role"] as? String == "assistant" && ($0["tool_calls"] as? [Any] ?? []).isEmpty } ?? -1) + 1
+    var prompt = ""
+    var results: [String] = []
+    var calls: [String: String] = [:]
+    var made: [String] = []
+    for m in talk[turn...] {
+        let text = words(m["content"])
+        switch m["role"] as? String {
+        case "user": prompt += (prompt.isEmpty ? "" : "\n\n") + text
+        case "tool": results.append("\(calls[m["tool_call_id"] as? String ?? ""] ?? "A tool") gave:\n\(text.prefix(3000))")
+        default:
+            for c in m["tool_calls"] as? [[String: Any]] ?? [] {
+                let f = c["function"] as? [String: Any] ?? [:]
+                let call = "\(f["name"] as? String ?? "") \(f["arguments"] as? String ?? "")"
+                calls[c["id"] as? String ?? ""] = call
+                made.append(call)
+            }
+        }
+    }
+    if !results.isEmpty { prompt += "\n\n\(results.suffix(4).joined(separator: "\n\n"))\n\nAnswer from this, or call a tool for what is still missing." }
+    // The same call twice in a row brings nothing new: answer with what there is.
+    if made.count > 1, made[made.count - 1] == made[made.count - 2] { tools = [] }
 
     var entries: [Transcript.Entry] = []
     var names: [String: String] = [:]
-    for m in asked ? Array(talk.dropLast()) : talk {
+    for m in talk[..<turn] {
         let text = words(m["content"])
         let segments: [Transcript.Segment] = [.text(.init(content: text))]
         switch m["role"] as? String {
@@ -145,7 +167,17 @@ func ask(_ body: [String: Any]) async {
     }
     do {
         do {
-            try await answer(session(rules, tools, entries))
+            // Apple's model now and then stops with an error of its own (-1, with
+            // no reason). While nothing is said it is asked again, at last without
+            // the tools if they have given something.
+            for k in 1...4 {
+                do {
+                    try await answer(session(rules, k == 4 && !results.isEmpty ? [] : tools, entries))
+                    break
+                } catch {
+                    if (error as NSError).code != -1 || !said.isEmpty || k == 4 { throw error }
+                }
+            }
         } catch LanguageModelSession.GenerationError.exceededContextWindowSize {
             note = "(too long for Apple's model: asked without tools, earlier turns and most of the rules)\n"
             said = ""

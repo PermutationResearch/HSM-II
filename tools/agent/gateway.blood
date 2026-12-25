@@ -24,6 +24,13 @@ priv fn clients_in(path: str) -> Vec<(str, Client)> needs { std.sys.Fs } fails {
         let models = dig(one, ["models"])
         let accounts = dig(one, ["accounts"])
         if !(accounts is .Null) && !accounts.is_object() { fail Failed { why: "$path: accounts of $n are {\"PROVIDER\": [NAMES]}" } }
+        for m in words_in(models) {
+            let provider = m[0..std.text.find(m, "/") ?? 0].clone()
+            if provider.is_empty() || provider.contains(" ") { fail Failed { why: "$path: $n grants `$m`; a grant is provider/model or provider/*" } }
+            // `accounts` is also the list of providers, so a grant outside it could never be used.
+            if accounts.is_object() && !names_in(accounts).contains(provider) { fail Failed { why: "$path: $n grants `$m` but `accounts` names no $provider" } }
+        }
+        if accounts.is_object() { for x in names_in(accounts) { if x.contains(" ") { fail Failed { why: "$path: $n has the provider `$x`, which is no provider's name" } } } }
         out.push((sum, Client { name: n.clone(), models: if models is .Null { .None } else { .Some(words_in(models)) }, accounts, whole: false }))
     }
     out
@@ -327,7 +334,13 @@ priv fn Gate.talk(g: Gate, mut c: Caller, k: Client, t: Tongue, pi: bool = false
     let v = std.json.Value.parse(std.text.from_utf8_lossy(c.body.view_of())) ?? fail Wrong { status: 400, why: "the body is not JSON" }
     let word: Vec<str> = []
     for w in [text_at(v, "modelId"), text_at(v, "model"), text_at(dig(v, ["model"]), "id")] { if !w.is_empty() { word.push(w.clone()) } }
-    let picks = k.choices(if word.is_empty() { "" } else { word[0].clone() })?
+    let named = k.choices(if word.is_empty() { "" } else { word[0].clone() })?
+    let picks: Vec<Choice> = [x.clone() for x in named if model_kind("${x.place.name}/${x.model}").is_empty()]
+    if picks.is_empty() {
+        let name: str = "${named[0].place.name}/${named[0].model}"
+        let kind = model_kind(name)
+        fail Wrong { status: 400, why: "Model ${plain(name)} is ${if kind.starts_with("e") || kind.starts_with("i") { "an" } else { "a" }} $kind model; use POST /v1/${kind_route(kind)}" }
+    }
     let a = aside("gateway", "/", .Local, "", "", g.me) ?? fail Wrong { status: 500, why: "cannot write in our own folder" }
     let went = try g.talk_with(mut c, k, t, v, picks, a.mind, pi)
     a.end()
@@ -407,8 +420,49 @@ priv fn model_in_form(body: [u8]) -> Option<(u64, u64)> {
     .None
 }
 
+/// Stencil Spotlight ranks for a program that has no sign-in of its own: the
+/// request goes on as it is, to the `stencil` provider of the settings, or else
+/// to Stencil Cloud under `STENCIL_API_KEY`.
+priv fn Gate.spotlight(g: Gate, mut c: Caller, k: Client) needs { Serving } fails { Wrong } {
+    let allowed = match k.models { .None => true, .Some(all) => all.contains("stencil/*") }
+    if !k.whole && (!allowed || k.accounts.is_object() && dig(k.accounts, ["stencil"]) is .Null) { fail Wrong { status: 403, why: "this needs the whole `stencil` provider" } }
+    let coding = std.text.lower(c.header("content-encoding"))
+    if !one_of(["", "identity", "gzip", "zstd"], coding) { fail Wrong { status: 415, why: "send it plain, with gzip or with zstd" } }
+    if c.body.len() > 32 * 1_048_576 { fail Wrong { status: 413, why: "the request is too large: 32 MiB at most here" } }
+    let get = c.method == "GET"
+    if !get && (coding.is_empty() || coding == "identity") && (try std.json.Value.parse(std.text.from_utf8_lossy(c.body.view_of()))) is .Err(_) { fail Wrong { status: 400, why: "the body is not JSON" } }
+    let url: str = ""
+    let key: str = ""
+    for p in places() ?? [] { if p.name == "stencil" && !p.url.is_empty() { url = "${p.url}/spotlight"; key = (p.keys() ?? [""])[0].clone() } }
+    if url.is_empty() {
+        let cloud = std.sys.Env.var("STENCIL_CLOUD_URL") ?? "https://cloud.stencil.so"
+        url = "${std.text.trim_matches(cloud, "/")}/v1/spotlight"
+        key = std.sys.Env.var("STENCIL_API_KEY") ?? ""
+    }
+    if key.is_empty() { fail Wrong { status: 401, why: "no `stencil` key here: `agent key add stencil`, or STENCIL_API_KEY" } }
+    let a = aside("gateway", "/", .Local, "", "", g.me) ?? fail Wrong { status: 500, why: "cannot write in our own folder" }
+    let file = if get { "" } else { std.path.join(a.mind.desk, "request") }
+    let wrote = get || (try std.sys.Fs.write_atomic(file, c.body.view_of())) is .Ok(_)
+    let heads: str = "header = \"Authorization: Bearer $key\"\nheader = \"Content-Type: application/json\"\n${if coding.is_empty() { "" } else { "header = \"Content-Encoding: $coding\"\n" }}"
+    let got: std.Result<Far, Wrong> = if wrote { try reach(url, c.method, file, heads, c.peer()) } else { .Err(Wrong { status: 500, why: "cannot write in our own folder" }) }
+    a.end()
+    let _ = try std.sys.Fs.remove_tree(a.mind.desk)
+    let f = move got?
+    let status = f.status
+    let kind = f.header("content-type")
+    let back: Vec<str> = []
+    for name in ["retry-after", "stencil-cost-usd"] { let value = f.header(name); if !value.is_empty() { back.push("$name: $value") } }
+    let text = f.rest()
+    f.end()
+    back.push("Content-Length: ${std.bytes.of_str(text).len()}")
+    c.begin(status, if kind.is_empty() { "application/json" } else { kind.clone() }, back)
+    c.send(std.bytes.of_str(text))
+}
+
 /// Pictures, speech, vectors and films: the same at every server that has them.
 priv fn Gate.through(g: Gate, mut c: Caller, k: Client, road: str) needs { Serving } fails { Wrong } {
+    let most: u64 = match road { "/audio/transcriptions" => 25 * 1_048_576, "/embeddings" => 8 * 1_048_576, _ => 0 }
+    if most > 0 && c.body.len() > most { fail Wrong { status: 413, why: "the request is too large: ${most / 1_048_576} MiB at most here" } }
     let form = c.header("content-type").starts_with("multipart/")
     let word: str = ""
     let at: (u64, u64) = (0, 0)
@@ -486,6 +540,8 @@ priv fn Gate.film(g: Gate, mut c: Caller, k: Client) needs { Serving } fails { W
 /// A row of `/v1/models`, with what is known of the model.
 priv fn model_row(name: str) -> str needs { Machine } {
     let row = "{\"id\":${std.json.encode(name)},\"object\":\"model\""
+    let kind = model_kind(name)
+    if !kind.is_empty() { row.push(",\"kind\":\"$kind\"") }
     let got = try choose(name, "")
     let .Ok(c) = got else { return "$row}" }
     let api = match c.place.tongue { .Claude => "anthropic-messages", .Replies => "openai-responses", .Gemini => "google-generative-ai", .Chat => "openai-completions" }
@@ -513,10 +569,29 @@ priv fn all_models() -> Vec<str> needs { Machine } {
     out
 }
 
+/// What a model is for, by its name; nothing for one to chat with. The
+/// providers' own lists do not say.
+priv fn model_kind(name: str) -> str {
+    let low = std.text.lower(name)
+    let model = std.path.file_name(low) ?? low.clone()
+    if low.starts_with("typesafe/") { return "judge" }
+    if model.contains("embed") { return "embedding" }
+    if model.contains("rerank") { return "rerank" }
+    if model.contains("whisper") || model.contains("-transcribe") { return "stt" }
+    if model.contains("-tts") || model.starts_with("tts-") { return "tts" }
+    if model.starts_with("dall-e") || model.starts_with("gpt-image") || model.starts_with("imagen") { return "image" }
+    if model.starts_with("sora") || model.starts_with("veo-") { return "video" }
+    ""
+}
+
+priv fn kind_route(kind: str) -> str {
+    match kind { "judge" => "systemone", "embedding" => "embeddings", "rerank" => "rerank", "stt" => "audio/transcriptions", "tts" => "audio/speech", "image" => "images/generations", _ => "videos" }
+}
+
 priv fn chat_model(name: str) -> bool {
     let low = std.text.lower(name)
-    for x in ["embed", "whisper", "tts", "image", "audio", "moderation", "rerank", "video", "transcribe", "realtime", "dall-e"] { if low.contains(x) { return false } }
-    true
+    for x in ["image", "audio", "moderation", "video", "realtime"] { if low.contains(x) { return false } }
+    model_kind(name).is_empty()
 }
 
 /// Asks up to three of the models that key lists for one word, as `--strict`
@@ -601,6 +676,7 @@ pub fn Gate.route(g: Gate, mut c: Caller) needs { Serving } fails { Wrong } {
                 c.answer(200, pi_specs(served, std.json.Value.parse(std.sys.Fs.read_text(std.path.join(std.path.parent(desk_of("x")) ?? ".", "gateway-models.json")) ?? "") ?? std.json.Value.Null))
             },
             "/v1/tunnel" => g.tunnel(mut c)?,
+            "/v1/spotlight" => g.spotlight(mut c, k)?,
             _ => if c.path.starts_with("/v1/videos/") { g.film(mut c, k)? } else { fail Wrong { status: 404, why: "there is nothing at ${plain(c.path)}" } },
         }
         return
@@ -612,6 +688,7 @@ pub fn Gate.route(g: Gate, mut c: Caller) needs { Serving } fails { Wrong } {
         "/v1/responses" => g.talk(mut c, k, .Replies)?,
         "/v1/pi/stream" => g.talk(mut c, k, .Chat, true)?,
         "/v1/images" => g.through(mut c, k, "/images/generations")?,
+        "/v1/spotlight" => g.spotlight(mut c, k)?,
         // To whatever address the owner gave the model's provider.
         "/v1/systemone" | "/alpha/decisions" => g.through(mut c, k, "/systemone")?,
         "/v1/embeddings" | "/v1/images/generations" | "/v1/images/edits" | "/v1/audio/speech" | "/v1/audio/transcriptions" | "/v1/rerank" | "/v1/videos" => g.through(mut c, k, c.path[3..c.path.len()])?,
@@ -661,7 +738,14 @@ priv fn Gate.one_line_of(g: Gate, line: str, lock: str) needs { Serving } fails 
     let method = text_at(v, "method")
     let c = Caller { path: path.clone(), method: if !method.is_empty() { method } else if body is .Null { "GET" } else { "POST" } }
     for n in names_in(dig(v, ["headers"])) { c.names.push(std.text.lower(n)); c.values.push(text_at(dig(v, ["headers"]), n)) }
-    if !(body is .Null) { c.body.push_bytes(std.bytes.of_str(body.encode())) }
+    // Compressed bytes come as one base64 text.
+    let coding = text_at(v, "encoding")
+    if coding == "zstd+base64" || coding == "gzip+base64" {
+        let raw = std.enc.base64_decode_vec(std.bytes.of_str(body.as_str() ?? ""), .Standard) ?? []
+        c.body.push_bytes(raw)
+        c.names.push("content-encoding")
+        c.values.push(coding[0..coding.len() - 7].clone())
+    } else if !(body is .Null) { c.body.push_bytes(std.bytes.of_str(body.encode())) }
     if path.is_empty() || path == "/healthz" { c.answer(400, trouble_as(.Chat, 400, "a line is {\"id\", \"path\", \"body\"}")) } else { g.serve(mut c) }
     let text = std.text.from_utf8_lossy(c.kept.view_of())
     let said = if c.kind.starts_with("application/json") && (try std.json.Value.parse(text)) is .Ok(x) { x.encode() } else if c.kind.starts_with("text/") { std.json.encode(text) } else { std.json.encode(std.enc.base64_str(c.kept.view_of(), .Standard)) }
@@ -690,19 +774,17 @@ pub fn gateway(what: str, bind: str, clients: str, no_auth: bool, trust: bool, a
         "stdio" => Gate { token: "", me: me.clone() }.lines()?,
         "token" => { let t = own_token("gateway", again)?; std.sys.Stdio.write_out(if json { "{\"token\":\"$t\"}\n" } else { "$t\n" })? },
         "status" => {
+            // As omp judges it: the token file, and the broker if one is set.
+            // Whether something listens is said too, and does not decide.
+            let token = !std.text.trim(std.sys.Fs.read_text(std.path.join(settings_folder(), "gateway.token")) ?? "").is_empty()
+            let broker = broker_reached()?
             let cmd = std.sys.command("/usr/bin/curl")
             for a in ["-sS", "--max-time", "5", "http://$bind/healthz"] { std.sys.arg(mut cmd, a) }
             let ran = listen(cmd, 10)?
             let up = ran.status is .Code { code: 0 }
-            let file = std.path.join(settings_folder(), "gateway.token")
-            let there = std.sys.Fs.exists(file) ?? false
-            let (broker, lends) = broker_state()
-            std.sys.Stdio.write_out(if json {
-                "{\"running\":$up,\"at\":${std.json.encode(bind)},\"tokenFile\":${std.json.encode(file)},\"tokenPresent\":$there,\"broker\":${if broker.is_empty() { "null" } else { std.json.encode(broker) }},\"brokerConfigured\":${!broker.is_empty()},\"brokerAuthenticated\":$lends}\n"
-            } else {
-                "${if up { "running at" } else { "nothing answers at" }} http://$bind\ntoken: ${if there { "present" } else { "missing" }} at $file\n${if broker.is_empty() { "no broker is set: the gateway uses this computer's keys" } else { "broker: $broker${if lends { "" } else { ", which does not let us in" }}" }}\n"
-            })?
-            return if up { 0 } else { 1 }
+            let held: str = match broker { .None => "null", .Some(ok) => "$ok" }
+            std.sys.Stdio.write_out(if json { "{\"token\":$token,\"tokenPresent\":$token,\"tokenFile\":${std.json.encode(std.path.join(settings_folder(), "gateway.token"))},\"broker\":$held,\"brokerConfigured\":${broker != .None},\"running\":$up,\"at\":${std.json.encode(bind)}}\n" } else { "token: ${if token { "kept" } else { "none; `agent gateway token` makes one" }}\n${match broker { .None => "", .Some(ok) => if ok { "broker: answers and takes our token\n" } else { "broker: does not give us its accounts\n" } }}${if up { "running at http://$bind\n" } else { "nothing answers at http://$bind\n" }}" })?
+            return if token && broker != .Some(false) { 0 } else { 1 }
         },
         "check" => {
             let all = keys_checked(strict)

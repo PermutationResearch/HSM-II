@@ -1,7 +1,8 @@
 namespace agent
 
 // `edit.mode: magic`, as omp has it: the model says in words what is to change,
-// and a second model writes the replacements of each file.
+// and a second model writes the replacements of each file. It can search and
+// read the file as it has it so far, and a file that parsed must still parse.
 
 pub const MAGIC_EDIT: str = r#"{"name":"edit","description":"Change files by saying what is to change; another model writes the change. `input` has one section for each file: a line `# PATH`, then what to change there, exactly: name the functions and the new names and values, and give code where the wording matters. That model sees only the file and your words.","inputSchema":{"type":"object","required":["input"],"properties":{"input":{"type":"string"}}}}"#
 
@@ -29,16 +30,27 @@ priv fn magic_sections(input: str) -> Vec<(str, str)> fails { Failed } {
     out
 }
 
-/// One answer of the writing model applied to the draft: the new draft, or why
-/// a replacement does not fit.
-priv fn magic_applied(draft: str, said: str) -> (str, str) {
-    let from = place(said, "{", 0) ?? return (draft.clone(), "answer with the JSON object only")
+// A file longer than this is shown by its first lines; answers of the writing
+// model for one file; of those, the ones that may fail; lines a `read` gives.
+priv const MAGIC_WHOLE: u64 = 60_000
+priv const MAGIC_HEAD: u64 = 200
+priv const MAGIC_TURNS: u64 = 12
+priv const MAGIC_FAILS: u64 = 3
+priv const MAGIC_READ: u64 = 400
+
+/// The object in an answer of the writing model, or `null`.
+priv fn magic_object(said: str) -> std.json.Value {
+    let from = place(said, "{", 0) ?? return std.json.Value.Null
     let to: Option<u64> = try std.text.rfind(said, "}")
-    let end = match to { .Some(n) => n, .None => return (draft.clone(), "answer with the JSON object only") }
-    let v = std.json.Value.parse(said[from..end + 1]) ?? return (draft.clone(), "that is not JSON")
+    let end = match to { .Some(n) => n, .None => return std.json.Value.Null }
+    std.json.Value.parse(said[from..end + 1]) ?? std.json.Value.Null
+}
+
+/// The replacements of one answer applied to the draft: the new draft, and why
+/// any of them does not fit.
+priv fn magic_applied(draft: str, edits: [std.json.Value]) -> (str, str) {
     let text = draft.clone()
     let wrong: str = ""
-    let edits = parts_of(dig(v, ["edits"]))
     if edits.is_empty() { return (text, "`edits` is empty") }
     for e in edits {
         let old = text_at(e, "old_string")
@@ -52,28 +64,76 @@ priv fn magic_applied(draft: str, said: str) -> (str, str) {
     (text, wrong)
 }
 
-/// Has the second model change one file, with three tries.
+/// The lines from `first` to `last` that `keep` takes, with their numbers.
+priv fn magic_lines(text: str, first: u64, last: u64, having: str) -> str {
+    let lines = std.text.lines(text)
+    let out: str = ""
+    let shown: u64 = 0
+    for k in 0..lines.len() {
+        if k + 1 < first || k + 1 > last || !lines[k].contains(having) { continue }
+        out.push("${k + 1}| ${lines[k]}\n")
+        shown += 1
+        if shown == MAGIC_READ { out.push("[more: read further on]\n"); break }
+    }
+    if out.is_empty() { "no such line" } else { out }
+}
+
+/// What the draft does not parse with, though the file did; else "".
+priv fn Shop.magic_broken(s: Shop, path: str, before: str, draft: str) -> str needs { Machine } {
+    let name: str = std.path.file_name(path) ?? path
+    let now: str = std.path.join(s.scratch, "draft-$name")
+    let _ = try std.sys.Fs.write_atomic(now, draft)
+    let wrong = s.repair_read(now) ?? return ""
+    if wrong.is_empty() { return "" }
+    let old: str = std.path.join(s.scratch, "before-$name")
+    let _ = try std.sys.Fs.write_atomic(old, before)
+    let was = s.repair_read(old) ?? return ""
+    if was.is_empty() { wrong } else { "" }
+}
+
+/// Has the second model change one file.
 pub fn Shop.magic_draft(s: Shop, named: str, path: str, before: str, wanted: str) -> str needs { Machine } fails { Failed } {
     let model = if named.is_empty() { s.helpers.model.clone() } else { named }
     let a = aside("edit", s.root, .Local, model, s.helpers.url, s.helpers.me)?
-    let asked = "Make these changes to the file $path, and nothing else.\n\n$wanted\nAnswer with JSON only: {\"edits\": [{\"old_string\": \"...\", \"new_string\": \"...\"}]}. Each old_string is copied from the file exactly, with its indentation, and is there once.\n\nThe file:\n\n$before"
+    let long = before.len() > MAGIC_WHOLE
+    let shown: str = if long { "Its first lines, numbered; the numbers are not part of the file:\n\n${magic_lines(before, 1, MAGIC_HEAD, "")}" } else { "The file:\n\n$before" }
+    let asked = "Make these changes to the file $path, and nothing else.\n\n$wanted\nAnswer with one JSON object only. {\"edits\": [{\"old_string\": \"...\", \"new_string\": \"...\"}]} makes the change: each old_string is copied from the file exactly, with its indentation, and is there once. To look first, {\"search\": \"literal text\"} gives the lines that have it and {\"read\": [FIRST, LAST]} those lines, of the file as you have changed it so far. {\"declined\": \"why\"} leaves the file alone.\n\n$shown"
     let messages: Vec<str> = ["{\"role\":\"user\",\"content\":${std.json.encode(asked)}}"]
     let draft = before.clone()
-    let wrong: str = ""
-    for _ in 0..3 {
+    let wrong: str = "the change was not finished"
+    let fails_: u64 = 0
+    let done = false
+    for _ in 0..MAGIC_TURNS {
         let got = try a.mind.post(messages, "", 120)
         if got is .Err(e) { wrong = e.why.clone(); break }
         let .Ok(answer) = got else { break }
-        let (next, why) = magic_applied(draft, answer.said)
-        draft = next
-        wrong = why
-        if wrong.is_empty() { break }
+        let v = magic_object(answer.said)
+        let next: str = ""
+        if !text_at(v, "declined").is_empty() { wrong = "declined: ${text_at(v, "declined")}"; break }
+        if !text_at(v, "search").is_empty() {
+            next = magic_lines(draft, 1, 1_000_000_000, text_at(v, "search"))
+        } else if !parts_of(dig(v, ["read"])).is_empty() {
+            let range = parts_of(dig(v, ["read"]))
+            next = magic_lines(draft, range[0].as_u64() ?? 1, range[range.len() - 1].as_u64() ?? 1_000_000_000, "")
+        } else {
+            let (made, why) = if v is .Null { (draft.clone(), "answer with the JSON object only") } else { magic_applied(draft, parts_of(dig(v, ["edits"]))) }
+            draft = made
+            wrong = why
+            if wrong.is_empty() {
+                let broken = s.magic_broken(path, before, draft)
+                if broken.is_empty() { done = true; break }
+                wrong = "the file would no longer parse: $broken"
+            }
+            fails_ += 1
+            if fails_ == MAGIC_FAILS { break }
+            next = "$wrong The other replacements are made. Answer with JSON for what is left, against the file as it is now:\n\n${if long { "(search or read it)" } else { draft }}"
+        }
         messages.push("{\"role\":\"assistant\",\"content\":${std.json.encode(answer.said)}}")
-        messages.push("{\"role\":\"user\",\"content\":${std.json.encode("$wrong The other replacements are made. Answer with JSON for what is left, against the file as it is now:\n\n$draft")}}")
+        messages.push("{\"role\":\"user\",\"content\":${std.json.encode(next)}}")
     }
     a.end()
     let _ = try std.sys.Fs.remove_tree(a.mind.desk)
-    if !wrong.is_empty() { fail Failed { why: wrong } }
+    if !done { fail Failed { why: wrong } }
     draft
 }
 

@@ -193,6 +193,12 @@ pub fn Shop.tool_ast_grep(s: Shop, input: str) -> str needs { Machine } fails { 
     let pat = std.text.trim(a.pat)
     if pat.is_empty() { fail Failed { why: "ast_grep needs `pat`" } }
     let files = s.tool_ast_files([a.path.clone()])?
+    // A `;` list of names and patterns: a name that is nowhere was mistyped.
+    for part in std.text.split(a.path, ";") {
+        let one = std.text.trim(part)
+        if one.is_empty() || one.contains("*") || one.contains("?") || one.contains("{") || one.contains("[") { continue }
+        if s.run(["/bin/test", "-e", one.clone()], 10)?.code != 0 { fail Failed { why: "Path not found: $one" } }
+    }
     let program = s.tool_ast_program()?
     let hits = s.tool_ast_hits(program, pat, .None, files, a.lang)?
     if hits.is_empty() { return "No matches found${if program.is_empty() { " ($TOOL_AST_PARSE)" } else { "" }}" }

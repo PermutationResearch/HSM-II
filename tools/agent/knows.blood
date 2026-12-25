@@ -358,7 +358,7 @@ pub fn Saying.with(s: Saying, given: str) -> str {
 /// talk to, or what runs without asking: anyone can write a project.
 pub struct Settings { priv own: std.json.Value, priv profile: std.json.Value, priv project: std.json.Value, priv over: std.json.Value = .Null, priv run: std.json.Value = .Null }
 
-priv const OMP_DEFAULTS: str = "{\"chat\":{\"think\":\"high\",\"expand_thinking\":false,\"prose_only_thinking\":true,\"inline_tool_descriptors\":\"auto\",\"interrupt_mode\":\"immediate\",\"autocompleteMaxVisible\":10},\"ttsr\":{\"builtin_rules\":true},\"judgment\":{\"attempt_timeout_ms\":3000},\"features\":{\"unexpected_stop_detection\":\"mechanical\"},\"hindsight\":{\"auto_seed\":true},\"todo\":{\"reminders\":true},\"sampling\":{\"text_verbosity\":\"low\"},\"memory\":{\"kind\":\"off\"},\"task\":{\"isolation_enabled\":false,\"enable_lsp\":false,\"speculative_launch\":true,\"completion_probe\":true,\"cross_instance\":true},\"cache\":{\"warm\":true},\"compaction\":{\"auto_continue\":true,\"async_enabled\":true,\"method_order\":[\"remote\",\"snapcompact\",\"handoff\",\"spotlight\",\"shake\",\"smolscan\",\"soft\"]},\"recap\":{\"enabled\":true},\"tui\":{\"colorfulMarkdown\":true,\"codeFrame\":false,\"titleSpinner\":\"centered\",\"reactions\":true,\"wheelLines\":0,\"resizeScrollback\":\"rebuild\"},\"statusLine\":{\"compactThinkingLevel\":true,\"contextLine\":\"embedded\",\"sessionAccent\":true},\"display\":{\"shimmer\":\"classic\",\"smoothStreaming\":true,\"pinnedAgents\":\"collapsed\",\"shellVisualization\":true,\"collapseCompacted\":true},\"branch_summary\":{\"enabled\":false},\"title\":{\"icons\":\"nf+emoji\"},\"browser\":{\"cmux\":true},\"mcp\":{\"namespaceThreshold\":12},\"advisor\":{\"sync_backlog\":\"off\"},\"computer\":{\"max_width\":3840,\"max_height\":2400},\"composer\":{\"predictions\":true,\"shape\":\"band\"},\"archive\":{\"enabled\":true}}"
+priv const OMP_DEFAULTS: str = "{\"chat\":{\"think\":\"high\",\"expand_thinking\":false,\"prose_only_thinking\":true,\"inline_tool_descriptors\":\"auto\",\"interrupt_mode\":\"immediate\",\"autocompleteMaxVisible\":10},\"ttsr\":{\"builtin_rules\":true},\"judgment\":{\"attempt_timeout_ms\":3000},\"features\":{\"unexpected_stop_detection\":\"mechanical\"},\"hindsight\":{\"auto_seed\":true},\"todo\":{\"reminders\":true},\"sampling\":{\"text_verbosity\":\"low\"},\"memory\":{\"kind\":\"off\"},\"task\":{\"isolation_enabled\":false,\"enable_lsp\":false,\"speculative_launch\":true,\"completion_probe\":true,\"cross_instance\":true},\"cache\":{\"warm\":true},\"compaction\":{\"auto_continue\":true,\"async_enabled\":true,\"method_order\":[\"remote\",\"snapcompact\",\"handoff\",\"spotlight\",\"shake\",\"smolscan\",\"soft\"]},\"recap\":{\"enabled\":true},\"tui\":{\"colorfulMarkdown\":true,\"codeFrame\":false,\"titleSpinner\":\"centered\",\"reactions\":true,\"wheelLines\":0,\"resizeScrollback\":\"rebuild\"},\"statusLine\":{\"compactThinkingLevel\":true,\"contextLine\":\"embedded\",\"sessionAccent\":true},\"display\":{\"shimmer\":\"classic\",\"smoothStreaming\":true,\"pinnedAgents\":\"collapsed\",\"shellVisualization\":true,\"collapseCompacted\":true},\"branch_summary\":{\"enabled\":false},\"title\":{\"icons\":\"nf+emoji\"},\"browser\":{\"cmux\":true},\"mcp\":{\"namespaceThreshold\":12},\"advisor\":{\"sync_backlog\":\"off\"},\"computer\":{\"max_width\":3840,\"max_height\":2400},\"composer\":{\"predictions\":true,\"shape\":\"band\"},\"archive\":{\"enabled\":true},\"async\":{\"widgets\":true}}"
 
 priv const PROJECT_MAY: [str; 6] = ["think", "context", "todo", "titles", "check", "tidy"]
 
@@ -436,6 +436,14 @@ priv fn Settings.stored(s: Settings, part: str, key: str) -> Option<std.json.Val
     if chosen.as_str() != .Some("omp") { return .None }
     let preset = std.json.Value.parse(OMP_DEFAULTS) ?? std.json.Value.Null
     match setting_in(preset, part, key) { .Some(v) => .Some(v.clone()), .None => .None }
+}
+
+/// The same settings with one more thing held for as long as this run lasts.
+pub fn Settings.held(s: Settings, part: str, key: str, value: str) -> Settings {
+    let had = s.run.get_view(part) ?? std.json.Value.Null
+    let held: str = set_at(if had.is_object() { had.encode() } else { "{}" }, key, std.json.encode(value))
+    let all: str = set_at(if s.run.is_object() { s.run.encode() } else { "{}" }, part, held)
+    Settings { run: std.json.Value.parse(all) ?? s.run.clone(), ..s.clone() }
 }
 
 /// What this run's flags say of it, and nothing else.

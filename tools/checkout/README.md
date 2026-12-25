@@ -34,9 +34,18 @@ what we use `ovnfs` for.
   such a checkout takes as much space as the folder. A folder without Git is always
   copied, and so is one that cannot be mounted (you are told why). `--lazy`
   fails in that case instead.
-- **You get the files as they are**, with edits not yet committed, and package
-  folders such as `node_modules`. Other ignored files stay behind unless you ask
-  for them: `--with target`.
+- **You get the files as they are**, with edits not yet committed, package
+  folders such as `node_modules`, and what Git ignores, as in `ovnfs`. Nothing
+  of the last two is ever applied or sent. A mounted checkout reads them from
+  the folder until it writes them; a copied one (`--copy`, a folder without Git,
+  or where nothing can be mounted) copies them all, which takes their space
+  again unless the file system clones files, as APFS does.
+- **Left out** unless a rule says otherwise: Python environments (`.venv`,
+  `.tox`, `.nox`, or a folder with a `pyvenv.cfg`), which would run the folder's
+  interpreter, and `.DS_Store`, `._*`, `Thumbs.db` and `desktop.ini`. `ovnfs`
+  leaves the last four out even when Git tracks them; here what Git tracks
+  stays. A folder with a `CACHEDIR.TAG` is a cache, and a file over 100 MB is
+  local: both are there, neither is applied.
 - **Secrets stay behind.** The names are `ovnfs`'s: `.env` and `.env.*` (not
   `.example`, `.sample`, `.template` or `.dist`), `.netrc`, `.npmrc`, `.pypirc`,
   `.git-credentials`, `credentials`, `credentials.json`, `credentials.toml`,

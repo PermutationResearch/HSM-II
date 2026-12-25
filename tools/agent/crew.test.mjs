@@ -65,8 +65,8 @@ async function crew(t, answer, config = {}) {
     return { code, out };
   };
   // The same chat in a terminal: steps of [wait for this, then type that, delay].
-  const screen = async (steps) => {
-    const words = ["chat", l.src, "--model", "m", "--url", url, "--helpers", "3"];
+  const screen = async (steps, helpers = "3") => {
+    const words = ["chat", l.src, "--model", "m", "--url", url, "--helpers", helpers];
     const args = ["-c", PTY, JSON.stringify(steps), BIN, ...words];
     const child = spawn("python3", args, { env: { ...l.env, TERM: "xterm-256color" } });
     let out = "";
@@ -511,6 +511,30 @@ test("tui.mouse: a click on a pinned helper's row opens it, outside fullscreen",
   ]);
   assert.ok(r.out.includes("\x1b[?1000h") && r.out.includes("\x1b[?1000l"), r.out);
   assert.match(r.out, /greet\.txt/);
+});
+
+test("tui.mouse: the row below the pinned helpers shows all, outside fullscreen", async (t) => {
+  const tasks = ["one", "two", "three", "four"].map((name) => ({ what: "look", name }));
+  const l = await crew(
+    t,
+    async (who, body) => {
+      if (who === "main")
+        return rounds(body) ? "It is under way." : [["crew", { tasks, background: true }]];
+      await new Promise((r) => setTimeout(r, 30_000).unref());
+      return "done";
+    },
+    { display: { pinnedAgents: "collapsed" }, tui: { mouse: true } },
+  );
+  const steps = [
+    ["› ", "go\r"],
+    ["under way", "", 3],
+    // Three helpers' rows from row 6, and the row that counts the rest.
+    ["1 more (/hub)", "\x1b[5;3R\x1b[<0;4;9M", 1],
+    ["show fewer (/hub)", "\x04", 2],
+    ["", "\x04", 0.5],
+  ];
+  const r = await l.screen(steps, "4");
+  assert.match(r.out, /show fewer \(\/hub\)/);
 });
 
 test(

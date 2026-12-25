@@ -7,6 +7,7 @@ import { createServer, request } from "node:http";
 import { once } from "node:events";
 import { connect } from "node:net";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { BIN, lab } from "./chat-bench.mjs";
@@ -339,6 +340,16 @@ test("a client token reaches only its models and accounts", async (t) => {
   const bad = await g.serve(["--clients", file]);
   assert.equal(bad.url, undefined);
   assert.match(bad.err(), /unknown field model/);
+  for (const [client, why] of [
+    [{ models: ["chat/m1"], accounts: { gemini: ["a"] } }, /`accounts` names no chat/],
+    [{ accounts: { "my chat": ["a"] } }, /is no provider's name/],
+    [{ models: ["m1"] }, /a grant is provider\/model/],
+  ]) {
+    put({ ci: { tokenSha256: sum, ...client } });
+    const no = await g.serve(["--clients", file]);
+    assert.equal(no.url, undefined);
+    assert.match(no.err(), why);
+  }
 });
 
 test("the next model, or key, takes over when one is used up", async (t) => {
@@ -589,4 +600,100 @@ test("the model list is kept for a quarter of an hour, then asked again", async 
   assert.deepEqual(await ids(), ["chat/kept"]);
   writeFileSync(file, JSON.stringify({ ...kept, at: kept.at - 901, models: ["chat/kept"] }));
   assert.ok((await ids()).includes("chat/m1"));
+});
+
+test("/v1/models says what each model is for, and chat routes refuse the rest", async (t) => {
+  const config = { models: { "text-embedding-9": "chat/text-embedding-9" } };
+  const g = await gate(t, [], { config });
+  for (const [model, kind, route] of [
+    ["chat/text-embedding-9", "an embedding", "embeddings"],
+    ["chat/whisper-1", "a stt", "audio/transcriptions"],
+    ["chat/tts-1", "a tts", "audio/speech"],
+  ]) {
+    const body = { model, messages: [{ role: "user", content: "hi" }] };
+    const no = await g.ask("/v1/chat/completions", body);
+    assert.equal(no.status, 400, no.text);
+    assert.equal(no.json.error.message, `Model ${model} is ${kind} model; use POST /v1/${route}`);
+  }
+  assert.equal(g.asked.length, 0);
+  const rows = (await g.ask("/v1/models")).json.data;
+  assert.equal(rows.find((r) => r.id === "text-embedding-9").kind, "embedding");
+  assert.equal(rows.find((r) => r.id === "chat/m1").kind, undefined);
+});
+
+test("images and rerank go through, preflights are answered and uploads are capped", async (t) => {
+  const g = await gate(t, [
+    { raw: '{"data":[]}', kind: "application/json" },
+    { raw: '{"results":[]}', kind: "application/json" },
+  ]);
+  assert.equal((await g.ask("/v1/images", { model: "chat/i1", prompt: "x" })).status, 200);
+  assert.equal(g.asked[0].url, "/v1/images/generations");
+  assert.equal((await g.ask("/v1/rerank", { model: "chat/r1", query: "x" })).status, 200);
+  assert.equal(g.asked[1].url, "/v1/rerank");
+  const pre = await fetch(`${g.up.url}/v1/chat/completions`, { method: "OPTIONS" });
+  assert.equal(pre.status, 204);
+  assert.match(pre.headers.get("access-control-allow-headers"), /Authorization/);
+  const big = { model: "chat/e1", input: "x".repeat(8 * 1_048_576) };
+  assert.equal((await g.ask("/v1/embeddings", big)).status, 413);
+  assert.equal(g.asked.length, 2);
+});
+
+test("Spotlight is forwarded as it is, under the gateway's stencil key", async (t) => {
+  const got = [];
+  const cloud = createServer(async (req, res) => {
+    got.push({ method: req.method, url: req.url, headers: req.headers });
+    got.at(-1).raw = Buffer.concat(await req.toArray());
+    if (req.method === "GET") return res.writeHead(204).end();
+    res.writeHead(429, { "retry-after": "3", "stencil-cost-usd": "0.01" }).end('{"code":"busy"}');
+  }).listen(0, "127.0.0.1");
+  await once(cloud, "listening");
+  t.after(() => cloud.close());
+  const g = await gate(t, []);
+  const serve = async (env) => {
+    const child = spawn(BIN, ["gateway", "serve", "--bind", "127.0.0.1:0"], { env });
+    t.after(() => child.kill());
+    const [first] = await once(child.stdout, "data");
+    return /http:\S+/u.exec(String(first))[0];
+  };
+  const env = { ...g.env, STENCIL_CLOUD_URL: `http://127.0.0.1:${cloud.address().port}` };
+  const auth = { authorization: `Bearer ${g.token}` };
+  const none = await fetch(`${await serve(env)}/v1/spotlight`, { headers: auth });
+  assert.equal(none.status, 401);
+  const url = `${await serve({ ...env, STENCIL_API_KEY: "st-1" })}/v1/spotlight`;
+  assert.equal((await fetch(url, { headers: auth })).status, 204);
+  const packed = gzipSync('{"model":"s1"}');
+  const headers = { ...auth, "content-encoding": "gzip" };
+  const r = await fetch(url, { method: "POST", headers, body: packed });
+  assert.equal(r.status, 429);
+  assert.equal(r.headers.get("retry-after"), "3");
+  assert.equal(r.headers.get("stencil-cost-usd"), "0.01");
+  assert.equal(await r.text(), '{"code":"busy"}');
+  const sent = got.at(-1);
+  assert.equal(sent.url, "/v1/spotlight");
+  assert.equal(sent.headers.authorization, "Bearer st-1");
+  assert.equal(sent.headers["content-encoding"], "gzip");
+  assert.deepEqual(sent.raw, packed);
+  const post = (body, more) => fetch(url, { method: "POST", headers: { ...auth, ...more }, body });
+  assert.equal((await post("{}", { "content-encoding": "br" })).status, 415);
+  assert.equal((await post("{not")).status, 400);
+  assert.equal(got.length, 2);
+});
+
+test("status judges the token and the broker, not the listener", async (t) => {
+  const g = await gate(t, []);
+  const run = promisify(execFile);
+  const status = async (more = {}) =>
+    JSON.parse(
+      (
+        await run(BIN, ["gateway", "status", "--json", "--bind", "127.0.0.1:1"], {
+          env: { ...g.env, ...more },
+        })
+      ).stdout,
+    );
+  const quiet = await status();
+  assert.deepEqual([quiet.token, quiet.broker, quiet.running], [true, null, false]);
+  await assert.rejects(
+    status({ AGENT_BROKER_URL: "http://127.0.0.1:1", AGENT_BROKER_TOKEN: "x" }),
+    (e) => JSON.parse(e.stdout).broker === false,
+  );
 });

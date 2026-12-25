@@ -129,6 +129,7 @@ pub fn Talk.foot(t: Talk) -> str needs { Machine, std.sys.Tty } {
     let todos = t.todo_panel()
     if !todos.is_empty() { widgets.push(todos) }
     for row in t.pinned_agents() { widgets.push(row.clone()) }
+    for row in t.shop.widget_rows() { widgets.push(row.clone()) }
     if widgets.is_empty() { return out }
     widgets.push(out)
     std.text.join(widgets, "\n")

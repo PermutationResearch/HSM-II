@@ -196,6 +196,42 @@ test("commit.mapReduce and cache: a large change is summed up first, once", asyn
   assert.equal(off.asked.length, 1);
 });
 
+test("commit.mapReduceThreshold is omp's 5000 tokens when not said", async (t) => {
+  const l = await lab(t, [{ say: "SUMMARY-ONE" }, { say: "a message" }]);
+  const { commit } = await committing(l, {});
+  writeFileSync(join(l.src, "greet.txt"), "goodbye\n".repeat(3000));
+  const ran = await commit("--dry-run");
+  assert.equal(ran.code, 0, ran.out);
+  assert.match(l.asked[0].body.messages[0].content, /this part of a change/);
+  assert.equal(l.asked.length, 2);
+});
+
+test("commit.cacheEnabled false sums up again, and mapBatchTokenBudget sizes the parts", async (t) => {
+  const twice = [
+    { say: "SUMMARY" },
+    { say: "a message" },
+    { say: "SUMMARY" },
+    { say: "a message" },
+  ];
+  const l = await lab(t, twice);
+  const { commit } = await committing(l, {
+    commit: { mapReduceThreshold: 10, cacheEnabled: false },
+  });
+  await commit("--dry-run");
+  await commit("--dry-run");
+  assert.equal(l.asked.length, 4);
+
+  const small = await lab(t, [{ say: "one" }, { say: "two" }, { say: "a message" }]);
+  const parts = await committing(small, {
+    commit: { mapReduceThreshold: 10, mapBatchTokenBudget: 250 },
+  });
+  writeFileSync(join(small.src, "greet.txt"), "goodbye\n".repeat(100));
+  writeFileSync(join(small.src, "CHANGELOG.md"), "# Changes\n" + "line\n".repeat(150));
+  const ran = await parts.commit("--dry-run");
+  assert.equal(ran.code, 0, ran.out);
+  assert.ok(small.asked.filter((x) => /this part/.test(x.body.messages[0].content)).length > 1);
+});
+
 test("commit.changelogMaxDiffChars: the changelog line is written from the change", async (t) => {
   const l = await lab(t, [
     { calls: [["bash", { command: "git commit -qam two" }]] },

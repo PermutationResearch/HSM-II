@@ -39,9 +39,13 @@ pub fn draw_talk(name: str, desk: str, root: str, cols: u64, mut v: View) needs 
     if behind > 0 { w.say("$DIVIDER\n")? }
     let drawn: str = " "
     for k in std.num.min(behind, all.len())..all.len() {
-        w.say("\n$BLUE› $OFF${plain(all[k].asked)}\n\n")?
+        let block = block_of_question(all[k].asked)
+        w.say(if block is .None { "\n$BLUE› $OFF${plain(all[k].asked)}\n\n" } else { "\n" })?
         w.begin()
+        w.reply = k + 1
+        w.live = false
         w.narrowed(cols)
+        if block is .Some(b) { w.custom_block(desk, root, b.0, b.1, b.2)?; w.say("\n")? }
         let at = all[k].at
         let era = all[k].era
         // A summary made room in the middle of the turn: its calls go on in the

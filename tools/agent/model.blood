@@ -359,11 +359,16 @@ priv fn Mind.local_with(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, s
 /// person had shown it.
 pub fn tool_message(id: str, text: str, sees: bool, mut pictures: Vec<str>) -> str {
     let shown = text.clone()
-    if picture_in(text) is .Some(p) {
-        shown = if sees { "[the picture follows]" } else { "[a picture, which this model cannot see]" }
-        let words = picture_words(text)
+    if picture_in(text) is .Some(_) {
+        let words = text.clone()
+        let many: u64 = 0
+        while picture_in(words) is .Some(p) {
+            many += 1
+            if sees { pictures.push("{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:${p.0};base64,${p.1}\"}}]}") }
+            words = picture_words(words)
+        }
+        shown = if !sees { "[a picture, which this model cannot see]" } else if many == 1 { "[the picture follows]" } else { "[the $many pictures follow]" }
         if !words.is_empty() { shown = "$shown\n$words" }
-        if sees { pictures.push("{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:${p.0};base64,${p.1}\"}}]}") }
     }
     "{\"role\":\"tool\",\"tool_call_id\":${std.json.encode(id)},\"content\":${std.json.encode(shown)}}"
 }
