@@ -1592,7 +1592,8 @@ test("omp's costlier choices are taken with one setting", async (t) => {
     assert.equal(body.reasoning_effort === "high", omp);
     assert.equal(!body.tools.some((x) => x.function.name === "memory"), omp);
     assert.equal(!/KNOWN-FACT/.test(content(body)), omp);
-    assert.equal(l.asked.length, omp ? 2 : 1);
+    // omp also asks what may come next; the warming request wants one token.
+    assert.equal(l.asked.filter((x) => x.body.max_tokens === 1).length, omp ? 1 : 0);
     const writer = await copying(t, config, written);
     await writer.pipe("a\n", "--helpers", "1", "--approve", "never");
     assert.equal(existsSync(join(writer.root, "work")), !omp);
