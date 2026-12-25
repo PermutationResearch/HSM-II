@@ -575,15 +575,15 @@ priv fn node_sandboxes(s: Server) -> Vec<NodeSandbox> needs { Serving } {
     out
 }
 
-/// The ready builds whose image this node has.
+/// The ready builds whose image this node has, from its own disk alone: the
+/// member asks this, and must not ask the cluster's store, which it answers.
 priv fn cached_builds() -> Vec<str> needs { Stay, Door } {
     let out: Vec<str> = []
     let was = current_team()
     for team in team_ids() {
         enter(team)
-        for name in template_names() {
-            if !there(std.path.join(images(), name)) { continue }
-            let build = build_of(name)
+        for e in std.sys.Fs.list(images()) ?? [] {
+            let build = build_of(e.name)
             if build != NO_BUILD && !out.contains(build) { out.push(build.clone()) }
         }
     }
