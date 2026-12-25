@@ -30,3 +30,13 @@ test "the working line moves no faster than tui.maxFps, and not at all without m
 }
 
 priv fn settings_from(text: str) -> Settings { Settings { own: std.json.Value.parse(text) ?? std.json.Value.Null, profile: .Null, project: .Null } }
+
+test "a path in an answer leads to its file" {
+    assert file_link("`src/main.rs:12`,", "/p") == .Some("file:///p/src/main.rs")
+    assert file_link("./run", "/p") == .Some("file:///p/run")
+    assert file_link("/etc/hosts.", "/p") == .Some("file:///etc/hosts")
+    assert file_link("/help", "/p") is .None
+    assert file_link("and/or", "/p") is .None
+    assert file_link("https://a.test/b.md", "/p") is .None
+    assert file_link("src/*.rs", "/p") is .None
+}

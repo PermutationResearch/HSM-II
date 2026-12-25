@@ -466,7 +466,8 @@ test("display.pinnedAgents lists helpers at work, with their last call if asked"
     );
     const r = await l.screen([
       ["› ", "go\r"],
-      ["under way", "/jobs\r", 3],
+      // The rows come while nothing is typed, with the next look at the helpers.
+      ["under way", "", 3],
       ["◆ eye at work", "\x04", 1],
       ["", "\x04", 0.5],
     ]);

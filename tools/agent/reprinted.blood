@@ -1,31 +1,66 @@
 namespace agent
 
 // `display.collapseCompacted` and `tui.resizeScrollback`: the two times the
-// scrollback is cleared and what is to be kept is printed again. Both are off
-// unless asked for, since what stood there before the chat goes too.
+// scrollback is cleared and what is to be kept is printed again. A terminal
+// cannot clear from a line that has scrolled away, so what stood there before
+// the chat goes too; both are off unless asked for.
 
 priv const CLEARED: str = "\u{1b}[H\u{1b}[2J\u{1b}[3J"
 priv const DIVIDER: str = "\u{1b}[2m── the talk before was summed up ──\u{1b}[0m"
 
 /// Puts what was said before a summary behind a line that says so.
-pub fn Talk.collapse_shown(t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+pub fn Talk.collapse_shown(t: Talk, v: View, keep: u64 = 0) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     if !t.set.yes("display", "collapseCompacted") || !v.screen || !(v.wire is .None) || !v.log.is_empty() { return }
-    Addons.note("collapsed", "${exchanges(t.name).len()}")
-    v.say("$CLEARED$DIVIDER\n")?
+    let said = exchanges(t.name).len()
+    Addons.note("collapsed", "${said - std.num.min(keep, said)}")
+    if keep == 0 { v.say("$CLEARED$DIVIDER\n")?; return }
+    try { std.sys.Stdio.write_out(reprinted(t.name, std.num.min(columns(), 100)))? } catch { std.sys.IoError { .. } => {} }
 }
 
 /// The talk of the chat `name` as it is to stand in a terminal of `cols`
-/// columns: the questions and the answers, without the calls between them.
+/// columns: the questions, the calls and the answers.
 pub fn reprinted(name: str, cols: u64) -> str needs { Machine } {
     let all = exchanges(name)
     let behind = std.num.parse_u64(Addons.noted("collapsed")) ?? 0
+    let desk = desk_of(name)
+    let messages = std.text.lines(file_text(std.path.join(desk, "talk.jsonl")) ?? "")
+    // Messages are numbered within one writing of the talk.
+    let era: u64 = 0
+    while std.sys.Fs.exists(std.path.join(desk, "talk-$era.jsonl")) ?? false { era += 1 }
     let out: str = CLEARED.clone()
     if behind > 0 { out.push("$DIVIDER\n") }
     for k in std.num.min(behind, all.len())..all.len() {
-        let paint = Paint { cols }
         out.push("\n$BLUE› $OFF${plain(all[k].asked)}\n\n")
-        out.push(paint.feed("${all[k].said}\n"))
-        out.push(paint.end())
+        let from = all[k].at
+        let to = if k + 1 < all.len() && all[k + 1].era == era { all[k + 1].at } else { messages.len() }
+        let called = false
+        if from > 0 && all[k].era == era {
+            for j in from..std.num.min(to, messages.len()) {
+                let m = std.json.Value.parse(messages[j]) ?? continue
+                if text_at(m, "role") != "assistant" { continue }
+                let calls = parts_of(dig(m, ["tool_calls"]))
+                if calls.is_empty() { continue }
+                out.push(repainted(text_at(m, "content"), cols))
+                for c in calls { out.push(call_row(text_at(dig(c, ["function"]), "name"), text_at(dig(c, ["function"]), "arguments"))) }
+                called = true
+            }
+        }
+        if called { out.push("\n") }
+        out.push(repainted(all[k].said, cols))
     }
     std.text.replace(out, "\n", "\r\n")
+}
+
+priv fn repainted(text: str, cols: u64) -> str {
+    if std.text.trim(text).is_empty() { return "" }
+    let paint = Paint { cols }
+    let out = paint.feed("$text\n")
+    out.push(paint.end())
+    out
+}
+
+/// A call as its card begins.
+priv fn call_row(name: str, input: str) -> str {
+    let e = std.json.decode<Seen>(input) ?? Seen {}
+    "$BLUE●$OFF ${plain(name)} $DIM${plain(clip("${e.command}${e.path}${e.query}${e.pattern}${e.summary}", 600))}$OFF\n"
 }

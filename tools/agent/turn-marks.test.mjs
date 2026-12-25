@@ -93,7 +93,7 @@ test("tui.vimYankToClipboard copies what Vim yanks", async (t) => {
     ["", "\x04", 0.8],
   ]);
   assert.equal(r.code, 0, r.err + r.out);
-  assert.ok(r.out.includes(ESC + "]52;c;" + Buffer.from("word").toString("base64")));
+  assert.ok(r.out.includes(ESC + "]52;c;" + Buffer.from("word\n").toString("base64")));
 });
 
 test("display.toolActivity hidden shows no card of a call", async (t) => {
@@ -120,4 +120,52 @@ test("display.cacheMissMarker says when a request found nothing cached", async (
   ]);
   assert.equal(r.code, 0, r.err + r.out);
   assert.match(r.out, /prompt cache missed/);
+});
+
+test("Vim's mode shows as omp's signs, and the cursor takes its shape", async (t) => {
+  const l = await lab(t, []);
+  config(l, { chat: { vim: true }, tui: { vimModeDisplay: "icon" } });
+  const r = await l.type([
+    [PROMPT, "one two"],
+    ["two", ESC, 0.3],
+    ["■", "v", 0.3],
+    ["◉", ESC, 0.3],
+    ["■", "V", 0.3],
+    ["≡", ESC, 0.3],
+    ["■", "A\x15", 0.3],
+    ["", "\x04", 0.8],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.ok(
+    r.out.includes(ESC + "[2 q") && r.out.includes(ESC + "[6 q") && r.out.includes(ESC + "[0 q"),
+  );
+});
+
+test("display.usage.items draws a row under each request", async (t) => {
+  const l = await lab(t, [{ calls: [["bash", { command: "true" }]] }, { say: "done" }]);
+  config(l, {
+    display: {
+      usage: {
+        items: [
+          "request.stamp",
+          "request.delta",
+          "request.duration",
+          "request.input",
+          "request.output",
+        ],
+      },
+    },
+  });
+  const r = await l.type(
+    [
+      [PROMPT, "go\r"],
+      ["done", "\x04", 1.5],
+    ],
+    "--yolo",
+  );
+  assert.equal(r.code, 0, r.err + r.out);
+  const rows = r.out.match(
+    /\d{4}-\d\d-\d\d \d\d:\d\d:\d\d {2}Δ \d+[\d.]*m?s {2}took [\d.]+m?s {2}⤵ \d+ {2}⤴ \d+/g,
+  );
+  assert.equal(rows?.length, 2, r.out);
 });

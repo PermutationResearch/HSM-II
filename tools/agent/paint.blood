@@ -27,6 +27,8 @@ pub struct Paint {
     pub links: bool = false
     pub urls: bool = true
     pub claimed: Vec<str> = []
+    /// Where paths in an answer are looked for; empty leaves them as text.
+    pub root: str = ""
     priv rest: str = ""
     priv at: u64 = 0
     /// Where the rows after the first of a paragraph or list item begin.
@@ -288,6 +290,8 @@ priv fn Paint.word(mut p: Paint, word: str, mut out: str) {
     out.push(std.text.repeat(" ", gap))
     if p.links && !p.code && (word.starts_with("http://") || word.starts_with("https://")) {
         let url: str = std.text.trim_matches(std.text.trim_matches(word, "."), ",")
+        out.push("${osc_link(url)}$shown${osc_link("")}")
+    } else if p.links && file_link(word, p.root) is .Some(url) {
         out.push("${osc_link(url)}$shown${osc_link("")}")
     } else {
         out.push(shown)

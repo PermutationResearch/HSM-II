@@ -113,6 +113,13 @@ test("theme.dark and colorBlindMode colour what is said", async (t) => {
     ["/help", "\x04"],
   ]);
   assert.match(blind.out, /\x1b\[38;5;/, blind.out);
+  // One of omp's own names, in our colours: red for a light background.
+  settings(l, { theme: { dark: "light-zenith" } });
+  const named = await l.type([
+    ["\u203a ", "/nonsense\r"],
+    ["/help", "\x04"],
+  ]);
+  assert.match(named.out, /\x1b\[38;5;160m/, named.out);
 });
 
 test("the title, progress and spinner follow the settings", async (t) => {
