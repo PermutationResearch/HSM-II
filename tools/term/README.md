@@ -247,6 +247,9 @@ them for that commit.
   `--preview` (one pane for looking, and the keyboard stays) and `--wait`, which
   ends with 1 when an editor ended badly. Your editor does the editing, so only
   its exit status says that changes were thrown away (`:cq` in vim).
+- `move PANE below|above|left-of|right-of PANE`, `tab N`, `new-tab` or
+  `window W [--whole-tab]` moves a pane, and `keep-open PANE on|off` says whether
+  it stays when its program ends.
 
 ## Browser panes
 
@@ -268,6 +271,9 @@ only what came back in the headers; images and scripts have neither), answer a
 `dialog`, give files to a file field (`upload`), and save a `pdf` or a `record`ing.
 `eval` waits for a promise. The page's own lines are told by a script in the page,
 so a hostile page can add to them or leave some out.
+
+`bterm ctl browser extension add FOLDER|ZIP`, `list` and `remove PATH` manage the
+unpacked extensions, on macOS 15.4 or later.
 
 `bterm ctl browser canvas FILE` is a whiteboard in such a pane.
 

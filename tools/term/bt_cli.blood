@@ -6,7 +6,7 @@ namespace bterm
 /// Where the verbs that act on a block take its name.
 priv fn bt_block_at(verb: str, words: [str]) -> Option<u64> {
     let at: u64 = match verb {
-        "focus" | "gone" | "text" | "view" | "command" | "output" | "images" | "bar" | "blocks" | "composing" | "close-pane" | "close" | "send" | "capture" | "state" | "run" | "process" | "restart" | "park" | "keep-open" | "type" | "send-pane" | "clip" | "pip" | "hibernate" | "wake" => if verb == "clip" { 1u64 } else { 0u64 },
+        "focus" | "gone" | "move" | "text" | "view" | "command" | "output" | "images" | "bar" | "blocks" | "composing" | "close-pane" | "close" | "send" | "capture" | "state" | "run" | "process" | "restart" | "park" | "keep-open" | "type" | "send-pane" | "clip" | "pip" | "hibernate" | "wake" => if verb == "clip" { 1u64 } else { 0u64 },
         "cd" => 1u64,
         // `split BLOCK right|down` as Tern writes it, `split right|down BLOCK` as before.
         "split" => if words.len() > 0u64 && (words[0u64] == "right" || words[0u64] == "down") { 1u64 } else { 0u64 },
@@ -118,6 +118,8 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
     let said: Result<str, str> = match verb {
         "new" | "split" => bt_ctl_launch(mut app, win_id, verb, once, mut words, program.view_of(), asked.cwd.clone(), mux, now_ns),
         "close" | "rename" | "run" | "kill" | "send" | "capture" | "state" | "ended-session" => bt_ctl_block(mut app, win_id, verb, mut words, program.view_of(), mux, now_ns),
+        "move" => bt_ctl_move(mut app, win_id, mut words, mux, now_ns),
+        "keep-open" if words.len() == 2u64 => bt_ctl_block(mut app, win_id, verb, mut words, program.view_of(), mux, now_ns),
         _ => {
             let all: Vec<str> = [verb.clone()]
             for w in words { all.push(w.clone()) }
@@ -246,6 +248,16 @@ priv fn bt_ctl_block(mut app: BtApp, win_id: u64, verb: str, mut words: Vec<str>
         return bt_done("")
     }
     let pi: u64 = bt_find_pane_idx(app.wins[at].model.panes.view_of(), pane) ?? return bt_refuse("there is no pane ${words[0u64]}")
+    if verb == "keep-open" {
+        if words[1u64] != "on" && words[1u64] != "off" { return bt_refuse("keep-open BLOCK on|off") }
+        let kept: str = app.wins[at].model.panes[pi].kept.clone()
+        if kept.is_empty() { return bt_refuse("its program is not kept") }
+        let stays: Vec<str> = Vec.new<str>()
+        for name in app.extra.stays { if name != kept { stays.push(name.clone()) } }
+        if words[1u64] == "on" { stays.push(kept) }
+        app.extra.stays = stays
+        return bt_done(spot)
+    }
     if app.wins[at].model.panes[pi].state.has_pending_snapshot() { app.wins[at].model.panes[pi].state.flush_snapshot() }
     // What `wait` asks: the kept program, whether it runs, how it ended, and
     // whether the shell is back at its prompt.
@@ -472,3 +484,31 @@ priv fn bt_ctl_open(mut app: BtApp, win_id: u64, mut words: Vec<str>, from: str,
 
 /// A file shown in a block, so that asking for it again goes there.
 priv struct BtOpened { file: str, pane: str, kept: str }
+
+/// `move BLOCK below|above|left-of|right-of BLOCK`, `tab N`, `new-tab` or
+/// `window KEY [--whole-tab]`, each by the move we already have.
+priv fn bt_ctl_move(mut app: BtApp, win_id: u64, mut words: Vec<str>, mux: view BtMux, now_ns: u64) -> Result<str, str> needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let how: str = "move BLOCK below|above|left-of|right-of BLOCK | tab N | new-tab | window KEY [--whole-tab]"
+    let whole: bool = bt_flag(mut words, "--whole-tab")
+    if words.len() < 2u64 { return bt_refuse(how) }
+    let (at, pane) = bt_pane_numbered(app.wins.view_of(), words[0u64]) ?? return bt_refuse("there is no pane ${words[0u64]}")
+    let zone: str = match words[1u64] { "below" => "down", "above" => "up", "left-of" => "left", "right-of" => "right", _ => "" }
+    let old: Vec<str> = if !zone.is_empty() && words.len() == 3u64 {
+        let (to, onto) = bt_block_named(app, win_id, words[2u64]) ?? return bt_refuse("there is no pane ${words[2u64]}")
+        ["drop-pane", words[0u64].clone(), "${app.wins[to].model.win_id}.${ly_pane_raw(onto)}", zone]
+    } else if words[1u64] == "new-tab" && words.len() == 2u64 {
+        ["break-pane", words[0u64].clone()]
+    } else if words[1u64] == "tab" && words.len() == 3u64 {
+        bt_go_to(mut app, at, pane, mux, now_ns)
+        ["join-pane", words[2u64].clone()]
+    } else if words[1u64] == "window" && words.len() == 3u64 {
+        let key: str = if words[2u64].is_empty() { "${app.wins[0u64].model.win_id}" } else { words[2u64].clone() }
+        if whole {
+            bt_go_to(mut app, at, pane, mux, now_ns)
+            ["move-tab-window", "--window", key]
+        } else { ["send-pane", words[0u64].clone(), "window", key] }
+    } else {
+        return bt_refuse(how)
+    }
+    bt_ctl_words(mut app, BtAsk { words: old }, mux, now_ns)
+}

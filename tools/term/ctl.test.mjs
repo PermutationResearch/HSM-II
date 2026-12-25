@@ -921,6 +921,7 @@ test(
   { skip },
   async (t) => {
     const m = machine(t);
+    writeFileSync(path.join(m.root, ".zshrc"), "");
     await m.start();
     await run(m, "1.1", "printf '\\033]2;mytitle\\007'; echo set", "\nset");
     const two = m.ok("split", "@focused", "down", "--", "sleep", "641");
@@ -943,6 +944,23 @@ test(
     m.ok("focus", "1.1", "--window", "");
     m.ok("focus", "1.1", "--window", "1");
     assert.match(m.ctl("focus", "1.1", "--window", "9").stderr, /there is no window 9/);
+    // A block is moved as Tern writes it, and kept open or not by name.
+    m.ok("move", two, "right-of", "mytitle");
+    assert.ok(m.pane(two).x > m.pane("1.1").x, "beside, on the right");
+    m.ok("move", two, "new-tab");
+    assert.notEqual(m.pane(two).tab, m.pane("1.1").tab);
+    m.ok("move", two, "tab", "1");
+    assert.equal(m.pane(two).tab, m.pane("1.1").tab);
+    // Ends well once it reads a line, so only being kept open holds its pane.
+    const three = m.ok("split", "1.1", "right", "--", "sh", "-c", "read line");
+    m.ok("keep-open", three, "on");
+    m.ok("keep-open", three, "on");
+    await new Promise((done) => setTimeout(done, 1500));
+    m.ok("send", three, "keys", "enter");
+    await until(() => m.pane(three)?.running === false, "the ended pane to stay");
+    assert.match(m.ctl("keep-open", three, "maybe").stderr, /keep-open BLOCK on\|off/);
+    m.ok("close", three);
+    m.ok("focus", "1.1");
     m.ok("rename", "@focused", "work");
     assert.equal(m.pane("1.1").tab_name, "work");
     m.ok("close", two);

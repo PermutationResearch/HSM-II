@@ -51,6 +51,8 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl send BLOCK mouse press|release|move COL ROW [--button B] [--mods M]
   bterm ctl run BLOCK COMMAND... | close BLOCK | kill session SESSION
   bterm ctl rename SESSION|BLOCK NAME            a session, or a block's tab
+  bterm ctl move BLOCK below|above|left-of|right-of BLOCK | tab N | new-tab
+  bterm ctl move BLOCK window W [--whole-tab]    | keep-open BLOCK on|off
   bterm ctl restart-app | quit --end-programs    start over; end everything
   bterm ctl agent [WORDS]                       a pane with the agent: chat, ps, usage
   bterm ctl to-agent TEXT                        into the agent's prompt, not sent
