@@ -76,7 +76,7 @@ pub fn Knows.guided(k: Knows) -> (str, Vec<str>) needs { std.sys.Fs, std.sys.Env
         i -= 1
         for name in ["AGENTS.md", "CLAUDE.md", ".agent/AGENTS.md"] { guide(std.path.join(above[i], name), top, "The project's own rules", 0, mut seen, mut out) }
     }
-    for p in packs(k.root) { pack_guides(p, mut out) }
+    for p in packs(k.root) { pack_guides(k.root, p, mut out) }
     for extra in run_words(k.root, "contextFiles", "extra") {
         let path = if extra.starts_with("~/") { let rest = extra[2..extra.len()].clone(); std.path.join(k.home, rest) } else if extra.starts_with("/") { extra.clone() } else { std.path.join(k.root, extra) }
         guide(path, std.path.parent(path) ?? k.root, "Rules the person added", 0, mut seen, mut out)
@@ -89,9 +89,9 @@ pub fn Knows.guided(k: Knows) -> (str, Vec<str>) needs { std.sys.Fs, std.sys.Env
 
 /// The rules of a pack: one that always holds is given whole; the others are
 /// named, with what they are about, to be read when they fit.
-priv fn pack_guides(pack: str, mut out: str) needs { std.sys.Fs, std.sys.Env } {
+priv fn pack_guides(root: str, pack: str, mut out: str) needs { std.sys.Fs, std.sys.Env } {
     let listed: str = ""
-    for f in pack_rules(pack) {
+    for f in pack_rules(root, pack) {
         let text = std.sys.Fs.read_text(f) ?? continue
         if !rule_for_agent(text) { continue }
         // One with a `condition` is said when it is broken, and not before.
@@ -196,7 +196,7 @@ pub fn rule_file(path: str) -> Option<Watch> needs { std.sys.Fs } {
 pub fn pack_watches(root: str) -> Vec<Watch> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<Watch> = []
     for pack in packs(root) {
-        for f in pack_rules(pack) {
+        for f in pack_rules(root, pack) {
             let text = std.sys.Fs.read_text(f) ?? continue
             let when = std.text.trim_matches(head_value(text, "condition"), "'")
             // Between double quotes a backslash is written twice.
@@ -310,7 +310,7 @@ pub fn Knows.sayings(k: Knows) -> Vec<Saying> needs { std.sys.Fs, std.sys.Env } 
         folders.push(std.path.join(k.root, "$h/commands"))
     }
     folders.push(std.path.join(k.ours, "commands"))
-    for p in packs(k.root) { folders.push(std.path.join(p, "commands")); for f in pack_sayings(p) { folders.push(f.clone()) } }
+    for p in packs(k.root) { folders.push(std.path.join(p, "commands")); for f in pack_sayings(k.root, p) { folders.push(f.clone()) } }
     for h in HOLDERS { folders.push(std.path.join(k.home, "$h/commands")) }
     for f in folders { sayings_in(f, "", mut out) }
     out

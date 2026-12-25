@@ -1,28 +1,63 @@
 namespace agent
 
-/// The accessibility tree as the browser itself has it, a line an element.
-pub fn Shop.a11y_tree(s: Shop, target: str) -> str needs { Machine } fails { Failed } {
-    let _ = s.order(target, "Accessibility.enable")?
-    let got = dig(s.order(target, "Accessibility.getFullAXTree")?, ["nodes"])
+/// What the tree says of an element's state, such as checked or level.
+pub fn states_of(node: std.json.Value) -> Vec<(str, std.json.Value)> {
+    let out: Vec<(str, std.json.Value)> = []
+    for p in parts_of(dig(node, ["properties"])) {
+        let which = text_at(p, "name")
+        let v = dig(p, ["value", "value"])
+        if one_of(["checked", "selected", "expanded", "pressed", "disabled", "required", "focused", "level"], which) && v.as_bool() != .Some(false) && v.as_str() != .Some("false") { out.push((which.clone(), v.clone())) }
+    }
+    out
+}
+
+/// The accessibility tree as the browser itself has it, from its own list of
+/// nodes: a line an element, and the same elements as objects in JSON.
+pub fn ax_tree(got: std.json.Value) -> (str, str) {
     let deep: std.Map<str, u64> = std.Map.new()
     let out: str = ""
+    let objects: Vec<str> = []
     for i in 0..got.len() {
         let node = got.at(i) ?? continue
         let id = text_at(node, "nodeId")
         let depth = deep.lookup(text_at(node, "parentId")) ?? 0
         let role = text_at(dig(node, ["role"]), "value")
         let name = text_at(dig(node, ["name"]), "value")
-        let value = text_at(dig(node, ["value"]), "value")
+        let held = dig(node, ["value", "value"])
+        let value = if held is .Null { "" } else { held.as_str() ?? held.encode() }
         // Boxes that only hold others are left out; what they hold moves up.
         let shown = !(dig(node, ["ignored"]).as_bool() ?? false) && !(one_of(["none", "generic", "InlineTextBox"], role) && name.is_empty())
         deep.insert(id, if shown { depth + 1 } else { depth })
         if !shown { continue }
-        for _ in 0..std.num.clamp(depth, 0, 30) { out.push("  ") }
+        // A ref is something to click: not the document, not a run of text.
+        let backend = if role == "RootWebArea" || role == "StaticText" { 0 } else { dig(node, ["backendDOMNodeId"]).as_u64() ?? 0 }
+        let fields: Vec<str> = ["\"role\":${std.json.encode(role)}", "\"name\":${std.json.encode(name)}", "\"depth\":$depth"]
+        let states: Vec<str> = []
+        for _ in 0..std.num.min(depth, 30) { out.push("  ") }
         out.push(role)
         if !name.is_empty() { out.push(" ${std.json.encode(clip(name, 200))}") }
-        if !value.is_empty() { out.push(" = ${std.json.encode(clip(value, 200))}") }
+        if !value.is_empty() {
+            out.push(" = ${std.json.encode(clip(value, 200))}")
+            fields.push("\"value\":${std.json.encode(value)}")
+        }
+        for (which, v) in states_of(node) {
+            out.push(if v.as_bool() == .Some(true) { " [$which]" } else { " [$which=${v.as_str() ?? v.encode()}]" })
+            states.push("${std.json.encode(which)}:${v.encode()}")
+        }
+        fields.push("\"state\":{${std.text.join([x.clone() for x in states], ",")}}")
+        if backend != 0 {
+            out.push(" [ref=e$backend]")
+            fields.push("\"ref\":\"e$backend\"")
+        }
         out.push("\n")
+        objects.push("{${std.text.join([x.clone() for x in fields], ",")}}")
     }
+    (out, "[${std.text.join([x.clone() for x in objects], ",")}]")
+}
+
+pub fn Shop.a11y_tree(s: Shop, target: str) -> str needs { Machine } fails { Failed } {
+    let _ = s.order(target, "Accessibility.enable")?
+    let (out, _) = ax_tree(dig(s.order(target, "Accessibility.getFullAXTree")?, ["nodes"]))
     s.shown(out, 30_000)?
 }
 

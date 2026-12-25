@@ -112,6 +112,23 @@ test("models are picked and cycled, and thinking cycled", async (t) => {
   assert.equal(l.asked[0].body.reasoning_effort, "low");
 });
 
+test("Alt-P picks a model for this chat only", async (t) => {
+  const l = await lab(t, []);
+  const r = await l.type([
+    [PROMPT, ESC + "p"],
+    ["Model ·", ESC + "[B"],
+    ["m-large", "\r"],
+    ["model: m-large", "go\r"],
+    ["tokens", "\x04"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  await l.pipe("again\n");
+  assert.deepEqual(
+    l.asked.map((a) => a.body.model),
+    ["m-large", "m"],
+  );
+});
+
 test("Ctrl-Enter approves, and a question folds and takes a note", async (t) => {
   const l = await lab(t, [
     { calls: [["bash", { command: "echo approved" }]] },

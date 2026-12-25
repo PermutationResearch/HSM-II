@@ -29,6 +29,9 @@ pub struct Help { pub veils: bool = false, pub on: bool, pub corrects: bool, pub
 priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, root: str, desk: str, commands: [str], due: i64, status: str, me: str, help: Help) -> Typed needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { std.sys.IoError } {
     let tty: std.os.Fd = std.os.from_raw(1i32)
     defer { let _ = std.os.into_raw(move tty) }
+    // The hidden cursor comes back however the typing ends.
+    let soft = line.soft
+    defer { if soft { let _ = try std.sys.Stdio.write_out("\u{1b}[?25h") } }
     std.sys.Stdio.write_out("\u{1b}[?2004h")?
     let up: u64 = 0
     let drawn: str = ""
@@ -167,6 +170,9 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             out = line.full.frame(cols, high, prompt, r.row - first, r.col)
             line.full.send = ""
         }
+        if line.soft { out.push("\u{1b}[?25l") }
+        // A question's text box starts as the prompt does.
+        Addons.note("dialog_vim", if !line.vim { "" } else if help.starts_normal { "normal" } else { "insert" })
         // What is left of the prompt once it is done with.
         let done: str = if !line.full.on { "$out\r\n" } else if asked is .Nothing || asked is .Complete || asked is .Drop || asked is .Quit { "" } else { line.full.note_down("$BLUE› $OFF${line.text}\n"); line.full.follow(cols, high) }
         match asked {

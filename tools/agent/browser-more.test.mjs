@@ -144,7 +144,7 @@ test("routes, request log, HAR, allowed hosts, init scripts and emulation last",
   const scripts = await ok({ action: "init_script", script: "window.late = 'second'" });
   assert.match(scripts, /2 init script.*\n1\. window\.early = 'first'\n2\. window\.late/s);
   assert.doesNotMatch(await ok({ action: "init_script", reset: true, id: 2 }), /late/);
-  assert.match(await ok({ action: "a11y" }), /RootWebArea[\s\S]*button/);
+  assert.match(await ok({ action: "a11y" }), /RootWebArea[\s\S]*button .*\[ref=e\d+\]/);
   await ok({ action: "init_script", reset: true });
   await ok({ action: "reload" });
   assert.equal(await ok({ action: "evaluate", script: "typeof window.early" }), "undefined");
@@ -308,6 +308,8 @@ test("frames of this site and of another, sockets and requests through the proxy
     ["#other", "localhost"],
   ]) {
     assert.match(await ok({ action: "observe", frame }), /button "Press"/);
+    const inside = `return (await tab.frame('${frame}').a11y()).text`;
+    assert.match(await ok({ action: "run", script: inside }), /button "Press".*\[ref=e\d+\]/);
     await ok({ action: "click", frame, selector: "role/button[name=pres]" });
     const half = await b({
       action: "click",
@@ -675,6 +677,22 @@ test("a script takes omp's positional forms, and its listener changes, refuses a
     "Held",
     true,
     "2",
+  ]);
+  const tree = `
+    const a = await tab.a11y();
+    const one = (role) => a.nodes.find((n) => n.role === role);
+    await tab.ref(one('textbox').ref).fill('by ref');
+    const { ref, depth, ...heading } = one('heading');
+    return [heading, /^ +heading "Orders" \\[level=1\\] \\[ref=e\\d+\\]$/m.test(a.text), a.text.split('\\n').length - 1 === a.nodes.length,
+      one('RootWebArea').ref ?? null, depth > 0, await tab.value('#a'), (await tab.a11y()).nodes.find((n) => n.role === 'textbox').value];`;
+  assert.deepEqual(JSON.parse(await ok({ action: "run", script: tree })), [
+    { role: "heading", name: "Orders", state: { level: 1 } },
+    true,
+    true,
+    null,
+    true,
+    "by ref",
+    "by ref",
   ]);
   const held = `
     const seen = [];
