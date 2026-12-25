@@ -106,6 +106,8 @@ priv fn chats(w: Wish, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, screen: 
     let input = std.bytes.Bytes.new()
     let next = w.clone()
     for n in w.notes { Addons.note(n.0, n.1) }
+    // What is typed while the chat starts shows behind it.
+    if screen && Addons.noted("prepaint") == "on" { std.sys.Stdio.write_out("› ")? }
     if screen && next.resume == "?" { next.resume = which_chat(next.dir)? }
     while true {
         let t = open_talk(next)?
@@ -282,6 +284,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     }
     v.links = hyperlinks_on(t.set)?
     v.look = md_look(t.set)
+    terminal_told(t.set)
     v.working = working_look(t.set)
     v.gallery = picture_look(t.set, t.mind.desk)
     v.urls = if t.set.value("tui", "showLinkUrl") is .Some(u) { u.as_bool() ?? true } else { true }
@@ -298,7 +301,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     if links_on(t.set) { v.claimed = [x.as_str() ?? "" for x in ext_named(t.mind.desk, "linkSchemes")] }
     let reach = match t.kept.network { .None => "no network", .Local => "this computer only", .All => "full network" }
     if !t.set.on_or("startup", "quiet", false) {
-        v.say("$DIM${if t.kept.model.is_empty() { "the engine's own model" } else { plain(t.kept.model) }} in ${t.kept.root} · $reach${if t.shop.looking { " · plan mode" } else { "" }} · /help$OFF\n")?
+        v.say("${if Addons.noted("prepaint") == "on" { "\r\u{1b}[K" } else { "" }}$DIM${if t.kept.model.is_empty() { "the engine's own model" } else { plain(t.kept.model) }} in ${t.kept.root} · $reach${if t.shop.looking { " · plan mode" } else { "" }} · /help$OFF\n")?
     }
     if streamed(t.kept.root) || !t.set.word("", "collab", "auto", "off").is_empty() && t.set.word("", "collab", "auto", "off") != "off" {
         v.feed = std.path.join(t.mind.desk, "feed.jsonl")
@@ -325,7 +328,6 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     line.ways = input_ways(t.set)?
     line.full = full.clone()
     line.full.thoughts = v.thoughts
-    terminal_told(t.set)
     line.vim = t.set.yes("chat", "vim")
     line.yanks_out = t.set.yes("tui", "vimYankToClipboard")
     for c in ext_named(t.mind.desk, "shortcuts") {
@@ -695,7 +697,7 @@ priv fn Talk.room_after(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio
     t.mind.look_ahead(t.messages)?
     let room = t.mind.how.room.clone()
     if !room.on || !room.auto_continue || t.mind.used() <= t.mind.room || t.mind.promote(v)? { return }
-    if t.mind.make_room(t.shop, mut t.messages, mut v)? { t.turn("[The talk was summed up to make room. If something of what was asked is left to do, go on; otherwise say so in one line.]", mut v)? }
+    if t.mind.make_room(t.shop, mut t.messages, mut v)? { t.collapse_shown(v)?; t.turn("[The talk was summed up to make room. If something of what was asked is left to do, go on; otherwise say so in one line.]", mut v)? }
 }
 
 /// With `todo.reminders`, a list with steps left is brought up again.
@@ -743,5 +745,5 @@ pub fn Talk.elsewhere(mut t: Talk, prompt: str, mut v: View) -> str needs { Mach
 /// Help with writing is there unless it was turned off; correcting is not.
 priv fn Talk.writing(t: Talk) -> Help {
     let spells = memory_yes(t.set, "chat", "spelling")
-    Help { veils: secrets_mode(t.set) != "off", on: spells || t.set.word("", "chat", "words", "auto") != "off", corrects: spells && t.set.yes("chat", "autocorrect"), emoji: memory_yes(t.set, "chat", "emoji"), holds: t.set.yes("voice", "hold"), submit: t.set.word("", "voice", "submit", "never"), shape: t.set.word("", "composer", "shape", ""), menu_from: t.set.number(-1.0, "paste", "largeMenuThreshold", 100.0).to_u64(), spill_over: t.set.number(-1.0, "paste", "autoFileThreshold", 2000.0).to_u64(), ime_safe: t.set.yes("tui", "imeSafeCursor"), starts_normal: t.set.word("", "tui", "vimStartMode", "insert") == "normal", mode_shown: t.set.word("", "tui", "vimModeDisplay", "text"), shows_command: !(t.set.value("tui", "vimShowCommand") is .Some(x) && x.as_bool() == .Some(false)) }
+    Help { veils: secrets_mode(t.set) != "off", on: spells || t.set.word("", "chat", "words", "auto") != "off", corrects: spells && t.set.yes("chat", "autocorrect"), emoji: memory_yes(t.set, "chat", "emoji"), holds: t.set.yes("voice", "hold") && t.set.on_or("stt", "enabled", true), submit: t.set.word("", "voice", "submit", "never"), shape: t.set.word("", "composer", "shape", ""), menu_from: t.set.number(-1.0, "paste", "largeMenuThreshold", 100.0).to_u64(), spill_over: t.set.number(-1.0, "paste", "autoFileThreshold", 2000.0).to_u64(), ime_safe: t.set.yes("tui", "imeSafeCursor"), reflows: t.set.word("", "tui", "resizeScrollback", "") == "rebuild", starts_normal: t.set.word("", "tui", "vimStartMode", "insert") == "normal", mode_shown: t.set.word("", "tui", "vimModeDisplay", "text"), shows_command: !(t.set.value("tui", "vimShowCommand") is .Some(x) && x.as_bool() == .Some(false)) }
 }

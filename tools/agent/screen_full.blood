@@ -19,7 +19,12 @@ pub struct Full {
     pub on: bool = false
     /// Where the talk is written down.
     pub log: str = ""
+    /// Rows a step of the wheel moves; 0 goes by how fast the steps come.
     pub wheel: u64 = 3
+    rolled: i64 = 0
+    /// The columns of the screen, and whether the bar is held by the mouse.
+    cols: u64 = 0
+    bar_held: bool = false
     pub bar: bool = true
     pub copies: bool = true
     pub mouse: bool = true
@@ -92,7 +97,7 @@ priv fn tui_yes(s: Settings, key: str) -> bool { if s.value("tui", key) is .Some
 pub fn full_of(s: Settings, desk: str) -> Full fails { Failed } {
     let screen = s.word("", "tui", "screen", "inline")
     if screen != "inline" && screen != "fullscreen" { fail Failed { why: "tui.screen is inline or fullscreen" } }
-    Full { on: screen == "fullscreen", log: std.path.join(desk, "transcript"), wheel: std.num.max(s.number(-1.0, "tui", "wheelLines", 3.0).to_u64(), 1), bar: tui_yes(s, "scrollbar"), copies: tui_yes(s, "copyOnSelect"), mouse: tui_yes(s, "fullscreenMouse"), prints: tui_yes(s, "exitTranscript"), keys: full_keys() }
+    Full { on: screen == "fullscreen", log: std.path.join(desk, "transcript"), wheel: s.number(-1.0, "tui", "wheelLines", 3.0).to_u64(), bar: tui_yes(s, "scrollbar"), copies: tui_yes(s, "copyOnSelect"), mouse: tui_yes(s, "fullscreenMouse"), prints: tui_yes(s, "exitTranscript"), keys: full_keys() }
 }
 
 /// Takes the other screen; again after anything that gave it back.
@@ -271,6 +276,7 @@ priv fn Full.tagged(mut f: Full, r: u64) -> str {
 /// The whole screen: the window on the talk, then the prompt's rows, with the
 /// cursor at `row` and `col` of those.
 pub fn Full.frame(mut f: Full, cols: u64, high: u64, prompt: [str], row: u64, col: u64) -> str needs { std.sys.Fs } {
+    f.cols = cols
     f.rows = f.laid(cols - 1)
     f.high = if high > prompt.len() { high - prompt.len() } else { 1 }
     let most_up = if f.rows.len() > f.high { f.rows.len() - f.high } else { 0 }
@@ -394,8 +400,24 @@ priv fn word_at(row: str, col: u64) -> (u64, u64) {
 
 /// A press, a drag or a release at a column and row of the screen.
 priv fn Full.pointed(mut f: Full, button: u64, x: u64, y: u64, released: bool) -> str needs { std.sys.Clock } {
-    if button == 64 || button == 65 { f.go(f.wheel, button == 64); return "" }
+    if button == 64 || button == 65 {
+        let now = std.sys.Clock.wall().ns
+        let since = now - f.rolled
+        f.rolled = now
+        let rows: u64 = if f.wheel > 0 { f.wheel } else if since < 15_000_000 { 6 } else if since < 60_000_000 { 3 } else { 1 }
+        f.go(rows, button == 64)
+        return ""
+    }
     if button != 0 && button != 32 { return "" }
+    // A press on the bar, or a drag of it, puts the window there.
+    if f.bar && f.rows.len() > f.high && (f.bar_held || button == 0 && !released && x >= f.cols) {
+        f.bar_held = !released
+        let at = std.num.min(if y > 0 { y - 1 } else { 0 }, f.high - 1)
+        let most = f.rows.len() - f.high
+        f.up = most - at * most / std.num.max(f.high - 1, 1)
+        f.top = most - f.up
+        return ""
+    }
     let row = f.top + std.num.min(if y > 0 { y - 1 } else { 0 }, f.high - 1)
     let col = if x > 0 { x - 1 } else { 0 }
     if button == 0 && !released {

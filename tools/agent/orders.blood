@@ -200,7 +200,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             }
             v.say("${DIM}forgotten$OFF\n")?
         },
-        "/compact" => t.compact(rest, mut v)?,
+        "/compact" => { t.compact(rest, mut v)?; t.collapse_shown(v)? },
         "/handoff" | "/move" => {
             let dir: str = ""
             if word == "/move" {

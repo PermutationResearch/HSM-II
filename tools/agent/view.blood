@@ -88,6 +88,7 @@ pub struct View {
     pub rate_shown: bool = false
     pub pieces: u64 = 0
     pub first_piece: i64 = 0
+    pub last_piece: i64 = 0
     pub cache_marked: bool = false
     /// Every message of the turn, for `speech.mode`; its thoughts too.
     pub all_said: str = ""
@@ -172,7 +173,8 @@ priv const FRAMES: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦",
 
 priv fn View.counted_piece(mut v: View) needs { std.sys.Clock } {
     v.pieces += 1
-    if v.first_piece == 0 { v.first_piece = std.sys.Clock.wall().ns }
+    v.last_piece = std.sys.Clock.wall().ns
+    if v.first_piece == 0 { v.first_piece = v.last_piece }
 }
 
 /// Shows that something is going on. Call it often.
@@ -180,8 +182,11 @@ pub fn View.tick(mut v: View) needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty,
     if v.until > 0 && std.sys.Clock.wall().ns > v.until { fail Failed { why: "no answer within the minutes given" } }
     // Once the answer is on its way, the line stays under it only to tell the
     // rate, and not in a window that writes the talk down.
-    if !v.screen || v.musing || v.spoke && (!v.rate_shown || !v.log.is_empty()) { return }
     let now = std.sys.Clock.wall().ns
+    // `display.requestStatusDelaySeconds` without a word, also after the first.
+    let quiet = if v.pieces > 0 { (now - v.last_piece) / 1_000_000_000 } else { 0 }
+    let stalled = v.pieces > 0 && quiet >= v.status_delay && v.status_delay > 0
+    if !v.screen || v.musing || v.spoke && !stalled && (!v.rate_shown || !v.log.is_empty()) { return }
     if now - v.drawn < if v.pace > 0 { v.pace } else { 1_000_000_000 } { return }
     v.drawn = now
     let frame: str = if v.pace > 0 { FRAMES[((now / v.pace) % 10).to_u64()].clone() } else { "·" }
@@ -189,7 +194,7 @@ pub fn View.tick(mut v: View) needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty,
     let secs = (now - v.began) / 1_000_000_000
     let spent = if v.first_piece > 0 { (now - v.first_piece) / 1_000_000 } else { 0 }
     let rate: str = if v.rate_shown && v.pieces > 1 && spent >= 200 { " · ${v.pieces * 1_000 / spent.to_u64()} tok/s" } else { "" }
-    let waiting: str = if v.pieces == 0 && secs >= v.status_delay { " · no answer from the provider yet" } else { "" }
+    let waiting: str = if v.pieces == 0 && secs >= v.status_delay { " · no answer from the provider yet" } else if stalled { " · nothing from the provider for ${quiet}s" } else { "" }
     let head = "$frame ${secs}s$rate$waiting · Ctrl-C stops"
     let room = columns()
     let used = std.text.str_width(head) + 5
