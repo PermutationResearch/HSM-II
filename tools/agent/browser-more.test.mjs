@@ -727,9 +727,8 @@ test("act and expect ask the judge which element is meant and whether a claim ho
   });
   const settings = {
     act: { enabled: "on" },
-    // The first of the role's list answers nobody; the next stands in.
-    modelRoles: { judge: ["gone/none", "fake/weigher"] },
-    providers: { fake: { url: l.url }, gone: { url: "http://127.0.0.1:9/v1" } },
+    models: { judge: "fake/weigher" },
+    providers: { fake: { url: l.url } },
   };
   const s = server(t, ["--web", "--network", "local"], { settings });
   const offered = (await s.raw("tools/list", {})).tools.find((x) => x.name === "browser");

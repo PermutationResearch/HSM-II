@@ -756,8 +756,9 @@ test("act_on and expect on the desktop ask the judge", async (t) => {
     settings: {
       computer: { enabled: true },
       act: { enabled: "on" },
-      models: { judge: "fake/weigher" },
-      providers: { fake: { url: l.url } },
+      // The role's first judge cannot be reached, so the next one answers.
+      modelRoles: { judge: ["gone/none", "fake/weigher"] },
+      providers: { gone: { url: "http://127.0.0.1:9/v1" }, fake: { url: l.url } },
     },
     env: d.env,
   });
