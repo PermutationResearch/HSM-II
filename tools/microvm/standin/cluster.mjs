@@ -764,7 +764,7 @@ await step("what one server holds is reached through every one", async () => {
   const kept = await call(n2, "POST", "/volumes", own, { name: "kept" });
   assert(kept.status === 201, "no volume");
   const id = kept.json.volumeID;
-  const again = await call(n3, "POST", "/volumes", own, { name: "kept" });
+  const again = await call(n3, "POST", "/volumes", own, { name: "Kept" });
   assert(again.status === 409, `the same name twice: ${again.status} ${again.text}`);
   await until("it is listed on another", async () =>
     (await call(n1, "GET", "/volumes", own)).text.includes("kept"),

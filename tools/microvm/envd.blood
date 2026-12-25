@@ -203,7 +203,8 @@ priv fn new_mounts(k: Kind, asked: Vec<InitMount>) -> NewMounts needs { Stay } f
     let out: Vec<RemoteMount> = []
     let local: Vec<Share> = []
     for a in asked {
-        let name = if a.name.is_empty() { a.nfsTarget.clone() } else { a.name.clone() }
+        let asked_as = if a.name.is_empty() { a.nfsTarget.clone() } else { a.name.clone() }
+        let name = volume_named(asked_as) ?? asked_as.clone()
         let _ = volume_dir(name)?
         if !a.path.starts_with("/") || !plain_name(a.path) { fail wrong("the path of a volume is one such as /mnt/data") }
         let there_already = false

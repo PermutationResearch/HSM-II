@@ -54,7 +54,10 @@ the next build goes on from the first step that changed. `--prune` throws these
 away. Known are FROM (also stages), RUN (also `<<END`), COPY and ADD of files,
 patterns and archives, `--from`, `--chown`, ENV, ARG, WORKDIR, USER, SHELL, CMD,
 ENTRYPOINT and `.dockerignore`. LABEL, EXPOSE, VOLUME, STOPSIGNAL and HEALTHCHECK
-have no effect. Secrets, `--chmod`, ONBUILD and ADD of an address are refused. A
+have no effect. Secrets, `--chmod`, ONBUILD and ADD of an address are refused.
+An extended attribute of an archive that the guest's file system takes no such
+name of, such as the `com.apple.provenance` that a Mac's tar writes on every
+file, is passed over (vibemon fails there, and never unpacks what a Mac packed). A
 `--mount=type=cache` is read over, so what it holds ends up in the image.
 
 With `--start COMMAND --ready COMMAND` the finished image is started, and saved
@@ -249,9 +252,9 @@ A webhook gets each event as JSON, three times at most until it answers 2xx.
 without `=`, as E2B signs them.
 
 A volume has a name and an ID. Its folder under `MICROVM_HOME` is named by the
-ID, so that `Data` and `data` are two volumes on a Mac's disk too (vibemon
-refuses the second). The commands and `volumeMounts` take the name; the
-addresses of the API take the ID, as vibemon's do. A volume made before volumes
+ID. As vibemon's, a name is taken whatever its case: `data` is refused where
+there is a `Data`. The commands and `volumeMounts` take the name; the addresses
+of the API take the ID, as vibemon's do. A volume made before volumes
 had IDs keeps its name as its ID. It has no size of its own, as vibemon's has
 none: it can fill the disk it is on.
 

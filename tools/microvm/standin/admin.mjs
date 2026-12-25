@@ -118,7 +118,8 @@ await step("the operator's key, this node, draining it, and /init", async () => 
   const ids = {};
   for (const name of ["given", "withheld"])
     ids[name] = (await api("POST", "/volumes", user, { name })).json.volumeID;
-  const local = { volumeMounts: [{ path: "/mnt/given", name: "given" }] };
+  // A mount names its volume in whatever case, as vibemon's does.
+  const local = { volumeMounts: [{ path: "/mnt/given", name: "Given" }] };
   const held = await Sandbox.create("base");
   const its = {
     "X-Access-Token": held.envdAccessToken,
@@ -634,30 +635,21 @@ await step("a volume's name, as vibemon takes it", async () => {
     assert.equal((await api("GET", `/volumes/${made.json.volumeID}`, user)).json.name, name);
     assert.equal((await api("DELETE", `/volumes/${made.json.volumeID}`, user)).status, 204, name);
   }
-  // Two that differ only in case are two volumes, on a Mac's disk too: each in
-  // a folder that its ID names.
-  const two = {};
-  for (const name of ["Twin", "twin"]) {
-    const r = await api("POST", "/volumes", user, { name });
-    assert.equal(r.status, 201, name);
-    assert.match(
-      r.json.volumeID,
-      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/,
-    );
-    two[name] = r.json.volumeID;
-  }
-  assert.notEqual(two.Twin, two.twin);
-  assert.equal((await api("POST", "/volumes", user, { name: "twin" })).status, 409);
+  // As vibemon, a name is taken whatever its case. The folder is named by the
+  // ID and not by the name.
+  const made = (await api("POST", "/volumes", user, { name: "Data" })).json;
+  assert.match(made.volumeID, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/);
+  const again = await api("POST", "/volumes", user, { name: "data" });
+  assert.deepEqual(
+    [again.status, again.json.message],
+    [409, "Volume with name 'data' already exists"],
+  );
   const folders = execSync(`sudo ls ${process.env.MICROVM_HOME}/volumes`).toString().split("\n");
-  assert.ok(folders.includes(two.Twin) && folders.includes(two.twin), folders.join());
-  const listed = (await api("GET", "/volumes", user)).json;
-  for (const name of ["Twin", "twin"]) {
-    assert.equal(listed.find((v) => v.name === name)?.volumeID, two[name]);
-    assert.equal((await api("GET", `/volumes/${two[name]}`, user)).json.name, name);
-    // As vibemon, an address takes the ID and not the name.
-    assert.equal((await api("GET", `/volumes/${name}`, user)).status, 404);
-    assert.equal((await api("DELETE", `/volumes/${two[name]}`, user)).status, 204, name);
-  }
+  assert.ok(folders.includes(made.volumeID), folders.join());
+  assert.equal((await api("GET", `/volumes/${made.volumeID}`, user)).json.name, "Data");
+  // As vibemon, an address takes the ID and not the name.
+  assert.equal((await api("GET", "/volumes/Data", user)).status, 404);
+  assert.equal((await api("DELETE", `/volumes/${made.volumeID}`, user)).status, 204);
 });
 await step("a volume made before volumes had IDs keeps its name as its ID", async () => {
   // As the tool made it then: a folder of its name, a capital written `=d`.
@@ -669,9 +661,15 @@ await step("a volume made before volumes had IDs keeps its name as its ID", asyn
     headers: { Authorization: `Bearer ${got.token}` },
   });
   assert.equal(await read.text(), "kept\n");
-  assert.equal((await api("POST", "/volumes", user, { name: "Old-one" })).status, 409);
-  assert.equal((await api("DELETE", "/volumes/Old-one", user)).status, 204);
-  assert.equal((await api("GET", "/volumes/Old-one", user)).status, 404);
+  assert.equal((await api("POST", "/volumes", user, { name: "old-one" })).status, 409);
+  // Two that an earlier build let differ only in case both go on.
+  execSync(`sudo mkdir -p ${process.env.MICROVM_HOME}/volumes/old-one`);
+  const names = (await api("GET", "/volumes", user)).json.map((v) => v.name);
+  assert.ok(names.includes("Old-one") && names.includes("old-one"), names.join());
+  for (const name of ["Old-one", "old-one"]) {
+    assert.equal((await api("DELETE", `/volumes/${name}`, user)).status, 204, name);
+    assert.equal((await api("GET", `/volumes/${name}`, user)).status, 404, name);
+  }
 });
 await step("a volume's token, which holds for a day", async () => {
   let tok = (await api("POST", "/volumes", user, { name: "tok" })).json.volumeID;

@@ -59,7 +59,7 @@ priv fn volume_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply
         let ask: VolumeAsk = read_json(mut c)?
         let trouble = volume_name_trouble(ask.name)
         if !trouble.is_empty() { fail wrong(trouble) }
-        if list_of_volumes().contains(ask.name) { fail Wrong { status: 409u16, why: "Volume with name '${ask.name}' already exists" } }
+        if volume_taken(ask.name) { fail Wrong { status: 409u16, why: "Volume with name '${ask.name}' already exists" } }
         create_volume(ask.name)?
         return json_reply(201u16, with_token(s, ask.name))
     }

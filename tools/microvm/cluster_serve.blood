@@ -621,8 +621,9 @@ priv fn bound_to(ask: NewSandbox, image: str) -> Option<str> needs { Stay } fail
     let at: Option<str> = .None
     if ask.volumeMounts is .Some(all) {
         for v in all {
-            if !volume_name_trouble(v.name).is_empty() || local_volumes().contains(v.name) { continue }
-            let owner = owner_of("volume", v.name)?
+            let name = volume_named(v.name) ?? v.name.clone()
+            if !volume_name_trouble(name).is_empty() || local_volumes().contains(name) { continue }
+            let owner = owner_of("volume", name)?
             if owner is .None { continue }
             if at is .Some(_) && at != owner { fail Wrong { status: 409u16, why: "its volumes are on different servers" } }
             at = owner
@@ -1423,6 +1424,9 @@ priv fn keep_records() needs { Serving } fails { Refused } {
     for team in team_ids() {
         enter(team)
         keep_owned("volume", local_volumes())?
+        let taken: Vec<str> = []
+        for name in local_volumes() { if !taken.contains(std.text.lower(name)) { taken.push(std.text.lower(name)) } }
+        keep_owned("volume-name-taken", taken)?
         let saved: Vec<str> = []
         for l in listed() { if l.state == "snapshot" { saved.push(l.name.clone()) } }
         keep_owned("snapshot", saved)?

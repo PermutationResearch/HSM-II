@@ -9,15 +9,32 @@ priv fn volumes() -> str needs { std.sys.Env } {
 }
 
 pub fn volume_dir(name: str) -> str needs { Stay } fails { Refused } {
-    // The very name: "Data" and "data" are two volumes.
-    for k in volumes_here() { if k.name == name { return k.folder.clone() } }
+    let real = volume_named(name) ?? fail Refused { why: "there is no volume $name" }
+    for k in volumes_here() { if k.name == real { return k.folder.clone() } }
     fail Refused { why: "there is no volume $name" }
 }
 
-/// A volume of this server: its name, its ID and the folder that its files are
-/// in. The folder is named by the ID, so that a Mac's disk, which does not tell
-/// "Data" from "data", holds both. `<hash of the name>.name` says which is which.
-priv struct HeldVolume { name: str, id: str, folder: str }
+/// The volume that a name means. As vibemon, a name is taken whatever its case;
+/// where two were made that differ only in it, each needs its own.
+pub fn volume_named(name: str) -> Option<str> needs { Stay } {
+    let all = list_of_volumes()
+    if all.contains(name) { return .Some(name.clone()) }
+    let alike: Vec<str> = []
+    for other in all { if std.text.lower(other) == std.text.lower(name) { alike.push(other.clone()) } }
+    if alike.len() == 1u64 { .Some(alike[0].clone()) } else { .None }
+}
+
+/// Whether there is a volume of this name already, in whatever case.
+pub fn volume_taken(name: str) -> bool needs { Stay } {
+    for other in list_of_volumes() { if std.text.lower(other) == std.text.lower(name) { return true } }
+    false
+}
+
+/// A volume of this server: its name, its ID, the folder that its files are in
+/// and the record that says so. The folder is named by the ID, so that a Mac's
+/// disk, which does not tell "Data" from "data", can hold two that an earlier
+/// build let be made. A record is `<hash of the name in small letters>.name`.
+priv struct HeldVolume { name: str, id: str, folder: str, record: str = "" }
 
 priv fn volumes_here() -> Vec<HeldVolume> needs { std.sys.Env, std.sys.Fs } {
     let top = volumes()
@@ -31,7 +48,7 @@ priv fn volumes_here() -> Vec<HeldVolume> needs { std.sys.Env, std.sys.Fs } {
         let text = said ?? continue
         let p = std.text.split_once(text, "\n") ?? continue
         taken.insert(p.after.clone(), true)
-        out.push(HeldVolume { name: p.before.clone(), id: p.after.clone(), folder: std.path.join(top, p.after) })
+        out.push(HeldVolume { name: p.before.clone(), id: p.after.clone(), folder: std.path.join(top, p.after), record: std.path.join(top, e.name) })
     }
     // One made before volumes had IDs is its folder, and its ID is its name.
     for e in all {
@@ -41,9 +58,9 @@ priv fn volumes_here() -> Vec<HeldVolume> needs { std.sys.Env, std.sys.Fs } {
     out
 }
 
-/// The record of a name. Made with one call, so that of two that make a volume
-/// of the same name one is refused.
-priv fn record_of(name: str) -> str needs { std.sys.Env } { std.path.join(volumes(), "${hex_of(std.crypto.sha256(std.bytes.of_str(name)))}.name") }
+/// Where the record of a new volume goes. Made with one call, so that of two
+/// that make a volume of the same name one is refused.
+priv fn record_for(name: str) -> str needs { std.sys.Env } { std.path.join(volumes(), "${hex_of(std.crypto.sha256(std.bytes.of_str(std.text.lower(name))))}.name") }
 
 /// A volume that a folder is, if it is one of those named by the volume: a
 /// capital is written `=d` in such a name.
@@ -74,12 +91,12 @@ pub fn volume_name_trouble(name: str) -> str {
 pub fn create_volume(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let trouble = volume_name_trouble(name)
     if !trouble.is_empty() { fail Refused { why: trouble.clone() } }
-    for k in volumes_here() { if k.name == name { fail Refused { why: "there is a volume $name already" } } }
+    if volume_taken(name) { fail Refused { why: "there is a volume $name already" } }
     if !there(volumes()) {
         std.sys.Fs.make_dir_all(env_of("VOLUMES_DIR") ?? home())?
         std.sys.Fs.create_dir_mode(volumes(), 448)?
     }
-    let record = record_of(name)
+    let record = record_for(name)
     let first = try std.sys.Fs.create_dir_mode(record, 448)
     if first is .Err(_) { fail Refused { why: "there is a volume $name already" } }
     let id = new_uuid()
@@ -90,6 +107,7 @@ pub fn create_volume(name: str) needs { Stay } fails { Refused, std.sys.IoError 
     std.sys.Fs.write_atomic(std.path.join(record, "is"), std.bytes.of_str("$name\n$id"))?
     // Another server of the cluster may have one of that name.
     claim_own("volume", name)?
+    claim_own("volume-name-taken", std.text.lower(name))?
     note_volume_id(name, id)?
     made = true
 }
@@ -127,7 +145,7 @@ fn local_volumes() -> Vec<str> needs { Stay } {
 /// NAME:/PLACE, or NAME:/PLACE:ro, as the folder it is.
 pub fn volume_share(text: str) -> Share needs { Stay } fails { Refused, std.sys.IoError } {
     let s = share_of(if text.ends_with(":ro") { text[0..text.len() - 3].clone() } else { "$text:rw" }) ?? fail Refused { why: "write --volume as NAME:/PLACE, or NAME:/PLACE:ro; not $text" }
-    let name = s.folder.clone()
+    let name = volume_named(s.folder) ?? s.folder.clone()
     s.folder = full(volume_dir(name)?)?
     s.volume = name
     s
@@ -141,7 +159,10 @@ pub fn volume_mount(share: Share) -> Option<RemoteMount> needs { std.sys.Env } {
 }
 
 /// A volume that a machine has, running or paused, stays.
-pub fn remove_volume(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
+pub fn remove_volume(asked: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let name = volume_named(asked) ?? asked.clone()
+    let record = ""
+    for k in volumes_here() { if k.name == name { record = k.record.clone() } }
     let dir = volume_dir(name)?
     for l in listed() {
         if l.state == "snapshot" { continue }
@@ -161,7 +182,8 @@ pub fn remove_volume(name: str) needs { Stay } fails { Refused, std.sys.IoError 
     }
     std.sys.Fs.remove_tree(dir)?
     // None for a volume made before volumes had IDs.
-    let _ = try std.sys.Fs.remove_tree(record_of(name))
+    if !record.is_empty() { let _ = try std.sys.Fs.remove_tree(record) }
     forget_volume_id(name)?
     drop_own("volume", name)?
+    drop_own("volume-name-taken", std.text.lower(name))?
 }
