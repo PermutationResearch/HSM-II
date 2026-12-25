@@ -1270,7 +1270,10 @@ cannot set any of these.
 
 A confirm or prompt stays open until the model answers it. `run` runs a script
 that drives the tab with the same actions; it has `page` with puppeteer's common
-names (not `setRequestInterception`: use `route`) and `tab.frame(selector)`. Settings that last from call to call
+names (not `setRequestInterception`: use `route`) and `tab.frame(selector)`. With
+`act.enabled` on and a judge named as `models.judge`, the browser also has `act`
+(say what you mean, such as the save button) and `expect` (a claim to check), and
+the desktop `act_on` and `expect`. Settings that last from call to call
 (screen and device emulation, user agent, init scripts, routes, allowed hosts,
 the request log and HAR, console, downloads, traces and recordings) are held by
 the program that runs beside the browser. In a browser you started yourself they

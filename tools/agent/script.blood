@@ -53,6 +53,7 @@ keyboard:{type:text=>call('type',{text}),press:key=>call('press',{key}),down:key
 mouse:{move:(x,y)=>{mouse={x,y};return call('mouse_move',{x,y})},click:(x,y,o)=>call('click_at',at(x,y,o)),down:o=>call('mouse_down',at(mouse.x,mouse.y,o)),up:o=>call('mouse_up',at(mouse.x,mouse.y,o)),wheel:(o={})=>call('wheel',{x:mouse.x,y:mouse.y,dx:Math.round(o.deltaX??0),dy:Math.round(o.deltaY??0)})},
 };
 own.page=page;
+own.act=(text,o={})=>call('act',{...o,text});own.expect=text=>call('expect',{text});
 // A frame takes the tab's actions, and runs script of its own.
 own.frame=selector=>new Proxy({page:()=>page,evaluate:(f,...args)=>call('evaluate',{script:`(async()=>JSON.stringify([await(${source(f,args)})]))()`,frame:selector}).then(s=>JSON.parse(s)[0]??undefined)},{get:(kept,name)=>name in kept?kept[name]:name==='then'?undefined:(args={})=>call(String(name),{...args,frame:selector})});
 return page};
