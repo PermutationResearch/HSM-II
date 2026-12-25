@@ -38,10 +38,10 @@ pub fn reprinted(name: str, cols: u64) -> str needs { Machine } {
             for j in from..std.num.min(to, messages.len()) {
                 let m = std.json.Value.parse(messages[j]) ?? continue
                 if text_at(m, "role") != "assistant" { continue }
-                let calls = parts_of(dig(m, ["tool_calls"]))
-                if calls.is_empty() { continue }
+                let made = parts_of(dig(m, ["tool_calls"]))
+                if made.is_empty() { continue }
                 out.push(repainted(text_at(m, "content"), cols))
-                for c in calls { out.push(call_row(text_at(dig(c, ["function"]), "name"), text_at(dig(c, ["function"]), "arguments"))) }
+                for c in made { out.push(call_row(text_at(dig(c, ["function"]), "name"), text_at(dig(c, ["function"]), "arguments"))) }
                 called = true
             }
         }

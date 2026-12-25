@@ -871,7 +871,7 @@ is written down on this computer by `whisper-cli`, and read by `say` or
 | `voice`, `speed`, `language`          | Whose voice, how fast (1 is usual), and the language spoken, `auto` if not set                                                                 |
 | `hold`                                | On: holding the space bar dictates. Off if not set                                                                                             |
 | `submit`                              | When a dictation is sent: `never` (default), `release`, `release-complete` if it ends as a sentence, `say-submit` if its last word is "submit" |
-| `aloud`                               | On: every answer is read aloud                                                                                                                 |
+| `aloud`                               | On: every answer is read aloud, a sentence at a time as it arrives (at its end for `speech.mode: yield` and `speech.enhanced`)                 |
 | `live`, `live_voice`, `live_listener` | The model of `/live`, `openai/gpt-realtime` if not set, its voice, and what writes down your words                                             |
 | `live_minutes`, `live_rules`          | It ends after 10 minutes without a word, 0 for never; more it should know                                                                      |
 | `headphones`                          | On: you can speak over the voice. Without them it does not listen while it talks, as it would hear itself                                      |
@@ -1036,6 +1036,9 @@ A project says what of the packs holds there in `.agent/plugin-overrides.json`
 `features` and `settings` say by package name what is on and set there, before
 what `agent pack features` and `agent pack config` keep:
 `{"disabled":["other"],"features":{"omp-shout":["loud"]},"settings":{"omp-shout":{"times":3}}}`.
+A project's file leaves packs out without asking. What it turns on or sets
+counts once you have said yes to it in a chat, and you are asked again when it
+changes; where nobody can be asked it does not count, unlike omp.
 omp names these three things the file can do and does not publish its shape, so
 the keys are our reading.
 
@@ -2038,8 +2041,8 @@ helpers, `-m` the model, or say what to fix).
 
 `compress` asks a model to rewrite a file densely and then what the draft lost;
 a draft that still lacks something replaces nothing. `render` draws a chat, the
-latest if none is named, as it stands in a terminal: the questions and answers,
-without the calls between them. `find --no-judge` asks nobody and so finds
+latest if none is named, as it stands in a terminal: the questions, a line for
+each tool call, and the answers (the calls of a talk since summed up are gone). `find --no-judge` asks nobody and so finds
 nothing, as omp does; `--no-spotlight` changes nothing.
 
 `agent read omp://` lists the parts of this manual, `omp://NAME` shows one (a

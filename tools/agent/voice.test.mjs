@@ -527,6 +527,42 @@ test("speech.mode says which of a turn's messages are read aloud", async (t) => 
   }
 });
 
+test("speech is read as it streams, a sentence at a time, before the turn is over", async (t) => {
+  const l = await sound(t, { say: 'cat "$TEXT_FILE" >> "$OUT"; echo >> "$OUT"', aloud: true }, [
+    { say: "Here is the first.", calls: [["bash", { command: "sleep 8" }]] },
+    { say: "```\nsecret code\n```\nThen the second." },
+  ]);
+  const s = await typing(t, l, ...chat(l));
+  await s.see(/›/);
+  s.type("go\r");
+  const heard = () => (existsSync(l.played) ? readFileSync(l.played, "utf8") : "");
+  await until(() => heard().includes("Here is the first."), "the first sentence aloud");
+  assert.equal(l.asked.length, 1, "it was read while the turn's command still ran");
+  await until(() => heard().includes("Then the second."), "the rest aloud");
+  assert.equal(heard().match(/first/g).length, 1, heard());
+  assert.doesNotMatch(heard(), /secret/);
+});
+
+test("speech.mode yield and speech.enhanced go out a sentence at a time", async (t) => {
+  const l = await sound(t, { say: 'echo "[$(cat "$TEXT_FILE")]" >> "$OUT"', aloud: true }, [
+    { say: "Not this.", calls: [["bash", { command: "true" }]] },
+    { say: "One here. Two here." },
+    { say: "First said." },
+    { say: "Second said." },
+  ]);
+  const file = join(l.root, "config", "config.json");
+  const set = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...set, speech: { mode: "yield", enhanced: true } }));
+  const s = await typing(t, l, ...chat(l));
+  await s.see(/›/);
+  s.type("go\r");
+  const heard = () => (existsSync(l.played) ? readFileSync(l.played, "utf8") : "");
+  await until(() => heard().includes("[Second said.]"), "both sentences aloud");
+  assert.equal(heard(), "[First said.]\n[Second said.]\n");
+  assert.match(l.asked[2].body.messages.at(-1).content, /spoken prose[^]*One here\./);
+  assert.match(l.asked[3].body.messages.at(-1).content, /Two here\./);
+});
+
 test("agent say speaks as tts.localVoice and tts.localSpeed say, the speed kept within bounds", async (t) => {
   const l = await sound(t, { say: 'echo "$VOICE $SPEED" > "$OUT"' });
   const file = join(l.root, "config", "config.json");
