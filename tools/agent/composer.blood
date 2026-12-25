@@ -5,7 +5,7 @@ namespace agent
 
 /// The shapes there are of our own, by omp's names. omp's exact chrome is only
 /// in its source: these are our drawing of each name.
-priv const SHAPES: [str; 8] = ["box", "band", "claude", "pi", "borderless", "rule", "field", "rail"]
+pub const SHAPES: [str; 8] = ["box", "band", "claude", "pi", "borderless", "rule", "field", "rail"]
 
 /// The rows as they are to be drawn, and whether the status line is in them.
 pub struct Framed { pub rows: Rows, pub holds_status: bool }

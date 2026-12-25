@@ -99,9 +99,11 @@ chat that is resumed starts counting anew.
   of your home folder. `/NAME` works by one of them.
 - Your own commands: `.agent/commands/greet.md` or `.claude/commands/greet.md`
   is `/greet`, with `$1` and `$ARGUMENTS` filled in.
-- `SYSTEM.md` in `~/.config/agent` replaces our instructions, and
-  `APPEND_SYSTEM.md` adds to them. `{root}`, `{folder}`, `{system}` and `{home}`
-  are filled in. `agent rules` prints what a chat here would start with.
+- `SYSTEM.md` in the project's `.agent` or in `~/.config/agent` replaces our
+  instructions, and `APPEND_SYSTEM.md` adds to them. `{root}`, `{folder}`,
+  `{system}` and `{home}` are filled in. A `SYSTEM_TEMPLATE.md` in the same
+  places does the same, filled as a [template](#system-prompt-templates).
+  `agent rules` prints what a chat here would start with.
 
 `agent skill add FOLDER-OR-GIT-ADDRESS [NAME]` copies skills into yours. With
 `chat.manage_skills` the model may write some itself, and change only those.
@@ -525,6 +527,7 @@ The tools have the settings of omp, under its names, such as
 ### Everyday commands
 
     agent setup                          what is installed, what is missing
+    agent setup python|speech [-c]       what that needs; speech fetches the model that listens
     agent update [FOLDER]                pulls the source and builds it in place
     agent completions zsh                for your shell
     agent schedule add news --say "What changed?" --at 07:30     or --every 60
@@ -581,7 +584,8 @@ They were tried against stand-ins that check the signature, not the real clouds.
     agent login claude|codex|omp     sign in with a plan, through that program, which keeps
                                      the login; also `vertex` and `bedrock`, `/login` in a
                                      chat, and `agent logout`
-    agent login                      who is signed in, and which keys there are
+    agent login                      who is signed in, and which keys there are; at a
+                                     terminal one may then be picked
     agent key add anthropic [NAME]   store a key in the login keychain; NAME adds one more,
                                      used when the first is used up
     agent stats [--days 7] [--json]  what was used, by model and day
@@ -1194,8 +1198,7 @@ omp's `grep`, `generate_image` and `tts`. `config list` and `config get` take
 XDG data, state and cache homes.
 For one run: `--config FILE` (YAML or JSON settings over yours), `--api-key` (only for
 the provider named), `--service-tier`, `--prompt-cache-key`,
-`--system-prompt`, `--system-prompt-template` (`{root}`, `{folder}`, `{system}`,
-`{home}`), `--append-system-prompt`, `--no-tools`, `--tools`, `--no-lsp`,
+`--system-prompt`, `--system-prompt-template FILE`, `--append-system-prompt`, `--no-tools`, `--tools`, `--no-lsp`,
 `--skills`, `--skill`, `--no-skills`, `--no-context-files`, `--no-rules`,
 `--no-memory`, `--no-title`, `--only-mcp`, `--models`, `--smol`, `--slow`,
 `--plan`, `--print-thoughts`, `--hide-thinking`, `--offline` (no web and no look
@@ -1206,28 +1209,58 @@ they change.
 many, by their ends). `agent render-system` prints what a new chat here sends
 first, with `--no-project`, `--no-skills`, `--no-rules`, `--tool NAME` or
 `--tool-prompts`. `agent auth export FILE` and `auth import FILE` carry the
-stored keys to another computer. The file holds the keys as they are and only
-you can read it; `auth export -` hands them to another program, and the screen
-shows them only with `--show`. In a chat,
+stored keys and the MCP sign-ins to another computer. The file holds them as
+they are and only you can read it; `auth export -` hands them to another program,
+and the screen shows them only with `--show`. Where `auth.encrypt` seals the
+file store, `agent auth key` prints the master key and `auth key NEW` (or `-`)
+seals everything again under another; a Mac's keychain has no key of ours. In a chat,
 `/name`, `/reload`, `/sitrep [what]` and `/ultrafast`; a command file of your own
 with `side: true` is asked beside the talk.
 
+## System prompt templates
+
+`--system-prompt-template FILE`, `SYSTEM_TEMPLATE.md` and
+`systemPromptTemplates` (file by part of a model's name, the longest first) start
+the system prompt from a template in omp's language: `{{ value }}`,
+`{% if %}/{% elif %}/{% else %}`, `{% for x in xs if test sep ", " %}`,
+`{% set %}`, `{% raw %}`, `{# comment #}`, `{% slot name %}`, `??`, and the
+filters `join`, `length`, `default`, `tojson`, `plural`, `wrap`, `trim`,
+`yield_schema`, `format` and `indent`. A missing value renders as nothing; an
+unknown tag or filter is an error that names the line. A template sees only what
+it is given (`tools`, `toolRefs`, `mountedCommands`, `toolCommandDocs`, `skills`,
+`eagerTasks`, `eagerTasksAlways`, `subagent`, `cwd`, `model`, `environment`): it
+reads no file and runs nothing.
+
+The file named by the flag must be there and be right, and excludes
+`--system-prompt`. A found template that is wrong is left aside with a word.
+`--system-prompt` wins over `SYSTEM.md`; a project's files win over yours.
+
+Not as in omp: `rules`, `alwaysApplyRules`, `internalUrls`, `toolInventory` and
+`contextFiles` are empty here, the names of MCP tools are not in `tools`, and
+`format` hands its value on unchanged.
+
 ## The gallery
 
-`agent gallery [-t NAME] [-s STATE] [-w N] [-e] [--plain]` draws the card of a
-tool call in each of its states, with made-up input and the chat's own drawing.
+`agent gallery` draws, with made-up input and the chat's own code, the card of
+every tool a chat in this folder is offered in each of its states, the line one
+types in in each of its shapes, and every segment of the status line.
+`--surface tool|composer|segment` (repeatable), `-t NAME`, `--composer NAME` and
+`--segment NAME` draw a part; `-s STATE`, `-w N`, `-e` and `--plain` are omp's.
 `--screenshot [-o FILE]` takes a picture of it with
-[VHS](https://github.com/charmbracelet/vhs), which must be on the PATH. omp's
-gallery also shows composer shapes and status-line segments; this one does not.
+[VHS](https://github.com/charmbracelet/vhs), which must be on the PATH. The
+drawings are ours, not omp's: omp has more segments and more states for some.
 
 ## Counting tokens
 
-`agent toks FILE-OR-TEXT… [--json]` counts offline, as omp's `toks` does.
-`agent toks --fetch all` downloads the two vocabularies it knows, `o200k_base` and
-`cl100k_base`, from OpenAI's public address into the settings folder. omp also
-counts Claude's, Gemini's and jev's, which their makers do not publish, and Qwen's,
-DeepSeek's, Kimi's, GLM's, MiniMax's, Llama's and Gemma's, which we do not read
-yet. The counts have not been compared with the real vocabularies.
+`agent toks FILE-OR-TEXT… [--vocab FILE] [--json]` counts offline, as omp's
+`toks` does. `agent toks --fetch NAME` downloads a vocabulary into the settings
+folder, after a yes: `o200k_base` and `cl100k_base` from OpenAI, `qwen3`,
+`deepseek-v3`, `kimi-k2`, `glm5` and `minimax` from their makers' pages on
+Hugging Face (3 to 20 MB). Llama and Gemma are given only to who has an account:
+put the `tokenizer.json` at `vocab/llama4.json` or `vocab/gemma3.json` in the
+settings folder, or name any with `--vocab`. Claude's, Gemini's and jev's are not
+published, so they are not counted. A text is not Unicode-composed (NFC) first,
+and the way marked for Llama and Gemma has only been tried on made-up files.
 
 ## The Git screen
 

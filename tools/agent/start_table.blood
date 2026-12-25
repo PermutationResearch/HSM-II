@@ -11,7 +11,7 @@ namespace agent
 /// `list:PART.KEY`, or `drop`.
 pub struct StartFlag { pub on: str, pub flag: str, pub short: str = "", pub value: str = "", pub help: str, pub act: str = "" }
 
-const START_FLAGS: [StartFlag; 117] = [
+const START_FLAGS: [StartFlag; 122] = [
     StartFlag { on: "chat ask run render-system", flag: "--print", short: "-p", value: "", help: "Ask the last word, print the answer and leave", act: "" },
     StartFlag { on: "chat ask run render-system", flag: "--continue", short: "-c", value: "", help: "Go on with the latest chat", act: "as:--resume=last" },
     StartFlag { on: "chat ask run render-system", flag: "--resume", short: "-r", value: "[ID]", help: "Go on with a chat; with none named, ask which", act: "as:--resume" },
@@ -41,7 +41,7 @@ const START_FLAGS: [StartFlag; 117] = [
     StartFlag { on: "chat ask run render-system", flag: "--only-mcp", short: "", value: "NAMES", help: "Offer only these MCP servers", act: "list:mcp.only" },
     StartFlag { on: "chat ask run render-system", flag: "--models", short: "", value: "NAMES", help: "What /model next goes round", act: "list:chat.cycle" },
     StartFlag { on: "chat ask run render-system", flag: "--append-system-prompt", short: "", value: "TEXT|FILE", help: "Add to the system prompt", act: "list:prompt.append" },
-    StartFlag { on: "chat ask run render-system", flag: "--system-prompt-template", short: "", value: "TEXT|FILE", help: "Replace the system prompt's template", act: "value:prompt.template" },
+    StartFlag { on: "chat ask run render-system", flag: "--system-prompt-template", short: "", value: "FILE", help: "Start the system prompt from this template", act: "value:prompt.template" },
     StartFlag { on: "chat ask run render-system", flag: "--smol", short: "", value: "MODEL", help: "The model for small work", act: "value:modelRoles.smol" },
     StartFlag { on: "chat ask run render-system", flag: "--slow", short: "", value: "MODEL", help: "The model for hard work", act: "value:modelRoles.slow" },
     StartFlag { on: "chat ask run render-system", flag: "--plan", short: "", value: "MODEL", help: "The model that plans", act: "value:modelRoles.plan" },
@@ -102,8 +102,13 @@ const START_FLAGS: [StartFlag; 117] = [
     StartFlag { on: "ssh", flag: "--compat", short: "", value: "", help: "For a Windows host: changes nothing", act: "" },
     StartFlag { on: "run", flag: "--approve", short: "", value: "MODE", help: "What another maker's program may change: never, changes or always", act: "" },
     StartFlag { on: "toks", flag: "--json", short: "", value: "", help: "Print JSON", act: "" },
-    StartFlag { on: "toks", flag: "--fetch", short: "", value: "NAME", help: "Download a vocabulary: o200k_base, cl100k_base or all", act: "" },
-    StartFlag { on: "gallery", flag: "--surface", short: "", value: "NAME", help: "tool", act: "" },
+    StartFlag { on: "toks", flag: "--fetch", short: "", value: "NAME", help: "Download a vocabulary after a yes: o200k_base, cl100k_base, qwen3, deepseek-v3, kimi-k2, glm5, minimax or all", act: "" },
+    StartFlag { on: "toks", flag: "--vocab", short: "", value: "FILE", help: "Count with a tokenizer.json or .tiktoken file of yours too", act: "" },
+    StartFlag { on: "setup", flag: "--check", short: "-c", value: "", help: "Only say whether it is there", act: "" },
+    StartFlag { on: "setup", flag: "--json", short: "", value: "", help: "As JSON", act: "" },
+    StartFlag { on: "gallery", flag: "--surface", short: "", value: "NAME", help: "tool, composer or segment; all without it", act: "" },
+    StartFlag { on: "gallery", flag: "--composer", short: "", value: "NAME", help: "One composer shape alone", act: "" },
+    StartFlag { on: "gallery", flag: "--segment", short: "", value: "NAME", help: "One segment of the status line alone", act: "" },
     StartFlag { on: "gallery", flag: "--tool", short: "-t", value: "NAME", help: "One tool alone", act: "" },
     StartFlag { on: "gallery", flag: "--state", short: "-s", value: "STATE", help: "streaming, progress, success or error", act: "" },
     StartFlag { on: "gallery", flag: "--width", short: "-w", value: "N", help: "Columns to cut to", act: "" },

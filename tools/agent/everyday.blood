@@ -122,8 +122,29 @@ pub fn on_path(name: str) -> str needs { std.sys.Fs, std.sys.Env } {
     ""
 }
 
+/// The words after `setup`: the component, `--check` and `--json`. They are
+/// read here, since the parser has no room for more fields.
+pub fn setup_asked(words: [str]) -> Option<(str, bool, bool)> fails { Failed } {
+    if words.len() < 2 || words[0] != "setup" { return .None }
+    let component: str = ""
+    let check = false
+    let json = false
+    for k in 1..words.len() {
+        let w = words[k].clone()
+        if w == "--help" || w == "-h" { return .None }
+        if w == "-c" || w == "--check" { check = true } else if w == "--json" { json = true } else if !w.starts_with("-") && component.is_empty() { component = w } else { fail Failed { why: "it is agent setup [python|speech] [-c] [--json], not $w" } }
+    }
+    .Some((component, check, json))
+}
+
 /// `agent setup`: what is here, what is missing, and what that costs.
-pub fn setup() -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn setup(component: str, check: bool, json: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    match component {
+        "" => {},
+        "python" => return setup_python(json)?,
+        "speech" => return setup_speech(check, json)?,
+        _ => fail Failed { why: "Unknown component: $component. Valid components: python, speech" },
+    }
     let needed: Vec<(str, str, bool)> = [("git", "everything", true), ("curl", "asking servers", true), ("checkout", "`run`, `issue` and helpers that change files", false), ("code-index", "code_search and code_grep", false), ("gh", "GitHub", false), ("fcb", "better text from web pages", false), ("less", "reading long answers", false), ("sqlite3", "databases", false)]
     if std.os.linux() { for x in [("bwrap", "the limits on commands", true), ("pdftotext", "PDF files", false), ("magick", "pictures", false), ("soffice", "old Office files", false)] { needed.push((x.0.clone(), x.1.clone(), x.2)) } }
     let bad = false
@@ -142,6 +163,35 @@ pub fn setup() -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.Io
     let set = settings(std.sys.Fs.resolve(".")?, "")?
     std.sys.Stdio.write_out("\na chat uses ${set.word("", "chat", "engine", "local")} ${set.word("", "chat", "model", "deepseek-flash")}; `agent config chat.model NAME` changes it, and `agent models` lists them\n")?
     if bad { 1 } else { 0 }
+}
+
+/// `agent setup python`: cells run on the computer's own Python, so there is
+/// nothing of ours to install; it is only looked for.
+priv fn setup_python(json: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let named = settings(std.sys.Fs.resolve(".")?, "")?.word("", "python", "interpreter", "")
+    let at = on_path(if named.is_empty() { "python3" } else { named.clone() })
+    let found = !at.is_empty()
+    std.sys.Stdio.write_out(if json { "{\"available\":$found,\"pythonPath\":${std.json.encode(at)},\"usingManagedEnv\":false}\n" } else if found { "Python: $at\n\n✓ Python execution is ready\n" } else { "✗ Python not found: install python3, or set python.interpreter\n" })?
+    if found { 0 } else { 1 }
+}
+
+/// `agent setup speech`: whether something listens and something speaks.
+/// Without `--check` the model that listens is fetched when it is what misses.
+priv fn setup_speech(check: bool, json: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let set = settings(std.sys.Fs.resolve(".")?, "")?
+    if !check && !hearing(set).0 && std.sys.which("whisper-cli", .AllowScripts) is .Some(_) {
+        let word = set.word("", "voice", "listener", "")
+        let _ = voice_setup("get", if word.starts_with("whisper/") { word.clone() } else { "base" })?
+    }
+    let parts = [("Speech-to-Text", hearing(set)), ("Text-to-Speech", speaking(set))]
+    let missing = !parts[0].1.0 || !parts[1].1.0
+    if json {
+        std.sys.Stdio.write_out("{${std.text.join(["\"${p.0} model\":{\"ready\":${p.1.0},\"status\":${std.json.encode(p.1.1)}}" for p in parts], ",")}}\n")?
+    } else {
+        std.sys.Stdio.write_out("Speech dependencies:\n")?
+        for p in parts { std.sys.Stdio.write_out("  [${if p.1.0 { "ok" } else { "missing" }}] ${p.0} model: ${p.1.1}\n")? }
+    }
+    if missing { 1 } else { 0 }
 }
 
 /// `agent update`: the newest source, built, in place of this program.

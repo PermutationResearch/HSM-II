@@ -4,16 +4,17 @@ namespace agent
 // descriptions in the prompt, rules of our own and judged ones, `/btw` for what
 // is typed during work, and keeping side work at the chat's provider.
 
-/// `systemPromptTemplates`: the file of the first entry whose key is part of
-/// the model's name, in place of our words.
+/// `systemPromptTemplates`: the file of the entry whose key is part of the
+/// model's name.
 pub fn template_for(set: Settings, k: Knows, model: str) -> str needs { std.sys.Fs, std.sys.Env } {
     let all = set.value("", "systemPromptTemplates") ?? return ""
-    for part in names_in(all) {
-        if !model.contains(part) { continue }
-        let named = text_at(all, part)
-        let path = if named.starts_with("~/") { std.path.join(std.sys.Env.var("HOME") ?? "/", named[2..named.len()].clone()) } else if named.starts_with("/") { named } else { std.path.join(k.root, named) }
-        if file_text(path) is .Some(text) { return text.clone() }
-    }
+    // The longest key that the model's name holds, whatever its case.
+    let best: str = ""
+    for part in names_in(all) { if part.len() > best.len() && std.text.lower(model).contains(std.text.lower(part)) { best = part.clone() } }
+    if best.is_empty() { return "" }
+    let named = text_at(all, best)
+    let path = if named.starts_with("~/") { std.path.join(std.sys.Env.var("HOME") ?? "/", named[2..named.len()].clone()) } else if named.starts_with("/") { named } else { std.path.join(k.root, named) }
+    if file_text(path) is .Some(text) { return text.clone() }
     ""
 }
 
