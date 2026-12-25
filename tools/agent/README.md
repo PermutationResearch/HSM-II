@@ -184,6 +184,12 @@ limit of a helper: limits on time and money stay.
 | Helpers' own checkouts | off        | on for writers   |
 | Memory                 | off        | plain memory on  |
 | Cache warming          | while idle | off              |
+| A tab inside cmux      | in cmux    | our Chrome       |
+
+Of the desktop and browser settings these stay ours even so: pictures are at
+most 1280x896 (omp 3840x2400, which it then makes smaller for Claude), and
+`browser.webkit` is off, since omp's WebKit is its own engine and ours is the
+system's, which does less than Chrome.
 
 ### Helpers (`task`)
 
