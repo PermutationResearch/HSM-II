@@ -1881,18 +1881,28 @@ test("a model down to the reserve of its limits gives way, as usage_reserve_poli
   }
 });
 
-test("OpenRouter is asked what is left of a key", async (t) => {
-  const steps = [{ say: "one" }];
-  steps.key = { data: { limit: 10, limit_remaining: 0.5 } };
-  const l = await lab(t, steps);
-  const providers = { openrouter: { url: l.url, key_env: "AGENT_API_KEY" } };
-  const retry = {
-    usage_aware_fallback: true,
-    fallback_chains: { "openrouter/a": ["openrouter/b"] },
-  };
-  put(l.root, { "config/config.json": JSON.stringify({ providers, retry }) });
-  await l.pipe("a\n", "--model", "openrouter/a");
-  assert.equal(l.asked[0].body.model, "b");
+test("OpenRouter is asked what is left of a key, unless usage.refreshInterval is off", async (t) => {
+  const own = (account) => ({ accountPolicies: [{ account, reservePct: 2 }] });
+  for (const [refreshInterval, auth, model] of [
+    [undefined, {}, "b"],
+    ["off", {}, "a"],
+    // 5% is left: a reserve of 2 for this provider keeps the key in use.
+    [undefined, own({ provider: "openrouter" }), "a"],
+    [undefined, own({ provider: "openrouter", accountId: "nobody" }), "b"],
+  ]) {
+    const steps = [{ say: "one" }];
+    steps.key = { data: { limit: 10, limit_remaining: 0.5 } };
+    const l = await lab(t, steps);
+    const providers = { openrouter: { url: l.url, key_env: "AGENT_API_KEY" } };
+    const retry = {
+      usage_aware_fallback: true,
+      fallback_chains: { "openrouter/a": ["openrouter/b"] },
+    };
+    const config = { providers, retry, auth, usage: { refreshInterval } };
+    put(l.root, { "config/config.json": JSON.stringify(config) });
+    await l.pipe("a\n", "--model", "openrouter/a");
+    assert.equal(l.asked[0].body.model, model);
+  }
 });
 
 test("with speculative_launch a helper that only looks starts while its call still comes", async (t) => {
