@@ -411,3 +411,26 @@ test("omp's own values of confirmExit, confirmClear and doubleEscapeAction are t
   );
   assert.doesNotMatch(out, /input\.confirm|doubleEscapeAction is/);
 });
+
+test("symbolPreset ascii also holds on a full screen, for the box and for a question", async (t) => {
+  const l = await lab(t, [{ calls: [["bash", { command: "touch made" }]] }, { say: "done ok" }]);
+  mkdirSync(join(l.root, "config"), { recursive: true });
+  writeFileSync(
+    join(l.root, "config", "config.json"),
+    JSON.stringify({
+      chat: { symbolPreset: "ascii" },
+      composer: { shape: "box" },
+      tui: { screen: "fullscreen" },
+      tools: { approvalMode: "always-ask" },
+    }),
+  );
+  const r = await l.type([
+    ["+-", "go\r"],
+    ["y yes", "n\r", 0.5],
+    ["done ok", "\x04", 1],
+    ["", "\x04", 0.5],
+  ]);
+  assert.match(r.out, /\+-/);
+  assert.match(r.out, /y yes - a always this/);
+  assert.doesNotMatch(r.out, /[╭╮╰╯│─┃›●⎿]/);
+});

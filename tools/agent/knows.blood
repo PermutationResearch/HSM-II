@@ -438,6 +438,14 @@ priv fn Settings.stored(s: Settings, part: str, key: str) -> Option<std.json.Val
     match setting_in(preset, part, key) { .Some(v) => .Some(v.clone()), .None => .None }
 }
 
+/// The same settings with one more thing held for as long as this run lasts.
+pub fn Settings.held(s: Settings, part: str, key: str, value: str) -> Settings {
+    let had = s.run.get_view(part) ?? std.json.Value.Null
+    let held: str = set_at(if had.is_object() { had.encode() } else { "{}" }, key, std.json.encode(value))
+    let all: str = set_at(if s.run.is_object() { s.run.encode() } else { "{}" }, part, held)
+    Settings { run: std.json.Value.parse(all) ?? s.run.clone(), ..s.clone() }
+}
+
 /// What this run's flags say of it, and nothing else.
 pub fn Settings.for_run(s: Settings, part: str, key: str) -> Option<std.json.Value> { setting_in(s.run, part, key) }
 

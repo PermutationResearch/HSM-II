@@ -163,8 +163,12 @@ pub struct Typing { n: u64, text: str, at: u64 }
 pub struct Helped { pub n: u64, pub ghost: str = "", pub by: str = "", pub wrong: Vec<Vec<str>> = [] }
 
 /// How words are proposed: `own` by what the person wrote before, `mac` by
-/// macOS, `model` by a small model, `auto` by the first two.
-priv fn word_way(set: Settings) -> str { let w = set.word("", "chat", "words", "auto"); if one_of(["off", "auto", "own", "mac", "model"], w) { w } else { "auto" } }
+/// macOS, `model` by a small model, `auto` by the first two. omp calls them
+/// `ngram`, `apple` and `smollm`.
+priv fn word_way(set: Settings) -> str {
+    let w: str = match set.word("", "chat", "words", "auto") { "ngram" => "own", "apple" => "mac", "smollm" => "model", x => x.clone() }
+    if one_of(["off", "auto", "own", "mac", "model"], w) { w } else { "auto" }
+}
 
 /// The next words by a small model.
 priv fn word_by_model(set: Settings, text: str) -> str needs { Machine } fails { Failed } {

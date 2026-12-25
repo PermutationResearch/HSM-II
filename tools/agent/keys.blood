@@ -131,7 +131,8 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let state: str = std.text.replace(status, VIM_SEGMENT, mode_word)
         // The frame takes the chat's colour, and Vim's mode over it.
         let tint: str = if line.vim && line.normal { if line.v.anchor.is_none() { "\u{1b}[33m" } else { "\u{1b}[35m" } } else { help.accent.clone() }
-        let around = if shape_of_extension(shape) && Addons.on() { framed_by_extension(desk, shape, text, cols, state) } else { framed(shape, text, cols, state, help.ime_safe, tint) }
+        let ascii = Addons.noted("ascii") == "on"
+        let around = if shape_of_extension(shape) && Addons.on() { framed_by_extension(desk, shape, text, cols, state) } else { framed(shape, text, cols, state, help.ime_safe, tint, ascii) }
         let r = around.rows.clone()
         let shown_status: str = if around.holds_status { "" } else { state }
         // Only what fits; the part with the cursor when not all of it does.
@@ -140,12 +141,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let last = std.num.min(r.rows.len(), first + most)
         let back: str = if up > 0 { "\u{1b}[${up}A" } else { "" }
         let seen: Vec<str> = []
-        let ascii = Addons.noted("ascii") == "on"
-        for k in first..last {
-            // The mark before the text, not the text.
-            let row = r.rows[k].clone()
-            seen.push(if ascii && (row.starts_with("› ") || row.starts_with("❯ ")) { "> ${row["› ".len()..row.len()]}" } else { row })
-        }
+        for k in first..last { seen.push(r.rows[k].clone()) }
         let out: str = "\r$back\u{1b}[J${std.text.join(seen, "\r\n")}"
         let foot = "${if line.note.is_empty() { "" } else { "${line.note}\n" }}${if spoken.note.is_empty() { "" } else { "${spoken.note}\n" }}${if voiced.is_empty() { "" } else { "$voiced\n" }}$shown_status${if file_text(std.path.join(desk, "viewers")) is .Some(n) { " · ● LIVE $n" } else { "" }}"
         // Behind and below the text, unless it is on its way.
@@ -190,7 +186,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         // A question's text box starts as the prompt does.
         Addons.note("dialog_vim", if !line.vim { "" } else if help.starts_normal { "normal" } else { "insert" })
         // What is left of the prompt once it is done with.
-        let done: str = if !line.full.on { "$out\r\n" } else if asked is .Nothing || asked is .Complete || asked is .Drop || asked is .Quit { "" } else { line.full.note_down("$BLUE› $OFF${line.text}\n"); line.full.follow(cols, high) }
+        let done: str = if !line.full.on { "$out\r\n" } else if asked is .Nothing || asked is .Complete || asked is .Drop || asked is .Quit { "" } else { line.full.note_down("$BLUE${if ascii { ">" } else { "›" }} $OFF${line.text}\n"); line.full.follow(cols, high) }
         match asked {
             .Send => { std.sys.Stdio.write_out(done)?; let text = line.text.clone(); line.next(); if !nexts.is_empty() && !text.is_empty() { note_prediction(nexts, text) }; return .Text { text } },
             .Quit => { if line.may_quit(std.sys.Clock.wall().ns) { std.sys.Stdio.write_out(done)?; return .End }; asked = .Nothing; continue },

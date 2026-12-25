@@ -107,7 +107,7 @@ test("a small model may go on with the text, and predict shows every way", async
   t.after(() => server.close());
   const url = `http://127.0.0.1:${server.address().port}/v1`;
   const l = await lab(t, []);
-  set(l, { words: "model" }, { providers: { ollama: { url } } });
+  set(l, { words: "smollm" }, { providers: { ollama: { url } } });
   const s = await typing(t, l, ...chat(l));
   await s.see(/›/);
   s.type("the quick brown");
