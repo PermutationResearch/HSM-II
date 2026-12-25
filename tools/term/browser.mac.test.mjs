@@ -322,3 +322,50 @@ test("browser panes with the real view", { skip, timeout: 400_000 }, async (t) =
     await until(() => ok("browser", "ls") === "" || "listed", "it to leave the list");
   });
 });
+
+test(
+  "Option as Alt and the Mac editing keys reach the program",
+  { skip, timeout: 120_000 },
+  async (t) => {
+    const root = mkdtempSync(path.join(process.env.BT_TEST_TMP ?? "/tmp", "bk-"));
+    const env = {
+      HOME: root,
+      PATH: process.env.PATH,
+      SHELL: "/bin/sh",
+      PWD: root,
+      XDG_CONFIG_HOME: path.join(root, "config"),
+      HSM_TERM_DIR: path.join(root, "state"),
+      HSM_KEEP_DIR: path.join(root, "keep"),
+    };
+    const app = spawn(BTERM, ["--headless"], { env, cwd: root, stdio: "ignore" });
+    const ctl = (...words) =>
+      spawnSync(BTERM, ["ctl", ...words], { env, cwd: root, encoding: "utf8", timeout: 45_000 });
+    t.after(async () => {
+      ctl("quit");
+      await sleep(2000);
+      app.kill("SIGKILL");
+      if (existsSync(env.HSM_KEEP_DIR))
+        for (const k of JSON.parse(
+          execFileSync(KEEP, ["list", "--json"], { env, encoding: "utf8" }),
+        ))
+          spawnSync(KEEP, ["end", k.name], { env });
+      rmSync(root, { recursive: true, force: true });
+    });
+    const shown = (word) => () => {
+      const said = ctl("view", "1.1").stdout;
+      return said.includes(word) || said;
+    };
+    await until(shown("$"), "a prompt");
+    assert.equal(ctl("set", "option_as_alt", "true").status, 0);
+    // The bytes each key sends, as the program reads them.
+    ctl(
+      "type",
+      "1.1",
+      "clear; stty raw -echo; echo rea''dy; dd bs=1 count=5 2>/dev/null | od -An -tx1; stty sane",
+      "--enter",
+    );
+    await until(shown("ready"), "a reader");
+    for (const key of ["cmd+left", "cmd+right", "cmd+backspace", "alt+b"]) ctl("press", key);
+    await until(shown("01  05  15  1b  62"), "the bytes");
+  },
+);

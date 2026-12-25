@@ -2075,9 +2075,30 @@ test(
     m.ok("new-tab");
     await until(() => m.panes().length === 3, "the new tab");
     const last = m.panes().find((p) => p.tab === 2);
-  const added = `${last.window}.${last.pane}`;
+    const added = `${last.window}.${last.pane}`;
     m.ok("drag", ...at(x + 90, y / 2, x + w - 20, y / 2));
     await until(() => m.pane(added).tab === 1 || m.ok("ls"), "the tabs moved");
+  },
+);
+
+test(
+  "other terminals' keys can be chosen, and composed text reaches the program",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    await shows(m, "1.1", "$");
+    m.ok("set", "key_preset", "kitty");
+    m.ok("press", "ctrl+shift+enter");
+    await until(() => m.panes().length === 2, "kitty's split");
+    m.ok("set", "key_preset", "cmux");
+    m.ok("press", "cmd+d");
+    await until(() => m.panes().length === 3, "cmux's split");
+    // What an input method commits.
+    await run(m, "1.1", "cat", "cat");
+    m.ok("focus", "1.1");
+    m.ok("write", "né 漢字");
+    await shows(m, "1.1", "né 漢字");
   },
 );
 
