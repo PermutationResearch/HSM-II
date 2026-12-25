@@ -81,23 +81,31 @@ priv const OTHER: u8 = 5
 /// A Han character, for Kimi alone.
 priv const HAN: u8 = 6
 
-priv struct Glyph { at: u64, kind: u8, han: bool }
+/// `mark` is `\p{M}`. `both` is what o200k counts as a small letter and as a
+/// capital: a mark, or a letter that has no case.
+priv struct Glyph { at: u64, kind: u8, han: bool, mark: bool, both: bool }
 
 priv fn glyphs(text: str) -> Vec<Glyph> {
     let out: Vec<Glyph> = []
+    let marks = mark_ranges()
     let at: u64 = 0
     while at < text.len() {
         let d = std.text.decode_char(text, at)
         let one = text[at..at + d.len]
-        let kind: u8 = if one == "\n" || one == "\r" { BREAK } else if std.text.is_whitespace(d.c) { BLANK } else if std.text.is_alphabetic(d.c) { if std.text.lower(one) != one { CAPITAL } else { SMALL } } else if std.text.is_alphanumeric(d.c) { DIGIT } else { OTHER }
         let c: u32 = d.c
-        out.push(Glyph { at, kind, han: c >= 0x3400 && c <= 0x9fff || c >= 0xf900 && c <= 0xfaff || c >= 0x20000 && c <= 0x3ffff })
+        let mark = c >= 0x300 && is_mark(marks[0..marks.len()], c)
+        let kind: u8 = if mark { OTHER } else if one == "\n" || one == "\r" { BREAK } else if std.text.is_whitespace(d.c) { BLANK } else if std.text.is_alphabetic(d.c) { if std.text.lower(one) != one { CAPITAL } else { SMALL } } else if std.text.is_alphanumeric(d.c) { DIGIT } else { OTHER }
+        let both = mark || kind == SMALL && std.text.upper(one) == one
+        out.push(Glyph { at, kind, han: c >= 0x3400 && c <= 0x9fff || c >= 0xf900 && c <= 0xfaff || c >= 0x20000 && c <= 0x3ffff, mark, both })
         at += d.len
     }
     out
 }
 
 priv fn toks_letter(kind: u8) -> bool { kind == SMALL || kind == CAPITAL }
+
+/// Whether a character is part of a word: in o200k's pattern a mark is.
+priv fn in_piece(x: Glyph, newer: bool) -> bool { toks_letter(x.kind) || newer && x.mark }
 
 /// The length in characters of a `'s`, `'ll` and the like at `k`, or nought.
 priv fn contraction(text: str, g: [Glyph], k: u64) -> u64 {
@@ -123,13 +131,20 @@ priv fn piece_end(text: str, g: [Glyph], k: u64, newer: bool, digits: u64, kimi:
     }
     // A word, with one mark or blank before it.
     let from = k
-    if !toks_letter(g[k].kind) && g[k].kind != DIGIT && g[k].kind != BREAK && k + 1 < n && toks_letter(g[k + 1].kind) { from = k + 1 }
-    if toks_letter(g[from].kind) {
+    if !in_piece(g[k], newer) && g[k].kind != DIGIT && g[k].kind != BREAK && k + 1 < n && in_piece(g[k + 1], newer) { from = k + 1 }
+    if in_piece(g[from], newer) {
         let to = from
         if newer {
             // o200k parts a word where small letters give way to capitals.
-            while to < n && g[to].kind == CAPITAL { to += 1 }
-            while to < n && g[to].kind == SMALL { to += 1 }
+            while to < n && (g[to].kind == CAPITAL || g[to].both) { to += 1 }
+            if to < n && g[to].kind == SMALL {
+                while to < n && (g[to].kind == SMALL || g[to].both) { to += 1 }
+            } else {
+                // No small letter follows: the last that may stand for one ends it.
+                let q = to
+                while q > from && !g[q - 1].both { q -= 1 }
+                if q > from { to = q }
+            }
             return to + contraction(text, g, to)
         }
         while to < n && toks_letter(g[to].kind) { to += 1 }
@@ -202,7 +217,7 @@ pub fn toks_pieces(text: str, cut: ToksCut) -> Vec<str> {
 
 priv fn kimi_pieces(text: str) -> Vec<str> {
     let g: Vec<Glyph> = []
-    for x in glyphs(text) { g.push(Glyph { at: x.at, kind: if x.han { HAN } else { x.kind }, han: x.han }) }
+    for x in glyphs(text) { g.push(Glyph { at: x.at, kind: if x.han { HAN } else { x.kind }, han: x.han, mark: x.mark, both: x.both }) }
     pieces_of(text, g, true, 3, true)
 }
 
@@ -254,12 +269,12 @@ priv fn deepseek_words(text: str, mut out: Vec<str>) {
         if ascii_mark && next_ascii {
             to = k + 1
             while to < n && toks_letter(g[to].kind) && text.byte(g[to].at) < 128 { to += 1 }
-        } else if toks_letter(g[k].kind) || g[k].kind != OTHER && g[k].kind != BREAK && k + 1 < n && toks_letter(g[k + 1].kind) {
+        } else if in_piece(g[k], true) || g[k].kind != OTHER && g[k].kind != BREAK && k + 1 < n && in_piece(g[k + 1], true) {
             to = k + 1
-            while to < n && toks_letter(g[to].kind) { to += 1 }
-        } else if g[k].kind == OTHER || c == 32 && k + 1 < n && g[k + 1].kind == OTHER {
+            while to < n && in_piece(g[to], true) { to += 1 }
+        } else if g[k].kind == OTHER || c == 32 && k + 1 < n && g[k + 1].kind == OTHER && !g[k + 1].mark {
             to = k + 1
-            while to < n && g[to].kind == OTHER { to += 1 }
+            while to < n && g[to].kind == OTHER && !g[to].mark { to += 1 }
             while to < n && g[to].kind == BREAK { to += 1 }
         } else {
             to = std.num.max(piece_end(text, g, k, false, 3, false), k + 1)

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -74,6 +74,15 @@ test("toks counts a text and a file with the vocabularies it was told to fetch",
     ],
   );
   assert.deepEqual([told.source.kind, told.bytes, told.chars, told.lines], ["text", 8, 8, 1]);
+  // o200k's pattern keeps a mark with its word: with every start of the word in
+  // the vocabulary it merges into one token.
+  const marked = Buffer.from(" A\u0302n");
+  const kept = join(root, "config", "vocab", "o200k_base.tiktoken");
+  const was = readFileSync(kept);
+  writeFileSync(kept, Array.from({ length: marked.length - 1 }, (_, k) => `${marked.subarray(0, k + 2).toString("base64")} ${k}\n`).join(""));
+  const one = JSON.parse((await agent("toks", " A\u0302n", "--json")).stdout);
+  assert.equal(one.encodings.find((e) => e.name === "o200k_base").tokens, 1);
+  writeFileSync(kept, was);
   // A letter of more than one byte may follow an apostrophe and a letter.
   assert.equal(JSON.parse((await agent("toks", "'sé the", "--json")).stdout).encodings.length, 2);
   // Digits go three at a time, and o200k parts "theThe" where cl100k does not,

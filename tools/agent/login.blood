@@ -50,7 +50,7 @@ pub fn vendor_sign(what: str, name: str) -> u8 needs { Machine, std.sys.Stdio, s
         let _ = manage_keys("list", "", "")?
         // At a terminal one may pick at once, as with omp.
         if !std.sys.Stdio.is_tty(0) { return 0 }
-        std.sys.Stdio.write_out("\nsign in to which? (claude, codex, vertex, bedrock or a provider; Enter for none) ")?
+        std.sys.Stdio.write_out("\nsign in to which? (claude, codex, vertex, bedrock, openrouter or a provider; Enter for none) ")?
         let got = std.bytes.Bytes.new()
         let _ = try std.sys.Stdio.read_in(mut got)
         let picked = std.text.trim(std.text.from_utf8_lossy(got.view_range(0, got.len())))
