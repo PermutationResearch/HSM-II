@@ -92,6 +92,13 @@ priv const BT_LOGIN: str = r##"case ${SHELL##*/} in zsh|bash) HSM_LOGIN_SHELL=$S
 export HSM_LOGIN_SHELL
 exec "$HSM_LOGIN_SHELL" -l -i -c "$0" "$@""##
 
+/// The command alone, so its end is the pane's end, as Tern's `new` has it.
+priv fn bt_command_once(words: [str]) -> str {
+    let line: str = "/bin/sh -c ${desk.quoted(BT_LOGIN)} ${desk.quoted("\"$$0\" \"$$@\"")}"
+    for w in words { line.push(" "); line.push(desk.quoted(w)) }
+    line
+}
+
 /// A login and interactive shell starts it, so that it has the PATH and the
 /// variables a prompt would have.
 priv fn bt_login_line(words: [str]) -> str {

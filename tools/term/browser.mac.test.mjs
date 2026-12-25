@@ -312,6 +312,22 @@ test("browser panes with the real view", { skip, timeout: 400_000 }, async (t) =
     ok("close-pane", other);
   });
 
+  await t.test("a page opened without a profile has neither cookies nor extensions", async () => {
+    await afresh();
+    js(`document.cookie='who=one-${port}; max-age=60'`);
+    const agents = ok("browser", "open", site, "--down");
+    await until(
+      () => ok("browser", "eval", agents, "document.title") === "First" || "not yet",
+      "the agent's page",
+    );
+    assert.doesNotMatch(ok("browser", "eval", agents, "document.cookie"), new RegExp(`who=one-`));
+    assert.equal(
+      ok("browser", "eval", agents, "document.documentElement.dataset.marked || ''"),
+      "",
+    );
+    ok("close-pane", agents);
+  });
+
   await t.test("a canvas pane saves what is drawn", async () => {
     const file = path.join(root, "plan.canvas");
     writeFileSync(file, '{"items":[{"kind":"text","x":10,"y":20,"text":"hello"}]}');

@@ -38,15 +38,24 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl open FILE[:LINE] [--down|--tab] [--wait]   in your editor
   bterm ctl new-block [-- PROGRAM ARGS]          a pane where there is most room
   bterm ctl restart [PANE] | keep-open [PANE]    a new shell; keep it when it ends
-  bterm ctl park [PANE] | parked | unpark NAME   set a pane aside, its program runs on
+  bterm ctl park [PANE] | parked | unpark NAME | close-parked NAME   set a pane aside, its program runs on
   bterm ctl process [PANE] | clients             its processes; what `keep` runs
   bterm ctl cd FOLDER [PANE]                     take the shell there
-  bterm ctl events                               a line for each change, until stopped
+  bterm ctl events [--filter KIND,...]           a line for each change, until stopped;
+                                                 with --json or --filter, JSON lines
+  bterm ctl new session NAME | tab [SESSION]     [--cwd DIR] [--keep-open]
+  bterm ctl split BLOCK right|down               [--end-on-success] [-- PROGRAM]
+  bterm ctl wait BLOCK [--until exit|prompt|idle=MS] [--timeout SECONDS]
+  bterm ctl capture BLOCK [--html|--ansi] [--scrollback]
+  bterm ctl send BLOCK keys COMBO... | text TEXT | paste TEXT
+  bterm ctl send BLOCK mouse press|release|move COL ROW [--button B] [--mods M]
+  bterm ctl run BLOCK COMMAND... | close BLOCK | kill session SESSION
+  bterm ctl rename SESSION|BLOCK NAME            a session, or a block's tab
   bterm ctl restart-app | quit --end-programs    start over; end everything
   bterm ctl agent [WORDS]                       a pane with the agent: chat, ps, usage
   bterm ctl to-agent TEXT                        into the agent's prompt, not sent
   bterm ctl look [changes|find|processes|board FILE|db FILE|PATH]
-  bterm ctl browser open URL [--down|--tab] [--no-focus] [--profile P]   a browser pane
+  bterm ctl browser open URL [--down|--tab] [--no-focus] [--profile P]   a browser pane, store agents
   bterm ctl browser draw FILE rect|ellipse|arrow|text X Y [W H | WORDS]
   bterm ctl browser canvas FILE | ls | tab PANE URL | select|close-tab PANE ID
   bterm ctl browser goto PANE URL | back|forward|reload PANE | url|title PANE
@@ -92,7 +101,9 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl theme import FILE|URL [--name NAME]  a Ghostty or Alacritty scheme
   bterm ctl quit
 
-PANE and W are numbers that `ls` shows; a tab N counts from 1.
+PANE and W are numbers that `ls` shows; a tab N counts from 1. BLOCK, and PANE,
+may also be @focused, a title or a program name, as SESSION/BLOCK to look in
+one session. Any command takes --window W and --json.
 "
 
 @derive(std.Json)
@@ -224,27 +235,42 @@ priv fn bt_terminal_chats(app: BtApp) -> str {
 
 /// FILE, FILE:LINE or FILE:LINE:COLUMN as an editor wants it.
 priv fn bt_file_spot(text: str) -> (str, Option<u64>) {
+    let (path, line, _) = bt_file_caret(text)
+    (path, line)
+}
+
+priv fn bt_file_caret(text: str) -> (str, Option<u64>, Option<u64>) {
     let parts: Vec<str> = std.text.split(text, ":")
     let n: u64 = parts.len()
-    if n >= 3u64 && bt_number(parts[n - 2u64]) is .Some(line) && bt_number(parts[n - 1u64]) is .Some(_) {
+    if n >= 3u64 && bt_number(parts[n - 2u64]) is .Some(line) && bt_number(parts[n - 1u64]) is .Some(col) {
         let path: str = parts[0u64].clone()
         for i in 1u64..n - 2u64 { path.push(":"); path.push(parts[i]) }
-        return (path, .Some(line))
+        return (path, .Some(line), .Some(col))
     }
     if n >= 2u64 && bt_number(parts[n - 1u64]) is .Some(line) {
         let path: str = parts[0u64].clone()
         for i in 1u64..n - 1u64 { path.push(":"); path.push(parts[i]) }
-        return (path, .Some(line))
+        return (path, .Some(line), .None)
     }
-    (text.clone(), .None)
+    (text.clone(), .None, .None)
 }
 
 /// The person's editor, found as their shell finds it. The pane ends with it.
 /// Where the editor is this program, which would ask itself for ever, `vi` is used.
-priv fn bt_edit_line(path: str, line: Option<u64>) -> str {
-    let script: str = "e=$$VISUAL; e=$${e:-$$EDITOR}; case \"$$e\" in *\"ctl open\"*) e=vi ;; esac; exec $${=e:-vi} \"$$@\""
-    let out: str = "exec /bin/zsh -l -c ${desk.quoted(script)} editor"
-    if line is .Some(n) { out.push(" +$n") }
+priv fn bt_edit_line(path: str, line: Option<u64>) -> str { bt_edit_at(path, line, .None) }
+
+/// With a column too, each editor is asked in its own way.
+priv fn bt_edit_at(path: str, line: Option<u64>, col: Option<u64>) -> str {
+    let script: str = "e=$$VISUAL; e=$${e:-$$EDITOR}; case \"$$e\" in *\"ctl open\"*) e=vi ;; esac; "
+    let out: str = ""
+    if line is .Some(n) && col is .Some(c) {
+        script.push("w=($${=e:-vi}); case $${w[1]:t} in vi|vim|nvim|view) exec $$w \"+call cursor($n,$c)\" \"$$1\" ;; nano) exec $$w +$n,$c \"$$1\" ;; hx) exec $$w \"$$1:$n:$c\" ;; code|code-insiders|cursor) exec $$w --goto \"$$1:$n:$c\" ;; *) exec $$w +$n:$c \"$$1\" ;; esac")
+        out = "exec /bin/zsh -l -c ${desk.quoted(script)} editor"
+    } else {
+        script.push("exec $${=e:-vi} \"$$@\"")
+        out = "exec /bin/zsh -l -c ${desk.quoted(script)} editor"
+        if line is .Some(n) { out.push(" +$n") }
+    }
     out.push(" ")
     out.push(desk.quoted(path))
     out
@@ -395,7 +421,7 @@ priv fn bt_picture(mut app: BtApp, wi: u64, full: str, now_ns: u64) -> bool need
     ok
 }
 
-priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -> Result<str, str> needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -> Result<str, str> needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let (words, program) = bt_split_words(asked.words.view_of())
     if words.is_empty() { return bt_refuse(BT_CTL_HELP) }
     let verb: str = words.try_remove(0u64) ?? ""
@@ -629,23 +655,7 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             if first == "remove" { let _ = bt_plugin_ran("${desk.quoted(bt_beside_me("look"))} assistant forget ${desk.quoted(second)}")? }
             bt_plugin_manage(first, second, asked.cwd)
         },
-        "open" => {
-            let down: bool = bt_flag(mut words, "--down")
-            let in_tab: bool = bt_flag(mut words, "--tab")
-            if words.len() != 1u64 { return bt_refuse("open FILE[:LINE] [--down|--tab]") }
-            if words[0u64].starts_with(BT_CHAT_LINK) {
-                bt_chat_link(mut app, win_id, words[0u64], mux, now_ns)?
-                return bt_done(bt_focused_text(app, win_id))
-            }
-            let (path, line) = bt_file_spot(words[0u64])
-            let full: str = if path.starts_with("/") { path } else { std.path.join(asked.cwd, path) }
-            if bt_plugin_route(mut app, win_id, full, mux, now_ns) { return bt_done(bt_focused_text(app, win_id)) }
-            let folder: str = std.path.parent(full) ?? ""
-            let edit: str = bt_edit_line(full, line)
-            if in_tab { bt_open_tab(mut app, win_id, folder, edit, mux, now_ns) }
-            else { bt_exec_split(mut app, win_id, if down { SplitDir.Vertical } else { SplitDir.Horizontal }, edit, mux, now_ns) }
-            bt_done(bt_focused_text(app, win_id))
-        },
+        "open" => bt_ctl_open(mut app, win_id, mut words, asked.cwd.clone(), mux, now_ns),
         "drop" => {
             let named: Option<str> = bt_flag_value(mut words, "--pane")
             // As let go at a place in the window.
@@ -860,6 +870,10 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             bt_done(if verb == "park" { "" } else { bt_focused_text(app, here) })
         },
         "parked" => bt_done(bt_parked_cards(app)),
+        "close-parked" => {
+            if first.is_empty() { return bt_refuse("close-parked NAME, as `parked` shows it") }
+            match bt_close_parked(mut app, first) { .Ok(_) => bt_done(""), .Err(why) => bt_refuse(why.clone()) }
+        },
         "unpark" => {
             if first.is_empty() { return bt_refuse("unpark NAME, as `parked` shows it") }
             bt_unpark(mut app, win_id, first, mux, now_ns)?
@@ -1047,7 +1061,7 @@ priv fn bt_ctl_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, st
         let _ = try std.sys.Stdio.write_out(BT_CTL_HELP)
         return if words.is_empty() { 2u8 } else { 0u8 }
     }
-    if words[0u64] == "events" { return bt_ctl_events() }
+    if words[0u64] == "events" { return bt_ctl_events(words) }
     if words[0u64] == "remote" { return bt_ctl_remote(words) }
     if words[0u64] == "share" { return bt_ctl_share(words) }
     if words[0u64] == "restart-app" { return bt_ctl_restart(words) }
@@ -1117,7 +1131,12 @@ priv fn bt_ctl_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, st
     }
     if asked.words.len() >= 1u64 && asked.words[0u64] == "update" { return bt_ctl_update(asked.words.view_of()) }
     // `keep` names each program it holds, which is how a shell knows its pane.
-    if asked.words.len() == 1u64 && asked.words[0u64] == "whoami" { asked.words.push(std.sys.Env.var("KEEP_NAME") ?? "") }
+    if asked.words.len() >= 1u64 && asked.words[0u64] == "whoami" && (asked.words.len() == 1u64 || asked.words[1u64] == "--json") {
+        let json: bool = bt_flag(mut asked.words, "--json")
+        asked.words.push(std.sys.Env.var("KEEP_NAME") ?? "")
+        if json { asked.words.push("--json") }
+    }
+    if asked.words.len() >= 1u64 && asked.words[0u64] == "wait" { return bt_ctl_until(asked) }
     if asked.words.len() >= 2u64 && asked.words[0u64] == "browser" {
         return if asked.words[1u64] == "wait" { bt_ctl_wait(asked) } else { bt_ctl_browser(asked) }
     }
@@ -1177,17 +1196,17 @@ priv fn bt_ctl_send(asked: BtAsk, wait: bool) -> u8 needs { std.sys.Process, std
     if !done { std.sys.Stdio.eprintln("bterm: ${std.text.trim_end(text)}"); return 1u8 }
     let _ = try std.sys.Stdio.write_out(text)
     if !wait { return 0u8 }
-    let watch: BtAsk = BtAsk { words: ["gone", std.text.trim_end(text).clone()] }
-    while true {
-        std.sys.Clock.sleep(std.time.millis(200))
-        let again = try keep.ask_door(path, std.json.encode(watch))
-        match again {
-            .Ok(pair) => { let (_, said) = pair; if said.starts_with("yes") { break } },
-            // The terminal has quit, and the editor's pane with it.
-            .Err(_) => break,
-        }
+    // `open --wait` is over when every block it showed has closed: 1 when one
+    // ended badly, which is an editor that threw its changes away.
+    let code: u8 = 0u8
+    for pane in std.text.split(std.text.trim_end(text), "\n") {
+        if pane.is_empty() { continue }
+        let ask: Vec<str> = ["state", pane.clone()]
+        let .Ok(state) = bt_ask_state(ask.view_of()) else { continue }
+        let parts: Vec<str> = std.text.split(state, "\t")
+        if parts.len() == 5u64 && bt_wait_block(ask.view_of(), parts.view_of(), "exit", "", .None) != 0u64 { code = 1u8 }
     }
-    0u8
+    code
 }
 
 /// The panes as the running terminal tells them; none once it has quit.
@@ -1206,14 +1225,35 @@ priv fn bt_say(line: str) -> bool needs { std.sys.Stdio } {
     went is .Ok(_)
 }
 
+@derive(std.Json)
+priv struct BtEvent { event: str, pane: str = "", text: str = "" }
+
+/// One line `KIND [BLOCK [WORDS]]`, plain or as JSON, when its kind is wanted.
+priv fn bt_say_event(line: str, json: bool, wanted: [str]) -> bool needs { std.sys.Stdio } {
+    let parts: Vec<str> = std.text.split(line, " ")
+    if wanted.len() > 0u64 && !bt_has_name(wanted, parts[0u64]) { return true }
+    if !json { return bt_say(line) }
+    let rest: str = ""
+    for i in 2u64..parts.len() {
+        if i > 2u64 { rest.push(" ") }
+        rest.push(parts[i])
+    }
+    bt_say(std.json.encode(BtEvent { event: parts[0u64].clone(), pane: if parts.len() > 1u64 { parts[1u64].clone() } else { "" }, text: rest }))
+}
+
 /// Says what changes among the panes, a line each, until the terminal quits.
-priv fn bt_ctl_events() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+priv fn bt_ctl_events(words: [str]) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    let asked: Vec<str> = bt_owned(words)
+    let filter: Option<str> = bt_flag_value(mut asked, "--filter")
+    // Tern's form is JSON lines; the plain lines stay for those who read them.
+    let json: bool = bt_flag(mut asked, "--json") || filter is .Some(_)
+    let wanted: Vec<str> = match filter { .Some(f) => std.text.split(f, ","), .None => Vec.new<str>() }
     let .Some(first) = bt_ask_panes() else { std.sys.Stdio.eprintln("bterm: the terminal does not answer"); return 1u8 }
     let before: Vec<BtListed> = first
-    if !bt_say("watching ${before.len()}") { return 0u8 }
+    if !json && !bt_say("watching ${before.len()}") { return 0u8 }
     while true {
         std.sys.Clock.sleep(std.time.millis(300))
-        let .Some(now) = bt_ask_panes() else { let _ = bt_say("quit"); return 0u8 }
+        let .Some(now) = bt_ask_panes() else { let _ = bt_say_event("quit", json, wanted.view_of()); return 0u8 }
         for p in now {
             let at: str = "${p.window}.${p.pane}"
             let old: Option<u64> = .None
@@ -1229,12 +1269,12 @@ priv fn bt_ctl_events() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdi
             } else {
                 lines.push("opened $at ${p.cwd}")
             }
-            for l in lines { if !bt_say(l) { return 0u8 } }
+            for l in lines { if !bt_say_event(l, json, wanted.view_of()) { return 0u8 } }
         }
         for o in before {
             let still: bool = false
             for p in now { if p.window == o.window && p.pane == o.pane { still = true } }
-            if !still && !bt_say("closed ${o.window}.${o.pane}") { return 0u8 }
+            if !still && !bt_say_event("closed ${o.window}.${o.pane}", json, wanted.view_of()) { return 0u8 }
         }
         before = now
     }

@@ -53,6 +53,9 @@ priv struct BtExtra {
     wake_win: u64 = 0u64,
     /// Kept programs whose pane stays when they end well.
     stays: Vec<str> = [],
+    /// The files `open` has shown, and the block it previews in.
+    opened: Vec<BtOpened> = [],
+    preview: str = "",
     /// Kept programs that are chats with the agent.
     chats: Vec<str> = [],
     /// The last command of each pane that plugins have been told of.

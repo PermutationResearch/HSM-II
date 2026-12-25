@@ -238,7 +238,8 @@ static void load_extension(NSString *path, void (^told)(NSString *)) {
         [how.userContentController addScriptMessageHandler:self name:@"seen"];
         [how.userContentController addUserScript:[[WKUserScript alloc] initWithSource:WATCHING injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];
     }
-    if (@available(macOS 15.4, *)) { if (extensions) how.webExtensionController = extensions; }
+    // Extensions were added for the person's own pages, not for an agent's.
+    if (@available(macOS 15.4, *)) { if (extensions && ![_profile isEqual:@"agents"]) how.webExtensionController = extensions; }
     w = [[WKWebView alloc] initWithFrame:_holder.bounds configuration:how];
     w.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     w.navigationDelegate = self;
@@ -866,7 +867,13 @@ uint64_t hsm_web_state(char *into, uint64_t room) {
     for (NSString *line in [item_menu componentsSeparatedByString:@"\n"])
         if (line.length) s = [s stringByAppendingFormat:@"reopen %@\n", line];
     // No window can be seen: minimised, hidden or covered.
-    if (NSApp.windows.count && !(NSApp.occlusionState & NSApplicationOcclusionStateVisible)) s = [s stringByAppendingString:@"hidden\n"];
+    BOOL opened = NO, seen = NO;
+    for (NSWindow *w in NSApp.windows) {
+        if (!(w.styleMask & NSWindowStyleMaskTitled)) continue;
+        opened = YES;
+        if (w.occlusionState & NSWindowOcclusionStateVisible) seen = YES;
+    }
+    if (opened && !seen) s = [s stringByAppendingString:@"hidden\n"];
     NSData *d = [s dataUsingEncoding:NSUTF8StringEncoding];
     if (d.length <= room) memcpy(into, d.bytes, d.length);
     return d.length;

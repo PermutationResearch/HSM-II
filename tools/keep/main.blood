@@ -26,7 +26,7 @@ From a script:
   keep show NAME [--all]                its screen as text; --all adds the lines above
   keep type NAME TEXT [--enter]         type into it
   keep press NAME KEY...                enter, tab, esc, up, page-down, f5, ctrl-c, alt-b ...
-  keep wait NAME --text TEXT | --idle SECONDS | --state STATE | --end [--timeout SECONDS]
+  keep wait NAME --text TEXT | --idle SECONDS|MSms | --state STATE | --end [--timeout SECONDS]
                                         wait until it shows TEXT, prints nothing for that long,
                                         says it is idle, working, done, blocked or error, or ends.
                                         --end gives its exit code. Out of time: 124

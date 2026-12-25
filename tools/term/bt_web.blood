@@ -274,8 +274,10 @@ priv fn bt_web_ctl(mut app: BtApp, win_id: u64, mut words: Vec<str>, cwd: str, m
     match verb {
         "open" => {
             if one.is_empty() { return .Err("browser open URL [--down|--tab] [--profile NAME]") }
-            // `repo` and `session` name a store of this repository or session.
-            let named: str = if profile == "repo" { "repo:${bt_web_repo(cwd)}" } else if profile == "session" {
+            // This door is the one agents use, so without a name a page gets the
+            // agents' own store, never the person's sign-ins. `repo` and
+            // `session` name a store of this repository or session.
+            let named: str = if profile.is_empty() { "agents" } else if profile == "repo" { "repo:${bt_web_repo(cwd)}" } else if profile == "session" {
                 let wi: u64 = bt_find_win_idx(app.wins.view_of(), win_id) ?? return .Err("there is no window")
                 "session:${app.wins[wi].model.session}"
             } else { profile }

@@ -379,6 +379,17 @@ priv fn bt_unpark(mut app: BtApp, win_id: u64, name: str, mux: view BtMux, now_n
     .Ok(())
 }
 
+/// Ends a parked pane's program and takes it off the list.
+priv fn bt_close_parked(mut app: BtApp, name: str) -> Result<(), str> needs { std.sys.Fs, std.Log } {
+    let left: Vec<BtParked> = Vec.new<BtParked>()
+    let found: bool = false
+    for p in bt_parked(app.extra.dir) { if p.name == name { found = true } else { left.push(p.clone()) } }
+    if !found { return .Err("nothing is parked as $name") }
+    bt_write_parked(app.extra.dir, left)
+    app.to_end.push(name.clone())
+    .Ok(())
+}
+
 /// The parked panes, those that need the person first.
 priv fn bt_parked_cards(app: BtApp) -> str needs { std.sys.Fs, std.sys.Process } {
     let programs: Vec<BtProgram> = bt_programs(app)

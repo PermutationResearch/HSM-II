@@ -104,7 +104,8 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
   Pane When Its Program Ends" leaves the pane up after `exit`.
 - "Park Pane" sets a pane aside while its program runs on, also over a restart
   of the app; "Unpark Last Parked Pane" brings one back. `bterm ctl parked`
-  lists them, those that need you first, and `unpark NAME` picks one.
+  lists them, those that need you first, `unpark NAME` picks one and
+  `close-parked NAME` ends one.
 - "Go to Directory…" and `bterm ctl cd FOLDER` take a shell to a folder.
 - `bterm ctl process` lists the processes of a pane, `clients` what `keep` runs,
   `events` says each change among the panes as a line, `restart-app` starts the
@@ -188,14 +189,39 @@ Edit the sources in the build folder, then remake the patch there with
 `git diff --no-index --no-prefix` against the same files as `git archive` gives
 them for that commit.
 
+## The command line, in Tern's words
+
+- A pane is named by its number (`1.2`), `@focused`, its title or the name of a
+  program it runs, as `SESSION/NAME` to look in one session. `--window W` says
+  which window a command is about, and `--json` makes it answer in JSON.
+- `new session NAME`, `new tab [SESSION]` and `split PANE right|down` take
+  `--cwd DIR`, `--keep-open`, `--end-on-success` and `-- PROGRAM`. Their pane
+  closes when the program succeeds, unless kept open; `new-tab -- PROGRAM` and
+  `split right -- PROGRAM` leave a shell behind it as before. The main session
+  stays, so `--end-on-success` is refused there.
+- `wait PANE` ends with the program's status, or 124 after `--timeout SECONDS`.
+  `--until prompt` needs a shell that marks its prompts; `--until idle=MS` needs
+  a program `keep` holds.
+- `capture PANE` prints the screen, with `--scrollback` all that is held, as
+  text, `--ansi` or `--html`. `send PANE` types `keys`, `text`, a `paste` or
+  `mouse press|release|move COL ROW`, the last only to a program that asks.
+- `events` prints plain lines; with `--json` or `--filter opened,closed` JSON
+  lines.
+- `open` takes several `PATH:LINE:COL`, `--split right|down`, `--tab`,
+  `--preview` (one pane for looking, and the keyboard stays) and `--wait`, which
+  ends with 1 when an editor ended badly. Your editor does the editing, so only
+  its exit status says that changes were thrown away (`:cq` in vim).
+
 ## Browser panes
 
 `bterm ctl browser open URL` puts a web page in a pane of its own, with tabs,
 find, downloads, camera and microphone permissions, unpacked extensions and
-separate cookie stores (`--profile NAME`, `repo` or `session`). `--no-focus`
-leaves the keyboard where it is. A program drives the page with `snapshot`,
-`act`, `eval`, `capture` and `pick`, reads it with `url` and `title`, and waits
-for it with `wait PANE`. `bterm ctl --help` lists every word. In each shell of a
+separate cookie stores (`--profile NAME`, `repo` or `session`). Without
+`--profile` a page opened by `bterm ctl browser open`, which is what an agent
+calls, keeps its data in a store named `agents` and runs no extensions. It can
+still drive a page you opened. `--no-focus` leaves the keyboard where it is. A
+program drives the page with `snapshot`, `act`, `eval`, `capture` and `pick`,
+reads it with `url` and `title`, and waits for it with `wait PANE`. `bterm ctl --help` lists every word. In each shell of a
 pane `HSM_BTERM` is the path of the running `bterm`.
 
 It can also send real keys and pointer events (`key`, `mouse`), read the page's
