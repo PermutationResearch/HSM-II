@@ -1,6 +1,7 @@
 // Speech: dictation, reading aloud and talking by voice, with programs and a
 // server that stand in for a microphone, a loudspeaker and a model.
 import assert from "node:assert/strict";
+import { rpc } from "./rpc-client.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
@@ -706,3 +707,47 @@ test(
     s.type("\u000c");
   },
 );
+
+test("a host of the RPC protocol holds a live call of its own", async (t) => {
+  const far = await server(t, (m, s) => {
+    if (m.type === "session.update") {
+      s.send({
+        type: "conversation.item.input_audio_transcription.completed",
+        transcript: "How many files?",
+      });
+      s.send({
+        type: "response.output_item.done",
+        item: {
+          type: "function_call",
+          name: "work",
+          call_id: "c1",
+          arguments: '{"request":"count the files"}',
+        },
+      });
+    }
+    if (m.type === "conversation.item.create")
+      s.send({
+        type: "response.output_audio_transcript.done",
+        transcript: `It said ${m.item.output}`,
+      });
+  });
+  const l = await sound(t, { live: "far/talker" }, [{ say: "there are 3 files" }]);
+  provider(l, far.url);
+  const c = rpc(t, l);
+  await c.wait((f) => f.type === "ready");
+  assert.equal((await c.call("live_start")).success, false);
+  assert.equal((await c.call("live_connect", { sdpOffer: "" })).success, false);
+  const got = await c.data("live_connect", { sdpOffer: "v=0 offer", voice: "alto" });
+  assert.equal(got.voice, "alto");
+  assert.match(got.sdpAnswer, /^v=0 answer/u);
+  await c.wait((f) => f.type === "live_transcript" && f.text === "It said there are 3 files");
+  assert.match(l.asked[0].body.messages.at(-1).content, /count the files/u);
+  const phases = c.frames.filter((f) => f.type === "live_phase").map((f) => f.phase);
+  assert.deepEqual(phases.slice(0, 3), ["connecting", "listening", "working"]);
+  assert.ok(c.frames.some((f) => f.type === "agent_end"));
+  assert.deepEqual(await c.data("live_mute"), { muted: true });
+  await c.data("live_stop");
+  await c.wait((f) => f.type === "live_end");
+  assert.equal((await c.call("live_mute")).success, false);
+  assert.equal(await c.close(), 0, c.errors());
+});

@@ -1039,7 +1039,7 @@ the picture; `suspend` does not hand over the terminal; and nothing reaches the
 line being typed (composer hooks). Keys a paste brings arrive one by one, with
 no `onPaste`.
 
-Not here: live voice. There is no cache warming, agent view, link scheme or todo
+There is no cache warming, agent view, link scheme or todo
 reminder, so their events never come, nor does `user_python`. Helpers and runs
 have no models to fall back on, so no `retry_fallback` events come from them.
 
@@ -1098,6 +1098,14 @@ your login can read it:
 `$DEEPSEEK_API_KEY` or `$AGENT_API_KEY` works as well. Only chats with Claude or
 a server can be forked. Codex and omp show their
 answer only when it is finished.
+
+A host of the RPC protocol that carries sound on a WebRTC connection of its own
+can hold a live call: `live_connect` with an `sdpOffer` (and `voice`,
+`instructions`) is answered with the `sdpAnswer`, `live_phase`,
+`live_transcript` and `live_end` frames follow, and what the voice asks to have
+done runs as a prompt of the session. `live_mute` only changes the phase told,
+since the sound is the host's; `live_start`, on this computer's microphone, is
+not served.
 
 ### omp's RPC protocol
 

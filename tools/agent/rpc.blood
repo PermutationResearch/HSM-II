@@ -22,6 +22,15 @@ pub struct Rpc {
     me: str
     /// The command that waits for the summary of a branch, if one does.
     summing: str = ""
+    /// The live voice call: its number (0 for none), how many there were, and
+    /// what of its telling has been passed on.
+    live: u64 = 0
+    lives: u64 = 0
+    live_seen: u64 = 0
+    live_turn: u64 = 0
+    live_ticket: str = ""
+    live_voice: str = ""
+    live_muted: bool = false
     /// The chat's own flags, without the chat to go on with.
     args: Vec<str>
     ui: str

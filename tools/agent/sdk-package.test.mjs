@@ -116,3 +116,29 @@ await session.dispose();
   assert.ok(offered.includes("yield") && !offered.includes("bash"), offered.join(" "));
   assert.match(JSON.stringify(l.asked.at(-2).body.messages), /REMEMBER THIS/u);
 });
+
+test("extensions loaded early are named by their files, and a message can be set aside", async (t) => {
+  const l = await configured(t, [{ say: "ok" }]);
+  writeFileSync(
+    join(l.src, "greet.mjs"),
+    'export default (pi) => { pi.registerTool({ name: "greet", description: "Greets", parameters: pi.zod.object({}), execute: async () => ({ content: [{ type: "text", text: "hi" }] }) }); };\n',
+  );
+  await program(
+    l,
+    "extensions",
+    `import { createAgentSession, SessionManager } from "agent-sdk";
+
+const { session } = await createAgentSession({
+  sessionManager: SessionManager.inMemory(),
+  preloadedExtensions: { extensions: [{ path: "greet.mjs" }] },
+  disableExtensionDiscovery: true,
+});
+await session.sendUserMessage("BY THE WAY", { deliverAs: "nextTurn" });
+await session.prompt("hello");
+await session.dispose();
+`,
+  );
+  const offered = l.asked[0].body.tools.map((x) => x.name ?? x.function.name);
+  assert.ok(offered.includes("greet"), offered.join(" "));
+  assert.match(JSON.stringify(l.asked[0].body.messages), /BY THE WAY/u);
+});

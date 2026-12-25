@@ -98,6 +98,7 @@ fn Rpc.pump(mut r: Rpc, mut child: std.sys.IoChild) -> bool needs { Machine, std
     }
     for l in lines_in(mut r.heard) { r.hear(l)? }
     if r.watch != "off" { r.look_at_hands()? }
+    r.live_look()?
     if quiet {
         if (try child.try_wait()) is .Ok(state) && state is .Some(_) { return false }
         std.sys.Clock.sleep(std.time.millis(5))
@@ -523,6 +524,7 @@ fn Rpc.command(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } f
             r.done(id, kind, "")?
         },
         "abort_retry" => r.done(id, kind, "")?,
+        "live_connect" | "live_start" | "live_stop" | "live_mute" => r.live_command(id, kind, v)?,
         "set_todos" => r.set_todos(id, dig(v, ["phases"]))?,
         "set_host_tools" => {
             let all: Vec<str> = []
