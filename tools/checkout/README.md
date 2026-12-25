@@ -650,7 +650,13 @@ two files, though they remain one on disk.
 - On Linux it builds only with Blood's Linux branch, `feat/blood-port-linux`, and
   a copy copies the data, where macOS shares it.
 
-A repository inside the folder is left out and named when you open the checkout.
+Submodules and repositories inside the folder come with their files and a git
+directory of their own, so `git` works in them in the checkout, and forks take
+them as they are. What you do inside one is for git there: `diff`, `apply` and
+`land` say so and leave it, and `rm` asks for `--force` while it holds work. Where
+it cannot be given (no commit yet, or a git directory kept somewhere else) it is
+left out and named; `--rev` and `--from` a snapshot of a gone checkout start them
+empty.
 
 `rm` deletes the files for good, so it asks for `--force` if changes were neither
 applied nor in a snapshot.
