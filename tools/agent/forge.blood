@@ -598,10 +598,8 @@ priv fn Shop.tool_forge_remote(s: Shop, owner: str, url: str) -> str needs { Mac
 /// Where the worktrees go: `worktree.base`, or a folder of the project that
 /// git is told to pass over.
 priv fn Shop.tool_forge_place(s: Shop, leaf: str) -> str needs { Machine } fails { Failed } {
-    let home = std.sys.Env.var("HOME") ?? ""
-    let base = knob_word(s.root, "worktree", "base", "")
-    if base.starts_with("~/") { base = std.path.join(home, base[2..base.len()].clone()) }
-    if base.starts_with("/") { return std.path.join(base, "$leaf-${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(s.root)))[0..7]}") }
+    let base = wt_base(s.root)
+    if !base.is_empty() { return std.path.join(base, "$leaf-${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(s.root)))[0..7]}") }
     let exclude = std.text.trim(s.tool_forge_say("git", ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"])?)
     let had = file_text(exclude) ?? ""
     if !had.contains(".agent/worktrees/") {

@@ -7,7 +7,7 @@ notes = json.load(open("notes.json"))
 def at_of(a): return int(a, 16) if a.startswith("0x") else idc.get_name_ea_simple(a)
 for a in notes["made"]: ida_funcs.add_func(int(a, 16))
 for m in notes["renames"]: idc.set_name(at_of(m["at"]), m["to"])
-for m in notes["comments"]: idc.set_cmt(at_of(m["at"]), m["to"], 0)
+for m in notes["comments"]: idc.set_cmt(at_of(m["at"]), m["to"], 1 if m.get("repeatable") else 0)
 for m in notes["types"]: idc.SetType(at_of(m["at"]), m["to"] + ";")
 def ea_of(t):
     return int(t, 16) if t.startswith("0x") else idc.get_name_ea_simple(t)
@@ -23,6 +23,9 @@ def lines():
             yield from names
     elif action == "exports":
         for _, _, ea, name in idautils.Entries(): yield "0x%x  %s" % (ea, name)
+    elif action == "save":
+        idc.save_database(idc.get_idb_path(), 0)
+        yield "saved"
     else:
         ea = ea_of(target)
         if ea == idaapi.BADADDR: yield "there is no " + target
@@ -74,6 +77,9 @@ elif action == "decompile":
     for line in func(target).hlil.root.lines: print(line)
 elif action == "disasm":
     for tokens, address in func(target).instructions: print("%x: %s" % (address, "".join(str(t) for t in tokens)))
+elif action == "save":
+    bv.save_auto_snapshot()
+    print("saved")
 elif action == "xrefs":
     for r in bv.get_code_refs(func(target).start): print("called by %s at 0x%x" % (r.function.name, r.address))
 "#
@@ -117,13 +123,15 @@ pub fn Shop.vendor(s: Shop, which: str, a: Look, file: str, notes: DsmNotes) -> 
     let dir = std.path.join(s.scratch, ".$which-${std.sys.Clock.wall().ns}")
     // A saved database keeps its ending, which is how it is known.
     let called: str = if database_owner(file).is_empty() { "program" } else { "program${file[file.len() - if file.ends_with(".bndb") { 5 } else { 4 }..file.len()]}" }
-    let copy = std.path.join(dir, called.clone())
+    // `save` writes into the database itself; a view reads a copy of it.
+    let copy = if a.action == "save" { file.clone() } else { std.path.join(dir, called.clone()) }
+    if a.action == "save" { called = file.clone() }
     let script = std.path.join(dir, "view.py")
     let set = settings(s.root, "")?
     let library = if which == "ida" { s.from_root(set.word("", "ida", "python", "")) } else { "" }
     let text = if which != "ida" { "$BINJA_SCRIPT" } else if library.is_empty() { "$IDA_INSIDE${IDA_BODY}idc.qexit(0)\n" } else { "$IDA_LIBRARY${IDA_BODY}idapro.close_database(False)\n" }
     try { std.sys.Fs.make_dir_all(dir)?; std.sys.Fs.write_atomic(script, text)?; std.sys.Fs.write_atomic(std.path.join(dir, "notes.json"), std.json.encode(notes))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $dir: ${kind.message()}" } }
-    let _ = s.told(["/bin/cp", "--", file.clone(), copy.clone()])?
+    if a.action != "save" { let _ = s.told(["/bin/cp", "--", file.clone(), copy.clone()])? }
     let ran = if which == "ida" && !library.is_empty() {
         s.run(["/bin/bash", "-c", "cd \"$$2\" && \"$$1\" view.py \"$$5\" \"$$3\" \"$$4\" out.txt >log 2>&1; cat out.txt 2>/dev/null || { tail -c 1500 log; exit 1; }", "ida", library, dir.clone(), a.action.clone(), target, called.clone()], 900)?
     } else if which == "ida" {

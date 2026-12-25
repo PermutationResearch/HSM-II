@@ -174,7 +174,7 @@ open(${JSON.stringify(join(l.root, "said"))},"w").write(said)
     [
       ["› ", "go\r"],
       ["Sure?", "very\r"],
-      ["0s", ""],
+      ["state=done", ""],
       ["› ", "\u0004"],
     ],
     "--engine",

@@ -2,7 +2,7 @@ namespace issues
 
 pub struct Refused { pub why: str }
 
-pub bundle Own = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Posix }
+pub bundle Own = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, Posix }
 
 pub extern service Posix {
     fn pid() -> i32 = "getpid";
@@ -115,6 +115,20 @@ pub struct Repo {
     pub author: str = ""
     /// Offer to put eyes on what came in.
     pub eyes: bool = false
+    /// The largest picture that goes along with a text.
+    pub max_image_bytes: u64 = 8_388_608
+    /// Get the tools that the project names, with `mise` and `rustup`.
+    pub toolchains: Option<Tooling> = .None
+    /// Folders that all checkouts share, and folders each has for itself.
+    pub shared_caches: Vec<SharedCache> = []
+    pub private_caches: Vec<PrivateCache> = []
+    /// Folders in a checkout to delete once a piece of work is done.
+    pub reclaim_dirs: Vec<str> = []
+    pub reclaim_max_depth: u64 = 4
+    /// Variables for `prepare`, the checks and the model's commands.
+    pub env: Map<str, str> = Map.new()
+    /// Build output kept by what it was built from.
+    pub artifact_caches: Vec<Artifacts> = []
 }
 
 @derive(std.Json)
@@ -133,6 +147,12 @@ pub struct Settings {
     /// What else to know when sorting and answering, in all repositories.
     pub rules: str = ""
     pub repos: Vec<Repo> = []
+    /// Where `issues proxy` listens, which then holds the login in our place.
+    pub proxy: str = ""
+    /// Let `mise` and `rustup` download what is missing.
+    pub downloads: bool = false
+    /// Delete private and `reclaim_dirs` folders of idle checkouts.
+    pub reclaim: bool = true
 }
 
 pub fn settings_file() -> str needs { std.sys.Env } { std.path.join(home(), "config.json") }
@@ -166,6 +186,11 @@ pub struct Ran { pub code: i32, pub text: str, pub note: str }
 /// Runs a program as the person would. It stays in our group, so that whoever
 /// stops us stops it too; what it prints goes through files, of any length.
 pub fn ran(words: [str], dir: str = "", seconds: u64 = 120) -> Ran needs { Own } fails { Refused } {
+    bare(proxied(words), dir, seconds)?
+}
+
+/// The same without the proxy's stand-ins: for the proxy itself.
+pub fn bare(words: [str], dir: str = "", seconds: u64 = 120) -> Ran needs { Own } fails { Refused } {
     let base = std.path.join(home(), "logs/.${Posix.pid()}")
     let cmd = std.sys.command("/bin/sh")
     for w in ["-c", "umask 077; out=$$1; shift; exec \"$$@\" >\"$$out.out\" 2>\"$$out.err\"", "sh", base.clone()] { std.sys.arg(mut cmd, w) }

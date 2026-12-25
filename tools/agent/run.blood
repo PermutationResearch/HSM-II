@@ -199,14 +199,23 @@ pub fn prepare(name: str, root: str, network: Network, command: str, minutes: u6
     if !(std.sys.Fs.exists(scratch) ?? false) { std.sys.Fs.create_dir_mode(scratch, 448)? }
     let shop = Shop { root: root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), owner: Posix.pid() }
     std.sys.Stdio.eprintln("prepare: ${plain(command)}")
+    // A checkout that is gone on with holds changes already.
+    let before = touched(name, "")?
     let ran = shop.run(["/bin/bash", "-c", command.clone()], minutes * 60)?
     if ran.code != 0 || !ran.note.is_empty() { fail Failed { why: "preparing failed (exit ${ran.code}${if ran.note.is_empty() { "" } else { ", ${ran.note}" }}):\n${clip(std.text.trim(ran.text), 8_000)}\ndiscard: checkout rm $name --force" } }
-    let left = touched(name, "")?
+    let left = [f.clone() for f in touched(name, "")? if !before.contains(f)]
     if !left.is_empty() { fail Failed { why: "preparing changed files that Git does not ignore, which would be part of the change: ${clip(std.text.join(left, ", "), 600)}\ndiscard: checkout rm $name --force" } }
 }
 
+/// Whoever deletes folders of a checkout between two visits, such as packages or
+/// build output, names in `AGENT_AGAIN` what makes them again.
+pub fn prepare_again(name: str, root: str, network: Network, minutes: u64) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let command = std.sys.Env.var("AGENT_AGAIN") ?? ""
+    if !command.is_empty() { prepare(name, root, network, command, minutes)? }
+}
+
 /// Runs a task in a checkout of its own.
-pub fn run_job(j: Job) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn run_job(j: Job) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
     if !j.e2b.is_empty() { far_options(j.e2b)? }
     if !j.second.is_empty() { let _ = second_of(j.second)? }
     let servers = if j.servers.is_empty() { "" } else { read_servers(j.servers)? }
@@ -223,7 +232,7 @@ pub fn run_job(j: Job) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, st
 
 /// Goes on with a run that stopped, with fresh limits and, if named, another
 /// engine or model.
-pub fn resume_job(name: str, engine: Option<Engine>, model: str, url: str, limits: Limits, me: str, say: str = "", think: str = "", allow_unloaded: bool = false) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn resume_job(name: str, engine: Option<Engine>, model: str, url: str, limits: Limits, me: str, say: str = "", think: str = "", allow_unloaded: bool = false) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
     if name.contains("/") { fail Failed { why: "give the name of a run, not a path" } }
     let text = std.sys.Fs.read_text(std.path.join(desk_of(name), "run.json")) ?? fail Failed { why: "there is no run $name to go on with" }
     let saved = std.json.decode<Saved>(text) ?? fail Failed { why: "the record of $name is not understood" }
@@ -238,6 +247,7 @@ pub fn resume_job(name: str, engine: Option<Engine>, model: str, url: str, limit
     if allow_unloaded { saved.allow_unloaded = true }
     if !url.is_empty() { saved.url = url.clone() }
     if !think.is_empty() { saved.think = think_word(think)? }
+    prepare_again(name, saved.root, saved.network, limits.minutes)?
     let code = work(name, saved, true, limits, me, std.text.trim(say))?
     if code == 0 && !std.text.trim(say).is_empty() { more_to_post(name)? }
     code
@@ -273,13 +283,13 @@ pub fn status_line(state: str, said: str) -> str {
 
 /// Works until the check passes, or the money, the time or the progress runs
 /// out. Leaves a diff to review.
-priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str, say: str = "") -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str, say: str = "") -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
     let host: std.sync.Shared<std.sync.Mutex<Hosted>> = std.sync.Shared.new_mutex(Hosted {})
     defer std.sync.Shared.release_mutex_with(move host) { move h => ext_drop(move h) }
     provide { Addons.Held(host) } { worked(name, given, again, limits, me, say)? }
 }
 
-priv fn worked(name: str, given: Saved, again: bool, limits: Limits, me: str, say: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+priv fn worked(name: str, given: Saved, again: bool, limits: Limits, me: str, say: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
     let j = given.clone()
     let until = std.sys.Clock.wall().ns + limits.minutes.to_i64() * 60_000_000_000
     let desk = desk_of(name)
@@ -297,6 +307,7 @@ priv fn worked(name: str, given: Saved, again: bool, limits: Limits, me: str, sa
         far.close()
     }
     let mind = Mind { engine: j.engine, model: j.model.clone(), url: j.url.clone(), rules: rules_for(j.root, j.check, j.e2b), desk: desk.clone(), me: me.clone(), think: j.think.clone(), how: ways_at(j.root) }
+    if mind.think == "auto" { mind.think = mind.judged_effort(j.task); shop.helpers.think = mind.think.clone() }
     keep(desk, j)?
     // Its modules guard what this run does, as they would a chat.
     // A run that goes on by itself must not lose a guard unnoticed.
@@ -341,7 +352,7 @@ priv fn worked(name: str, given: Saved, again: bool, limits: Limits, me: str, sa
         // The helpers may spend what is kept for them, and only that.
         let room = limits.budget - spent - (shop.helped() - billed) - shop.reserved()
         if room <= 0.0 { why = "the budget of $$${std.text.fmt_f64_fixed(limits.budget, 2)} is spent"; break }
-        let went = try mind.turn(shop, prompt, j.talk, room, left.to_u64())
+        let went = try mind.any_turn(shop, prompt, j.talk, room, left.to_u64())
         let turn = match went { .Ok(t) => t, .Err(e) => Turn { said: "", talk: "", cost: 0.0, trouble: e.why.clone() } }
         spent += turn.cost
         if !turn.talk.is_empty() { j.talk = turn.talk.clone(); keep(desk, j)? }

@@ -40,20 +40,22 @@ test("tune tries settings on mounts of its own and changes nothing unasked", (t)
   writeFileSync(join(project, "src/lib.rs"), "");
   const settings = join(l.env.XDG_CONFIG_HOME, "checkouts/settings");
 
+  // A protocol with no sizes to try: the mount has three settings then.
+  const proto = process.platform === "linux" ? "fuse" : "smb";
   const got = JSON.parse(
-    l.ok("--json", "tune", "--proto", "fuse", "--runs", "1", "--project", project),
+    l.ok("--json", "tune", "--proto", proto, "--runs", "1", "--project", project),
   );
   assert.equal(got.results.length, 3, JSON.stringify(got));
   assert.equal(got.baseline.result, "eligible");
   assert.ok(
-    got.results.some((r) => r.proto === "fuse" && r.balanced > 0),
+    got.results.some((r) => r.proto === proto && r.balanced > 0),
     JSON.stringify(got),
   );
   assert.ok(!existsSync(settings));
   assert.equal(l.run("serve", "status").status, 1, "tune started your server");
 
   // Saying no, or nothing, changes nothing.
-  l.ok("tune", "--proto", "fuse", "--runs", "1");
+  l.ok("tune", "--proto", proto, "--runs", "1");
   assert.ok(!existsSync(settings));
   assert.match(l.run("tune", "--runs", "0").stderr, /1 to 9/);
   assert.match(l.run("tune", "--max-regression", "1").stderr, /less than 1/);

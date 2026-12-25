@@ -158,13 +158,13 @@ pub fn prefers_copy(dir: str) -> bool needs { Disk } fails { Refused } {
 
 /// Whether `key` is one that the server, or what it mounts, goes by.
 pub fn served_key(key: str) -> bool {
-    key == "idle_exit" || key == "fsync" || key == "atime" || key == "allow_other" || key == "blob_cache" || key == "nfs_io_size" || key == "nfs_nointr" || key == "nfs_xattrs" || key == "proto"
+    key == "idle_exit" || key == "fsync" || key == "atime" || key == "allow_other" || key == "blob_cache" || key == "nfs_io_size" || key == "nfs_nointr" || key == "nfs_xattrs" || key == "proto" || key == "smb_write_cache"
 }
 
 pub fn check_served(key: str, value: str) fails { Refused } {
     if key == "proto" && value != "nfs" && value != "fuse" && value != "smb" { fail Refused { why: "proto is nfs, fuse or smb, not $value" } }
     if key == "blob_cache" { let _ = size_of(value)? }
-    if (key == "fsync" || key == "atime" || key == "allow_other" || key == "nfs_nointr" || key == "nfs_xattrs") && value != "true" && value != "false" { fail Refused { why: "$key is `true` or `false`" } }
+    if (key == "fsync" || key == "atime" || key == "allow_other" || key == "nfs_nointr" || key == "nfs_xattrs" || key == "smb_write_cache") && value != "true" && value != "false" { fail Refused { why: "$key is `true` or `false`" } }
     if key == "nfs_io_size" {
         // A power of two from 4K to 1M; 0 is ours.
         let size = size_of(value)?

@@ -88,6 +88,8 @@ pub struct Compacting {
 
 /// What goes with each request beside the talk.
 pub struct Sampled {
+    /// `providers.geminiStreamToolArguments`.
+    pub args_live: bool = false
     /// -1 leaves it to the server.
     pub temperature: f64 = -1.0
     pub top_p: f64 = -1.0
@@ -154,7 +156,7 @@ priv fn retrying(s: Settings) -> Retrying {
     Retrying {
         on: flag(s, "retry", "enabled", r.on), most: count_of(s, "retry", "max_retries", r.most), base_ms: count_of(s, "retry", "base_delay_ms", r.base_ms), most_ms: count_of(s, "retry", "max_delay_ms", r.most_ms),
         models: flag(s, "retry", "model_fallback", r.models), when: s.word("", "retry", "fallback_on", r.when), walk_on_limit: flag(s, "retry", "rate_limit_walks_chain", r.walk_on_limit), wait_reset: flag(s, "retry", "wait_for_usage_reset", false),
-        back: s.word("", "retry", "fallback_revert", r.back), chains: object(s, "retry", "fallback_chains"),
+        back: s.word("", "retry", "fallback_revert", r.back), chains: s.role_chains(object(s, "retry", "fallback_chains")),
         first_seconds: count_of(s, "retry", "first_event_seconds", 0), idle_seconds: count_of(s, "retry", "idle_seconds", 0), usage_aware: flag(s, "retry", "usage_aware_fallback", false), reserve_pct: s.number(-1.0, "retry", "usage_reserve_pct", 10.0), reserve_policy: s.word("", "retry", "usage_reserve_policy", "confirm"),
     }
 }
@@ -197,7 +199,7 @@ priv fn asking(s: Settings) -> Sampled {
         temperature: s.number(-1.0, "sampling", "temperature", a.temperature), top_p: s.number(-1.0, "sampling", "top_p", a.top_p), top_k: s.number(-1.0, "sampling", "top_k", a.top_k), min_p: s.number(-1.0, "sampling", "min_p", a.min_p),
         presence: s.number(-1.0, "sampling", "presence_penalty", a.presence), repetition: s.number(-1.0, "sampling", "repetition_penalty", a.repetition),
         verbosity: s.word("", "sampling", "text_verbosity", ""), tier_openai: s.word("", "tier", "openai", "none"), tier_anthropic: s.word("", "tier", "anthropic", "none"), tier_google: s.word("", "tier", "google", "none"),
-        budgets: object(s, "chat", "thinking_budgets"), route: s.word("", "sampling", "openrouter_variant", ""), fireworks: s.word("", "providers", "fireworksTier", ""), keep: if start_keeps_alive(s) { "long" } else { s.word("", "providers", "cacheRetention", "") }, alone: !((s.part("providers", "anthropic.serverSideFallback") ?? std.json.Value.Null).as_bool() ?? true), omit: flag(s, "chat", "omit_thinking", false), shown: if flag(s, "chat", "thinking_titles", false) { "titles" } else if flag(s, "chat", "thinking_progress_updates", false) { "updates" } else { "" },
+        budgets: object(s, "chat", "thinking_budgets"), route: s.word("", "sampling", "openrouter_variant", ""), fireworks: s.word("", "providers", "fireworksTier", ""), keep: if start_keeps_alive(s) { "long" } else { s.word("", "providers", "cacheRetention", "") }, args_live: (s.part("providers", "geminiStreamToolArguments") ?? std.json.Value.Null).as_bool() ?? false, alone: !((s.part("providers", "anthropic.serverSideFallback") ?? std.json.Value.Null).as_bool() ?? true), omit: flag(s, "chat", "omit_thinking", false), shown: if flag(s, "chat", "thinking_titles", false) { "titles" } else if flag(s, "chat", "thinking_progress_updates", false) { "updates" } else { "" },
     }
 }
 
@@ -207,7 +209,7 @@ priv fn advising(s: Settings) -> Advising {
     let model = s.word("", "advisor", "model", named)
     Advising {
         on: flag(s, "advisor", "enabled", a.on) && !model.is_empty(), model, mode: s.word("", "advisor", "review_mode", a.mode), every: count_of(s, "advisor", "review_interval", a.every),
-        most: std.num.clamp(count_of(s, "advisor", "max_notes_per_update", a.most), 1, 32), immune: count_of(s, "advisor", "immune_turns", a.immune), wake: s.word("", "advisor", "continue_severity", a.wake),
+        most: std.num.clamp(count_of(s, "advisor", "max_notes_per_update", a.most), 1, 32), shown: count_of(s, "display", "advisorCollapsedLines", 0), immune: count_of(s, "advisor", "immune_turns", a.immune), wake: s.word("", "advisor", "continue_severity", a.wake),
         tier: s.word("", "tier", "advisor", a.tier),
         backlog: s.word("", "advisor", "sync_backlog", a.backlog), evict: flag(s, "advisor", "evict_stale_results", a.evict),
     }

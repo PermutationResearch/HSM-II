@@ -56,6 +56,8 @@ pub struct Record {
     pub session: str = ""
     /// The name of its `jj` workspace; empty if it has none.
     pub jj: str = ""
+    /// The repositories inside, as they were given.
+    pub nested: Vec<Nested> = []
     /// Files of the folder that `apply` left conflict markers in.
     pub in_folder: Vec<str> = []
     /// Set once the folder holds all it has; it is removed some time after.
@@ -303,6 +305,7 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
     let made: Map<str, bool> = Map.new()
     let left: Vec<str> = []
     let wanted: Vec<str> = []
+    let inside: Vec<Nested> = []
     let files: u64 = 0
     let unread: u64 = 0
     // What has to be written out is not something a mount shows from Git.
@@ -331,9 +334,12 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
             }
             if class == "cache" { fail Refused { why: "a cache rule reaches $path, which Git does not ignore; writing through it would change your files" } }
             if kind is .Dir {
-                // A repository of its own. Git only needs the empty folder.
-                if !w.lazy { folder(std.path.join(record.path, path))? }
-                left.push(path.clone())
+                // A repository of its own.
+                if !carry(record.source, record.path, path, record.rules, mut inside)? {
+                    // Git only needs the empty folder.
+                    if !w.lazy { folder(std.path.join(record.path, path))? }
+                    left.push(path.clone())
+                }
                 continue
             }
             // A lazy one reads it from Git when it is asked for.
@@ -396,6 +402,7 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
     }
     record.origin = match origin { .Some(o) => o.held.record.origin.clone(), .None => record.base.clone() }
     record.borrowed = brought.borrowed.clone()
+    record.nested = if origin is .Some(o) { o.held.record.nested.clone() } else { inside.clone() }
     record.jj = p.add_jj(record, if w.lazy { p.upper(record.name) } else { record.path.clone() })
     p.save(record)?
     if record.lazy {

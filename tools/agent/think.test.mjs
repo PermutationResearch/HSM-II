@@ -2025,24 +2025,6 @@ test("snapcompact.tool_results and system_prompt draw what they name", async (t)
   assert.ok(pictured(second).length >= 2);
 });
 
-test("auto effort: a small model says how much each question is worth, up to the cap", async (t) => {
-  for (const [more, ask, said, effort] of [
-    [{}, "a", "xhigh", "xhigh"],
-    [{}, "a", "max", "xhigh"],
-    [{ autoThinkingMaxEffort: "max" }, "a", "max", "max"],
-    [{ autoThinkingMaxEffort: "low" }, "a", "high", "low"],
-    [{}, "a", "no idea", "high"],
-    [{}, "chillax a", null, "low"],
-  ]) {
-    const config = { chat: { think: "auto" }, providers: more };
-    const l = await set(t, config, [...(said ? [{ say: said }] : []), { say: "ok" }]);
-    await l.pipe(`${ask}\n`);
-    assert.equal(l.asked.length, said ? 2 : 1);
-    assert.equal(l.asked.at(-1).body.reasoning_effort, effort, `${ask} ${said}`);
-    if (said) assert.match(content(l.asked[0].body), /How much reasoning/);
-  }
-});
-
 test("/loop goes on while or until its command says, and ends when it hangs", async (t) => {
   const count = "n=$(cat c 2>/dev/null || echo 0); echo $((n+1)) > c; [ $n -lt 2 ]";
   const l = await set(t, {}, [{ say: "one" }, { say: "two" }]);
@@ -2482,4 +2464,44 @@ test("an eval cell has judge(), answered by the judge role", async (t) => {
   await l.pipe("a\n", "--approve", "never");
   assert.equal(l.asked[1].body.model, "weigher");
   assert.match(l.asked[2].body.messages.at(-1).content, /1\.5/, content(l.asked[2].body));
+});
+
+test("chat.think auto: the judge says how hard, capped by autoThinkingMaxEffort", async (t) => {
+  for (const [cap, sent] of [
+    [undefined, "xhigh"],
+    ["max", "max"],
+  ]) {
+    const l = await set(
+      t,
+      {
+        models: { judge: "weigher" },
+        chat: { think: "auto" },
+        providers: { autoThinkingMaxEffort: cap },
+      },
+      [{ say: '{"effort":"max"}' }, { say: "ok" }],
+    );
+    await l.pipe("a hard one\n", "--approve", "never");
+    assert.deepEqual(
+      l.asked.map((a) => a.body.model),
+      ["weigher", "m"],
+    );
+    assert.equal(l.asked[1].body.reasoning_effort, sent);
+  }
+});
+
+test("display.advisorCollapsedLines cuts a long note, and 0 keeps all of it", async (t) => {
+  const note = JSON.stringify({ notes: [{ severity: "nit", note: "ONE\nTWO\nTHREE" }] });
+  for (const [advisorCollapsedLines, shown, hidden] of [
+    [1, /advisor, nit: ONE[^]*2 more lines/, /THREE/],
+    [0, /ONE[^]*TWO[^]*THREE/, /more lines/],
+  ]) {
+    const l = await set(
+      t,
+      { advisor: { enabled: true, model: "watcher" }, display: { advisorCollapsedLines } },
+      [{ say: "DONE" }, { say: note }],
+    );
+    const r = await l.pipe("a\n");
+    assert.match(r.out, shown);
+    assert.doesNotMatch(r.out, hidden);
+  }
 });

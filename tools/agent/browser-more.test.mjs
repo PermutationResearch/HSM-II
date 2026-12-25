@@ -8,6 +8,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import test from "node:test";
 import { server } from "./hands-bench.mjs";
+import { lab } from "./chat-bench.mjs";
 
 const PAGE = `<!doctype html><title>More</title><h1 id="h">More</h1>
 <p id="out"></p>
@@ -516,10 +517,13 @@ test("pictures are labelled and compared, and there is a profile and a video", a
   assert.match(await ok({ action: "screenshot", annotate: true, path: "n.png" }), /[1-9] label/);
   await ok({ action: "screenshot", path: "before.png" });
   assert.match(await ok({ action: "diff_screenshot", path: "before.png" }), /^0 of \d+/);
-  await ok({ action: "screenshot", if_changed: true, path: "c.png" });
   assert.match(
     await ok({ action: "screenshot", if_changed: true, path: "c.png" }),
-    /^\{"changed":false,"revision":\d+,"pixelChangeRatio":0\}$/,
+    /^wrote c\.png[^\n]*\n\{"changed":true,"revision":1,"pixelChangeRatio":1\.0000\}$/,
+  );
+  assert.match(
+    await ok({ action: "screenshot", if_changed: true, path: "c.png" }),
+    /^\{"changed":false,"revision":2,"pixelChangeRatio":0\.0000\}$/,
   );
   await ok({ action: "evaluate", script: "spot.style.background = 'blue'" });
   assert.match(
@@ -527,7 +531,10 @@ test("pictures are labelled and compared, and there is a profile and a video", a
     /^[1-9]\d* of \d+ .* wrote diff\.png/,
   );
   assert.equal(readFileSync(join(s.src, "diff.png")).readUInt32BE(0), 0x89504e47);
-  assert.match(await ok({ action: "screenshot", if_changed: true, path: "c.png" }), /wrote c\.png/);
+  assert.match(
+    await ok({ action: "screenshot", if_changed: true, path: "c.png" }),
+    /^wrote c\.png[^\n]*\n\{"changed":true,"revision":3,/,
+  );
 
   await ok({ action: "profile_start" });
   await ok({ action: "evaluate", script: "for (let i = 0; i < 3e7; i++); 1" });
@@ -542,7 +549,7 @@ test("pictures are labelled and compared, and there is a profile and a video", a
 });
 
 test("a picture is in CSS pixels, devices are omp's, and compact drops unnamed holders", async (t) => {
-  const { ok, b } = await helpers(t);
+  const { s, ok, b } = await helpers(t);
   await ok({ action: "emulate", width: 400, height: 300, scale: 2 });
   const wide = (png) => Buffer.from(png, "base64").readUInt32BE(16);
   assert.equal(wide((await b({ action: "screenshot", format: "png" })).part.data), 400);
@@ -586,6 +593,38 @@ test("a script has page and browser as puppeteer names them", async (t) => {
     url: `${at}/`,
     title: "Helpers",
     pages: 1,
+  });
+  const held = `
+    await page.goto('${at}/', { waitUntil: 'load' });
+    const list = await page.evaluateHandle((n) => [...document.querySelectorAll('li')].slice(0, n), 2);
+    const first = await page.$('li');
+    const read = {
+      count: await list.evaluate((l) => l.length),
+      first: await first.evaluate((e, mark) => e.textContent + mark, '?'),
+      passed: await page.evaluate((e) => e.tagName, first),
+      same: (await list.jsonValue()).length,
+      tab: await tab.page.title(),
+    };
+    await page.evaluate(() => {
+      const f = document.createElement('iframe');
+      f.id = 'in';
+      f.srcdoc = '<button onclick="this.textContent=document.title=\\'hit\\'">inner</button>';
+      document.body.append(f);
+      return new Promise((done) => (f.onload = () => done()));
+    });
+    const frame = tab.frame('#in');
+    await frame.click({ selector: 'button' });
+    read.frame = await frame.evaluate((mark) => document.title + mark, '!');
+    read.page = (await frame.page().title());
+    return read;`;
+  assert.deepEqual(JSON.parse(await ok({ action: "run", script: held })), {
+    count: 2,
+    first: "bread?",
+    passed: "LI",
+    same: 2,
+    tab: "Helpers",
+    frame: "hit!",
+    page: "Helpers",
   });
 });
 
@@ -660,3 +699,67 @@ ReactDOM.createRoot(document.getElementById('root')).render(h(App));
     );
   },
 );
+
+// A judge that picks the element whose line holds a word of the intent, and
+// finds a claim true where the screen has its last word.
+const judge = (body) => {
+  const [system, asked] = body.messages.map((m) => m.content);
+  const word = asked.split("\n", 1)[0].split(" ").at(-1);
+  if (system.includes('"holds"')) {
+    const holds = asked.slice(asked.indexOf("Screen:")).includes(word);
+    return { say: JSON.stringify({ holds, reason: `looked for ${word}` }) };
+  }
+  const line = asked.split("\n").find((l) => l.startsWith("[") && l.includes(word));
+  return { say: JSON.stringify({ index: line ? Number(line.slice(1, line.indexOf("]"))) : -1 }) };
+};
+
+test("act and expect ask the judge which element is meant and whether a claim holds", async (t) => {
+  const l = await lab(t, Array(8).fill(judge));
+  const web = createServer((req, res) => {
+    res.setHeader("content-type", "text/html");
+    res.end(`<title>Judged</title><input aria-label="Name"><button onclick="out.textContent='sent '+
+      document.querySelector('input').value">Send</button><p id="out">waiting</p>`);
+  }).listen(0);
+  await once(web, "listening");
+  t.after(() => {
+    web.closeAllConnections();
+    web.close();
+  });
+  const settings = {
+    act: { enabled: "on" },
+    models: { judge: "fake/weigher" },
+    providers: { fake: { url: l.url } },
+  };
+  const s = server(t, ["--web", "--network", "local"], { settings });
+  const offered = (await s.raw("tools/list", {})).tools.find((x) => x.name === "browser");
+  assert.ok(offered.inputSchema.properties.action.enum.includes("act"));
+  const ok = async (args) => {
+    const r = await s.call("browser", args);
+    assert.equal(r.bad, false, r.text);
+    return r.text;
+  };
+  await ok({ action: "open", url: `http://127.0.0.1:${web.address().port}/` });
+  await ok({ action: "act", text: "where I write my Name", value: "Ada" });
+  await ok({ action: "act", text: "the button that says Send" });
+  assert.equal(await ok({ action: "text", selector: "#out" }), "sent Ada");
+  assert.match(await ok({ action: "expect", text: "it says Ada" }), /"holds":true/);
+  assert.match(
+    (await s.call("browser", { action: "expect", text: "it says Bob" })).text,
+    /does not hold/,
+  );
+  assert.match(
+    (await s.call("browser", { action: "act", text: "press Cancel" })).text,
+    /no element/,
+  );
+  await ok({
+    action: "run",
+    script: "await tab.act('the Send button'); await tab.expect('it says sent')",
+  });
+  assert.ok(l.asked.every((a) => a.body.model === "weigher"));
+
+  const off = server(t, ["--web", "--network", "local"], {});
+  const without = (await off.raw("tools/list", {})).tools.find((x) => x.name === "browser");
+  assert.ok(!without.inputSchema.properties.action.enum.includes("act"));
+  await off.call("browser", { action: "open", url: `http://127.0.0.1:${web.address().port}/` });
+  assert.match((await off.call("browser", { action: "act", text: "Send" })).text, /act is off/);
+});

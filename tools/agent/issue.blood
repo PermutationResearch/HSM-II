@@ -180,7 +180,7 @@ priv fn Stage.keep(p: Stage, name: str) needs { Machine } fails { std.sys.IoErro
 
 /// Shows the fault of an issue with a test, mends it, and leaves what could be
 /// posted. Posts nothing itself.
-pub fn issue(c: Case) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn issue(c: Case) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
     if !c.second.is_empty() { let _ = second_of(c.second)? }
     let think = think_word(c.think)?
     let heads = heads_in(c.template)?
@@ -212,7 +212,7 @@ pub fn issue(c: Case) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std
 
 /// Goes on with a run for an issue that was cut off, wherever that was, and if
 /// named with another engine, model or server.
-pub fn issue_again(name: str, limits: Limits, engine: Option<Engine>, model: str, url: str, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn issue_again(name: str, limits: Limits, engine: Option<Engine>, model: str, url: str, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
     if name.contains("/") { fail Failed { why: "give the name of a run, not a path" } }
     let text = std.sys.Fs.read_text(std.path.join(desk_of(name), "issue.json")) ?? fail Failed { why: "there is no run $name for an issue to go on with" }
     let p = std.json.decode<Stage>(text) ?? fail Failed { why: "the record of $name is not understood" }
@@ -226,7 +226,7 @@ pub fn issue_again(name: str, limits: Limits, engine: Option<Engine>, model: str
     p.go(name, true, limits.budget, std.sys.Clock.wall().ns + limits.minutes.to_i64() * 60_000_000_000, me)?
 }
 
-priv fn Stage.go(given: Stage, name: str, again: bool, budget: f64, until: i64, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+priv fn Stage.go(given: Stage, name: str, again: bool, budget: f64, until: i64, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
     let p = given.clone()
     let number = p.draft.number
     let root = p.draft.root.clone()
@@ -235,7 +235,7 @@ priv fn Stage.go(given: Stage, name: str, again: bool, budget: f64, until: i64, 
         if !p.prepare.is_empty() { prepare(name, root, p.network, p.prepare, std.num.max((until - std.sys.Clock.wall().ns) / 60_000_000_000, 1).to_u64())? }
         p.ready = true
         p.keep(name)?
-    }
+    } else if again { prepare_again(name, root, p.network, std.num.max((until - std.sys.Clock.wall().ns) / 60_000_000_000, 1).to_u64())? }
     let scratch = std.path.join(desk, "tmp")
     if !(std.sys.Fs.exists(scratch) ?? false) { std.sys.Fs.create_dir_mode(scratch, 448)? }
     let shop = Shop { root: root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: p.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), owner: Posix.pid() }
@@ -392,6 +392,7 @@ pub fn post(name: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, st
     let where = if answer { "This goes on issue #${d.number} of ${d.repo} as a comment, in your name:" } else { "This goes to ${d.repo} as a pull request into ${d.into}, in your name, with the ${files.len()} changed file(s) above on the branch ${d.branch}:\n\n${d.title}" }
     std.sys.Stdio.write_out("$where\n\n${d.body}\n\nPost it? Type yes: ")?
     if !said_yes()? { return 1 }
+    after_yes()?
 
     let text = std.path.join(desk_of(name), "post.md")
     std.sys.Fs.write_atomic(text, "${d.body}\n")?
@@ -406,6 +407,14 @@ pub fn post(name: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, st
     std.sys.Fs.write_atomic(file, std.json.encode(d))?
     std.sys.Stdio.eprintln("posted: ${d.posted}\ndiscard the checkout: checkout rm $name --force")
     0
+}
+
+/// What `AGENT_AFTER_YES` names runs once the person agreed and before anything
+/// is posted, such as putting up pictures the text links. If it fails, nothing
+/// is posted.
+priv fn after_yes() needs { Machine } fails { Failed } {
+    let command = std.sys.Env.var("AGENT_AFTER_YES") ?? ""
+    if !command.is_empty() { let _ = host(["/bin/sh", "-c", command], "")? }
 }
 
 priv fn said_yes() -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -431,7 +440,7 @@ priv fn Draft.push(d: Draft, name: str, title: str, files: Vec<str>) needs { Mac
     // A second try after a refused push finds it committed.
     let standing = host(["git", "status", "--porcelain", "--untracked-files=no"], d.root)?
     if !standing.is_empty() { let _ = host(commit, d.root)? }
-    let _ = checkout(["apply", name.clone(), "--branch", d.branch.clone()])?
+    let _ = checkout(["apply", name.clone(), "--branch", d.branch.clone(), "--atomic"])?
     std.sys.Stdio.eprintln("pushing ${d.branch}...")
     let _ = host(["git", "push", "-q", "origin", "refs/heads/${d.branch}:refs/heads/${d.branch}"], d.source)?
 }
@@ -457,6 +466,7 @@ priv fn post_more(name: str, given: Draft) -> u8 needs { Machine, std.sys.Stdio 
     let files = touched(name, d.mark)?
     std.sys.Stdio.write_out("${plain(change)}\n${if files.is_empty() { "This" } else { "The ${files.len()} changed file(s) above go on the branch ${d.branch} of ${d.repo}, and this" }} goes on ${d.posted} as a comment, in your name:\n\n${d.more}\n\nPost it? Type yes: ")?
     if !said_yes()? { return 1 }
+    after_yes()?
     if checkout(since)? != change { fail Failed { why: "the files changed while you were reading. Nothing was posted" } }
     if !files.is_empty() { d.push(name, one_line("${d.title}: ${d.more}", 100), files)? }
     let text = std.path.join(desk_of(name), "post.md")

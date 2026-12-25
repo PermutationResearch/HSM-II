@@ -323,3 +323,17 @@ test("a debugger nobody uses is ended with its program, one it came to is not", 
   for (let k = 0; k < 100 && running(); k += 1) await new Promise((r) => setTimeout(r, 50));
   assert.ok(!running());
 });
+
+test("debugpy: omp's names for actions and arguments", PY, async (t) => {
+  const s = bench(t);
+  s.put("add.py", "def add(a, b):\n    c = a + b\n    return c\n\nprint(add(2, 3))\n");
+  assert.match(await s.debug("launch", { program: "add.py" }), /add\.py/);
+  assert.match(await s.debug("set_breakpoint", { file: "add.py", line: 3 }), /set/);
+  assert.match(await s.debug("continue", { timeout: 20 }), /add\.py:3/);
+  assert.match(await s.debug("stack_trace", { levels: 5 }), /add/);
+  assert.match(await s.debug("variables"), /c.*5/);
+  assert.match(await s.debug("evaluate", { expression: "c * 10", context: "repl" }), /50/);
+  assert.match(await s.debug("remove_breakpoint", { file: "add.py", line: 3 }), /set/);
+  assert.match(await s.debug("sessions"), /0 stops/);
+  await s.debug("terminate");
+});

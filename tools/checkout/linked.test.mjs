@@ -176,3 +176,29 @@ test("the link that send keeps ends when its state folder goes", async (t) => {
     await new Promise((done) => setTimeout(done, 100));
   assert.deepEqual(running(), []);
 });
+
+test("a search of a checkout that reads from here fetches only the files that match", (t) => {
+  const l = remoteLab(t, { a: "1\n", "d/x": "needle here\n", "d/y": "hay\n", "d/z": "straw\n" });
+  l.ok("new", "--name", "c");
+  const sent = l.run("send", "c", "far");
+  assert.equal(sent.status, 0, sent.stderr);
+  const store = l.far("far", ".local/state/checkouts/c/git");
+  const has = (path) =>
+    execFileSync(
+      "git",
+      [`--git-dir=${store}`, "cat-file", "--batch-all-objects", "--batch-check"],
+      { encoding: "utf8" },
+    ).includes(l.git("rev-parse", `HEAD:${path}`));
+  const there = { ...l.env, HOME: l.far("far", "") };
+  delete there.CHECKOUTS_DIR;
+  delete there.CHECKOUTS_STATE;
+  const grep = (...args) => spawnSync(BIN, ["grep", ...args], { env: there, encoding: "utf8" });
+  const found = grep("needle", "c");
+  assert.equal(found.stdout, "d/x:1:needle here\n", found.stderr);
+  assert.ok(has("d/x"));
+  assert.ok(!has("d/y") && !has("d/z"), "a file with nothing in it was fetched");
+  // What was changed there is searched there.
+  writeFileSync(join(l.far("far", "agent-checkouts/c"), "d/y"), "a needle too\n");
+  assert.equal(grep("-i", "NEEDLE", "c").stdout, "d/x:1:needle here\nd/y:1:a needle too\n");
+  assert.ok(!has("d/z"));
+});

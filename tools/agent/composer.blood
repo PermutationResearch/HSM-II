@@ -29,7 +29,9 @@ priv fn ruled(left: str, text: str, right: str, cols: u64) -> str {
 }
 
 /// `rows` of the line, each with its prompt, in the shape asked for.
-pub fn framed(shape: str, r: Rows, cols: u64, status: str) -> Framed {
+/// With `open_right`, the rows that are typed in have no edge after the text,
+/// where an input method shows what is being composed.
+pub fn framed(shape: str, r: Rows, cols: u64, status: str, open_right: bool = false) -> Framed {
     let rows: Vec<str> = []
     let above: u64 = 0
     let col = r.col
@@ -55,7 +57,7 @@ pub fn framed(shape: str, r: Rows, cols: u64, status: str) -> Framed {
             rows.push(ruled("╭", status, "╮", cols))
             above = 1
             holds = !status.is_empty()
-            for x in r.rows { rows.push("$DIM│$OFF$x\u{1b}[${cols}G$DIM│$OFF") }
+            for x in r.rows { rows.push("$DIM│$OFF$x${if open_right { "" } else { "\u{1b}[${cols}G$DIM│$OFF" }}") }
             col += 1
             rows.push(ruled("╰", "", "╯", cols))
         },

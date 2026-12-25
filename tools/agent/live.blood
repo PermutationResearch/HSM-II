@@ -62,7 +62,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     s.drop_launched()
     if s.may_launch_early() { me.early = .Some(s.clone()) }
     if me.how.room.on && me.used() > me.room && !me.promote(v)? { me.make_room(s, mut messages, mut v)? }
-    if shorten(mut messages) { me.save_talk(messages)? }
+    if shorten(mut messages, me.room) { me.save_talk(messages)? }
     if me.changed_orders(messages) is .Some(note) {
         append(kept, "$note\n")?
         messages.push(note)
@@ -71,6 +71,8 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         append(kept, "$note\n")?
         messages.push(note)
     }
+    let mounts = s.tool_command_news(far)
+    if !mounts.is_empty() { v.say("$DIM$mounts$OFF\n")? }
     me.watch = me.ripe_rules(m.watch)
     let late_note: str = ""
     // A handoff that waits asks for its own list.
@@ -107,7 +109,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         if budget_note(if me.how.unannounced { 0 } else { me.how.soft }, round) is .Some(note) { messages.push("{\"role\":\"user\",\"content\":${std.json.encode(note)}}"); append(kept, "${messages[messages.len() - 1]}\n")? }
         // Not between a question and its first answer: that is kept as one.
         if unsaved.is_empty() { me.within()? }
-        if shorten(mut messages) && unsaved.is_empty() { me.save_talk(messages)? }
+        if shorten(mut messages, me.room) && unsaved.is_empty() { me.save_talk(messages)? }
         v.tick()?
         me.probe(mut probe, messages)
         if knob_on(s.root, "context", "apply_tool_changes_immediately", false) { tools = intent_offered(tracing, "${s.functions(far)}${context_offer(s)}${if pad { SCRATCHPAD } else { "" }}") }
@@ -269,6 +271,8 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         let named: Vec<str> = []
         let answers: Vec<str> = []
         let pictures: Vec<str> = []
+        let warming = me.start_warm_run(s.root)?
+        defer me.start_warm_end(move warming)
         // `chat.interrupt_mode: immediate`: a message typed meanwhile leaves
         // the calls that have not begun.
         let at_once = knob_word(s.root, "chat", "interrupt_mode", "wait") == "immediate"
@@ -279,6 +283,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             if !Halt.asked() && !interrupted {
                 let (asked_with, why) = intent_taken(tracing, c.function.arguments)
                 if !why.is_empty() { v.say("$DIM${plain(why)}$OFF\n")? }
+                v.presented(me.desk, s.root, c.id, c.function.name, asked_with, .None)?
                 if c.function.name != "scratchpad" { v.call(c.function.name, asked_with)? }
                 let sound = try std.json.Value.parse(c.function.arguments)
                 text = "Failed: the arguments are not JSON"
@@ -288,6 +293,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
                     let went = if c.function.name == "context" && s.may_use("context") && !s.switched_off().contains("context") { try turning.hear(c.function.arguments) } else if (c.function.name == "checkpoint" || c.function.name == "rewind") && knob_on(s.root, "checkpoint", "enabled", false) && s.may_use("context") { try turning.hear_checkpoint(c.function.name, c.function.arguments) } else { try s.act(c.id, c.function.name, c.function.arguments, mut far) }
                     text = match went { .Ok(t) => t.clone(), .Err(e) => "Failed: ${e.why}" }
                 }
+                v.presented(me.desk, s.root, c.id, c.function.name, asked_with, .Some(text.clone()))?
                 v.result(c.function.name, text)?
                 if at_once && Person.waiting() { interrupted = true }
             }

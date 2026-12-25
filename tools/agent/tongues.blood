@@ -437,9 +437,56 @@ priv fn Ear.gemini(mut e: Ear, mut a: Answer, v: std.json.Value, mut show: Vec<(
     let first = dig(v, ["candidates"]).at(0) ?? return
     for p in parts_of(dig(first, ["content", "parts"])) {
         if !text_at(p, "text").is_empty() { show.push((!(dig(p, ["thought"]).as_bool() ?? false), text_at(p, "text"))) }
-        e.parts.push(p.clone())
+        let call = dig(p, ["functionCall"])
+        if call.is_object() && (!(dig(call, ["partialArgs"]) is .Null) || !(dig(call, ["willContinue"]) is .Null) || !e.growing.is_empty() && text_at(call, "name").is_empty()) { e.gemini_grow(p) } else { e.parts.push(p.clone()) }
     }
     if !text_at(first, "finishReason").is_empty() { e.end = text_at(first, "finishReason") }
+}
+
+/// A call of Gemini that comes in pieces: the first names it, each next one
+/// adds to its arguments, and one that does not say it will go on ends it.
+priv fn Ear.gemini_grow(mut e: Ear, p: std.json.Value) {
+    let call = dig(p, ["functionCall"])
+    if !text_at(call, "name").is_empty() { e.growing.push(Growing { start: p.clone(), text: "{}" }) }
+    if e.growing.is_empty() { return }
+    let k = e.growing.len() - 1
+    for piece in parts_of(dig(call, ["partialArgs"])) {
+        let way: Vec<str> = []
+        let path = std.text.replace(std.text.replace(std.text.replace(std.text.replace(text_at(piece, "jsonPath"), "$$", ""), "['", "."), "']", ""), "[", ".#")
+        for step in std.text.split(std.text.replace(path, "]", ""), ".") { if !step.is_empty() { way.push(step.clone()) } }
+        let tree = std.json.Value.parse(e.growing[k].text) ?? continue
+        e.growing[k].text = gemini_put(tree, way, 0, piece)
+    }
+    if dig(call, ["willContinue"]).as_bool() == .Some(true) { return }
+    let grown = e.growing[k].start.clone()
+    let id = text_at(dig(grown, ["functionCall"]), "id")
+    let whole = "{\"name\":${std.json.encode(text_at(dig(grown, ["functionCall"]), "name"))}${if id.is_empty() { "" } else { ",\"id\":${std.json.encode(id)}" }},\"args\":${e.growing[k].text}}"
+    let done = changed(grown, "functionCall", .Some(whole))
+    e.parts.push(std.json.Value.parse(done) ?? grown)
+    let _: Option<Growing> = try e.growing.remove(k)
+}
+
+/// `node` with one more piece at the end of `way`: a string is added to, any
+/// other value put there.
+priv fn gemini_put(node: std.json.Value, way: [str], k: u64, piece: std.json.Value) -> str {
+    if k >= way.len() {
+        if dig(piece, ["stringValue"]).as_str() is .Some(more) { return std.json.encode("${node.as_str() ?? ""}$more") }
+        let v = dig(piece, ["numberValue"])
+        let other = if v is .Null { dig(piece, ["boolValue"]) } else { v }
+        return other.encode()
+    }
+    let step = way[k].clone()
+    if step.starts_with("#") {
+        let at = std.num.parse_u64(step[1..step.len()].clone()) ?? 0
+        let items = [x.encode() for x in parts_of(node)]
+        while items.len() <= at && items.len() < 10_000 { items.push("null") }
+        if at >= items.len() { return node.encode() }
+        items[at] = gemini_put(std.json.Value.parse(items[at]) ?? std.json.Value.Null, way, k + 1, piece)
+        return "[${std.text.join(items, ",")}]"
+    }
+    let whole = if node.is_object() { node.clone() } else { std.json.Value.parse("{}") ?? std.json.Value.Null }
+    let below = gemini_put(dig(whole, [step.clone()]), way, k + 1, piece)
+    changed(whole, step, .Some(below))
 }
 
 /// Takes in one event; gives back what to show, and whether it is said or thought.

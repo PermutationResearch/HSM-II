@@ -165,8 +165,6 @@ Parts of `config.json`, with what is done when they are unset.
 | `chat`                          | `personality`, `model_in_prompt`, `workspace_tree`, `skillful`, `thinking_budgets`, `omit_thinking`; thoughts are shown unless `hide_thinking`        |
 | `todo`, `plan`, `goal`, `ttsr`  | `enabled: false` turns each off; `plan.default_on_startup` begins in plan mode                                                                        |
 
-- `chat.think: auto` (or a model ending `:auto`) has a small model choose the
-  effort of each question, up to `providers.auto_thinking_max_effort` (`xhigh`).
 - `chat.thinking_titles`, `thinking_progress_updates` ask Claude for them;
   `prose_only_thinking` leaves code blocks out of shown thoughts and
   `expand_thinking: false` folds them on the full screen; `external_thinking`
@@ -205,6 +203,11 @@ limit of a helper: limits on time and money stay.
 | Helpers' own checkouts | off        | on for writers   |
 | Memory                 | off        | plain memory on  |
 | Cache warming          | while idle | off              |
+| A tab inside cmux      | in cmux    | our Chrome       |
+
+With it, pictures are at most 3840x2400 as in omp, and 1280x896 for a Claude
+model. `browser.webkit` stays off even so, since omp's WebKit is its own engine and ours is the
+system's, which does less than Chrome.
 
 ### Helpers (`task`)
 
@@ -331,7 +334,8 @@ and `glab`, and `read` opens `issue://`, `pr://` and `mr://` (kept for a while:
 resolve, retry) asks you each time, whatever the approval mode; `always` counts
 for that one only. To let one through without asking, name it in your own
 settings: `{"github": {"allow": ["pr_create"]}}`. A project's settings cannot.
-`pr_checkout` makes a worktree in `.agent/worktrees/`, or under `worktree.base`,
+`pr_checkout` makes a worktree in `.agent/worktrees/`, or under `worktree.base`
+(where the copies of `/wt` and of helpers then go too),
 with git's hooks off; a push runs the hooks of your main checkout. They have been
 tried against stand-ins for `gh` and `glab`, not against a real forge.
 
@@ -348,6 +352,11 @@ Saved secrets are those of `agent secrets` and those named at a paste, in the
 keychain (or, on Linux, in files only you can read). The person who is asked,
 your hooks, extensions and the log see placeholders too. `/commit` leaves out a
 file whose change holds a secret.
+
+The files we write of what a command printed (the whole of a long answer, the log
+of a background job) hold placeholders too, and a job's notes name its command
+with them. A file the command writes itself holds what the command put there; it
+is masked each time the model reads it, and in saved chats, exports and shares.
 
 - `auto`: a pasted key waits for you. Enter locks it for this chat, a name and
   Enter saves it as `@s:NAME`, Esc pastes it as text. Your `secrets.yml` counts too, where omp
@@ -386,7 +395,10 @@ ends: a password prompt, an editor, a program that asks. Ctrl-] stops it. What y
 type is not kept, but the model sees what the program prints.
 
 `agent ssh add HOST` lets the model run commands there with your own `ssh`. The
-limits of this computer do not hold on that one.
+limits of this computer do not hold on that one. omp's `ssh add NAME --host
+ADDRESS --user --port --key --desc` and `ssh list --json` work too; hosts are
+kept in your own settings only, never in a project's (`--scope project` is
+refused).
 
 The MCP servers a project names (`.mcp.json`, and the files of Cursor, VS Code,
 OpenCode and Codex) start only after you have seen them and said yes, and you are
@@ -478,8 +490,37 @@ The tools have the settings of omp, under its names, such as
   fields one after the other; an editor over ACP that shows forms gets the whole
   form at once.
 
-A project may set only the parts for `edit`, `read`, `grep` and `shellMinimizer`,
-and may add to what is forbidden.
+- `tools.commands` (off unless set; omp: on): tools that are used rarely are
+  commands of bash, with `NAME --help`, `NAME '{JSON}'` or `NAME --key value`,
+  and only one line about each is sent with a request. `tools.commandDocs` is
+  `catalog` (usual), `builtins` or `inline`; `tools.commandInline` names tools
+  of servers and extensions whose help `builtins` also sends;
+  `tools.commandNotices` says when such a tool becomes a command. A call made
+  this way is approved and logged as any other. It works in commands that are
+  not run in a terminal or as a job.
+- `chat.think` `auto`: before each task the judge (`models.judge`) says how
+  hard to think; `providers.autoThinkingMaxEffort` is the most it may say
+  (`xhigh`, or `max`). Without a judge the server's usual is used.
+- `providers.kimiApiFormat`: `anthropic` speaks to Kimi Code with Claude's
+  messages; `openai` and `auto` with chat completions.
+- In a cell of `eval`, `workpool(agent, name, context, model, fresh_agents)`
+  gives items to helpers: `push(...)`, `status()`, `peek()`, `close()`. A new
+  helper while there is room, then round robin to those there are. With
+  `fresh_agents`, or `eval.workpool.freshAgents`, each item gets a new helper.
+  Their answers come as any helper's do.
+- `lsp.shared` (on): a language server is kept by a process of its own for ten
+  minutes after its last chat, so the next chat finds it warm. One chat talks to
+  it at a time; another starts its own. `lsp reload` stops it.
+- `shellMinimizer.sourceOutlineLevel`: `cat` of one long source file keeps the
+  declarations and leaves out bodies (`default`: those `read` would leave out;
+  `aggressive`: all); the whole output stays in a file.
+- `shellMinimizer.settingsPath` (yours only): a JSON file of your own filters,
+  `{"programs": {"NAME": {"drop": ["PATTERN"]}}}`. Lines of that program's
+  output that fit a pattern are left out. The format is ours; omp's manual gives
+  none. `shellMinimizer.legacyFilters` is not read: the manual does not say what
+  the older filters are.
+  A project may set only the parts for `edit`, `read`, `grep` and `shellMinimizer`,
+  and may add to what is forbidden.
 
 ### Everyday commands
 
@@ -673,8 +714,8 @@ Only that one renews a sign-in, and the word that renews it never leaves it:
 
     agent broker serve [--bind 127.0.0.1:8765] [--trust-proxy-headers]
     agent broker token [--regenerate]
-    agent broker login PROVIDER|URL [ACCOUNT] [--via user@host]
-    agent broker logout PROVIDER [ACCOUNT]
+    agent broker login [PROVIDER|URL] [ACCOUNT] [--via user@host]
+    agent broker logout [PROVIDER] [ACCOUNT]     # with no provider, pick by number
     agent broker list
     agent broker import FILE|FOLDER  keys in JSON
     agent broker migrate --from-local [--include-oauth] [--include-env] [--dry-run]
@@ -1037,10 +1078,10 @@ await a.lend({ stock: { description: "How many are left", run: () => 7 } });
 ```
 
 Both also have omp's `RpcClient` names (`setModel` or `set_model`, `getState`,
-`compact`, `switchSession` and so on). The wire beneath is our own, not omp's
-RPC protocol, so omp's clients do not drive it.
+`compact`, `switchSession` and so on). The wire beneath is our own; a program
+written for omp uses `--mode rpc`, below.
 
-Beneath them is `agent chat --json`. It takes `{"say": "..."}` a line and prints
+Beneath them is our own protocol, `agent chat --json` (or `--mode json`). It takes `{"say": "..."}` a line and prints
 events: `text`, `thought`, `tool`, `result`, `note`, `question`, `done`. While it
 works, `{"steer": "..."}` and `{"stop": true}` count, and `{"id": ID, "answer":
 "y"}` answers a question. With an `id`, these are answered by a `reply` with the
@@ -1070,6 +1111,27 @@ your login can read it:
 a server can be forked. Codex and omp show their
 answer only when it is finished.
 
+### omp's RPC protocol
+
+`agent chat --mode rpc` and `--mode rpc-ui` speak the protocol of omp's
+`rpc.md`, so a program written for omp can drive this agent: `ready`, protocol 2
+with `rpc_chunk`, prompts and their results, the queue, session and history
+commands, host tools and host URLs, subagents, side questions, `bash`, and the
+`extension_ui_request` dialogs. `--no-ui` refuses what needs leave.
+
+Where it differs from omp, because this agent works differently:
+
+- A fork, `branch` or `navigate_tree` opens a copy of the chat; a chat has one
+  line of entries, numbered `m0`, `m1`, …, and no branch summaries.
+- `steer` goes in while a tool runs; with no tool left it starts the next turn.
+- Under `--no-ui` nothing that needs leave is done. Our approval default is ours,
+  not omp's.
+- `get_state` has no system prompt or tool list, and its counts of tokens are
+  those of the context. Subagents send `subagent_lifecycle` frames only.
+- A goal has no token budget and is not paused. `login` covers the makers' own
+  sign-ins; a key is typed in a terminal. `predict_word` answers nothing. Live
+  voice and dictation frames are not served.
+
 ## Another maker's agent program
 
 `chat --engine acp:NAME --network all` drives a maker's own agent program over
@@ -1078,6 +1140,10 @@ the Agent Client Protocol: `copilot` (`copilot --acp --stdio`), `cursor`
 (`duo acp`), `muse` (`muse acp`), or `acp:COMMAND` for any other. Each command
 is one its maker documents, except Cursor's, seen only in a search; none was
 tried with a real account. Which folders are each program's own is our guess.
+
+`ask` and `run` take these engines too, and `ask --schema` holds their answer to
+the schema. In a run nobody is there to ask, so what the program asks leave for
+is given: it works in the copy, in the cage, with the network it needs.
 
 The program has its own loop, tools and model. It runs in our cage: it may write
 in the chat's folder and in its own settings folder, and cannot read `~/.ssh`,
@@ -1104,11 +1170,18 @@ In your own settings: `modelRoles.default`, `plan`, `smol` (titles) and
 ## omp's flags
 
 `chat` also takes `--thinking`, `--provider` with `--model`, `--continue` (`-c`),
-`--resume`/`--session`/`-r` (a number, a name, or six or more letters of one),
+`--resume`/`--session`/`-r` (a number, a name, the start of a name or of the id,
+the path of a chat's folder or its `turns.jsonl`; with nothing after it, the list
+to choose from),
 `--session-id`, `--session-dir`, `--no-session`, `--cwd`, `--add-dir`,
 `--max-time`, `--max-cost`, `--warn-cost`, `--approval-mode`, `--auto-approve`,
-`--mode`, `--export`, `--restore`, `--profile`, `--output-schema`.
-For one run: `--config FILE` (JSON settings over yours), `--api-key` (only for
+`--mode` (`text`, `json`, `rpc`, `rpc-ui`, `acp`), `--no-ui`, `--export`,
+`--restore`, `--profile`, `--output-schema`.
+`--advisor` with nothing after it turns the advisor on; `--tools` also takes
+omp's `grep`, `generate_image` and `tts`. `config list` and `config get` take
+`--config FILE` too, and `config init-xdg` makes the folders of `agent` under the
+XDG data, state and cache homes.
+For one run: `--config FILE` (YAML or JSON settings over yours), `--api-key` (only for
 the provider named), `--service-tier`, `--prompt-cache-key`,
 `--system-prompt`, `--system-prompt-template` (`{root}`, `{folder}`, `{system}`,
 `{home}`), `--append-system-prompt`, `--no-tools`, `--tools`, `--no-lsp`,
@@ -1127,6 +1200,18 @@ you can read it; `auth export -` hands them to another program, and the screen
 shows them only with `--show`. In a chat,
 `/name`, `/reload`, `/sitrep [what]` and `/ultrafast`; a command file of your own
 with `side: true` is asked beside the talk.
+
+## The Git screen
+
+`agent git [REVISION] [-C DIR]` shows a repository's changes on the whole screen:
+the difference on the left, the files at the side (`t` groups them by folder),
+and a field to commit from. With a revision it shows that commit only. Space
+stages or unstages a file or folder; in the difference (Tab) `s` and `u` take the
+change at the cursor, the hunk in the hunk view (`v`, or `1` to `4`), or the lines
+marked with Shift-Up and Shift-Down. `x` twice discards them, Delete twice a file.
+`c` writes the message; Enter on an empty one has the model of
+`modelRoles.commit` write it, Enter again commits, and stages everything first if
+nothing is staged. `?` lists all keys; the mouse works on the files and buttons.
 
 ## Browser
 
@@ -1187,6 +1272,12 @@ takes none, so it needs the network `all`. It clicks, types, reads, waits,
 scripts, takes pictures and keeps tabs; requests, routes, emulation, PDF,
 recording and downloads are Chrome's alone, and it says so.
 
+omp ships its own WebKit instead, a patched engine run by a program of its own:
+tabs there can be shown in a window, pages see no automation flag, and the
+console and every request are read from the engine. None of that is here, since
+a stock WebDriver gives none of it, and building that engine is not part of this
+port.
+
 `screenshot` gives PNG, or JPEG with `format` or a `.jpg` path, at a `quality`
 of 1 to 100; WebKit and cmux give PNG only. `open` with `downloads`, a folder of
 the project, has that tab's files copied there at its next call or
@@ -1199,7 +1290,11 @@ the network is `all`: nothing of ours stands between it and the net. A project
 cannot set any of these.
 
 A confirm or prompt stays open until the model answers it. `run` runs a script
-that drives the tab with the same actions. Settings that last from call to call
+that drives the tab with the same actions; it has `page` with puppeteer's common
+names (not `setRequestInterception`: use `route`) and `tab.frame(selector)`. With
+`act.enabled` on and a judge named as `models.judge`, the browser also has `act`
+(say what you mean, such as the save button) and `expect` (a claim to check), and
+the desktop `act_on` and `expect`. Settings that last from call to call
 (screen and device emulation, user agent, init scripts, routes, allowed hosts,
 the request log and HAR, console, downloads, traces and recordings) are held by
 the program that runs beside the browser. In a browser you started yourself they
@@ -1261,8 +1356,10 @@ Our own notes on a program are a database in the state folder: `open`, `list`,
 `get`, `save` and `close`; `rename`, `comment`, `set_type` and `make_function`;
 and `exec`, a Python script with helpers over the program; with radare2, rizin
 or Binary Ninja also their own objects, `r2`, `rz` (`cmd`, `cmdj`) or `bv`; and
-where Ghidra is installed, `ghidra` (its flat API) and `currentProgram`, through
-pyghidra (`ghidra.python`, a Python that imports it), analysed at first use.
+where Ghidra is installed, `ghidra`/`flat` (its flat API),
+`currentProgram`/`program`, `monitor`, `project`, `pyghidra` and `jpype`,
+through pyghidra (`ghidra.python`, a Python that imports it), analysed at first
+use.
 Ghidra's objects do not see our notes.
 `exec` is asked about
 as a shell command is, and runs where it can read but not write the project. The
@@ -1287,6 +1384,13 @@ database is closed. With IDA as the backend and `ida.python` set, `exec` has
 program.
 rizin, radare2, IDA and Binary Ninja are told our names, comments and made
 functions before they answer; IDA and Binary Ninja the types too.
+
+Two settings of your own (a project's cannot set them) take omp's way with
+`dsm`. `disassembler.approval: "omp"` asks less under `--approve`: reading is
+never asked about, and under `changes` neither are our own notes; only `exec`
+is. `disassembler.writeDatabase: true` also writes renames, comments and types
+into an `.i64`, `.idb` or `.bndb` file on `save` and `close`; without it those
+files are never changed, and the notes are ours.
 
 An IDA `.i64` or `.idb` opens under the `ida` backend, a `.bndb` under `binja`.
 Edits left alone for ten seconds are saved when the database is next used. With
@@ -1365,6 +1469,20 @@ takes a lease for a `gesture`, a list of pointer and key steps, in one go or
 held between calls (`gesture_start`, `gesture_advance`, `gesture_refresh`,
 `gesture_finish`), and `viewer_screenshot` or `capture_scoped` takes one window's
 picture for a named purpose. You are asked for each of these.
+`viewer_screenshot` takes only a window of a remote viewer it knows.
+`capture_scoped` gives an `observationId`, which canvas actions take as `basis`
+so that marks are placed by the pixels of that picture.
+
+`observe` gives the picture and the tree in one call. `frames` asks you, then
+writes up to 120 pictures at `fps` 1 to 15 (default 5), no larger than
+`max_width` and `max_height` (1280x720), and says each one's size, time and how
+many turns were missed; with `include_pixels` also its RGBA bytes, 8 MiB in all. `record_audio` stops at `seconds` or `max_bytes`, and
+`record_audio_start` with `record_audio_stop` ends one when you like; on a
+Mac the size bounds the sound and the file's own header comes on top.
+`present_canvas` lasts `duration_ms` and goes when the window moves or changes
+size. `paste` takes `markdown`, rendered to HTML first; into an element it shows
+you the content and asks. `click` with `menu` is a right click that then chooses
+that command.
 
 You come first. While the desktop is in use a small program listens for your
 own keys and buttons. Input is sent only after five quiet seconds, stops when
@@ -1385,7 +1503,8 @@ yourself with `/computer on` or `agent config computer.enabled true`; a project
 cannot. Then each chat asks you before the first look, `/computer off` closes it
 again, and a notification says when the model starts. Somebody must be there to
 answer, so `run` never has it. `computer.max_width` (1280) and
-`computer.max_height` (896) hold down the picture the model sees.
+`computer.max_height` (896) hold down the picture the model sees; a Claude
+model is never shown a larger one.
 `computer.display` is which display that is: `active`, the one with the focused
 window (usual), `all`, or a name from `displays`.
 
@@ -1474,6 +1593,17 @@ is new, and sends that and a comment after a `yes`.
 
 [`issues`](../issues/README.md) does this for whole repositories: it watches them,
 sorts and labels issues, and reviews pull requests.
+
+A program that starts `agent` may give a run more, in its environment:
+
+- `AGENT_SHOP_ENV`: variables of the model's commands, as JSON. `$SCRATCH` in a
+  value is their folder of temporary files.
+- `AGENT_SHOP_ALSO`, `AGENT_SHOP_SHOW`: folders, one a line, that they may also
+  write (caches), or must be able to read (on Linux, for what is in your home).
+- `AGENT_TAKE`: `SRC:PATH` lines that a new checkout is given with `--take`.
+- `AGENT_AGAIN`: a command that prepares a checkout again before it is gone on with.
+- `AGENT_AFTER_YES`: a command that `post` runs after your `yes` and before it
+  posts. If it fails, nothing is posted.
 
 ## Helpers, a second model and MCP servers
 
@@ -1744,7 +1874,7 @@ helpers, `-m` the model, or say what to fix).
     agent find QUERY [FOLDER] [-k WORD] [--json]
     agent render [CHAT]
     agent clip [FILE] [-t TITLE] [-d TEXT] [--server URL]
-    agent dry-balance [MODEL] [--count N] [--json]
+    agent dry-balance [MODEL] [--count N] [--json] [--bench] [--concurrency N]
 
 `compress` asks a model to rewrite a file densely and then what the draft lost;
 a draft that still lacks something replaces nothing. `render` is `sessions show`
@@ -1758,6 +1888,13 @@ with the address, and only until the relay ends. Nothing goes to omp's service.
 
 Chats are spread over a provider's stored accounts: each chat begins on one and
 passes to the next when it is used up. `dry-balance` shows that spread.
+
+`dry-balance --bench` sends one short request on each key, `--concurrency` of
+them at once, and says which answered and how fast; the server may bill it.
+`models`, `usage` and `dry-balance` take `--config FILE` as a chat does.
+`models` and `usage` also take `-e FILE` and `--no-extensions`, so that a
+provider an extension registers is listed, and `models --kind chat|all` (the
+servers we ask name no other kind). These are not in `--help`.
 
 ## Pictures
 
@@ -1797,3 +1934,11 @@ sealed bytes only; the link's part after `#` is the key. `share.redactSecrets`
 (on) hides keys first. `share.store: "gist"` keeps the sealed bytes in a secret
 gist instead. Unset, `sessions share` makes a plain gist after you have read it.
 `stream.serverUrl` is the server of `agent stream`.
+
+### Sealed keys, telemetry and vault notes
+
+| Setting                       | What it does                                                                                                                                                 |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `auth.encrypt`                | Seals the keys of the file store (Linux without a keychain) under a master key that `secret-tool` holds. `OMP_AUTH_ENCRYPT=1` or `0` says it for one run.    |
+| `telemetry.otlpExportEnabled` | On unless `false`, and sends nothing unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set: one span, two metrics and a log record for each answered question, with the model and the cost, no text. |
+| `vault.enabled`               | `read` and `write` take `vault://NAME/path` for a note of an Obsidian vault, found with the `obsidian` program.                                              |

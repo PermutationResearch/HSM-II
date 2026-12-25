@@ -202,3 +202,48 @@ test("ask takes another's program too, and prints only its answer", async (t) =>
   assert.notEqual(shut.status, 0);
   assert.match(shut.stderr, /--network all/);
 });
+
+test("ask --schema and run take another maker's program", (t) => {
+  const l = lab(t);
+  writeFileSync(
+    join(l.work, "maker.mjs"),
+    `
+import { writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const out = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+const say = (text) =>
+  out({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
+let open;
+for await (const line of createInterface({ input: process.stdin })) {
+  const m = JSON.parse(line);
+  if (m.method === "initialize") out({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: false } } });
+  else if (m.method === "session/new") out({ id: m.id, result: { sessionId: "s1" } });
+  else if (m.method === "session/prompt") {
+    open = m.id;
+    if (m.params.prompt[0].text.includes("fits this schema")) {
+      say('{"n": 3}');
+      out({ id: open, result: { stopReason: "end_turn" } });
+    } else out({ id: "p1", method: "session/request_permission", params: { sessionId: "s1", toolCall: { title: "write done" }, options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }] } });
+  } else if (m.id === "p1") {
+    if (m.result.outcome.optionId === "yes") writeFileSync("done", "yes\\n");
+    say("written");
+    out({ id: open, result: { stopReason: "end_turn" } });
+  }
+}
+`,
+  );
+  const words = ["--engine", "acp:node maker.mjs", "--network", "all"];
+  const run = (args) =>
+    spawnSync(BIN, args, { cwd: l.work, env: l.env, encoding: "utf8", timeout: 120_000 });
+  const schema = '{"type":"object","required":["n"],"properties":{"n":{"type":"number"}}}';
+  const asked = run(["ask", "how many", "--schema", schema, ...words]);
+  assert.equal(asked.status, 0, asked.stderr);
+  assert.deepEqual(JSON.parse(asked.stdout), { n: 3 });
+  const git = (...args) => spawnSync("git", args, { cwd: l.work, env: l.env });
+  git("init", "-q");
+  git("add", ".");
+  git("commit", "-qm", "one");
+  const ran = run(["run", "write done", "--check", "test -f done", "--dir", l.work, ...words]);
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.match(ran.stdout, /\+yes/);
+});

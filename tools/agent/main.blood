@@ -201,6 +201,8 @@ priv enum Command {
         dir: str = ".",
         @cli.Command(help: "Names and addresses only")
         compact: bool = false,
+        @cli.Command(help: "Only what is from the last day, week, month or year")
+        recency: str = "",
     },
     /// Ask one question about a folder. The model reads and searches, and changes nothing.
     Ask {
@@ -1093,11 +1095,11 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
     match c.command {
         .Run { task, check, dir, rev, budget, minutes, network, engine, model, url, e2b, second, helpers, mcp, think, with, prepare, tidy, extension, flag, allow_unloaded } => {
             if std.text.trim(task).is_empty() || std.text.trim(check).is_empty() { fail Failed { why: "give a task, and a --check that says when it is done" } }
-            run_job(Job { task: task.clone(), check: check.clone(), dir: dir.clone(), rev: rev.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), e2b: e2b.clone(), second: second.clone(), helpers: few(helpers)?, servers: mcp.clone(), think: think.clone(), with: with.clone(), prepare: prepare.clone(), tidy: tidy.clone(), extensions: extension.clone(), flags: flag.clone(), allow_unloaded, me: me.clone() })?
+            run_job(Job { task: task.clone(), check: check.clone(), dir: dir.clone(), rev: rev.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), url: outer_or(engine, url), e2b: e2b.clone(), second: second.clone(), helpers: few(helpers)?, servers: mcp.clone(), think: think.clone(), with: with.clone(), prepare: prepare.clone(), tidy: tidy.clone(), extensions: extension.clone(), flags: flag.clone(), allow_unloaded, me: me.clone() })?
         },
         .Resume { name, budget, minutes, engine, model, url, say, think, allow_unloaded } => {
             let other: Option<Engine> = if engine.is_empty() { .None } else { .Some(engine_of(engine)?) }
-            resume_job(name, other, model, url, Limits { budget, minutes }, me, say, think, allow_unloaded)?
+            resume_job(name, other, model, outer_or(engine, url), Limits { budget, minutes }, me, say, think, allow_unloaded)?
         },
         .Review { dir, base, budget, minutes, engine, model, url, json, think } => {
             review(Review { dir: dir.clone(), base: base.clone(), limits: Limits { budget, minutes }, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), json, think: think_word(think)?, me: me.clone() })?
@@ -1115,7 +1117,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Token { provider, account, list, raw: _, force_refresh } => token_cli(provider, account, list, force_refresh)?,
         .RenderSystem { dir, tool, tool_prompts } => render_system(dir, tool, tool_prompts)?,
         .Auth { what, file, show } => auth_cli(what, file, show)?,
-        .Search { query, provider, limit, dir, compact } => search_cli(query, limit, provider, dir, compact)?,
+        .Search { query, provider, limit, dir, compact, recency } => search_cli(query, limit, provider, dir, compact, recency)?,
         .Ask { question, dir, budget, minutes, engine, model, url, json, schema, think, schema_mode, network } => {
             ask(question, dir, engine_of(engine)?, model, outer_or(engine, url), Limits { budget, minutes }, json, me, schema, think, schema_mode, network)?
         },
@@ -1191,7 +1193,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .McpShare { key, keep } => share_server(key, keep, me)?,
         .BrowserKeep { chrome, folder, owner, near, far, args } => keep_browser(chrome, folder, Reachable { near, far }, owner.to_i32(), args)?,
         .BrowserRelay { what, dir, port } => match what { "install" => { relay_install(dir, port)?; 0 }, "serve" => relay_serve(dir)?, "chill" => { relay_chill()?; 0 }, _ => fail Failed { why: "browser-relay install, serve or chill" } },
-        .Models { first, pattern, json } => start_models(first, pattern, json)?,
+        .Models { first, pattern, json } => models_listed(first, pattern, json)?,
         .Key { what, name, account } => manage_keys(what, name, account)?,
         .Gateway { what, bind, clients, no_auth, trust_proxy_headers, regenerate, json, strict } => gateway(what, bind, clients, no_auth, trust_proxy_headers, regenerate, json, me, strict)?,
         .Secrets { action, name, newname, stdin } => secrets_command(action, name, newname, stdin)?,
@@ -1206,14 +1208,14 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
             let set = settings(root, "")?
             hold_room(RoomWords { desk: "", root: root.clone(), id: "stream-${Posix.pid()}", title: clip(if title.is_empty() { std.path.file_name(root) ?? "" } else { title.clone() }, 120), relay: relay_url(if server.is_empty() { set.word(set.word("", "stream", "serverUrl", ""), "stream", "relay", "") } else { server.clone() }), web: set.word("", "collab", "address", ""), bind: if bind.is_empty() { set.word("", "collab", "bind", "") } else { bind.clone() }, look: true, stream: true, me: me.clone(), hide: set.list("stream", "hide") })?
         },
-        .Usage { first, target, provider, redact, history, days, json } => usage_cli(first, if provider.is_empty() { target.clone() } else { provider.clone() }, redact, history, days, json)?,
+        .Usage { first, target, provider, redact, history, days, json } => usage_listed(first, if provider.is_empty() { target.clone() } else { provider.clone() }, redact, history, days, json)?,
         .Stats { days, json, serve, bind, port, host: at, summary } => if (serve || port > 0) && !summary && !json { stand("usage", if port > 0 { "$at:$port" } else { bind.clone() }, .Usage, false)?; 0 } else { stats(days, json)? },
         .Bench { models, prompt, times, profile, par, detailed, cache, bytes, prefix, max_tokens, service_tier, account, cache_pairs, cache_concurrency, json, url } => bench(BenchWords { what: "speed", account, pairs: std.num.min(cache_pairs, 1000), together: std.num.min(cache_concurrency, 64), models: [ m.clone() for m in models ], url: url.clone(), me: me.clone(), json, par: std.num.clamp(if detailed && par < 2 { 4 } else { par }, 1, 64), most: max_tokens, tier: service_tier.clone(), profile: profile.clone(), prompt: prompt.clone(), times: std.num.min(times, 1000), detailed, cache, bytes: std.num.clamp(if cache && bytes == 32768 { 8192 } else { bytes }, 100, 4_000_000), prefix: if prefix.is_empty() { "" } else { file_text(prefix) ?? fail Failed { why: "cannot read $prefix" } } })?,
         .IfBench { models, turns, length, nya_max, seed, max_tokens, par, json, url } => bench(BenchWords { what: "follow", models: [ m.clone() for m in models ], url: url.clone(), me: me.clone(), json, par, most: max_tokens, turns: std.num.clamp(turns, 1, 200), length, sound: std.num.clamp(nya_max, 1, 100), seed })?,
         .WmBench { models, start, max, refine, seed, max_tokens, par, json, url } => bench(BenchWords { what: "span", models: [ m.clone() for m in models ], url: url.clone(), me: me.clone(), json, par, most: max_tokens, start, end: max, refine: std.num.min(refine, 10), seed })?,
         .SizeBench { models, probes, par, json, url } => bench(BenchWords { what: "recall", models: [ m.clone() for m in models ], url: url.clone(), me: me.clone(), json, par: std.num.clamp(par, 1, 64), probes: std.num.clamp(probes, 6, 96) })?,
         .Count { file, model, url } => count(file_text(file) ?? fail Failed { why: "cannot read $file" }, model, url, me)?,
-        .Config { key, value, more, unset, json, scope } => start_config(key, value, more, unset, json, scope)?,
+        .Config { key, value, more, unset, json, scope } => start_config(key, value, more, unset, json, scope, std.sys.Env.var("AGENT_CONFIG_OVER") ?? "")?,
         .Read { path } => start_read(path)?,
         .Grep { pattern, path, glob, limit, context, files, count: counted, no_gitignore } => start_grep(StartGrep { pattern: pattern.clone(), path: path.clone(), glob: glob.clone(), limit, context, files, count: counted, ignored: no_gitignore })?,
         .Worktree { what, path, commit, cwd, branch, force_branch, detach, quiet, all, dry_run, json } => start_worktree(StartTree { what: what.clone(), path: path.clone(), commit: commit.clone(), dir: cwd.clone(), branch: branch.clone(), force_branch: force_branch.clone(), detach, quiet, all, dry: dry_run, json })?,
@@ -1222,7 +1224,9 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Ps { action, name, value, all, json, plain, dir, follow, head, lines, grep, timeout, signal } => services(PsWords { action: action.clone(), name: name.clone(), value: value.clone(), all, json, plain, dir: dir.clone(), follow, head, lines, grep: grep.clone(), timeout, signal: signal.clone(), me: me.clone() })?,
         .Job { command, root, scratch, log, network, owner, name, looking, terminal, notify, also } => {
             let s = Shop { root: root.clone(), scratch: scratch.clone(), network: network_of(network)?, log: log.clone(), looking, also: also.clone(), owner: owner.to_i32() }
-            s.hold_job(name, command, terminal, notify)?
+            let held = std.bytes.Bytes.new()
+            while std.sys.Stdio.read_in(mut held)? > 0 {}
+            s.hold_job(name, command, terminal, notify, std.text.from_utf8_lossy(held.view_of()))?
         },
         .Tools { root, scratch, log, network, looking, mcp, helpers, engine, model, url, share, answering, web, tidy, tools, owner, also } => {
             let s = Shop { root: std.sys.Fs.resolve(root)?, scratch: std.sys.Fs.resolve(scratch)?, network: network_of(network)?, log: log.clone(), looking, servers: mcp.clone(), answering, web, tidy, tools: tools.clone(), also: also.clone(), owner: if owner > 0 { owner.to_i32() } else { Posix.pid() }, helpers: Helpers { most: helpers, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), share, me: me.clone() } }
@@ -1288,7 +1292,7 @@ priv fn stoppable(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std
 
 pub fn main() -> u8 needs { std.sys.Host } {
     let me = provide { std.os.Libc } { std.os.self_path() ?? "agent" }
-    provide { Posix, Halt.Never, Person.Nobody, Addons.Nobody, std.os.Libc } { try { let start = provide { std.os.Libc } { omp_start(std.os.args())? }; if !start.env.is_empty() { start_again(me, start)? } else { let (words, natives) = provide { std.os.Libc } { read_args(start.words)? }; stoppable(words, me, natives)? } } catch {
+    provide { Posix, Halt.Never, Person.Nobody, Addons.Nobody, std.os.Libc } { try { let start = provide { std.os.Libc } { omp_start(std.os.args())? }; if !start.env.is_empty() { start_again(me, start)? } else { match rpc_asked(start.words) { .Some(x) => rpc_serve(me, x.1, x.0)?, .None => if git_asked(start.words)? is .Some(a) { git_ui(a)? } else if ssh_asked(start.words)? is .Some(a) { ssh_run(a)? } else { let (words, natives) = provide { std.os.Libc } { read_args(start.words)? }; stoppable(words, me, natives)? } } } } catch {
         Failed { why } => { std.sys.Stdio.eprintln("agent: $why"); 2 },
         std.sys.IoError { kind, .. } if kind is .BrokenPipe => 0,
         std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("agent: ${kind.message()}"); 1 },

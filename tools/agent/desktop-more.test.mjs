@@ -297,3 +297,35 @@ test("on Wayland the tree and the windows come from what programs tell screen re
   await c({ action: "act", element: button, act: "press" });
   await d.saw(/sent/);
 });
+
+test("by setting, pictures are as large as omp's, and smaller for Claude", async (t) => {
+  const x = spawn("Xvfb", ["-displayfd", "3", "-screen", "0", "4096x2560x24"], {
+    stdio: ["ignore", "ignore", "ignore", "pipe"],
+  });
+  t.after(() => x.kill());
+  const [n] = await once(x.stdio[3], "data");
+  const env = { DISPLAY: `:${String(n).trim()}` };
+  const size = async (settings, more) => {
+    const s = server(t, ["--answering", ...more], {
+      settings,
+      env,
+    });
+    const shot = s.call("computer", { action: "screenshot" });
+    await s.answer("y");
+    const { bad, text, part } = await shot;
+    assert.equal(part.type, "image", `${bad} ${text}`);
+    const png = Buffer.from(part.data, "base64");
+    return png[0] === 0x89 ? `${png.readUInt32BE(16)}x${png.readUInt32BE(20)}` : jpegSize(png);
+  };
+  const omp = { computer: { enabled: true }, defaults: { set: "omp" } };
+  const other = ["--engine", "local", "--model=qwen"];
+  assert.equal(await size({ computer: { enabled: true } }, other), "1280x800");
+  assert.equal(await size(omp, other), "3840x2400");
+  assert.equal(await size(omp, ["--engine", "claude"]), "1280x800");
+});
+
+function jpegSize(jpeg) {
+  let at = 2;
+  while (jpeg[at + 1] < 0xc0 || jpeg[at + 1] > 0xc2) at += 2 + jpeg.readUInt16BE(at + 2);
+  return `${jpeg.readUInt16BE(at + 7)}x${jpeg.readUInt16BE(at + 5)}`;
+}

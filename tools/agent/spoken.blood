@@ -62,7 +62,7 @@ pub fn live_stop(desk: str, m: std.json.Value) needs { std.sys.Fs } {
 
 /// Sends the module's offer to the server; gives its answer and the name of the
 /// call, by which the control socket joins it.
-priv fn live_signal(url: str, model: str, key: str, desk: str, offer: str) -> (str, str) needs { Machine } fails { Failed } {
+pub fn live_signal(url: str, model: str, key: str, desk: str, offer: str) -> (str, str) needs { Machine } fails { Failed } {
     let heads = std.path.join(desk, "live-heads")
     let body = std.path.join(desk, "live-sdp")
     defer { let _ = try std.sys.Fs.remove(heads); let _ = try std.sys.Fs.remove(body) }
@@ -126,6 +126,21 @@ priv fn live_begin(set: Settings, name: str, desk: str, root: str, owner: i32, o
     let slash = place(rest, "/", 0) ?? rest.len()
     let host = rest[0..slash].clone()
     let path = "${std.text.trim_matches(rest[slash..rest.len()].clone(), "/")}"
+    // A server of one's own speaks WebRTC, and only a browser here takes the
+    // echo out of the microphone. Where one cannot be had, or the person
+    // records with a command of their own, the sound goes over the socket.
+    if offer is .Null && (!own.is_empty() || set.yes("live", "echoCancellation")) && set.word("", "voice", "record", "").is_empty() {
+        let tried = try live_peer(set, desk, url, c.model, key)
+        match move tried {
+            .Err(e) => { let _ = try append(std.path.join(desk, "voice.jsonl"), "${std.json.encode("no WebRTC here: ${e.why}")}\n") },
+            .Ok(made) => {
+                let (browser, met) = made
+                let went = try peered_call(set, name, desk, root, owner, url, heads, path, met.call)
+                browser.abort()
+                return went?
+            },
+        }
+    }
     let asked = "model=${c.model}"
     let answer: str = ""
     if !(offer is .Null) {
@@ -143,6 +158,16 @@ priv fn live_begin(set: Settings, name: str, desk: str, root: str, owner: i32, o
     let awake = start_awake_at(set.word("", "live", "sleepPrevention", "off"))
     defer start_asleep(awake)
     live_on(ws, set, name, desk, root, owner, peer)?
+}
+
+/// The control socket of a call that our own browser carries the sound of.
+priv fn peered_call(set: Settings, name: str, desk: str, root: str, owner: i32, url: str, heads: str, path: str, call: str) -> str needs { Machine } fails { Failed } {
+    let ws = start_dial(url, "/${if path.is_empty() { "" } else { "$path/" }}realtime?call_id=$call", heads, desk)?
+    let sock = ws.sock
+    defer shut(sock)
+    let awake = start_awake_at(set.word("", "live", "sleepPrevention", "off"))
+    defer start_asleep(awake)
+    live_on(ws, set, name, desk, root, owner, std.json.Value.parse("{\"id\":0}") ?? std.json.Value.Null)?
 }
 
 /// What a voice remembers of the moment.
@@ -220,7 +245,7 @@ priv fn OutLoud.peer_run(mut o: OutLoud, mut ws: Ws, root: str, owner: i32, peer
     let id = o.peer ?? 0
     let voice = if text_at(peer, "voice").is_empty() { o.set.word("", "voice", "live_voice", "marin") } else { text_at(peer, "voice") }
     o.session(mut ws, root, voice, text_at(peer, "instructions"), "\"output\":{", "")?
-    o.note("on your extension's connection")
+    o.note(if id == 0 { "listening, over WebRTC" } else { "on your extension's connection" })
     live_tell(o.desk, id, "\"sdpAnswer\":${std.json.encode(text_at(peer, "answer"))}")
     live_tell(o.desk, id, "\"phase\":\"listening\"")
     while true {

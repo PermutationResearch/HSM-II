@@ -259,3 +259,14 @@ test("token, rate and cache segments, and the arrows of a Nerd font", async (t) 
   ]);
   assert.ok(r.out.includes("in 100  out 7  cached 60  60% cached"), r.err + r.out);
 });
+
+test("tui.input.copy bound to a key copies the line to the clipboard", async (t) => {
+  const l = await lab(t, []);
+  settings(l, {}, "tui.input.copy: Alt+U\n");
+  const r = await l.type([
+    ["› ", "take this\x1bu"],
+    ["copied 9 characters", "\x15\x04"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.ok(r.out.includes(`\x1b]52;c;${Buffer.from("take this").toString("base64")}\x07`));
+});

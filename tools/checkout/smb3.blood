@@ -1,8 +1,9 @@
 namespace checkout
 
 // SMB 3.1.1: what encryption needs. It is spoken to a client that offers
-// AES-128-GCM and, to sign what is not encrypted, HMAC-SHA256; others get SMB
-// 2.1. The layout follows Microsoft's open specification, MS-SMB2.
+// AES-128-GCM. What is not encrypted is signed with HMAC-SHA256 where the
+// client offers that, else with AES-CMAC, as 3.1.1 does when the client says
+// nothing; others get SMB 2.1. The layout follows Microsoft's open specification, MS-SMB2.
 
 /// The keys of one session, and the running hash they are made from.
 pub struct Sealing {
@@ -11,6 +12,10 @@ pub struct Sealing {
     pub to_client: std.bytes.Bytes
     /// Counts what we encrypted: a nonce is never used twice.
     pub sent: u64 = 0
+    /// Signs with AES-CMAC rather than HMAC-SHA256.
+    pub cmac: bool = false
+    /// The client named its signing algorithms, so the answer names ours.
+    pub named: bool = false
 }
 
 pub fn Sealing.new() -> Sealing {
@@ -96,12 +101,15 @@ priv fn offers(data: [u8], at: u64, count: u64, wanted: u16) -> bool {
     false
 }
 
-/// Whether this `NEGOTIATE` offers SMB 3.1.1 with what we can do.
-pub fn asks_311(body: [u8], message: [u8]) -> bool {
+/// Whether this `NEGOTIATE` offers SMB 3.1.1 with what we can do, and if so
+/// notes how to sign.
+pub fn Sealing.asks_311(mut s: Sealing, body: [u8], message: [u8]) -> bool {
     if body.len() < 36 || !offers(body, 36, word16(body, 2).to_u64(), 0x0311) { return false }
     let at = word32(body, 28).to_u64()
     let gcm = false
     let hmac = false
+    let cmac = false
+    let named = false
     for _ in 0..word16(body, 32) {
         if at + 8 > message.len() { return false }
         let kind = word16(message, at)
@@ -109,15 +117,22 @@ pub fn asks_311(body: [u8], message: [u8]) -> bool {
         if at + 8 + len > message.len() { return false }
         let data = message[at + 8..at + 8 + len]
         if len >= 4 && kind == 2 { gcm = offers(data, 2, word16(data, 0).to_u64(), 2) }
-        if len >= 4 && kind == 8 { hmac = offers(data, 2, word16(data, 0).to_u64(), 0) }
+        if len >= 4 && kind == 8 {
+            named = true
+            hmac = offers(data, 2, word16(data, 0).to_u64(), 0)
+            cmac = offers(data, 2, word16(data, 0).to_u64(), 1)
+        }
         at += (8 + len + 7) / 8 * 8
     }
-    gcm && hmac
+    if !gcm || (named && !hmac && !cmac) { return false }
+    s.named = named
+    s.cmac = !hmac
+    true
 }
 
 /// The settings we chose, after the `NEGOTIATE` answer's body: SHA-512 for the
 /// hash, AES-128-GCM and HMAC-SHA256.
-pub fn add_contexts(mut out: std.bytes.Bytes, salt: u64) {
+pub fn Sealing.add_contexts(s: Sealing, mut out: std.bytes.Bytes, salt: u64) {
     out.push_u16_le(1)
     out.push_u16_le(38)
     out.push_u32_le(0)
@@ -126,13 +141,14 @@ pub fn add_contexts(mut out: std.bytes.Bytes, salt: u64) {
     out.push_u16_le(1)
     for i in 0..4u64 { out.push_u64_le(salt ^ i) }
     out.push_u16_le(0)
-    for kind in [2u16, 8] {
+    let kinds: Vec<u16> = if s.named { [2u16, 8] } else { [2u16] }
+    for kind in kinds {
         out.push_u16_le(kind)
         out.push_u16_le(4)
         out.push_u32_le(0)
         out.push_u16_le(1)
-        // AES-128-GCM is cipher 2; HMAC-SHA256 is signing algorithm 0.
-        out.push_u16_le(if kind == 2 { 2 } else { 0 })
+        // AES-128-GCM is cipher 2; signing algorithm 0 is HMAC-SHA256, 1 AES-CMAC.
+        out.push_u16_le(if kind == 2 { 2 } else if s.cmac { 1 } else { 0 })
         if kind == 2 { out.push_u32_le(0) }
     }
 }

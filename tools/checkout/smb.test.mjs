@@ -3,11 +3,20 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BIN, hasSmb, lab, slam } from "./lab.mjs";
+import { BIN, hasSmb, lab, mountTable, slam } from "./lab.mjs";
 
 const hasTorture = spawnSync("smbtorture", ["--help"]).status === 0;
 
@@ -135,3 +144,37 @@ test("smb passes smbtorture's lock and notify tests", { skip: !hasTorture }, asy
     assert.match(r.stdout, /^success: /m, `${name}: ${r.stdout}${r.stderr}`);
   }
 });
+
+test(
+  "a Mac mounts it with its own mount_smbfs and works in it",
+  {
+    skip: process.platform !== "darwin",
+  },
+  async (t) => {
+    const l = lab(t, { a: "hello\n", "d/b": "two\n" });
+    l.ok("new", ".", "--name", "c", "--copy");
+    const at = join(l.root, "smb");
+    l.ok("mount", "c", at, "--proto", "smb");
+    t.after(() => l.run("unmount", at));
+    assert.match(mountTable(), new RegExp(` on ${at} \\(smbfs`));
+    assert.equal(readFileSync(join(at, "a"), "utf8"), "hello\n");
+    assert.equal(readFileSync(join(at, "d/b"), "utf8"), "two\n");
+    writeFileSync(join(at, "new"), "made\n");
+    renameSync(join(at, "new"), join(at, "d/moved"));
+    appendFileSync(join(at, "a"), "more\n");
+    unlinkSync(join(at, "d/b"));
+    // What is changed beside the server shows through the mount, though the
+    // Mac holds a lease on the file it has open.
+    const held = openSync(join(at, "d/moved"), "r");
+    assert.equal(readFileSync(held, "utf8"), "made\n");
+    writeFileSync(join(l.work, "d/moved"), "made beside\n");
+    await new Promise((done) => setTimeout(done, 3000));
+    assert.equal(readFileSync(join(at, "d/moved"), "utf8"), "made beside\n");
+    closeSync(held);
+    l.ok("unmount", at);
+    assert.ok(!mountTable().includes(` on ${at} `), "still mounted");
+    assert.equal(readFileSync(join(l.work, "d/moved"), "utf8"), "made beside\n");
+    assert.equal(readFileSync(join(l.work, "a"), "utf8"), "hello\nmore\n");
+    assert.ok(!existsSync(join(l.work, "d/b")));
+  },
+);

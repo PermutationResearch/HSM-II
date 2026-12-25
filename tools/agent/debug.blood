@@ -4,9 +4,9 @@ pub const DEBUG_TOOL: str = r#",{"name":"debug","description":"Run a program und
 
 /// Where to stop: at a line, a function, an instruction, or when data changes.
 @derive(std.Json)
-pub struct Stop { path: str = "", line: u64 = 0, function: str = "", address: str = "", data: str = "", access: str = "", when: str = "", hits: str = "" }
+pub struct Stop { path: str = "", line: u64 = 0, function: str = "", address: str = "", data: str = "", id: str = "", access: str = "", when: str = "", hits: str = "" }
 @derive(std.Json)
-priv struct DebugCall { action: str, program: str = "", args: Vec<str> = [], cwd: str = "", adapter: str = "", pid: u64 = 0, port: u64 = 0, host: str = "", stops: Vec<Stop> = [], text: str = "", arguments: std.json.Value = .Null, frame: u64 = 0, thread: i64 = -1, address: str = "", offset: i64 = 0, count: u64 = 0, data: str = "", seconds: i64 = 60 }
+priv struct DebugCall { action: str, program: str = "", args: Vec<str> = [], cwd: str = "", adapter: str = "", pid: u64 = 0, port: u64 = 0, host: str = "", stops: Vec<Stop> = [], text: str = "", arguments: std.json.Value = .Null, frame: u64 = 0, thread: i64 = -1, address: str = "", offset: i64 = 0, count: u64 = 0, data: str = "", seconds: i64 = 60, context: str = "", variable_ref: u64 = 0 }
 
 /// What is being debugged. A debugger may ask for more connections to itself,
 /// one for each program that the first one starts.
@@ -217,14 +217,14 @@ priv fn Shop.set_stops(s: Shop, mut p: Peer, can: std.json.Value, before: [Stop]
     let had_named = false
     let had_codes = false
     let had_datas = false
-    for x in before { if !x.function.is_empty() { had_named = true }; if !x.address.is_empty() { had_codes = true }; if !x.data.is_empty() { had_datas = true } }
+    for x in before { if !x.function.is_empty() { had_named = true }; if !x.address.is_empty() { had_codes = true }; if !x.data.is_empty() || !x.id.is_empty() { had_datas = true } }
     for x in stops {
         if !x.function.is_empty() { named.push("{\"name\":${std.json.encode(x.function)}${stop_rest(x)}") }
         if !x.address.is_empty() { codes.push("{\"instructionReference\":${std.json.encode(x.address)}${stop_rest(x)}") }
-        if !x.data.is_empty() {
+        if !x.data.is_empty() || !x.id.is_empty() {
             able(can, "supportsDataBreakpoints", "watch data")?
-            if p.thread is .None { out.push("a stop on ${x.data} can be set once the program has stopped\n"); continue }
-            datas.push("{\"dataId\":${std.json.encode(s.data_id(mut p, x)?)},\"accessType\":${std.json.encode(if x.access.is_empty() { "write" } else { x.access })}${stop_rest(x)}")
+            if p.thread is .None && x.id.is_empty() { out.push("a stop on ${x.data} can be set once the program has stopped\n"); continue }
+            datas.push("{\"dataId\":${std.json.encode(if x.id.is_empty() { s.data_id(mut p, x)? } else { x.id.clone() })},\"accessType\":${std.json.encode(if x.access.is_empty() { "write" } else { x.access })}${stop_rest(x)}")
         }
     }
     if had_named || !named.is_empty() {
@@ -411,6 +411,14 @@ priv fn Shop.frames(s: Shop, mut p: Peer, most: u64) -> str needs { Machine } fa
     out
 }
 
+/// Puts these stops in the place of all others, on every connection.
+priv fn Shop.put_stops(s: Shop, mut o: Outside, k: u64, stops: Vec<Stop>) -> str needs { Machine } fails { Failed } {
+    let said: str = ""
+    for n in 0..o.peers.len() { if debug_peer(o.peers[n].name) { let one = s.set_stops(mut o.peers[n], o.bug.can, o.bug.stops, stops)?; if n == k { said = one } } }
+    o.bug.stops = stops.clone()
+    if said.is_empty() { "set" } else { said }
+}
+
 pub fn Shop.debug(s: Shop, input: str, mut o: Outside) -> str needs { Machine } fails { Failed } {
     let a = given<DebugCall>("debug", input)?
     if one_of(["start", "attach", "end"], a.action) {
@@ -427,11 +435,15 @@ pub fn Shop.debug(s: Shop, input: str, mut o: Outside) -> str needs { Machine } 
     if a.thread >= 0 && o.peers[k].thread is .Some(_) { o.peers[k].thread = .Some(a.thread.to_u64()) }
     match a.action {
         "next" | "step" | "out" | "go" | "pause" => return s.debug_go(a, mut o, k)?,
-        "stops" => {
-            let said: str = ""
-            for n in 0..o.peers.len() { if debug_peer(o.peers[n].name) { let one = s.set_stops(mut o.peers[n], o.bug.can, o.bug.stops, a.stops)?; if n == k { said = one } } }
-            o.bug.stops = a.stops.clone()
-            return if said.is_empty() { "set" } else { said }
+        "stops" => return s.put_stops(mut o, k, a.stops.clone())?,
+        "add_stop" | "drop_stop" => {
+            if a.stops.is_empty() { fail Failed { why: "say where in `stops`" } }
+            let at = a.stops[0].clone()
+            if at.path.is_empty() && at.function.is_empty() && at.address.is_empty() && at.id.is_empty() { fail Failed { why: "say where: `file` and `line`, `function`, `instruction_reference` or `data_id`" } }
+            let kept: Vec<Stop> = []
+            for x in o.bug.stops { if x.path != at.path || x.line != at.line || x.function != at.function || x.address != at.address || x.id != at.id { kept.push(x.clone()) } }
+            if a.action == "add_stop" { kept.push(at.clone()) }
+            return s.put_stops(mut o, k, kept)?
         },
         "printed" => { s.debug_said(mut o.bug); return if o.bug.printed.is_empty() { "[nothing]" } else { clip(o.bug.printed, SHOWN) } },
         "status" => {
@@ -466,10 +478,14 @@ pub fn Shop.debug(s: Shop, input: str, mut o: Outside) -> str needs { Machine } 
     if a.action == "value" {
         // Some work out only plain names as a `watch`, others mix up commands
         // and expressions in a `repl`.
-        let n = o.peers[k].order("evaluate", "{\"expression\":${std.json.encode(a.text)},\"frameId\":$frame,\"context\":\"watch\"}")?
+        let n = o.peers[k].order("evaluate", "{\"expression\":${std.json.encode(a.text)},\"frameId\":$frame,\"context\":${std.json.encode(if a.context.is_empty() { "watch" } else { a.context })}}")?
         let v = o.peers[k].reply(n)?
         let at = text_at(v, "memoryReference")
         return "${text_at(v, "result")}${if at.is_empty() { "" } else { " @$at" }}${deeper(mut o.peers[k], v, 2)?}"
+    }
+    if a.action == "vars" && a.variable_ref > 0 {
+        let one = std.json.Value.parse("{\"variablesReference\":${a.variable_ref}}") ?? std.json.Value.Null
+        return clip(deeper(mut o.peers[k], one, 2)?, SHOWN)
     }
     if a.action != "vars" { fail Failed { why: "there is no action ${a.action}" } }
     let n = o.peers[k].order("scopes", "{\"frameId\":$frame}")?

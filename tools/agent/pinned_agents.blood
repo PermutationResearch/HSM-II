@@ -1,0 +1,31 @@
+namespace agent
+
+// `display.pinnedAgents` and `display.subagentLivePreview`: the helpers at work
+// are listed above the line that is typed.
+
+/// A row for each helper at work; `collapsed` shows three of them.
+pub fn Talk.pinned_agents(t: Talk) -> Vec<str> needs { Machine } {
+    let how = t.set.word("", "display", "pinnedAgents", "off")
+    if how == "off" { return [] }
+    let preview = t.set.yes("display", "subagentLivePreview")
+    let busy = [ n.clone() for n in t.shop.crew_names() if t.shop.crew_working(n) ]
+    let rows: Vec<str> = []
+    let most: u64 = if how == "full" { busy.len() } else { std.num.min(busy.len(), 3) }
+    for k in 0..most {
+        rows.push("◆ ${plain(busy[k])} at work")
+        if !preview { continue }
+        // Its latest call, from its own record.
+        let said = file_text(std.path.join(std.path.join(t.shop.crew_folder(), busy[k]), "log.jsonl")) ?? ""
+        let lines = std.text.lines(said)
+        let k2 = lines.len()
+        while k2 > 0 {
+            k2 -= 1
+            let v = std.json.Value.parse(lines[k2]) ?? continue
+            if text_at(v, "tool").is_empty() { continue }
+            rows.push("  └ ${plain(text_at(v, "tool"))} ${plain(one_line(dig(v, ["input"]).encode(), 80))}")
+            break
+        }
+    }
+    if most < busy.len() { rows.push("  … ${busy.len() - most} more (/hub)") }
+    rows
+}

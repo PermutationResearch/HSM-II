@@ -186,9 +186,11 @@ test("tool calls go from detailed to concise to hidden", async (t) => {
 
 test("the keys of a list move as keybindings.yml says", async (t) => {
   const l = await lab(t, []);
-  await l.pipe("first chat\n");
-  await l.pipe("second chat\n");
-  await l.pipe("third chat\n");
+  // A second apart: chats are listed by the second they began in.
+  for (const text of ["first chat\n", "second chat\n", "third chat\n"]) {
+    await l.pipe(text);
+    await new Promise((done) => setTimeout(done, 1000));
+  }
   config(
     l,
     "keybindings.yml",
@@ -225,15 +227,16 @@ test("history search, a new chat and a pasted picture, from chords of one's own"
     "keybindings.yml",
     "app.history.search: Alt+r\napp.session.new: Alt+n\napp.clipboard.pasteImage: Alt+v\n",
   );
-  // `xclip` gives a picture: the bytes are of no matter here.
-  const env = tool(l, "xclip", "printf PNG");
+  // Never the person's own clipboard: a program stands in for it.
+  const env = tool(l, "picture", 'printf PNG > "$1"; echo ok');
+  env.PICTURE_PASTE_BIN = join(l.root, "bin", "picture");
   const r = await l.type(
     [
       [PROMPT, "remember me\r"],
       ["tokens", ESC + "r"],
       ["remember me", ESC, 0.6],
       ["", ESC + "v", 0.6],
-      ["@/home", "\x15", 0.6],
+      ["@/", "\x15", 0.6],
       ["", ESC + "n", 0.4],
       ["", "fresh\r", 0.8],
       ["two", "\x04", 0.8],

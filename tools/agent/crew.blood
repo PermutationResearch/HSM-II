@@ -149,7 +149,7 @@ pub fn Shop.crew_offer(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
     "${tool_task_offer(if tasks.batch { s.helpers.most } else { 1 }, "$which$effort")},{\"name\":\"crew\",\"description\":${std.json.encode(std.text.replace(about, "\\n", "\n"))},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"start\",\"wait\",\"list\",\"send\",\"stop\",\"diff\",\"apply\",\"drop\"]},\"tasks\":{\"type\":\"array\",\"maxItems\":${if tasks.batch { s.helpers.most } else { 1 }},\"items\":{\"type\":\"object\",\"required\":[${if tasks.steps { "" } else { "\"what\"" }}],\"properties\":{\"what\":{\"type\":\"string\",\"description\":\"All it needs to know, and what is wanted\"},\"kind\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"write\":{\"type\":\"boolean\",\"description\":\"It may change files\"},\"hold\":{\"type\":\"boolean\"}$which$effort$ordered$shaping}}},\"name\":{\"type\":\"string\",\"description\":\"Which one; none means all\"},\"text\":{\"type\":\"string\",\"description\":\"For send\"},\"background\":{\"type\":\"boolean\"},\"seconds\":{\"type\":\"integer\",\"description\":\"For wait\"}}}}"
 }
 
-priv fn Shop.crew_folder(s: Shop) -> str { std.path.join(s.desk(), "crew") }
+pub fn Shop.crew_folder(s: Shop) -> str { std.path.join(s.desk(), "crew") }
 
 /// The next thing a helper is to do or to know, taken away.
 pub fn next_post(folder: str) -> Option<str> needs { std.sys.Fs } {
@@ -345,16 +345,22 @@ pub fn Shop.tool_task(s: Shop, input: str) -> str needs { Machine } fails { Fail
 /// One item of a `task` call, as a task of the crew.
 priv fn Shop.tool_task_item(s: Shop, kinds: [Kind], context: str, item: std.json.Value) -> Task needs { Machine } fails { Failed } {
     let what = text_at(item, "task")
-    if std.text.trim(what).is_empty() { fail Failed { why: "each task needs `task`: what is to be done" } }
+    // `steps`, in the place of `task`: prompts it takes one after another.
+    let steps: Vec<str> = []
+    for x in parts_of(dig(item, ["steps"])) { steps.push((x.as_str() ?? "").clone()) }
+    if std.text.trim(what).is_empty() && steps.is_empty() { fail Failed { why: "each task needs `task`: what is to be done" } }
+    if !steps.is_empty() && !std.text.trim(what).is_empty() { fail Failed { why: "give `task` or `steps`, not both" } }
     let agent = text_at(item, "agent")
     let kind = if agent == "task" { "" } else { agent.clone() }
     let write = if s.looking { false } else if kind.is_empty() { true } else { tool_kind_writes(kinds, kind) }
-    let full = if context.is_empty() { what.clone() } else { "$context\n\n$what" }
+    let first = if steps.is_empty() { what.clone() } else { steps[0].clone() }
+    let full = if context.is_empty() { first } else { "$context\n\n$first" }
     let schema = dig(item, ["outputSchema"])
     // Where answers are checked against a schema, the loop asks for it itself.
     let checked = tasking(s.root).structured && schema is .Object { .. }
     if !(schema is .Null) && !checked { full = "$full\n\nEnd your answer with JSON that fits this schema, and nothing after it: ${schema.encode()}" }
-    Task { what: full, output_schema: if checked { schema.clone() } else { .Null }, name: text_at(item, "name"), kind, model: text_at(item, "model"), effort: text_at(item, "effort"), write: .Some(write || (dig(item, ["isolated"]).as_bool() ?? false)) }
+    if !steps.is_empty() { steps[0] = full.clone(); full = "" }
+    Task { steps, what: full, output_schema: if checked { schema.clone() } else { .Null }, name: text_at(item, "name"), kind, model: text_at(item, "model"), effort: text_at(item, "effort"), write: .Some(write || (dig(item, ["isolated"]).as_bool() ?? false)) }
 }
 
 priv fn tool_kind_writes(kinds: [Kind], name: str) -> bool {
@@ -475,9 +481,15 @@ pub fn Shop.merge_hand(s: Shop, name: str) -> str needs { Machine } fails { Fail
     if at_work(folder) { fail Failed { why: "$name is still at work" } }
     let done = s.hand_changes(name)?
     if done.is_empty() { return "it changed nothing" }
-    if tasking(s.root).merge == "branch" { s.merge_branch(name, h.root)? } else { let _ = checkout(["apply", s.copy_of(name)])? }
+    if tasking(s.root).merge == "branch" { s.merge_branch(name, h.root)? } else { let _ = checkout(["apply", s.copy_of(name), "--atomic"])? }
     let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "merged"), "")
     "merged:\n$done"
+}
+
+/// What a helper was asked to do.
+pub fn Shop.hand_task(s: Shop, name: str) -> str needs { Machine } {
+    let h = hand_in(std.path.join(s.crew_folder(), name)) ?? return ""
+    h.what
 }
 
 /// One line on how a helper stands.

@@ -106,6 +106,53 @@ pub fn minimized(command: str, text: str, only: [str], except: [str]) -> Option<
     .Some((filter, "$short${if short.ends_with("\n") { "" } else { "\n" }}[$left lines of progress and passing tests left out]"))
 }
 
+/// `cat` of one source file that is long (`read.summarize.minTotalLines`): the
+/// declarations stay and the bodies are left out. `aggressive` leaves out every
+/// body, `default` those of `read`'s summary.
+priv fn Shop.outlined(s: Shop, command: str, text: str, only: [str], except: [str]) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let words = std.text.split(std.text.trim(command), " ")
+    if words.len() != 2 || words[0] != "cat" || one_of(except, "cat") || !only.is_empty() && !one_of(only, "cat") { return .None }
+    for c in ["|", ";", "&", "<", ">", "$$", "`", "*", "?"] { if words[1].contains(c) { return .None } }
+    let code = false
+    for end in TOOL_CODE { if std.text.lower(words[1]).ends_with(end) { code = true } }
+    let lines = std.text.lines(text)
+    if !code || lines.len() < knob_number(s.root, "read", "summarize.minTotalLines", 100.0).to_u64() { return .None }
+    let all = knob_word(s.root, "shellMinimizer", "sourceOutlineLevel", "default") == "aggressive"
+    let folds = tool_folds(lines, if all { 1 } else { 4 }, if all { 2 } else { 6 })
+    if folds.is_empty() { return .None }
+    let out: str = ""
+    let k: u64 = 0
+    for f in folds {
+        while k < f.0 { out.push("${lines[k]}\n"); k += 1 }
+        out.push("… [lines ${f.0 + 1}-${f.1 + 1}]\n")
+        k = f.1 + 1
+    }
+    while k < lines.len() { out.push("${lines[k]}\n"); k += 1 }
+    .Some(out)
+}
+
+/// `shellMinimizer.settingsPath`: the person's own filters, a JSON file
+/// `{"programs":{"NAME":{"drop":["PATTERN"]}}}`. Lines of that program's output
+/// that fit a pattern are left out.
+priv fn own_filtered(command: str, text: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let path = knob_word("", "shellMinimizer", "settingsPath", "")
+    if path.is_empty() { return .None }
+    if path.starts_with("~/") { path = std.path.join(std.sys.Env.var("HOME") ?? "", path[2..path.len()].clone()) }
+    let file = std.json.Value.parse(std.sys.Fs.read_text(path) ?? "") ?? return .None
+    let (name, _) = program_of(command)
+    let wanted: Vec<regex.Matcher> = []
+    for p in parts_of(dig(file, ["programs", name, "drop"])) { if matcher_of((p.as_str() ?? "").clone()) is .Some(m) { wanted.push(m) } }
+    if wanted.is_empty() { return .None }
+    let out: Vec<str> = []
+    let left: u64 = 0
+    for line in std.text.split(text, "\n") {
+        let gone = false
+        for m in wanted { if regex.is_match(m, line.clone()) { gone = true } }
+        if gone { left += 1 } else { out.push(line.clone()) }
+    }
+    if left == 0 { .None } else { .Some("${std.text.join(out, "\n")}[$left lines left out by your filters]") }
+}
+
 /// The output as the model gets it, with the whole of it in a file when some
 /// was left out.
 pub fn Shop.minimal(s: Shop, command: str, text: str) -> str needs { Machine } fails { Failed } {
@@ -114,7 +161,13 @@ pub fn Shop.minimal(s: Shop, command: str, text: str) -> str needs { Machine } f
     let except: Vec<str> = []
     if knob(s.root, "shellMinimizer", "only") is .Some(v) { for x in parts_of(v) { only.push(x.as_str() ?? "") } }
     if knob(s.root, "shellMinimizer", "except") is .Some(v) { for x in parts_of(v) { except.push(x.as_str() ?? "") } }
-    let .Some((_, short)) = minimized(command, text, only, except) else { return text.clone() }
+    let short: str = match s.outlined(command, text, only, except) {
+        .Some(outline) => outline,
+        .None => match own_filtered(command, text) {
+            .Some(filtered) => filtered,
+            .None => { let .Some((_, filtered)) = minimized(command, text, only, except) else { return text.clone() }; filtered },
+        },
+    }
     let path = std.path.join(s.scratch, "raw-${std.sys.Clock.wall().ns}.txt")
     try { std.sys.Fs.write_atomic(path, text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
     "$short\n[raw output: $path]"

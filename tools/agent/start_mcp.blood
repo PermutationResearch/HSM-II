@@ -31,6 +31,21 @@ pub fn start_mcp_heard(folder: str, line: str) needs { Machine } {
     }
 }
 
+/// What a server wrote down as changed, once it has said nothing more for
+/// `mcp.notificationDebounceMs`.
+priv fn start_mcp_settled(path: str) -> str needs { Machine } {
+    let had = std.text.trim(std.sys.Fs.read_text(path) ?? "")
+    let ms = knob_number(".", "mcp", "notificationDebounceMs", 500.0).to_u64()
+    if had.is_empty() || ms == 0 { return had }
+    for _ in 0..20 {
+        std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+        let now = std.text.trim(std.sys.Fs.read_text(path) ?? "")
+        if now == had { break }
+        had = now
+    }
+    had
+}
+
 /// What changed since the last turn, as a message for the model.
 pub fn start_mcp_news(desk: str) -> Option<str> needs { Machine } {
     if !knob_on(".", "mcp", "notifications", false) { return .None }
@@ -40,7 +55,7 @@ pub fn start_mcp_news(desk: str) -> Option<str> needs { Machine } {
         let args = parts_of(dig(servers, ["mcpServers", name.clone(), "args"]))
         if args.len() != 2 || args[0].as_str() != .Some("mcp-share") { continue }
         let path = std.path.join(std.path.join(commons(), args[1].as_str() ?? ""), "chat-${Posix.pid()}")
-        let had = std.text.trim(std.sys.Fs.read_text(path) ?? "")
+        let had = start_mcp_settled(path)
         if had.is_empty() { continue }
         let _ = try std.sys.Fs.write_atomic(path, "")
         for uri in std.text.lines(had) { said.push("$name: $uri") }

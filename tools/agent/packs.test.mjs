@@ -34,9 +34,13 @@ async function bench(t, steps = [{ say: "ok" }]) {
   const l = await lab(t, steps);
   const shelf = join(l.root, "shelf");
   mkdirSync(shelf, { recursive: true });
-  const server = spawn(process.execPath, ["--input-type=module", "-e", SERVER, shelf], { stdio: ["ignore", "pipe", "inherit"] });
+  const server = spawn(process.execPath, ["--input-type=module", "-e", SERVER, shelf], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
   t.after(() => server.kill());
-  const port = await new Promise((done) => server.stdout.once("data", (d) => done(String(d).trim())));
+  const port = await new Promise((done) =>
+    server.stdout.once("data", (d) => done(String(d).trim())),
+  );
   l.env.AGENT_NPM_REGISTRY = `http://127.0.0.1:${port}`;
   const hub = join(l.root, "hub");
   l.hub = (name) => join(hub, `${name}.git`);
@@ -49,30 +53,47 @@ async function bench(t, steps = [{ say: "ok" }]) {
   /** Puts a version of a package on the shelf, as a registry has it. */
   l.publish = (name, version, all, { latest = true, spoil = false, more = {} } = {}) => {
     const stage = join(l.root, "stage", encodeURIComponent(name), version);
-    files(join(stage, "package"), { "package.json": { name, version, type: "module", ...more }, ...all });
+    files(join(stage, "package"), {
+      "package.json": { name, version, type: "module", ...more },
+      ...all,
+    });
     const file = `${encodeURIComponent(name)}-${version}.tgz`;
     execFileSync("tar", ["-czf", join(shelf, encodeURIComponent(file)), "-C", stage, "package"]);
-    const sum = createHash("sha512").update(spoil ? "other" : readFileSync(join(shelf, encodeURIComponent(file)))).digest("base64");
+    const sum = createHash("sha512")
+      .update(spoil ? "other" : readFileSync(join(shelf, encodeURIComponent(file))))
+      .digest("base64");
     const entry = (listed[name] ??= { name, "dist-tags": {}, versions: {} });
     entry.versions[version] = {
       name,
       version,
       ...more,
-      dist: { tarball: `http://127.0.0.1:${port}/${encodeURIComponent(file)}`, integrity: `sha512-${sum}` },
+      dist: {
+        tarball: `http://127.0.0.1:${port}/${encodeURIComponent(file)}`,
+        integrity: `sha512-${sum}`,
+      },
     };
     if (latest) entry["dist-tags"].latest = version;
     // The server encodes what is asked, so a scope's `%2f` is encoded twice.
     writeFileSync(join(shelf, encodeURIComponent(name.replace("/", "%2f"))), JSON.stringify(entry));
   };
   l.pack = (...words) => {
-    const r = spawnSync(BIN, ["pack", ...words], { cwd: l.src, env: l.env, encoding: "utf8", timeout: 120_000 });
+    const r = spawnSync(BIN, ["pack", ...words], {
+      cwd: l.src,
+      env: l.env,
+      encoding: "utf8",
+      timeout: 120_000,
+    });
     return { code: r.status, out: r.stdout, all: r.stdout + r.stderr };
   };
   l.packs = (...p) => join(l.env.AGENT_CONFIG, "packs", ...p);
   return l;
 }
 const offered = (l, n = 0) => l.asked.at(n).body.tools.map((x) => x.function.name);
-const answers = (l, n = -1) => l.asked.at(n).body.messages.filter((m) => m.role === "tool").map((m) => m.content);
+const answers = (l, n = -1) =>
+  l.asked
+    .at(n)
+    .body.messages.filter((m) => m.role === "tool")
+    .map((m) => m.content);
 const system = (l, n = 0) => l.asked.at(n).body.messages[0].content;
 
 const tool = (name, say) =>
@@ -119,7 +140,13 @@ export default function (pi) {
   "rules/sql.md": "---\ndescription: how SQL is written\nglobs: '*.sql'\n---\nLower case.",
   "prompts/tidy.md": "tidy up $1",
 });
-const bang = (l) => l.publish("tiny-bang", "1.0.0", { "index.js": `export default (s) => s + "!";` }, { more: { main: "index.js" } });
+const bang = (l) =>
+  l.publish(
+    "tiny-bang",
+    "1.0.0",
+    { "index.js": `export default (s) => s + "!";` },
+    { more: { main: "index.js" } },
+  );
 const publishShout = (l, version, change = {}, how = {}) => {
   const { "package.json": about, ...rest } = shout(version);
   const { name, version: _, type, ...more } = about;
@@ -128,7 +155,14 @@ const publishShout = (l, version, change = {}, how = {}) => {
 
 test("a package of npm brings tools, hooks, commands, rules and settings", async (t) => {
   const l = await bench(t, [
-    { calls: [["shout", {}], ["plain", { who: "Ada" }], ["soft", { who: "Ada" }], ["plain", { who: "Eve" }]] },
+    {
+      calls: [
+        ["shout", {}],
+        ["plain", { who: "Ada" }],
+        ["soft", { who: "Ada" }],
+        ["plain", { who: "Eve" }],
+      ],
+    },
     { say: "done" },
     { say: "greeted" },
   ]);
@@ -145,13 +179,17 @@ test("a package of npm brings tools, hooks, commands, rules and settings", async
   const kept = join(l.env.AGENT_CONFIG, "pack-settings.json");
   assert.equal(statSync(kept).mode & 0o777, 0o600);
   const shown = l.pack("config", "omp-shout").out;
-  assert.match(shown, /word = hi \(default\) {2}what is said\ntimes = 2 .*\ntoken = \(secret, set\)/);
+  assert.match(
+    shown,
+    /word = hi \(default\) {2}what is said\ntimes = 2 .*\ntoken = \(secret, set\)/,
+  );
   assert.ok(!shown.includes("s3cret"));
   assert.equal(l.pack("config", "omp-shout", "get", "times").out, "2\n");
 
   const said = await l.pipe("go\n/greet Ann Bo\n");
   assert.equal(said.code, 0, said.err);
-  for (const name of ["shout", "plain", "soft"]) assert.ok(offered(l).includes(name), said.out + said.err);
+  for (const name of ["shout", "plain", "soft"])
+    assert.ok(offered(l).includes(name), said.out + said.err);
   assert.ok(!offered(l).includes("loud"));
   const [shouted, plain, soft, eve] = answers(l, 1);
   assert.equal(shouted, "hi! v1.0.0 2 s3cret", said.out);
@@ -161,7 +199,10 @@ test("a package of npm brings tools, hooks, commands, rules and settings", async
   assert.match(system(l), /Always write Acme in full/);
   assert.match(system(l), /rules\/sql\.md \(\*\.sql\): how SQL is written/);
   assert.ok(!system(l).includes("Lower case"));
-  assert.ok(JSON.stringify(l.asked.at(-1).body.messages).includes("say hello to Ann and Bo"), said.out + said.err);
+  assert.ok(
+    JSON.stringify(l.asked.at(-1).body.messages).includes("say hello to Ann and Bo"),
+    said.out + said.err,
+  );
 });
 
 test("features change, an upgrade that does not load is taken back, a good one stays", async (t) => {
@@ -171,9 +212,14 @@ test("features change, an upgrade that does not load is taken back, a good one s
   publishShout(l, "0.9.0", {}, { latest: false });
   assert.match(l.pack("add", "npm:omp-shout@^0.9.0[loud]").all, /added omp-shout 0\.9\.0/);
   assert.match(l.pack("features", "omp-shout").out, /^on {3}loud {2}shouts\noff {2}soft/);
-  assert.match(l.pack("features", "omp-shout", "--enable", "soft", "--disable", "loud").all, /on: soft/);
+  assert.match(
+    l.pack("features", "omp-shout", "--enable", "soft", "--disable", "loud").all,
+    /on: soft/,
+  );
   assert.match(l.pack("add", "npm:omp-shout").all, /there is a pack omp-shout already/);
-  publishShout(l, "2.0.0", { "main.js": "export default function () { throw new Error('no good'); }" });
+  publishShout(l, "2.0.0", {
+    "main.js": "export default function () { throw new Error('no good'); }",
+  });
   const bad = l.pack("upgrade", "omp-shout");
   assert.notEqual(bad.code, 0, bad.all);
   assert.match(bad.all, /did not load[\s\S]*no good/);
@@ -193,7 +239,12 @@ test("features change, an upgrade that does not load is taken back, a good one s
 test("a linked folder is used as it is, and doctor mends what it can", async (t) => {
   const l = await bench(t, [{ calls: [["near", { who: "Ada" }]] }, { say: "done" }]);
   const dir = files(join(l.root, "mine"), {
-    "package.json": { name: "@me/near", version: "0.1.0", type: "module", omp: { features: { a: { default: true } } } },
+    "package.json": {
+      name: "@me/near",
+      version: "0.1.0",
+      type: "module",
+      omp: { features: { a: { default: true } } },
+    },
     "tools/near.js": tool("near", `"near " + params.who`),
   });
   const r = l.pack("link", dir);
@@ -204,7 +255,9 @@ test("a linked folder is used as it is, and doctor mends what it can", async (t)
   assert.equal(answers(l)[0], "nearer Ada", said.out + said.err);
   assert.match(l.pack("upgrade", "@me/near").all, /nothing to upgrade/);
   assert.match(l.pack("doctor").all, /all is well/);
-  files(dir, { "package.json": { name: "@me/near", version: "0.1.0", omp: { tools: ["./gone.js"] } } });
+  files(dir, {
+    "package.json": { name: "@me/near", version: "0.1.0", omp: { tools: ["./gone.js"] } },
+  });
   writeFileSync(join(l.env.AGENT_CONFIG, "pack-settings.json"), `{"left":{"a":1}}`);
   const sick = l.pack("doctor");
   assert.equal(sick.code, 1, sick.all);
@@ -293,7 +346,7 @@ test("language servers and debuggers are set in YAML too, the nearer place winni
       "    initOptions:",
       "      deep: 1",
       "      words:",
-      "      - \"a: b\"",
+      '      - "a: b"',
       "      - {n: 2, on: true}",
     ].join("\n"),
     "dap.yml": [
@@ -315,19 +368,32 @@ test("language servers and debuggers are set in YAML too, the nearer place winni
   });
   const r = await l.pipe("go\n");
   const [hover, run] = [l.asked[1], l.asked[2]].map((a) => a?.body.messages.at(-1).content);
-  assert.match(hover, /zz \{"deep": 1, "words": \["a: b", \{"n": 2, "on": true\}\]\} root/, r.out + r.err);
+  assert.match(
+    hover,
+    /zz \{"deep": 1, "words": \["a: b", \{"n": 2, "on": true\}\]\} root/,
+    r.out + r.err,
+  );
   assert.match(run, /ran by packdb/, r.out);
   files(l.src, { "lsp.yaml": "zzls: &x\n  args: [1]\n" });
   await l.pipe("again\n");
-  assert.match(l.asked[4].body.messages.at(-1).content, /lsp\.yaml: line 1: `&` starts something that is not read/);
+  assert.match(
+    l.asked[4].body.messages.at(-1).content,
+    /lsp\.yaml: line 1: `&` starts something that is not read/,
+  );
 });
 
 test("tools and hooks in our folder are there, a project's only when trusted", async (t) => {
   const l = await bench(t, [{ calls: [["ours", { who: "Ada" }]] }, { say: "done" }]);
   files(l.env.AGENT_CONFIG, { "tools/ours.mjs": "", "tools/ours.js": `module.exports = 0;` });
-  files(l.env.AGENT_CONFIG, { "tools/ours.js": tool("ours", `"ours " + params.who`), "package.json": { type: "module" } });
+  files(l.env.AGENT_CONFIG, {
+    "tools/ours.js": tool("ours", `"ours " + params.who`),
+    "package.json": { type: "module" },
+  });
   rmSync(join(l.env.AGENT_CONFIG, "tools/ours.mjs"));
-  files(l.src, { ".omp/tools/theirs.js": tool("theirs", `"x"`), "package.json": { type: "module" } });
+  files(l.src, {
+    ".omp/tools/theirs.js": tool("theirs", `"x"`),
+    "package.json": { type: "module" },
+  });
   const said = await l.pipe("go\n");
   assert.equal(answers(l)[0], "ours Ada", said.out + said.err);
   assert.ok(!offered(l).includes("theirs"), "nobody said yes to the project's");

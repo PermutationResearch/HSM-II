@@ -106,6 +106,7 @@ priv fn chats(w: Wish, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, screen: 
     let input = std.bytes.Bytes.new()
     let next = w.clone()
     for n in w.notes { Addons.note(n.0, n.1) }
+    if screen && next.resume == "?" { next.resume = which_chat(next.dir)? }
     while true {
         let t = open_talk(next)?
         let to = t.go_on(typed, View { screen, theme: theme_of(t.set), thoughts: t.set.yes("chat", "thoughts"), pace: spinner_pace(t.set)? }, mut input)?
@@ -255,7 +256,7 @@ pub fn tools_left(set: Settings, named: str) -> str {
     for pair in [("lsp", "lsp"), ("web_search", "web_search"), ("generate_image", "make_picture"), ("speechgen", "make_speech"), ("todo", "todo")] {
         if set.value(pair.0, "enabled") is .Some(v) && !(v.as_bool() ?? true) { out = if out.is_empty() { "-${pair.1}" } else { "$out,-${pair.1}" } }
     }
-    out
+    tools_as_ours(out)
 }
 
 priv fn model_ready(model: str, url: str) needs { Machine } fails { Failed } { let _ = choose(model, url)?.place.keys()? }
@@ -290,7 +291,10 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     v.status_delay = t.set.number(-1.0, "display", "requestStatusDelaySeconds", 60.0).to_i64()
     v.read_shown = knob_on(t.kept.root, "read", "toolResultPreview", false)
     v.read_marked = knob_on(t.kept.root, "read", "renderMarkdown", false)
+    v.mcp_marked = knob_on(t.kept.root, "mcp", "renderMarkdownResults", true)
     v.activity = t.set.word("", "display", "toolActivity", "detailed")
+    v.smooth = t.set.yes("display", "smoothStreaming")
+    v.shell_drawn = t.set.yes("display", "shellVisualization")
     if links_on(t.set) { v.claimed = [x.as_str() ?? "" for x in ext_named(t.mind.desk, "linkSchemes")] }
     let reach = match t.kept.network { .None => "no network", .Local => "this computer only", .All => "full network" }
     if !t.set.on_or("startup", "quiet", false) {
@@ -443,6 +447,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     hush(t.mind.desk)
     for f in ["voice", "listening"] { let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, f)) }
     let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "open"))
+    start_auto_compress(t.mind.desk, t.kept.root)
     t.shop.end_jobs()
     for x in t.shop.end_crew() { v.say("${DIM}not merged: $x; see `checkout diff $x`$OFF\n")? }
     let _ = try std.sys.Fs.remove_tree(t.shop.scratch)
@@ -558,7 +563,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     let text = veil.hide(text)
     let awake = start_awake(t.set)
     defer start_asleep(awake)
-    Addons.note("warm", if start_warms(t.set) { "on" } else if start_keeps_alive(t.set) { "claude" } else { "" })
+    Addons.note("warm", if start_warms(t.set) || start_warms_run(t.set) { "on" } else if start_keeps_alive(t.set) { "claude" } else { "" })
     let k = knows_of(t.kept.root)
     let brief = "${if t.kept.brief.is_empty() { "" } else { "${summed(t.kept.brief)}\n\n" }}${if t.kept.other_way.is_empty() { "" } else { "[We also went another way from here, and left it. What came of it:]\n\n${t.kept.other_way}\n\n" }}"
     Addons.note("abort", "")
@@ -579,9 +584,8 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     let era = t.mind.era()
     let mind = t.mind.clone()
     // A word for how much to think, and another model for plans.
-    if !words.0.is_empty() { t.mind.think = words.0.clone(); t.shop.helpers.think = words.0.clone() }
-    if words.0.is_empty() && t.kept.engine is .Local && (t.mind.think == "auto" || t.mind.model.ends_with(":auto")) {
-        t.mind.think = t.mind.auto_effort(t.set, t.kept.root, text)
+    if !words.0.is_empty() { t.mind.think = words.0.clone(); t.shop.helpers.think = words.0.clone() } else if t.mind.think == "auto" || t.kept.engine is .Local && t.mind.model.ends_with(":auto") {
+        t.mind.think = t.mind.judged_effort(text)
         t.shop.helpers.think = t.mind.think.clone()
     }
     if t.shop.looking && !t.planner.is_empty() { t.mind.model = t.planner.clone() }
@@ -601,10 +605,13 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     // Attached files and notes of extensions have their say in the prompt too.
     prompt = veil.hide(prompt)
     if v.screen && at == 1 { prompt.push(picture_invitations(t.set)) }
+    let (began, paid_before) = (std.sys.Clock.wall().ns, t.paid())
+    let asked_of = t.mind.model.clone()
     let went: Result<str, Failed> = if t.kept.engine is .Local { try t.mind.converse(t.shop, prompt, mut t.messages, mut v) } else { try t.elsewhere(prompt, mut v) }
     t.mind = mind
     t.messages[0] = system
     t.broke = went is .Err(_)
+    start_otel(t.kept.root, asked_of, t.paid() - paid_before, t.broke, began)
     if ext_hears(t.mind.desk, "agent_end") {
         let all: Vec<str> = [std.json.encode(m) for m in t.messages[1..t.messages.len()]]
         let _ = ext_emit(t.mind.desk, "agent_end", "{\"messages\":[${std.text.join(all, ",")}]}")?
@@ -736,5 +743,5 @@ pub fn Talk.elsewhere(mut t: Talk, prompt: str, mut v: View) -> str needs { Mach
 /// Help with writing is there unless it was turned off; correcting is not.
 priv fn Talk.writing(t: Talk) -> Help {
     let spells = memory_yes(t.set, "chat", "spelling")
-    Help { veils: secrets_mode(t.set) != "off", on: spells || t.set.word("", "chat", "words", "auto") != "off", corrects: spells && t.set.yes("chat", "autocorrect"), emoji: memory_yes(t.set, "chat", "emoji"), holds: t.set.yes("voice", "hold"), submit: t.set.word("", "voice", "submit", "never"), shape: t.set.word("", "composer", "shape", ""), menu_from: t.set.number(-1.0, "paste", "largeMenuThreshold", 100.0).to_u64(), spill_over: t.set.number(-1.0, "paste", "autoFileThreshold", 2000.0).to_u64(), starts_normal: t.set.word("", "tui", "vimStartMode", "insert") == "normal", mode_shown: t.set.word("", "tui", "vimModeDisplay", "text"), shows_command: !(t.set.value("tui", "vimShowCommand") is .Some(x) && x.as_bool() == .Some(false)) }
+    Help { veils: secrets_mode(t.set) != "off", on: spells || t.set.word("", "chat", "words", "auto") != "off", corrects: spells && t.set.yes("chat", "autocorrect"), emoji: memory_yes(t.set, "chat", "emoji"), holds: t.set.yes("voice", "hold"), submit: t.set.word("", "voice", "submit", "never"), shape: t.set.word("", "composer", "shape", ""), menu_from: t.set.number(-1.0, "paste", "largeMenuThreshold", 100.0).to_u64(), spill_over: t.set.number(-1.0, "paste", "autoFileThreshold", 2000.0).to_u64(), ime_safe: t.set.yes("tui", "imeSafeCursor"), starts_normal: t.set.word("", "tui", "vimStartMode", "insert") == "normal", mode_shown: t.set.word("", "tui", "vimModeDisplay", "text"), shows_command: !(t.set.value("tui", "vimShowCommand") is .Some(x) && x.as_bool() == .Some(false)) }
 }

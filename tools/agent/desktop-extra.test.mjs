@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { join } from "node:path";
 import test from "node:test";
 import { server } from "./hands-bench.mjs";
+import { lab } from "./chat-bench.mjs";
 
 const APP = `
 import gi
@@ -102,7 +103,7 @@ const middle = (all, pattern) => {
 
 test("menus run, elements are found by place and focus, text is selected and actions performed", async (t) => {
   const d = await desktop(t);
-  const { c } = computer(t, d);
+  const { s, c } = computer(t, d);
   const all = await tree(c);
   const items = await c({ action: "menu" });
   assert.match(items, /^File > Save$/m);
@@ -119,7 +120,9 @@ test("menus run, elements are found by place and focus, text is selected and act
   await d.saw(/selected 8 11/);
   await c({ action: "act", element: entry, act: "select_text", text: "two", select: "end" });
   await d.saw(/caret 7\n/);
-  await c({ action: "paste", element: entry, text: " pasted" });
+  const into = c({ action: "paste", element: entry, text: " pasted" });
+  assert.match(await s.answer("y"), /paste this text into element .*:  pasted/);
+  await into;
   // GTK selects a field's text when it is given the keyboard, so this replaces it.
   await d.saw(/text  pasted\n/);
   assert.match(await c({ action: "act", element: entry, act: "actions" }), /activate/);
@@ -144,6 +147,20 @@ test("a drag follows its path with keys held, and HTML is pasted", async (t) => 
   await c({ action: "click", ...middle(all, "\\] text ") });
   await c({ action: "paste", html: "<b>bold</b>" });
   await d.saw(/html <b>bold<\/b>/);
+  await c({ action: "paste", markdown: "# Head\n\n- **one**\n- [two](http://a)" });
+  await d.saw(
+    /html <h1>Head<\/h1><ul><li><strong>one<\/strong><\/li><li><a href="http:\/\/a">two<\/a>/,
+  );
+  // A click that names a command opens the menu there and chooses it.
+  const chosen = await c({ action: "click", ...middle(all, "\\] text "), menu: "Select All" });
+  assert.match(chosen, /ran Select All/);
+  // An element of the tree opens its menu the same way.
+  const line = all.split("\n").find((l) => /\] text /.test(l));
+  const element = line.match(/\[(\d+)\]/)[1];
+  assert.match(
+    await c({ action: "act", element, act: "click", menu: "Select All" }),
+    /ran Select All/,
+  );
 });
 
 test("a script drives the desktop and can do nothing else", async (t) => {
@@ -275,9 +292,52 @@ test("pictures over a while, a video, and what is played", async (t) => {
   );
   t.after(() => execFileSync("pulseaudio", ["--kill"], { env: { ...process.env, ...PULSE } }));
   const { s, c, allowed } = computer(t, d, {}, PULSE);
-  await c({ action: "frames", seconds: 2, count: 4, path: "shots" });
+  const feed = c({ action: "frames", seconds: 2, count: 4, path: "shots" });
   await allowed;
+  assert.match(await s.answer("y"), /take 4 pictures of your screen, at most 1280x720/);
+  const said = await feed;
   assert.equal(readdirSync(join(s.src, "shots")).length, 4);
+  const samples = JSON.parse(said.slice(said.indexOf("[")));
+  assert.deepEqual(
+    samples.map((x) => x.sequence),
+    [1, 2, 3, 4],
+  );
+  assert.equal(samples[0].width, 1000);
+  const small = c({ action: "frames", count: 2, fps: 15, max_width: 200, path: "small" });
+  await s.answer("y");
+  await small;
+  assert.equal(
+    execFileSync("identify", ["-format", "%wx%h", join(s.src, "small/frame-002.jpg")]).toString(),
+    "200x140",
+  );
+  // With include_pixels each sample carries its bytes, within 8 MiB in all.
+  const raws = c({
+    action: "frames",
+    count: 2,
+    fps: 15,
+    max_width: 200,
+    max_height: 200,
+    include_pixels: true,
+    path: "raw",
+  });
+  await s.answer("y");
+  const got = await raws;
+  const [first] = JSON.parse(got.slice(got.indexOf("[")));
+  assert.equal(first.format, "rgba");
+  assert.equal(first.stride, first.width * 4);
+  const bytes = Buffer.from(first.dataBase64, "base64");
+  assert.equal(bytes.length, first.stride * first.height);
+  assert.deepEqual(
+    bytes,
+    execFileSync("convert", [join(s.src, "raw/frame-001.jpg"), "-depth", "8", "rgba:-"]),
+  );
+  const big = await s.call("computer", {
+    action: "frames",
+    count: 100,
+    include_pixels: true,
+    path: "big",
+  });
+  assert.match(big.text, /more than 8 MiB/);
   await c({ action: "frames", seconds: 2, path: "screen.mp4" });
   assert.ok(statSync(join(s.src, "screen.mp4")).size > 500);
 
@@ -289,7 +349,7 @@ test("pictures over a while, a video, and what is played", async (t) => {
     "-f",
     "lavfi",
     "-i",
-    "sine=frequency=440:duration=8",
+    "sine=frequency=440:duration=60",
     tone,
   ]);
   const player = spawn("paplay", [tone], { env: { ...process.env, ...PULSE } });
@@ -303,6 +363,37 @@ test("pictures over a while, a video, and what is played", async (t) => {
   let loud = 0;
   for (let i = 0; i + 1 < data.length; i += 2) loud = Math.max(loud, Math.abs(data.readInt16LE(i)));
   assert.ok(loud > 1000, `loudest ${loud}`);
+  const short = s.call("computer", {
+    action: "record_audio",
+    seconds: 30,
+    max_bytes: 100_000,
+    path: "cut.wav",
+  });
+  await s.answer("y");
+  const began = Date.now();
+  const cut = JSON.parse((await short).text);
+  assert.ok(Date.now() - began < 20_000);
+  assert.ok(cut.byteLength <= 100_000 && cut.byteLength > 50_000, `${cut.byteLength}`);
+  assert.equal(statSync(join(s.src, "cut.wav")).size, cut.byteLength);
+  const start = s.call("computer", {
+    action: "record_audio_start",
+    seconds: 60,
+    path: "early.wav",
+  });
+  await s.answer("y");
+  assert.equal((await start).bad, false, (await start).text);
+  await new Promise((r) => setTimeout(r, 3000));
+  const stopping = Date.now();
+  const stopped = await s.call("computer", { action: "record_audio_stop" });
+  assert.equal(stopped.bad, false, stopped.text);
+  assert.ok(Date.now() - stopping < 15_000);
+  const early = JSON.parse(stopped.text);
+  assert.equal(early.path, "early.wav");
+  assert.ok(early.byteLength > 44 && early.byteLength < 3_000_000, `${early.byteLength}`);
+  assert.match(
+    (await s.call("computer", { action: "record_audio_stop" })).text,
+    /nothing is being recorded/,
+  );
 });
 
 test("marks are drawn over a window, and a gesture takes a yes of its own", async (t) => {
@@ -348,8 +439,28 @@ test("marks are drawn over a window, and a gesture takes a yes of its own", asyn
   await on({ op: "copy" });
   await on({ op: "move", dx: 100, dy: 0 });
   assert.match(await on({ op: "paste", dx: 0, dy: 60 }), /marks \d+/);
-  await on({ op: "preview", mark: { kind: "rect", x: 1, y: 1, width: 5, height: 5 } });
+  const below = Number(high) - 12;
+  await on({ op: "preview", mark: { kind: "rect", x: 1, y: below, width: 8, height: 8 } });
   assert.match(await c({ action: "canvases", window }), /6 mark\(s\), a preview/);
+  // What is not committed is drawn only when asked for.
+  const corner = async (preview) => {
+    const shown = await c({
+      action: "render_canvas",
+      window,
+      canvas: Number(canvas),
+      format: "rgba",
+      include_pixels: true,
+      preview,
+    });
+    const raw = JSON.parse(shown);
+    const drawn = Buffer.from(raw.pixels, "base64");
+    let marked = 0;
+    for (let y = below; y < below + 9; y++)
+      for (let x = 0; x < 9; x++) marked += drawn[(y * raw.width + x) * 4 + 3] > 0 ? 1 : 0;
+    return marked;
+  };
+  assert.equal(await corner(false), 0);
+  assert.ok((await corner(true)) > 0);
   await on({ op: "cancel" });
   await c({ action: "render_canvas", window, canvas: Number(canvas), path: "marks.png" });
   const pixel = (file, x, y) =>
@@ -370,6 +481,42 @@ test("marks are drawn over a window, and a gesture takes a yes of its own", asyn
     /kind is one of/,
   );
 
+  const raw = JSON.parse(
+    await c({
+      action: "render_canvas",
+      window,
+      canvas: Number(canvas),
+      format: "rgba",
+      include_pixels: true,
+    }),
+  );
+  const bytes = Buffer.from(raw.pixels, "base64");
+  assert.equal(bytes.length, Number(wide) * Number(high) * 4);
+  const at = (30 * Number(wide) + 130) * 4;
+  assert.deepEqual([...bytes.subarray(at, at + 4)], [255, 0, 0, 255]);
+  await refused(
+    { action: "render_canvas", window, canvas: Number(canvas), format: "rgba" },
+    /include_pixels/,
+  );
+
+  // Gone by itself after its time, and when the window moves.
+  const gone = async (args, then) => {
+    await c({ action: "present_canvas", window, canvas: Number(canvas), ...args });
+    then?.();
+    for (let i = 0; i < 40; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      try {
+        execFileSync("xwininfo", ["-name", "agent-canvas"], { env, stdio: "ignore" });
+      } catch {
+        return;
+      }
+    }
+    assert.fail(`still shown: ${JSON.stringify(args)}`);
+  };
+  await gone({ duration_ms: 1500 });
+  await gone({ duration_ms: 60_000 }, () =>
+    execFileSync("xdotool", ["windowmove", window, "150", "60"], { env }),
+  );
   await c({ action: "present_canvas", window, canvas: Number(canvas), seconds: 30 });
   const shown = () => execFileSync("xwininfo", ["-name", "agent-canvas"], { env }).toString();
   assert.match(shown(), /IsViewable/);
@@ -411,11 +558,42 @@ test("marks are drawn over a window, and a gesture takes a yes of its own", asyn
   assert.equal(held.trim(), "0");
   assert.equal(await c({ action: "control", op: "release" }), "inactive");
   await refused({ action: "gesture", steps }, /acquire first/);
-  await yes(
+  await refused({ action: "viewer_screenshot", window, text: "look" }, /not a remote viewer/);
+  // A program that says it is a viewer is taken for one.
+  execFileSync("xprop", ["-id", window, "-f", "WM_CLASS", "8s", "-set", "WM_CLASS", "vncviewer"], {
+    env,
+  });
+  const seen = await yes(
     { action: "viewer_screenshot", window, text: "look", path: "viewer.jpg" },
-    /viewer window/,
+    /viewer window .*vncviewer/,
   );
+  assert.match(seen, /"viewer":"vncviewer"/);
   assert.ok(statSync(join(s.src, "viewer.jpg")).size > 100);
+
+  // One frame of the window, whose id places marks by the picture's pixels.
+  const framed = await yes(
+    { action: "capture_scoped", window, text: "draw on it", silent: true },
+    /take a picture of window/,
+  );
+  const meta = JSON.parse(framed);
+  assert.equal(meta.timestampKind, "read");
+  assert.ok(meta.acquiredMs > 0 && meta.width === Number(wide));
+  const next = await c({ action: "canvas", op: "create", basis: meta.observationId });
+  const on2 = Number(/canvas (\d+)/.exec(next)[1]);
+  await c({
+    action: "canvas",
+    op: "add",
+    basis: meta.observationId,
+    canvas: on2,
+    mark: { kind: "fill", x: 10, y: 10, width: 4, height: 4, color: [0, 255, 0, 255] },
+  });
+  await c({ action: "render_canvas", window, canvas: on2, path: "placed.png" });
+  assert.match(pixel("placed.png", 12, 12), /^(lime|#00FF00|srgba?\(0,255,0)/);
+
+  // The picture and the tree from one call.
+  const both = await s.call("computer", { action: "observe", window });
+  assert.equal(both.part.type, "image");
+  assert.match(both.text, /Orders/);
 });
 
 test("the person's Escape stops the input, and a key of theirs makes ours wait", async (t) => {
@@ -561,4 +739,31 @@ test("the tree is narrowed and walked, and keys are held with the mouse", async 
   assert.match(await c({ action: "windows", seconds: 2 }), /^\d+ /);
   assert.equal(await c({ action: "windows", app: "no-such-program" }), "");
   assert.match(await c({ action: "scroll", x: 40, y: 40, dy: 250, pixels: true }), /./);
+});
+
+test("act_on and expect on the desktop ask the judge", async (t) => {
+  const picks = (body) => {
+    const [system, asked] = body.messages.map((m) => m.content);
+    if (system.includes('"holds"'))
+      return { say: JSON.stringify({ holds: asked.includes("menu bar"), reason: "seen" }) };
+    const line = asked.split("\n").find((l) => l.startsWith("[") && /text|entry/i.test(l));
+    return { say: JSON.stringify({ index: line ? Number(line.slice(1, line.indexOf("]"))) : -1 }) };
+  };
+  const l = await lab(t, Array(2).fill(picks));
+  const d = await desktop(t);
+  const s = server(t, ["--answering"], {
+    settings: {
+      computer: { enabled: true },
+      act: { enabled: "on" },
+      models: { judge: "fake/weigher" },
+      providers: { fake: { url: l.url } },
+    },
+    env: d.env,
+  });
+  s.answer("y");
+  const acted = await s.call("computer", { action: "act_on", text: "the entry", value: "judged" });
+  assert.equal(acted.bad, false, acted.text);
+  await d.saw(/text judged/);
+  const held = await s.call("computer", { action: "expect", text: "there is a menu bar" });
+  assert.match(held.text, /"holds":true/);
 });

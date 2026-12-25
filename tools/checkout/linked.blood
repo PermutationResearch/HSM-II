@@ -136,6 +136,11 @@ priv fn Places.answer_git(p: Places, name: str, move client: std.os.Fd) needs { 
         }
         if asked is .None && inbox.len() > 1024 { return }
     }
+    let words = std.text.split(asked ?? "", " ")
+    if words[0] == "grep" {
+        if words.len() == 4 && words[1] == name { p.answer_grep(name, words[2], words[3], client, mut inbox)? }
+        return
+    }
     if asked is .Some(other) && other != name { refuse(client, "this link gives only $name")?; return }
     let store = p.store(name)
     let repo = Repo { store: store.clone(), tree: p.state.clone() }
@@ -198,6 +203,89 @@ priv fn Places.answer_git(p: Places, name: str, move client: std.os.Fd) needs { 
     if done is .Err(e) { fail std.sys.io(std.sys.IoKind.Invalid, e.path) }
 }
 
+/// Reads what a connection sends until it ends in `end`, for a while at most.
+priv fn heard(client: std.os.Fd, mut inbox: std.bytes.Bytes, end: str) -> Option<str> needs { Disk, std.sys.Poll } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    std.sys.Poll.register_fd(mut poll, client.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(4)
+    while true {
+        let text = inbox.view_of().to_str() catch { std.Malformed { .. } => "" }
+        if text.ends_with(end) { return .Some(text.clone()) }
+        if std.sys.Poll.wait(mut poll, mut ready, .Some(60_000_000_000))? == 0 { break }
+        if std.sys.Net.recv_upto(client, mut inbox, 65536)? == 0 { break }
+    }
+    .None
+}
+
+/// Which of these files of the sent tree hold the pattern. The far side asks
+/// this instead of fetching them all to search them.
+priv fn Places.answer_grep(p: Places, name: str, flags: str, pattern: str, client: std.os.Fd, mut inbox: std.bytes.Bytes) needs { Disk, std.sys.Poll } fails { Refused, std.sys.IoError } {
+    let said = heard(client, mut inbox, "\n.\n")? ?? return
+    let wanted: Map<str, bool> = Map.new()
+    for id in std.text.lines(said) { wanted.insert(id.clone(), true) }
+    let bytes = std.bytes.Bytes.new()
+    let decoded = try bytes.push_hex_decoded(pattern)
+    if decoded is .Err(_) { return }
+    let text = bytes.view_of().to_str() catch { std.Malformed { .. } => return }
+    let repo = Repo { store: p.store(name), tree: p.state.clone() }
+    let ids: Map<str, str> = Map.new()
+    for entry in items(repo.git(["ls-tree", "-r", "-z", "--full-tree", SENT])?) {
+        let halves = std.text.split(entry, "\t")
+        let words = std.text.split(halves[0], " ")
+        if words.len() == 3 { ids.insert(entry[halves[0].len() + 1..entry.len()].clone(), words[2].clone()) }
+    }
+    let args: Vec<str> = ["--git-dir=${repo.store}", "grep", "--no-color", "--full-name", "-I", "-l", "-z", if flags.contains("F") { "-F" } else { "-E" }]
+    if flags.contains("i") { args.push("-i") }
+    for a in ["-e", text.clone(), SENT, "--"] { args.push(a.clone()) }
+    let done = call(args, "", "", false)?
+    if done.0 > 1 { return }
+    let answer: str = ""
+    for found in items(done.1) {
+        let path = found[SENT.len() + 1..found.len()].clone()
+        let id = ids.lookup(path) ?? continue
+        if wanted.contains(id) { answer.push(id); answer.push_byte('\n') }
+    }
+    std.sys.Net.send(client, "$answer.\n")?
+}
+
+/// The tree to search in a checkout that reads from elsewhere: without the
+/// unread files that the sender says hold nothing, so that only the others are
+/// fetched. The tree as it is when the sender cannot be asked.
+pub fn Places.worth_reading(p: Places, r: Record, fixed: bool, ignore_case: bool, pattern: str, tree: str) -> str needs { Disk, std.sys.Poll } fails { Refused, std.sys.IoError } {
+    let store = p.store(r.name)
+    let linked = Repo { store: store.clone(), tree: p.upper(r.name) }
+    let socket = ask(store, ["config", "--get", "checkout.link"])? ?? return tree.clone()
+    let theirs = ask(store, ["config", "--get", "checkout.linkname"])? ?? return tree.clone()
+    let unread: Vec<str> = []
+    for line in std.text.lines(linked.git(["rev-list", "--objects", "--missing=print", tree.clone()])?) {
+        if line.starts_with("?") { unread.push(line[1..line.len()].clone()) }
+    }
+    if unread.is_empty() { return tree.clone() }
+    let there = try std.sys.Unix.connect(std.text.trim(socket))
+    let .Ok(sender) = move there else { return tree.clone() }
+    defer std.sys.Fs.close_quiet(move sender)
+    let flags = "${if fixed { "F" } else { "E" }}${if ignore_case { "i" } else { "" }}"
+    std.sys.Net.send(sender, "grep ${std.text.trim(theirs)} $flags ${hex(std.bytes.of_str(pattern))}\n${std.text.join(unread, "\n")}\n.\n")?
+    let inbox = std.bytes.Bytes.new()
+    let said = heard(sender, mut inbox, ".\n")? ?? return tree.clone()
+    let skip: Map<str, bool> = Map.new()
+    for id in unread { skip.insert(id.clone(), true) }
+    for id in std.text.lines(said) { let _ = skip.remove(id) }
+    let out: Vec<str> = []
+    for entry in items(linked.git(["ls-tree", "-r", "-z", "--full-tree", tree.clone()])?) {
+        let halves = std.text.split(entry, "\t")
+        let words = std.text.split(halves[0], " ")
+        if words.len() == 3 && skip.contains(words[2]) { out.push(entry[halves[0].len() + 1..entry.len()].clone()) }
+    }
+    if out.is_empty() { return tree.clone() }
+    let index = std.path.join(store, "grep-${Mac.getpid()}.index")
+    defer { let _ = try std.sys.Fs.remove(index) }
+    let narrow = Repo { store: store.clone(), tree: p.upper(r.name), index: index.clone() }
+    narrow.git(["read-tree", tree.clone()])?
+    narrow.feed(["update-index", "--force-remove", "-z", "--stdin"], out)?
+    std.text.trim(narrow.git(["write-tree", "--missing-ok"])?)
+}
+
 /// What Git on the far machine talks through: its input and output, joined to
 /// the socket that leads back.
 pub fn link_pipe(socket: str, name: str) needs { Disk, std.sys.Stdio, std.sys.Poll } fails { Refused, std.sys.IoError } {
@@ -252,7 +340,7 @@ pub fn Places.receive(p: Places, name: str, source: str, socket: str, tree: str,
     let record = p.linked_record(local, "$source:$name", tree)?
     let helper = program()?.replace("%", "%%").replace(" ", "% ")
     let url = "ext::$helper link-pipe ${socket.replace("%", "%%").replace(" ", "% ")} $name"
-    p.from_elsewhere(record, [("protocol.ext.allow", "always"), ("remote.linked.url", url)], listing)?
+    p.from_elsewhere(record, [("protocol.ext.allow", "always"), ("remote.linked.url", url), ("checkout.link", socket.clone()), ("checkout.linkname", name.clone())], listing)?
     // In the background: the checkout is usable at once, and reads over the
     // link what has not arrived.
     if upstream is .Some(found) {

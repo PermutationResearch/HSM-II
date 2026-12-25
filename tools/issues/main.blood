@@ -20,7 +20,10 @@ priv enum Command {
     /// Say what is missing to work, and how to have GitHub tell us the news.
     Setup,
     /// Take the webhook, look for news, do the work, and show a page. Posts nothing.
-    Serve,
+    Serve {
+        @cli.Command(help: "Let other computers reach it, as a container needs")
+        open: bool = false,
+    },
     /// Look at GitHub for news once.
     Look {
         @cli.Command(help: "Take in every open issue and pull request too")
@@ -70,6 +73,16 @@ priv enum Command {
     },
     /// Print the key of the page.
     Key,
+    /// Build the artifact caches that are missing, ahead of the work.
+    Warm { @cli.Command(positional: true) repo: str = "" },
+    /// Hold the login, and do for the other side only what is on the list.
+    Proxy {
+        port: u16 = 8718u16,
+        @cli.Command(help: "Let other computers reach it, as two containers need")
+        open: bool = false,
+    },
+    /// Put up the pictures of a draft. `code-agent post` runs it after your yes.
+    Upload { @cli.Command(positional: true) id: str },
     /// What the server starts for each piece of work.
     Work { @cli.Command(positional: true) id: str },
 }
@@ -114,7 +127,7 @@ priv fn run(c: Command, me: str) -> u8 needs { std.sys.Host, Posix } fails { Ref
             0
         },
         .Setup => setup()?,
-        .Serve => serve(me)?,
+        .Serve { open } => serve(me, open)?,
         .Look { all, only } => {
             let s = settings()?
             let code: u8 = 0
@@ -166,7 +179,7 @@ priv fn run(c: Command, me: str) -> u8 needs { std.sys.Host, Posix } fails { Ref
             if some.is_empty() { std.sys.Stdio.eprintln("nothing is ready") } else { std.sys.Stdio.eprintln("\nread and post one: issues post ID") }
             0
         },
-        .Post { id } => post(id, settings()?)?,
+        .Post { id } => post(id, settings()?, me)?,
         .Drop { id } => {
             let d = draft_named(id)?
             if d.state != "ready" { fail Refused { why: "$id was ${d.state} already" } }
@@ -176,13 +189,24 @@ priv fn run(c: Command, me: str) -> u8 needs { std.sys.Host, Posix } fails { Ref
         .Labels { repo } => make_labels(settings()?.must(repo)?)?,
         .Key => { std.sys.Stdio.write_out("${secret("key")?}\n")?; 0 },
         .Work { id } => work(id)?,
+        .Warm { repo } => warm(settings()?, repo)?,
+        .Proxy { port, open } => serve_proxy(port, open)?,
+        .Upload { id } => { draft_named(id)?.album.upload(id)?; 0 },
     }
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
     provide { std.os.Libc, Posix } {
         let me = std.os.self_path() ?? "issues"
-        try { run(cli.parse<Cli>(std.os.args())?.command, me)? } catch {
+        try {
+            // Its words are those of `gh` and `git`, which are not ours to read.
+            if std.sys.Env.arg(0) == .Some("forward") {
+                let words: Vec<str> = []
+                let k: u64 = 1
+                while std.sys.Env.arg(k) is .Some(w) { words.push(w.clone()); k += 1 }
+                forward(words)?
+            } else { run(cli.parse<Cli>(std.os.args())?.command, me)? }
+        } catch {
             Refused { why } => { std.sys.Stdio.eprintln("issues: ${plain(why)}"); 2 },
             std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("issues: $path: ${kind.message()}"); 2 },
             u => cli.report(u),

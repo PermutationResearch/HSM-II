@@ -1112,3 +1112,83 @@ test("launch.persist and launch.ownerNotifications", async (t) => {
     assert.equal(told, launch.ownerNotifications !== false, JSON.stringify(launch));
   }
 });
+
+test("shellMinimizer.sourceOutlineLevel: cat of a long source file is outlined", async (t) => {
+  const long = Array.from(
+    { length: 30 },
+    (_, k) => `function f${k}() {\n  one();\n  two();\n  three();\n  four${k}();\n}`,
+  ).join("\n");
+  const short = "function g() {\n  only();\n}\n".repeat(40);
+  const { said } = await run(
+    t,
+    [
+      ["bash", { command: "cat long.js" }],
+      ["bash", { command: "cat short.js" }],
+      ["bash", { command: "cat long.js | head -5" }],
+    ],
+    undefined,
+    (l) => {
+      put(l, "long.js", `${long}\n`);
+      put(l, "short.js", short);
+    },
+  );
+  assert.match(said[0], /function f29\(\) \{\n… \[lines \d+-\d+\]\n\}/);
+  assert.doesNotMatch(said[0], /four0/);
+  assert.match(said[0], /\[raw output: .+\]/);
+  assert.doesNotMatch(said[1], /…/);
+  assert.match(said[2], /four0/);
+  const strong = await run(
+    t,
+    [["bash", { command: "cat short.js" }]],
+    { shellMinimizer: { sourceOutlineLevel: "aggressive" } },
+    (l) => put(l, "short.js", short),
+  );
+  assert.match(strong.said[0], /function g\(\) \{\n… \[lines 2-2\]/);
+});
+
+test("shellMinimizer.settingsPath: the person's own filters", async (t) => {
+  const { said } = await run(
+    t,
+    [["bash", { command: "printf 'noise 1\\nkeep\\nnoise 2\\n'" }]],
+    undefined,
+    (l) => {
+      const file = join(l.root, "filters.json");
+      writeFileSync(file, JSON.stringify({ programs: { printf: { drop: ["^noise"] } } }));
+      config(l, { shellMinimizer: { settingsPath: file } });
+    },
+  );
+  assert.match(said[0], /^keep\n\[2 lines left out by your filters\]\n\[raw output: .+\]/);
+});
+
+test("lsp.shared: the next chat finds the server warm; reload stops it", async (t) => {
+  const hover = { calls: [["lsp", { action: "capabilities", path: "a.zz" }]] };
+  const l = await lab(t, [
+    hover,
+    { say: "one" },
+    hover,
+    { say: "two" },
+    { calls: [["lsp", { action: "reload" }]] },
+    hover,
+    { say: "three" },
+  ]);
+  const server = join(l.src, "server.mjs");
+  const starts = join(l.src, "starts");
+  writeFileSync(
+    server,
+    SERVER.replace(
+      "\n",
+      `\nimport { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(starts)}, process.pid + "\\n");\n`,
+    ),
+    { mode: 0o755 },
+  );
+  put(l, "a.zz", "ok\n");
+  config(l, { lsp: { zz: { command: "node", args: [server], fileTypes: [".zz"] } } });
+  const started = () => readFileSync(starts, "utf8").trim().split("\n");
+  await l.pipe("go\n");
+  await l.pipe("again\n");
+  assert.equal(started().length, 1);
+  assert.match(answers(l).at(-1), /hoverProvider/);
+  await l.pipe("restart\n");
+  assert.equal(started().length, 2);
+  assert.match(answers(l).at(-1), /hoverProvider/);
+});

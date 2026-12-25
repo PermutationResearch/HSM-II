@@ -6,7 +6,7 @@ follows what is said afterwards. Everything it wants to say or change at GitHub
 waits as a draft: **you read it and type `yes`, or it is never posted.**
 
 It does what `roboomp` does, written in Blood;
-[the list](../parity/roboomp.md) says what is missing.
+[the list](../parity/roboomp.md) records the comparison.
 
     issues watch owner/name --dir ~/code/name --profile npm
     issues setup                 # what is missing, and how to get the news
@@ -57,27 +57,34 @@ again for each piece of work.
 | `port`, `parallel`, `look_minutes`   | 8717, 2, 0 | How much at once; one thing at a time for each issue                            |
 | `call`                               | `/agent`   | How an order starts                                                             |
 | `hours`, `strangers`, `contributors` | 24, 5, 20  | How many things one person may cause in that time. Trusted people have no limit |
+| `proxy`                              |            | Where `issues proxy` listens. `$ISSUES_PROXY_URL` says the same                 |
+| `downloads`                          | false      | Let `mise` and `rustup` download what is missing                                |
+| `reclaim`                            | true       | Delete what an idle checkout can make again                                     |
 
-| For each repository                                                   |                                                                                                                                                                    |
-| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `profile`                                                             | How it is built and tested: `rust`, `python`, `npm`, `bun`, `go`, or one of your own `profiles`                                                                    |
-| `check`                                                               | Must pass, besides the new test                                                                                                                                    |
-| `gates`: `[{"name": "lint", "run": "make lint"}]`                     | More that must pass. `when` (files) and `script` (in package.json) say where it fits; `"changes": true` is for a formatter, whose changes go into the pull request |
-| `prepare`, `with`                                                     | A command for a new checkout, such as `npm ci`; folders to take along, such as `target`                                                                            |
-| `own`                                                                 | Read more `gates`, `prepare` and `with` from `.issues.json` in the default branch                                                                                  |
-| `engine`, `model`, `url`, `think`, `second`, `network`                | As for `code-agent`. With `models`, each piece of work takes one of them                                                                                           |
-| `budget`, `minutes`                                                   | For each call of `code-agent`: an issue takes two calls, sorting and mending                                                                                       |
-| `maintainers`, `reviewers`, `skip`                                    | Who may give orders, whose reviews are followed, whose pull requests are not read                                                                                  |
-| `review`, `wishes`, `quiet_hours`, `release`, `tag`, `release_rounds` | See above. A tag starts with `tag`, `v` if nothing is said; one release is mended 5 times at most                                                                  |
-| `labels`: `[{"name": "linux", "when": "only on Linux"}]`              | Labels besides the kind, with a `color` if you like. `issues labels owner/name` makes them and sets them right                                                     |
-| `ranks`: `["merge", "touch up", "decide", "later"]`                   | Labels for pull requests, the best first                                                                                                                           |
-| `protect`: `[".github", "deploy.sh"]`                                 | A review names these if they are changed                                                                                                                           |
-| `template`, `wish_template`: `["## Cause", "## Fix"]`                 | Headings that the text of a pull request must have                                                                                                                 |
-| `ask`, `assign`                                                       | Who is asked to review our pull requests, and who is assigned                                                                                                      |
-| `author`: `"Robo <robo@example.com>"`                                 | Who the commits are by, instead of you                                                                                                                             |
-| `parallel`                                                            | How much is worked on at once here                                                                                                                                 |
-| `eyes`                                                                | Offer to put eyes on what came in                                                                                                                                  |
-| `rules`                                                               | What else the model should know when it sorts and answers. Another one stands beside `repos`, for all                                                              |
+| For each repository                                                    |                                                                                                                                                                    |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `profile`                                                              | How it is built and tested: `rust`, `python`, `npm`, `bun`, `go`, or one of your own `profiles`                                                                    |
+| `check`                                                                | Must pass, besides the new test                                                                                                                                    |
+| `gates`: `[{"name": "lint", "run": "make lint"}]`                      | More that must pass. `when` (files) and `script` (in package.json) say where it fits; `"changes": true` is for a formatter, whose changes go into the pull request |
+| `prepare`, `with`                                                      | A command for a new checkout, such as `npm ci`; folders to take along, such as `target`                                                                            |
+| `own`                                                                  | Read more `gates`, `prepare` and `with` from `.issues.json` in the default branch                                                                                  |
+| `engine`, `model`, `url`, `think`, `second`, `network`                 | As for `code-agent`. With `models`, each piece of work takes one of them                                                                                           |
+| `budget`, `minutes`                                                    | For each call of `code-agent`: an issue takes two calls, sorting and mending                                                                                       |
+| `maintainers`, `reviewers`, `skip`                                     | Who may give orders, whose reviews are followed, whose pull requests are not read                                                                                  |
+| `review`, `wishes`, `quiet_hours`, `release`, `tag`, `release_rounds`  | See above. A tag starts with `tag`, `v` if nothing is said; one release is mended 5 times at most                                                                  |
+| `labels`: `[{"name": "linux", "when": "only on Linux"}]`               | Labels besides the kind, with a `color` if you like. `issues labels owner/name` makes them and sets them right                                                     |
+| `ranks`: `["merge", "touch up", "decide", "later"]`                    | Labels for pull requests, the best first                                                                                                                           |
+| `protect`: `[".github", "deploy.sh"]`                                  | A review names these if they are changed                                                                                                                           |
+| `template`, `wish_template`: `["## Cause", "## Fix"]`                  | Headings that the text of a pull request must have                                                                                                                 |
+| `ask`, `assign`                                                        | Who is asked to review our pull requests, and who is assigned                                                                                                      |
+| `author`: `"Robo <robo@example.com>"`                                  | Who the commits are by, instead of you                                                                                                                             |
+| `parallel`                                                             | How much is worked on at once here                                                                                                                                 |
+| `eyes`                                                                 | Offer to put eyes on what came in                                                                                                                                  |
+| `max_image_bytes`                                                      | The largest picture that goes along with a text, 8388608 if nothing is said                                                                                        |
+| `toolchains`, `env`                                                    | See "The project's tools" and "Cache folders"                                                                                                                      |
+| `shared_caches`, `private_caches`, `reclaim_dirs`, `reclaim_max_depth` | See "Cache folders"                                                                                                                                                |
+| `artifact_caches`                                                      | See "Saved build output"                                                                                                                                           |
+| `rules`                                                                | What else the model should know when it sorts and answers. Another one stands beside `repos`, for all                                                              |
 
 To use a gateway, name it under `providers` in the
 [settings of `code-agent`](../agent/README.md), and set `engine` to `local` and
@@ -95,6 +102,115 @@ Our words to the model and to others can be replaced by files:
 `prompts/NAME.md` beside the settings, or `prompts/owner__name/NAME.md`, where NAME
 is `sort`, `hear`, `rank`, `duplicate` (`{{number}}`, `{{answer}}`), `protected`
 (`{{files}}`) or `quiet`.
+
+## Pictures
+
+A comment or pull request text may name a picture of its checkout,
+`![after](docs/after.png)` or `<img src="docs/after.png">`. Allowed are png, jpg,
+jpeg, gif and webp whose content fits the name, inside the checkout, up to
+`max_image_bytes`. One that may not go holds back the whole post.
+
+GitHub has no public way to attach a picture to a comment. So the files are
+committed to a branch of their own, `issues-images/...`, of the repository, or of
+your fork of it if you may not write there, and the text links them. The draft
+shows the text as it will be and says that **the pictures become public with it**.
+Nothing is uploaded before your `yes`. The branch stays; delete it when the
+pictures should be gone. A review carries no pictures. A new file that Git does
+not ignore is also part of the change, so let screenshots go to an ignored folder.
+
+## The login in a second program
+
+By default `gh` and `git` on this computer use your login. With a proxy, one
+program alone holds it:
+
+    ISSUES_PROXY_KEY=... issues proxy            # this one is signed in; port 8718
+    ISSUES_PROXY_KEY=... ISSUES_PROXY_URL=http://127.0.0.1:8718 issues serve
+
+Both need the same long random `ISSUES_PROXY_KEY`, from the environment only; the
+model's commands get a clean environment. The proxy has its own settings (give it
+its own `$ISSUES_HOME`) and answers only for the repositories in their `repos`,
+and only for the calls `issues` and `code-agent` make. It pushes `agent/`
+branches, and release tags with a lease; never anything else, never by force. It
+fetches and pushes through a bare copy of its own (`$ISSUES_MIRRORS`), so the
+settings and hooks of the clone are not used while the login is at hand. That
+means the project's push hooks do not run. Calls older than 30 seconds are
+refused. `--open` listens to other computers; keep that to a private network,
+since the calls are signed but not encrypted. `$ISSUES_PROXY_FORGE` is the start
+of the repositories' addresses, `https://github.com` if unset.
+
+The other side's `gh` and `git` are small stand-ins in `$ISSUES_HOME/shim` that
+send what needs the login to the proxy. Both sides must see the clones at the
+same paths.
+
+## The project's tools
+
+    "toolchains": {"tools": {"uv": "0.5.1"}, "rustup": true,
+                   "append_shims": {"node": "bun"}}
+
+The versions are read from `.tool-versions`, `.nvmrc`, `.node-version`,
+`.python-version`, `.go-version`, `.bun-version`, `.ruby-version`, `go.mod`,
+`package.json` (`packageManager`) and `rust-toolchain(.toml)` of the default
+branch, and `tools` stands before them. They are got with `mise`, and Rust with
+`rustup`, if those are installed. Without `"downloads": true` nothing is
+downloaded: what is installed already is used. `prepend_shims` and
+`append_shims` give programs further names, before the `PATH` or behind it. All
+of this is on the `PATH` of the runs only.
+
+## Cache folders
+
+    "shared_caches":  [{"name": "cargo", "path": "~/.cache/issues/cargo", "env": "CARGO_HOME"}],
+    "private_caches": [{"name": "bun", "relpath": "bun", "env": "BUN_INSTALL_CACHE_DIR"}],
+    "env":            {"UV_LINK_MODE": "copy"},
+    "reclaim_dirs":   ["node_modules", ".venv"]
+
+The model's commands may write their checkout and scratch folder only. A shared
+folder may be written too, by every run. A private one is a folder of its own
+for each run, and `$XDG_CACHE_HOME` points beside it. After each piece of work
+the scratch folder with the private ones goes, and the folders of
+`reclaim_dirs` that Git ignores, down to `reclaim_max_depth` (4). `prepare` runs
+again before such a checkout is gone on with. `serve` clears what was left when
+it starts. `"reclaim": false` keeps it all.
+
+A shared folder is written by runs of different issues: a hostile one could put
+something there for the next. Share what a tool checks itself.
+
+## Saved build output
+
+    "artifact_caches": [{"name": "native", "key_paths": ["crates", "Cargo.lock"],
+        "output_dir": "native/out", "required_globs": ["*.node"],
+        "build_command": "make native", "build_on_miss": true}]
+
+The key is made of the Git hashes of `key_paths`, the system, and the recipe.
+After a run that ended well, the files of `output_dir` that fit are saved under
+the key of what the checkout holds then. The next checkout with the same key
+gets them, copy on write where the file system can. All `required_globs` and
+`required_files` must be there, or nothing is kept. `build_on_miss` builds what is
+missing before the model starts, and `issues warm [owner/name]` does it ahead;
+the build runs confined like the model's commands, so it may need `network`.
+The oldest go beyond `max_entries_per_repo` (8) and `max_bytes` (4 GiB, the
+newest of each repository stays). `seed_dir` is a folder with built files and
+`trees.txt` (`git cat-file --batch-check` of `key_paths`), such as an image
+brings. With `own`, `.issues.json` may name caches too.
+
+## Containers
+
+`docker/` has two containers of one image, as `roboomp` has: `proxy` holds the
+login, `issues` serves and runs the model and has none. Nothing is pushed to a
+registry.
+
+    cd tools/issues/docker
+    ./build.sh                     # on Linux with Blood: our programs into bin/
+    echo "GH_TOKEN=..." >.env      # and ISSUES_PROXY_KEY, and your model's key
+    $EDITOR config.json            # repos with "dir": "/repos/NAME"
+    docker compose up -d --wait
+    docker compose exec proxy gh repo clone owner/name /repos/name
+    docker compose exec issues issues drafts
+    docker compose exec issues issues post ID
+
+The image has `git`, `gh`, `python3`, a compiler and `bubblewrap`; add what your
+checks need. It has no model program: use `engine` `local` with a server or a
+gateway. The `issues` container runs without Docker's seccomp and AppArmor
+profiles, which bubblewrap needs to confine the model's commands inside it.
 
 ## What to know
 
@@ -116,5 +232,6 @@ is `sort`, `hear`, `rank`, `duplicate` (`{{number}}`, `{{answer}}`), `protected`
 
     blood build -o issues && node --test *.test.mjs && blood test
 
-They use a stand-in for `gh`; none reaches GitHub. One runs the real `code-agent`
-against a stand-in for the model.
+They use a stand-in for `gh`; none reaches GitHub. Some run the real `code-agent`
+against a stand-in for the model. `docker.test.mjs` builds and starts the two
+containers when `ISSUES_DOCKER=1` is set, and is skipped else.

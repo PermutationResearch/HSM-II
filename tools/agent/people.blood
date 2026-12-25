@@ -481,6 +481,8 @@ pub fn Shop.permit(s: Shop, name: str, input: str) needs { Machine } fails { Fai
     let rule = s.ruled(name, input)?
     let must = rule.starts_with("prompt")
     for p in l.ask { for c in parts { if fits(p, c) { must = true } } }
+    // A badge on a message changes nothing.
+    if name == "react" && !must { return }
     // What writes on a forge is asked about every time, in every approval mode.
     let forge = name == "github" || name == "gitlab"
     if forge && tool_forge_writes(input) { return s.tool_forge_leave(name, input)? }
@@ -488,6 +490,8 @@ pub fn Shop.permit(s: Shop, name: str, input: str) needs { Machine } fails { Fai
         if rule == "allow" { return }
         let mode = s.asking(l.mode)
         if mode is .Never || mode is .Changes && (one_of(HARMLESS, name) || forge && tool_forge_looks(input) || name == "crew" && only_looks(input)) { return }
+        // `disassembler.approval: omp` in the person's own settings.
+        if name == "dsm" && knob_word("", "disassembler", "approval", "ask") == "omp" && dsm_unasked(input, mode) { return }
         if !parts.is_empty() {
             let free = true
             for c in parts { if !fits_any(l.allow, c) && !fits_any(l.given, c) { free = false } }

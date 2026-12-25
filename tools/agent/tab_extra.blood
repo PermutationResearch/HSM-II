@@ -80,6 +80,17 @@ priv fn pictured(mut c: Cdp, how: str, full: bool) -> str needs { Machine } fail
     data
 }
 
+/// The picture at another size, drawn in a blank tab.
+pub fn resampled(mut c: Cdp, data: str, kind: str, wide: u64, high: u64) -> str needs { Machine } fails { Failed } {
+    let driven = c.tab.clone()
+    let own = text_at(c.ask("Target.createTarget", "{\"url\":\"about:blank\",\"background\":true}")?, "targetId")
+    c.attach(own)?
+    let went = try value_of(mut c, "new Promise(done => { const i = new Image(); i.onload = () => { const c = document.createElement('canvas'); c.width = $wide; c.height = $high; c.getContext('2d').drawImage(i, 0, 0, $wide, $high); done(c.toDataURL('image/$kind', 0.8).split(',')[1]) }; i.src = 'data:image/$kind;base64,$data' })", 60)
+    c.tab = driven
+    let _ = c.ask("Target.closeTarget", "{\"targetId\":${std.json.encode(own)}}")?
+    went?.as_str() ?? fail Failed { why: "the picture could not be made smaller" }
+}
+
 /// Compares in a blank tab, which the page compared cannot touch.
 priv fn compared(mut c: Cdp, before: str, after: str, level: u64) -> std.json.Value needs { Machine } fails { Failed } {
     let driven = c.tab.clone()
@@ -113,8 +124,9 @@ pub fn Shop.annotated(s: Shop, mut c: Cdp, a: Act) -> str needs { Machine } fail
     "wrote ${a.path} with $shown label(s); look at it with `read`"
 }
 
-/// Whether the page looks as at the last look with `if_changed`.
-pub fn Shop.changed_picture(s: Shop, mut c: Cdp, a: Act) -> Option<str> needs { Machine } fails { Failed } {
+/// Whether the page differs from the last look with `if_changed`, and what to
+/// say about it: all of the answer when it does not, a last line when it does.
+pub fn Shop.changed_picture(s: Shop, mut c: Cdp, a: Act) -> (bool, str) needs { Machine } fails { Failed } {
     let kept = std.path.join(s.browser_folder(), "last-${std.path.file_name(a.name) ?? "main"}.png64")
     let now = png(mut c, a.full)?
     let counted = "$kept.revision"
@@ -122,11 +134,14 @@ pub fn Shop.changed_picture(s: Shop, mut c: Cdp, a: Act) -> Option<str> needs { 
     let _ = try std.sys.Fs.write_atomic(counted, "$revision")
     let before = file_text(kept) ?? ""
     try { std.sys.Fs.write_atomic(kept, now)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
-    if before.is_empty() { return .None }
-    if before == now { return .Some("{\"changed\":false,\"revision\":$revision,\"pixelChangeRatio\":0}") }
-    let v = compared(mut c, before, now, 0)?
-    let ratio = (dig(v, ["changed"]).as_f64() ?? 0.0) / std.num.max(dig(v, ["pixels"]).as_f64() ?? 1.0, 1.0)
-    if ratio <= a.threshold { .Some("{\"changed\":false,\"revision\":$revision,\"pixelChangeRatio\":${std.text.fmt_f64_fixed(ratio, 4)}}") } else { .None }
+    // The first look counts as all changed.
+    let ratio: f64 = if before.is_empty() { 1.0 } else { 0.0 }
+    if !before.is_empty() && before != now {
+        let v = compared(mut c, before, now, 0)?
+        ratio = (dig(v, ["changed"]).as_f64() ?? 0.0) / std.num.max(dig(v, ["pixels"]).as_f64() ?? 1.0, 1.0)
+    }
+    let changed = before.is_empty() || (before != now && ratio > a.threshold)
+    (changed, "{\"changed\":$changed,\"revision\":$revision,\"pixelChangeRatio\":${std.text.fmt_f64_fixed(ratio, 4)}}")
 }
 
 /// The page as lines of roles and names, each element with a ref.
@@ -231,6 +246,7 @@ pub fn Shop.extra_tab(s: Shop, mut c: Cdp, a: Act, seconds: u64) -> str needs { 
             step.count = 2
             s.on_tab(mut c, step)?
         },
+        "act" | "expect" => s.judged_page(mut c, a)?,
         "count" => "${matching(mut c, a.selector)?.len()}",
         "query" => "[${std.text.join(["\"e$id\"" for id in matching(mut c, a.selector)?], ",")}]",
         "box" => on(mut c, element(mut c, a.selector, a.id, seconds)?, "function(){const r=this.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height}}", "")?,

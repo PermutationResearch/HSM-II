@@ -66,12 +66,16 @@ for (const [way, mount] of Object.entries(WAYS)) {
     // What goes through a pipe stays on this side of the mount.
     execFileSync("mkfifo", [at("pipe")]);
     assert.ok(lstatSync(at("pipe")).isFIFO());
-    const reader = spawn("cat", [at("pipe")]);
-    let got = "";
-    reader.stdout.on("data", (d) => (got += d));
-    execFileSync("sh", ["-c", 'echo through > "$1"', "sh", at("pipe")], { timeout: 10000 });
-    await new Promise((done) => reader.on("close", done));
-    assert.equal(got, "through\n");
+    // The Mac's own NFS client makes a pipe but will not open one: "Permission
+    // denied", whatever the server answers to ACCESS.
+    if (linux) {
+      const reader = spawn("cat", [at("pipe")]);
+      let got = "";
+      reader.stdout.on("data", (d) => (got += d));
+      execFileSync("sh", ["-c", 'echo through > "$1"', "sh", at("pipe")], { timeout: 10000 });
+      await new Promise((done) => reader.on("close", done));
+      assert.equal(got, "through\n");
+    }
 
     const socket = createServer();
     await new Promise((done, failed) => socket.once("error", failed).listen(at("s"), done));

@@ -2,7 +2,13 @@ namespace agent
 
 /// One thing said about a program: where, and what.
 @derive(std.Json)
-pub struct Mark { pub at: str = "", pub from: str = "", pub to: str = "" }
+pub struct Mark {
+    pub at: str = ""
+    pub from: str = ""
+    pub to: str = ""
+    /// Of a comment: also said wherever its address is referred to.
+    pub repeatable: bool = false
+}
 
 /// Our own notes on a program. The program itself is never written.
 @derive(std.Json)
@@ -89,7 +95,11 @@ pub fn noted(n: DsmNotes, text: str, target: str) -> str {
         for m in n.comments {
             if !m.at.starts_with("0x") { continue }
             let hex = m.at[2..m.at.len()].clone()
-            if head.starts_with("$hex:") || std.text.starts_with(head, "${m.at} ") { said = "$said    ; ${m.to}" }
+            // objdump names an address it refers to without `0x` and leading zeros.
+            let bare: str = hex.clone()
+            while bare.len() > 1 && bare.starts_with("0") { bare = bare[1..bare.len()].clone() }
+            let refers = m.repeatable && (swap_word(line, m.at, "") != line || std.text.contains(line, " $bare <"))
+            if head.starts_with("$hex:") || std.text.starts_with(head, "${m.at} ") || refers { said = "$said    ; ${m.to}" }
         }
         lines.push(said)
     }
@@ -106,7 +116,7 @@ priv fn set_mark(all: Vec<Mark>, m: Mark) -> Vec<Mark> {
 }
 
 /// Applies one edit to the notes; `functions` says where names stand.
-priv fn edit(n: DsmNotes, action: str, target: str, value: str, functions: str) -> DsmNotes fails { Failed } {
+priv fn edit(n: DsmNotes, action: str, target: str, value: str, functions: str, repeatable: bool = false) -> DsmNotes fails { Failed } {
     let out = n.clone()
     let original = known_as(n, target)
     let at: str = original.clone()
@@ -126,7 +136,7 @@ priv fn edit(n: DsmNotes, action: str, target: str, value: str, functions: str) 
             if name.is_empty() && !at.starts_with("0x") { fail Failed { why: "there is no function $target; give its name or 0x address" } }
             out.renames = set_mark(out.renames, Mark { at: at.clone(), from: if name.is_empty() { "sub_${at[2..at.len()]}" } else { name.clone() }, to: value.clone() })
         },
-        "comment" => out.comments = set_mark(out.comments, Mark { at: if !name.is_empty() && !target.starts_with("0x") { if value.is_empty() { at.clone() } else { target.clone() } } else { original.clone() }, to: value.clone() }),
+        "comment" => out.comments = set_mark(out.comments, Mark { at: if !name.is_empty() && !target.starts_with("0x") { if value.is_empty() { at.clone() } else { target.clone() } } else { original.clone() }, to: value.clone(), repeatable }),
         "set_type" => out.types = set_mark(out.types, Mark { at: target.clone(), to: value.clone() }),
         "make_function" => {
             let number: Option<u64> = try std.num.parse_u64_radix(if at.starts_with("0x") { at[2..at.len()] } else { "" }, 16)
@@ -180,22 +190,42 @@ pub fn Shop.database(s: Shop, a: Look) -> str needs { Machine } fails { Failed }
     match a.action {
         "get" => std.json.encode(n),
         "handle" => handle_of(id),
-        "save" => { write_notes(folder, "db.json", n)?; "saved $id" },
+        "save" => { write_notes(folder, "db.json", n)?; "saved $id${s.write_back(n)?}" },
         "close" => {
-            if a.save { write_notes(folder, "db.json", n)? }
+            let written: str = ""
+            if a.save { write_notes(folder, "db.json", n)?; written = s.write_back(n)? }
             stop_worker(id)?
             try { std.sys.Fs.remove(std.path.join(folder, "draft.json"))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot close: ${kind.message()}" } }
             let _ = try std.sys.Fs.remove(std.path.join(folder, "born"))
-            "closed $id${if a.save { "" } else { ", without saving" }}"
+            "closed $id${if a.save { written } else { ", without saving" }}"
         },
         _ => {
             let value = if a.action == "rename" { a.name.clone() } else if a.action == "comment" { a.text.clone() } else { a.decl.clone() }
             let functions = s.look(Look { action: "functions", path: n.path.clone(), arch: n.arch.clone() }, n)?
             if a.target.is_empty() { fail Failed { why: "${a.action} needs a target" } }
-            write_notes(folder, "draft.json", edit(n, a.action, a.target, value, functions)?)?
+            write_notes(folder, "draft.json", edit(n, a.action, a.target, value, functions, a.repeatable)?)?
             "${a.action} noted in $id"
         },
     }
+}
+
+/// With `disassembler.writeDatabase`, what is saved is also written into the
+/// database file, as omp writes it; without it the file is never changed.
+priv fn Shop.write_back(s: Shop, n: DsmNotes) -> str needs { Machine } fails { Failed } {
+    let owner = database_owner(n.path)
+    // Read from the person's own settings: a project cannot have its files written.
+    if owner.is_empty() || !knob_on("", "disassembler", "writeDatabase", false) { return "" }
+    if s.dsm_backend()? != owner { fail Failed { why: "${n.path} is written only by its own program: set disassembler.backend to $owner" } }
+    let _ = s.vendor(owner, Look { action: "save", path: n.path.clone() }, n.path, n)?
+    " and wrote into ${n.path}"
+}
+
+/// Whether omp's tiers let this call of `dsm` go unasked: reading under every
+/// mode, writing our notes too where only running code is asked about.
+pub fn dsm_unasked(input: str, mode: Asking) -> bool {
+    let action = text_at(std.json.Value.parse(input) ?? std.json.Value.Null, "action")
+    let reads = one_of(["list", "get", "overview", "headers", "functions", "symbols", "imports", "exports", "strings", "disasm", "decompile", "xrefs", "hexdump"], action)
+    reads || mode is .Changes && action != "exec"
 }
 
 /// Edits left alone for ten seconds are saved. There is nothing that waits for
@@ -293,6 +323,7 @@ def pseudocode(t):
         return str(ida_hexrays.decompile(resolve(t) if isinstance(t, int) else idc.get_name_ea_simple(t)))
     if BACKEND == "binja": return "\n".join(str(l) for l in bv.get_functions_by_name(t)[0].hlil.instructions)
     if not GHIDRA: return asm(t)
+    currentProgram = _flat().getCurrentProgram()
     from_name = [str(t)] + [m["from"] for m in NOTES["renames"] if m["to"] == t]
     manager = currentProgram.getFunctionManager()
     found = [f for f in manager.getFunctions(True) if f.getName() in from_name]
@@ -302,10 +333,10 @@ def pseudocode(t):
     decompiler.openProgram(found[0].getProgram())
     try: return str(decompiler.decompileFunction(found[0], 60, None).getDecompiledFunction().getC())
     finally: decompiler.dispose()
-def _edit(action, t, value):
-    open(EDITS, "a").write(json.dumps({"at": t if isinstance(t, str) else hex(t), "from": action, "to": value}) + "\n")
+def _edit(action, t, value, **more):
+    open(EDITS, "a").write(json.dumps({"at": t if isinstance(t, str) else hex(t), "from": action, "to": value, **more}) + "\n")
 def rename(t, name): _edit("rename", t, name)
-def comment(t, text, repeatable=False): _edit("comment", t, text)
+def comment(t, text, repeatable=False): _edit("comment", t, text, repeatable=bool(repeatable))
 def set_type(t, decl): _edit("set_type", t, decl)
 def make_function(t): _edit("make_function", t, "-")
 BACKEND = sys.argv[4]
@@ -386,34 +417,43 @@ class _Ninja:
 # Ghidra's own objects, where it is installed: pyghidra runs it headless in this
 # process, and analyses the program at first use.
 GHIDRA = sys.argv[5]
-class _Ghidra:
-    _flat = None
-    def __init__(self, program): self._program = program
-    def __getattr__(self, name):
-        if _Ghidra._flat is None:
-            # Java and Ghidra keep their files under the home folder.
-            os.environ.update(HOME=FOLDER, XDG_CONFIG_HOME=FOLDER, XDG_CACHE_HOME=FOLDER, XDG_DATA_HOME=FOLDER)
-            # Java takes the home folder from the account, not from HOME. It says
-            # that it saw this, which is no part of a script's output.
-            os.environ["_JAVA_OPTIONS"] = "-Duser.home=%s -Djava.io.tmpdir=%s" % (FOLDER, FOLDER)
-            import pathlib, pyghidra
-            if not pyghidra.started():
-                said = os.dup(2)
-                with open(os.devnull, "w") as nothing: os.dup2(nothing.fileno(), 2)
-                try: pyghidra.HeadlessPyGhidraLauncher(install_dir=pathlib.Path(GHIDRA)).start()
-                finally:
-                    os.dup2(said, 2)
-                    os.close(said)
-            # Ghidra takes no project under a folder that starts with a dot,
-            # as our state does, so the program is loaded without one.
-            from java.lang import Object
-            from ghidra.program.flatapi import FlatProgramAPI
-            loaded = pyghidra.program_loader().source(PATH).load()
-            program = loaded.getPrimaryDomainObject(Object())
-            pyghidra.analyze(program)
-            _Ghidra._flat = FlatProgramAPI(program)
-        return getattr(_Ghidra._flat.getCurrentProgram() if self._program else _Ghidra._flat, name)
-if GHIDRA: ghidra, currentProgram = _Ghidra(False), _Ghidra(True)
+GHIDRA_NAMES = {"ghidra", "flat", "program", "currentProgram", "project", "monitor", "pyghidra", "jpype"}
+_api = None
+def _flat():
+    """Starts Ghidra, once, and gives its objects the names scripts use."""
+    global _api, ghidra, flat, program, currentProgram, monitor, pyghidra, jpype
+    if _api is None:
+        # Java and Ghidra keep their files under the home folder.
+        os.environ.update(HOME=FOLDER, XDG_CONFIG_HOME=FOLDER, XDG_CACHE_HOME=FOLDER, XDG_DATA_HOME=FOLDER)
+        # Java takes the home folder from the account, not from HOME. It says
+        # that it saw this, which is no part of a script's output.
+        os.environ["_JAVA_OPTIONS"] = "-Duser.home=%s -Djava.io.tmpdir=%s" % (FOLDER, FOLDER)
+        import pathlib, jpype, pyghidra
+        if not pyghidra.started():
+            said = os.dup(2)
+            with open(os.devnull, "w") as nothing: os.dup2(nothing.fileno(), 2)
+            try: pyghidra.HeadlessPyGhidraLauncher(install_dir=pathlib.Path(GHIDRA)).start()
+            finally:
+                os.dup2(said, 2)
+                os.close(said)
+        # Ghidra takes no project under a folder that starts with a dot,
+        # as our state does, so the program is loaded without one.
+        from java.lang import Object
+        from ghidra.program.flatapi import FlatProgramAPI
+        from ghidra.util.task import TaskMonitor
+        loaded = pyghidra.program_loader().source(PATH).load()
+        program = currentProgram = loaded.getPrimaryDomainObject(Object())
+        pyghidra.analyze(program)
+        _api = ghidra = flat = FlatProgramAPI(program)
+        monitor = TaskMonitor.DUMMY
+    return _api
+def _project():
+    """A project of its own that holds the program, in the sandbox's private /tmp."""
+    global project
+    if "project" not in globals():
+        import tempfile
+        project = pyghidra.open_project(tempfile.mkdtemp(dir="/tmp"), "exec", create=True)
+        project.getProjectData().getRootFolder().createFile(program.getName(), program, monitor)
 if BACKEND == "radare2": r2 = _Own()
 if BACKEND == "rizin": rz = _Own()
 if BACKEND == "binja": bv = _Ninja()
@@ -459,6 +499,10 @@ def _run_code(code):
         try: _ida()
         except ImportError as why: print("no IDA objects: %s" % why, file=sys.stderr)
     tree = ast.parse(code)
+    used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    if GHIDRA and used & GHIDRA_NAMES:
+        _flat()
+        if "project" in used: _project()
     if tree.body and isinstance(tree.body[-1], ast.Expr):
         last = ast.Expression(tree.body.pop().value)
         exec(compile(tree, "<exec>", "exec"), globals())
@@ -665,7 +709,7 @@ pub fn Shop.dsm_exec(s: Shop, a: Look) -> str needs { Machine } fails { Failed }
     let functions = s.look(Look { action: "functions", path: n.path.clone(), arch: n.arch.clone() }, n)?
     for line in std.text.lines(edits) {
         let m = std.json.decode<Mark>(line) ?? continue
-        notes = edit(notes, m.from, m.at, m.to, functions)?
+        notes = edit(notes, m.from, m.at, m.to, functions, m.repeatable)?
     }
     write_notes(store(id)?, "draft.json", notes)?
     // What it printed, and the value of its last line; a script that failed is

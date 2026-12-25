@@ -29,6 +29,8 @@ priv fn from_end(text: str, n: u64) -> u64 {
 }
 
 pub fn Shop.spilled(s: Shop, text: str) -> str needs { Machine } fails { Failed } {
+    // Masked before it is kept in a file or cut.
+    let text = veil_of(s.root).hide(text)
     let cut = knob_number(s.root, "tools", "outputMaxColumns", 768.0).to_u64()
     let shown = text.clone()
     let narrowed = false

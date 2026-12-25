@@ -1,6 +1,6 @@
 // omp's flags for `chat` and `ask`: what each changes in what the model is sent.
 import assert from "node:assert/strict";
-import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   existsSync,
@@ -17,6 +17,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { BIN } from "./shop-bench.mjs";
+import { PTY } from "./chat-bench.mjs";
 
 async function lab(t) {
   const got = [];
@@ -344,6 +345,10 @@ test("--export writes a session as a page, --fork and --resume take a path or a 
   const r = await l.run(["chat", "--export", name]);
   assert.equal(r.code, 0, r.err);
   assert.match(readFileSync(join(l.work, `${name}.html`), "utf8"), /<!doctype html>[^]*hello/i);
+  rmSync(join(l.work, `${name}.html`));
+  const by = await l.run(["chat", "--export", join(l.root, "state", name, "turns.jsonl")]);
+  assert.equal(by.code, 0, by.err);
+  assert.match(readFileSync(join(l.work, `${name}.html`), "utf8"), /hello/i);
   await l.chat(["--fork", name]);
   assert.equal(readdirSync(join(l.root, "state")).filter((n) => n.startsWith("chat-")).length, 2);
 });
@@ -699,4 +704,65 @@ test("cacheRetention, fireworksTier and omp entries under providers", async (t) 
     await l.run(["chat", "--model", "it/claude-x", "--say", "hello"], env);
     assert.deepEqual(l.got.at(-1).body.cache_control, want, cacheRetention);
   }
+});
+
+test("--resume takes the path of a session file or the start of its name, and asks without one", async (t) => {
+  const l = await lab(t);
+  await l.chat(["--session-id", "77aa0000-0000-4000-8000-000000000003"]);
+  const name = readdirSync(join(l.root, "state")).find((n) => n.startsWith("chat-"));
+  const file = join(l.root, "state", name, "turns.jsonl");
+  const said = () => readFileSync(file, "utf8").trim().split("\n").length;
+  await l.chat(["--resume", file]);
+  assert.equal(said(), 2);
+  await l.chat(["--session", name.slice(0, -4)]);
+  assert.equal(said(), 3);
+  await l.chat(["-r", "77aa0000"]);
+  assert.equal(said(), 4);
+  // Without a word it asks which; with nobody to ask it takes the last.
+  await l.chat(["--resume"]);
+  assert.equal(said(), 5);
+  const wrong = await l.run(["chat", "--resume", join(l.root, "none.jsonl")]);
+  assert.match(wrong.err, /there is no session file/);
+});
+
+test("a bare --resume in a terminal lists the chats to choose from", async (t) => {
+  const l = await lab(t);
+  for (const say of ["first question", "second question"])
+    await l.run(["chat", "--model", "stand/m", "--say", say]);
+  const out = await new Promise((done) => {
+    const keys = JSON.stringify([
+      ["Go to", "first"],
+      ["first question", "\r"],
+      ["› ", "/quit\r"],
+    ]);
+    const words = ["chat", "--model", "stand/m", "--resume"];
+    const child = spawn("python3", ["-c", PTY, keys, BIN, ...words], {
+      cwd: l.work,
+      env: { ...l.env, TERM: "xterm" },
+    });
+    let text = "";
+    for (const s of [child.stdout, child.stderr])
+      s.setEncoding("utf8").on("data", (x) => (text += x));
+    child.on("close", () => done(text));
+  });
+  assert.match(out, /Go to[^]*first question/);
+});
+
+test("--tools takes omp's names, and a bare --advisor turns the advisor on", async (t) => {
+  const l = await lab(t);
+  await l.chat(["--tools", "read,grep"]);
+  assert.deepEqual(l.tools().sort(), ["code_grep", "read"]);
+  writeFileSync(
+    join(l.root, "config/config.json"),
+    JSON.stringify({
+      providers: {
+        stand: JSON.parse(readFileSync(join(l.root, "config/config.json"))).providers.stand,
+      },
+      advisor: { model: "stand/advising" },
+    }),
+  );
+  await l.chat([]);
+  assert.ok(!l.got.some((x) => x.body.model === "advising"));
+  await l.chat(["--advisor"]);
+  assert.ok(l.got.some((x) => x.body.model === "advising"));
 });

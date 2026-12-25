@@ -380,3 +380,11 @@ test("OpenAI: cached pages only when asked for, and no answer without a search",
   await l.search(["--provider", "openai"], env);
   assert.equal(l.got[0].body.tools[0].external_web_access, false);
 });
+
+test("--recency reaches the provider, and an unknown one is refused", async (t) => {
+  const l = await lab(t);
+  const r = await l.search(["--provider", "brave", "--recency", "week"], { BRAVE_API_KEY: "k" });
+  assert.equal(r.code, 0, r.err);
+  assert.match(l.got[0].path, /&freshness=pw$/);
+  assert.notEqual((await l.search(["--recency", "fortnight"])).code, 0);
+});

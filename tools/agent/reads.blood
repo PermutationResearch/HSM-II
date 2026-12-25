@@ -60,18 +60,27 @@ priv fn Shop.picture(s: Shop, path: str) -> str needs { Machine } fails { Failed
     let base = std.path.join(s.scratch, ".picture-${std.sys.Clock.wall().ns}")
     let _ = s.told(["/bin/cp", "--", path.clone(), base.clone()])?
     let ran = s.converter(to_jpeg(base, "$base.jpg"))?
-    let coded = if ran.code == 0 { s.told(["/usr/bin/base64", "-i", "$base.jpg"]) ?? "" } else { "" }
+    // Not through a link: commands may write in the scratch folder too.
+    let coded: str = if ran.code != 0 { "" } else {
+        match (try std.sys.Fs.read_regular_bounded_nofollow("$base.jpg", 64_000_000)) { .Ok(b) => std.enc.base64_str(b, .Standard), .Err(_) => "" }
+    }
     for f in [base.clone(), "$base.jpg"] { let _ = try std.sys.Fs.remove(f) }
     if coded.is_empty() { fail Failed { why: "$path is not a picture that can be read${what_failed(ran)}" } }
-    "${PICTURE}image/jpeg ${std.text.replace(coded, "\n", "")}"
+    "${PICTURE}image/jpeg $coded"
 }
 
 /// The picture in a tool's answer: its kind and the picture.
 pub fn picture_in(text: str) -> Option<(str, str)> {
     if !text.starts_with(PICTURE) { return .None }
-    let rest = text[PICTURE.len()..text.len()].clone()
+    let rest = text[PICTURE.len()..std.text.find(text, "\n") ?? text.len()].clone()
     let at = std.text.find(rest, " ") ?? return .None
     .Some((rest[0..at].clone(), rest[at + 1..rest.len()].clone()))
+}
+
+/// The words that go with a picture, on the lines after it; none is empty.
+pub fn picture_words(text: str) -> str {
+    let at = std.text.find(text, "\n") ?? return ""
+    text[at + 1..text.len()].clone()
 }
 
 priv fn what_failed(ran: Ran) -> str { if ran.code == 0 || std.text.trim(ran.text).is_empty() { "" } else { ": ${clip(std.text.trim(ran.text), 300)}" } }

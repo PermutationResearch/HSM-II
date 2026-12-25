@@ -77,10 +77,24 @@ priv fn overlay_of(turned: [Turned9]) -> str {
     if whole.is_empty() { "" } else { "{${std.text.join(whole, ",")}}" }
 }
 
-/// The settings of an overlay file: `{"part": {"key": value}}` or `"part.key"`.
+/// The settings of overlay files as one object, later files winning.
+pub fn overlay_files(paths: [str]) -> std.json.Value needs { std.sys.Fs } fails { Failed } {
+    let turned: Vec<Turned9> = []
+    for p in paths { file_settings(p, mut turned)? }
+    std.json.Value.parse(overlay_of(turned)) ?? std.json.Value.Null
+}
+
+/// The settings of an overlay file, in YAML as omp writes them or in JSON:
+/// `{"part": {"key": value}}` or `"part.key"`.
 priv fn file_settings(path: str, mut out: Vec<Turned9>) needs { std.sys.Fs } fails { Failed } {
     let text = std.sys.Fs.read_text(path) ?? fail Failed { why: "--config: there is no file $path" }
-    let v = std.json.Value.parse(text) ?? fail Failed { why: "--config: $path is not JSON" }
+    // JSON is YAML too, so only what is not JSON has to be turned.
+    let read = try std.json.Value.parse(text)
+    let v = match read {
+        .Ok(x) => x.clone(),
+        .Err(_) => std.json.Value.parse(yaml_json(text)?) ?? fail Failed { why: "--config: $path is neither JSON nor YAML" },
+    }
+    if !v.is_object() { fail Failed { why: "--config: $path holds no settings" } }
     for name in names_in(v) {
         let inner = dig(v, [name.clone()])
         let at = place(name, ".", 0)
@@ -88,6 +102,21 @@ priv fn file_settings(path: str, mut out: Vec<Turned9>) needs { std.sys.Fs } fai
             for key in names_in(inner) { out.push(Turned9 { part: name.clone(), key: key.clone(), json: dig(inner, [key.clone()]).encode(), list: false }) }
         } else { out.push(Turned9 { part: name.clone(), key: name.clone(), json: inner.encode(), list: false }) }
     }
+}
+
+/// `config get|list --config FILE`: the files go to the second start in a
+/// variable, one path a line.
+priv fn config_overlays(args: [str]) -> Option<Start> needs { std.sys.Fs } fails { Failed } {
+    let words: Vec<str> = []
+    let files: Vec<str> = []
+    let k: u64 = 0
+    while k < args.len() {
+        let w = args[k].clone()
+        k += 1
+        if w == "--config" { if k >= args.len() { fail Failed { why: "--config takes a file" } }; files.push(absolute(args[k])); k += 1 } else if w.starts_with("--config=") { files.push(absolute(w[9..w.len()].clone())) } else { words.push(w) }
+    }
+    if files.is_empty() { return .None }
+    .Some(Start { words, env: [("AGENT_CONFIG_OVER", std.text.join(files, "\n"))] })
 }
 
 /// omp's flags, taken apart. Words we do not know stay where they are.
@@ -98,6 +127,8 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.
         let env: Vec<(str, str)> = if args[0] == "find" && (std.sys.Env.var("AGENT_OVERLAY") ?? "").is_empty() { [("AGENT_OVERLAY", "{\"find\":{\"enabled\":\"on\"}}")] } else { [] }
         return Start { words: words.clone(), env }
     }
+    if args.len() > 1 && args[0] == "config" { if config_overlays(args)? is .Some(s) { return s } }
+    if !args.is_empty() && one_of(["models", "usage", "dry-balance"], args[0]) { return listing_start(args)? }
     if args.is_empty() || !one_of(["chat", "ask", "run", "render-system"], args[0]) { return Start { words: [a.clone() for a in args] } }
     let chat = args[0] == "chat"
     let words: Vec<str> = [args[0].clone()]
@@ -140,7 +171,10 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.
         }
         // Ours is a switch; omp's also says which chat, as `--restore=ID`.
         if name == "--restore" && has { words.push("--resume=$joined"); words.push("--restore"); continue }
+        // omp's `--advisor` names no model: it turns the advisor on.
+        if name == "--advisor" && !has && (k >= args.len() || args[k].starts_with("-")) { turned.push(Turned9 { part: "advisor", key: "enabled", json: "true", list: false }); continue }
         if name == "--no-tools" { no_tools = true; continue }
+        if name == "--no-ui" { env.push(("AGENT_NO_UI", "1")); continue }
         if name == "--from-claude" || name == "--from-codex" { return Start { words: ["sessions", "import", name[7..name.len()].clone()] } }
         if name == "--no-session" { words.push("--fleeting"); continue }
         if name == "--continue" || word == "-c" { words.push("--resume=last"); continue }
@@ -152,6 +186,8 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.
         for v in VALUED { if v.0 == name { valued = true } }
         if !takes && !valued && renamed.is_empty() { words.push(word); continue }
         let value = joined.clone()
+        // Without one it asks which, in the list `/resume` shows.
+        if renamed == "--resume" && !has && (k >= args.len() || args[k].starts_with("-")) { words.push("--resume=?"); continue }
         if !has {
             if k >= args.len() { fail Failed { why: "$name takes a value" } }
             value = args[k].clone()
@@ -182,7 +218,7 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.
                 let ours = match value { "always-ask" | "always-ask-cached" => "always", "write" => "changes", "yolo" => "never", _ => value.clone() }
                 words.push("--approve=$ours")
             },
-            "--mode" => match value { "text" => {}, "json" | "rpc" => words.push("--json"), "acp" => words.push("--acp"), _ => fail Failed { why: "--mode is text, json, rpc or acp" } },
+            "--mode" => match value { "text" => {}, "json" => words.push("--json"), "rpc" | "rpc-ui" => words.push("--$value"), "acp" => words.push("--acp"), _ => fail Failed { why: "--mode is text, json, rpc, rpc-ui or acp" } },
             "--tools" => tools = value,
             "--output-schema" => { words.push("--schema=$value"); from_omp_schema = true },
             "--output-schema-mode" => words.push("--schema-mode=$value"),
@@ -271,4 +307,39 @@ pub fn start_again(me: str, s: Start) -> u8 needs { std.sys.Env, std.sys.Process
         .Err(_) => { std.sys.Stdio.eprintln("agent: cannot start $me"); 1 },
     }
     code
+}
+
+/// The flags of `models`, `usage` and `dry-balance` that are handed on in the
+/// environment: the list of commands is too long to derive more of them.
+priv fn listing_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Failed } {
+    let words: Vec<str> = []
+    let turned: Vec<Turned9> = []
+    let extensions: Vec<str> = []
+    let only = false
+    let bench = false
+    let at_once: str = "4"
+    let kind: str = ""
+    let k: u64 = 0
+    while k < args.len() {
+        let cut = std.text.find(args[k], "=") ?? args[k].len()
+        let name = args[k][0..cut].clone()
+        let takes = name == "--config" || args[0] != "dry-balance" && (name == "-e" || name == "--extension") || args[0] == "models" && name == "--kind" || args[0] == "dry-balance" && name == "--concurrency"
+        if takes {
+            let value: str = if cut < args[k].len() { args[k][cut + 1..args[k].len()].clone() } else { "" }
+            if cut == args[k].len() {
+                if k + 1 >= args.len() { fail Failed { why: "$name takes a value" } }
+                k += 1
+                value = args[k].clone()
+            }
+            if name == "--config" { file_settings(value, mut turned)? } else if name == "--kind" { kind = value.clone() } else if name == "--concurrency" { at_once = value.clone() } else { extensions.push(value.clone()) }
+        } else if args[0] != "dry-balance" && name == "--no-extensions" { only = true } else if args[0] == "dry-balance" && name == "--bench" { bench = true } else { words.push(args[k].clone()) }
+        k += 1
+    }
+    let env: Vec<(str, str)> = []
+    if !turned.is_empty() { env.push(("AGENT_OVERLAY", overlay_of(turned))) }
+    if !extensions.is_empty() { env.push(("AGENT_LIST_EXT", std.text.join(extensions, "\n"))) }
+    if only { env.push(("AGENT_LIST_ONLY", "1")) }
+    if bench { env.push(("AGENT_LIST_BENCH", at_once.clone())) }
+    if !kind.is_empty() { env.push(("AGENT_LIST_KIND", kind.clone())) }
+    Start { words, env }
 }

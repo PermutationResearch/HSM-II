@@ -1,0 +1,160 @@
+namespace agent
+
+// `lsp.shared`: a language server is kept by a process of its own, which stays
+// after the chat that started it, so that the next chat finds it warm. One chat
+// talks to it at a time. A second one is told that it is busy and starts its
+// own. The holder answers the greeting from memory, keeps the server when the
+// chat asks it to shut down, and closes the files the chat had shown it.
+
+/// How long a holder waits for a next chat.
+priv const LSP_IDLE_NS: i64 = 600_000_000_000
+
+/// Forgets the holders, so that the next servers are new ones. A holder that
+/// nobody finds ends by itself.
+pub fn lsp_forget() needs { Machine } {
+    let folder = desk_of("lsp-shared")
+    for e in std.sys.Fs.list(folder) ?? [] { let _ = try std.sys.Fs.remove(std.path.join(folder, e.name)) }
+}
+
+/// A server held by another process, found or started. None if there is none to
+/// be had: it is busy, or cannot listen.
+pub fn Shop.lsp_shared(s: Shop, name: str, launcher: str, more: [str]) -> Option<Peer> needs { Machine } {
+    if !knob_on(s.root, "lsp", "shared", true) { return .None }
+    let key = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("${s.root}\n$name\n$launcher\n${std.text.join([m.clone() for m in more], "\n")}")))
+    let record = desk_of("lsp-shared/$key")
+    let had = std.text.split(std.text.trim(file_text(record) ?? ""), " ")
+    if had.len() == 3 && Posix.alive(((std.num.parse_u64(had[2]) ?? 0) % 2_147_483_648).to_i32()) { return lsp_relay(name, had[0], had[1]) }
+    let made = try std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})
+    let .Ok(listening) = move made else { return .None }
+    let port = std.sys.Net.local_port(listening) ?? 0u16
+    let door = loose(move listening)
+    let token = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("$key ${std.sys.Clock.wall().ns} ${Posix.pid()}")))
+    let _ = try std.sys.Fs.make_dir_all(desk_of("lsp-shared"))
+    let pid = Posix.copy()
+    if pid == 0 {
+        // Nothing of the chat's stays with it: not its terminal, not its pipes.
+        // The terminal's signals are the chat's affair.
+        for signal in [1i32, 2i32, 3i32] { let _ = Posix.on_signal(signal, 1) }
+        for fd in [0i32, 1i32, 2i32] { shut(fd) }
+        // Idle sockets take the three places, so that nothing opened later does.
+        for _ in 0..3 {
+            let idle = try std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})
+            if move idle is .Ok(x) { let _ = loose(move x) }
+        }
+        let _ = try s.lsp_hold(door, token, record, name, launcher, more)
+        std.sys.Process.exit(0)
+    }
+    shut(door)
+    if (try std.sys.Fs.write_atomic(record, "$port $token $pid")) is .Err(_) { return .None }
+    lsp_relay(name, "$port", token)
+}
+
+/// The child that stands for the held server: it passes bytes both ways, and
+/// ends when either side does. It has a process group of its own.
+priv fn lsp_relay(name: str, port: str, token: str) -> Option<Peer> needs { Machine } {
+    let cmd = std.sys.command("/bin/bash")
+    for a in ["-c", "exec 3<>/dev/tcp/127.0.0.1/$$1 || exit 1; printf '%s\\n' \"$$2\" >&3; exec 4<&0; (cat <&4 >&3; kill 0) & cat <&3; kill 0", "relay", port.clone(), token.clone()] { std.sys.arg(mut cmd, a) }
+    let made = try peer_of(name, cmd)
+    match move made { .Ok(p) => .Some(move p), .Err(_) => .None }
+}
+
+/// One chat at the holder's door.
+priv struct LspGuest {
+    sock: i32 = -1
+    got: std.bytes.Bytes
+    /// It has given the token.
+    known: bool = false
+    /// Files it has shown the server.
+    shown: Vec<str> = []
+    /// Its greeting was answered from memory.
+    warm: bool = false
+}
+
+/// Sends one message, whole.
+priv fn lsp_send(sock: i32, body: str) needs { std.sys.Net, std.sys.Clock } {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(std.bytes.of_str("Content-Length: ${body.len()}\r\n\r\n$body"))
+    let at: u64 = 0
+    let until = std.sys.Clock.wall().ns + 10_000_000_000
+    while at < bytes.len() && std.sys.Clock.wall().ns < until {
+        let n = gave(sock, bytes, at) ?? return
+        if n == 0 { std.sys.Clock.sleep(std.time.millis(2)) }
+        at += n
+    }
+}
+
+/// Serves chats one after another until none has come for a while, or the
+/// server stops.
+priv fn Shop.lsp_hold(s: Shop, door: i32, token: str, record: str, name: str, launcher: str, more: [str]) needs { Machine } fails { Failed } {
+    let server = s.peer(name, launcher, more)?
+    let _ = try lsp_serve(door, token, record, mut server)
+    server.end()
+}
+
+priv fn lsp_serve(door: i32, token: str, record: str, mut server: Peer) needs { Machine } fails { Failed } {
+    let guest = LspGuest { got: std.bytes.Bytes.new() }
+    let greeting: Option<str> = .None
+    let asked: Option<str> = .None
+    let idle = std.sys.Clock.wall().ns
+    while guest.sock >= 0 || std.sys.Clock.wall().ns - idle < LSP_IDLE_NS {
+        let left = false
+        if guest.sock >= 0 {
+            // All that is there, so that its end is seen at once.
+            let more: FrameCame = .Some
+            while more is .Some { more = came(guest.sock, mut guest.got) }
+            left = more is .End
+            if !guest.known && place(std.text.from_utf8_lossy(guest.got.view_range(0, std.num.min(guest.got.len(), 100))), "\n", 0) is .Some(end) {
+                if same_secret(std.text.from_utf8_lossy(guest.got.view_range(0, end)), token) { guest.known = true } else { left = true }
+                guest.got.consume(end + 1)
+            }
+        }
+        while guest.known {
+            let m = peer_frame("the chat", mut guest.got)? ?? break
+            let method = text_at(m, "method")
+            let id = dig(m, ["id"])
+            let uri = text_at(dig(m, ["params", "textDocument"]), "uri")
+            if method == "$$/holderStop" {
+                let _ = try std.sys.Fs.remove(record)
+                lsp_send(guest.sock, "{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},\"result\":null}")
+                std.sys.Clock.sleep(std.time.millis(200))
+                return
+            } else if method == "initialize" && greeting is .Some(had) {
+                guest.warm = true
+                lsp_send(guest.sock, "{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},\"result\":$had}")
+            } else if method == "initialized" && guest.warm {} else if method == "shutdown" {
+                lsp_send(guest.sock, "{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},\"result\":null}")
+            } else if method != "exit" {
+                if method == "initialize" { asked = .Some(id.encode()) }
+                if method == "textDocument/didOpen" { guest.shown.push(uri.clone()) }
+                if method == "textDocument/didClose" { guest.shown = [u.clone() for u in guest.shown if u != uri] }
+                server.say(m.encode())?
+            }
+        }
+        if left {
+            for u in guest.shown { server.tell("textDocument/didClose", "{\"textDocument\":{\"uri\":${std.json.encode(u)}}}")? }
+            shut(guest.sock)
+            guest = LspGuest { got: std.bytes.Bytes.new() }
+            idle = std.sys.Clock.wall().ns
+        }
+        let fd = std.os.from_raw(door)
+        let new = try std.sys.Net.accept_nonblocking(fd)
+        let _ = std.os.into_raw(move fd)
+        if move new is .Ok(line) {
+            let sock = loose(move line)
+            if guest.sock < 0 { guest = LspGuest { sock, got: std.bytes.Bytes.new() } } else {
+                // Busy. Said as an answer to the greeting, which is its first request.
+                lsp_send(sock, "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":\"busy with another chat\"}}")
+                std.sys.Clock.sleep(std.time.millis(100))
+                shut(sock)
+            }
+        }
+        while server.next(5_000_000)? is .Some(m) {
+            if asked is .Some(want) && text_at(m, "method").is_empty() && dig(m, ["id"]).encode() == want {
+                if !(dig(m, ["result"]) is .Null) { greeting = .Some(dig(m, ["result"]).encode()) }
+                asked = .None
+            }
+            // With nobody there, what it asks is answered here.
+            if guest.known { lsp_send(guest.sock, m.encode()) } else { server.heed(m)? }
+        }
+    }
+}

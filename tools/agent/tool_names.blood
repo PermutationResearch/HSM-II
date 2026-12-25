@@ -13,6 +13,46 @@ priv fn tool_renamed(args: str, v: std.json.Value, pairs: [(str, str)]) -> str {
     out
 }
 
+priv const TOOL_OTHER_NAMES: [(str, str); 3] = [("grep", "code_grep"), ("generate_image", "make_picture"), ("tts", "make_speech")]
+
+/// A list of tools for `--tools` or `chat.tools`, with omp's names made ours.
+pub fn tools_as_ours(named: str) -> str {
+    if named.is_empty() { return "" }
+    let out: Vec<str> = []
+    for w in std.text.split(named, ",") {
+        let word = std.text.trim(w)
+        let off = word.starts_with("-")
+        let name: str = if off { word[1..word.len()].clone() } else { word.clone() }
+        for pair in TOOL_OTHER_NAMES { if pair.0 == name { name = pair.1.clone() } }
+        out.push(if off { "-$name" } else { name.clone() })
+    }
+    std.text.join(out, ",")
+}
+
+priv const TOOL_DEBUG_ACTIONS: [(str, str); 13] = [("launch", "start"), ("continue", "go"), ("step_over", "next"), ("step_in", "step"), ("step_out", "out"), ("stack_trace", "stack"), ("variables", "vars"), ("evaluate", "value"), ("disassemble", "code"), ("read_memory", "memory"), ("write_memory", "memory"), ("output", "printed"), ("terminate", "end")]
+
+/// omp's names for the debugger's actions and their arguments.
+priv fn tool_debug_names(args: str, v: std.json.Value) -> str {
+    let asked = text_at(v, "action")
+    let out = tool_renamed(args, v, [("expression", "text"), ("command", "text"), ("frame_id", "frame"), ("memory_reference", "address"), ("instruction_reference", "address"), ("instruction_offset", "offset"), ("start_module", "offset"), ("levels", "count"), ("instruction_count", "count"), ("module_count", "count"), ("scope_id", "variable_ref"), ("timeout", "seconds")])
+    let action = asked.clone()
+    for pair in TOOL_DEBUG_ACTIONS { if pair.0 == asked { action = pair.1.clone() } }
+    if asked == "sessions" { action = "status" }
+    if asked == "loaded_sources" { action = "sources" }
+    if asked == "custom_request" { action = "request" }
+    if asked == "data_breakpoint_info" {
+        return "{\"action\":\"request\",\"text\":\"dataBreakpointInfo\",\"arguments\":{\"name\":${std.json.encode(text_at(v, "name"))}}}"
+    }
+    // One stop more or one less, where `stops` says them all.
+    let adds = one_of(["set_breakpoint", "set_instruction_breakpoint", "set_data_breakpoint"], asked)
+    if adds || one_of(["remove_breakpoint", "remove_instruction_breakpoint", "remove_data_breakpoint"], asked) {
+        let line = dig(v, ["line"]).as_u64() ?? 0
+        let stop = "{\"path\":${std.json.encode(text_at(v, "file"))},\"line\":$line,\"function\":${std.json.encode(text_at(v, "function"))},\"address\":${std.json.encode(text_at(v, "instruction_reference"))},\"id\":${std.json.encode(text_at(v, "data_id"))},\"access\":${std.json.encode(text_at(v, "access_type"))},\"when\":${std.json.encode(text_at(v, "condition"))},\"hits\":${std.json.encode(text_at(v, "hit_condition"))}}"
+        return "{\"action\":\"${if adds { "add_stop" } else { "drop_stop" }}\",\"stops\":[$stop]}"
+    }
+    with_more(out, std.json.Value.parse("{\"action\":${std.json.encode(action)}}") ?? std.json.Value.Null)
+}
+
 /// The arguments as we name them. Fails for what would otherwise be done other
 /// than asked.
 pub fn tool_as_ours(name: str, args: str) -> str fails { Failed } {
@@ -23,6 +63,7 @@ pub fn tool_as_ours(name: str, args: str) -> str fails { Failed } {
         if case is .Null { return args.clone() }
         return with_more(args, std.json.Value.parse("{\"case\":null,\"i\":${!(case.as_bool() ?? true)}}") ?? std.json.Value.Null)
     }
+    if name == "debug" { return tool_debug_names(args, v) }
     if name != "lsp" { return args.clone() }
     let action = text_at(v, "action")
     let apply = dig(v, ["apply"]).as_bool()
