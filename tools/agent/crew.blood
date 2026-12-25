@@ -475,7 +475,7 @@ pub fn Shop.merge_hand(s: Shop, name: str) -> str needs { Machine } fails { Fail
     if at_work(folder) { fail Failed { why: "$name is still at work" } }
     let done = s.hand_changes(name)?
     if done.is_empty() { return "it changed nothing" }
-    if tasking(s.root).merge == "branch" { s.merge_branch(name, h.root)? } else { let _ = checkout(["apply", s.copy_of(name)])? }
+    if tasking(s.root).merge == "branch" { s.merge_branch(name, h.root)? } else { let _ = checkout(["apply", s.copy_of(name), "--atomic"])? }
     let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "merged"), "")
     "merged:\n$done"
 }

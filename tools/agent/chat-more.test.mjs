@@ -174,7 +174,7 @@ open(${JSON.stringify(join(l.root, "said"))},"w").write(said)
     [
       ["› ", "go\r"],
       ["Sure?", "very\r"],
-      ["0s", ""],
+      ["state=done", ""],
       ["› ", "\u0004"],
     ],
     "--engine",
@@ -412,6 +412,106 @@ test("what came of a branch can be taken along", async (t) => {
   assert.match(l.asked[4].body.messages.at(-1).content, /Above all: the costs/);
   assert.match(contents(l.asked[5]).at(-1), /We also went another way[^]*SUMMARY\n\ngo on$/);
   assert.equal(contents(l.asked[6]).at(-1), "and more");
+});
+
+test("branch_summary says whether leaving a branch asks, and how much it may take", async (t) => {
+  const l = await branched(t, ["F1", "SUMMARY"]);
+  put(l.root, { "config/config.json": '{"branch_summary":{"enabled":false}}' });
+  const r = await l.type(
+    [
+      ["› ", "/tree 8\r"],
+      ["› ", "\u0004"],
+    ],
+    "--resume",
+    l.last(),
+  );
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.ok(!r.out.includes("And what you leave"), r.out);
+  put(l.root, {
+    "config/config.json": '{"chat":{"context":1000},"branch_summary":{"reserve_tokens":1000}}',
+  });
+  const long = "zq ".repeat(3000);
+  for (const [reserve, kept] of [
+    [16_384, true],
+    [1000, false],
+  ]) {
+    const m = await lab(
+      t,
+      ["A1", "A2", "A3", "B2", "SUMMARY", "E1"].map((say) => ({ say })),
+    );
+    await m.pipe(`${long}\ntwo\nthree\n/back 2\ntwo again\n`);
+    put(m.root, {
+      "config/config.json": JSON.stringify({
+        chat: { context: reserve === 1000 ? 1500 : 100_000 },
+        compaction: { enabled: false },
+        branch_summary: { reserve_tokens: reserve },
+      }),
+    });
+    await m.pipe("/tree 8 sum\ngo on\n", "--resume", m.state().sort().at(-1));
+    const sum = m.asked[4].body.messages;
+    assert.equal(
+      sum.some((x) => String(x.content).startsWith("zq zq")),
+      kept,
+    );
+  }
+});
+
+test("loop.mode says what happens between the rounds of /loop", async (t) => {
+  for (const [mode, seen] of [
+    ["prompt", ["ask", "A1", "ask"]],
+    ["reset", ["ask"]],
+  ]) {
+    const l = await lab(t, [{ say: "A1" }, { say: "A2" }]);
+    put(l.root, { "config/config.json": JSON.stringify({ loop: { mode } }) });
+    await l.pipe("/loop 2 ask\n");
+    assert.deepEqual(contents(l.asked[1]), seen);
+  }
+});
+
+test("a made title is made anew after so many questions, never one you gave", async (t) => {
+  const l = await lab(t, [
+    { say: "A1" },
+    { say: "Doors" },
+    { say: "A2" },
+    { say: "A3" },
+    { say: "Gates" },
+    { say: "A4" },
+    { say: "A5" },
+  ]);
+  put(l.root, {
+    "config/config.json": JSON.stringify({
+      title: { generator: "fork", icons: "emoji", refresh_after_prompts: 2 },
+    }),
+  });
+  await l.pipe("one\ntwo\nthree\n/title mine\nfour\nfive\n");
+  const asked = l.asked.map((x) => x.body.messages.at(-1).content);
+  assert.match(asked[1], /Begin it with one fitting emoji/);
+  assert.match(asked[4], /It is called: Doors/);
+  assert.equal(asked.filter((x) => x.startsWith("Give this talk")).length, 2);
+});
+
+test("an answer with nothing to read is gone on from once, if asked for", async (t) => {
+  for (const [word, asked] of [
+    ["off", 1],
+    ["on", 2],
+  ]) {
+    const l = await lab(t, [{ say: "" }, { say: "" }, { say: "x" }]);
+    put(l.root, {
+      "config/config.json": JSON.stringify({ features: { unexpected_stop_detection: word } }),
+    });
+    await l.pipe("go\n");
+    assert.equal(l.asked.length, asked);
+  }
+});
+
+test("plan.autosave keeps the plan that is carried out", async (t) => {
+  const l = await lab(t, [{ say: "THE PLAN" }, { say: "done" }]);
+  put(l.root, {
+    "config/config.json": JSON.stringify({ plan: { autosave: true, autosave_dir: "kept" } }),
+  });
+  await l.pipe("/plan-go make a door\n");
+  const dir = join(l.src, "kept");
+  assert.equal(readFileSync(join(dir, readdirSync(dir)[0]), "utf8"), "THE PLAN\n");
 });
 
 test("in a terminal the tree is searched, labelled and followed", async (t) => {

@@ -1651,6 +1651,21 @@ with the chat of this folder that was cut off in the middle of an answer.
 `{"chat": {"titles": true}}` has the model name each chat, or `"titles": "fast"`
 a cheaper one.
 
+- `branch_summary.enabled` false stops `/tree` asking what to take along;
+  `branch_summary.reserve_tokens` (16384) is the room kept free for the summary.
+- A tool that an extension turns on or off is offered or gone from your next
+  question on, so that the server's cache holds;
+  `context.apply_tool_changes_immediately` changes the list at once.
+- `features.unexpected_stop_detection` `on` (or `smart`) has a model that ends
+  with no visible answer go on, once.
+- `plan.autosave` keeps each plan that is carried out in `.agent/plans`, or in
+  `plan.autosave_dir`.
+- `loop.mode` says what happens between the rounds of `/loop`: `prompt` (the
+  question only), `compact` or `reset`.
+- `title.generator` (`fork` or `tiny`) names chats as `chat.titles` does;
+  `title.refresh_after_prompts` and `title.refresh_on_replan` make a made title
+  anew, and `title.icons` `emoji` heads it with one.
+
 ## Rounds
 
 `/plan-go TASK` plans and goes ahead at once. `/plan-review` opens the plan in

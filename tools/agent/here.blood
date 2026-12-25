@@ -155,7 +155,8 @@ pub fn text_paster() -> std.sys.Command needs { std.sys.Env } {
 }
 
 /// Writes the picture on the clipboard to `path` and says `ok`.
-pub fn paster(path: str) -> std.sys.Command {
+pub fn paster(path: str) -> std.sys.Command needs { std.sys.Env } {
+    if std.sys.Env.var("PICTURE_PASTE_BIN") is .Some(p) { let cmd = std.sys.command(p); std.sys.arg(mut cmd, path.clone()); return cmd }
     if std.os.linux() {
         let cmd = std.sys.command("/bin/sh")
         for a in ["-c", "if [ -n \"$$WAYLAND_DISPLAY\" ]; then wl-paste -t image/png; else xclip -selection clipboard -t image/png -o; fi > \"$$1\" 2>/dev/null && [ -s \"$$1\" ] && echo ok", "paste", path.clone()] { std.sys.arg(mut cmd, a) }

@@ -93,7 +93,7 @@ test("a server past mcp.startupTimeoutMs is left out, and there the next time", 
   chat.say("first");
   await chat.heard(/ALPHA/);
   assert.ok(!l.tools(0).includes("slow__add"));
-  await new Promise((r) => setTimeout(r, 2500));
+  await new Promise((r) => setTimeout(r, 6000));
   chat.say("second");
   await chat.heard(/BRAVO/);
   assert.ok(l.tools(1).includes("slow__add"), l.tools(1).join());

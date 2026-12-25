@@ -381,6 +381,25 @@ test("a module can send the model on, resolve an approval, and guard a subagent"
   assert.match(lastUser(l), /check your work/);
 });
 
+test("a change of tools waits for the next question, unless context.apply_tool_changes_immediately", async (t) => {
+  for (const [at, seen] of [
+    [true, true],
+    [false, false],
+  ]) {
+    const l = await lab(t, [{ calls: [["off_more", {}]] }, { say: "one" }, { say: "two" }]);
+    const file = ext(
+      l,
+      "swap.js",
+      `pi.registerTool({ name: "off_more", description: "d", parameters: pi.z.object({}), execute: async () => { await pi.setActiveTools(["off_more", "off_at_first"]); return { content: [] }; } });
+       pi.registerTool({ name: "off_at_first", description: "d", hidden: true, parameters: pi.z.object({}), execute: async () => ({ content: [] }) });`,
+    );
+    config(l, { context: { apply_tool_changes_immediately: at } });
+    await l.pipe("go\nagain\n", "-e", file);
+    assert.equal(offered(l, 1).includes("off_at_first"), seen);
+    assert.ok(offered(l, 2).includes("off_at_first"));
+  }
+});
+
 test("tools are chosen, the chat is named and summed up, and a fork is heard of", async (t) => {
   const l = await lab(t, [{ say: "one" }, { say: "two" }, { say: "three" }]);
   const file = ext(

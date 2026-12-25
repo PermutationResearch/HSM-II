@@ -82,6 +82,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     let tools: str = intent_offered(tracing, "${s.functions(far)}${context_offer(s)}")
     let turning = Turning {}
     let reminded = false
+    let nudged = false
     let total = Usage {}
     let retried = false
     let rounds = Rounds {}
@@ -102,7 +103,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         if shorten(mut messages) && unsaved.is_empty() { me.save_talk(messages)? }
         v.tick()?
         me.probe(mut probe, messages)
-        if Addons.on() { tools = intent_offered(tracing, "${s.functions(far)}${context_offer(s)}") }
+        if knob_on(s.root, "context", "apply_tool_changes_immediately", false) { tools = intent_offered(tracing, "${s.functions(far)}${context_offer(s)}") }
         let _ = ext_emit(m.desk, "turn_start", "{}")?
         let (as_said, offered) = me.as_begun(mut messages, tools)
         let going = me.drawn_prompt(s.root, mut as_said)
@@ -224,6 +225,16 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         if !a.halted && a.calls.is_empty() && !late_note.is_empty() {
             let pair = "{\"role\":\"assistant\",\"content\":${std.json.encode(a.said)}$thought${a.native}}\n$late_note"
             late_note = ""
+            append(kept, "$unsaved$pair\n")?
+            unsaved = ""
+            for x in std.text.lines(pair) { messages.push(x.clone()) }
+            continue
+        }
+        // It ended with nothing to read: `features.unexpected_stop_detection`
+        // has it go on, once.
+        if !a.halted && a.whole && a.calls.is_empty() && a.said.is_empty() && !nudged && one_of(["on", "smart"], settings(s.root, "")?.word("", "features", "unexpected_stop_detection", "off")) {
+            nudged = true
+            let pair = "{\"role\":\"assistant\",\"content\":\"[stopped]\"$thought${a.native}}\n{\"role\":\"user\",\"content\":\"[You ended without an answer that can be read. Go on, or say what you did.]\"}"
             append(kept, "$unsaved$pair\n")?
             unsaved = ""
             for x in std.text.lines(pair) { messages.push(x.clone()) }

@@ -36,7 +36,7 @@ priv fn digest_due(root: str, but: str, now: bool) -> Vec<str> needs { Machine }
         if had is .Some(h) && h.stamp == stamp { continue }
         // One that failed is tried again after two minutes.
         let failed = std.path.join(digest_folder(root), "read/$name.failed")
-        if !now && (try std.sys.Fs.stat(failed)) is .Ok(f) && f.modified.ns / 1_000_000_000 > at - 120 { continue }
+        if !now && (try std.sys.Fs.stat(failed)) is .Ok(f) && f.modified.ns / 1_000_000_000 > at - digest_number(root, "retry_seconds", 120.0).to_i64() { continue }
         out.push(name)
         if out.len() == digest_number(root, "most_chats", 64.0).to_u64() { break }
     }
@@ -98,7 +98,7 @@ pub fn digest_run(root: str, but: str, w: Worker, now: bool) -> str needs { Mach
                 .Ok(child) => match child.detach() { .Ok(pid) => running.push(pid.to_i32()), .Err(std.sys.IoDetachError { child: still, .. }) => std.sys.IoChild.abort(move still) },
             }
         }
-        let until = std.sys.Clock.wall().ns + 330_000_000_000
+        let until = std.sys.Clock.wall().ns + (digest_number(root, "lease_seconds", 330.0) * 1e9).to_i64()
         for pid in running {
             while std.sys.Clock.wall().ns < until {
                 let done = Posix.ended(pid, 0, 1, 0)
@@ -111,7 +111,7 @@ pub fn digest_run(root: str, but: str, w: Worker, now: bool) -> str needs { Mach
     let read = [n.clone() for n in due if digest_had(root, n) is .Some(_) && !(std.sys.Fs.exists(std.path.join(folder, "read/$n.failed")) ?? false)]
     let owed = std.path.join(folder, "owed")
     let waits = std.sys.Fs.exists(owed) ?? false
-    if waits && !now && read.is_empty() && (try std.sys.Fs.stat(owed)) is .Ok(s) && s.modified.ns > std.sys.Clock.wall().ns - 180_000_000_000 { return "it failed a moment ago" }
+    if waits && !now && read.is_empty() && (try std.sys.Fs.stat(owed)) is .Ok(s) && s.modified.ns > std.sys.Clock.wall().ns - (digest_number(root, "write_retry_seconds", 180.0) * 1e9).to_i64() { return "it failed a moment ago" }
     if read.is_empty() && !waits && !now { return "nothing new" }
     let names = [e.name.clone() for e in std.sys.Fs.list(std.path.join(folder, "read")) ?? [] if e.name.ends_with(".json")]
     let notes: Vec<str> = []
@@ -149,8 +149,11 @@ pub fn digest_run(root: str, but: str, w: Worker, now: bool) -> str needs { Mach
 }
 
 pub fn digest_opening(root: str) -> str needs { Machine } {
-    let text = std.text.trim(file_text(std.path.join(digest_folder(root), "memory_summary.md")) ?? "")
-    if text.is_empty() { return "" }
+    let all = std.text.trim(file_text(std.path.join(digest_folder(root), "memory_summary.md")) ?? "")
+    if all.is_empty() { return "" }
+    let end = std.num.min((digest_number(root, "summary_tokens", 5_000.0) * 4.0).to_u64(), all.len())
+    while !std.text.is_char_boundary(all, end) { end -= 1 }
+    let text = all[0..end].clone()
     "\n\nFrom earlier chats about this project, summed up. It helps with how things are done and what was decided, but the files and what the person says are right where they differ. If it changes what you do, say so and check it first. More is at `memory://root/MEMORY.md`${if (std.sys.Fs.list(std.path.join(digest_folder(root), "skills")) ?? []).is_empty() { "" } else { " and, for ways of working, at `memory://root/skills/NAME/SKILL.md`: ${std.text.join([e.name.clone() for e in std.sys.Fs.list(std.path.join(digest_folder(root), "skills")) ?? []], ", ")}" }}.\n${clip(text, digest_number(root, "tokens", 5_000.0).to_u64() * 4)}"
 }
 

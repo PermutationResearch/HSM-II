@@ -5,7 +5,7 @@ namespace agent
 /// It keeps nothing of the chat; whatever must stay it tells us.
 pub const EXT_HOST: str = r#"import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import childProcess, { execFileSync, spawn } from "node:child_process";
 import * as nodeModule from "node:module";
 import { join, basename, dirname } from "node:path";
@@ -825,8 +825,40 @@ const startLive = ({ sdpOffer, voice, instructions, onPhase, onTranscript, onEnd
     act("live_start", { id, sdpOffer, voice, instructions });
   });
 
+// `ctx.sessionModes`: the chat does the change once the module hands back.
+const sessionModes = {
+  getState: () => ({ ...state().modes, goalObjective: state().goal || undefined }),
+  set: async (request) => {
+    const { mode, action } = request ?? {};
+    const refuse = (code, message) => ({ ok: false, code, message, state: sessionModes.getState() });
+    if (!state().modeControl) return refuse("disabled", "extensionHandlers.modeControl is off");
+    if ((mode === "plan" && !state().planOn) || (mode === "goal" && !state().goalOn))
+      return refuse("disabled", `${mode}.enabled is off`);
+    const known =
+      ["plan", "vibe", "goal", "loop"].includes(mode) &&
+      (action === "enter" || action === (mode === "goal" ? "drop" : "exit"));
+    const lacks =
+      action === "enter" &&
+      ((mode === "goal" && !request.objective) || (mode === "loop" && !request.prompt));
+    if (!known || lacks || request.condition || request.tokenBudget)
+      return refuse("invalid_request", "not a transition this program can make");
+    const next = action === "enter" ? "active" : "inactive";
+    const now = state();
+    const changed = now.modes[mode] !== next || (mode === "goal" && action === "enter");
+    if (changed) {
+      now.modes[mode] = next;
+      writeFileSync(join(hello.desk, "ext-state.json"), JSON.stringify(now));
+      act("later", { what: "mode", text: JSON.stringify(request) });
+    }
+    return { ok: true, changed };
+  },
+};
+
 const context = (who, signal) => ({
   ui,
+  get sessionModes() {
+    return state().screen ? sessionModes : undefined;
+  },
   get startLive() {
     return state().screen ? startLive : undefined;
   },
