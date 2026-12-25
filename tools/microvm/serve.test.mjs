@@ -128,10 +128,11 @@ test("a sandbox is made, seen, paused, woken, copied, saved and ended", { skip }
   await s.want(409, "POST", `/sandboxes/${id}/resume`, {});
 
   const snap = await s.want(201, "POST", `/sandboxes/${id}/snapshots`, { name: "kept" });
-  assert.equal(snap.snapshotID, "kept");
+  assert.equal(snap.snapshotID, `${snap.snapshotID.split("/")[0]}/kept:default`);
+  assert.deepEqual(snap.names, [snap.snapshotID]);
   assert.deepEqual(
     (await s.want(200, "GET", "/snapshots")).map((x) => x.snapshotID),
-    ["kept"],
+    [snap.snapshotID],
   );
   // One more machine at a time, as machines are heavy.
   const [fork] = await s.want(201, "POST", `/sandboxes/${id}/fork`, { count: 1, timeout: 60 });

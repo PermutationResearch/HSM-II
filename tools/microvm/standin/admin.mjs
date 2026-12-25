@@ -446,12 +446,40 @@ await step("teams and people, from the command line", async () => {
   // A team's template is its own until it is public.
   assert.equal((await api("POST", "/v3/templates", key, { name: "betas" })).status, 202);
   const other = { "X-API-KEY": cli("team", "key", cli("team", "create", "gamma"), "ci") };
-  const taken = await api("POST", "/v3/templates", other, { name: "betas" });
-  assert.deepEqual([taken.status, taken.json.message], [409, "Alias 'betas' is already used"]);
   assert.equal((await api("GET", "/templates/betas", key)).status, 200);
   assert.equal((await api("GET", "/templates/betas")).status, 200);
   assert.equal((await api("GET", "/templates/betas", other)).status, 404);
   assert.equal((await api("DELETE", "/templates/betas", other)).status, 404);
+  // Each team has names of its own: another's "betas" is another template.
+  const theirBetas = await api("POST", "/v3/templates", other, { name: "betas" });
+  assert.equal(theirBetas.status, 202, theirBetas.text);
+  const kept = theirBetas.json.templateID;
+  assert.notEqual(kept, "betas");
+  assert.deepEqual([theirBetas.json.names, theirBetas.json.aliases], [["gamma/betas"], ["betas"]]);
+  const mine = await api("GET", "/templates/betas", other);
+  assert.deepEqual(
+    [mine.status, mine.json.templateID, mine.json.names],
+    [200, kept, ["gamma/betas"]],
+  );
+  assert.equal((await api("GET", "/templates/betas", key)).json.templateID, "betas");
+  assert.equal((await api("GET", `/templates/${kept}`, other)).status, 200);
+  assert.deepEqual(
+    (await api("GET", "/templates", other)).json.map((t) => t.templateID).includes("betas"),
+    false,
+  );
+  assert.equal((await api("DELETE", "/templates/betas", other)).status, 204);
+  assert.equal((await api("GET", "/templates/betas", key)).status, 200);
+  // TEAM/NAME reaches one's own, and a template kept before names were apart is found.
+  const gamma = (await api("POST", "/v3/templates", other, { name: "gamma/older" })).json;
+  const json = `${process.env.MICROVM_HOME}/templates/older.json`;
+  const old = JSON.parse(execSync(`sudo cat ${json}`, { encoding: "utf8" }));
+  assert.equal(gamma.templateID, "older");
+  assert.equal(old.alias, undefined);
+  for (const name of ["older", "gamma%2Folder"]) {
+    const found = await api("GET", `/templates/${name}`, other);
+    assert.deepEqual([found.status, found.json.templateID], [200, "older"], name);
+  }
+  assert.equal((await api("DELETE", "/templates/gamma%2Folder", other)).status, 204);
   assert.equal((await api("PATCH", "/templates/betas", key, { public: true })).status, 200);
   // Public: known to others, and still not theirs to look after.
   assert.equal((await api("GET", "/templates/betas", other)).status, 403);
@@ -2449,33 +2477,48 @@ await step("a snapshot of the disk alone is an image", async () => {
   // It is listed with the snapshots, by its sandbox and by its name.
   const listed = async (query) =>
     (await api("GET", `/snapshots?${query}`)).json.map((s) => s.snapshotID);
-  assert.deepEqual(await listed(`sandboxID=${from.sandboxId}`), ["disk-only"]);
-  assert.deepEqual(await listed("name=disk-only"), ["disk-only"]);
+  // TEAM/NAME:TAG for a named one, and the id with the tag for one without a name.
+  const full = (name) => `local/${name}:default`;
+  assert.deepEqual(
+    [kept.json.snapshotID, kept.json.names],
+    [full("disk-only"), [full("disk-only")]],
+  );
+  assert.deepEqual(await listed(`sandboxID=${from.sandboxId}`), [full("disk-only")]);
+  assert.deepEqual(await listed("name=disk-only"), [full("disk-only")]);
+  assert.deepEqual(await listed(`name=${encodeURIComponent("local/disk-only:default")}`), [
+    full("disk-only"),
+  ]);
   assert.deepEqual(await listed("sandboxID=sbx-none"), []);
   assert.equal((await api("GET", "/snapshots?name=no%20such.name")).status, 400);
   const unnamed = await api("POST", `${path}/snapshots`, user, {});
   assert.deepEqual(unnamed.json.names, []);
   // Newest first; a name in use takes the new snapshot and comes to the front.
-  const full = async (name) => {
+  const take = async (name) => {
     const made = await api("POST", `${path}/snapshots`, user, name ? { name } : {});
     assert.equal(made.status, 201, made.text);
     return made.json.snapshotID;
   };
   await from.commands.run("echo one >/tmp/mark");
-  await full("kept");
-  const later = await full();
-  assert.deepEqual((await listed(`sandboxID=${from.sandboxId}`)).slice(0, 2), [later, "kept"]);
+  await take("kept");
+  const later = await take();
+  assert.deepEqual((await listed(`sandboxID=${from.sandboxId}`)).slice(0, 2), [
+    later,
+    full("kept"),
+  ]);
   await from.commands.run("echo two >/tmp/mark");
-  await full("kept");
-  assert.deepEqual((await listed(`sandboxID=${from.sandboxId}`)).slice(0, 2), ["kept", later]);
-  const again = await Sandbox.create("kept", { timeoutMs: 60_000 });
+  await take("kept");
+  assert.deepEqual((await listed(`sandboxID=${from.sandboxId}`)).slice(0, 2), [
+    full("kept"),
+    later,
+  ]);
+  const again = await Sandbox.create(full("kept"), { timeoutMs: 60_000 });
   assert.equal((await again.commands.run("cat /tmp/mark")).stdout, "two\n");
   await again.kill();
   cli("forget", "kept");
-  cli("forget", later);
+  cli("forget", later.split(":")[0]);
   assert.deepEqual(
     (await listed(`sandboxID=${from.sandboxId}`)).sort(),
-    ["disk-only", unnamed.json.snapshotID].sort(),
+    [full("disk-only"), unnamed.json.snapshotID].sort(),
   );
   assert.equal((await api("DELETE", `/templates/${unnamed.json.snapshotID}`, user)).status, 204);
   const next = await Sandbox.create("disk-only", { timeoutMs: 60_000 });

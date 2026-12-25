@@ -19,6 +19,9 @@ pub struct Template {
     pub team: str = ""
     /// Its builds through the server, oldest first.
     pub builds: Vec<str> = []
+    /// The name its team knows it by, where that is not the name it is kept
+    /// under, as another had that one first.
+    @std.Json(omit_empty: true) pub alias: str = ""
 }
 
 @derive(std.Json)
@@ -113,15 +116,54 @@ pub fn note_spawn(name: str) needs { Stay } {
     } catch { Refused { .. } => false, std.sys.IoError { .. } => false }
 }
 
+/// The name that a team knows a template by.
+pub fn alias_of(key: str) -> str needs { Stay } {
+    let t = template_info(key)
+    if t.alias.is_empty() { key.clone() } else { t.alias.clone() }
+}
+
+/// Where a team's template of this name is kept when the name itself is taken.
+priv fn scoped_key(team: str, alias: str) -> str { "t-${hash_of("$team\n$alias")[0..32]}" }
+
+/// Where the team keeps its own template of this name, or "" when it has none.
+/// Each team has names of its own, as in vibemon. One made before that was so is
+/// kept under its name.
+pub fn team_key(team: str, alias: str) -> str needs { Stay } {
+    if team.is_empty() || !good_name(alias) { return "" }
+    let plain = template_info(alias)
+    if plain.team == team && plain.alias.is_empty() { return alias.clone() }
+    let scoped = scoped_key(team, alias)
+    if template_info(scoped).team == team { scoped } else { "" }
+}
+
+/// What the team in use means by a name or an id of a template.
+pub fn keyed(text: str) -> str needs { Stay } {
+    let own = team_key(current_team(), text)
+    if own.is_empty() { text.clone() } else { own }
+}
+
+/// Where the team in use is to keep a template that it makes under this name.
+pub fn new_key(alias: str) -> str needs { Stay } {
+    let team = current_team()
+    if team.is_empty() { return alias.clone() }
+    let own = team_key(team, alias)
+    if !own.is_empty() { return own }
+    if !template_names_all().contains(alias) || there(std.path.join(snapshots(), alias)) { alias.clone() } else { scoped_key(team, alias) }
+}
+
+/// The image or snapshot that a tag of the template kept as `key` stands for.
+priv fn tagged_target(key: str, tag: str, text: str) -> str needs { Stay } fails { Refused } {
+    let plain = tag.is_empty() || tag == "default" || tag == "latest"
+    let wanted = if tag.is_empty() { "default" } else { tag.clone() }
+    for t in template_info(key).tags { if t.tag == wanted { return t.target.clone() } }
+    if !plain { fail Refused { why: "there is no template $text" } }
+    key.clone()
+}
+
 /// A name, with or without `:tag`, as the image or snapshot it stands for.
 pub fn resolve_template(text: str) -> str needs { Stay } fails { Refused } {
     let p = std.text.split_once(text, ":") ?? std.text.Pair { before: text.clone(), after: "" }
-    if p.after.is_empty() || p.after == "default" || p.after == "latest" {
-        for t in template_info(p.before).tags { if t.tag == (if p.after.is_empty() { "default" } else { p.after.clone() }) { return t.target.clone() } }
-        return p.before.clone()
-    }
-    for t in template_info(p.before).tags { if t.tag == p.after { return t.target.clone() } }
-    fail Refused { why: "there is no template $text" }
+    tagged_target(keyed(p.before), p.after, text)?
 }
 
 /// The template that the team in use means by `text`, if it may start from it.
@@ -129,14 +171,40 @@ pub fn resolve_template(text: str) -> str needs { Stay } fails { Refused } {
 /// when that team is a system team.
 pub fn usable_template(text: str) -> Option<str> needs { Stay } fails { Refused } {
     let team = current_team()
-    let p = std.text.split_once(text, "/") ?? std.text.Pair { before: "", after: text.clone() }
-    let real = resolve_template(p.after)?
+    let p = std.text.split_once(text, ":") ?? std.text.Pair { before: text.clone(), after: "" }
+    let q = std.text.split_once(p.before, "/") ?? std.text.Pair { before: "", after: p.before.clone() }
+    let key = ""
+    let named_so = !q.before.is_empty()
+    if named_so {
+        let theirs = ""
+        for id in team_ids() { if team_of(id).name == q.before { theirs = id.clone() } }
+        key = team_key(theirs, q.after)
+        if key.is_empty() {
+            // The operator's go by the name of the team that has no id, and so
+            // does a snapshot, which its team keeps by name alone.
+            let own = q.before == team_of(team).name || q.before == team_of("").name
+            // A name with a slash that names no team is a name of its own.
+            return usable_template(if own { "${q.after}:${p.after}" } else { name_from(text) })?
+        }
+    } else {
+        key = team_key(team, q.after)
+        // A team's snapshot is kept by its name alone, whoever else has that name.
+        if key.is_empty() && !team.is_empty() && there(std.path.join(snapshots(), q.after)) && p.after.is_empty() { return .Some(q.after.clone()) }
+        if key.is_empty() {
+            let t = template_info(q.after)
+            key = q.after.clone()
+            // Not the operator's: a system team's public one goes by its bare name.
+            if !t.team.is_empty() && t.team != team {
+                for id in team_ids() {
+                    let shared = team_key(id, q.after)
+                    if !shared.is_empty() && team_of(id).system && template_info(shared).isPublic { key = shared }
+                }
+            }
+        }
+    }
+    let real = tagged_target(key, p.after, text)?
     let t = template_info(real)
-    let theirs = !t.team.is_empty() && t.team != team
-    let named_so = !p.before.is_empty() && !t.team.is_empty() && team_of(t.team).name == p.before
-    // A name with a slash that names no team is a name of its own.
-    if !p.before.is_empty() && !named_so { return usable_template(name_from(text))? }
-    if team.is_empty() || !theirs { return .Some(real) }
+    if team.is_empty() || t.team.is_empty() || t.team == team { return .Some(real) }
     if t.isPublic && (named_so || team_of(t.team).system) { .Some(real) } else { .None }
 }
 

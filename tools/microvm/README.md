@@ -384,8 +384,12 @@ server's own key and the CLI are the operator's team, `local`
 are kept once: what the operator made every team may use. What a team made only
 it may, unless it is public: others then start from it as `TEAM/NAME`, or by its
 bare name if `microvm team set-system ID` made the team a system team
-(`unset-system` undoes it). Unlike vibemon, two teams cannot each have a template
-of the same name. A team is named by its id or its name. Deleting one removes
+(`unset-system` undoes it). Each team has template names of its own, as in
+vibemon; a second team's `app` is kept under an id that starts with `t-`, which
+is also its templateID and what `microvm images` lists. A team that already had a
+template keeps it under its name. A snapshot made through the API is named
+`TEAM/NAME:TAG`, or `ID:default` when it was given no name. Two teams still cannot
+each have a snapshot of the same name. A team is named by its id or its name. Deleting one removes
 all it had; while it has sandboxes or builds going, or is a system team, that
 takes `--force` (`?force=true` through the API), as in vibemon. In a cluster
 what every server has of the team counts, and the command line asks the server

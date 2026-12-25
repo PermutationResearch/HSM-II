@@ -224,7 +224,8 @@ pub fn image_named(text: str, size: u64, me: str, auth: str) -> str needs { Stay
         pull(text, name, size, me, auth)?
         return name
     }
-    if good_name(text) && there(std.path.join(images(), text)) { return text.clone() }
+    let own = keyed(text)
+    if good_name(own) && there(std.path.join(images(), own)) { return own }
     let name = name_from(text)
     if image_in(std.path.join(images(), name)) is .Some(i) { if i.of == text { return name } }
     pull(text, name, size, me, "")?
@@ -386,7 +387,10 @@ pub fn list_images(json: bool) needs { Stay } fails { std.sys.IoError } {
     let out: Vec<Image> = []
     for e in all {
         let .Some(i) = image_in(std.path.join(images(), e.name)) else { continue }
-        if json { i.key = e.name.clone(); out.push(move i) } else { std.sys.Stdio.write_out("${e.name}  ${i.of}\n")? }
+        // A team's own name for it, where it is kept under another.
+        let t = template_info(e.name)
+        let shown = if t.alias.is_empty() { e.name.clone() } else { "${team_of(t.team).name}/${t.alias}" }
+        if json { i.key = e.name.clone(); out.push(move i) } else { std.sys.Stdio.write_out("$shown  ${i.of}\n")? }
     }
     if json { std.sys.Stdio.write_out("${std.json.encode(out)}\n")? }
 }
