@@ -1,5 +1,5 @@
 // Bucket mounts against a real S3 server, versitygw over a folder of this test
-// machine: `standin/try.sh s3real.mjs`. It downloads versitygw's own release
+// machine: `MICROVM_S3_MOUNTS_ALLOW_PRIVATE=1 standin/try.sh s3real.mjs`. It downloads versitygw's own release
 // (about 20 MB, checked against the release's checksums) to the test machine.
 import assert from "node:assert/strict";
 import { execSync, spawn } from "node:child_process";

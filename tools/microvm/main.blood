@@ -617,7 +617,7 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
             if remove is .Some(gone) { remove_image(gone)? } else if prune { if there(steps()) { std.sys.Fs.remove_tree(steps())? } } else { list_images(json)? }
         },
         .Pause { name, disk_only, to_store } => if to_store { pause_to_store(name, me)? } else if disk_only { pause_disk(name, me)? } else { pause(name)? },
-        .Resume { name, from_store, lazy } => if from_store { resume_from_store(name, lazy, me)? } else if lazy { fail Refused { why: "--lazy goes with --from-store" } } else { go_on(name, me)? },
+        .Resume { name, from_store, lazy } => if from_store { resume_from_store(name, lazy || yes_or_no(env_of("LAZY_RESUME") ?? "", "MICROVM_LAZY_RESUME")?, me)? } else if lazy { fail Refused { why: "--lazy goes with --from-store" } } else { go_on(name, me)? },
         .Snapshot { name, snapshot: as_name, disk_only } => if disk_only { snapshot_disk(name, as_name, me)? } else { snapshot(name, as_name, me)? },
         .Stop { name } => stop(name)?,
         .Forget { snapshot: gone } => forget(gone)?,
@@ -693,6 +693,9 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
                 reap: setting(reap_after, "CLUSTER_REAP_AFTER"), cpus: setting(node_cpus, "CLUSTER_CPUS"),
                 memory: setting(node_memory_mb, "CLUSTER_MEMORY_MB"),
             }
+            refuse_foreign()?
+            // An agent that cannot be used stops the server now, not the first machine.
+            let _ = guest_program()?
             serve(listen, port, told, cluster, me)?
         },
         .Team { what, words, force, system, if_missing, json } => team_command(what, words, force, system, if_missing, json)?,

@@ -416,7 +416,7 @@ priv fn send_loose(dir: str, mut loose: Vec<Loose>, ping: bool, id: u64, body: [
 pub fn egress(name: str, me: str) needs { Out } fails { Refused, std.sys.IoError } {
     let dir = named(machines(), name)?
     // Not `reach`: a machine that was paused meanwhile stays paused.
-    let line = call(std.path.join(dir, "line")) ?? return
+    let line = call(keeper_socket(dir)) ?? return
     // Quiet: it is not someone waiting for a command, nor use of the machine.
     let o = Order { words: ["\x01egress"], folder: "/", user: "root", quiet: true }
     let _ = send(line, RUN, order_bytes(o).view_of())

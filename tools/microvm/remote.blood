@@ -541,7 +541,7 @@ pub fn volumes_up(name: str, me: str) needs { Stay } fails { Refused, std.sys.Io
     let dir = std.path.join(machines(), name)
     let k = kind_in(dir) ?? return
     if k.granted.is_empty() { return }
-    let line = call(std.path.join(dir, "line")) ?? fail Refused { why: "$name is not running" }
+    let line = call(keeper_socket(dir)) ?? fail Refused { why: "$name is not running" }
     request(line, GRANT, [])?
     for g in k.granted {
         let o = Order { words: ["\x01volume", g.at.clone(), g.volume.clone(), if g.rw { "0" } else { "1" }], folder: "/", user: "root", quiet: true }

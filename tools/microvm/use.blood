@@ -258,7 +258,7 @@ priv fn frames_from(path: str, at: u64) -> (Vec<Frame>, u64) needs { Stay } fail
 
 pub fn stop_job(name: str, id: u8, sign: u8) needs { Stay } fails { Refused } {
     if job(name, id)?.over { return }
-    let line = call(std.path.join(named(machines(), name)?, "line")) ?? fail Refused { why: "$name does not run" }
+    let line = call(keeper_socket(named(machines(), name)?)) ?? fail Refused { why: "$name does not run" }
     let _ = send(line, STOP_JOB, [id, sign])
     let _ = answer_to(line)?
 }

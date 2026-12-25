@@ -164,7 +164,7 @@ priv fn begin_in(dir: str, name: str, k: Kind, me: str) needs { Stay } fails { R
     raise(dir, name, me)?
     let mounted = false
     // A machine without what it was to have goes again.
-    defer { if !mounted { if call(std.path.join(dir, "line")) is .Some(line) { let _ = try { request(line, DROP, [])?; true } catch { Refused { .. } => false } } } }
+    defer { if !mounted { if call(keeper_socket(dir)) is .Some(line) { let _ = try { request(line, DROP, [])?; true } catch { Refused { .. } => false } } } }
     mounts_up(dir, name, me)?
     volumes_up(name, me)?
     mounted = true
@@ -234,7 +234,7 @@ priv fn raise(dir: str, name: str, me: str) needs { Stay } fails { Refused, std.
     let slow = match kind_in(dir) { .Some(k) => k.uefi, .None => false }
     let end = std.sys.Clock.wall().ns + if slow { 360_000_000_000 } else { 60_000_000_000 }
     while !up && !gone && std.sys.Clock.wall().ns < end {
-        if call(std.path.join(dir, "line")) is .Some(line) { leave(line); up = true; continue }
+        if call(keeper_socket(dir)) is .Some(line) { leave(line); up = true; continue }
         let over = try child.wait_within(10_000_000u64)
         gone = over is .Ok(.Some(_)) || over is .Err(_)
     }
@@ -267,11 +267,11 @@ priv fn reach(name: str, me: str) -> i32 needs { Stay } fails { Refused, std.sys
 priv fn raised(name: str, me: str) -> (i32, bool) needs { Stay } fails { Refused, std.sys.IoError } {
     let dir = named(machines(), name)?
     if !there(dir) { fail Refused { why: "there is no machine $name" } }
-    if call(std.path.join(dir, "line")) is .Some(line) { return (line, false) }
+    if call(keeper_socket(dir)) is .Some(line) { return (line, false) }
     let held = machine_lock(dir)?
     defer { let _ = try std.sys.Fs.close(move held) }
     // Whoever held it before may have woken it.
-    if call(std.path.join(dir, "line")) is .Some(line) { return (line, false) }
+    if call(keeper_socket(dir)) is .Some(line) { return (line, false) }
     if !there(std.path.join(dir, "state")) && !there(std.path.join(dir, "cold")) { fail Refused { why: "$name has ended without being paused, such as by a restart of the Mac; throw it away with: microvm stop $name" } }
     raise(dir, name, me)?
     // One that cannot be mounted again does not keep the machine from going on.
@@ -279,7 +279,7 @@ priv fn raised(name: str, me: str) -> (i32, bool) needs { Stay } fails { Refused
         Refused { why } => log_line(dir, "error", why),
         std.sys.IoError { kind, path } => log_line(dir, "error", "$path: ${kind.message()}"),
     }
-    (call(std.path.join(dir, "line")) ?? fail Refused { why: "$name did not go on" }, true)
+    (call(keeper_socket(dir)) ?? fail Refused { why: "$name did not go on" }, true)
 }
 
 pub fn go_on(name: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } { leave(reach(name, me)?) }
@@ -307,7 +307,7 @@ priv fn request(line: i32, kind: u8, body: [u8]) needs { Stay } fails { Refused 
 
 pub fn pause(name: str) needs { Stay } fails { Refused } {
     let dir = named(machines(), name)?
-    if call(std.path.join(dir, "line")) is .Some(line) { request(line, PAUSE, [])?; return }
+    if call(keeper_socket(dir)) is .Some(line) { request(line, PAUSE, [])?; return }
     if !there(std.path.join(dir, "state")) && !there(std.path.join(dir, "cold")) { fail Refused { why: "$name does not run" } }
 }
 
@@ -318,7 +318,7 @@ pub fn pause_disk(name: str, me: str) needs { Stay, std.sys.Tty } fails { Refuse
     let k = kind_in(dir) ?? fail Refused { why: "there is no machine $name" }
     if !k.own_disk { fail Refused { why: "$name has no disk of its own to keep" } }
     if exec(name, Order { words: ["\x01sync"], user: "root", folder: "/" }, false, 60u32, me)? != 0u8 { fail Refused { why: "the machine's disk could not be written" } }
-    let line = call(std.path.join(dir, "line")) ?? fail Refused { why: "$name does not run" }
+    let line = call(keeper_socket(dir)) ?? fail Refused { why: "$name does not run" }
     request(line, PAUSE, std.bytes.of_str("cold"))?
 }
 
@@ -353,7 +353,7 @@ pub fn stop(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let k = kind_in(dir) ?? Kind {}
     // Before the keeper takes the folder, which says where the store's copy is.
     abandon_disk(dir)
-    if call(std.path.join(dir, "line")) is .Some(line) { request(line, DROP, [])? } else if there(dir) {
+    if call(keeper_socket(dir)) is .Some(line) { request(line, DROP, [])? } else if there(dir) {
         if !k.quiet && !k.once { emit("sandbox.lifecycle.killed", name, life_in(dir).template, "stopped") }
     }
     if there(dir) { std.sys.Fs.remove_tree(dir)? }
@@ -368,7 +368,7 @@ pub fn forget(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
 
 /// What a running machine does.
 pub fn doing(name: str) -> Option<Doing> needs { Stay } {
-    let line = call(std.path.join(std.path.join(machines(), name), "line")) ?? return .None
+    let line = call(keeper_socket(std.path.join(machines(), name))) ?? return .None
     let box = Inbox {}
     let _ = send(line, ASK, [])
     let got = answer(line, mut box, 5000)

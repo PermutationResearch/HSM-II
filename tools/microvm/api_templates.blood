@@ -560,13 +560,6 @@ priv fn begin_build(s: Server, mut c: Conn, name: str, id: str) -> Reply needs {
     if unfinished().len() >= most {
         fail Wrong { status: 429u16, why: "you have reached the maximum number of concurrent template builds ($most). Please wait for existing builds to complete or contact support if you need more concurrent builds." }
     }
-    if s.max_builds > 0u64 {
-        let here = current_team()
-        let going = 0u64
-        for team in team_ids() { enter(team); going += unfinished().len() }
-        enter(here)
-        if going >= s.max_builds { fail Wrong { status: 429u16, why: "this server runs ${s.max_builds} builds at once" } }
-    }
     run_build(s, ask, name, id)?
     empty_reply(202u16)
 }

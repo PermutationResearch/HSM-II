@@ -786,6 +786,45 @@ await step("what one server holds is reached through every one", async () => {
     async () => (await call(n3, "POST", "/volumes", own, { name: "kept" })).status === 201,
   );
 
+  // With one folder for the volumes that all servers see, no volume is one
+  // server's: another removes it and makes it anew while its maker is down.
+  // Every one that may be given a volume, the one that only runs sandboxes too.
+  const all_of_them = [n1, n2, n3, n4];
+  // What a killed server had started goes too: who answers an open connection
+  // keeps the settings it started with, and a member holds its port a moment.
+  const restart = async (env) => {
+    for (const one of all_of_them) {
+      if (one.process) {
+        execFileSync("sh", ["-c", `pkill -KILL -P ${one.process.pid}; true`]);
+        kill(one);
+      }
+      one.env = env;
+    }
+    await pause(1_000);
+    for (const one of all_of_them) start(one);
+    await until("all are back", async () => (await members(n1)).every((m) => m.status === "ready"));
+    // What is remembered of the members is read before there is a leader again.
+    await until(
+      "there is a leader again",
+      async () => (await resp(n2, [["SET", "restarted", "yes"]]))[0] === "+OK",
+    );
+  };
+  await restart({ MICROVM_VOLUMES_DIR: `${root}/pool`, VMON_SHARED_VOLUMES: "true" });
+  const pooled = await call(n2, "POST", "/volumes", own, { name: "pooled" });
+  assert(pooled.status === 201, `no pooled: ${pooled.text}`);
+  kill(n2);
+  // It may have been the leader: another is elected first.
+  await until(
+    "another removes it",
+    async () => (await call(n3, "DELETE", "/volumes/pooled", own)).status === 204,
+  );
+  const anew = await call(n3, "POST", "/volumes", own, { name: "pooled" });
+  assert(anew.status === 201, `made anew: ${anew.status} ${anew.text}`);
+  // Another team's first, in the folder that is there by now.
+  const beside = await call(n3, "POST", "/volumes", user, { name: "beside" });
+  assert(beside.status === 201, `beside: ${beside.status} ${beside.text}`);
+  await restart(undefined);
+
   // A snapshot of one server.
   const source = await box(n2);
   const at = await whose(source);

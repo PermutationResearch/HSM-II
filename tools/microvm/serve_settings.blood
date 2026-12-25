@@ -44,6 +44,34 @@ pub fn env_of(name: str) -> Option<str> needs { std.sys.Env } {
     std.sys.Env.var("VMON_$theirs")
 }
 
+/// vibemon's settings that mean nothing on a Mac are refused with the reason,
+/// so that none is ignored without a word.
+pub fn refuse_foreign() needs { std.sys.Env } fails { Refused } {
+    let net = env_of("NET") ?? ""
+    if !(net.is_empty() || net == "auto" || net == "user") { fail Refused { why: "NET=$net: tap is a Linux host's network; here macOS's user-mode NAT is used, so say auto or user" } }
+    let pages = env_of("HUGEPAGE_POOL_MB") ?? ""
+    if !(pages.is_empty() || pages == "0") { fail Refused { why: "HUGEPAGE_POOL_MB: macOS has no pool of huge pages to reserve" } }
+    let foreign = [
+        ("NET_POOL", "it is where Linux TAP devices take addresses; macOS gives the machines theirs"),
+        ("GPU_DRIVER", "Apple's virtual machines cannot be given an NVIDIA GPU"),
+        ("VMM_USER", "only Linux's root can drop a machine's process to another user; here it runs as who runs the server"),
+        ("GOSSIP_LISTEN", "members gossip over the cluster's own listener; say --cluster-listen"),
+    ]
+    for f in foreign {
+        if env_of(f.0) is .Some(v) && !v.is_empty() { fail Refused { why: "${f.0} cannot be served: ${f.1}" } }
+    }
+}
+
+/// Where a machine's keeper is called: in its folder, or with MICROVM_RUN_DIR
+/// (vibemon's --run-dir) in a short folder of its own there, for homes whose
+/// paths are too long for a socket. Whoever calls needs the same setting.
+pub fn keeper_socket(dir: str) -> str needs { std.sys.Env } {
+    let run = env_of("RUN_DIR") ?? ""
+    if run.is_empty() { return std.path.join(dir, "line") }
+    let own = hex_of(std.crypto.sha256(std.bytes.of_str(dir)))
+    std.path.join(std.path.join(run, own[0..16].clone()), "line")
+}
+
 /// What was given, else what the environment says.
 pub fn setting(given: Option<str>, name: str) -> str needs { std.sys.Env } {
     match given {
@@ -109,13 +137,18 @@ pub fn start_front(t: ServeSettings, plain: u16) -> u16 needs { Stay, Door } fai
 
 /// One of the files that limit how many machines start at once, held while one
 /// does. Nothing when there is no limit.
-pub fn boot_slot() -> Option<std.os.Fd> needs { Stay } fails { std.sys.IoError } {
-    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(main_home(), "boot-concurrency"))
+pub fn boot_slot() -> Option<std.os.Fd> needs { Stay } fails { std.sys.IoError } { slot("boot-concurrency", "boot-slot")? }
+
+/// As `boot_slot`, for builds: one over MICROVM_MAX_BUILDS waits its turn.
+pub fn build_slot() -> Option<std.os.Fd> needs { Stay } fails { std.sys.IoError } { slot("max-builds", "build-slot")? }
+
+priv fn slot(limit: str, held: str) -> Option<std.os.Fd> needs { Stay } fails { std.sys.IoError } {
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(main_home(), limit))
     let most = std.num.parse_u64(read ?? "") ?? 0u64
     if most == 0u64 { return .None }
     while true {
         for i in 0..most {
-            let fd = std.sys.Fs.open(std.path.join(main_home(), "boot-slot-$i"), .ReadWriteCreate)?
+            let fd = std.sys.Fs.open(std.path.join(main_home(), "$held-$i"), .ReadWriteCreate)?
             let locked = try std.sys.Fs.lock(fd, .Exclusive)
             if locked is .Ok(_) { return .Some(fd) }
             std.sys.Fs.close(move fd)?

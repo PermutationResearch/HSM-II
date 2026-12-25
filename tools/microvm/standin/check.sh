@@ -47,7 +47,7 @@ for part; do
       fresh
       run standin/try.sh page.mjs
       fresh
-      run env MICROVM_S3_COPY_BYTES=5242880 standin/try.sh s3real.mjs
+      run env MICROVM_S3_COPY_BYTES=5242880 MICROVM_S3_MOUNTS_ALLOW_PRIVATE=1 standin/try.sh s3real.mjs
       ;;
     build)
       run guest_compiles

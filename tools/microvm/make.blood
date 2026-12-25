@@ -36,14 +36,52 @@ priv fn guest_setup(k: Kind) -> Vec<u8> needs { Machine } {
 }
 
 /// The guest program and how the machine is made.
-priv fn guest_archive(k: Kind) -> Vec<u8> needs { Machine } {
-    let guest = zeros(4 << 20)
-    let size = Machine.guest(mut guest)
+priv fn guest_archive(k: Kind) -> Vec<u8> needs { Machine, std.sys.Env, std.sys.Fs } fails { Refused } {
+    let guest = guest_program()?
     let list = guest_setup(k)
     let archive = Archive {}
-    archive.file("init", 448, guest[0..size])
+    archive.file("init", 448, guest.view_of())
     archive.file("setup", 384, list)
     archive.finish()
+}
+
+/// The program that new machines start with: ours, or the one MICROVM_AGENT
+/// names (vibemon's --agent), which has to speak as ours does.
+pub fn guest_program() -> Vec<u8> needs { Machine, std.sys.Env, std.sys.Fs } fails { Refused } {
+    let guest = zeros(4 << 20)
+    let size = Machine.guest(mut guest)
+    let ours: Vec<u8> = []
+    ours.push_bytes(guest[0..size])
+    let at = env_of("AGENT") ?? ""
+    if at.is_empty() { return ours }
+    let read = try std.sys.Fs.read(at)
+    let .Ok(theirs) = move read else { fail Refused { why: "the agent $at cannot be read" } }
+    if !runs_alone(theirs.view_of(), ours.view_of()) { fail Refused { why: "the agent $at is not a static Linux program for this processor" } }
+    theirs
+}
+
+/// Whether `program` is an ELF file for the processor that `like` is for, with
+/// no dynamic loader to ask for. Where `like` is no ELF file, only the magic
+/// number is looked at.
+priv fn runs_alone(program: [u8], like: [u8]) -> bool {
+    if program.len() < 64u64 || program[0] != 127u8 || program[1] != 69u8 || program[2] != 76u8 || program[3] != 70u8 || program[4] != 2u8 { return false }
+    if like.len() > 19u64 && like[0] == 127u8 && (program[18] != like[18] || program[19] != like[19]) { return false }
+    let at = little_endian(program, 32u64, 8u64)
+    let each = little_endian(program, 54u64, 2u64)
+    for i in 0..little_endian(program, 56u64, 2u64) {
+        let p = at + i * each
+        if p + 4u64 > program.len() { return false }
+        // PT_INTERP
+        if little_endian(program, p, 4u64) == 3u64 { return false }
+    }
+    true
+}
+
+priv fn little_endian(b: [u8], at: u64, n: u64) -> u64 {
+    let out = 0u64
+    let i = n
+    while i > 0u64 { i -= 1u64; out = out * 256u64 + b[at + i].to_u64() }
+    out
 }
 
 /// FOLDER:PLACE or FOLDER:PLACE:rw
