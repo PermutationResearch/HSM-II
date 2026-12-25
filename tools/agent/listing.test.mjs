@@ -64,6 +64,9 @@ test("usage takes -e and --no-extensions", async (t) => {
   const rows = JSON.parse(await g.agent("usage", "accounts", "--json", "-e", extension));
   assert.ok(JSON.stringify(rows).includes("near"), JSON.stringify(rows));
   await g.agent("usage", "accounts", "--no-extensions");
+  // What this computer used, by who asked, over so many days.
+  const clients = JSON.parse(await g.agent("usage", "clients", "-d", "3"));
+  assert.ok(typeof clients === "object", JSON.stringify(clients));
 });
 
 test("dry-balance --bench asks once on each key, a few at a time", async (t) => {

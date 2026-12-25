@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { once } from "node:events";
 import { connect } from "node:net";
@@ -526,4 +526,64 @@ test("an answer that is not streamed says what it cost, where the price is known
   const r = await g.ask("/v1/chat/completions", talk);
   // 40 tokens read and 60 from the cache, 7 written, per million.
   assert.equal(r.headers.get("x-litellm-response-cost"), "0.000084");
+});
+
+test("omp's attribution headers name who used the gateway, and are not passed on", async (t) => {
+  const g = await gate(t, [{ say: "one" }, { say: "two" }]);
+  const talk = { model: "chat/m1", messages: [{ role: "user", content: "hi" }] };
+  await g.ask("/v1/chat/completions", talk, {
+    headers: { "x-omp-hostname": "box", "x-omp-app": "ci-bot", "x-omp-install-id": "i-1" },
+  });
+  await g.ask("/v1/chat/completions", talk, { headers: { "x-omp-install-id": "i-2" } });
+  const who = (await g.ask("/v1/usage")).json.usage.map((u) => u.client).sort();
+  assert.deepEqual(who, ["box/ci-bot", "i-2"]);
+  assert.ok(g.asked.every((a) => !Object.keys(a.headers).some((h) => h.startsWith("x-omp"))));
+});
+
+test("a client token's own tier, user and retention are dropped on the way through", async (t) => {
+  const sum = createHash("sha256").update("ci-token").digest("hex");
+  const g = await gate(t, [{ say: "one" }, { say: "two" }]);
+  const file = join(g.root, "clients.json");
+  writeFileSync(file, JSON.stringify({ ci: { tokenSha256: sum } }));
+  const up = await g.serve(["--clients", file]);
+  const talk = {
+    model: "chat/m1",
+    messages: [{ role: "user", content: "hi" }],
+    temperature: 0,
+    metadata: { a: 1 },
+    service_tier: "priority",
+    user: "someone",
+    safety_identifier: "s",
+    prompt_cache_retention: "24h",
+  };
+  const gone = ["metadata", "service_tier", "user", "safety_identifier", "prompt_cache_retention"];
+  const ask = (token) =>
+    fetch(`${up.url}/v1/chat/completions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+      body: JSON.stringify(talk),
+    });
+  assert.equal((await ask("ci-token")).status, 200);
+  assert.deepEqual(
+    gone.filter((k) => k in g.asked[0].body),
+    [],
+  );
+  assert.equal(g.asked[0].body.temperature, 0);
+  assert.equal((await ask(g.token)).status, 200);
+  assert.deepEqual(
+    gone.filter((k) => k in g.asked[1].body),
+    gone,
+  );
+});
+
+test("the model list is kept for a quarter of an hour, then asked again", async (t) => {
+  const g = await gate(t, []);
+  const ids = async () => (await g.ask("/v1/models")).json.data.map((m) => m.id);
+  assert.ok((await ids()).includes("chat/m1"));
+  const file = join(g.env.AGENT_STATE, "gateway-models.json");
+  const kept = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...kept, models: ["chat/kept"] }));
+  assert.deepEqual(await ids(), ["chat/kept"]);
+  writeFileSync(file, JSON.stringify({ ...kept, at: kept.at - 901, models: ["chat/kept"] }));
+  assert.ok((await ids()).includes("chat/m1"));
 });

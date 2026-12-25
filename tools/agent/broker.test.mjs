@@ -395,6 +395,31 @@ test("login and logout with no provider ask which by number", async (t) => {
   assert.match((await home.run(["broker", "logout"], "1\n")).err, /no provider to choose/u);
 });
 
+test("a key the broker stores but does not hand out stays on this computer", async (t) => {
+  const w = await world(t);
+  const asked = [];
+  // A broker that takes the key and leaves it out of every snapshot.
+  const deaf = createServer(async (req, res) => {
+    await req.toArray();
+    asked.push(`${req.method} ${req.url}`);
+    res.end(req.method === "POST" ? '{"id":"c1"}' : '{"credentials":[]}');
+  }).listen(0, "127.0.0.1");
+  await once(deaf, "listening");
+  t.after(() => {
+    deaf.closeAllConnections();
+    deaf.close();
+  });
+  const other = w.machine("other");
+  const env = {
+    AGENT_BROKER_URL: `http://127.0.0.1:${deaf.address().port}`,
+    AGENT_BROKER_TOKEN: "t",
+  };
+  assert.equal((await other.run(["key", "add", "far"], "mine\n", env)).code, 0);
+  assert.ok(asked.includes("POST /v1/credential"), asked.join());
+  // Without the broker the key is still here.
+  assert.match((await other.run(["key", "list"])).out, /^far\b/mu);
+});
+
 test("usage reported by others is kept apart, by who and since when", async (t) => {
   const w = await world(t);
   const b = await serve(t, w.machine("home"));
