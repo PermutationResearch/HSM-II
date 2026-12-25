@@ -1,0 +1,191 @@
+/// A shell that marks its prompts (OSC 133) says where each command begins, where
+/// its output does, and how it ended.
+namespace bterm
+
+priv struct BtCommand {
+    input: vt.AbsPoint,
+    /// Stays the same while rows above are dropped.
+    id: vt.RowId = vt.RowId.new(0u64),
+    /// The first row of its prompt.
+    prompt: u64 = 0u64,
+    /// Where its output begins; none while it is still being typed.
+    from: Option<vt.AbsPoint> = .None,
+    /// Where its output ends; none while it runs.
+    to: Option<vt.AbsPoint> = .None,
+    exit: Option<i32> = .None,
+}
+
+priv fn bt_commands(term: vt.Terminal) -> Vec<BtCommand> {
+    let out: Vec<BtCommand> = Vec.new<BtCommand>()
+    let prompt: Option<u64> = .None
+    for i in 0u64..term.prompt_marks_len() {
+        let .Some(mark) = term.prompt_mark_at(i) else { continue }
+        let at: vt.AbsPoint = vt.AbsPoint.new(mark.abs_row, mark.col)
+        match mark.phase {
+            .Prompt => prompt = .Some(mark.abs_row),
+            .Input => { out.push(BtCommand { input: at, id: mark.row_id, prompt: prompt ?? mark.abs_row }); prompt = .None },
+            // The first of these is the output's start (133;C), the next its end (133;D).
+            .Output { exit_code } => if !out.is_empty() {
+                let last: u64 = out.len() - 1u64
+                if out[last].from is .None { out[last].from = .Some(at) } else if out[last].to is .None { out[last].to = .Some(at); out[last].exit = exit_code }
+                // A command that printed nothing ends where it started, and the two
+                // marks are then one, which has the end's exit code.
+                if out[last].to is .None && exit_code is .Some(_) { out[last].to = .Some(at); out[last].exit = exit_code }
+            },
+        }
+    }
+    out
+}
+
+/// The command meant when none is named: scrolled back, the one at the top of the
+/// view; else the last that has run.
+priv fn bt_command_in_view(term: vt.Terminal) -> Option<BtCommand> {
+    let all: Vec<BtCommand> = bt_commands(term)
+    let top: u64 = term.scrollback_len() - std.num.min(term.viewport_offset(), term.scrollback_len())
+    let i: u64 = all.len()
+    while i > 0u64 {
+        i -= 1u64
+        if all[i].from is .None { continue }
+        if term.viewport_offset() == 0u64 || all[i].input.abs_row <= top { return .Some(all[i].clone()) }
+    }
+    .None
+}
+
+/// The text from `from` up to but not `end`, or to the last row. The pane's own
+/// selection is put back.
+priv fn bt_span_text(mut term: vt.Terminal, from: vt.AbsPoint, end: Option<vt.AbsPoint>) -> str {
+    let cols: u64 = term.size().cols
+    let rows: u64 = term.scrollback_len() + term.size().rows
+    let last: vt.AbsPoint = match end {
+        .Some(e) => if e.col > 0u64 { vt.AbsPoint.new(e.abs_row, e.col - 1u64) } else if e.abs_row > 0u64 { vt.AbsPoint.new(e.abs_row - 1u64, cols - 1u64) } else { return "" },
+        .None => vt.AbsPoint.new(rows - 1u64, cols - 1u64),
+    }
+    if last.abs_row < from.abs_row || (last.abs_row == from.abs_row && last.col < from.col) { return "" }
+    // A mark at the end of a line leaves that line's break in front.
+    let text: str = std.text.trim_end(bt_selected(mut term, vt.Selection { anchor: from, focus: last, kind: .Char })).clone()
+    while text.starts_with("\n") { text = text[1u64..text.len()].clone() }
+    text
+}
+
+priv fn bt_selected(mut term: vt.Terminal, sel: vt.Selection) -> str {
+    let before: Option<vt.Selection> = term.selection()
+    term.set_selection(sel)
+    let text: str = term.selected_text()
+    if before is .Some(old) { term.set_selection(old) } else { term.clear_selection() }
+    text
+}
+
+priv fn bt_command_text(mut term: vt.Terminal, c: BtCommand) -> str {
+    bt_span_text(mut term, c.input, c.from)
+}
+
+priv fn bt_output_text(mut term: vt.Terminal, c: BtCommand) -> str {
+    let .Some(from) = c.from else { return "" }
+    bt_span_text(mut term, from, c.to)
+}
+
+/// Everything the pane holds, lines that wrapped joined again.
+priv fn bt_all_text(mut term: vt.Terminal) -> str {
+    term.decompress_all_scrollback()
+    std.text.trim_end(term.format_plain(1_000_000_000u64)).clone()
+}
+
+/// Gives the pane with the keyboard this share of the split it is in.
+priv fn ly_size_pane(mut ws: LyWorkspace, share: f32) -> bool {
+    if ws.active >= ws.tabs.len() { return false }
+    let active: u64 = ws.active
+    let pane: PaneId = ws.tabs[active].focused
+    for i in 0u64..ws.tabs[active].nodes.len() {
+        if ws.tabs[active].nodes[i] is LyNode.Split { id, first, second, .. } {
+            if ws.tabs[active].nodes[first] is LyNode.Leaf { pane: a } && a == pane { return ly_resize_split(mut ws, id, share) }
+            if ws.tabs[active].nodes[second] is LyNode.Leaf { pane: b } && b == pane { return ly_resize_split(mut ws, id, 1.0 - share) }
+        }
+    }
+    false
+}
+
+/// The rows the pane shows now.
+priv fn bt_view_text(term: vt.Terminal) -> str {
+    let out: str = ""
+    for r in 0u64..term.size().rows { out.push("${term.row_text(r)}\n") }
+    std.text.trim_end(out).clone()
+}
+
+/// The window's pane with the keyboard, as its place among the panes.
+priv fn bt_active_index(app: BtApp, wi: u64) -> Option<u64> {
+    let pane: PaneId = ly_active_pane(app.wins[wi].model.ws) ?? return .None
+    bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane)
+}
+
+/// Copies what `which` finds in the command meant; says so when there is none.
+priv fn bt_copy_of(mut app: BtApp, win_id: u64, output: bool, now_ns: u64) needs { ui.WindowHost } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    let .Some(pi) = bt_active_index(app, wi) else { return }
+    let .Some(c) = bt_command_in_view(app.wins[wi].model.panes[pi].state.term) else {
+        bt_set_toast(mut app, win_id, "The shell has marked no command here", now_ns)
+        return
+    }
+    let text: str = if output { bt_output_text(mut app.wins[wi].model.panes[pi].state.term, c) } else { bt_command_text(mut app.wins[wi].model.panes[pi].state.term, c) }
+    let _ = app.wins[wi].sh.clipboard_write(text)
+    bt_set_toast(mut app, win_id, if output { "Output copied" } else { "Command copied" }, now_ns)
+}
+
+/// Scrolls the pane as the wheel would with Shift held, so a program that takes
+/// the mouse does not get it.
+priv fn bt_scroll_view(mut app: BtApp, win_id: u64, delta_lines: i64, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.Log } {
+    let mods: vt.KeyMods = vt.KeyMods { shift: true, alt: false, ctrl: false, super_key: false, caps_lock: false, num_lock: false, alt_side: .Either }
+    bt_send_focused_input(mut app, win_id, ui.terminal.PaneInput.Scroll { delta_lines, mods, col: 0u64, row: 0u64, x_pt: 0.0, y_pt: 0.0 }, mux, now_ns)
+}
+
+/// Writes all the pane holds to a file and opens it in the editor beside it.
+priv fn bt_edit_scrollback(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    let .Some(pi) = bt_active_index(app, wi) else { return }
+    if !bt_make_state_dir(app.extra.dir) { return }
+    let path: str = std.path.join(app.extra.dir, "scrollback-${win_id}-${ly_pane_raw(app.wins[wi].model.panes[pi].id)}.txt")
+    bt_write_file(path, "${bt_all_text(mut app.wins[wi].model.panes[pi].state.term)}\n")
+    bt_exec_split(mut app, win_id, .Horizontal, bt_edit_line(path, .None), mux, now_ns)
+}
+
+/// The actions about a pane's commands, its view and its size.
+priv fn bt_exec_pane_action(mut app: BtApp, win_id: u64, action: BtAction, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    let .Some(pi) = bt_active_index(app, wi) else { return }
+    let page: i64 = std.num.max(app.wins[wi].model.panes[pi].state.term.size().rows.to_i64() - 1i64, 1i64)
+    match action {
+        .CopyCommand => bt_copy_of(mut app, win_id, false, now_ns),
+        .CopyOutput => bt_copy_of(mut app, win_id, true, now_ns),
+        .PasteSelection => {
+            let .Some(sel) = app.wins[wi].model.panes[pi].state.selection else {
+                bt_set_toast(mut app, win_id, "Nothing is selected", now_ns)
+                return
+            }
+            let text: str = bt_selected(mut app.wins[wi].model.panes[pi].state.term, sel)
+            if !text.is_empty() { bt_send_focused_input(mut app, win_id, ui.terminal.PaneInput.Paste(bt_pasted(app.cfg, text)), mux, now_ns) }
+        },
+        .ScrollPageUp => bt_scroll_view(mut app, win_id, page, mux, now_ns),
+        .ScrollPageDown => bt_scroll_view(mut app, win_id, 0i64 - page, mux, now_ns),
+        .ScrollTop => bt_scroll_view(mut app, win_id, 1_000_000i64, mux, now_ns),
+        .ScrollBottom => bt_scroll_view(mut app, win_id, -1_000_000i64, mux, now_ns),
+        .OpenScrollback => bt_edit_scrollback(mut app, win_id, mux, now_ns),
+        .SizeThird | .SizeHalf | .SizeTwoThirds => {
+            let share: f32 = if action is .SizeThird { 1.0 / 3.0 } else if action is .SizeHalf { 0.5 } else { 2.0 / 3.0 }
+            if ly_size_pane(mut app.wins[wi].model.ws, share) { bt_sync_window_layout(mut app, win_id, mux, now_ns, false) }
+        },
+        _ => {},
+    }
+}
+
+/// Gives the keyboard to the next pane of the tab (`step` 1) or the one before (0).
+priv fn bt_focus_step(mut app: BtApp, win_id: u64, step: u64, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.Log } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    if app.wins[wi].model.ws.active >= app.wins[wi].model.ws.tabs.len() { return }
+    let panes: Vec<PaneId> = ly_tab_panes(app.wins[wi].model.ws.tabs[app.wins[wi].model.ws.active])
+    let here: PaneId = ly_active_pane(app.wins[wi].model.ws) ?? return
+    for i in 0u64..panes.len() {
+        if panes[i] != here { continue }
+        let n: u64 = panes.len()
+        bt_go_to(mut app, wi, panes[if step == 1u64 { (i + 1u64) % n } else { (i + n - 1u64) % n }], mux, now_ns)
+        return
+    }
+}

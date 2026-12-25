@@ -1,0 +1,363 @@
+/// Colors for source text from Sublime's `.sublime-syntax` files: the built-in
+/// ones and those in ~/.config/look/syntaxes. Read are variables, contexts,
+/// match, scope, captures, push, set, pop, include and meta_scope.
+namespace look
+
+/// One line of the YAML such a file is written in.
+priv struct YLine { ind: u64 = 0, dash: bool = false, key: str = "", value: str = "" }
+
+priv struct Rule {
+    pat: u64 = 0, scope: str = "", caps: Vec<(u64, str)> = [],
+    push: Vec<str> = [], pops: u64 = 0, swap: bool = false, include: str = "",
+}
+
+priv struct Context { name: str = "", meta: str = "", rules: Vec<Rule> = [], alone: bool = false }
+
+pub struct Syntax {
+    pub name: str = ""
+    pub ext: Vec<str> = []
+    priv pats: Vec<regex.PcreMatcher> = []
+    priv contexts: Vec<Context> = []
+    priv vars: Vec<(str, str)> = []
+}
+
+/// A colored part of a line.
+@derive(Eq, Show)
+pub struct Ink { pub lo: u64, pub hi: u64, pub scope: str }
+
+priv fn leading(s: str) -> u64 {
+    let n: u64 = 0
+    while n < s.len() && s.byte(n) == 32 { n += 1 }
+    n
+}
+
+priv fn unquoted(v: str) -> str {
+    let t = std.text.trim(v).clone()
+    if t.len() >= 2 && t.starts_with("'") {
+        let end = rfound(t, "'") ?? 0
+        if end > 0 { let inner = t[1..end].clone(); return inner.replace("''", "'") }
+    }
+    if t.len() >= 2 && t.starts_with("\"") {
+        let end = rfound(t, "\"") ?? 0
+        if end > 0 {
+            let out: str = ""
+            let i: u64 = 1
+            while i < end {
+                if t.byte(i) == 92 && i + 1 < end {
+                    let next = t[i + 1..i + 2].clone()
+                    if next == "\"" || next == "\\" { out.push(next); i += 2; continue }
+                }
+                let j = after(t, i)
+                out.push(t[i..j])
+                i = j
+            }
+            return out
+        }
+    }
+    match found(t, " #") { .Some(at) => std.text.trim(t[0..at]).clone(), .None => t.clone() }
+}
+
+/// Where the next character starts.
+pub fn after(s: str, i: u64) -> u64 {
+    let j = i + 1
+    while j < s.len() && (s.byte(j) & 0xC0) == 0x80 { j += 1 }
+    std.num.min(j, s.len())
+}
+
+/// Where the character before `i` starts.
+pub fn before(s: str, i: u64) -> u64 {
+    if i == 0 { return 0 }
+    let j = i - 1
+    while j > 0 && (s.byte(j) & 0xC0) == 0x80 { j -= 1 }
+    j
+}
+
+priv fn yaml(text: str) -> Vec<YLine> {
+    let out: Vec<YLine> = []
+    let lines = std.text.lines(text)
+    let i: u64 = 0
+    while i < lines.len() {
+        let raw = lines[i].clone()
+        i += 1
+        let ind = leading(raw)
+        let t = raw[ind..raw.len()].clone()
+        if t.is_empty() || t.starts_with("#") || t.starts_with("%") || t == "---" { continue }
+        let y = YLine { ind }
+        if t == "-" || t.starts_with("- ") {
+            y.dash = true
+            let rest = if t.len() > 1 { t[2..t.len()].clone() } else { "" }
+            y.ind = ind + 2 + leading(rest)
+            t = std.text.trim(rest).clone()
+        }
+        let quoted = t.starts_with("'") || t.starts_with("\"") || t.starts_with("[")
+        let colon: Option<u64> = if quoted { .None } else if t.ends_with(":") && found(t, ": ") is .None { .Some(t.len() - 1) } else { match found(t, ": ") { .Some(c) => .Some(c), .None => .None } }
+        match colon {
+            .Some(c) => { y.key = t[0..c].clone(); y.value = std.text.trim(t[std.num.min(c + 2, t.len())..t.len()]).clone() },
+            .None => y.value = t.clone(),
+        }
+        // A block of text: the deeper lines that follow.
+        if y.value == "|" || y.value == ">" || y.value == "|-" || y.value == ">-" {
+            let block: str = ""
+            while i < lines.len() && (std.text.trim(lines[i]).is_empty() || leading(lines[i]) > ind) {
+                block.push(std.text.trim(lines[i]))
+                block.push("\n")
+                i += 1
+            }
+            y.value = block
+        } else {
+            y.value = unquoted(y.value)
+        }
+        out.push(y)
+    }
+    out
+}
+
+/// `(?x)` patterns are written over lines with blanks and comments, which the
+/// engine does not skip by itself.
+priv fn packed(p: str) -> str {
+    let t = std.text.trim_start(p).clone()
+    if !t.starts_with("(?x)") { return p.replace("\n", "") }
+    let out: str = ""
+    let i: u64 = 4
+    let class = false
+    while i < t.len() {
+        let c = t[i..after(t, i)].clone()
+        i = after(t, i)
+        if c == "\\" && i < t.len() { out.push(c); out.push(t[i..after(t, i)]); i = after(t, i); continue }
+        if c == "[" { class = true }
+        if c == "]" { class = false }
+        if !class && (c == " " || c == "\n" || c == "\t") { continue }
+        if !class && c == "#" { while i < t.len() && t.byte(i) != 10 { i = after(t, i) }; continue }
+        out.push(c)
+    }
+    out
+}
+
+priv fn Syntax.filled(s: Syntax, text: str) -> str {
+    let out: str = text.clone()
+    for _ in 0..8 {
+        if found(out, "{{") is .None { break }
+        for (name, value) in s.vars { out = out.replace("{{$name}}", value) }
+    }
+    out
+}
+
+priv fn name_list(v: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let t = std.text.trim(v)
+    let inner = if t.starts_with("[") && t.ends_with("]") { t[1..t.len() - 1].clone() } else { t.clone() }
+    for part in std.text.split(inner, ",") { let p = unquoted(part); if !p.is_empty() { out.push(p) } }
+    out
+}
+
+/// The rules of the list items in `y[from..to]`, whose items are indented `ind`.
+priv fn Syntax.context(mut s: Syntax, y: Vec<YLine>, from: u64, to: u64, ind: u64, name: str) {
+    let c = Context { name: name.clone() }
+    let i = from
+    while i < to {
+        let end = i + 1
+        while end < to && !(y[end].dash && y[end].ind == ind) && y[end].ind >= ind { end += 1 }
+        let rule = Rule {}
+        let pattern: str = ""
+        let j = i
+        while j < end {
+            if y[j].ind != ind { j += 1; continue }
+            let key = y[j].key.clone()
+            let value = y[j].value.clone()
+            let deeper = j + 1
+            while deeper < end && y[deeper].ind > ind { deeper += 1 }
+            if key == "match" { pattern = value.clone() }
+            if key == "scope" { rule.scope = value.clone() }
+            if key == "include" { rule.include = value.clone() }
+            if key == "meta_scope" || key == "meta_content_scope" { c.meta = value.clone() }
+            if key == "meta_include_prototype" { c.alone = value == "false" }
+            if key == "pop" { rule.pops = if value == "true" { 1 } else { std.num.parse_u64(value) ?? 0 } }
+            if key == "captures" {
+                for k in j + 1..deeper { let n = std.num.parse_u64(y[k].key) ?? 999
+                    if n < 999 { rule.caps.push((n, y[k].value.clone())) } }
+            }
+            if key == "push" || key == "set" {
+                rule.swap = key == "set"
+                if !value.is_empty() { rule.push = name_list(value) } else if deeper > j + 1 {
+                    if y[j + 1].dash && !y[j + 1].key.is_empty() {
+                        // A context written in place of its name.
+                        let own = "$name#${s.contexts.len()}.$j"
+                        s.context(y, j + 1, deeper, y[j + 1].ind, own)
+                        rule.push = [own]
+                    } else {
+                        for k in j + 1..deeper { rule.push.push(y[k].value.clone()) }
+                    }
+                }
+            }
+            j = deeper
+        }
+        if !pattern.is_empty() {
+            let made = try regex.compile_pcre(packed(s.filled(pattern)))
+            if made is .Ok(m) {
+                rule.pat = s.pats.len()
+                s.pats.push(m)
+                c.rules.push(rule)
+            }
+        } else if !rule.include.is_empty() {
+            c.rules.push(rule)
+        }
+        i = end
+    }
+    s.contexts.push(c)
+}
+
+/// Reads a `.sublime-syntax` text. A rule whose pattern cannot be read is left out.
+pub fn syntax_from(text: str) -> Syntax {
+    let y = yaml(text)
+    let s = Syntax {}
+    let i: u64 = 0
+    while i < y.len() {
+        let end = i + 1
+        while end < y.len() && (y[end].ind > 0 || y[end].dash) { end += 1 }
+        let key = y[i].key.clone()
+        if key == "name" { s.name = y[i].value.clone() }
+        if key == "file_extensions" {
+            if !y[i].value.is_empty() { s.ext = name_list(y[i].value) } else { for k in i + 1..end { s.ext.push(y[k].value.clone()) } }
+        }
+        if key == "variables" { for k in i + 1..end { s.vars.push((y[k].key.clone(), y[k].value.clone())) } }
+        if key == "contexts" {
+            let k = i + 1
+            while k < end {
+                let next = k + 1
+                while next < end && (y[next].ind > y[k].ind || y[next].dash) { next += 1 }
+                if next > k + 1 { s.context(y, k + 1, next, y[k + 1].ind, y[k].key.clone()) }
+                k = next
+            }
+        }
+        i = end
+    }
+    s
+}
+
+priv fn Syntax.named(s: Syntax, name: str) -> Option<u64> {
+    for i in 0..s.contexts.len() { if s.contexts[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// The rules that apply in a context, with what it includes in their place.
+priv fn Syntax.gather(s: Syntax, at: u64, depth: u64, mut out: Vec<(u64, u64)>) {
+    if depth > 8 { return }
+    for r in 0..s.contexts[at].rules.len() {
+        let inc = s.contexts[at].rules[r].include.clone()
+        if inc.is_empty() { out.push((at, r)) } else if s.named(inc) is .Some(there) { s.gather(there, depth + 1, mut out) }
+    }
+}
+
+/// Colors one line. `stack` says which contexts the line starts in, and is left
+/// as the next line starts; empty is the start of a file.
+pub fn highlight(s: Syntax, line: str, mut stack: Vec<u64>) -> Vec<Ink> {
+    let out: Vec<Ink> = []
+    if stack.is_empty() {
+        let .Some(main) = s.named("main") else { return out }
+        stack.push(main)
+    }
+    let text = "$line\n"
+    let bytes = std.bytes.of_str(text)
+    let at: u64 = 0
+    let turns: u64 = 0
+    while at < text.len() && turns < text.len() * 2 + 32 {
+        turns += 1
+        let top = stack[stack.len() - 1]
+        let rules: Vec<(u64, u64)> = []
+        if !s.contexts[top].alone && s.named("prototype") is .Some(p) && p != top { s.gather(p, 0, mut rules) }
+        s.gather(top, 0, mut rules)
+        let meta = s.contexts[top].meta.clone()
+        let best: Option<regex.Span> = .None
+        let chosen: (u64, u64) = (0, 0)
+        for (c, r) in rules {
+            if s.pats[s.contexts[c].rules[r].pat].find_at(bytes.view_of(), at) is .Some(m) {
+                let better = match best { .Some(b) => m.lo < b.lo, .None => true }
+                if better { best = .Some(m); chosen = (c, r) }
+            }
+        }
+        let .Some(found) = best else {
+            if !meta.is_empty() && at < line.len() { out.push(Ink { lo: at, hi: line.len(), scope: meta }) }
+            break
+        }
+        let (c, r) = chosen
+        if !meta.is_empty() && found.lo > at { out.push(Ink { lo: at, hi: found.lo, scope: meta.clone() }) }
+        let scope = s.contexts[c].rules[r].scope.clone()
+        // A context's own scope covers the match that opens it too.
+        if scope.is_empty() {
+            for name in s.contexts[c].rules[r].push { if s.named(name) is .Some(there) { scope = s.contexts[there].meta.clone() } }
+        }
+        let color = if scope.is_empty() { meta.clone() } else { scope }
+        if !color.is_empty() && found.hi > found.lo { out.push(Ink { lo: found.lo, hi: std.num.min(found.hi, line.len()), scope: color }) }
+        if !s.contexts[c].rules[r].caps.is_empty() && s.pats[s.contexts[c].rules[r].pat].captures_at(bytes.view_of(), found.lo) is .Some(groups) {
+            for (n, name) in s.contexts[c].rules[r].caps {
+                if n < groups.len() && groups[n] is .Some(g) && g.hi > g.lo { out.push(Ink { lo: g.lo, hi: std.num.min(g.hi, line.len()), scope: name.clone() }) }
+            }
+        }
+        let depth = stack.len()
+        let pops = s.contexts[c].rules[r].pops
+        for _ in 0..pops { if stack.len() > 1 { let _ = try stack.pop() } }
+        if s.contexts[c].rules[r].swap && stack.len() > 1 { let _ = try stack.pop() }
+        for name in s.contexts[c].rules[r].push { if s.named(name) is .Some(there) && stack.len() < 64 { stack.push(there) } }
+        // A match of nothing that changes nothing would be found again.
+        if found.hi == at && stack.len() == depth { at = after(text, at) } else { at = std.num.max(found.hi, at) }
+    }
+    out
+}
+
+/// The terminal's color for a scope.
+pub fn ink_of(scope: str) -> str {
+    if scope.starts_with("comment") { "\u{1b}[90m" }
+    else if scope.starts_with("string") { "\u{1b}[32m" }
+    else if scope.starts_with("constant.numeric") || scope.starts_with("constant.language") { "\u{1b}[35m" }
+    else if scope.starts_with("constant") { "\u{1b}[36m" }
+    else if scope.starts_with("keyword") || scope.starts_with("storage") { "\u{1b}[34m" }
+    else if scope.starts_with("entity.name") { "\u{1b}[33m" }
+    else if scope.starts_with("support") || scope.starts_with("variable.function") { "\u{1b}[36m" }
+    else if scope.starts_with("markup.heading") { "\u{1b}[1;34m" }
+    else if scope.starts_with("markup.bold") { "\u{1b}[1m" }
+    else if scope.starts_with("markup.italic") { "\u{1b}[3m" }
+    else if scope.starts_with("markup.raw") { "\u{1b}[33m" }
+    else if scope.starts_with("markup.underline") { "\u{1b}[4m" }
+    else if scope.starts_with("invalid") { "\u{1b}[31m" }
+    else { "" }
+}
+
+/// `text`, at most `most` characters of it, with the colors of `inks`; `marks`
+/// are the bytes shown reversed. Controls are shown, never sent.
+pub fn painted(text: str, inks: Vec<Ink>, marks: Vec<u64>, most: u64) -> str {
+    let out: str = ""
+    let now: str = ""
+    let cols: u64 = 0
+    let i: u64 = 0
+    while i < text.len() && cols < most {
+        let j = after(text, i)
+        let want: str = ""
+        for k in inks { if i >= k.lo && i < k.hi { let c = ink_of(k.scope); if !c.is_empty() { want = c } } }
+        for m in marks { if m == i { want.push("\u{1b}[7m") } }
+        if want != now { out.push("\u{1b}[0m"); out.push(want); now = want.clone() }
+        let c = text[i..j].clone()
+        if c == "\t" {
+            let more = 4 - cols % 4
+            for _ in 0..more { if cols < most { out.push(" "); cols += 1 } }
+        } else {
+            out.push(plain(c))
+            cols += 1
+        }
+        i = j
+    }
+    for m in marks { if m >= text.len() && cols < most { out.push("\u{1b}[0m\u{1b}[7m "); now = "x"; break } }
+    if !now.is_empty() { out.push("\u{1b}[0m") }
+    out
+}
+
+/// Where `needle` first stands in `s`.
+pub fn found(s: str, needle: str) -> Option<u64> {
+    let at: Option<u64> = try std.text.find(s, needle)
+    at
+}
+
+/// Where `needle` last stands in `s`.
+pub fn rfound(s: str, needle: str) -> Option<u64> {
+    let at: Option<u64> = try std.text.rfind(s, needle)
+    at
+}

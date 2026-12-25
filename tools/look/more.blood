@@ -1,0 +1,405 @@
+/// Managing files, finding in them, handing lines to the agent, and the pages
+/// about processes, task lists, databases and records.
+namespace look
+
+priv const MOST_FOUND: u64 = 500
+priv const MOST_WALKED: u64 = 20_000
+
+/// What a program prints, run in `dir`. An exit of `also` is not a failure: some
+/// programs say "nothing found" that way.
+priv fn said_by(dir: str, program: str, args: [str], also: u8) -> str needs { Disk } fails { Failed } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.in_dir(mut cmd, dir)
+    cmd.timeout_ns = 60_000_000_000
+    try {
+        let done = std.sys.Process.run_status(cmd)?
+        if done.status is .Code { code } && (code == 0 || code == also) { return done.stdout.clone() }
+        let why = std.text.lines(std.text.trim(done.stderr))
+        fail Failed { why: if why.is_empty() { "$program did not work" } else { why[0].clone() } }
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run $program: ${kind.message()}" }, Failed { why } => fail Failed { why } }
+}
+
+priv fn read_bytes(path: str) -> Vec<u8> needs { Disk } fails { Failed } {
+    let bytes = try { std.sys.Fs.read_regular_bounded(path, MOST_BYTES)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "${std.path.file_name(path) ?? path}: ${kind.message()}" } }
+    let held: Vec<u8> = []
+    for b in bytes.view_of() { held.push(b) }
+    held
+}
+
+priv fn read_string(path: str) -> str needs { Disk } fails { Failed } { std.text.from_utf8_lossy(read_bytes(path)?.view_of()) }
+
+// Files -----------------------------------------------------------------------
+
+/// What Git says of each file and folder of `dir`, by its name there.
+priv fn marks_in(dir: str) -> Vec<(str, str)> needs { Disk } {
+    let out: Vec<(str, str)> = []
+    let prefix = std.text.trim_end(git(dir, ["rev-parse", "--show-prefix"]) ?? return out)
+    let status = git(dir, ["status", "--porcelain", "-z", "--untracked-files=normal", "--", "."]) ?? return out
+    let all = std.text.split(status, "\u{0}")
+    let i: u64 = 0
+    while i < all.len() {
+        let e = all[i].clone()
+        i += 1
+        if e.len() < 4 { continue }
+        if e[0..1] == "R" || e[0..1] == "C" { i += 1 }
+        let path = e[3..e.len()].clone()
+        if !path.starts_with(prefix) { continue }
+        let rest = path[prefix.len()..path.len()].clone()
+        let name = std.text.splitn(rest, "/", 2)[0].clone()
+        let unmerged = match e[0..2] { "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU" => true, _ => false }
+        let mark = if unmerged { "conflicted" } else if e[0..2] == "??" { "new" } else if e[1..2] == " " { "staged" } else { "edited" }
+        out.push((name, mark))
+    }
+    out
+}
+
+/// When a file was made, in seconds; 0 where the system does not say.
+priv fn made_at(path: str) -> i64 needs { Disk } {
+    // GNU `stat`, then BSD's.
+    let gnu = try said_by("/", "stat", ["-c", "%W", path.clone()], 0)
+    let said: str = match gnu {
+        .Ok(t) => t.clone(),
+        .Err(_) => {
+            let bsd = try said_by("/", "stat", ["-f", "%B", path.clone()], 0)
+            match bsd { .Ok(t) => t.clone(), .Err(_) => "" }
+        },
+    }
+    let n: Option<u64> = try std.num.parse_u64(std.text.trim(said).clone())
+    (n ?? 0u64).to_i64()
+}
+
+/// The files of a folder, in the order asked for: by name (0), date modified
+/// (1), size (2), hand (3) or date created (4), dates and sizes with the most
+/// first. `back` turns the order around. Folders stay first.
+pub fn listed(dir: str, hidden: bool, sort: u64, back: bool) -> Vec<Row> needs { Disk } fails { Failed } {
+    let rows = folder(dir, hidden)?
+    if sort == 3 { rows = by_hand(dir, rows.view_of()) }
+    if sort == 1 || sort == 2 || sort == 4 {
+        let keyed: Vec<(i64, Row)> = []
+        for r in rows {
+            let key: i64 = match r.place {
+                .File(p) => if sort == 4 { made_at(p) } else {
+                    let got = try std.sys.Fs.stat(p)
+                    match got { .Ok(s) => if sort == 1 { s.modified.ns } else { s.len.to_i64() }, .Err(_) => 0 }
+                },
+                _ => 9_223_372_036_854_775_807,
+            }
+            keyed.push((key, r.clone()))
+        }
+        keyed.sort_by { a, b => { let (x, _) = a; let (y, _) = b; std.Ord.cmp(y, x) } }
+        rows = []
+        for k in keyed { let (_, r) = k; rows.push(r.clone()) }
+    }
+    if back {
+        let folders: Vec<Row> = []
+        let files: Vec<Row> = []
+        for r in rows { if r.place is .Folder(_) { folders.push(r.clone()) } else { files.push(r.clone()) } }
+        files.reverse()
+        for r in files { folders.push(r.clone()) }
+        rows = move folders
+    }
+    let marks = marks_in(dir)
+    if marks.is_empty() { return rows }
+    for i in 0..rows.len() {
+        let name = match rows[i].place { .File(p) | .Folder(p) => (std.path.file_name(p) ?? "").clone(), _ => "" }
+        for m in marks {
+            let (n, how) = m
+            if n != name { continue }
+            rows[i].text.push("  · $how")
+            rows[i].tone = .Warn
+            break
+        }
+    }
+    rows
+}
+
+/// The files under `dir` whose path holds the letters of `query` in order, the
+/// shortest first.
+pub fn named_like(dir: str, query: str) -> Vec<Row> needs { Disk } {
+    let found: Vec<str> = []
+    let todo: Vec<str> = [""]
+    let seen: u64 = 0
+    let want = std.text.lower(query)
+    while !todo.is_empty() && seen < MOST_WALKED {
+        let at = todo.try_remove(todo.len() - 1) ?? ""
+        let all = try std.sys.Fs.list(std.path.join(dir, at))
+        let .Ok(entries) = all else { continue }
+        for e in entries {
+            if e.name.starts_with(".") || e.name == "node_modules" || e.name == "target" { continue }
+            let rel = if at.is_empty() { e.name.clone() } else { "$at/${e.name}" }
+            seen += 1
+            if e.kind is .Dir { todo.push(rel) } else if in_order(std.text.lower(rel), want) { found.push(rel) }
+        }
+    }
+    found.sort_by { a, b => std.Ord.cmp(a.len(), b.len()) }
+    let out: Vec<Row> = []
+    for i in 0..std.num.min(found.len(), MOST_FOUND) { out.push(Row { text: plain(found[i]), place: .File(std.path.join(dir, found[i])) }) }
+    if out.is_empty() { out.push(Row { text: "No file is named like that", tone: .Quiet }) }
+    out
+}
+
+priv fn in_order(text: str, letters: str) -> bool {
+    let at: u64 = 0
+    for i in 0..text.len() { if at < letters.len() && text.byte(i) == letters.byte(at) { at += 1 } }
+    at == letters.len()
+}
+
+/// Lines under `dir` that match a pattern. `PATTERN -- *.txt` keeps to names
+/// that the last part fits.
+pub fn matching(dir: str, asked: str) -> Vec<Row> needs { Disk } fails { Failed } {
+    let parts = std.text.splitn(asked, " -- ", 2)
+    let args: Vec<str> = ["-rnIE", "--exclude-dir=.git", "--exclude-dir=node_modules", "--exclude-dir=target"]
+    if parts.len() == 2 { args.push("--include=${parts[1]}") }
+    args.push("-e")
+    args.push(parts[0].clone())
+    args.push(".")
+    let out: Vec<Row> = []
+    for l in std.text.lines(said_by(dir, "grep", args, 1)?) {
+        if out.len() >= MOST_FOUND { out.push(Row { text: "… and more", tone: .Quiet }); break }
+        let p = std.text.splitn(l, ":", 3)
+        if p.len() != 3 { continue }
+        let rel = if p[0].starts_with("./") { p[0][2..p[0].len()].clone() } else { p[0].clone() }
+        let line = std.num.parse_u64(p[1]) ?? 0
+        out.push(Row { text: plain("$rel:$line  ${p[2]}"), place: .At { path: std.path.join(dir, rel), line } })
+    }
+    if out.is_empty() { out.push(Row { text: "No line matches", tone: .Quiet }) }
+    out
+}
+
+/// Puts `with`, as it is written, where the pattern matches, in every file that
+/// the page of matches names.
+pub fn replace_in(rows: [Row], pattern: str, with: str) -> Step needs { Disk } fails { Failed } {
+    let files: Vec<str> = []
+    for r in rows {
+        if r.place is .At { path, .. } && (files.is_empty() || files[files.len() - 1] != path) { files.push(path.clone()) }
+    }
+    if files.is_empty() { fail Failed { why: "No line matches" } }
+    let back: Vec<Step> = []
+    for f in files { back.push(.Write { path: f.clone(), bytes: read_bytes(f)? }) }
+    let args: Vec<str> = ["-e", "my ($$p, $$r) = splice(@ARGV, 0, 2); $$^I = q(); while (<>) { s{$$p}{my @g = ($$1, $$2, $$3, $$4, $$5, $$6, $$7, $$8, $$9); (my $$o = $$r) =~ s#\\$$([1-9])#$$g[$$1 - 1] // q()#ge; $$o}ge; print }", pattern.clone(), with.clone()]
+    for f in files { args.push(f.clone()) }
+    let _ = said_by("/", "perl", args, 0)?
+    .Many(back)
+}
+
+/// The same text with the other kind of line ending.
+pub fn other_endings(path: str) -> (Vec<u8>, str) needs { Disk } fails { Failed } {
+    let bytes = read_bytes(path)?
+    let crlf = false
+    for i in 0..bytes.len() { if bytes[i] == 13u8 && i + 1 < bytes.len() && bytes[i + 1] == 10u8 { crlf = true } }
+    let out: Vec<u8> = []
+    for i in 0..bytes.len() {
+        if crlf && bytes[i] == 13u8 && i + 1 < bytes.len() && bytes[i + 1] == 10u8 { continue }
+        if !crlf && bytes[i] == 10u8 { out.push(13u8) }
+        out.push(bytes[i])
+    }
+    (out, if crlf { "Lines now end with LF" } else { "Lines now end with CRLF" })
+}
+
+/// A file in UTF-16 (marked at its start) or Latin-1 as UTF-8.
+pub fn as_utf8(path: str) -> (Vec<u8>, str) needs { Disk } fails { Failed } {
+    let bytes = read_bytes(path)?
+    let out: str = ""
+    let n = bytes.len()
+    if n >= 2 && ((bytes[0] == 0xFFu8 && bytes[1] == 0xFEu8) || (bytes[0] == 0xFEu8 && bytes[1] == 0xFFu8)) {
+        let little = bytes[0] == 0xFFu8
+        let high: u32 = 0u32
+        let i: u64 = 2
+        while i + 1 < n {
+            let a: u32 = bytes[i].to_u32()
+            let b: u32 = bytes[i + 1].to_u32()
+            let unit: u32 = if little { b * 256u32 + a } else { a * 256u32 + b }
+            i += 2
+            if unit >= 0xD800u32 && unit < 0xDC00u32 { high = unit; continue }
+            let code: u32 = if unit >= 0xDC00u32 && unit < 0xE000u32 { 0x10000u32 + (high - 0xD800u32) * 1024u32 + (unit - 0xDC00u32) } else { unit }
+            out.push(std.text.from_scalar(code))
+        }
+        return (std.bytes.of_str(out), "Now UTF-8, from UTF-16")
+    }
+    if std.text.from_utf8_lossy(bytes.view_of()).len() == bytes.len() { fail Failed { why: "It is UTF-8 already" } }
+    for b in bytes.view_of() { out.push(std.text.from_scalar(b.to_u32())) }
+    (std.bytes.of_str(out), "Now UTF-8, from Latin-1")
+}
+
+// The agent -------------------------------------------------------------------
+
+/// Which line of the new file each line of a diff is, or 0.
+pub fn new_lines(diff: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at: u64 = 0
+    for l in std.text.lines(diff) {
+        if l.starts_with("@@") {
+            let parts = std.text.split(l, " +")
+            if parts.len() >= 2 {
+                let n = std.text.split(std.text.splitn(parts[1], " ", 2)[0], ",")[0].clone()
+                at = std.num.parse_u64(n) ?? 0
+            }
+            out.push(0)
+            continue
+        }
+        if at == 0 || l.starts_with("+++") || l.starts_with("---") { out.push(0); continue }
+        if l.starts_with("-") { out.push(at); continue }
+        out.push(at)
+        at += 1
+    }
+    out
+}
+
+/// Puts text in the agent's prompt, through the terminal that shows this.
+priv fn hand_over(text: str) -> str needs { Disk } fails { Failed } {
+    let bterm = std.sys.Env.var("HSM_BTERM") ?? fail Failed { why: "This works inside Blood Terminal" }
+    let _ = said_by("/", bterm, ["ctl", "to-agent", text.clone()], 0)?
+    "Sent to the agent's prompt"
+}
+
+/// Types `path`, quoted for a shell, into the pane that asked for one.
+pub fn give_path(path: str) -> str needs { Disk } fails { Failed } {
+    let bterm = std.sys.Env.var("HSM_BTERM") ?? fail Failed { why: "This works inside Blood Terminal" }
+    let pane = std.sys.Env.var("HSM_PANE") ?? fail Failed { why: "No pane asked for a path" }
+    let _ = said_by("/", bterm, ["ctl", "type", pane, "'${path.replace("'", "'\\''")}' "], 0)?
+    path.clone()
+}
+
+/// The marked lines of the shown file or diff, with where they are and the
+/// person's note.
+pub fn quoted_lines(s: State, path: str, note: str) -> str {
+    let (from, to, body) = picked_lines(s)
+    let span = if to > from { "$from-$to" } else { "$from" }
+    let note_line = if note.is_empty() { "" } else { "$note\n" }
+    "$path:$span\n```\n$body```\n$note_line"
+}
+
+/// The marked lines, or the chosen one: the numbers of the first and last, and
+/// their text.
+pub fn picked_lines(s: State) -> (u64, u64, str) {
+    let last = s.pages.len() - 1
+    let picked: Vec<u64> = []
+    for i in 0..s.pages[last].rows.len() { if s.pages[last].rows[i].marked { picked.push(i) } }
+    if picked.is_empty() { picked.push(s.pages[last].at) }
+    let numbers: Vec<u64> = []
+    if s.pages[last].place is .Diff { .. } || s.pages[last].place is .Range { .. } || s.pages[last].place is .PrDiff(_) {
+        let text = ""
+        for r in s.pages[last].rows { text.push("${r.text}\n") }
+        numbers = new_lines(text)
+    } else {
+        for i in 0..s.pages[last].rows.len() { numbers.push(i + 1) }
+    }
+    // The lines of a file are shown after their numbers.
+    let skip = if s.pages[last].place is .File(_) { "${s.pages[last].rows.len()}".len() + 2 } else { 0 }
+    let body = ""
+    for i in picked {
+        if i >= s.pages[last].rows.len() { continue }
+        let t = s.pages[last].rows[i].text.clone()
+        body.push("${if t.len() >= skip { t[skip..t.len()].clone() } else { "" }}\n")
+    }
+    let from = if picked[0] < numbers.len() { numbers[picked[0]] } else { 0 }
+    let to = if picked[picked.len() - 1] < numbers.len() { numbers[picked[picked.len() - 1]] } else { 0 }
+    (from, to, body)
+}
+
+// Processes -------------------------------------------------------------------
+
+/// Every process, the busiest first.
+pub fn processes() -> Vec<Row> needs { Disk } fails { Failed } {
+    let all: Vec<(u64, Row)> = []
+    for l in std.text.lines(said_by("/", "ps", ["-A", "-o", "pid=,pcpu=,rss=,command="], 0)?) {
+        let w = std.text.split_whitespace(l)
+        if w.len() < 4 { continue }
+        let pid = std.num.parse_u64(w[0]) ?? continue
+        let busy = std.text.split(w[1], ".")
+        let tenths = (std.num.parse_u64(busy[0]) ?? 0) * 10 + if busy.len() > 1 { std.num.parse_u64(busy[1]) ?? 0 } else { 0 }
+        let command = w[3].clone()
+        for i in 4..w.len() { command.push(" "); command.push(w[i]) }
+        all.push((tenths, Row { text: plain("$pid  ${w[1]}%  ${(std.num.parse_u64(w[2]) ?? 0) / 1024} MB  $command"), place: .Proc(pid) }))
+    }
+    all.sort_by { a, b => { let (x, _) = a; let (y, _) = b; std.Ord.cmp(y, x) } }
+    let out: Vec<Row> = []
+    for p in all { let (_, r) = p; out.push(r.clone()) }
+    out
+}
+
+// Task lists ------------------------------------------------------------------
+
+/// The cards of a Markdown task list, under their headings.
+pub fn board(path: str) -> Vec<Row> needs { Disk } fails { Failed } {
+    let lines = std.text.lines(board_text(path)?)
+    let out: Vec<Row> = []
+    for i in 0..lines.len() {
+        let l = std.text.trim(lines[i])
+        if l.starts_with("#") { out.push(Row { text: plain(l), tone: .Strong, place: .At { path: path.clone(), line: i + 1 } }) }
+        else if l.starts_with("- [ ] ") { out.push(Row { text: plain("  ☐ ${l[6..l.len()]}"), place: .At { path: path.clone(), line: i + 1 } }) }
+        else if l.starts_with("- [x] ") || l.starts_with("- [X] ") { out.push(Row { text: plain("  ☑ ${l[6..l.len()]}"), tone: .Quiet, place: .At { path: path.clone(), line: i + 1 } }) }
+    }
+    if out.is_empty() { out.push(Row { text: "No cards yet; a adds one", tone: .Quiet }) }
+    out
+}
+
+/// A task list's text; empty while the file is not there.
+priv fn board_text(path: str) -> str needs { Disk } fails { Failed } {
+    if !(std.sys.Fs.exists(path) ?? true) { return "" }
+    read_string(path)?
+}
+
+/// The list with the card on `line` done or not done, or with a new card under
+/// the heading or card there.
+pub fn edited_board(path: str, line: u64, add: str) -> Vec<u8> needs { Disk } fails { Failed } {
+    let text = board_text(path)?
+    let lines = std.text.split(text, "\n")
+    let out: str = ""
+    for i in 0..lines.len() {
+        let l = lines[i].clone()
+        if add.is_empty() && i + 1 == line {
+            l = if l.contains("- [ ] ") { std.text.replace(l, "- [ ] ", "- [x] ") } else { std.text.replace(std.text.replace(l, "- [x] ", "- [ ] "), "- [X] ", "- [ ] ") }
+        }
+        out.push(l)
+        if i + 1 < lines.len() { out.push("\n") }
+        if !add.is_empty() && i + 1 == line {
+            if i + 1 >= lines.len() { out.push("\n") }
+            out.push("- [ ] $add\n")
+        }
+    }
+    if !add.is_empty() && line == 0 {
+        if !out.is_empty() && !out.ends_with("\n") { out.push("\n") }
+        out.push("- [ ] $add\n")
+    }
+    std.bytes.of_str(out)
+}
+
+// Databases and records -------------------------------------------------------
+
+pub fn tables(db: str) -> Vec<Row> needs { Disk } fails { Failed } {
+    let out: Vec<Row> = []
+    for name in std.text.lines(said_by("/", "sqlite3", ["-readonly", db.clone(), "select name from sqlite_master where type in ('table','view') order by name"], 0)?) {
+        out.push(Row { text: plain(name), place: .Table { db: db.clone(), name: name.clone() } })
+    }
+    if out.is_empty() { out.push(Row { text: "No tables", tone: .Quiet }) }
+    out
+}
+
+pub fn answer(db: str, sql: str) -> Vec<Row> needs { Disk } fails { Failed } {
+    let out: Vec<Row> = []
+    for l in std.text.lines(said_by("/", "sqlite3", ["-header", "-column", db.clone(), sql.clone()], 0)?) { out.push(Row { text: plain(l) }) }
+    if out.is_empty() { out.push(Row { text: "Done; nothing to show", tone: .Quiet }) }
+    out
+}
+
+/// One row for each record of a file that holds one a line.
+pub fn records(path: str) -> Vec<Row> needs { Disk } fails { Failed } {
+    let lines = std.text.lines(read_string(path)?)
+    let out: Vec<Row> = []
+    for i in 0..std.num.min(lines.len(), MOST_ROWS) { out.push(Row { text: plain("${i + 1}  ${lines[i]}"), place: .At { path: path.clone(), line: i + 1 } }) }
+    out
+}
+
+/// What `jq` makes of a file, or of one line of it.
+pub fn queried(path: str, filter: str, line: u64) -> Vec<Row> needs { Disk } fails { Failed } {
+    let printed = if line == 0 { said_by("/", "jq", ["-c", filter.clone(), path.clone()], 0)? } else {
+        let lines = std.text.lines(read_string(path)?)
+        if line > lines.len() { fail Failed { why: "that line is gone" } }
+        said_by("/", "jq", ["-n", "--argjson", "it", lines[line - 1].clone(), "$$it"], 0)?
+    }
+    let out: Vec<Row> = []
+    for l in std.text.lines(printed) { out.push(Row { text: plain(l) }) }
+    out
+}

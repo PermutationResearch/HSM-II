@@ -1,0 +1,377 @@
+/// The kept programs in a web browser, on this machine or another: what each
+/// shows, and typing into it. Questions and answers are sealed with AES-256-GCM
+/// under a key that is only in the part of the address after `#`, which a
+/// browser does not send. The page itself comes unsealed, so someone who can
+/// change the traffic, not just read it, can change the page.
+namespace keep
+
+priv const PAGE: str = r##"<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kept programs</title>
+<style>body{margin:0;font:14px system-ui;background:#111;color:#ddd}nav{display:flex;gap:4px;flex-wrap:wrap;padding:6px}
+button{background:#2a2a2a;color:inherit;border:0;border-radius:6px;padding:6px 10px}button.on{background:#555}
+pre{margin:0;padding:6px;overflow:auto;font:12px/1.25 ui-monospace,monospace;min-height:1.25em}textarea{width:100%;box-sizing:border-box;background:#1b1b1b;color:inherit;border:0;padding:8px}</style>
+<nav id="list"></nav><nav id="clips"></nav><pre id="screen"></pre><textarea id="keys" rows="1" autocapitalize="off" autocorrect="off" placeholder="Type here"></textarea><nav id="more"></nav>
+<script>
+const list = document.getElementById("list"), screen = document.getElementById("screen"), keys = document.getElementById("keys");
+const clips = document.getElementById("clips");
+let on = null, playing = null;
+// AES-256-GCM, written out: browsers give theirs only to https pages.
+const S = new Uint8Array(256);
+for (let p = 1, q = 1;;) {
+  p = (p ^ (p << 1) ^ (p & 128 ? 27 : 0)) & 255;
+  q ^= q << 1; q ^= q << 2; q ^= q << 4; q &= 255; if (q & 128) q ^= 9;
+  S[p] = q ^ (q << 1 | q >> 7) ^ (q << 2 | q >> 6) ^ (q << 3 | q >> 5) ^ (q << 4 | q >> 4) ^ 99;
+  if (p === 1) break;
+}
+S[0] = 99;
+const xt = (a) => (a << 1 ^ (a & 128 ? 27 : 0)) & 255;
+function expand(key) {
+  const w = new Uint8Array(240); w.set(key);
+  for (let i = 32, rc = 1; i < 240; i += 4) {
+    let t = [w[i - 4], w[i - 3], w[i - 2], w[i - 1]];
+    if (i % 32 === 0) { t = [S[t[1]] ^ rc, S[t[2]], S[t[3]], S[t[0]]]; rc = xt(rc); }
+    else if (i % 32 === 16) t = t.map((x) => S[x]);
+    for (let j = 0; j < 4; j++) w[i + j] = w[i - 32 + j] ^ t[j];
+  }
+  return w;
+}
+function block(w, input) {
+  let s = input.map((x, i) => x ^ w[i]);
+  for (let r = 1; r <= 14; r++) {
+    const t = new Uint8Array(16);
+    for (let i = 0; i < 16; i++) t[i] = S[s[(i + (i % 4) * 4) % 16]];
+    if (r < 14) for (let c = 0; c < 16; c += 4) {
+      const a = t[c], b = t[c + 1], e = t[c + 2], d = t[c + 3], x = a ^ b ^ e ^ d;
+      t[c] ^= x ^ xt(a ^ b); t[c + 1] ^= x ^ xt(b ^ e); t[c + 2] ^= x ^ xt(e ^ d); t[c + 3] ^= x ^ xt(d ^ a);
+    }
+    s = t.map((v, i) => v ^ w[r * 16 + i]);
+  }
+  return s;
+}
+const big = (bytes) => bytes.reduce((n, x) => n << 8n | BigInt(x), 0n);
+function times(x, h) {
+  let z = 0n;
+  for (let i = 127n; i >= 0n; i--) { if (x >> i & 1n) z ^= h; h = h & 1n ? h >> 1n ^ 0xe1n << 120n : h >> 1n; }
+  return z;
+}
+function tag(w, iv, aad, data) {
+  const h = big(block(w, new Uint8Array(16))), first = new Uint8Array(16);
+  first.set(iv); first[15] = 1;
+  let y = 0n;
+  for (const d of [aad, data]) for (let i = 0; i < d.length; i += 16) { const b = new Uint8Array(16); b.set(d.subarray(i, i + 16)); y = times(y ^ big(b), h); }
+  y = times(y ^ (BigInt(aad.length * 8) << 64n | BigInt(data.length * 8)), h) ^ big(block(w, first));
+  return Uint8Array.from({ length: 16 }, (_, i) => Number(y >> BigInt(8 * (15 - i)) & 255n));
+}
+function crypt(w, iv, data) {
+  const out = new Uint8Array(data.length), count = new Uint8Array(16);
+  count.set(iv);
+  for (let i = 0; i < data.length; i += 16) {
+    new DataView(count.buffer).setUint32(12, i / 16 + 2);
+    const k = block(w, count);
+    for (let j = i; j < Math.min(i + 16, data.length); j++) out[j] = data[j] ^ k[j - i];
+  }
+  return out;
+}
+const bytes = (text) => new TextEncoder().encode(text);
+const b64 = (data) => btoa(Array.from(data, (x) => String.fromCharCode(x)).join(""));
+const unb64 = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+// A link may name a clip after the key: #KEY:NAME.cast
+const [hex, linked] = location.hash.slice(1).split(":");
+const key = /^[0-9a-f]{64}$/.test(hex) ? expand(Uint8Array.from(hex.match(/../g), (x) => parseInt(x, 16))) : null;
+async function ask(op, name = "", data = "") {
+  if (!key) return null;
+  const iv = crypto.getRandomValues(new Uint8Array(12)), plain = bytes(JSON.stringify({ op, name, data, at: Date.now() }));
+  const sealed = crypt(key, iv, plain);
+  const body = new Uint8Array([...iv, ...sealed, ...tag(key, iv, bytes("keep-ask"), sealed)]);
+  const r = await fetch("/call", { method: "POST", body: b64(body) });
+  if (!r.ok) return null;
+  const got = unb64(await r.text()), at = got.slice(0, 12), ct = got.slice(12, -16), aad = bytes("keep-answer " + b64(iv));
+  if (tag(key, at, aad, ct).join() !== got.slice(-16).join()) return null;
+  return JSON.parse(new TextDecoder().decode(crypt(key, at, ct)));
+}
+const base = ["#000", "#cd3131", "#0dbc79", "#e5e510", "#2472c8", "#bc3fbc", "#11a8cd", "#e5e5e5", "#666", "#f14c4c", "#23d18b", "#f5f543", "#3b8eea", "#d670d6", "#29b8db", "#fff"];
+function color(n) {
+  if (n < 16) return base[n];
+  if (n > 231) return `rgb(${8 + (n - 232) * 10},${8 + (n - 232) * 10},${8 + (n - 232) * 10})`;
+  const level = [0, 95, 135, 175, 215, 255], m = n - 16;
+  return `rgb(${level[m / 36 | 0]},${level[(m / 6 | 0) % 6]},${level[m % 6]})`;
+}
+// What the terminal would draw: the text, its colours and where it goes.
+function paint(vt) {
+  const rows = [];
+  let r = 0, c = 0, look = {};
+  for (const [part, args, verb] of vt.matchAll(/\x1b\[([0-9;:?<=>]*)[ -\/]*([@-~])|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[ -\/]*.|[\x00-\x1f]|[^\x00-\x1f]+/g)) {
+    if (verb === "m") {
+      const n = args.split(/[;:]/).map(Number);
+      for (let i = 0; i < n.length; i++) {
+        const v = n[i];
+        if (v === 0) look = {};
+        else if (v === 1) look.bold = true;
+        else if (v === 7) look.turned = true;
+        else if (v === 27) look.turned = false;
+        else if (v === 22) look.bold = false;
+        else if (v >= 30 && v <= 37) look.fg = color(v - 30);
+        else if (v >= 90 && v <= 97) look.fg = color(v - 82);
+        else if (v >= 40 && v <= 47) look.bg = color(v - 40);
+        else if (v >= 100 && v <= 107) look.bg = color(v - 92);
+        else if (v === 39) delete look.fg;
+        else if (v === 49) delete look.bg;
+        else if (v === 38 || v === 48) {
+          const to = v === 38 ? "fg" : "bg";
+          if (n[i + 1] === 5) { look[to] = color(n[i + 2]); i += 2; }
+          else if (n[i + 1] === 2) { look[to] = `rgb(${n[i + 2]},${n[i + 3]},${n[i + 4]})`; i += 4; }
+        }
+      }
+    } else if (verb) {
+      const [a, b] = args.split(";").map(Number);
+      if (verb === "H" || verb === "f") { r = (a || 1) - 1; c = (b || 1) - 1; }
+      else if (verb === "C") c += a || 1;
+      else if (verb === "G") c = (a || 1) - 1;
+      else if (verb === "B") r += a || 1;
+      else if (verb === "J" && a === 2) rows.length = 0;
+      else if (verb === "K" && rows[r]) rows[r].length = Math.min(rows[r].length, c);
+    } else if (part === "\n") { r += 1; c = 0; }
+    else if (part === "\r") c = 0;
+    else if (part[0] >= " ") {
+      const fg = look.turned ? look.bg || "#111" : look.fg, bg = look.turned ? look.fg || "#ddd" : look.bg;
+      const css = (fg ? `color:${fg};` : "") + (bg ? `background:${bg};` : "") + (look.bold ? "font-weight:bold;" : "");
+      for (const ch of part) (rows[r] ||= [])[c++] = [ch, css];
+    }
+  }
+  const out = [];
+  for (let i = 0; i < rows.length; i++) {
+    if (i) out.push(["\n", ""]);
+    for (let j = 0; j < (rows[i] || []).length; j++) {
+      const [ch, css] = rows[i][j] || [" ", ""], last = out[out.length - 1];
+      if (last && last[1] === css) last[0] += ch; else out.push([ch, css]);
+    }
+  }
+  return out.map(([text, css]) => { const span = document.createElement("span"); span.textContent = text; span.style.cssText = css; return span; });
+}
+async function play(name) {
+  const got = await ask("clip", name);
+  if (!got || !got.ok) return;
+  const events = got.text.split("\n").slice(1).filter((l) => l).map((l) => JSON.parse(l));
+  playing = { name, events, since: Date.now() };
+}
+// What the clip had printed by now; its last moment stays on screen.
+function frame() {
+  const t = (Date.now() - playing.since) / 1000;
+  screen.replaceChildren(...paint(playing.events.filter((e) => e[0] <= t).map((e) => e[2]).join("")));
+}
+const press = (k) => on && ask("press", on, k).then(draw);
+const type = (t) => on && t && ask("type", on, t).then(draw);
+async function draw() {
+  const r = await ask("sessions");
+  if (!r || !r.ok) { screen.textContent = "This address has no key, or an old one."; return; }
+  const all = JSON.parse(r.text);
+  if (!all.some((s) => s.name === on)) on = all[0] && all[0].name;
+  // The phone app is told how each stands, to notify of it.
+  if (globalThis.HsmApp) HsmApp.sessions(all.map((s) => s.name + "\t" + (s.state || "")).join("\n"));
+  list.replaceChildren(...all.map((s) => { const b = document.createElement("button"); b.textContent = s.name + (s.state ? " · " + s.state : ""); b.className = s.name === on ? "on" : ""; b.onclick = () => { on = s.name; playing = null; draw(); }; return b; }));
+  const kept = await ask("clips");
+  if (kept && kept.ok) clips.replaceChildren(...JSON.parse(kept.text).map((name) => { const b = document.createElement("button"); b.textContent = "▶ " + name; b.className = playing && playing.name === name ? "on" : ""; b.onclick = () => play(name); return b; }));
+  if (playing) return frame();
+  const shown = on ? await ask("screen", on) : { text: "Nothing is kept." };
+  if (shown) screen.replaceChildren(...paint(shown.text));
+}
+const named = { Enter: "enter", Tab: "tab", Escape: "esc", ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", Backspace: "backspace", PageUp: "page-up", PageDown: "page-down" };
+keys.addEventListener("keydown", (e) => {
+  if (e.ctrlKey && e.key.length === 1) { e.preventDefault(); press("ctrl-" + e.key.toLowerCase()); }
+  else if (named[e.key]) { e.preventDefault(); type(keys.value); keys.value = ""; press(named[e.key]); }
+});
+keys.addEventListener("input", () => { type(keys.value); keys.value = ""; });
+for (const k of ["enter", "esc", "tab", "up", "down", "ctrl-c"]) { const b = document.createElement("button"); b.textContent = k; b.onclick = () => press(k); document.getElementById("more").append(b); }
+// The phone app: text shared to it is typed, and the screen can be shared out.
+globalThis.hsmShared = (t) => draw().then(() => type(t));
+if (globalThis.HsmApp) { const b = document.createElement("button"); b.textContent = "share"; b.onclick = () => HsmApp.share(screen.textContent); document.getElementById("more").append(b); }
+(linked ? play(linked) : Promise.resolve()).then(draw); setInterval(draw, 700);
+</script>
+"##
+
+/// What the whole of a request may be.
+priv const MOST_REQUEST: u64 = 65536u64
+
+priv struct Request { method: str = "", path: str = "", body: str = "" }
+
+priv fn place_of(text: str, part: str) -> Option<u64> {
+    let at: Option<u64> = try std.text.find(text, part)
+    at
+}
+
+/// The request in `text`, once all of it is there.
+priv fn request(text: str) -> Option<Request> {
+    let head = place_of(text, "\r\n\r\n") ?? return .None
+    let lines = std.text.split(text[0..head].clone(), "\r\n")
+    let first = std.text.split(lines[0], " ")
+    if first.len() < 2 { return .None }
+    let out = Request { method: first[0].clone(), path: first[1].clone() }
+    let length: u64 = 0
+    for i in 1..lines.len() {
+        let at = place_of(lines[i], ":") ?? continue
+        if std.text.lower(lines[i][0..at].clone()) == "content-length" { length = std.num.parse_u64(std.text.trim(lines[i][at + 1..lines[i].len()])) ?? 0 }
+    }
+    if text.len() < head + 4 + length { return .None }
+    out.body = text[head + 4..head + 4 + length].clone()
+    .Some(out)
+}
+
+/// How far a browser's clock may be off, and how long a question is remembered
+/// so that it is not answered twice.
+priv const LATE_MS: u64 = 120000u64
+
+@derive(std.Json)
+priv struct Question { op: str, name: str, data: str, at: u64 }
+@derive(std.Json)
+priv struct Reply { ok: bool, text: str }
+
+priv fn done_of(q: Question) -> Result<str, Failed> needs { Visit } {
+    let done: Result<str, Failed> = try {
+    match q.op {
+        "sessions" => std.json.encode(all()),
+        "clips" => std.json.encode(clips()),
+        "clip" => clip_text(q.name) ?? fail Failed { why: "there is no clip ${q.name}" },
+        "screen" => {
+            let styled: [u8; 1] = [2u8]
+            let text = utf8(ask_one(q.name, SHOW, styled[0..1], SCREEN)?.view_of()) ?? ""
+            std.text.trim_end(text).clone()
+        },
+        "type" => { let _ = ask_one(q.name, TYPE, std.bytes.of_str(q.data).view_of(), HEARD)?; "" },
+        "press" => {
+            if key_bytes(q.data, false).is_empty() { fail Failed { why: "there is no key ${q.data}" } }
+            let _ = ask_one(q.name, PRESS, std.bytes.of_str(q.data).view_of(), HEARD)?
+            ""
+        },
+        _ => fail Failed { why: "there is nothing there" },
+    }
+    }
+    done
+}
+
+/// The sealed answer to a sealed question, or nothing: another key, too late,
+/// or asked before.
+priv fn sealed_answer(body: str, key: [u8], mut asked: Vec<(u64, str)>) -> Option<str> needs { Visit, std.sys.Random } {
+    let got = try std.enc.base64_decode_vec(std.bytes.of_str(body).view_of(), .Standard)
+    let .Ok(sealed) = got else { return .None }
+    if sealed.len() < 28u64 { return .None }
+    let plain = std.bytes.Bytes.new()
+    let opened = try std.crypto.aes_gcm_open(key, sealed[0u64..12u64], std.bytes.of_str("keep-ask").view_of(), sealed[12u64..sealed.len()], mut plain)
+    if opened is .Err(_) { return .None }
+    let read = try std.json.decode<Question>(std.text.from_utf8_lossy(plain.view_of()))
+    let .Ok(q) = read else { return .None }
+    let now = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+    let id = std.enc.base64_str(sealed[0u64..12u64], .Standard)
+    if q.at + LATE_MS < now || q.at > now + LATE_MS { return .None }
+    for i in 0u64..asked.len() { if asked[i].1 == id { return .None } }
+    while !asked.is_empty() && asked[0u64].0 + LATE_MS * 2u64 < now { let _ = asked.try_remove(0u64) }
+    asked.push((now, id.clone()))
+    let reply = match done_of(q) { .Ok(text) => Reply { ok: true, text: text.clone() }, .Err(e) => Reply { ok: false, text: e.why.clone() } }
+    let made = try std.sys.Random.bytes(12)
+    let .Ok(iv) = made else { return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(iv.view_of())
+    let shut = std.bytes.Bytes.new()
+    let aad = "keep-answer $id"
+    if (try std.crypto.aes_gcm_seal(key, iv.view_of(), std.bytes.of_str(aad).view_of(), std.bytes.of_str(std.json.encode(reply)).view_of(), mut shut)) is .Err(_) { return .None }
+    out.push_bytes(shut.view_of())
+    .Some(std.enc.base64_str(out.view_of(), .Standard))
+}
+
+/// The status, type and body that answer `r`.
+priv fn answer(r: view Request, key: [u8], mut asked: Vec<(u64, str)>) -> (str, str, str) needs { Visit, std.sys.Random } {
+    if r.method == "GET" && r.path == "/" { return ("200 OK", "text/html; charset=utf-8", PAGE) }
+    if r.method == "POST" && r.path == "/call" {
+        if sealed_answer(r.body, key, mut asked) is .Some(sealed) { return ("200 OK", "text/plain", sealed) }
+    }
+    ("401 Unauthorized", "text/plain", "no key")
+}
+
+priv fn wait_on(line: i32, on: bool) needs { std.sys.Net } {
+    let fd: std.os.Fd = std.os.from_raw(line)
+    let _ = try std.sys.Net.set_nonblocking(fd, !on)
+    let _ = std.os.into_raw(move fd)
+}
+
+priv fn serve_one(line: i32, key: [u8], mut answered: Vec<(u64, str)>) needs { Visit, std.sys.Random } {
+    wait_on(line, false)
+    let got = std.bytes.Bytes.with_capacity(MOST_REQUEST)
+    let until = std.sys.Clock.wall().ns + 3_000_000_000
+    let asked: Option<Request> = .None
+    while asked is .None && got.len() < MOST_REQUEST && std.sys.Clock.wall().ns < until {
+        let fd: std.os.Fd = std.os.from_raw(line)
+        let more = try std.sys.Net.recv_upto(fd, mut got, MOST_REQUEST - got.len())
+        let _ = std.os.into_raw(move fd)
+        match more {
+            .Ok(n) => { if n == 0 { break } },
+            .Err(_) => std.sys.Clock.sleep(std.time.millis(5)),
+        }
+        asked = request(std.text.from_utf8_lossy(got.view_of()))
+    }
+    let .Some(r) = asked else { return }
+    let (status, kind, body) = answer(r, key, mut answered)
+    let reply = "HTTP/1.1 $status\r\ncontent-type: $kind\r\ncontent-length: ${body.len()}\r\ncache-control: no-store\r\nreferrer-policy: no-referrer\r\nconnection: close\r\n\r\n$body"
+    wait_on(line, true)
+    let fd: std.os.Fd = std.os.from_raw(line)
+    let _ = try std.sys.Net.send(fd, std.bytes.of_str(reply).view_of())
+    let _ = std.os.into_raw(move fd)
+}
+
+/// The key of this machine, made once and kept from others.
+priv fn serve_key() -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { Failed, std.sys.IoError } {
+    let file = std.path.join(home(), "serve.key")
+    let had = std.sys.Fs.read_text(file) ?? ""
+    let kept = try std.enc.base64_decode_vec(std.bytes.of_str(std.text.trim(had)).view_of(), .Standard)
+    if kept is .Ok(k) && k.len() == 32u64 { return k }
+    let made = try std.sys.Random.bytes(32)
+    let .Ok(bytes) = made else { fail Failed { why: "no random numbers" } }
+    // The folder, which also holds the sockets, is for this person alone.
+    std.sys.Fs.make_dir_all(std.path.parent(home()) ?? home())?
+    if !(std.sys.Fs.exists(home())?) { std.sys.Fs.create_dir_mode(home(), 448u32)? }
+    std.sys.Fs.write(file, std.bytes.of_str(std.enc.base64_str(bytes.view_of(), .Standard)))?
+    bytes
+}
+
+priv fn address(listen: str) -> Option<std.sys.SocketAddr> {
+    let parts = std.text.split(listen, ":")
+    if parts.len() != 2 { return .None }
+    let ip = try std.sys.Ipv4Addr.parse(parts[0])
+    let .Ok(ip) = ip else { return .None }
+    let port = std.num.parse_u64(parts[1]) ?? return .None
+    if port > 65535 { return .None }
+    .Some(std.sys.SocketAddr.v4(ip, port.to_u16()))
+}
+
+/// `keep serve [--listen ADDRESS:PORT]`: answers until it is ended. Without
+/// `--listen` only this machine reaches it.
+pub fn web_serve(listen: str) needs { Visit, std.sys.Stdio, std.sys.Random } fails { Failed, std.sys.IoError } {
+    let addr = address(listen) ?? fail Failed { why: "--listen ADDRESS:PORT, such as 0.0.0.0:8477" }
+    let key = serve_key()?
+    let door = std.sys.Net.listen(addr, std.sys.ListenOptions {})?
+    // The door is held to the end, so nothing below may fail out of here.
+    let bound = try std.sys.Net.local_port(door)
+    let port: u16 = match bound { .Ok(p) => p, .Err(_) => 0u16 }
+    // For another machine, say the address it would use.
+    let host = if listen.starts_with("0.0.0.0:") {
+        let mine = try std.sys.Net.local_addrs()
+        let out = "127.0.0.1"
+        if mine is .Ok(all) { for a in all { let t = "$a"; if !t.starts_with("127.") { out = t.clone(); break } } }
+        out.clone()
+    } else { listen[0..place_of(listen, ":") ?? listen.len()].clone() }
+    let url = "http://$host:$port/#${std.enc.hex_str(key.view_of())}"
+    let _ = try std.sys.Stdio.write_out("$url\n")
+    if std.sys.Stdio.is_tty(1) && qr_text(url) is .Some(code) { let _ = try std.sys.Stdio.write_out(code) }
+    if !listen.starts_with("127.") { let _ = try std.sys.Stdio.write_out("What is shown and typed is sealed with the key above; the page itself is not, so use it on a network you trust.\n") }
+    let asked: Vec<(u64, str)> = []
+    while true {
+        let came = try std.sys.Net.accept(door)
+        match move came {
+            .Ok(line) => {
+                let raw = std.os.into_raw(move line)
+                serve_one(raw, key.view_of(), mut asked)
+                let _ = try std.sys.Net.close(std.os.from_raw(raw))
+            },
+            .Err(_) => std.sys.Clock.sleep(std.time.millis(100)),
+        }
+    }
+    let _ = try std.sys.Net.close(move door)
+}

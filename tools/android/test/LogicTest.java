@@ -1,0 +1,39 @@
+import ca.hsm.bterm.Logic;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+public final class LogicTest {
+    private static int checked = 0;
+
+    private static void is(Object got, Object want) {
+        checked++;
+        if (got == null ? want != null : !got.equals(want)) throw new AssertionError("got " + got + ", want " + want);
+    }
+
+    public static void main(String[] args) {
+        String key = "ab".repeat(32);
+        String address = "http://10.0.0.5:8477/#" + key;
+        is(Logic.address(address), address);
+        is(Logic.address("Open this: http://10.0.0.5:8477#" + key + " now"), address);
+        is(Logic.address("http://10.0.0.5:8477/#" + key.substring(1)), null);
+        is(Logic.address("http://10.0.0.5:8477/#" + key + "a"), null);
+        is(Logic.address("file:///x#" + key), null);
+        is(Logic.address(null), null);
+
+        is(Logic.ofMachine("http://10.0.0.5:8477/#x", address), true);
+        is(Logic.ofMachine("http://10.0.0.5:84770/", address), false);
+        is(Logic.ofMachine("http://evil.example/?http://10.0.0.5:8477/", address), false);
+
+        Map<String, String> seen = new HashMap<>();
+        is(Logic.news(seen, "a\tdone\nb\tblocked\nc\t"), List.of("b needs you"));
+        is(Logic.news(seen, "a\tdone\nb\tblocked\nc\tworking"), List.of());
+        is(Logic.news(seen, "a\tworking\nb\tblocked\nc\terror"), List.of("c stopped"));
+        is(Logic.news(seen, "a\tdone\nb\tworking\nc\terror"), List.of("a is done"));
+        is(Logic.news(seen, "a\tdone\nb\tblocked\nc\terror"), List.of("b needs you"));
+
+        is(Logic.typed("rm -rf x\nyes\r\u001b[A"), "rm -rf x yes [A");
+        is(Logic.typed(null), "");
+        System.out.println("ok " + checked + " checks");
+    }
+}

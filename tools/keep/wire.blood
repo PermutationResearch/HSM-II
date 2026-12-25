@@ -6,7 +6,7 @@ pub struct Failed { pub why: str }
 
 /// What a visitor needs, such as the terminal that asks what is kept.
 pub bundle Visit = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.os.Libc }
-pub bundle Keep = { std.os.KqueueSys, std.os.EpollSys, std.sys.ProcSys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.os.Libc }
+pub bundle Keep = { std.os.KqueueSys, std.os.EpollSys, std.sys.ProcSys, std.sys.FsSys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.os.Libc }
 
 // To the keeper.
 priv const ATTACH: u8 = 97u8 // a: four bytes, rows and columns
@@ -15,10 +15,11 @@ priv const INPUT: u8 = 105u8 // i
 priv const ASK: u8 = 113u8 // q: answered with ABOUT
 priv const FINISH: u8 = 107u8 // k: end the program
 priv const START: u8 = 98u8 // b: as ATTACH, to start the program with no window
-priv const SHOW: u8 = 118u8 // v: one byte, 1 for the lines above too; answered with SCREEN
+priv const SHOW: u8 = 118u8 // v: one byte, 1 for the lines above too, 2 for colours; answered with SCREEN
 priv const TYPE: u8 = 119u8 // w: bytes as if typed, by someone who shows nothing
 priv const PRESS: u8 = 112u8 // p: the name of a key, the same
 priv const WATCH: u8 = 101u8 // e: stay to hear ENDED
+priv const RECORD: u8 = 114u8 // r: one byte, 1 to record and 0 to stop; answered with SCREEN, the clip's file
 // From the keeper.
 priv const OUTPUT: u8 = 111u8 // o
 priv const ENDED: u8 = 120u8 // x: one byte, the exit code

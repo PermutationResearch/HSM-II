@@ -4,5 +4,6 @@ Package {
     version: "0.1.0"
     toolchain: "0.0.19"
     entry: "look.main"
+    deps: [Dep { name: "regex" }]
     ffi: Ffi {}
 }

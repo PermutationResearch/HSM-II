@@ -1,0 +1,1265 @@
+/// `bterm ctl`: the same things the keys and the command list do, asked by a
+/// script or an agent from a shell, and answered with what came of it.
+namespace bterm
+
+priv const BT_EV_CTL: u32 = 0x4003u32
+priv const BT_EV_DROP: u32 = 0x4004u32
+
+priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
+
+  bterm ctl ls [--json]                          windows, tabs and panes
+  bterm ctl agents                               panes that say how they are doing
+  bterm ctl answer [PANE] TEXT                   type TEXT and Enter into the pane that needs you
+  bterm ctl type PANE TEXT [--enter]             type into a pane
+  bterm ctl text [PANE] | view [PANE]            all the pane holds, or what it shows
+  bterm ctl update [from FOLDER|off] | [apply|back]  new commits of your own checkout
+  bterm ctl picture FILE.png                       the window as drawn, not the screen
+  bterm ctl widgets                                the widget bar, and where each is
+  bterm ctl notified                              what was handed to the system's notifications
+  bterm ctl lens                                  what lenses show in place of output
+  bterm ctl plugin budgets                        plugin hooks that passed a budget
+  bterm ctl backdrop                               the picture behind the panes (setting background_image)
+  bterm ctl register                              tell macOS this app opens folders, files and bterm: links
+  bterm ctl system                                 secure keyboard entry and the menu bar item
+  bterm ctl bar [PANE]                           the bar under an agent's pane, and where Send is
+  bterm ctl command [PANE] | output [PANE]       a marked shell's command and its output
+  bterm ctl whoami                               the pane this shell is in
+  bterm ctl new-tab [--dir FOLDER] [-- PROGRAM ARGS]
+  bterm ctl split right|down [PANE] [-- PROGRAM ARGS]
+  bterm ctl focus PANE
+  bterm ctl find [--running] [--go] WORDS...      a pane in any window or session
+  bterm ctl select-tab N | rename-tab NAME [N] | move-tab FROM TO
+  bterm ctl close-pane [PANE] | close-tab [N] | reopen
+  bterm ctl move-pane left|right|up|down [PANE]  swap with the neighbour
+  bterm ctl drop-pane PANE ONTO swap|left|right|up|down
+  bterm ctl break-pane [PANE] | join-pane N      to a tab of its own, or into tab N
+  bterm ctl move-tab-window [N] [--window W]     into window W, or a new one
+  bterm ctl new-window | close-window [W]
+  bterm ctl open FILE[:LINE] [--down|--tab] [--wait]   in your editor
+  bterm ctl new-block [-- PROGRAM ARGS]          a pane where there is most room
+  bterm ctl restart [PANE] | keep-open [PANE]    a new shell; keep it when it ends
+  bterm ctl park [PANE] | parked | unpark NAME   set a pane aside, its program runs on
+  bterm ctl process [PANE] | clients             its processes; what `keep` runs
+  bterm ctl cd FOLDER [PANE]                     take the shell there
+  bterm ctl events                               a line for each change, until stopped
+  bterm ctl restart-app | quit --end-programs    start over; end everything
+  bterm ctl agent [WORDS]                       a pane with the agent: chat, ps, usage
+  bterm ctl to-agent TEXT                        into the agent's prompt, not sent
+  bterm ctl look [changes|find|processes|board FILE|db FILE|PATH]
+  bterm ctl browser open URL [--down|--tab] [--no-focus] [--profile P]   a browser pane
+  bterm ctl browser draw FILE rect|ellipse|arrow|text X Y [W H | WORDS]
+  bterm ctl browser canvas FILE | ls | tab PANE URL | select|close-tab PANE ID
+  bterm ctl browser goto PANE URL | back|forward|reload PANE | url|title PANE
+  bterm ctl browser wait PANE [--timeout SECONDS]  until the page has loaded
+  bterm ctl browser snapshot PANE | act PANE click|type|select REF [TEXT]
+  bterm ctl browser eval PANE SCRIPT | capture PANE FILE.png | pick|picked PANE
+  bterm ctl clip on|off [PANE]                   record what a pane shows; `share` plays it
+  bterm ctl docs [WORDS] | diagnostics | report WHAT | perf [SECONDS]
+  bterm ctl permissions disk|developer|accessibility|screen|network|automation
+  bterm ctl browser find PANE TEXT | found | extension FOLDER | downloads [FOLDER]
+  bterm ctl browser pdf PANE FILE.pdf | record PANE start FILE.mov | record PANE stop
+  bterm ctl browser key PANE ctrl-a|tab|enter|x | mouse PANE move|down|up|click X Y
+  bterm ctl browser console|requests|dialogs PANE [--since N] | log [--since N]
+  bterm ctl browser request PANE N (its headers and bodies)
+  bterm ctl browser dialog PANE accept|dismiss [TEXT] | upload PANE REF FILE...
+  bterm ctl browser inspect PANE                    WebKit's inspector
+  bterm ctl browser allow|deny ORIGIN camera|microphone
+  bterm ctl remote add|hosts|discover|doctor|sessions|open|files|get|put ...
+  bterm ctl share [--listen ADDRESS:PORT] [--at-boot]   these panes in a web browser
+  bterm ctl notices                              what programs asked of you, by tab
+  bterm ctl gone PANE                            yes once its program has ended
+  bterm ctl drop [--pane PANE] PATH...           put paths at the prompt
+  bterm ctl drop --at X Y PATH...                above the panes they open instead
+  bterm ctl session list | new NAME | switch NAME | rename NAME | close NAME | lock | unlock
+  bterm ctl do ACTION                            an action of the keys, such as toggle_split_zoom
+  bterm ctl set KEY VALUE                        change a setting, as in the settings file
+  bterm ctl bind KEYS ACTION | unbind KEYS       a shortcut; KEYS may be several, as ctrl+b>c
+  bterm ctl press KEYS                           as if pressed in the window
+  bterm ctl record ACTION                        the next presses, then Enter, are its shortcut
+  bterm ctl side                                 the side list: sessions, tabs, agents' words
+  bterm ctl images [PANE]                      pictures the pane holds, and places
+  bterm ctl blocks [PANE]                      row, end and time of each command in view
+  bterm ctl cursor | bounds                      the cursor's shape, the panes' rectangle
+  bterm ctl click|pointer X Y | scroll X Y DY    the mouse in the window
+  bterm ctl inspect [--json]                     that, the layouts and the sessions not shown
+  bterm ctl send-pane PANE session NAME|window N  a pane to another session or window
+  bterm ctl drag X1 Y1 X2 Y2 [HELD]              the mouse drawn across the window
+  bterm ctl write TEXT                           typed into the window itself
+  bterm ctl compose TEXT                         what an input method holds, not yet committed
+  bterm ctl composing [PANE]                     the preview drawn at the cursor
+  bterm ctl toast                                what the window says at the moment
+  bterm ctl theme list | set NAME | colors       the colours
+  bterm ctl theme import FILE|URL [--name NAME]  a Ghostty or Alacritty scheme
+  bterm ctl quit
+
+PANE and W are numbers that `ls` shows; a tab N counts from 1.
+"
+
+@derive(std.Json)
+priv struct BtAsk { words: Vec<str> = [], cwd: str = "" }
+
+/// One pane as `ls` tells it. Places and sizes are in points.
+@derive(std.Json)
+priv struct BtListed {
+    pane: u64, window: u64, tab: u64, tab_name: str, session: str, shown: bool, focused: bool, running: bool,
+    kept: str, cwd: str, title: str, state: str, said: str,
+    x: u64 = 0, y: u64 = 0, w: u64 = 0, h: u64 = 0,
+    /// Covers the other panes of its tab.
+    zoomed: bool = false,
+}
+
+priv fn bt_done(text: str) -> Result<str, str> { .Ok(text.clone()) }
+priv fn bt_refuse(why: str) -> Result<str, str> { .Err(why.clone()) }
+
+priv fn bt_number(text: str) -> Option<u64> {
+    .Some(std.num.parse_u64(text) ?? return .None)
+}
+
+/// The window and pane with this number.
+priv fn bt_pane_numbered(wins: [BtWin], text: str) -> Option<(u64, PaneId)> {
+    // Every window counts from 1, so a pane of another window is written W.P.
+    let parts: Vec<str> = std.text.split(text, ".")
+    let pane: u64 = bt_number(parts[parts.len() - 1u64]) ?? return .None
+    let want: Option<u64> = if parts.len() == 2u64 { bt_number(parts[0u64]) } else { .None }
+    for i in 0u64..wins.len() {
+        if want is .Some(w) && wins[i].model.win_id != w { continue }
+        for j in 0u64..wins[i].model.panes.len() {
+            if ly_pane_raw(wins[i].model.panes[j].id) == pane { return .Some((i, wins[i].model.panes[j].id)) }
+        }
+    }
+    .None
+}
+
+/// The window that commands without a pane are about.
+priv fn bt_ctl_window(app: BtApp) -> Option<u64> {
+    if bt_find_win_idx(app.wins.view_of(), app.focused_win_id) is .Some(i) && !app.wins[i].model.is_quick { return .Some(app.focused_win_id) }
+    for i in 0u64..app.wins.len() { if !app.wins[i].model.is_quick { return .Some(app.wins[i].model.win_id) } }
+    .None
+}
+
+/// Everything `inspect` tells: the panes on screen, the windows' layouts and the
+/// sessions that no window shows.
+@derive(std.Json)
+priv struct BtSeen { panes: Vec<BtListed> = [], windows: Vec<BtSavedWindow> = [], stored: Vec<BtSavedWindow> = [] }
+
+priv fn bt_listed(app: BtApp) -> Vec<BtListed> {
+    let out: Vec<BtListed> = Vec.new<BtListed>()
+    for wi in 0u64..app.wins.len() {
+        if app.wins[wi].model.is_quick { continue }
+        let here: LyRect = bt_ws_bounds(app.wins[wi].model)
+        for t in 0u64..app.wins[wi].model.ws.tabs.len() {
+            let shown: bool = t == app.wins[wi].model.ws.active
+            let placed: LyLayoutResult = bt_tab_rects(app.wins[wi].model.ws.tabs[t], here, bt_gap(app.wins[wi].model.cfg))
+            for pid in ly_tab_panes(app.wins[wi].model.ws.tabs[t]) {
+                let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pid) else { continue }
+                let report: Option<keep.Report> = keep.most_urgent(app.wins[wi].model.panes[pi].reports)
+                let row: BtListed = BtListed {
+                    pane: ly_pane_raw(pid), window: app.wins[wi].model.win_id, tab: t + 1u64,
+                    tab_name: bt_tab_label(app.wins[wi].model, app.wins[wi].model.ws.tabs[t], t),
+                    session: app.wins[wi].model.session.clone(), shown, focused: shown && app.wins[wi].model.ws.tabs[t].focused == pid,
+                    running: app.wins[wi].model.panes[pi].running, kept: app.wins[wi].model.panes[pi].kept.clone(),
+                    cwd: app.wins[wi].model.panes[pi].cwd.clone(), title: app.wins[wi].model.panes[pi].title.clone(),
+                    state: match report { .Some(r) => keep.mood_word(r.mood), .None => "" },
+                    said: match report { .Some(r) => r.said.clone(), .None => "" },
+                    zoomed: app.wins[wi].model.ws.tabs[t].zoomed == .Some(pid),
+                }
+                for r in placed.panes {
+                    if r.pane == pid { row.x = r.rect.x.to_u64(); row.y = r.rect.y.to_u64(); row.w = r.rect.w.to_u64(); row.h = r.rect.h.to_u64() }
+                }
+                out.push(row)
+            }
+        }
+    }
+    out
+}
+
+/// Where the panes of a tab lie, shown or not.
+priv fn bt_tab_rects(tab: LyTab, bounds: LyRect, gap: f32) -> LyLayoutResult {
+    let nodes: Vec<LyNode> = Vec.new<LyNode>()
+    for n in tab.nodes { nodes.push(n) }
+    let tabs: Vec<LyTab> = Vec.new<LyTab>()
+    tabs.push(LyTab { id: tab.id, root: tab.root, nodes, focused: tab.focused, zoomed: .None, title: .None, unread: false, mru_seq: 0u64 })
+    ly_compute_rects(LyWorkspace { tabs, active: 0u64, next_pane: 0u64, next_tab: 0u64, next_split: 0u64, next_seq: 0u64 }, bounds, gap)
+}
+
+priv fn bt_listed_text(rows: [BtListed], only_reporting: bool) -> str {
+    let out: str = ""
+    for r in rows {
+        if only_reporting && r.state.is_empty() { continue }
+        let how: str = if r.state.is_empty() { "" } else { "  [${r.state}${if r.said.is_empty() { "" } else { ": ${r.said}" }}]" }
+        out.push("${r.window}.${r.pane}  tab ${r.tab} ${r.tab_name}${if r.focused { " *" } else { "" }}  ${r.session}  ${r.cwd}$how\n")
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct BtTerminalChat {
+    name: str, session: str, pane: str, state: str,
+    used: u64 = 0, size: u64 = 0, cost: str = "",
+    tools: Vec<str> = [], subagents: Vec<str> = [],
+}
+
+/// Each pane's most urgent report is its chat: the model and the chips of its
+/// bar (context, cost) after the name, what it says it does beneath, and its
+/// other reports as its subagents.
+priv fn bt_terminal_chats(app: BtApp) -> str {
+    let out: str = ""
+    for w in app.wins {
+        for p in w.model.panes {
+            let .Some(main) = keep.most_urgent(p.reports) else { continue }
+            let bar: BtBar = bt_bar_read(p.reports.bar)
+            let name: str = if main.title.is_empty() { "Terminal agent" } else { main.title.clone() }
+            if !bar.model.is_empty() { name.push("  ${bar.model}") }
+            for chip in bar.chips { name.push("  $chip") }
+            let chat: BtTerminalChat = BtTerminalChat { name: move name, session: "", pane: "${w.model.win_id}.${ly_pane_raw(p.id)}", state: match main.mood { .Blocked => "needs you", _ => keep.mood_word(main.mood) } }
+            if !main.said.is_empty() { chat.tools.push(main.said.clone()) }
+            for r in p.reports.all {
+                if r.id != main.id { chat.subagents.push("${if r.title.is_empty() { r.id.clone() } else { r.title.clone() }}  ${keep.mood_word(r.mood)}  ${r.said}") }
+            }
+            out.push("${std.json.encode(chat)}\n")
+        }
+    }
+    out
+}
+
+/// FILE, FILE:LINE or FILE:LINE:COLUMN as an editor wants it.
+priv fn bt_file_spot(text: str) -> (str, Option<u64>) {
+    let parts: Vec<str> = std.text.split(text, ":")
+    let n: u64 = parts.len()
+    if n >= 3u64 && bt_number(parts[n - 2u64]) is .Some(line) && bt_number(parts[n - 1u64]) is .Some(_) {
+        let path: str = parts[0u64].clone()
+        for i in 1u64..n - 2u64 { path.push(":"); path.push(parts[i]) }
+        return (path, .Some(line))
+    }
+    if n >= 2u64 && bt_number(parts[n - 1u64]) is .Some(line) {
+        let path: str = parts[0u64].clone()
+        for i in 1u64..n - 1u64 { path.push(":"); path.push(parts[i]) }
+        return (path, .Some(line))
+    }
+    (text.clone(), .None)
+}
+
+/// The person's editor, found as their shell finds it. The pane ends with it.
+/// Where the editor is this program, which would ask itself for ever, `vi` is used.
+priv fn bt_edit_line(path: str, line: Option<u64>) -> str {
+    let script: str = "e=$$VISUAL; e=$${e:-$$EDITOR}; case \"$$e\" in *\"ctl open\"*) e=vi ;; esac; exec $${=e:-vi} \"$$@\""
+    let out: str = "exec /bin/zsh -l -c ${desk.quoted(script)} editor"
+    if line is .Some(n) { out.push(" +$n") }
+    out.push(" ")
+    out.push(desk.quoted(path))
+    out
+}
+
+/// What dropped or picked files put at the prompt: each as one word.
+priv fn bt_drop_text(paths: [str]) -> str {
+    let out: str = ""
+    for p in paths { out.push(desk.quoted(p)); out.push(" ") }
+    out
+}
+
+/// Puts dropped files at the prompt of a pane, as a paste does.
+priv fn bt_drop_into(mut app: BtApp, wi: u64, pane: PaneId, paths: [str], mux: view BtMux, now_ns: u64) -> bool needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.Log } {
+    let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane) else { return false }
+    if !app.wins[wi].model.panes[pi].running { return false }
+    bt_go_to(mut app, wi, pane, mux, now_ns)
+    bt_send_focused_input(mut app, app.wins[wi].model.win_id, ui.terminal.PaneInput.Paste(bt_drop_text(paths)), mux, now_ns)
+    true
+}
+
+/// Files were dragged from the Finder onto a window: their names go to the pane
+/// under them, else to the one with the keyboard.
+priv fn bt_take_drop(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    let got: Vec<str> = web.dropped(app.wins[wi].sh.host_handle())
+    if got.len() < 2u64 { return }
+    let at: Vec<str> = std.text.split(got.try_remove(0u64) ?? "", " ")
+    let x: f32 = (bt_number(at[0u64]) ?? 0u64).to_f32()
+    let y: f32 = (bt_number(at[at.len() - 1u64]) ?? 0u64).to_f32()
+    bt_dropped_at(mut app, wi, x, y, got.view_of(), mux, now_ns)
+}
+
+/// What was dropped above the panes opens as blocks; on a pane, its names are
+/// put at that pane's prompt, which is how an agent is given a file.
+priv fn bt_dropped_at(mut app: BtApp, wi: u64, x: f32, y: f32, paths: [str], mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let win_id: u64 = app.wins[wi].model.win_id
+    if y < bt_ws_bounds(app.wins[wi].model).y {
+        let look: str = bt_beside_me("look")
+        for p in paths { let _ = bt_run_beside(mut app, win_id, bt_login_line([look.clone(), p.clone()]), false, mux, now_ns) }
+        return
+    }
+    let placed: LyLayoutResult = ly_compute_rects(app.wins[wi].model.ws, bt_ws_bounds(app.wins[wi].model), bt_gap(app.wins[wi].model.cfg))
+    let under: Option<PaneId> = match bt_hit_pane(placed.panes.view_of(), x, y) { .Some(hit) => .Some(hit.pane), .None => ly_active_pane(app.wins[wi].model.ws) }
+    if under is .Some(pane) && !bt_drop_into(mut app, wi, pane, paths, mux, now_ns) { bt_set_toast(mut app, win_id, "Its program has ended", now_ns) }
+}
+
+/// The words after `--`, and those before it.
+priv fn bt_split_words(words: [str]) -> (Vec<str>, Vec<str>) {
+    let head: Vec<str> = Vec.new<str>()
+    let tail: Vec<str> = Vec.new<str>()
+    let past: bool = false
+    for w in words {
+        if past { tail.push(w.clone()) } else if w == "--" { past = true } else { head.push(w.clone()) }
+    }
+    (head, tail)
+}
+
+/// The value after `name`, taking both out of `words`.
+priv fn bt_flag_value(mut words: Vec<str>, name: str) -> Option<str> {
+    for i in 0u64..words.len() {
+        if words[i] != name || i + 1u64 >= words.len() { continue }
+        let value: str = words[i + 1u64].clone()
+        let _ = words.try_remove(i + 1u64)
+        let _ = words.try_remove(i)
+        return .Some(value)
+    }
+    .None
+}
+
+priv fn bt_flag(mut words: Vec<str>, name: str) -> bool {
+    for i in 0u64..words.len() {
+        if words[i] == name { let _ = words.try_remove(i); return true }
+    }
+    false
+}
+
+priv fn bt_type_into(mut app: BtApp, wi: u64, pane: PaneId, text: str, mux: view BtMux) -> bool needs { pty.PtySys, std.os.Libc, std.Log } {
+    let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane) else { return false }
+    if !app.wins[wi].model.panes[pi].running { return false }
+    let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    bytes.push_str(text)
+    bt_send_pty_bytes(mut app, app.wins[wi].model.panes[pi].mux_id, move bytes, mux)
+    true
+}
+
+/// The first pane that waits for the person, those that stopped next.
+priv fn bt_waiting_pane(wins: [BtWin]) -> Option<(u64, PaneId)> {
+    for want in [keep.Mood.Blocked, .Error, .Done] {
+        for i in 0u64..wins.len() {
+            for j in 0u64..wins[i].model.panes.len() {
+                if keep.most_urgent(wins[i].model.panes[j].reports) is .Some(r) && r.mood == want { return .Some((i, wins[i].model.panes[j].id)) }
+            }
+        }
+    }
+    .None
+}
+
+/// Makes `pane` the one that has the keyboard, in its window.
+priv fn bt_go_to(mut app: BtApp, wi: u64, pane: PaneId, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.Log } {
+    let win_id: u64 = app.wins[wi].model.win_id
+    app.focused_win_id = win_id
+    app.wins[wi].model.desk_focused = false
+    let _ = ly_focus_pane(mut app.wins[wi].model.ws, pane)
+    bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
+}
+
+/// The number of the pane with the keyboard, which is what a new one answers.
+priv fn bt_focused_text(app: BtApp, win_id: u64) -> str {
+    let wi: u64 = bt_find_win_idx(app.wins.view_of(), win_id) ?? return ""
+    match ly_active_pane(app.wins[wi].model.ws) { .Some(p) => "${app.wins[wi].model.win_id}.${ly_pane_raw(p)}\n", .None => "" }
+}
+
+/// One command of `bterm ctl`.
+/// Draws window `wi` into the PNG `full`. With `--headless` there is no surface
+/// to draw on, so one that shows on no screen is made for the picture.
+priv fn bt_picture(mut app: BtApp, wi: u64, full: str, now_ns: u64) -> bool needs { ui.WindowHost } {
+    let kept: Option<ui.Window> = .None
+    if app.extra.hostless {
+        let dark: bool = app.wins[wi].model.cfg.theme != "light"
+        let drawn: ui.Window = ui.Window.open(app.wins[wi].model.win_w, app.wins[wi].model.win_h, "picture", bt_ui_theme_for(dark), ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
+        if !drawn.is_open() { return false }
+        kept = .Some(std.mem.replace(mut app.wins[wi].sh, drawn))
+        // A new surface has no images yet.
+        app.extra.backdrop.shown = []
+        bt_backdrop_put(mut app, wi)
+    }
+    let rounds: u64 = 0u64
+    while rounds < 16u64 && bt_sync_win_media_once(mut app.wins[wi]) { rounds += 1u64 }
+    for k in 0u64..2u64 {
+        app.wins[wi].model.dirty = true
+        bt_step_present_window(mut app.wins[wi], now_ns.saturating_add(k * 16_000_000u64), true, true)
+    }
+    // A frame that changed nothing draws nothing, and a new surface is empty.
+    let _ = app.wins[wi].sh.present_offscreen(mut app.wins[wi].scene, ui.engine.FrameKind.Relayout, false)
+    let ok: bool = app.wins[wi].sh.screenshot(full)
+    if kept is .Some(_) {
+        let was: Option<ui.Window> = std.mem.replace(mut kept, .None)
+        if was is .Some(_) {
+            let drawn: ui.Window = std.mem.replace(mut app.wins[wi].sh, was ?? ui.Window.headless(bt_ui_theme_for(true)))
+            drawn.close()
+        }
+        // Its images went with it.
+        app.extra.backdrop.shown = []
+        app.wins[wi].model.backdrop = ui.ImageId.none()
+        app.wins[wi].model.dirty = true
+    }
+    ok
+}
+
+priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -> Result<str, str> needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let (words, program) = bt_split_words(asked.words.view_of())
+    if words.is_empty() { return bt_refuse(BT_CTL_HELP) }
+    let verb: str = words.try_remove(0u64) ?? ""
+    let cmd: str = if program.is_empty() { "" } else { bt_command_line(program.view_of()) }
+    let win_id: u64 = bt_ctl_window(app) ?? return bt_refuse("there is no window")
+    let wi: u64 = bt_find_win_idx(app.wins.view_of(), win_id) ?? return bt_refuse("there is no window")
+    let tabs: u64 = app.wins[wi].model.ws.tabs.len()
+    let active: u64 = app.wins[wi].model.ws.active
+    let first: str = if words.is_empty() { "" } else { words[0u64].clone() }
+    // A tab number counts from 1; none means the one shown.
+    let tab_at: Option<u64> = if first.is_empty() { .Some(active) } else { match bt_number(first) { .Some(n) => if n >= 1u64 && n <= tabs { .Some(n - 1u64) } else { .None }, .None => .None } }
+    match verb {
+        "ls" => if bt_flag(mut words, "--json") { bt_done("${std.json.encode(bt_listed(app))}\n") } else { bt_done(bt_listed_text(bt_listed(app).view_of(), false)) },
+        "backdrop" => bt_done(bt_backdrop_said(app.extra.backdrop)),
+        "lens" => bt_done(bt_lens_told(app.wins[wi].model)),
+        "agents" => bt_done(bt_listed_text(bt_listed(app).view_of(), true)),
+        // The agents that run in a terminal, from what they report, a line of
+        // JSON each as the inspector reads a chat.
+        "terminal-chats" => bt_done(bt_terminal_chats(app)),
+        "type" => {
+            if words.len() < 2u64 { return bt_refuse("type PANE TEXT [--enter]") }
+            let (at, pane) = bt_pane_numbered(app.wins.view_of(), words[0u64]) ?? return bt_refuse("there is no pane ${words[0u64]}")
+            let enter: str = if bt_flag(mut words, "--enter") { "\r" } else { "" }
+            if !bt_type_into(mut app, at, pane, "${words[1u64]}$enter", mux) { return bt_refuse("its program has ended") }
+            bt_done("")
+        },
+        "answer" => {
+            if words.is_empty() || words.len() > 2u64 { return bt_refuse("answer [PANE] TEXT") }
+            let found: Option<(u64, PaneId)> = if words.len() == 2u64 { bt_pane_numbered(app.wins.view_of(), words[0u64]) } else { bt_waiting_pane(app.wins.view_of()) }
+            let (at, pane) = found ?? return bt_refuse("nothing needs you")
+            if !bt_type_into(mut app, at, pane, "${words[words.len() - 1u64]}\r", mux) { return bt_refuse("its program has ended") }
+            bt_done("${app.wins[at].model.win_id}.${ly_pane_raw(pane)}\n")
+        },
+        "text" | "view" | "command" | "output" | "images" | "bar" | "blocks" | "composing" => {
+            let found: Option<(u64, PaneId)> = if first.is_empty() { match ly_active_pane(app.wins[wi].model.ws) { .Some(p) => .Some((wi, p)), .None => .None } } else { bt_pane_numbered(app.wins.view_of(), first) }
+            let (at, pane) = found ?? return bt_refuse("there is no pane $first")
+            let pi: u64 = bt_find_pane_idx(app.wins[at].model.panes.view_of(), pane) ?? return bt_refuse("there is no pane $first")
+            if verb == "bar" {
+                let at_rect: LyPaneRect = LyPaneRect { pane, rect: bt_pane_rect_for(app.wins[at].model, pane) }
+                return bt_done("${bt_bar_told(app.wins[at].model, at_rect)}${bt_tmux_told(app.wins[at].model, at_rect)}")
+            }
+            if app.wins[at].model.panes[pi].state.has_pending_snapshot() { app.wins[at].model.panes[pi].state.flush_snapshot() }
+            // The preview the pane draws at its cursor while something is composed.
+            if verb == "composing" {
+                return bt_done(if app.wins[at].model.panes[pi].state.ime is .Preedit { text, .. } { "$text\n" } else { "" })
+            }
+            // How many pictures the pane holds, and how many places show one.
+            if verb == "images" { return bt_done("${app.wins[at].model.panes[pi].state.term.kitty_image_count()} ${app.wins[at].model.panes[pi].state.term.kitty_placement_count()}\n") }
+            // `--shown` is what is on the screen, which may be scrolled back.
+            if verb == "view" && bt_flag(mut words, "--shown") {
+                if app.wins[at].model.panes[pi].state.has_pending_snapshot() { app.wins[at].model.panes[pi].state.flush_snapshot() }
+                let out: str = ""
+                for r in 0u64..app.wins[at].model.panes[pi].state.snap.rows.len() {
+                    for i in 0u64..app.wins[at].model.panes[pi].state.snap.rows[r].runs.len() { out.push(app.wins[at].model.panes[pi].state.snap.rows[r].runs[i].text) }
+                    out.push("\n")
+                }
+                return bt_done(out)
+            }
+            if verb == "view" { return bt_done("${bt_view_text(app.wins[at].model.panes[pi].state.term)}\n") }
+            if verb == "blocks" { return bt_done(bt_blocks_told(mut app.wins[at].model.panes[pi])) }
+            if verb == "text" { return bt_done("${bt_all_text(mut app.wins[at].model.panes[pi].state.term)}\n") }
+            let c: BtCommand = bt_command_in_view(app.wins[at].model.panes[pi].state.term) ?? return bt_refuse("the shell has marked no command there")
+            let out: str = if verb == "command" { bt_command_text(mut app.wins[at].model.panes[pi].state.term, c) } else { bt_output_text(mut app.wins[at].model.panes[pi].state.term, c) }
+            bt_done("$out\n")
+        },
+        "find" => {
+            let running: bool = bt_flag(mut words, "--running")
+            let go: bool = bt_flag(mut words, "--go")
+            let out: str = ""
+            for f in bt_found_panes(app) {
+                if !bt_found_matches(f, words.view_of(), running) { continue }
+                out.push("${bt_found_line(f)}\n")
+                if go {
+                    return match bt_go_found(mut app, win_id, f.clone(), mux, now_ns) { .Ok(_) => bt_done(out), .Err(why) => bt_refuse(why.clone()) }
+                }
+            }
+            if out.is_empty() { return bt_refuse("no pane matches") }
+            bt_done(out)
+        },
+        "whoami" => {
+            for i in 0u64..app.wins.len() {
+                for j in 0u64..app.wins[i].model.panes.len() {
+                    if first.is_empty() || app.wins[i].model.panes[j].kept != first { continue }
+                    return bt_done("${app.wins[i].model.win_id}.${ly_pane_raw(app.wins[i].model.panes[j].id)}  ${app.wins[i].model.session}\n")
+                }
+            }
+            bt_refuse("this shell is not in a pane of the running terminal")
+        },
+        "focus" | "gone" => {
+            let found: Option<(u64, PaneId)> = bt_pane_numbered(app.wins.view_of(), first)
+            if verb == "gone" {
+                let over: bool = match found {
+                    .Some(pair) => { let (at, pane) = pair; match bt_find_pane_idx(app.wins[at].model.panes.view_of(), pane) { .Some(pi) => !app.wins[at].model.panes[pi].running, .None => true } },
+                    .None => true,
+                }
+                return bt_done(if over { "yes\n" } else { "no\n" })
+            }
+            let (at, pane) = found ?? return bt_refuse("there is no pane $first")
+            bt_go_to(mut app, at, pane, mux, now_ns)
+            bt_done("")
+        },
+        "new-tab" => {
+            let folder: str = bt_flag_value(mut words, "--dir") ?? bt_focused_cwd(app, win_id)
+            bt_open_tab(mut app, win_id, folder, cmd, mux, now_ns)
+            bt_done(bt_focused_text(app, win_id))
+        },
+        "split" => {
+            if first != "right" && first != "down" { return bt_refuse("split right|down [PANE]") }
+            if words.len() > 1u64 {
+                let (at, pane) = bt_pane_numbered(app.wins.view_of(), words[1u64]) ?? return bt_refuse("there is no pane ${words[1u64]}")
+                bt_go_to(mut app, at, pane, mux, now_ns)
+            }
+            let here: u64 = bt_ctl_window(app) ?? win_id
+            bt_exec_split(mut app, here, if first == "right" { SplitDir.Horizontal } else { SplitDir.Vertical }, cmd, mux, now_ns)
+            bt_done(bt_focused_text(app, here))
+        },
+        "select-tab" => {
+            let at: u64 = tab_at ?? return bt_refuse("there is no tab $first")
+            bt_exec_action(mut app, win_id, .SelectTab(at), mux, now_ns)
+            bt_done("")
+        },
+        "rename-tab" => {
+            let which: u64 = if words.len() < 2u64 { active } else { (bt_number(words[1u64]) ?? 0u64).wrapping_sub(1u64) }
+            if which >= tabs { return bt_refuse("there is no such tab") }
+            let _ = ly_rename_tab(mut app.wins[wi].model.ws, which, if first.trim().is_empty() { .None } else { .Some(first.clone()) })
+            app.wins[wi].model.dirty = true
+            bt_done("")
+        },
+        "move-tab" => {
+            let from: u64 = tab_at ?? return bt_refuse("there is no tab $first")
+            let to: u64 = if words.len() > 1u64 { (bt_number(words[1u64]) ?? 0u64).wrapping_sub(1u64) } else { tabs }
+            if to >= tabs || !ly_move_tab(mut app.wins[wi].model.ws, from, to) { return bt_refuse("move-tab FROM TO") }
+            app.wins[wi].model.dirty = true
+            bt_done("")
+        },
+        "close-tab" => {
+            let at: u64 = tab_at ?? return bt_refuse("there is no tab $first")
+            bt_close_tab_force(mut app, win_id, at, mux, now_ns)
+            bt_done("")
+        },
+        "close-pane" => {
+            let found: Option<(u64, PaneId)> = if first.is_empty() { match ly_active_pane(app.wins[wi].model.ws) { .Some(p) => .Some((wi, p)), .None => .None } } else { bt_pane_numbered(app.wins.view_of(), first) }
+            let (at, pane) = found ?? return bt_refuse("there is no pane $first")
+            bt_close_pane_force(mut app, app.wins[at].model.win_id, pane, mux, now_ns)
+            bt_done("")
+        },
+        // What was closed, the last one first, as `reopen N` takes it.
+        "closed" => {
+            let out: str = ""
+            let n: u64 = app.extra.closed.len()
+            for i in 0u64..n {
+                match app.extra.closed[n - 1u64 - i] {
+                    .Tab(t) => out.push("${i + 1u64}  tab ${t.name} ${if t.nodes.is_empty() { "" } else { t.nodes[t.nodes.len() - 1u64].cwd.clone() }}\n"),
+                    .Window(w) => out.push("${i + 1u64}  window of ${w.tabs.len()} tabs\n"),
+                }
+            }
+            bt_done(out)
+        },
+        "reopen" => {
+            if app.extra.closed.is_empty() { return bt_refuse("nothing was closed") }
+            if first.is_empty() { bt_reopen(mut app, win_id, mux, now_ns) }
+            else if !bt_reopen_numbered(mut app, win_id, bt_number(first) ?? 0u64, mux, now_ns) { return bt_refuse("reopen N, as `closed` lists it") }
+            bt_done("")
+        },
+        "move-pane" | "break-pane" => {
+            let named: str = if verb == "move-pane" { if words.len() > 1u64 { words[1u64].clone() } else { "" } } else { first.clone() }
+            if !named.is_empty() {
+                let (at, pane) = bt_pane_numbered(app.wins.view_of(), named) ?? return bt_refuse("there is no pane $named")
+                bt_go_to(mut app, at, pane, mux, now_ns)
+            }
+            let here: u64 = bt_ctl_window(app) ?? win_id
+            if verb == "break-pane" {
+                bt_exec_action(mut app, here, .BreakPane, mux, now_ns)
+                return bt_done("")
+            }
+            let action: BtAction = match first { "left" => .MovePaneLeft, "right" => .MovePaneRight, "up" => .MovePaneUp, "down" => .MovePaneDown, _ => return bt_refuse("move-pane left|right|up|down [PANE]") }
+            bt_exec_action(mut app, here, action, mux, now_ns)
+            bt_done("")
+        },
+        "drop-pane" => {
+            if words.len() != 3u64 { return bt_refuse("drop-pane PANE ONTO swap|left|right|up|down") }
+            let (at, pane) = bt_pane_numbered(app.wins.view_of(), words[0u64]) ?? return bt_refuse("there is no pane ${words[0u64]}")
+            let (to, onto) = bt_pane_numbered(app.wins.view_of(), words[1u64]) ?? return bt_refuse("there is no pane ${words[1u64]}")
+            let zone: BtZone = match words[2u64] { "swap" => .Swap, "left" => .Left, "right" => .Right, "up" => .Up, "down" => .Down, _ => return bt_refuse("swap, left, right, up or down") }
+            if at != to || !ly_drop_pane(mut app.wins[at].model.ws, pane, onto, zone) { return bt_refuse("those panes cannot be moved so") }
+            bt_sync_window_layout(mut app, app.wins[at].model.win_id, mux, now_ns, false)
+            bt_done("")
+        },
+        "join-pane" => {
+            let to: u64 = tab_at ?? return bt_refuse("there is no tab $first")
+            if !ly_join_pane(mut app.wins[wi].model.ws, to) { return bt_refuse("join-pane N names another tab") }
+            bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
+            bt_done("")
+        },
+        "move-tab-window" => {
+            let to: Option<u64> = match bt_flag_value(mut words, "--window") { .Some(w) => .Some(bt_number(w) ?? 0u64), .None => .None }
+            let at: u64 = if words.is_empty() { active } else { (bt_number(words[0u64]) ?? 0u64).wrapping_sub(1u64) }
+            match bt_move_tab_to_window(mut app, win_id, at, to, mux, now_ns) { .Ok(_) => bt_done(""), .Err(why) => bt_refuse(why.clone()) }
+        },
+        "new-window" => {
+            bt_exec_action(mut app, win_id, .NewWindow, mux, now_ns)
+            bt_done("${app.focused_win_id}\n")
+        },
+        "close-window" => {
+            let which: u64 = if first.is_empty() { win_id } else { bt_number(first) ?? 0u64 }
+            if bt_find_win_idx(app.wins.view_of(), which) is .None { return bt_refuse("there is no window $first") }
+            bt_close_window_force(mut app, which, mux)
+            bt_done("")
+        },
+        "browser" => bt_web_ctl(mut app, win_id, mut words, asked.cwd, mux, now_ns),
+        "plugin" => {
+            let second: str = if words.len() > 1u64 { words[1u64].clone() } else { "" }
+            if first == "run" {
+                let more: Vec<str> = []
+                for i in 2u64..words.len() { more.push(words[i].clone()) }
+                return bt_plugin_run(mut app, win_id, second, more.view_of(), mux, now_ns)
+            }
+            if first == "budgets" { return bt_done(bt_budgets_said()) }
+            if first == "layout" {
+                // Each step is a command of this door, so a layout can do what a person can.
+                for step in bt_plugin_steps(second)? {
+                    if !step.is_empty() && step[0u64] == "plugin" { return bt_refuse("a layout cannot run plugin commands") }
+                    let _ = bt_ctl_run(mut app, BtAsk { cwd: asked.cwd.clone(), words: step.clone() }, mux, now_ns)?
+                }
+                return bt_done("")
+            }
+            if (first == "install" || first == "link" || first == "allow") && !(words.len() == 4u64 && words[2u64] == "--yes" && words[3u64] == bt_plugin_called(second)) {
+                return bt_refuse("installing a plugin takes the person's yes: run `bterm ctl plugin $first` at a terminal")
+            }
+            // What it scheduled must not go on asking once it is gone.
+            if first == "remove" { let _ = bt_plugin_ran("${desk.quoted(bt_beside_me("look"))} assistant forget ${desk.quoted(second)}")? }
+            bt_plugin_manage(first, second, asked.cwd)
+        },
+        "open" => {
+            let down: bool = bt_flag(mut words, "--down")
+            let in_tab: bool = bt_flag(mut words, "--tab")
+            if words.len() != 1u64 { return bt_refuse("open FILE[:LINE] [--down|--tab]") }
+            if words[0u64].starts_with(BT_CHAT_LINK) {
+                bt_chat_link(mut app, win_id, words[0u64], mux, now_ns)?
+                return bt_done(bt_focused_text(app, win_id))
+            }
+            let (path, line) = bt_file_spot(words[0u64])
+            let full: str = if path.starts_with("/") { path } else { std.path.join(asked.cwd, path) }
+            if bt_plugin_route(mut app, win_id, full, mux, now_ns) { return bt_done(bt_focused_text(app, win_id)) }
+            let folder: str = std.path.parent(full) ?? ""
+            let edit: str = bt_edit_line(full, line)
+            if in_tab { bt_open_tab(mut app, win_id, folder, edit, mux, now_ns) }
+            else { bt_exec_split(mut app, win_id, if down { SplitDir.Vertical } else { SplitDir.Horizontal }, edit, mux, now_ns) }
+            bt_done(bt_focused_text(app, win_id))
+        },
+        "drop" => {
+            let named: Option<str> = bt_flag_value(mut words, "--pane")
+            // As let go at a place in the window.
+            if words.len() > 3u64 && words[0u64] == "--at" {
+                let x: u64 = bt_number(words[1u64]) ?? return bt_refuse("drop --at X Y PATH...")
+                let y: u64 = bt_number(words[2u64]) ?? return bt_refuse("drop --at X Y PATH...")
+                bt_dropped_at(mut app, wi, x.to_f32(), y.to_f32(), words[3u64..words.len()], mux, now_ns)
+                return bt_done("")
+            }
+            if words.is_empty() { return bt_refuse("drop [--pane PANE | --at X Y] PATH...") }
+            let found: Option<(u64, PaneId)> = match named { .Some(n) => bt_pane_numbered(app.wins.view_of(), n), .None => match ly_active_pane(app.wins[wi].model.ws) { .Some(p) => .Some((wi, p)), .None => .None } }
+            let (at, pane) = found ?? return bt_refuse("there is no such pane")
+            if !bt_drop_into(mut app, at, pane, words.view_of(), mux, now_ns) { return bt_refuse("its program has ended") }
+            bt_done("")
+        },
+        "pip" | "dock" => {
+            if !first.is_empty() && verb == "pip" {
+                let (at, pane) = bt_pane_numbered(app.wins.view_of(), first) ?? return bt_refuse("there is no pane $first")
+                bt_go_to(mut app, at, pane, mux, now_ns)
+            }
+            let here: u64 = bt_ctl_window(app) ?? win_id
+            if verb == "pip" { bt_pip(mut app, here, mux, now_ns)? } else { bt_dock(mut app, mux, now_ns)? }
+            bt_done("")
+        },
+        "hibernate" | "wake" => {
+            if !first.is_empty() {
+                let (at, pane) = bt_pane_numbered(app.wins.view_of(), first) ?? return bt_refuse("there is no pane $first")
+                bt_go_to(mut app, at, pane, mux, now_ns)
+            }
+            bt_hibernate(app, bt_ctl_window(app) ?? win_id, verb == "wake")
+        },
+        "login-item" => bt_login_item(app, if first.is_empty() { "status" } else { first }),
+        "pip-corner" | "pip-hide" => bt_pip_turn(mut app, verb == "pip-hide"),
+        // Every setting with its value, as the config file writes them.
+        "settings" => bt_done(cfg_render_toml(app.cfg)),
+        "set" => {
+            if words.len() != 2u64 { return bt_refuse("set KEY VALUE") }
+            let text: bool = !(words[1u64] == "true" || words[1u64] == "false" || (try std.num.parse_f64(words[1u64])) is .Ok(_))
+            match bt_set(mut app, win_id, words[0u64], words[1u64], text, mux, now_ns) { .Ok(_) => bt_done(""), .Err(why) => bt_refuse(why.clone()) }
+        },
+        "bind" | "unbind" => {
+            if words.len() != (if verb == "bind" { 2u64 } else { 1u64 }) { return bt_refuse("bind KEYS ACTION | unbind KEYS") }
+            match bt_bind(mut app, win_id, words[0u64], if verb == "bind" { words[1u64].clone() } else { "unbind" }, mux, now_ns) { .Ok(_) => bt_done(""), .Err(why) => bt_refuse(why.clone()) }
+        },
+        "press" => {
+            for part in bt_sequence_parts(first) {
+                if part.starts_with("tap:") {
+                    let bit: u32 = match part { "tap:shift" => 2u32, "tap:alt" => 4u32, "tap:ctrl" => if app.platform is ui.terminal.HostPlatform.MacOs { 8u32 } else { 1u32 }, "tap:cmd" => if app.platform is ui.terminal.HostPlatform.MacOs { 1u32 } else { 8u32 }, _ => return bt_refuse("$part is not a key") }
+                    for held in [bit, 0u32] {
+                        let _ = bt_handle_host_event(mut app, win_id, ui.engine.HostEvent { kind: ui.engine.EV_MODS, mods: held, a: 0i32, b: 0i32, t_ns: now_ns }, "", mux, now_ns)
+                    }
+                    continue
+                }
+                let chord: BtChord = km_parse_chord(part, app.platform) ?? return bt_refuse("$part is not a key")
+                let ev: ui.engine.HostEvent = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: bt_chord_mods(chord, app.platform), a: chord.key, b: 0i32, t_ns: now_ns }
+                let _ = bt_handle_host_event(mut app, win_id, ev, "", mux, now_ns)
+            }
+            bt_done("")
+        },
+        // Text as typed into the window, say into the command list.
+        "write" => {
+            let ev: ui.engine.HostEvent = ui.engine.HostEvent { kind: ui.engine.EV_COMMIT, mods: 0u32, a: 0i32, b: 0i32, t_ns: now_ns }
+            let _ = bt_handle_host_event(mut app, win_id, ev, first, mux, now_ns)
+            bt_done("")
+        },
+        // What an input method holds and has not committed yet.
+        "compose" => {
+            let ev: ui.engine.HostEvent = ui.engine.HostEvent { kind: ui.engine.EV_PREEDIT, mods: 1u32, a: 0i32, b: first.len().to_i32(), t_ns: now_ns }
+            let _ = bt_handle_host_event(mut app, win_id, ev, first, mux, now_ns)
+            bt_done("")
+        },
+        "record" => {
+            let texts: Vec<str> = Vec.new<str>()
+            if km_parse_action(first, mut texts) is .None { return bt_refuse("$first is not an action") }
+            app.extra.recording = first.clone()
+            app.extra.recorded.clear()
+            bt_done("")
+        },
+        "side" => {
+            bt_refresh_side(mut app)
+            bt_done(bt_side_text(app.wins[wi].model))
+        },
+        "cursor" => {
+            let pi: u64 = bt_active_index(app, wi) ?? return bt_refuse("there is no pane")
+            let cursor: vt.Cursor = app.wins[wi].model.panes[pi].state.term.cursor()
+            bt_done("${match cursor.shape { .Block => "block", .Underline => "underline", .Bar => "bar" }}${if cursor.blink { " blinking" } else { "" }}\n")
+        },
+        // This window as it is drawn, and nothing else of the screen.
+        "picture" => {
+            if first.is_empty() { return bt_refuse("picture FILE.png") }
+            let full: str = if first.starts_with("/") { first.clone() } else { std.path.join(asked.cwd, first) }
+            if bt_picture(mut app, wi, full, now_ns) { bt_done("") } else { bt_refuse("this machine cannot draw $full") }
+        },
+        // What the widget bar shows, and where each of its things is.
+        "widgets" => {
+            let bounds: LyRect = bt_ws_bounds(app.wins[wi].model)
+            let y: f32 = bounds.y + bounds.h + bt_gap(app.wins[wi].model.cfg) + BT_WIDGETS_H_PT / 2.0
+            let out: str = ""
+            for (text, _, middle) in bt_widget_items(app.wins[wi].model) { out.push("${middle.to_i32()} ${y.to_i32()} $text\n") }
+            bt_done(out)
+        },
+        "system" => bt_done(web.system()),
+        // Tells macOS what this app opens: folders, files and bterm: links.
+        "register" => {
+            let me: str = bt_myself()
+            let at: u64 = std.text.find(me, ".app/Contents/MacOS/") ?? return bt_refuse("this build is not in an application bundle: $me")
+            let cmd: std.sys.Command = std.sys.command("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
+            std.sys.arg(mut cmd, "-f")
+            std.sys.arg(mut cmd, me[0u64..at + 4u64].clone())
+            let went = try std.sys.Process.run_status(cmd)
+            if went is .Ok(out) && out.status is .Code { code } && code == 0 { bt_done("registered\n") } else { bt_refuse("macOS did not take the registration") }
+        },
+        "bounds" => {
+            let r: LyRect = bt_ws_bounds(app.wins[wi].model)
+            bt_done("${r.x.to_i64()} ${r.y.to_i64()} ${r.w.to_i64()} ${r.h.to_i64()}\n")
+        },
+        // As the window system would tell it: a move there, then the button or the wheel.
+        "drag" => {
+            if words.len() != 4u64 && words.len() != 5u64 { return bt_refuse("drag X1 Y1 X2 Y2 [HELD]") }
+            // Keys held through it, such as cmd+opt.
+            let held: u32 = if words.len() == 5u64 {
+                bt_chord_mods(km_parse_chord("${words[4u64]}+a", app.platform) ?? return bt_refuse("${words[4u64]} is not a key"), app.platform)
+            } else { 0u32 }
+            let at: Vec<i32> = Vec.new<i32>()
+            for i in 0u64..4u64 { at.push((std.num.parse_i32(words[i]) ?? return bt_refuse("${words[i]} is not a number")) * 16i32) }
+            let steps: Vec<(u32, u64)> = [(ui.engine.EV_MOVE, 0u64), (ui.engine.EV_DOWN, 0u64), (ui.engine.EV_MOVE, 2u64), (ui.engine.EV_UP, 2u64)]
+            for (kind, from) in steps {
+                let _ = bt_handle_host_event(mut app, win_id, ui.engine.HostEvent { kind, mods: held, a: at[from], b: at[from + 1u64], t_ns: now_ns }, "", mux, now_ns)
+            }
+            // What the drag selected.
+            let now: u64 = bt_find_win_idx(app.wins.view_of(), win_id) ?? return bt_refuse("the window has gone")
+            let pi: u64 = bt_active_index(app, now) ?? return bt_done("")
+            let sel: vt.Selection = app.wins[now].model.panes[pi].state.selection ?? return bt_done("")
+            bt_done("${bt_selected(mut app.wins[now].model.panes[pi].state.term, sel)}\n")
+        },
+        "inspect" => {
+            let json: bool = bt_flag(mut words, "--json")
+            let seen: BtSeen = BtSeen { panes: bt_listed(app) }
+            for i in 0u64..app.wins.len() {
+                if !app.wins[i].model.is_quick { seen.windows.push(bt_save_window(app.wins[i].model)) }
+            }
+            for name in bt_stored_sessions(app.extra.dir) {
+                if bt_read_session(app.extra.dir, name) is .Some(saved) { seen.stored.push(saved.clone()) }
+            }
+            if json { return bt_done("${std.json.encode(seen)}\n") }
+            let out: str = bt_listed_text(seen.panes.view_of(), false)
+            for s in seen.stored {
+                for t in 0u64..s.tabs.len() {
+                    for n in s.tabs[t].nodes {
+                        if !n.kept.is_empty() { out.push("-  tab ${t + 1u64} ${s.tabs[t].name}  ${s.session}  ${n.cwd}  (not shown: ${n.kept})\n") }
+                    }
+                }
+            }
+            bt_done(out)
+        },
+        "send-pane" => {
+            if words.len() != 3u64 || (words[1u64] != "session" && words[1u64] != "window") { return bt_refuse("send-pane PANE session NAME | window N") }
+            let (at, pane) = bt_pane_numbered(app.wins.view_of(), words[0u64]) ?? return bt_refuse("there is no pane ${words[0u64]}")
+            match bt_send_pane(mut app, at, pane, words[1u64] == "window", words[2u64].clone(), mux, now_ns) { .Ok(_) => bt_done(""), .Err(why) => bt_refuse(why.clone()) }
+        },
+        "click" | "scroll" | "pointer" => {
+            // With the key that follows links held.
+            let held: u32 = (if bt_flag(mut words, "--follow") { 9u32 } else { 0u32 }) | (if bt_flag(mut words, "--alt") { 4u32 } else { 0u32 })
+            if words.len() < 2u64 { return bt_refuse("$verb X Y") }
+            let x: i32 = std.num.parse_i32(words[0u64]) ?? return bt_refuse("X is a number")
+            let y: i32 = std.num.parse_i32(words[1u64]) ?? return bt_refuse("Y is a number")
+            let kinds: Vec<u32> = [ui.engine.EV_MOVE]
+            if verb == "click" { kinds.push(ui.engine.EV_DOWN); kinds.push(ui.engine.EV_UP) }
+            for kind in kinds {
+                // A click lands on what was last laid out, and with no surface nothing else lays out.
+                if app.extra.hostless { let _ = bt_win_step_host(mut app.wins[wi]) }
+                let _ = bt_handle_host_event(mut app, win_id, ui.engine.HostEvent { kind, mods: held, a: x * 16i32, b: y * 16i32, t_ns: now_ns }, "", mux, now_ns)
+            }
+            if verb == "scroll" {
+                let dy: i32 = if words.len() > 2u64 { std.num.parse_i32(words[2u64]) ?? 0i32 } else { 0i32 }
+                let _ = bt_handle_host_event(mut app, win_id, ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0u32, a: 0i32, b: dy * 16i32, t_ns: now_ns }, "", mux, now_ns)
+            }
+            bt_done("")
+        },
+        "toast" => bt_done("${app.wins[wi].model.toast}\n"),
+        "theme" => bt_ctl_theme(mut app, win_id, words.view_of(), mux, now_ns),
+        "session" => bt_ctl_session(mut app, win_id, words.view_of(), mux, now_ns),
+        "park" | "restart" | "keep-open" | "process" | "cd" | "clip" => {
+            let which: str = if verb == "cd" || verb == "clip" { if words.len() > 1u64 { words[1u64].clone() } else { "" } } else { first.clone() }
+            if !which.is_empty() {
+                let (at, pane) = bt_pane_numbered(app.wins.view_of(), which) ?? return bt_refuse("there is no pane $which")
+                bt_go_to(mut app, at, pane, mux, now_ns)
+            }
+            let here: u64 = bt_ctl_window(app) ?? win_id
+            let at: u64 = bt_find_win_idx(app.wins.view_of(), here) ?? return bt_refuse("there is no window")
+            let pane: PaneId = ly_active_pane(app.wins[at].model.ws) ?? return bt_refuse("there is no pane")
+            let pi: u64 = bt_find_pane_idx(app.wins[at].model.panes.view_of(), pane) ?? return bt_refuse("there is no pane")
+            if verb == "process" { return bt_processes(app, app.wins[at].model.panes[pi].kept) }
+            if verb == "clip" {
+                let kept: str = app.wins[at].model.panes[pi].kept.clone()
+                if first != "on" && first != "off" { return bt_refuse("clip on|off [PANE]") }
+                if kept.is_empty() { return bt_refuse("this pane's program is not kept, so it cannot be recorded") }
+                let keeper: str = std.path.join(std.path.parent(bt_myself()) ?? ".", "keep")
+                return match bt_over_local([keeper, "record", kept, first.clone()]) {
+                    .Ok(file) => bt_done(file),
+                    .Err(why) => bt_refuse(why),
+                }
+            }
+            if verb == "cd" {
+                if first.is_empty() { return bt_refuse("cd FOLDER [PANE]") }
+                if !bt_type_into(mut app, at, pane, bt_cd_line(first, app.home), mux) { return bt_refuse("its program has ended") }
+                return bt_done("")
+            }
+            let name: str = if verb == "park" { "park_pane" } else if verb == "restart" { "restart_shell" } else { "keep_open" }
+            let action: BtAction = bt_do_named(name) ?? return bt_refuse("$name is not an action")
+            bt_exec_action(mut app, here, action, mux, now_ns)
+            bt_done(if verb == "park" { "" } else { bt_focused_text(app, here) })
+        },
+        "parked" => bt_done(bt_parked_cards(app)),
+        "unpark" => {
+            if first.is_empty() { return bt_refuse("unpark NAME, as `parked` shows it") }
+            bt_unpark(mut app, win_id, first, mux, now_ns)?
+            bt_done(bt_focused_text(app, win_id))
+        },
+        "new-block" => {
+            bt_new_block(mut app, win_id, cmd, mux, now_ns)
+            bt_done(bt_focused_text(app, win_id))
+        },
+        "clients" => {
+            let out: str = ""
+            for k in bt_programs(app) { out.push("${k.name}  ${if k.attached { "shown" } else { "waiting" }}  ${k.cwd}  ${std.text.join(k.words, " ")}\n") }
+            bt_done(out)
+        },
+        "agent" => {
+            if !program.is_empty() { return bt_refuse("agent WORDS") }
+            if words.is_empty() { bt_agent_open(mut app, win_id, ["chat"], false, mux, now_ns) }
+            else { bt_agent_open(mut app, win_id, words.view_of(), words[0u64] != "chat", mux, now_ns) }
+            bt_done(bt_focused_text(app, win_id))
+        },
+        "to-agent" => {
+            if words.is_empty() { return bt_refuse("to-agent TEXT") }
+            let text: str = words[0u64].clone()
+            for i in 1u64..words.len() { text.push(" "); text.push(words[i]) }
+            bt_to_agent(mut app, win_id, text, mux, now_ns)
+            let here: u64 = bt_ctl_window(app) ?? win_id
+            bt_done(bt_focused_text(app, here))
+        },
+        "notices" => bt_done(bt_notices_text(app, now_ns)),
+        "notified" => {
+            let out: str = ""
+            for w in app.wins { for l in w.model.handed { out.push("$l\n") } }
+            bt_done(out)
+        },
+        "perf" => {
+            bt_look_open(mut app, win_id, ["profile", "${std.sys.Process.pid()}", if first.is_empty() { "5" } else { first.clone() }], mux, now_ns)
+            bt_done(bt_focused_text(app, win_id))
+        },
+        "look" => {
+            bt_look_open(mut app, win_id, words.view_of(), mux, now_ns)
+            bt_done(bt_focused_text(app, win_id))
+        },
+        "do" => {
+            let texts: Vec<str> = Vec.new<str>()
+            let action: BtAction = match km_parse_action(first, mut texts) {
+                .Some(a) => if a is .SendText(_) || a == .Unbound { return bt_refuse("$first is not an action") } else { a },
+                .None => return bt_refuse("$first is not an action"),
+            }
+            bt_exec_action(mut app, win_id, action, mux, now_ns)
+            bt_done("")
+        },
+        "quit" => {
+            if bt_flag(mut words, "--end-programs") { for k in bt_programs(app) { app.to_end.push(k.name.clone()) }; bt_end_kept(mut app) }
+            bt_write_state(mut app)
+            app.quitting = true
+            bt_done("")
+        },
+        _ => bt_refuse(BT_CTL_HELP),
+    }
+}
+
+priv fn bt_ctl_session(mut app: BtApp, win_id: u64, words: [str], mux: view BtMux, now_ns: u64) -> Result<str, str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let verb: str = if words.is_empty() { "list" } else { words[0u64].clone() }
+    let name: str = if words.len() > 1u64 { words[1u64].clone() } else { "" }
+    let wi: u64 = bt_find_win_idx(app.wins.view_of(), win_id) ?? return bt_refuse("there is no window")
+    let mine: str = app.wins[wi].model.session.clone()
+    let went: Result<(), str> = match verb {
+        "list" => {
+            let out: str = ""
+            for i in 0u64..app.wins.len() {
+                if app.wins[i].model.is_quick { continue }
+                out.push("${app.wins[i].model.session}${if i == wi { " *" } else { "" }}  ${app.wins[i].model.ws.tabs.len()} tabs, window ${app.wins[i].model.win_id}${if app.wins[i].model.locked { ", locked" } else { "" }}\n")
+            }
+            for stored in bt_stored_sessions(app.extra.dir) {
+                let saved: BtSavedWindow = bt_read_session(app.extra.dir, stored) ?? BtSavedWindow {}
+                out.push("$stored  ${saved.tabs.len()} tabs, not shown${if saved.locked { ", locked" } else { "" }}\n")
+            }
+            return bt_done(out)
+        },
+        "new" => if bt_has_name(bt_stored_sessions(app.extra.dir).view_of(), name) || mine == name { .Err("there is a session of that name") } else { bt_switch_session(mut app, win_id, name, mux, now_ns) },
+        "switch" => bt_switch_session(mut app, win_id, name, mux, now_ns),
+        "rename" => bt_rename_session(mut app, win_id, name),
+        "close" => bt_close_session(mut app, win_id, if name.is_empty() { mine } else { name }, mux, now_ns),
+        "lock" | "unlock" => { app.wins[wi].model.locked = verb == "lock"; .Ok(()) },
+        _ => .Err("session list | new NAME | switch NAME | rename NAME | close NAME | lock | unlock"),
+    }
+    match went { .Ok(_) => bt_done(""), .Err(why) => bt_refuse(why.clone()) }
+}
+
+priv fn bt_ctl_theme(mut app: BtApp, win_id: u64, words: [str], mux: view BtMux, now_ns: u64) -> Result<str, str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let verb: str = if words.is_empty() { "list" } else { words[0u64].clone() }
+    let name: str = if words.len() > 1u64 { words[1u64].clone() } else { "" }
+    match verb {
+        "list" => {
+            let all: Vec<str> = Vec.new<str>()
+            for t in BT_THEME_NAMES { all.push(t.clone()) }
+            for t in bt_custom_themes(app.cfg_store.path) { all.push(t.clone()) }
+            let out: str = ""
+            for t in all { out.push("$t${if t == app.cfg.theme { " *" } else { "" }}\n") }
+            bt_done(out)
+        },
+        "set" => {
+            if bt_theme_index(name) is .None && !bt_has_name(bt_custom_themes(app.cfg_store.path).view_of(), name) { return bt_refuse("there is no theme $name") }
+            match bt_set(mut app, win_id, "theme", name, true, mux, now_ns) { .Ok(_) => bt_done(""), .Err(why) => bt_refuse(why.clone()) }
+        },
+        // What the client read, to be saved and shown.
+        "add" => {
+            if words.len() != 3u64 { return bt_refuse("theme import FILE|URL [--name NAME]") }
+            if bt_parse_theme(words[2u64]) is .None { return bt_refuse("that is not a Ghostty or Alacritty colour scheme") }
+            if !bt_theme_name_ok(name) { return bt_refuse("$name cannot name a theme") }
+            let saved: str = if bt_theme_index(name) is .Some(_) { "$name-imported" } else { name }
+            let dir: str = bt_themes_dir(app.cfg_store.path)
+            let _ = try std.sys.Fs.make_dir_all(dir)
+            bt_write_file(std.path.join(dir, saved), words[2u64])
+            match bt_set(mut app, win_id, "theme", saved, true, mux, now_ns) { .Ok(_) => bt_done("$saved\n"), .Err(why) => bt_refuse(why.clone()) }
+        },
+        "look" => {
+            let wi: u64 = bt_find_win_idx(app.wins.view_of(), win_id) ?? return bt_refuse("there is no window")
+            bt_done(bt_look_said(bt_css_look(bt_css_of(app.wins[wi].model.cfg))))
+        },
+        "colors" => {
+            let wi: u64 = bt_find_win_idx(app.wins.view_of(), win_id) ?? return bt_refuse("there is no window")
+            let pi: u64 = bt_active_index(app, wi) ?? return bt_refuse("there is no pane")
+            let bg: ui.terminal.Srgb = app.wins[wi].model.panes[pi].state.theme.bg
+            let fg: ui.terminal.Srgb = app.wins[wi].model.panes[pi].state.theme.fg
+            let out: str = "background ${bg.r} ${bg.g} ${bg.b}\nforeground ${fg.r} ${fg.g} ${fg.b}\n"
+            // A CSS theme names more than the two, so say what came of it.
+            let vars: Vec<(str, str)> = bt_css_vars(app.wins[wi].model.cfg.theme_colors)
+            if !vars.is_empty() {
+                let t: ui.terminal.Theme = app.wins[wi].model.panes[pi].state.theme
+                let accent: ui.terminal.Srgb = bt_css_chrome(vars.view_of(), "--accent", CH_ACCENT)
+                out.push("cursor ${t.cursor.r} ${t.cursor.g} ${t.cursor.b}\nselection ${t.selection_bg.r} ${t.selection_bg.g} ${t.selection_bg.b}\nred ${t.ansi[1u64].r} ${t.ansi[1u64].g} ${t.ansi[1u64].b}\naccent ${accent.r} ${accent.g} ${accent.b}\n")
+            }
+            bt_done(out)
+        },
+        _ => bt_refuse("theme list | set NAME | colors | look | import FILE|URL [--name NAME]"),
+    }
+}
+
+/// The host's bits for the keys held with `chord`; Ctrl and Cmd differ by platform.
+priv fn bt_chord_mods(chord: BtChord, platform: ui.terminal.HostPlatform) -> u32 {
+    let mac: bool = platform is ui.terminal.HostPlatform.MacOs
+    let shift: u32 = if chord.shift { 2u32 } else { 0u32 }
+    let alt: u32 = if chord.alt { 4u32 } else { 0u32 }
+    let ctrl: u32 = if chord.ctrl { if mac { 8u32 } else { 1u32 } } else { 0u32 }
+    let cmd_key: u32 = if chord.super_key { if mac { 1u32 } else { 8u32 } } else { 0u32 }
+    shift | alt | ctrl | cmd_key
+}
+
+/// Opens the door `bterm ctl` asks through, once there is a window to be woken.
+priv fn bt_ctl_listen(mut app: BtApp) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.os.Libc, std.Log } {
+    if app.extra.dir.is_empty() || app.wins.is_empty() { return }
+    if app.extra.door < 0i32 {
+        if !bt_make_state_dir(app.extra.dir) { return }
+        app.extra.door = keep.open_door(std.path.join(app.extra.dir, "control.sock")) ?? return
+    }
+    // The window that was woken may have been closed.
+    if !app.extra.wake.is_empty() && bt_find_win_idx(app.wins.view_of(), app.extra.wake_win) is .Some(_) { return }
+    while app.extra.wake.try_pop() is .Some(old) { let w = old; w.close() }
+    if app.wins[0u64].sh.watch_fd(app.extra.door, BT_EV_CTL) is .Some(wake) {
+        app.extra.wake.push(move wake)
+        app.extra.wake_win = app.wins[0u64].model.win_id
+    }
+}
+
+/// Answers whoever waits at the door.
+priv fn bt_ctl_serve(mut app: BtApp, mux: view BtMux, now_ns: u64) needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    if app.extra.door < 0i32 { return }
+    while keep.visitor(app.extra.door) is .Some(who) {
+        let read = try std.json.decode<BtAsk>(std.text.from_utf8_lossy(who.body.view_of()))
+        let came: Result<str, str> = match read {
+            .Ok(asked) => bt_ctl_run(mut app, asked, mux, now_ns),
+            .Err(_) => bt_refuse("the question is not understood"),
+        }
+        bt_write_state(mut app)
+        match came { .Ok(text) => keep.reply(who, true, text), .Err(why) => keep.reply(who, false, why) }
+        if app.wins.is_empty() { break }
+    }
+    for w in app.extra.wake { let _ = w.rearm() }
+}
+
+/// `bterm ctl …`, in a shell. Gives the exit code.
+priv fn bt_ctl_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    if words.is_empty() || words[0u64] == "--help" || words[0u64] == "-h" {
+        let _ = try std.sys.Stdio.write_out(BT_CTL_HELP)
+        return if words.is_empty() { 2u8 } else { 0u8 }
+    }
+    if words[0u64] == "events" { return bt_ctl_events() }
+    if words[0u64] == "remote" { return bt_ctl_remote(words) }
+    if words[0u64] == "share" { return bt_ctl_share(words) }
+    if words[0u64] == "restart-app" { return bt_ctl_restart(words) }
+    let asked: BtAsk = BtAsk { cwd: std.sys.Env.var("PWD") ?? "" }
+    let wait: bool = false
+    let past: bool = false
+    // A scheme to import is read here, where the person's files and network are.
+    if words.len() >= 3u64 && words[0u64] == "theme" && words[1u64] == "import" {
+        let source: str = words[2u64].clone()
+        let name: str = if words.len() == 5u64 && words[3u64] == "--name" { words[4u64].clone() } else { bt_theme_name_of(source) }
+        let text: str = if source.contains("://") {
+            let cmd: std.sys.Command = std.sys.command("curl")
+            cmd.args = ["-fsSL", "--max-time", "20", bt_theme_url(source)]
+            let got: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+            if got is .Some(out) { out.stdout.clone() } else { std.sys.Stdio.eprintln("bterm: cannot fetch $source"); return 1u8 }
+        } else {
+            std.sys.Fs.read_text(source) ?? { std.sys.Stdio.eprintln("bterm: cannot read $source"); return 1u8 }
+        }
+        asked.words = ["theme", "add", name, text]
+        return bt_ctl_send(asked, false)
+    }
+    for w in words {
+        if w == "--" { past = true }
+        if !past && w == "--wait" && words[0u64] == "open" { wait = true } else { asked.words.push(w.clone()) }
+    }
+    // A plugin runs as the person, so putting one in takes their yes: its name,
+    // typed at a terminal. A tool an agent runs has none.
+    if asked.words.len() >= 2u64 && asked.words[0u64] == "plugin" && (asked.words[1u64] == "install" || asked.words[1u64] == "link") {
+        if asked.words.len() != 3u64 { std.sys.Stdio.eprintln("bterm: plugin install|link FOLDER|REPOSITORY"); return 1u8 }
+        let name: str = bt_plugin_called(asked.words[2u64])
+        if !std.sys.Stdio.is_tty(0i32) {
+            std.sys.Stdio.eprintln("bterm: a plugin runs as you, so installing one takes a person at a terminal")
+            return 1u8
+        }
+        std.sys.Stdio.eprintln("A plugin runs programs as you, with your files and network. To install $name from ${asked.words[2u64]}, type its name:")
+        let into: std.bytes.Bytes = std.bytes.Bytes.new()
+        let read = try std.sys.Stdio.read_in(mut into)
+        if read is .Err(_) || std.text.trim(std.text.from_utf8_lossy(into.view_of())) != name {
+            std.sys.Stdio.eprintln("bterm: not installed")
+            return 1u8
+        }
+        asked.words.push("--yes")
+        asked.words.push(name)
+    }
+    // What a plugin's Luau may do beyond showing text is a yes of its own.
+    if asked.words.len() == 3u64 && asked.words[0u64] == "plugin" && asked.words[1u64] == "allow" {
+        let name: str = asked.words[2u64].clone()
+        let read: Result<BtPlugin, str> = bt_plugin_read(std.path.join(bt_plugin_home(), name))
+        let p: BtPlugin = match read { .Ok(p) => p.clone(), .Err(why) => { std.sys.Stdio.eprintln("bterm: ${why.clone()}"); return 1u8 } }
+        if !std.sys.Stdio.is_tty(0i32) { std.sys.Stdio.eprintln("bterm: allowing a plugin takes a person at a terminal"); return 1u8 }
+        for c in p.capabilities { std.sys.Stdio.eprintln(match c { "fs" => "  fs: read, write and remove any file you can", "process" => "  process: run any program as you", _ => "  $c" }) }
+        std.sys.Stdio.eprintln("To allow that for $name, type its name:")
+        let into: std.bytes.Bytes = std.bytes.Bytes.new()
+        let said = try std.sys.Stdio.read_in(mut into)
+        if said is .Err(_) || std.text.trim(std.text.from_utf8_lossy(into.view_of())) != name {
+            std.sys.Stdio.eprintln("bterm: not allowed")
+            return 1u8
+        }
+        asked.words.push("--yes")
+        asked.words.push(name)
+    }
+    if asked.words.len() == 3u64 && asked.words[0u64] == "plugin" && asked.words[1u64] == "schedules" {
+        return bt_plugin_schedules(asked.words[2u64], asked.cwd, bt_beside_me("look"))
+    }
+    if asked.words.len() >= 1u64 && (asked.words[0u64] == "docs" || asked.words[0u64] == "diagnostics" || asked.words[0u64] == "report" || asked.words[0u64] == "permissions") {
+        return bt_ctl_help(asked.words.view_of(), asked.cwd.clone())
+    }
+    if asked.words.len() >= 1u64 && asked.words[0u64] == "update" { return bt_ctl_update(asked.words.view_of()) }
+    // `keep` names each program it holds, which is how a shell knows its pane.
+    if asked.words.len() == 1u64 && asked.words[0u64] == "whoami" { asked.words.push(std.sys.Env.var("KEEP_NAME") ?? "") }
+    if asked.words.len() >= 2u64 && asked.words[0u64] == "browser" {
+        return if asked.words[1u64] == "wait" { bt_ctl_wait(asked) } else { bt_ctl_browser(asked) }
+    }
+    bt_ctl_send(asked, wait)
+}
+
+/// `bterm ctl browser wait PANE [--timeout SECONDS]`: until the page has arrived.
+priv fn bt_ctl_wait(asked: BtAsk) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    let path: str = std.path.join(bt_state_dir(), "control.sock")
+    let words: Vec<str> = []
+    for i in 2u64..asked.words.len() { words.push(asked.words[i].clone()) }
+    let seconds: u64 = bt_number(bt_flag_value(mut words, "--timeout") ?? "") ?? 30u64
+    let pane: str = if words.is_empty() { "" } else { words[0u64].clone() }
+    for _ in 0u64..seconds * 10u64 {
+        let got = try keep.ask_door(path, std.json.encode(BtAsk { words: ["browser", "loaded", pane.clone()] }))
+        let .Ok(pair) = got else { std.sys.Stdio.eprintln("bterm: the terminal does not answer"); return 1u8 }
+        let (done, said) = pair
+        if !done { std.sys.Stdio.eprintln("bterm: ${std.text.trim_end(said)}"); return 1u8 }
+        if std.text.trim_end(said) == "yes" { return 0u8 }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    std.sys.Stdio.eprintln("bterm: the page did not load in $seconds s")
+    1u8
+}
+
+/// `bterm ctl browser …`: an answer that a page owes is waited for.
+priv fn bt_ctl_browser(asked: BtAsk) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    let path: str = std.path.join(bt_state_dir(), "control.sock")
+    let got = try keep.ask_door(path, std.json.encode(asked))
+    let (done, text) = match got {
+        .Ok(pair) => pair,
+        .Err(keep.Failed { why }) => { std.sys.Stdio.eprintln("bterm: $why"); return 1u8 },
+    }
+    if !done { std.sys.Stdio.eprintln("bterm: ${std.text.trim_end(text)}"); return 1u8 }
+    if !text.starts_with("?") { let _ = try std.sys.Stdio.write_out(text); return 0u8 }
+    let request: str = std.text.trim_end(text)[1u64..std.text.trim_end(text).len()].clone()
+    for _ in 0u64..300u64 {
+        std.sys.Clock.sleep(std.time.millis(100))
+        let again = try keep.ask_door(path, std.json.encode(BtAsk { words: ["browser", "result", request.clone()] }))
+        let .Ok(pair) = again else { return 1u8 }
+        let (ok, said) = pair
+        if !ok { std.sys.Stdio.eprintln("bterm: ${std.text.trim_end(said)}"); return 1u8 }
+        if said.starts_with("=") { let _ = try std.sys.Stdio.write_out(said[1u64..said.len()].clone()); return 0u8 }
+    }
+    std.sys.Stdio.eprintln("bterm: the page did not answer")
+    1u8
+}
+
+/// Hands one request to the running terminal and says what came back.
+priv fn bt_ctl_send(asked: BtAsk, wait: bool) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    let path: str = std.path.join(bt_state_dir(), "control.sock")
+    let got = try keep.ask_door(path, std.json.encode(asked))
+    let (done, text) = match got {
+        .Ok(pair) => pair,
+        .Err(keep.Failed { why }) => { std.sys.Stdio.eprintln("bterm: $why"); return 1u8 },
+    }
+    if !done { std.sys.Stdio.eprintln("bterm: ${std.text.trim_end(text)}"); return 1u8 }
+    let _ = try std.sys.Stdio.write_out(text)
+    if !wait { return 0u8 }
+    let watch: BtAsk = BtAsk { words: ["gone", std.text.trim_end(text).clone()] }
+    while true {
+        std.sys.Clock.sleep(std.time.millis(200))
+        let again = try keep.ask_door(path, std.json.encode(watch))
+        match again {
+            .Ok(pair) => { let (_, said) = pair; if said.starts_with("yes") { break } },
+            // The terminal has quit, and the editor's pane with it.
+            .Err(_) => break,
+        }
+    }
+    0u8
+}
+
+/// The panes as the running terminal tells them; none once it has quit.
+priv fn bt_ask_panes() -> Option<Vec<BtListed>> needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    let path: str = std.path.join(bt_state_dir(), "control.sock")
+    let got = try keep.ask_door(path, std.json.encode(BtAsk { words: ["ls", "--json"] }))
+    let .Ok(pair) = got else { return .None }
+    let (done, text) = pair
+    if !done { return .None }
+    let read = try std.json.decode<Vec<BtListed>>(text)
+    match read { .Ok(rows) => .Some(rows.clone()), .Err(_) => .None }
+}
+
+priv fn bt_say(line: str) -> bool needs { std.sys.Stdio } {
+    let went = try std.sys.Stdio.write_out("$line\n")
+    went is .Ok(_)
+}
+
+/// Says what changes among the panes, a line each, until the terminal quits.
+priv fn bt_ctl_events() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    let .Some(first) = bt_ask_panes() else { std.sys.Stdio.eprintln("bterm: the terminal does not answer"); return 1u8 }
+    let before: Vec<BtListed> = first
+    if !bt_say("watching ${before.len()}") { return 0u8 }
+    while true {
+        std.sys.Clock.sleep(std.time.millis(300))
+        let .Some(now) = bt_ask_panes() else { let _ = bt_say("quit"); return 0u8 }
+        for p in now {
+            let at: str = "${p.window}.${p.pane}"
+            let old: Option<u64> = .None
+            for i in 0u64..before.len() { if before[i].window == p.window && before[i].pane == p.pane { old = .Some(i) } }
+            let lines: Vec<str> = Vec.new<str>()
+            if old is .Some(i) {
+                if p.focused && !before[i].focused { lines.push("focused $at") }
+                if p.tab_name != before[i].tab_name { lines.push("tab $at ${p.tab_name}") }
+                if p.cwd != before[i].cwd { lines.push("cwd $at ${p.cwd}") }
+                if p.title != before[i].title { lines.push("title $at ${p.title}") }
+                if p.state != before[i].state || p.said != before[i].said { lines.push("state $at ${p.state} ${p.said}") }
+                if before[i].running && !p.running { lines.push("ended $at") }
+            } else {
+                lines.push("opened $at ${p.cwd}")
+            }
+            for l in lines { if !bt_say(l) { return 0u8 } }
+        }
+        for o in before {
+            let still: bool = false
+            for p in now { if p.window == o.window && p.pane == o.pane { still = true } }
+            if !still && !bt_say("closed ${o.window}.${o.pane}") { return 0u8 }
+        }
+        before = now
+    }
+    0u8
+}
+
+/// Quits the terminal and starts it again; the programs run on. `--headless` and
+/// other words after `restart-app` are handed to the new one.
+priv fn bt_ctl_restart(words: [str]) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    let me: str = provide { std.os.Libc } { std.os.self_path() ?? "" }
+    if me.is_empty() { std.sys.Stdio.eprintln("bterm: cannot find its own program"); return 1u8 }
+    if bt_ctl_send(BtAsk { words: ["quit"] }, false) != 0u8 { return 1u8 }
+    let tries: u64 = 0u64
+    while bt_ask_panes() is .Some(_) && tries < 100u64 {
+        std.sys.Clock.sleep(std.time.millis(100))
+        tries += 1u64
+    }
+    let cmd: std.sys.Command = std.sys.command(me)
+    for i in 1u64..words.len() { cmd.args.push(words[i].clone()) }
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })?
+        match child.detach() {
+            .Ok(_) => {},
+            .Err(std.sys.IoDetachError { child: still, .. }) => std.sys.IoChild.abort(move still),
+        }
+    } catch { std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("bterm: ${kind.message()}"); return 1u8 } }
+    0u8
+}

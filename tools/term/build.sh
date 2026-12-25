@@ -31,8 +31,15 @@ git -C "$source_repo" archive "$commit" apps/bterm LICENSE | tar -x -C "$work/te
 mv "$work/term/apps/bterm"/* "$work/term/"
 rm -r "$work/term/apps"
 (cd "$work/term" && patch -s -p1 < "$here/desk.patch")
-cp "$here"/*_tests.blood "$work/term/"
-cp "$here"/web/web.{blood,m} "$here/web/package.blood" "$work/web/"
+# `look` colors text with Blood's regular expressions, without that package's tests.
+rm -rf "${work:?}/regex"
+git -C "$source_repo" archive "$commit" pkg/regex | tar -x -C "$work"
+mv "$work/pkg/regex" "$work/regex"
+rmdir "$work/pkg"
+rm "$work"/regex/*_tests.blood
+printf 'Package {\n    name: "regex"\n    version: "0.1.0"\n    caps: []\n}\n' >"$work/regex/package.blood"
+cp "$here"/*_tests.blood "$here"/bt_*.blood "$work/term/"
+cp "$here"/web/web.{blood,m} "$here/web/drop.m" "$here/web/web_none.c" "$here/web/package.blood" "$work/web/"
 for p in desk keep look; do
   cp "$here/../$p"/*.blood "$work/$p/"
   # In a workspace the version is said once, here.

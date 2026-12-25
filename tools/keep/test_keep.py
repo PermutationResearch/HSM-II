@@ -174,10 +174,164 @@ class Keep(unittest.TestCase):
             os.kill(int(pid), signal.SIGKILL)
         self.assertEqual(w.code(), 1)
         self.assertEqual(self.list(), [])
-        self.assertEqual(os.listdir(self.home), [])
+        self.assertEqual([f for f in os.listdir(self.home) if not f.endswith(".lines")], [])
         # The name can be used again.
         w = Window(self.home, "a", "/bin/sh", "-c", "echo again; sleep 60")
         w.until("again")
+        w.shut()
+
+    def killed(self, name):
+        found = subprocess.run(["lsof", "-t", self.home + "/" + name + ".sock"], capture_output=True, text=True).stdout.split()
+        for pid in found:
+            os.kill(int(pid), signal.SIGKILL)
+
+    def test_the_lines_come_back_when_the_keeper_is_gone(self):
+        w = Window(self.home, "a", "/bin/sh", "-c", "echo remembered; sleep 60")
+        w.until("remembered")
+        self.wait_for(lambda: os.path.exists(self.home + "/a.lines"))
+        self.assertEqual(os.stat(self.home + "/a.lines").st_mode & 0o777, 0o600)
+        self.killed("a")
+        w.code()
+        w = Window(self.home, "a", "/bin/sh", "-c", "echo fresh; sleep 60")
+        got = w.until("fresh")
+        self.assertIn(b"remembered", got)
+        self.assertIn(b"from before the restart", got)
+        w.shut()
+        # Ended for good, it leaves nothing.
+        self.keep("end", "a")
+        self.wait_for(lambda: not os.path.exists(self.home + "/a.lines"))
+
+    def written(self, name="a"):
+        try:
+            with open(self.home + "/" + name + ".lines", "rb") as f:
+                return f.read()
+        except FileNotFoundError:
+            return None
+
+    def test_the_lines_are_not_written_through_a_link(self):
+        os.mkdir(self.home, 0o700)
+        other = self.home + "/other"
+        with open(other, "w") as f:
+            f.write("mine")
+        os.symlink(other, self.home + "/a.lines")
+        w = Window(self.home, "a", "/bin/sh", "-c", "echo there; sleep 60")
+        w.until("there")
+        self.wait_for(lambda: not os.path.islink(self.home + "/a.lines") and b"there" in (self.written() or b""))
+        self.assertEqual(os.stat(self.home + "/a.lines").st_mode & 0o777, 0o600)
+        with open(other) as f:
+            self.assertEqual(f.read(), "mine")
+        w.shut()
+
+    def test_nothing_is_written_from_the_other_screen_or_at_a_password_prompt(self):
+        say = "echo plain; sleep 2; printf '\\033[?1049h'; echo in-an-editor; read a; printf '\\033[?1049l'; stty -echo; echo while-hidden; read b; stty echo; echo after; sleep 60"
+        w = Window(self.home, "a", "/bin/sh", "-c", say)
+        w.until("in-an-editor")
+        self.wait_for(lambda: b"plain" in (self.written() or b""))
+        time.sleep(1.5)
+        self.assertNotIn(b"in-an-editor", self.written())
+        w.type("\n")
+        w.until("while-hidden")
+        time.sleep(2.5)
+        self.assertNotIn(b"while-hidden", self.written())
+        w.type("\n")
+        w.until("after")
+        self.wait_for(lambda: b"after" in self.written())
+        self.assertNotIn(b"in-an-editor", self.written())
+        w.shut()
+
+    def test_a_program_that_ends_takes_its_lines_along(self):
+        w = Window(self.home, "a", "/bin/sh", "-c", "echo here; read x; exit 3")
+        w.until("here")
+        self.wait_for(lambda: self.written() is not None)
+        w.type("\n")
+        self.assertEqual(w.code(), 3)
+        self.wait_for(lambda: self.written() is None)
+
+    def test_a_shutdown_leaves_the_lines_whichever_ends_first(self):
+        # One program dies of the signal, the other catches it and exits, as zsh does.
+        dies = "echo remembered; sleep 60"
+        exits = "trap 'exit 1' HUP TERM; echo remembered; while :; do sleep 0.1; done"
+        cases = [(say, how, first) for say in (dies, exits) for how in (signal.SIGTERM, signal.SIGHUP) for first in ("program", "keeper")]
+        for n, (say, how, first) in enumerate(cases):
+            with self.subTest(say=say, signal=how.name, first=first):
+                name = f"s{n}"
+                w = Window(self.home, name, "/bin/sh", "-c", say)
+                w.until("remembered")
+                self.wait_for(lambda: b"remembered" in (self.written(name) or b""))
+                program = next(a["pid"] for a in self.list() if a["name"] == name)
+                sock = self.home + "/" + name + ".sock"
+                keeper = int(subprocess.run(["lsof", "-t", sock], capture_output=True, text=True).stdout.split()[0])
+                order = [program, keeper] if first == "program" else [keeper, program]
+                os.kill(order[0], how)
+                time.sleep(0.5)
+                try:
+                    os.kill(order[1], how)
+                except ProcessLookupError:
+                    pass
+                w.code()
+                time.sleep(2)
+                self.assertIn(b"remembered", self.written(name) or b"")
+
+    def test_a_program_ended_by_anothers_signal_keeps_its_lines(self):
+        w = Window(self.home, "a", "/bin/sh", "-c", "echo here; sleep 60")
+        w.until("here")
+        self.wait_for(lambda: self.written() is not None)
+        os.kill(self.list()[0]["pid"], signal.SIGKILL)
+        w.code()
+        time.sleep(2.5)
+        self.assertIn(b"here", self.written())
+
+    def test_how_many_lines_are_kept_is_set_and_none_removes_them(self):
+        self.assertEqual(self.keep("lines", "2").returncode, 0)
+        w = Window(self.home, "a", "/bin/sh", "-c", "seq 1001 1100; sleep 60")
+        w.until("1100")
+        self.wait_for(lambda: b"1100" in (self.written() or b""))
+        self.assertIn(b"1076", self.written())
+        self.assertNotIn(b"1070", self.written())
+        self.assertEqual(self.keep("lines", "0").returncode, 0)
+        self.assertIsNone(self.written())
+        w.type("x\n")
+        time.sleep(2.5)
+        self.assertIsNone(self.written())
+        w.shut()
+
+    def test_old_leftovers_are_cleared(self):
+        os.mkdir(self.home, 0o700)
+        for name, days in [("old", 8), ("young", 6)]:
+            with open(self.home + "/" + name + ".lines", "w") as f:
+                f.write("left")
+            then = time.time() - days * 86400
+            os.utime(self.home + "/" + name + ".lines", (then, then))
+        w = Window(self.home, "a", "/bin/sh", "-c", "echo here; sleep 60")
+        w.until("here")
+        self.assertIsNone(self.written("old"))
+        self.assertIsNotNone(self.written("young"))
+        w.shut()
+
+    def test_pictures_are_shown_again_and_iterm2_ones_are_understood(self):
+        png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgGAWjYBQAAAQAAAGbcwxZAAAAAElFTkSuQmCC"
+        say = "printf '\\033]1337;File=inline=1;width=2:%s\\007ready\\n' " + png + "; sleep 60"
+        w = Window(self.home, "a", "/bin/sh", "-c", say)
+        got = w.until("ready")
+        self.assertIn(b"\x1b_Ga=T,f=100,i=1900000001,q=2,c=2,m=0;", got)
+        self.assertNotIn(b"1337", got)
+        w.shut()
+        self.wait_for(lambda: [a["attached"] for a in self.list()] == [False])
+        w = Window(self.home, "a")
+        got = w.until("i=1900000001,p=")
+        self.assertIn(b"\x1b_Ga=t,f=100,i=1900000001", got)
+        w.shut()
+
+    def test_a_picture_on_screen_comes_back_when_the_keeper_is_gone(self):
+        say = "printf '\\033_Ga=T,f=32,s=1,v=1,i=7;/wAA/w==\\033\\\\'; echo drawn; sleep 60"
+        w = Window(self.home, "a", "/bin/sh", "-c", say)
+        w.until("drawn")
+        self.wait_for(lambda: os.path.exists(self.home + "/a.lines") and b"a=p,i=7," in open(self.home + "/a.lines", "rb").read())
+        self.killed("a")
+        w.code()
+        w = Window(self.home, "a", "/bin/sh", "-c", "echo fresh; sleep 60")
+        got = w.until("fresh")
+        self.assertIn(b"\x1b_Ga=t,f=32,s=1,v=1,i=7;/wAA/w==", got)
         w.shut()
 
     def test_only_a_window_starts_the_program(self):

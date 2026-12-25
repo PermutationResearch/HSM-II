@@ -1,0 +1,196 @@
+/// Where a process spends its time: its stacks sampled a few seconds, drawn as
+/// a flame graph. The stacks are kept as lines of `a;b;c count`.
+namespace look
+
+priv struct Stack { path: str = "", n: u64 = 0 }
+
+/// A line of `sample`'s call graph (its marks are ` +!:|`): where its count starts, the count and the name.
+priv fn sample_line(l: str) -> Option<(u64, u64, str)> {
+    let i: u64 = 0
+    while i < l.len() && (l.byte(i) == 32 || l.byte(i) == 43 || l.byte(i) == 33 || l.byte(i) == 58 || l.byte(i) == 124) { i += 1 }
+    let from = i
+    while i < l.len() && l.byte(i) >= 48 && l.byte(i) <= 57 { i += 1 }
+    if i == from || i >= l.len() || l.byte(i) != 32 { return .None }
+    let n = std.num.parse_u64(l[from..i].clone()) ?? return .None
+    let rest = l[i + 1..l.len()].clone()
+    let end = found(rest, "  (in ") ?? found(rest, "  [") ?? rest.len()
+    .Some((from, n, rest[0..end].clone()))
+}
+
+/// What macOS's `sample` prints: a tree, each node counting what is under it.
+priv fn from_sample(text: str) -> Vec<Stack> {
+    let out: Vec<Stack> = []
+    // The open nodes: column, what is left to them alone, path.
+    let open: Vec<(u64, u64, str)> = []
+    let inside = false
+    for l in std.text.lines(text) {
+        if l.starts_with("Call graph:") { inside = true; continue }
+        if !inside { continue }
+        let got = sample_line(l)
+        let .Some(node) = got else { if std.text.trim(l).is_empty() || l.starts_with("Total number") { break }; continue }
+        let (col, n, name) = node
+        while !open.is_empty() && open[open.len() - 1].0 >= col { close_node(mut open, mut out) }
+        let path = if open.is_empty() { name.replace(";", ":") } else { "${open[open.len() - 1].2};${name.replace(";", ":")}" }
+        if !open.is_empty() {
+            let top = open.len() - 1
+            let left = open[top].1
+            open[top] = (open[top].0, if left > n { left - n } else { 0 }, open[top].2.clone())
+        }
+        open.push((col, n, path))
+    }
+    while !open.is_empty() { close_node(mut open, mut out) }
+    out
+}
+
+priv fn close_node(mut open: Vec<(u64, u64, str)>, mut out: Vec<Stack>) {
+    let got = try open.pop()
+    if got is .Ok(node) && node.1 > 0 { out.push(Stack { path: node.2.clone(), n: node.1 }) }
+}
+
+/// What Linux's `perf script` prints: each sample's frames, the innermost first.
+priv fn from_perf(text: str) -> Vec<Stack> {
+    let out: Vec<Stack> = []
+    let frames: Vec<str> = []
+    for l in std.text.lines("$text\n\n") {
+        if l.starts_with("\t") || l.starts_with(" ") {
+            let words = std.text.split_whitespace(l)
+            if words.len() < 2 { continue }
+            let name = words[1].clone()
+            let end = found(name, "+0x") ?? name.len()
+            let bare: str = name[0..end].clone()
+            frames.push(bare.replace(";", ":"))
+        } else if std.text.trim(l).is_empty() && !frames.is_empty() {
+            let path: str = ""
+            let i = frames.len()
+            while i > 0 { i -= 1; if !path.is_empty() { path.push(";") }; path.push(frames[i]) }
+            let seen = false
+            for k in 0..out.len() { if out[k].path == path { out[k].n += 1; seen = true; break } }
+            if !seen { out.push(Stack { path, n: 1 }) }
+            frames = []
+        }
+    }
+    out
+}
+
+priv fn collapsed(text: str) -> Vec<Stack> {
+    let out: Vec<Stack> = []
+    for l in std.text.lines(text) {
+        let at = rfound(l, " ") ?? continue
+        let n = std.num.parse_u64(std.text.trim(l[at + 1..l.len()].clone())) ?? continue
+        out.push(Stack { path: l[0..at].clone(), n })
+    }
+    out
+}
+
+/// Samples process `pid` for `seconds` and leaves its stacks in a file.
+pub fn profiled(pid: u64, seconds: u64) -> str needs { Disk } fails { Failed } {
+    let work = std.path.join(std.sys.temp_dir(), "look-profile-$pid-${std.sys.Clock.wall().ns}")
+    let _ = try std.sys.Fs.make_dir_all(work)
+    let own = std.sys.Env.var("LOOK_SAMPLER")
+    let text = if own is .Some(program) { said_by("/", program, ["$pid", "$seconds"], 0)? }
+        else if has("sample") { said_by("/", "sample", ["$pid", "$seconds", "-mayDie", "-file", "/dev/stdout"], 0)? }
+        else { said_by(work, "/bin/sh", ["-c", "perf record -q -g -o perf.data -p \"$$1\" -- sleep \"$$2\" >/dev/null && perf script -i perf.data", "sh", "$pid", "$seconds"], 0)? }
+    let stacks = if found(text, "Call graph:") is .Some(_) { from_sample(text) } else { from_perf(text) }
+    if stacks.is_empty() { fail Failed { why: "No stack of process $pid was sampled" } }
+    let out: str = ""
+    for s in stacks { out.push("${s.path} ${s.n}\n") }
+    let file = std.path.join(work, "stacks.txt")
+    let wrote = try std.sys.Fs.write(file, std.bytes.of_str(out))
+    if wrote is .Err(_) { fail Failed { why: "$file could not be written" } }
+    file
+}
+
+/// The frames right under `under`, with all their samples.
+priv fn children(all: [Stack], under: str) -> Vec<Stack> {
+    let out: Vec<Stack> = []
+    let lead = if under.is_empty() { "" } else { "$under;" }
+    for s in all {
+        if !s.path.starts_with(lead) || s.path.len() <= lead.len() { continue }
+        let rest = s.path[lead.len()..s.path.len()].clone()
+        let name = rest[0..found(rest, ";") ?? rest.len()].clone()
+        let path = "$lead$name"
+        let seen = false
+        for k in 0..out.len() { if out[k].path == path { out[k].n += s.n; seen = true; break } }
+        if !seen { out.push(Stack { path, n: s.n }) }
+    }
+    out
+}
+
+priv fn last_frame(path: str) -> str {
+    let at = rfound(path, ";") ?? return path.clone()
+    path[at + 1..path.len()].clone()
+}
+
+priv fn percent(n: u64, of: u64) -> str {
+    let tenths = n * 1000 / std.num.max(of, 1)
+    "${tenths / 10}.${tenths % 10}%"
+}
+
+/// A frame as a box `width` columns wide.
+priv fn boxed(name: str, width: u64) -> str {
+    let out: str = "["
+    let cols: u64 = 1
+    for c in std.text.chars(plain(name)) {
+        if cols + 1 >= width { break }
+        std.text.push_char(mut out, c)
+        cols += 1
+    }
+    while cols + 1 < width { out.push(" "); cols += 1 }
+    if width > 1 { out.push("]") }
+    out
+}
+
+/// The flame graph of the stacks in `file` under frame `under`: the callers on
+/// top, each as wide as its share; then what is under it, to go into.
+pub fn flame(file: str, under: str, width: u64) -> Vec<Row> needs { Disk } fails { Failed } {
+    let all = collapsed(read_string(file)?)
+    let total: u64 = 0
+    for s in all { if under.is_empty() || s.path == under || s.path.starts_with("$under;") { total += s.n } }
+    if total == 0 { fail Failed { why: "$file has no stacks" } }
+    let out: Vec<Row> = []
+    // Each frame of a row: its path, the column it starts at, and its samples.
+    let row: Vec<(str, u64, u64)> = [(under.clone(), 0, total)]
+    if under.is_empty() { row = []; let at: u64 = 0; for c in children(all.view_of(), "") { row.push((c.path.clone(), at, c.n)); at += c.n } }
+    for _ in 0..40 {
+        if row.is_empty() { break }
+        let line: str = ""
+        let cols: u64 = 0
+        let next: Vec<(str, u64, u64)> = []
+        for f in row {
+            let left = f.1 * width / total
+            let wide = (f.1 + f.2) * width / total - left
+            if wide == 0 { continue }
+            while cols < left { line.push(" "); cols += 1 }
+            line.push(boxed(last_frame(f.0), wide))
+            cols += wide
+            let at = f.1
+            for c in children(all.view_of(), f.0) { next.push((c.path.clone(), at, c.n)); at += c.n }
+        }
+        if !line.is_empty() { out.push(Row { text: line, tone: if out.len() % 2 == 0 { .Warn } else { .Bad } }) }
+        row = next
+    }
+    out.push(Row { text: "Under ${if under.is_empty() { "the top" } else { last_frame(under) }} — Enter goes into one:", tone: .Quiet })
+    let below = children(all.view_of(), under)
+    below.sort_by { a, b => std.Ord.cmp(b.n, a.n) }
+    for c in below { out.push(Row { text: "${percent(c.n, total)}  ${plain(last_frame(c.path))}", place: .Flame { file: file.clone(), under: c.path.clone() } }) }
+    // Where the time itself is, whoever called.
+    let own: Vec<Stack> = []
+    for s in all {
+        if !(under.is_empty() || s.path == under || s.path.starts_with("$under;")) { continue }
+        let name = last_frame(s.path)
+        let seen = false
+        for k in 0..own.len() { if own[k].path == name { own[k].n += s.n; seen = true; break } }
+        if !seen { own.push(Stack { path: name, n: s.n }) }
+    }
+    own.sort_by { a, b => std.Ord.cmp(b.n, a.n) }
+    out.push(Row { text: "By itself:", tone: .Quiet })
+    for i in 0..std.num.min(own.len(), 10) { out.push(Row { text: "${percent(own[i].n, total)}  ${plain(own[i].path)}" }) }
+    out
+}
+
+/// How wide the pane is, to draw to.
+priv fn pane_width() -> u64 needs { Disk } {
+    let said = std.text.split_whitespace(ran(["/bin/sh", "-c", "stty size </dev/tty 2>/dev/null"]) ?? "")
+    let cols = if said.len() == 2 { std.num.parse_u64(said[1]) ?? 80 } else { 80 }
+    if cols > 20 { cols - 2 } else { 78 }
+}

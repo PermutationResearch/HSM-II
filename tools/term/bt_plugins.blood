@@ -1,0 +1,522 @@
+/// Plugins: a folder with `plugin.json`, in ~/.config/bterm/plugins, whose
+/// programs add commands and panes, read what commands printed, react to them,
+/// change what a new pane runs, lay out tabs and claim files that are opened.
+namespace bterm
+
+@derive(std.Json)
+priv struct BtPCommand { name: str = "", title: str = "", run: Vec<str> = [], place: str = "split" }
+
+@derive(std.Json)
+priv struct BtPMatch { pattern: str = "", run: Vec<str> = [] }
+
+@derive(std.Json)
+priv struct BtPLayout { name: str = "", steps: Vec<Vec<str>> = [] }
+
+/// `keys` or an `action` of ours that runs the plugin's `command`.
+@derive(std.Json)
+priv struct BtPBind { keys: str = "", action: str = "", command: str = "" }
+
+@derive(std.Json)
+priv struct BtPButton { title: str = "", command: str = "" }
+
+/// A question the agent is asked on a timer, once the person said yes to it.
+@derive(std.Json)
+priv struct BtPSchedule { name: str = "", say: str = "", every: u64 = 0, at: str = "" }
+
+@derive(std.Json)
+priv struct BtPlugin {
+    commands: Vec<BtPCommand> = [],
+    lenses: Vec<BtPMatch> = [],
+    routes: Vec<BtPMatch> = [],
+    layouts: Vec<BtPLayout> = [],
+    on_command: Vec<str> = [],
+    on_spawn: Vec<str> = [],
+    keys: Vec<BtPBind> = [],
+    overrides: Vec<BtPBind> = [],
+    /// Programs whose first line is a widget.
+    widgets: Vec<Vec<str>> = [],
+    /// Given a pane's title, prints the one to show.
+    on_title: Vec<str> = [],
+    /// Buttons of the widget bar.
+    buttons: Vec<BtPButton> = [],
+    /// A theme file, chosen as `theme = "plugin.NAME"`.
+    theme: str = "",
+    schedules: Vec<BtPSchedule> = [],
+    /// What its Luau asks to do: "fs", "process". The person says yes apart.
+    capabilities: Vec<str> = [],
+    /// Style sheets, read for every window.
+    styles: Vec<str> = [],
+    /// The entry of a `plugin.toml` whose commands are only known by running it.
+    window: str = "",
+}
+
+priv fn bt_plugin_home() -> str needs { std.sys.Env } {
+    std.path.join(std.sys.Env.var("HOME") ?? "", ".config/bterm/plugins")
+}
+
+priv fn bt_plugin_names() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<str> = []
+    for f in std.sys.Fs.list(bt_plugin_home()) ?? [] { if !f.name.starts_with(".") { out.push(f.name.clone()) } }
+    out.sort_by { a, b => std.Ord.cmp(a, b) }
+    out
+}
+
+priv fn bt_plugin_read(dir: str) -> Result<BtPlugin, str> needs { std.sys.Fs } {
+    let json: str = std.sys.Fs.read_text(std.path.join(dir, "plugin.json")) ?? ""
+    let toml: str = std.sys.Fs.read_text(std.path.join(dir, "plugin.toml")) ?? ""
+    if json.is_empty() && toml.is_empty() { return .Err("$dir has no plugin.json or plugin.toml") }
+    let p: BtPlugin = BtPlugin {}
+    if !json.is_empty() {
+        let read = try std.json.decode<BtPlugin>(json)
+        match read { .Ok(found) => p = found.clone(), .Err(_) => return .Err("$dir/plugin.json is not a plugin's manifest") }
+    }
+    if !toml.is_empty() {
+        if bt_toml_manifest(mut p, toml) is .Err(why) { return .Err("$dir/plugin.toml: ${why.clone()}") }
+    }
+    .Ok(p)
+}
+
+/// The words of a `plugin.toml` value: a string, or a list of them.
+priv fn bt_toml_words(value: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let inside: bool = false
+    let word: str = ""
+    for c in value.chars() {
+        if c == '"' {
+            if inside { out.push(word.clone()); word = "" }
+            inside = !inside
+        } else if inside { word.push_char(c) }
+    }
+    out
+}
+
+/// Tern's manifest: the entries, `capabilities`, `[[blocks]]` and `[[lenses]]`.
+/// A block is a command that opens a pane running the host entry.
+priv fn bt_toml_manifest(mut p: BtPlugin, text: str) -> Result<(), str> {
+    let table: str = ""
+    let schema: str = ""
+    let host: str = ""
+    let blocks: Vec<(str, str)> = []
+    let lenses: Vec<(str, Vec<str>)> = []
+    let held: str = ""
+    for raw in std.text.lines(text) {
+        let line: str = raw.trim().clone()
+        if line.is_empty() || line.starts_with("#") { continue }
+        if held.is_empty() && line.starts_with("[") {
+            table = line.clone()
+            if table == "[[blocks]]" { blocks.push(("", "")) }
+            if table == "[[lenses]]" { lenses.push(("", [])) }
+            continue
+        }
+        held.push(line)
+        // A list may be written over several lines.
+        if held.contains("= [") && !held.ends_with("]") { continue }
+        let at: u64 = std.text.find(held, "=") ?? return .Err("\"$held\" is not a key and a value")
+        let key: str = held[0u64..at].trim().clone()
+        let value: str = held[at + 1u64..held.len()].trim().clone()
+        held = ""
+        let words: Vec<str> = bt_toml_words(value)
+        let one: str = if words.is_empty() { value.clone() } else { words[0u64].clone() }
+        if table.is_empty() {
+            if key == "schema" { schema = one.clone() }
+            if key == "host" || key == "service" { host = one.clone() }
+            if key == "window" { p.window = one.clone() }
+            if key == "styles" { for w in words { p.styles.push(w.clone()) } }
+            if key == "capabilities" { for w in words { if !p.capabilities.contains(w) { p.capabilities.push(w.clone()) } } }
+        } else if table == "[[blocks]]" {
+            let n: u64 = blocks.len() - 1u64
+            if key == "id" { blocks[n].0 = one.clone() }
+            if key == "title" { blocks[n].1 = one.clone() }
+        } else if table == "[[lenses]]" {
+            let n: u64 = lenses.len() - 1u64
+            if key == "id" { lenses[n].0 = one.clone() }
+            if key == "match" { lenses[n].1 = words.clone() }
+        }
+    }
+    if schema != "1" { return .Err("schema must be 1") }
+    if host.is_empty() && !(blocks.is_empty() && lenses.is_empty()) { return .Err("blocks and lenses need a host entry") }
+    for (id, title) in blocks {
+        p.commands.push(BtPCommand { name: id.clone(), title: if title.is_empty() { id.clone() } else { title.clone() }, run: [host.clone(), "block", id.clone()], place: "split" })
+    }
+    for (id, patterns) in lenses {
+        for pattern in patterns { p.lenses.push(BtPMatch { pattern: pattern.clone(), run: [host.clone(), "lens", id.clone()] }) }
+    }
+    .Ok(())
+}
+
+priv fn bt_plugin_allowed_file(name: str) -> str needs { std.sys.Env } { std.path.join(bt_plugin_home(), ".allowed-$name") }
+
+/// What it declares and the person has said yes to.
+priv fn bt_plugin_caps(dir: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let name: str = std.path.file_name(dir) ?? return ""
+    let yes: str = std.sys.Fs.read_text(bt_plugin_allowed_file(name)) ?? return ""
+    let read: Result<BtPlugin, str> = bt_plugin_read(dir)
+    let .Ok(p) = read else { return "" }
+    let out: str = ""
+    for c in p.capabilities { if " ${yes.trim()} ".contains(" $c ") { out.push("$c ") } }
+    out
+}
+
+/// The shell line that runs a plugin's program in its folder.
+priv fn bt_plugin_line(dir: str, run: [str], more: [str]) -> str needs { std.sys.Env, std.sys.Fs } {
+    let out: str = "cd ${desk.quoted(dir)} &&"
+    if !run.is_empty() && run[0u64].ends_with(".luau") { out.push(" BTERM_CAPS=${desk.quoted(bt_plugin_caps(dir))} /bin/sh -c ${desk.quoted(BT_LUAU)} plugin-luau ${desk.quoted(BT_TERN_LUAU)}") }
+    for w in run { out.push(" ${desk.quoted(w)}") }
+    for w in more { out.push(" ${desk.quoted(w)}") }
+    out
+}
+
+/// Runs a shell line out of sight and gives what it printed, or why it failed.
+priv fn bt_plugin_ran(line: str) -> Result<str, str> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("/bin/sh")
+    cmd.args = ["-c", line.clone()]
+    cmd.timeout_ns = 20_000_000_000u64
+    let ran: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
+    let .Some(out) = ran else { return .Err("it did not run") }
+    if !(out.status is .Code { code } && code == 0u8) { return .Err(out.stderr.trim().clone()) }
+    .Ok(out.stdout.clone())
+}
+
+/// The name a plugin from `source` is installed under.
+priv fn bt_plugin_called(source: str) -> str {
+    let base: str = std.path.file_name(source) ?? return ""
+    if base.ends_with(".git") { base[0u64..base.len() - 4u64].clone() } else { base.clone() }
+}
+
+/// `install` a folder or a git address, `link` a folder being worked on,
+/// `remove`, `list`, `commands` and `test`.
+priv fn bt_plugin_manage(verb: str, what: str, cwd: str) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let home: str = bt_plugin_home()
+    let full: str = if what.starts_with("/") || what.contains("://") || what.starts_with("git@") { what.clone() } else { std.path.join(cwd, what) }
+    match verb {
+        "install" | "link" => {
+            let name: str = bt_plugin_called(what)
+            if name.is_empty() || name.starts_with(".") { return .Err("say which folder or repository") }
+            let to: str = std.path.join(home, name)
+            if std.sys.Fs.exists(to) ?? false { return .Err("$name is installed already; remove it first") }
+            let _ = try std.sys.Fs.make_dir_all(home)
+            let from: str = desk.quoted(full)
+            let how: str = if verb == "link" {
+                "test -d $from && ln -s $from ${desk.quoted(to)}"
+            } else {
+                "if [ -d $from ]; then cp -R $from ${desk.quoted(to)}; else git clone -q --depth 1 $from ${desk.quoted(to)}; fi"
+            }
+            let _ = bt_plugin_ran(how)?
+            let read: Result<BtPlugin, str> = bt_plugin_read(to)
+            if read is .Err(why) {
+                let _ = bt_plugin_ran("rm -rf ${desk.quoted(to)}")
+                return .Err(why.clone())
+            }
+            // A yes given to an earlier plugin of this name is not this one's.
+            let _ = bt_plugin_ran("rm -f ${desk.quoted(bt_plugin_allowed_file(name))}")
+            let out: str = "$name is installed\n"
+            if read is .Ok(p) {
+                if !p.schedules.is_empty() { out.push("It wants to ask the agent on a timer: see and allow that with `bterm ctl plugin schedules $name`\n") }
+                if !p.capabilities.is_empty() { out.push("It asks for more than showing text: see and allow that with `bterm ctl plugin allow $name`\n") }
+            }
+            .Ok(out)
+        },
+        "remove" => {
+            if what.is_empty() || what.contains("/") || what.starts_with(".") { return .Err("say which plugin") }
+            let at: str = std.path.join(home, what)
+            if !(std.sys.Fs.exists(at) ?? false) { return .Err("there is no plugin $what") }
+            // A linked folder is the person's own, so only the link goes.
+            let _ = bt_plugin_ran("if [ -L ${desk.quoted(at)} ]; then rm ${desk.quoted(at)}; else rm -rf ${desk.quoted(at)}; fi; rm -f ${desk.quoted(bt_plugin_allowed_file(what))}")?
+            .Ok("")
+        },
+        "allow" => {
+            if what.is_empty() || what.contains("/") || what.starts_with(".") { return .Err("say which plugin") }
+            let p: BtPlugin = bt_plugin_read(std.path.join(home, what))?
+            let caps: str = ""
+            for c in p.capabilities { caps.push("$c ") }
+            let wrote = try std.sys.Fs.write(bt_plugin_allowed_file(what), std.bytes.of_str(caps))
+            if wrote is .Err(_) { return .Err("that could not be written down") }
+            .Ok("$what may use: ${caps.trim()}\n")
+        },
+        "list" | "commands" => {
+            let out: str = ""
+            for name in bt_plugin_names() {
+                let read: Result<BtPlugin, str> = bt_plugin_read(std.path.join(home, name))
+                match read {
+                    .Ok(p) => if verb == "list" { out.push("$name\n") } else {
+                        for c in p.commands { out.push("$name.${c.name}  ${c.title}\n") }
+                        if p.window.ends_with(".luau") {
+                            let said: Result<str, str> = bt_plugin_ran(bt_plugin_line(std.path.join(home, name), [p.window.clone()], ["list"]))
+                            if said is .Ok(text) { for l in std.text.lines(text) { out.push("$name.${l.replace("\t", "  ")}\n") } }
+                        }
+                    },
+                    .Err(why) => if verb == "list" { out.push("$name  broken: $why\n") },
+                }
+            }
+            .Ok(out)
+        },
+        "test" => {
+            let at: str = if what.contains("/") { full.clone() } else { std.path.join(home, what) }
+            let p: BtPlugin = bt_plugin_read(at)?
+            let runs: Vec<Vec<str>> = []
+            for c in p.commands { runs.push(c.run.clone()) }
+            for l in p.lenses { runs.push(l.run.clone()) }
+            for r in p.routes { runs.push(r.run.clone()) }
+            if !p.on_command.is_empty() { runs.push(p.on_command.clone()) }
+            if !p.on_spawn.is_empty() { runs.push(p.on_spawn.clone()) }
+            for r in runs {
+                if r.is_empty() { return .Err("an entry has no program to run") }
+                let needs_luau: bool = r[0u64].ends_with(".luau")
+                let asked: str = if needs_luau { "test -f ${desk.quoted(r[0u64])} && command -v luau" } else { "command -v ${desk.quoted(r[0u64])}" }
+                let found: Result<str, str> = bt_plugin_ran("cd ${desk.quoted(at)} && $asked")
+                if found is .Err(_) { return .Err("${r[0u64]} cannot be run${if needs_luau { ": it is written in Luau and needs the luau program" } else { "" }}") }
+            }
+            .Ok("${runs.len()} programs can be run\n")
+        },
+        _ => .Err("plugin install|link|remove|test WHAT, plugin list|commands, plugin run NAME.COMMAND, plugin layout NAME.LAYOUT"),
+    }
+}
+
+/// Each plugin that reads, with its name and folder.
+priv fn bt_plugins() -> Vec<(str, str, BtPlugin)> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<(str, str, BtPlugin)> = []
+    for name in bt_plugin_names() {
+        let dir: str = std.path.join(bt_plugin_home(), name)
+        let read: Result<BtPlugin, str> = bt_plugin_read(dir)
+        if read is .Ok(p) { out.push((name.clone(), dir, p.clone())) }
+    }
+    out
+}
+
+/// The command, as `NAME.ENTRY`, that a plugin bound to these keys.
+priv fn bt_plugin_for_keys(chord: BtChord, platform: ui.terminal.HostPlatform) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    for (name, _, p) in bt_plugins() {
+        for b in p.keys {
+            if km_parse_chord(b.keys, platform) is .Some(c) && bt_chord_word(c) == bt_chord_word(chord) { return .Some("$name.${b.command}") }
+        }
+    }
+    .None
+}
+
+/// The command a plugin runs in the place of `action`.
+priv fn bt_plugin_for_action(action: BtAction) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    for (name, _, p) in bt_plugins() {
+        for b in p.overrides {
+            let words: Vec<str> = []
+            if km_parse_action(b.action, mut words) == .Some(action) { return .Some("$name.${b.command}") }
+        }
+    }
+    .None
+}
+
+priv fn bt_plugin_widgets() -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let out: Vec<str> = []
+    for (name, dir, p) in bt_plugins() {
+        for run in p.widgets {
+            let said: Result<str, str> = bt_budgeted("$name.widgets", bt_plugin_line(dir, run.view_of(), []), BT_BUDGET_MS)
+            if said is .Ok(s) && !s.trim().is_empty() { out.push(std.text.lines(s.trim())[0u64].clone()) }
+        }
+    }
+    out
+}
+
+priv fn bt_plugin_buttons() -> Vec<(str, str)> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    for (name, _, p) in bt_plugins() {
+        for b in p.buttons { out.push(("$name.${b.command}", b.title.clone())) }
+    }
+    out
+}
+
+/// A pane's title after every plugin that asked has had its say.
+priv fn bt_plugin_title(title: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let out: str = title.clone()
+    for (name, dir, p) in bt_plugins() {
+        if p.on_title.is_empty() { continue }
+        let said: Result<str, str> = bt_budgeted("$name.on_title", bt_plugin_line(dir, p.on_title.view_of(), [out.clone()]), BT_BUDGET_MS)
+        if said is .Ok(s) && !s.trim().is_empty() { out = s.trim().clone() }
+    }
+    out
+}
+
+/// The plugin and the entry that `NAME.ENTRY` names.
+priv fn bt_plugin_part(which: str) -> Result<(str, str, BtPlugin), str> needs { std.sys.Env, std.sys.Fs } {
+    let at: u64 = std.text.find(which, ".") ?? return .Err("say NAME.ENTRY")
+    let dir: str = std.path.join(bt_plugin_home(), which[0u64..at].clone())
+    let p: BtPlugin = bt_plugin_read(dir)?
+    .Ok((dir, which[at + 1u64..which.len()].clone(), p))
+}
+
+/// A pane, a tab or nothing on screen, running a plugin's command.
+priv fn bt_plugin_run(mut app: BtApp, win_id: u64, which: str, more: [str], mux: view BtMux, now_ns: u64) -> Result<str, str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let (dir, entry, p) = bt_plugin_part(which)?
+    for c in p.commands {
+        if c.name != entry { continue }
+        let line: str = "export HSM_BTERM=${desk.quoted(bt_myself())}; ${bt_plugin_line(dir, c.run.view_of(), more)}"
+        if c.place == "quiet" { return bt_budgeted(which, line, BT_COMMAND_MS) }
+        let words: str = bt_login_line(["/bin/sh", "-c", line])
+        if c.place == "tab" { bt_open_tab(mut app, win_id, dir, words, mux, now_ns) }
+        else { let _ = bt_run_beside(mut app, win_id, words, true, mux, now_ns) }
+        return .Ok(bt_focused_text(app, win_id))
+    }
+    // A command that the window entry makes itself.
+    if p.window.ends_with(".luau") {
+        let all: Vec<str> = [p.window.clone(), "command", entry.clone()]
+        return bt_budgeted(which, "export HSM_BTERM=${desk.quoted(bt_myself())}; ${bt_plugin_line(dir, all.view_of(), more)}", BT_COMMAND_MS)
+    }
+    .Err("there is no command $which")
+}
+
+/// Whether a command line or a file is one an entry asked for: `*.csv` matches
+/// the end, `git log*` the start, anything else the whole.
+priv fn bt_plugin_matches(pattern: str, text: str) -> bool {
+    if pattern.starts_with("*") { text.ends_with(pattern[1u64..pattern.len()]) }
+    else if pattern.ends_with("*") { text.starts_with(pattern[0u64..pattern.len() - 1u64]) }
+    else { pattern == text }
+}
+
+/// Opens `path` with the first plugin that claims it.
+priv fn bt_plugin_route(mut app: BtApp, win_id: u64, path: str, mux: view BtMux, now_ns: u64) -> bool needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    for name in bt_plugin_names() {
+        let dir: str = std.path.join(bt_plugin_home(), name)
+        let read: Result<BtPlugin, str> = bt_plugin_read(dir)
+        let .Ok(p) = read else { continue }
+        for r in p.routes {
+            if !bt_plugin_matches(r.pattern, path) { continue }
+            let words: str = bt_login_line(["/bin/sh", "-c", bt_plugin_line(dir, r.run.view_of(), [path.clone()])])
+            let _ = bt_run_beside(mut app, win_id, words, true, mux, now_ns)
+            return true
+        }
+    }
+    false
+}
+
+/// What a new pane is to run, after every plugin that asked has had its say: it
+/// is given the command and prints another, or nothing to leave it.
+priv fn bt_plugin_spawn(cmd: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let out: str = cmd.clone()
+    for name in bt_plugin_names() {
+        let dir: str = std.path.join(bt_plugin_home(), name)
+        let read: Result<BtPlugin, str> = bt_plugin_read(dir)
+        let .Ok(p) = read else { continue }
+        if p.on_spawn.is_empty() { continue }
+        let said: Result<str, str> = bt_budgeted("$name.on_spawn", bt_plugin_line(dir, p.on_spawn.view_of(), [out.clone()]), BT_BUDGET_MS)
+        if said is .Ok(s) && !s.trim().is_empty() { out = s.trim().clone() }
+    }
+    out
+}
+
+/// Tells hooks and lenses of each command that has ended since last looked.
+priv fn bt_plugin_tick(mut app: BtApp, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let names: Vec<str> = bt_plugin_names()
+    let sheets: str = ""
+    for name in names {
+        let dir: str = std.path.join(bt_plugin_home(), name)
+        let read: Result<BtPlugin, str> = bt_plugin_read(dir)
+        let .Ok(p) = read else { continue }
+        for file in p.styles {
+            // A sheet of the plugin's own folder, and no larger than Tern takes.
+            if file.starts_with("/") || file.contains("..") { continue }
+            let text: str = std.sys.Fs.read_text(std.path.join(dir, file)) ?? ""
+            if sheets.len() + text.len() <= 262144u64 { sheets.push(text); sheets.push("\n") }
+        }
+    }
+    for wi in 0u64..app.wins.len() {
+        if app.wins[wi].model.cfg.plugin_css != sheets {
+            app.wins[wi].model.cfg.plugin_css = sheets.clone()
+            app.wins[wi].model.dirty = true
+        }
+    }
+    if names.is_empty() { return }
+    for wi in 0u64..app.wins.len() {
+        for pi in 0u64..app.wins[wi].model.panes.len() {
+            let key: str = "${app.wins[wi].model.win_id}.${ly_pane_raw(app.wins[wi].model.panes[pi].id)}"
+            let title: str = app.wins[wi].model.panes[pi].title.clone()
+            if app.extra.titled.contains("$key $title") { continue }
+            let given: str = bt_plugin_title(title)
+            for k in 0u64..app.extra.titled.len() { if app.extra.titled[k].starts_with("$key ") { let _ = app.extra.titled.try_remove(k); break } }
+            app.extra.titled.push("$key $given")
+            if given != title { app.wins[wi].model.panes[pi].title = given; app.wins[wi].model.dirty = true }
+        }
+    }
+    let ended: Vec<(u64, u64, vt.RowId, str, str, str, i32)> = []
+    for wi in 0u64..app.wins.len() {
+        for pi in 0u64..app.wins[wi].model.panes.len() {
+            let all: Vec<BtCommand> = bt_commands(app.wins[wi].model.panes[pi].state.term)
+            let i: u64 = all.len()
+            while i > 0u64 && all[i - 1u64].to is .None { i -= 1u64 }
+            if i == 0u64 { continue }
+            let c: BtCommand = all[i - 1u64].clone()
+            let .Some(to) = c.to else { continue }
+            let key: str = "${app.wins[wi].model.win_id}.${ly_pane_raw(app.wins[wi].model.panes[pi].id)}"
+            let seen: str = "$key ${to.abs_row}:${to.col}"
+            if app.extra.seen.contains(seen) { continue }
+            for k in 0u64..app.extra.seen.len() { if app.extra.seen[k].starts_with("$key ") { let _ = app.extra.seen.try_remove(k); break } }
+            app.extra.seen.push(seen)
+            let line: str = bt_command_text(mut app.wins[wi].model.panes[pi].state.term, c.clone()).trim().clone()
+            let said: str = bt_output_text(mut app.wins[wi].model.panes[pi].state.term, c.clone())
+            ended.push((app.wins[wi].model.win_id, ly_pane_raw(app.wins[wi].model.panes[pi].id), c.id, app.wins[wi].model.panes[pi].cwd.clone(), line, said, c.exit ?? 0i32))
+        }
+    }
+    for (win_id, pane, id, cwd, line, said, exit) in ended {
+        for name in names {
+            let dir: str = std.path.join(bt_plugin_home(), name)
+            let read: Result<BtPlugin, str> = bt_plugin_read(dir)
+            let .Ok(p) = read else { continue }
+            let env: str = "export HSM_BTERM=${desk.quoted(bt_myself())} BTERM_PANE=$win_id.$pane BTERM_EXIT=$exit BTERM_COMMAND=${desk.quoted(line)} BTERM_CWD=${desk.quoted(cwd)};"
+            if !p.on_command.is_empty() {
+                let _ = bt_budgeted("$name.on_command", "$env ${bt_plugin_line(dir, p.on_command.view_of(), [])}", BT_BUDGET_MS)
+            }
+            for l in p.lenses {
+                if !bt_plugin_matches(l.pattern, line) { continue }
+                // The output goes through a file, which the lens reads as its input.
+                let file: str = std.path.join(dir, ".output")
+                let _ = try std.sys.Fs.write(file, std.bytes.of_str(said))
+                let answers: str = std.path.join(dir, ".answers-$win_id.$pane")
+                let _ = bt_plugin_ran(": > ${desk.quoted(answers)}")
+                let run: str = "$env export BTERM_RESULTS=${desk.quoted(answers)}; (${bt_plugin_line(dir, l.run.view_of(), [])}) < ${desk.quoted(file)}"
+                let shown: str = bt_lens_run(name, run)
+                if !shown.is_empty() { bt_lensed(mut app, win_id, BtLensed { pane, id, lines: [], plugin: name.clone(), run: run.clone(), file: file.clone(), input: said.clone() }, shown) }
+            }
+        }
+    }
+}
+
+/// The steps of a layout, each one the words of a `bterm ctl` command.
+priv fn bt_plugin_steps(which: str) -> Result<Vec<Vec<str>>, str> needs { std.sys.Env, std.sys.Fs } {
+    let (_, entry, p) = bt_plugin_part(which)?
+    for l in p.layouts {
+        if l.name != entry { continue }
+        let out: Vec<Vec<str>> = []
+        for s in l.steps { out.push(s.clone()) }
+        return .Ok(out)
+    }
+    .Err("there is no layout $which")
+}
+
+/// The agent takes small letters, digits and `-` in a schedule's name.
+priv fn bt_schedule_name(plugin: str, name: str) -> str {
+    let out: str = ""
+    for c in std.text.chars(std.text.lower("$plugin-$name")) { if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { std.text.push_char(mut out, c) } else { std.text.push(mut out, "-") } }
+    out
+}
+
+/// `plugin schedules NAME`: each timed question takes a yes of its own, since
+/// the agent answers it with nobody there.
+priv fn bt_plugin_schedules(plugin: str, cwd: str, look: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    if !std.sys.Stdio.is_tty(0i32) { std.sys.Stdio.eprintln("bterm: a schedule runs the agent on its own, so allowing one takes a person at a terminal"); return 1u8 }
+    let read: Result<BtPlugin, str> = bt_plugin_read(std.path.join(bt_plugin_home(), plugin))
+    let p: BtPlugin = match read { .Ok(p) => p.clone(), .Err(why) => { std.sys.Stdio.eprintln("bterm: $why"); return 1u8 } }
+    if p.schedules.is_empty() { std.sys.Stdio.eprintln("bterm: $plugin asks for no schedule"); return 0u8 }
+    for one in p.schedules {
+        let name: str = bt_schedule_name(plugin, one.name)
+        let often: str = if one.at.is_empty() { "every ${one.every} minutes" } else { "daily at ${one.at}" }
+        // As JSON, so that nothing in it can move the cursor and hide the rest.
+        if !bt_typed_yes("$plugin wants to ask the agent in $cwd, ${std.json.encode(often)}: ${std.json.encode(one.say)}. Add it as $name?") {
+            std.sys.Stdio.eprintln("bterm: not added")
+            continue
+        }
+        let cmd: std.sys.Command = std.sys.command(look)
+        cmd.args = ["assistant", "schedule", name.clone(), one.say.clone(), "${one.every}", one.at.clone(), cwd.clone(), "plugin $plugin"]
+        let ran: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
+        let .Some(out) = ran else { std.sys.Stdio.eprintln("bterm: cannot run $look"); return 1u8 }
+        if !(out.status is .Code { code } && code == 0u8) { std.sys.Stdio.eprintln("bterm: ${out.stderr.trim()}"); return 1u8 }
+        std.sys.Stdio.eprintln("bterm: added $name")
+    }
+    0u8
+}

@@ -8,6 +8,7 @@ pub bundle Disk = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process }
 /// A larger file is not for reading here.
 priv const MOST_BYTES: u64 = 8_388_608
 priv const MOST_ROWS: u64 = 200_000
+priv const COLORED_ROWS: u64 = 3000
 priv const COMMITS: str = "200"
 
 /// The outcome of git in `dir`. Locks are left alone, since others may work in
@@ -56,10 +57,34 @@ pub fn file(path: str) -> Vec<Row> needs { Disk } fails { Failed } {
     let lines = std.text.lines(std.text.from_utf8_lossy(bytes.view_of()))
     let wide = "${lines.len()}".len()
     let out: Vec<Row> = []
+    let syntax = syntax_for(path)
+    let stack: Vec<u64> = []
     for i in 0..std.num.min(lines.len(), MOST_ROWS) {
         let n = "${i + 1}"
         while n.len() < wide { n = " $n" }
-        out.push(Row { text: "$n  ${plain(lines[i])}" })
+        let shown = plain(lines[i])
+        let inks: Vec<Ink> = []
+        // Past this the colors would make a large file slow to open.
+        if syntax is .Some(sx) && i < COLORED_ROWS {
+            for x in highlight(sx, shown, mut stack) { inks.push(Ink { lo: x.lo + n.len() + 2, hi: x.hi + n.len() + 2, scope: x.scope.clone() }) }
+        }
+        out.push(Row { text: "$n  $shown", inks })
+    }
+    out
+}
+
+/// The text of `path` with its colors, for a pipe or a script.
+pub fn highlighted(path: str) -> str needs { Disk } fails { Failed } {
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => fail Failed { why: "$path cannot be read" } }
+    let syntax = syntax_for(path)
+    let stack: Vec<u64> = []
+    let out: str = ""
+    for l in std.text.lines(text) {
+        let shown = plain(l)
+        let inks: Vec<Ink> = []
+        if syntax is .Some(sx) { inks = highlight(sx, shown, mut stack) }
+        out.push(painted(shown, inks, [], shown.len()))
+        out.push("\n")
     }
     out
 }
@@ -135,9 +160,10 @@ pub fn diff(root: str, path: str, part: Part) -> Vec<Row> needs { Disk } fails {
 
 pub fn log(root: str) -> Vec<Row> needs { Disk } fails { Failed } {
     let out: Vec<Row> = []
-    for l in std.text.lines(git(root, ["log", "-n", COMMITS, "--no-color", "--format=%h%x09%cr%x09%an%x09%s"])?) {
-        let p = std.text.splitn(l, "\t", 4)
-        if p.len() == 4 { out.push(Row { text: plain("${p[0]}  ${p[3]}  · ${p[2]}, ${p[1]}"), place: .Commit(p[0].clone()) }) }
+    // What stands before the first tab is the graph.
+    for l in std.text.lines(git(root, ["log", "--graph", "--all", "-n", COMMITS, "--no-color", "--format=%x09%h%x09%cr%x09%an%x09%s"])?) {
+        let p = std.text.splitn(l, "\t", 5)
+        if p.len() == 5 { out.push(Row { text: plain("${p[0]}${p[1]}  ${p[4]}  · ${p[3]}, ${p[2]}"), place: .Commit(p[1].clone()) }) } else { out.push(Row { text: plain(l), tone: .Quiet }) }
     }
     out
 }

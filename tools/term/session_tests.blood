@@ -1,0 +1,127 @@
+/// Writing a layout down and bringing it back, and the moves of panes and tabs.
+namespace bterm
+
+priv fn st_bounds() -> LyRect { LyRect { x: 8.0, y: 38.0, w: 1000.0, h: 600.0 } }
+
+/// Three panes: one on the left, two over each other on the right.
+priv fn st_three() -> (LyWorkspace, PaneId, PaneId, PaneId) {
+    let (ws, a) = ly_workspace_new()
+    let b = ly_split(mut ws, .Horizontal) ?? a
+    let c = ly_split(mut ws, .Vertical) ?? a
+    (ws, a, b, c)
+}
+
+priv fn st_rect(ws: LyWorkspace, pane: PaneId) -> LyRect {
+    for r in ly_compute_rects(ws, st_bounds(), 8.0f32).panes { if r.pane == pane { return r.rect } }
+    LyRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
+test "a tab comes back with its splits, sizes, name and the pane that had the keyboard" {
+    let m = tt_model()
+    let first = m.panes[0].id
+    let beside = ly_split(mut m.ws, .Horizontal) ?? first
+    m.panes.push(tt_pane(beside, 9, "", ""))
+    m.panes[0].kept = "one"
+    m.panes[0].cwd = "/a"
+    let _ = bt_nudge_split(mut m.ws, .Horizontal, 0.2)
+    let _ = ly_focus_pane(mut m.ws, first)
+    let _ = ly_rename_tab(mut m.ws, 0, .Some("work"))
+    let saved = bt_save_tab(m, 0)
+    let read = try std.json.decode<BtSavedTab>(std.json.encode(saved))
+    assert read is .Ok(back) && std.json.encode(back) == std.json.encode(saved)
+
+    let (ws, _) = ly_workspace_new()
+    let leaves = bt_restore_tab(mut ws, saved)
+    assert leaves.len() == 2 && leaves[0].kept == "one" && leaves[0].cwd == "/a" && leaves[1].kept == ""
+    assert ws.active == 1 && ws.tabs[1].title == .Some("work") && ws.tabs[1].focused == leaves[0].pane
+    assert st_rect(ws, leaves[0].pane).w == st_rect(m.ws, first).w
+    assert st_rect(ws, leaves[1].pane).x == st_rect(m.ws, beside).x
+}
+
+test "a damaged layout file gives panes, never a loop" {
+    let (ws, _) = ly_workspace_new()
+    let looped = BtSavedTab { nodes: [BtSavedNode { dir: "right", first: 0, second: 7 }] }
+    let leaves = bt_restore_tab(mut ws, looped)
+    assert leaves.len() == 2
+    assert bt_restore_tab(mut ws, BtSavedTab {}).len() == 1
+}
+
+test "moving a pane changes places with its neighbour and keeps the keyboard on it" {
+    let (ws, a, b, c) = st_three()
+    let _ = ly_focus_pane(mut ws, a)
+    assert ly_move_in_tab(mut ws, .Right, st_bounds())
+    // It changed places with one of the two on the right.
+    assert st_rect(ws, a).x > 8.0 && ly_active_pane(ws) == .Some(a)
+    assert st_rect(ws, b).x == 8.0 || st_rect(ws, c).x == 8.0
+    assert !ly_move_in_tab(mut ws, .Right, st_bounds()) && ly_pane_count(ws.tabs[0]) == 3
+}
+
+test "a pane goes to a tab of its own and into another" {
+    let (ws, a, _, c) = st_three()
+    assert ly_break_pane(mut ws)
+    assert ws.tabs.len() == 2 && ly_active_pane(ws) == .Some(c) && ly_pane_count(ws.tabs[0]) == 2
+    assert !ly_break_pane(mut ws)
+    assert ly_join_pane(mut ws, 0) && ws.tabs.len() == 1 && ly_pane_count(ws.tabs[0]) == 3
+    assert ly_active_pane(ws) == .Some(c)
+    let _ = a
+}
+
+test "letting a dragged pane go moves it where the pointer is" {
+    let (ws, a, b, c) = st_three()
+    let right = st_rect(ws, b)
+    // In the middle of another pane the two change places.
+    assert bt_let_go(mut ws, a, st_bounds(), right.x + right.w / 2.0, right.y + right.h / 2.0, 8.0f32)
+    assert st_rect(ws, a).x == right.x && st_rect(ws, b).x == 8.0
+    // Near its left edge it goes to that side of it.
+    let over = st_rect(ws, c)
+    assert bt_let_go(mut ws, b, st_bounds(), over.x + 4.0, over.y + over.h / 2.0, 8.0f32)
+    assert st_rect(ws, b).x < st_rect(ws, c).x && st_rect(ws, b).y == st_rect(ws, c).y
+    // Above the panes is the tab bar.
+    assert bt_let_go(mut ws, b, st_bounds(), 300.0, 10.0, 8.0f32) && ws.tabs.len() == 2
+    assert !bt_let_go(mut ws, c, st_bounds(), 4000.0, 4000.0, 8.0f32)
+}
+
+test "a dragged tab lands as many places on as it was pulled" {
+    assert bt_drop_index(0, 10.0, 100.0, 4) == 0
+    assert bt_drop_index(0, 120.0, 100.0, 4) == 1
+    assert bt_drop_index(3, -230.0, 100.0, 4) == 1
+    assert bt_drop_index(1, 900.0, 100.0, 4) == 3 && bt_drop_index(1, -900.0, 100.0, 4) == 0
+}
+
+test "dragging a tab along the bar asks to move it, a click does not" {
+    let m = tt_model()
+    let w = ui.Scene.open<BtMsg>(2048, 1200.0, 700.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(m, mut sh, ui.OutlineText {}, bt_draw_window)
+    let moved: Vec<BtMsg> = []
+    let picked: u64 = 0
+    for i in 0..30u64 {
+        let x = 90.0 + (i * 10).to_f32()
+        w.input_with(mut m, ui.Input.Down { x, y: 19.0 }, bt_draw_window, bt_on_msg)
+        w.invalidate()
+        let _ = w.step_with(m, mut sh, ui.OutlineText {}, bt_draw_window)
+        w.input_with(mut m, ui.Input.Move { x: x + 200.0, y: 19.0 }, bt_draw_window, bt_on_msg)
+        w.invalidate()
+        let _ = w.step_with(m, mut sh, ui.OutlineText {}, bt_draw_window)
+        w.input_with(mut m, ui.Input.Up { x: x + 200.0, y: 19.0 }, bt_draw_window, bt_on_msg)
+        w.invalidate()
+        let _ = w.step_with(m, mut sh, ui.OutlineText {}, bt_draw_window)
+        for x in m.pending_msgs { if x is .DropTab { dx, .. } && dx > 150.0 { picked += 1 } }
+        m.pending_msgs = []
+    }
+    assert picked > 0
+}
+
+test "session names are file names, and files have places of their own" {
+    assert bt_session_name_ok("web work") && !bt_session_name_ok("a/b") && !bt_session_name_ok("..") && !bt_session_name_ok("")
+    assert bt_session_path("/s", "a") == "/s/sessions/a.json"
+}
+
+test "a file and its line, as an editor wants them" {
+    let (p, n) = bt_file_spot("src/a.rs:12:4")
+    assert p == "src/a.rs" && n == .Some(12)
+    let (q, m) = bt_file_spot("a:b.txt")
+    assert q == "a:b.txt" && m == .None
+    assert bt_edit_line("/a b", .Some(3)).ends_with(" editor +3 '/a b'")
+    assert bt_drop_text(["/a b", "/it's"]) == "'/a b' '/it'\\''s' "
+}

@@ -1,0 +1,140 @@
+/// The terminal's own prompt: the parts and the look the settings name, drawn
+/// by the shell's hooks. The hooks read a file at every prompt, so a change of
+/// the settings shows at the next one, in shells that already run.
+namespace bterm
+
+/// `lean` or `blocks`, then the parts, on one line; empty while it is off.
+priv fn bt_write_prompt(cfg: BtConfig) needs { std.sys.Env, std.sys.Fs } {
+    let .Some(root) = bt_shell_integration_root() else { return }
+    let line: str = if !cfg.native_prompt { "" } else { "${cfg.prompt_style} ${cfg.prompt_segments}\n" }
+    let made = try std.sys.Fs.make_dir_all(root)
+    let _ = try std.sys.Fs.write(std.path.join(root, "prompt"), std.bytes.of_str(line))
+}
+
+// Text from folders and branches never goes into the prompt itself: the prompt
+// names a variable, so that nothing in it is run.
+priv const BT_PROMPT_ZSH: str = r##"
+zmodload zsh/datetime
+__bt_prompt_began=0
+__bt_prompt_start() { __bt_prompt_began=$EPOCHREALTIME }
+__bt_prompt() {
+    local code=$? style= parts= part text color out= took=0
+    (( __bt_prompt_began )) && took=$(( EPOCHREALTIME - __bt_prompt_began ))
+    __bt_prompt_began=0
+    [[ -r $__bt_prompt_file ]] && IFS=' ' read -r style parts < "$__bt_prompt_file"
+    if [[ -z $style ]]; then
+        [[ $PROMPT == *__bt_drawn* ]] && PROMPT=$__bt_prompt_own
+        return
+    fi
+    [[ $PROMPT == *__bt_drawn* ]] || __bt_prompt_own=$PROMPT
+    for part in ${(s:,:)parts}; do
+        text= color=
+        case $part in
+            dir) text=${PWD/#$HOME/\~} color=4 ;;
+            git)
+                text=$(command git symbolic-ref --short HEAD 2>/dev/null || command git rev-parse --short HEAD 2>/dev/null)
+                [[ -n $text && -n $(command git status --porcelain 2>/dev/null) ]] && text+='*'
+                color=5 ;;
+            status) (( code )) && text="✗ $code" color=1 ;;
+            duration) (( took >= 1 )) && text="${took%.*}s" color=3 ;;
+            host) [[ -n $SSH_CONNECTION ]] && text=${HOST%%.*} color=2 ;;
+            time) text=$(strftime %H:%M $EPOCHSECONDS) color=8 ;;
+        esac
+        [[ -z $text ]] && continue
+        text=${text//\%/%%}
+        if [[ $style == blocks ]]; then out+="%K{$color}%F{0} $text %f%k "
+        else out+="%F{$color}$text%f "; fi
+    done
+    __bt_drawn="$out❯ %{"$'\033]133;B\007'"%}"
+    if [[ -o promptsubst ]]; then PROMPT='${__bt_drawn}'; else PROMPT=$__bt_drawn; fi
+}
+# Without promptsubst the prompt is the text itself, told by its mark at the end.
+autoload -Uz add-zsh-hook
+add-zsh-hook preexec __bt_prompt_start
+add-zsh-hook precmd __bt_prompt
+"##
+
+priv const BT_PROMPT_BASH: str = r##"
+__bt_prompt_keep() { __bt_code=$?; return $__bt_code; }
+__bt_prompt() {
+    local __bt_st=$? style= parts= part text color out= list
+    [ -r "$__bt_prompt_file" ] && IFS=' ' read -r style parts < "$__bt_prompt_file"
+    if [ -z "$style" ]; then
+        case "$PS1" in *__bt_drawn*) PS1=$__bt_prompt_own ;; esac
+        return $__bt_st
+    fi
+    case "$PS1" in *__bt_drawn*) ;; *) __bt_prompt_own=$PS1 ;; esac
+    IFS=, read -ra list <<< "$parts"
+    for part in "${list[@]}"; do
+        text= color=
+        case $part in
+            dir) text=${PWD/#$HOME/\~} color=4 ;;
+            git)
+                text=$(command git symbolic-ref --short HEAD 2>/dev/null || command git rev-parse --short HEAD 2>/dev/null)
+                [ -n "$text" ] && [ -n "$(command git status --porcelain 2>/dev/null)" ] && text+='*'
+                color=5 ;;
+            status) [ "${__bt_code:-0}" -ne 0 ] && text="✗ $__bt_code" color=1 ;;
+            host) [ -n "$SSH_CONNECTION" ] && text=${HOSTNAME%%.*} color=2 ;;
+            time) text=$(date +%H:%M) color=7 ;;
+        esac
+        [ -z "$text" ] && continue
+        if [ "$style" = blocks ]; then out+=$'\001\e'"[4${color}m"$'\e[30m\002'" $text "$'\001\e[0m\002 '
+        else out+=$'\001\e'"[3${color}m"$'\002'"$text"$'\001\e[0m\002 '; fi
+    done
+    __bt_drawn="$out❯ "
+    PS1='${__bt_drawn}\[\033]133;B\007\]'
+    return $__bt_st
+}
+PROMPT_COMMAND="__bt_prompt_keep"$'\n'"${PROMPT_COMMAND/__blood_term_arm/__bt_prompt$'\n'__blood_term_arm}"
+"##
+
+priv const BT_PROMPT_FISH: str = r##"
+functions -c fish_prompt __bt_own_prompt 2>/dev/null
+function fish_prompt
+    set -l code $status
+    set -l words
+    test -r "$__bt_prompt_file"; and read -d ' ' -a words < "$__bt_prompt_file"
+    if test -z "$words[1]"
+        __blood_term_restore_status $code
+        __bt_own_prompt
+        return
+    end
+    __blood_term_emit_cwd
+    printf '\033]133;A\007'
+    for part in (string split , -- $words[2])
+        set -l text
+        set -l color
+        switch $part
+            case dir
+                set text (string replace -- $HOME '~' $PWD); set color 4
+            case git
+                set text (command git symbolic-ref --short HEAD 2>/dev/null; or command git rev-parse --short HEAD 2>/dev/null)
+                test -n "$text"; and test -n "$(command git status --porcelain 2>/dev/null)"; and set text "$text*"
+                set color 5
+            case status
+                test $code -ne 0; and set text "✗ $code"; and set color 1
+            case duration
+                test "$CMD_DURATION" -ge 1000 2>/dev/null; and set text (math -s0 $CMD_DURATION / 1000)s; and set color 3
+            case host
+                set -q SSH_CONNECTION; and set text (prompt_hostname); and set color 2
+            case time
+                set text (date +%H:%M); set color 7
+        end
+        test -n "$text"; or continue
+        if test "$words[1]" = blocks
+            printf '\033[4%sm\033[30m %s \033[0m ' $color "$text"
+        else
+            printf '\033[3%sm%s\033[0m ' $color "$text"
+        end
+    end
+    printf '❯ \033]133;B\007'
+end
+"##
+
+/// The line that tells a hook where the settings' file is.
+priv fn bt_prompt_hook(hook: str, fish: bool) -> str needs { std.sys.Env } {
+    let .Some(root) = bt_shell_integration_root() else { return "" }
+    let file: str = desk.quoted(std.path.join(root, "prompt"))
+    let set: str = if fish { "set -g __bt_prompt_file $file" } else { "__bt_prompt_file=$file" }
+    "\n$set$hook"
+}

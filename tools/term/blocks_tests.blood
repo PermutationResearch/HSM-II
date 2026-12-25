@@ -1,0 +1,47 @@
+namespace bterm
+
+priv fn bt_marked_term() -> vt.Terminal {
+    let t: vt.Terminal = vt.Terminal.with_config(vt.Config { size: vt.GridSize { rows: 6u64, cols: 20u64 }, scrollback: .Lines(100u64) })
+    t.feed_str("\x1b]133;A\x07$$ \x1b]133;B\x07seq\x1b]133;C\x07\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n\x1b]133;D;3\x07")
+    t.feed_str("\x1b]133;A\x07$$ \x1b]133;B\x07echo a line that wraps around\x1b]133;C\x07\r\na line that wraps around\r\n\x1b]133;D;0\x07")
+    t.feed_str("\x1b]133;A\x07$$ \x1b]133;B\x07")
+    t
+}
+
+test "a marked shell's commands, their output and how they ended" {
+    let t = bt_marked_term()
+    let all = bt_commands(t)
+    assert all.len() == 3u64
+    assert all[0u64].exit == .Some(3i32) && all[1u64].exit == .Some(0i32) && all[2u64].from is .None
+    assert bt_command_text(mut t, all[0u64].clone()) == "seq"
+    assert bt_output_text(mut t, all[0u64].clone()) == "1\n2\n3\n4\n5\n6"
+    let last = bt_command_in_view(t) ?? all[0u64].clone()
+    assert bt_command_text(mut t, last.clone()) == "echo a line that wraps around"
+    assert bt_output_text(mut t, last) == "a line that wraps around"
+    assert bt_all_text(mut t).starts_with("$$ seq\n1\n2")
+    assert t.selection() is .None
+}
+
+test "scrolled back, the command at the top of the view is the one meant" {
+    let t = bt_marked_term()
+    t.scroll(.Top)
+    let shown = bt_command_in_view(t) ?? bt_commands(t)[0u64].clone()
+    assert bt_command_text(mut t, shown) == "seq"
+}
+
+priv fn bt_width(ws: LyWorkspace, pane: PaneId) -> f32 {
+    let placed = ly_compute_rects(ws, LyRect { x: 0.0, y: 0.0, w: 900.0, h: 300.0 }, 0.0)
+    for r in placed.panes { if r.pane == pane { return r.rect.w } }
+    0.0
+}
+
+test "a pane takes a third or two thirds of its split, whichever side it is on" {
+    let (ws, first) = ly_workspace_new()
+    let other = ly_split(mut ws, .Horizontal) ?? first
+    assert other != first
+    assert ly_size_pane(mut ws, 2.0 / 3.0)
+    assert std.f32.abs(bt_width(ws, other) - 600.0) < 2.0
+    assert ly_focus_pane(mut ws, first)
+    assert ly_size_pane(mut ws, 1.0 / 3.0)
+    assert std.f32.abs(bt_width(ws, first) - 300.0) < 2.0
+}

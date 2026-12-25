@@ -1,0 +1,555 @@
+/// Commands about panes and their programs, beyond the ones `bterm` had. Each has
+/// a name for `bterm ctl do` and the settings' `[keys]`, and a line in the command list.
+namespace bterm
+
+priv struct BtDo {
+    name: str,
+    title: str,
+    group: str,
+    mac: str = "",
+}
+
+priv fn bt_do_list() -> Vec<BtDo> {
+    [
+        BtDo { name: "new_block", title: "New Block", group: "Panes" },
+        BtDo { name: "restart_shell", title: "Restart Shell", group: "Panes" },
+        BtDo { name: "keep_open", title: "Keep Pane When Its Program Ends", group: "Panes" },
+        BtDo { name: "park_pane", title: "Park Pane", group: "Panes" },
+        BtDo { name: "unpark_pane", title: "Unpark Last Parked Pane", group: "Panes" },
+        BtDo { name: "go_to_directory", title: "Go to Directory…", group: "Panes" },
+        BtDo { name: "agent_chat", title: "New Agent Chat", group: "Agents" },
+        BtDo { name: "agent_ask", title: "Ask the Agent…", group: "Agents" },
+        BtDo { name: "agent_jobs", title: "Agent Jobs", group: "Agents" },
+        BtDo { name: "agent_sessions", title: "Agent Chats So Far", group: "Agents" },
+        BtDo { name: "agent_usage", title: "Agent Usage Limits", group: "Agents" },
+        BtDo { name: "send_to_agent", title: "Send Selection to Agent", group: "Agents" },
+        BtDo { name: "notification_center", title: "Notification Center", group: "Agents" },
+        BtDo { name: "open_file", title: "Open File by Name…", group: "Files" },
+        BtDo { name: "new_note", title: "New Note", group: "Files" },
+        BtDo { name: "peek_waiting", title: "Peek What Needs You", group: "Agents" },
+        BtDo { name: "chat_code", title: "Native Chat", group: "Agents" },
+        BtDo { name: "chat_claude", title: "Native Chat with Claude", group: "Agents" },
+        BtDo { name: "chat_codex", title: "Native Chat with Codex", group: "Agents" },
+        BtDo { name: "assistant", title: "Assistant", group: "Agents" },
+        BtDo { name: "agent_inspector", title: "Agent Inspector", group: "Agents" },
+        BtDo { name: "plugins", title: "Plugin Commands", group: "Plugins" },
+        BtDo { name: "browser_block", title: "New Browser Pane", group: "Panes" },
+        BtDo { name: "canvas_block", title: "New Canvas Pane", group: "Panes" },
+        BtDo { name: "session_note", title: "Session Note", group: "Files" },
+        BtDo { name: "pane_note", title: "Pane Note", group: "Files" },
+        BtDo { name: "task_manager", title: "Task Manager", group: "Panes" },
+        BtDo { name: "move_to_session", title: "Move Pane to Session…", group: "Panes" },
+        BtDo { name: "move_to_window", title: "Move Pane to Window…", group: "Panes" },
+        BtDo { name: "insert_path", title: "Insert Path…", group: "Files" },
+        BtDo { name: "pip_pane", title: "Picture in Picture", group: "Panes" },
+        BtDo { name: "dock_pane", title: "Dock Floating Pane", group: "Panes" },
+        BtDo { name: "pip_corner", title: "Move Floating Pane to Next Corner", group: "Panes" },
+        BtDo { name: "pip_hide", title: "Hide or Show Floating Pane", group: "Panes" },
+        BtDo { name: "settings_pages", title: "All Settings", group: "Panes" },
+        BtDo { name: "hibernate_pane", title: "Hibernate Pane", group: "Panes" },
+        BtDo { name: "wake_pane", title: "Wake Pane", group: "Panes" },
+        BtDo { name: "tidy_tab_title", title: "Tidy Tab Title", group: "Panes" },
+        BtDo { name: "new_block_chooser", title: "New Block…", group: "Panes" },
+        BtDo { name: "start_at_login", title: "Start at Login: On or Off", group: "Panes" },
+        BtDo { name: "waiting_cards", title: "Waiting Cards", group: "Agents" },
+        BtDo { name: "mission_control", title: "Mission Control", group: "Panes" },
+        BtDo { name: "parked_cards", title: "Parked Panes", group: "Panes" },
+        BtDo { name: "subagent_cards", title: "Agent Job Cards", group: "Agents" },
+        BtDo { name: "assistant_tasks", title: "Assistant: Tasks and Memory", group: "Agents" },
+        BtDo { name: "gaps", title: "Change Gaps…", group: "Panes" },
+        BtDo { name: "lens_raw", title: "Show Raw Output / Lens", group: "Panes" },
+        BtDo { name: "next_layout", title: "Next Layout", group: "Panes" },
+        BtDo { name: "layout:rail", title: "Layout: Rail", group: "Panes" },
+        BtDo { name: "layout:float", title: "Layout: Float", group: "Panes" },
+        BtDo { name: "layout:tiles", title: "Layout: Tiles", group: "Panes" },
+        BtDo { name: "layout:studio", title: "Layout: Studio", group: "Panes" },
+        BtDo { name: "layout:dock", title: "Layout: Dock", group: "Panes" },
+    ]
+}
+
+priv fn bt_do_named(name: str) -> Option<BtAction> {
+    let all: Vec<BtDo> = bt_do_list()
+    for i in 0u64..all.len() { if all[i].name == name { return .Some(BtAction.Do(i)) } }
+    .None
+}
+
+priv const BT_GOING: str = "Go to directory: "
+priv const BT_ASKING: str = "Ask the agent: "
+priv const BT_TO_SESSION: str = "Move the pane to session: "
+priv const BT_TO_WINDOW: str = "Move the pane to window: "
+priv const BT_GAPS: str = "Gap between panes, in points (0 to 32): "
+
+/// The questions of `bt_prompt` that `bt_prompted` does not know.
+priv fn bt_prompted_more(mut app: BtApp, wi: u64, query: str, mux: view BtMux, now_ns: u64) -> bool needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let asks: str = ""
+    for a in [BT_GOING, BT_ASKING, BT_TO_SESSION, BT_TO_WINDOW, BT_GAPS] { if query.starts_with(a) { asks = a.clone() } }
+    if asks.is_empty() { return false }
+    let said: str = query[asks.len()..query.len()].trim().clone()
+    let win_id: u64 = app.wins[wi].model.win_id
+    app.wins[wi].model.overlay = BtOverlay.None
+    app.wins[wi].model.dirty = true
+    if said.is_empty() { return true }
+    if asks == BT_ASKING {
+        bt_agent_open(mut app, win_id, ["ask", said.clone()], true, mux, now_ns)
+        return true
+    }
+    let .Some(pane) = ly_active_pane(app.wins[wi].model.ws) else { return true }
+    if asks == BT_GAPS {
+        match bt_set(mut app, win_id, "pane_gap", said.clone(), false, mux, now_ns) { .Ok(_) => {}, .Err(why) => bt_set_toast(mut app, win_id, why.clone(), now_ns) }
+        return true
+    }
+    if asks == BT_TO_SESSION || asks == BT_TO_WINDOW {
+        match bt_send_pane(mut app, wi, pane, asks == BT_TO_WINDOW, said.clone(), mux, now_ns) { .Ok(_) => {}, .Err(why) => bt_set_toast(mut app, win_id, why.clone(), now_ns) }
+        return true
+    }
+    if !bt_type_into(mut app, wi, pane, bt_cd_line(said, app.home), mux) { bt_set_toast(mut app, win_id, "Its program has ended", now_ns) }
+    true
+}
+
+/// A pane let go away from the panes: on a tab it joins that tab, and at the
+/// window's bottom edge it is parked. False when it is neither.
+priv fn bt_drop_outside(mut app: BtApp, win_id: u64, from: PaneId, bounds: LyRect, ev: ui.engine.HostEvent, x: f32, y: f32, mux: view BtMux, now_ns: u64) -> bool needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return false }
+    if y >= app.wins[wi].model.win_h - 12.0 {
+        if !ly_focus_pane(mut app.wins[wi].model.ws, from) { return false }
+        bt_park(mut app, win_id, mux, now_ns)
+        return true
+    }
+    if y >= bounds.y && x >= bounds.x && x <= bounds.x + bounds.w { return false }
+    // A click there, which only a tab answers with its place.
+    app.extra.dropping = .Some(from)
+    for kind in [ui.engine.EV_MOVE, ui.engine.EV_DOWN, ui.engine.EV_UP] {
+        let _ = bt_scene_input(mut app.wins[wi], ui.engine.HostEvent { kind, ..ev }, x, y)
+    }
+    bt_drain_win_msgs(mut app, win_id, mux, now_ns)
+    let taken: bool = app.extra.dropping is .None
+    app.extra.dropping = .None
+    taken
+}
+
+/// What a shell is told so that it goes to `dir`; `~` is the home folder.
+priv fn bt_cd_line(dir: str, home: str) -> str {
+    let full: str = if dir == "~" { home.clone() } else if dir.starts_with("~/") { std.path.join(home, dir[2u64..dir.len()].clone()) } else { dir.clone() }
+    "cd -- ${desk.quoted(full)}\r"
+}
+
+priv fn bt_do(mut app: BtApp, win_id: u64, n: u64, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let all: Vec<BtDo> = bt_do_list()
+    if n >= all.len() { return }
+    let name: str = all[n].name.clone()
+    match name {
+        "new_block" => bt_new_block(mut app, win_id, "", mux, now_ns),
+        "restart_shell" => bt_restart_pane(mut app, win_id, mux, now_ns),
+        "keep_open" => bt_toggle_stays(mut app, win_id, now_ns),
+        "park_pane" => bt_park(mut app, win_id, mux, now_ns),
+        "unpark_pane" => {
+            let parked: Vec<BtParked> = bt_parked(app.extra.dir)
+            if parked.is_empty() { bt_set_toast(mut app, win_id, "No pane is parked", now_ns) }
+            else if bt_unpark(mut app, win_id, parked[parked.len() - 1u64].name, mux, now_ns) is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns) }
+        },
+        "go_to_directory" => bt_prompt(mut app, win_id, BT_GOING, now_ns),
+        "gaps" => bt_prompt(mut app, win_id, BT_GAPS, now_ns),
+        "lens_raw" => {
+            let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+            let pane: u64 = ly_pane_raw(app.wins[wi].model.ws.tabs[app.wins[wi].model.ws.active].focused)
+            if !bt_lens_turn(mut app.wins[wi].model, pane) { bt_set_toast(mut app, win_id, "No lens in this pane", now_ns) }
+        },
+        "next_layout" => bt_next_layout(mut app, win_id, mux, now_ns),
+        "layout:rail" | "layout:float" | "layout:tiles" | "layout:studio" | "layout:dock" => bt_layout(mut app, win_id, name[7u64..name.len()].clone(), mux, now_ns),
+        "move_to_session" => bt_prompt(mut app, win_id, BT_TO_SESSION, now_ns),
+        "move_to_window" => bt_prompt(mut app, win_id, BT_TO_WINDOW, now_ns),
+        "insert_path" => bt_look_open(mut app, win_id, ["pick"], mux, now_ns),
+        "pip_pane" => if bt_pip(mut app, win_id, mux, now_ns) is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns) },
+        "dock_pane" => if bt_dock(mut app, mux, now_ns) is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns) },
+        "pip_corner" => if bt_pip_turn(mut app, false) is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns) },
+        "pip_hide" => if bt_pip_turn(mut app, true) is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns) },
+        "settings_pages" => bt_look_open(mut app, win_id, ["settings"], mux, now_ns),
+        "hibernate_pane" | "wake_pane" => match bt_hibernate(app, win_id, name == "wake_pane") { .Ok(said) => bt_set_toast(mut app, win_id, "The pane is ${said.trim()}", now_ns), .Err(why) => bt_set_toast(mut app, win_id, why.clone(), now_ns) },
+        "tidy_tab_title" => bt_tidy_title(mut app, win_id),
+        "new_block_chooser" => bt_look_open(mut app, win_id, ["choose"], mux, now_ns),
+        "start_at_login" => {
+            let on: bool = match bt_login_item(app, "status") { .Ok(s) => s == "on\n", .Err(_) => false }
+            match bt_login_item(app, if on { "off" } else { "on" }) { .Ok(said) => bt_set_toast(mut app, win_id, "Start at login is ${said.trim()}", now_ns), .Err(why) => bt_set_toast(mut app, win_id, why.clone(), now_ns) }
+        },
+        "waiting_cards" => bt_look_open(mut app, win_id, ["cards", "waiting"], mux, now_ns),
+        "mission_control" => bt_look_open(mut app, win_id, ["cards", "all"], mux, now_ns),
+        "parked_cards" => bt_look_open(mut app, win_id, ["cards", "parked"], mux, now_ns),
+        "subagent_cards" => bt_look_open(mut app, win_id, ["cards", "agents"], mux, now_ns),
+        "assistant_tasks" => bt_look_open(mut app, win_id, ["assistant"], mux, now_ns),
+        "agent_chat" => bt_agent_open(mut app, win_id, ["chat"], false, mux, now_ns),
+        "agent_ask" => bt_prompt(mut app, win_id, BT_ASKING, now_ns),
+        "agent_jobs" => bt_agent_open(mut app, win_id, ["ps"], true, mux, now_ns),
+        "agent_sessions" => bt_agent_open(mut app, win_id, ["sessions"], true, mux, now_ns),
+        "agent_usage" => bt_agent_open(mut app, win_id, ["usage"], true, mux, now_ns),
+        "send_to_agent" => bt_send_selection(mut app, win_id, mux, now_ns),
+        "open_file" => bt_look_open(mut app, win_id, ["find"], mux, now_ns),
+        "peek_waiting" => { let went = bt_peek(mut app, mux, now_ns); if went is .Err(e) { bt_set_toast(mut app, win_id, e.clone(), now_ns) } },
+        "chat_code" => bt_look_open(mut app, win_id, ["chat", "code"], mux, now_ns),
+        "chat_claude" => bt_look_open(mut app, win_id, ["chat", "claude"], mux, now_ns),
+        "chat_codex" => bt_look_open(mut app, win_id, ["chat", "codex"], mux, now_ns),
+        "assistant" => bt_look_open(mut app, win_id, ["chat", "code", "--assistant"], mux, now_ns),
+        "agent_inspector" => bt_look_open(mut app, win_id, ["cards", "inspector"], mux, now_ns),
+        "plugins" => bt_look_open(mut app, win_id, ["cards", "plugins"], mux, now_ns),
+        // Opened on the next turn of the loop, where the views can be reached.
+        "browser_block" => app.extra.web.wanted = win_id,
+        "canvas_block" => { app.extra.web.wanted = win_id; app.extra.web.wanted_canvas = true },
+        "new_note" => bt_look_open(mut app, win_id, ["note", "new"], mux, now_ns),
+        "session_note" => bt_note_of(mut app, win_id, "session", mux, now_ns),
+        "pane_note" => bt_note_of(mut app, win_id, "block", mux, now_ns),
+        "task_manager" => bt_look_open(mut app, win_id, ["processes"], mux, now_ns),
+        "notification_center" => {
+            let me: str = bt_myself()
+            let _ = bt_run_beside(mut app, win_id, bt_login_line([me, "ctl", "notices"]), true, mux, now_ns)
+        },
+        _ => {},
+    }
+}
+
+/// A new pane where there is most room: the largest one is split along its longer side.
+priv fn bt_new_block(mut app: BtApp, win_id: u64, cmd: str, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    let placed: LyLayoutResult = ly_compute_rects(app.wins[wi].model.ws, bt_ws_bounds(app.wins[wi].model), bt_gap(app.wins[wi].model.cfg))
+    let most: f32 = 0.0
+    let at: Option<PaneId> = .None
+    let wide: bool = true
+    for p in placed.panes {
+        if p.rect.w * p.rect.h <= most { continue }
+        most = p.rect.w * p.rect.h
+        at = .Some(p.pane)
+        wide = p.rect.w >= p.rect.h
+    }
+    if at is .Some(pane) { let _ = ly_focus_pane(mut app.wins[wi].model.ws, pane) }
+    bt_exec_split(mut app, win_id, if wide { SplitDir.Horizontal } else { SplitDir.Vertical }, cmd, mux, now_ns)
+}
+
+/// Ends the pane's program and starts a new shell in the same place and folder.
+priv fn bt_restart_pane(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    let .Some(pane) = ly_active_pane(app.wins[wi].model.ws) else { return }
+    let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane) else { return }
+    let size: vt.GridSize = app.wins[wi].model.panes[pi].state.term.size()
+    let cwd: str = app.wins[wi].model.panes[pi].cwd.clone()
+    bt_take_pane(mut app, wi, pi, true, mux)
+    if !bt_spawn_pane(mut app, win_id, pane, size, cwd, "", true, mux, now_ns) {
+        bt_close_pane_force(mut app, win_id, pane, mux, now_ns)
+        bt_set_toast(mut app, win_id, "Failed to start shell", now_ns)
+        return
+    }
+    bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
+}
+
+/// Lets go of what a pane shows, leaving its place in the layout. Its kept
+/// program ends only when `end` says so.
+priv fn bt_take_pane(mut app: BtApp, wi: u64, pi: u64, end: bool, mux: view BtMux) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.Log } {
+    bt_clear_win_pointer_state(mut app.wins[wi])
+    let removed: Option<BtPaneEntry> = app.wins[wi].model.panes.try_remove(pi)
+    let mux_id: u64 = 0u64
+    if move removed is .Some(entry) {
+        let BtPaneEntry { state, mux_id: mid, kept, .. } = move entry
+        if end && !kept.is_empty() { app.to_end.push(kept) }
+        mux_id = mid
+        state.release_gpu_media(mut app.wins[wi].sh)
+    }
+    if mux_id != 0u64 { bt_remove_pty(mut app, mux_id, mux) }
+}
+
+/// Whether the person asked for this pane to stay when its program ends well.
+priv fn bt_stays(app: BtApp, win_id: u64, pane: PaneId) -> bool {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return false }
+    let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane) else { return false }
+    bt_has_name(app.extra.stays.view_of(), app.wins[wi].model.panes[pi].kept)
+}
+
+priv fn bt_toggle_stays(mut app: BtApp, win_id: u64, now_ns: u64) {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    let .Some(pi) = bt_active_index(app, wi) else { return }
+    let kept: str = app.wins[wi].model.panes[pi].kept.clone()
+    if kept.is_empty() { bt_set_toast(mut app, win_id, "This pane's program ends with the pane", now_ns); return }
+    for i in 0u64..app.extra.stays.len() {
+        if app.extra.stays[i] != kept { continue }
+        let _ = app.extra.stays.try_remove(i)
+        bt_set_toast(mut app, win_id, "The pane closes when its program ends", now_ns)
+        return
+    }
+    app.extra.stays.push(kept)
+    bt_set_toast(mut app, win_id, "The pane stays when its program ends", now_ns)
+}
+
+/// A program as `keep list --json` tells it.
+@derive(std.Json)
+priv struct BtProgram {
+    name: str, attached: bool, cwd: str, words: Vec<str> = [],
+    state: str = "", said: str = "", title: str = "", pid: u64 = 0u64,
+}
+
+priv fn bt_programs(app: BtApp) -> Vec<BtProgram> needs { std.sys.Process } {
+    let out: Vec<BtProgram> = Vec.new<BtProgram>()
+    if app.keep_bin.is_empty() { return out }
+    let cmd: std.sys.Command = std.sys.command(app.keep_bin)
+    cmd.args = ["list", "--json"]
+    cmd.timeout_ns = 5_000_000_000u64
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    if ran is .Some(said) {
+        let read = try std.json.decode<Vec<BtProgram>>(said.stdout)
+        if read is .Ok(all) { for k in all { out.push(k.clone()) } }
+    }
+    out
+}
+
+/// A pane set aside: its program runs on, and no tab shows it.
+@derive(std.Json)
+priv struct BtParked { name: str, cwd: str, title: str }
+
+priv fn bt_parked(dir: str) -> Vec<BtParked> needs { std.sys.Fs } {
+    let out: Vec<BtParked> = Vec.new<BtParked>()
+    if dir.is_empty() { return out }
+    let text: str = std.sys.Fs.read_text(std.path.join(dir, "parked.json")) ?? return out
+    let read = try std.json.decode<Vec<BtParked>>(text)
+    if read is .Ok(all) { for p in all { out.push(p.clone()) } }
+    out
+}
+
+priv fn bt_write_parked(dir: str, all: Vec<BtParked>) needs { std.sys.Fs, std.Log } {
+    if bt_make_state_dir(dir) { bt_write_file(std.path.join(dir, "parked.json"), std.json.encode(all)) }
+}
+
+priv fn bt_park(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.Log } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    let .Some(pane) = ly_active_pane(app.wins[wi].model.ws) else { return }
+    let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane) else { return }
+    if app.wins[wi].model.panes[pi].kept.is_empty() || !app.wins[wi].model.panes[pi].running || app.extra.dir.is_empty() {
+        bt_set_toast(mut app, win_id, "Only a kept program that runs can be parked", now_ns)
+        return
+    }
+    if app.wins[wi].model.ws.tabs.len() == 1u64 && ly_pane_count(app.wins[wi].model.ws.tabs[0u64]) == 1u64 {
+        bt_set_toast(mut app, win_id, "The last pane stays", now_ns)
+        return
+    }
+    // A pane opened a moment ago has not started its program yet, and taking it
+    // now would leave nothing to park.
+    if !bt_wait_begun(app, app.wins[wi].model.panes[pi].kept) {
+        bt_set_toast(mut app, win_id, "Its program has not started yet", now_ns)
+        return
+    }
+    let all: Vec<BtParked> = bt_parked(app.extra.dir)
+    all.push(BtParked { name: app.wins[wi].model.panes[pi].kept.clone(), cwd: app.wins[wi].model.panes[pi].cwd.clone(), title: app.wins[wi].model.panes[pi].title.clone() })
+    bt_write_parked(app.extra.dir, all)
+    bt_take_pane(mut app, wi, pi, false, mux)
+    let _ = ly_close_pane(mut app.wins[wi].model.ws, pane)
+    bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
+    bt_set_toast(mut app, win_id, "Parked; its program runs on", now_ns)
+}
+
+/// The note that goes with this session, or with the pane that has the keyboard.
+priv fn bt_note_of(mut app: BtApp, win_id: u64, which: str, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    let name: str = app.wins[wi].model.session.clone()
+    if which == "block" {
+        let .Some(pane) = ly_active_pane(app.wins[wi].model.ws) else { return }
+        let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane) else { return }
+        name = app.wins[wi].model.panes[pi].kept.clone()
+    }
+    bt_look_open(mut app, win_id, ["note", which.clone(), name], mux, now_ns)
+}
+
+/// Whether the program kept as `name` runs, waiting up to two seconds for it.
+priv fn bt_wait_begun(app: BtApp, name: str) -> bool needs { std.sys.Process, std.sys.Clock } {
+    for _ in 0u64..40u64 {
+        for k in bt_programs(app) { if k.name == name { return true } }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    false
+}
+
+/// Shows a parked program again, beside the pane with the keyboard.
+priv fn bt_unpark(mut app: BtApp, win_id: u64, name: str, mux: view BtMux, now_ns: u64) -> Result<(), str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let all: Vec<BtParked> = bt_parked(app.extra.dir)
+    let left: Vec<BtParked> = Vec.new<BtParked>()
+    let cwd: Option<str> = .None
+    for p in all { if p.name == name { cwd = .Some(p.cwd.clone()) } else { left.push(p.clone()) } }
+    let .Some(folder) = cwd else { return .Err("nothing is parked as $name") }
+    bt_write_parked(app.extra.dir, left)
+    let runs: bool = false
+    for k in bt_programs(app) { if k.name == name { runs = true } }
+    if !runs { return .Err("its program has ended") }
+    app.to_show.clear()
+    app.to_show.push(BtKept { name: name.clone(), attached: false, cwd: folder })
+    bt_exec_split(mut app, win_id, SplitDir.Horizontal, "", mux, now_ns)
+    app.to_show.clear()
+    .Ok(())
+}
+
+/// The parked panes, those that need the person first.
+priv fn bt_parked_cards(app: BtApp) -> str needs { std.sys.Fs, std.sys.Process } {
+    let programs: Vec<BtProgram> = bt_programs(app)
+    let parked: Vec<BtParked> = bt_parked(app.extra.dir)
+    let out: str = ""
+    for want in ["blocked", "done", "error", "working", "idle", ""] {
+        for p in parked {
+            let state: str = "ended"
+            let said: str = ""
+            for k in programs { if k.name == p.name { state = k.state.clone(); said = k.said.clone() } }
+            if state != want { continue }
+            let how: str = if state.is_empty() { "" } else { "  [$state${if said.is_empty() { "" } else { ": $said" }}]" }
+            out.push("${p.name}  ${p.cwd}  ${p.title}$how\n")
+        }
+    }
+    for p in parked {
+        let runs: bool = false
+        for k in programs { if k.name == p.name { runs = true } }
+        if !runs { out.push("${p.name}  ${p.cwd}  ${p.title}  [ended]\n") }
+    }
+    out
+}
+
+/// The program a pane shows and all it has started, as `ps` sees them.
+priv fn bt_processes(app: BtApp, kept: str) -> Result<str, str> needs { std.sys.Process } {
+    let root: u64 = 0u64
+    for k in bt_programs(app) { if k.name == kept { root = k.pid } }
+    if root == 0u64 { return .Err("its program has ended") }
+    let cmd: std.sys.Command = std.sys.command("ps")
+    cmd.args = ["-A", "-o", "pid=,ppid=,pcpu=,rss=,command="]
+    cmd.timeout_ns = 10_000_000_000u64
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let .Some(out) = ran else { return .Err("cannot run ps") }
+    let lines: Vec<str> = std.text.lines(out.stdout)
+    let pids: Vec<u64> = Vec.new<u64>()
+    let parents: Vec<u64> = Vec.new<u64>()
+    let rows: Vec<str> = Vec.new<str>()
+    for l in lines {
+        let words: Vec<str> = std.text.split_whitespace(l)
+        if words.len() < 5u64 { continue }
+        pids.push(bt_number(words[0u64]) ?? 0u64)
+        parents.push(bt_number(words[1u64]) ?? 0u64)
+        let command: str = words[4u64].clone()
+        for i in 5u64..words.len() { command.push(" "); command.push(words[i]) }
+        rows.push("${words[0u64]}  ${words[2u64]}%  ${(bt_number(words[3u64]) ?? 0u64) / 1024u64} MB  $command")
+    }
+    let said: str = ""
+    let next: Vec<u64> = [root]
+    let depth: Vec<u64> = [0u64]
+    while !next.is_empty() {
+        let pid: u64 = next.try_remove(next.len() - 1u64) ?? 0u64
+        let deep: u64 = depth.try_remove(depth.len() - 1u64) ?? 0u64
+        for i in 0u64..pids.len() {
+            if pids[i] != pid { continue }
+            for _ in 0u64..deep { said.push("  ") }
+            said.push("${rows[i]}\n")
+        }
+        let j: u64 = pids.len()
+        while j > 0u64 {
+            j -= 1u64
+            if parents[j] == pid && pids[j] != pid { next.push(pids[j]); depth.push(deep + 1u64) }
+        }
+    }
+    .Ok(said)
+}
+
+// Picture in picture --------------------------------------------------------------
+
+/// Puts a window at corner `corner` of its screen (0 top left, then clockwise),
+/// small and above the others.
+priv fn bt_float(mut win: BtWin, corner: u64) needs { ui.WindowHost } {
+    let shown: Option<ui.DisplayMetrics> = match win.sh.display_at_pointer() { .Some(d) => .Some(d), .None => win.sh.window_display() }
+    // Corner 4 is the middle, larger: a pane brought there to be looked at.
+    let w: f32 = if corner == 4u64 { 900.0 } else { 560.0 }
+    let h: f32 = if corner == 4u64 { 560.0 } else { 340.0 }
+    win.sh.set_logical_size(if corner == 4u64 { 900u32 } else { 560u32 }, if corner == 4u64 { 560u32 } else { 340u32 })
+    win.model.win_w = w
+    win.model.win_h = h
+    if shown is .Some(d) {
+        let vis: ui.Rect = d.visible_rect()
+        let left: bool = corner == 0u64 || corner == 3u64
+        // Some screens count down from the top, others up from the bottom.
+        let low: bool = (corner >= 2u64) == d.top_left_origin()
+        let x: f32 = if corner == 4u64 { vis.x + (vis.w - w) / 2.0 } else if left { vis.x + 16.0 } else { vis.x + vis.w - w - 16.0 }
+        let y: f32 = if corner == 4u64 { vis.y + (vis.h - h) / 2.0 } else if low { vis.y + vis.h - h - 16.0 } else { vis.y + 16.0 }
+        let _ = win.sh.set_panel_origin(x, y)
+    }
+    let _ = win.sh.set_window_level(ui.WindowLevel.Floating)
+}
+
+/// Floats the pane with the keyboard in a small window of its own.
+priv fn bt_pip(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) -> Result<(), str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    if app.extra.pip != 0u64 && bt_find_win_idx(app.wins.view_of(), app.extra.pip) is .Some(_) { return .Err("a pane floats already; dock it first") }
+    let wi: u64 = bt_find_win_idx(app.wins.view_of(), win_id) ?? return .Err("there is no window")
+    let pane: PaneId = ly_active_pane(app.wins[wi].model.ws) ?? return .Err("there is no pane")
+    let tab: u64 = app.wins[wi].model.ws.active
+    if ly_tab_panes(app.wins[wi].model.ws.tabs[tab]).len() > 1u64 { bt_exec_action(mut app, win_id, .BreakPane, mux, now_ns) }
+    let again: u64 = bt_find_win_idx(app.wins.view_of(), win_id) ?? return .Err("there is no window")
+    if app.wins[again].model.ws.tabs.len() < 2u64 { return .Err("the only pane cannot leave its window") }
+    let active: u64 = app.wins[again].model.ws.active
+    bt_move_tab_to_window(mut app, win_id, active, .None, mux, now_ns)?
+    let new: u64 = app.focused_win_id
+    if new == win_id { return .Err("no window was opened") }
+    app.extra.pip = new
+    app.extra.pip_home = win_id
+    app.extra.pip_corner = 1u64
+    app.extra.pip_hidden = false
+    if bt_find_win_idx(app.wins.view_of(), new) is .Some(ni) { bt_float(mut app.wins[ni], 1u64) }
+    let _ = pane
+    .Ok(())
+}
+
+/// Brings the pane that waits most urgently into the middle of the screen, over
+/// what is being done; `dock_pane` sends it back.
+priv fn bt_peek(mut app: BtApp, mux: view BtMux, now_ns: u64) -> Result<(), str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    if app.extra.pip != 0u64 && bt_find_win_idx(app.wins.view_of(), app.extra.pip) is .Some(_) { bt_dock(mut app, mux, now_ns)? }
+    let found: Option<(u64, PaneId)> = bt_waiting_pane(app.wins.view_of())
+    let .Some((wi, pane)) = found else { return .Err("nothing needs you") }
+    let win_id: u64 = app.wins[wi].model.win_id
+    bt_go_to(mut app, wi, pane, mux, now_ns)
+    bt_pip(mut app, win_id, mux, now_ns)?
+    app.extra.pip_corner = 4u64
+    if bt_find_win_idx(app.wins.view_of(), app.extra.pip) is .Some(ni) { bt_float(mut app.wins[ni], 4u64) }
+    .Ok(())
+}
+
+/// The floating pane goes back among the tabs it came from.
+priv fn bt_dock(mut app: BtApp, mux: view BtMux, now_ns: u64) -> Result<(), str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    if app.extra.pip == 0u64 || bt_find_win_idx(app.wins.view_of(), app.extra.pip) is .None { return .Err("no pane floats") }
+    if bt_find_win_idx(app.wins.view_of(), app.extra.pip_home) is .None { return .Err("the window it came from is closed") }
+    bt_move_tab_to_window(mut app, app.extra.pip, 0u64, .Some(app.extra.pip_home), mux, now_ns)?
+    app.extra.pip = 0u64
+    .Ok(())
+}
+
+/// The next corner for the floating pane, or out of sight and back.
+priv fn bt_pip_turn(mut app: BtApp, hide: bool) -> Result<str, str> needs { ui.WindowHost } {
+    let wi: u64 = bt_find_win_idx(app.wins.view_of(), app.extra.pip) ?? return .Err("no pane floats")
+    if hide {
+        app.extra.pip_hidden = !app.extra.pip_hidden
+        app.wins[wi].visible = !app.extra.pip_hidden
+        app.wins[wi].sh.set_visible(app.wins[wi].visible)
+        return .Ok(if app.extra.pip_hidden { "hidden\n" } else { "shown\n" })
+    }
+    app.extra.pip_corner = (app.extra.pip_corner + 1u64) % 4u64
+    bt_float(mut app.wins[wi], app.extra.pip_corner)
+    .Ok(match app.extra.pip_corner { 0 => "top left\n", 1 => "top right\n", 2 => "bottom right\n", _ => "bottom left\n" })
+}
+
+priv fn bt_gap(cfg: BtConfig) -> f32 { std.num.clamp(cfg.pane_gap, 0.0f32, 32.0f32) }
+
+/// A layout is a set of choices the settings have already, made together. Tern's
+/// manual names these five and describes only the 8 points between tiles.
+priv fn bt_layout(mut app: BtApp, win_id: u64, name: str, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let (tabs, gap, widgets, headers): (str, str, str, str) = match name {
+        "rail" => ("side", "8", "false", "false"),
+        "float" => ("top", "18", "false", "false"),
+        "tiles" => ("top", "8", "false", "false"),
+        "studio" => ("side", "8", "true", "true"),
+        "dock" => ("top", "4", "true", "false"),
+        _ => return,
+    }
+    for (key, value, text) in [("interface_layout", name.clone(), true), ("tabs", tabs, true), ("pane_gap", gap, false), ("widget_bar", widgets, false), ("pane_headers", headers, false)] {
+        if bt_set(mut app, win_id, key, value, text, mux, now_ns) is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns); return }
+    }
+}
+
+priv fn bt_next_layout(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    let order: [str; 5] = ["rail", "float", "tiles", "studio", "dock"]
+    let at: u64 = 4u64
+    for i in 0u64..5u64 { if order[i] == app.wins[wi].model.cfg.interface_layout { at = i } }
+    bt_layout(mut app, win_id, order[(at + 1u64) % 5u64].clone(), mux, now_ns)
+}

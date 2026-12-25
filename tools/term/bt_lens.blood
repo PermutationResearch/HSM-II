@@ -1,0 +1,163 @@
+/// What a plugin's lens made of a command's output, drawn over the rows that
+/// output is on; the output itself stays underneath and is a click away.
+namespace bterm
+
+priv const BT_LENSES_KEPT: u64 = 64u64
+
+/// A line that can be clicked is written `@act`, a tab, the action, a tab, the text.
+priv struct BtLensed {
+    pane: u64,
+    id: vt.RowId,
+    lines: Vec<str>,
+    raw: bool = false,
+    /// To run the lens again when a line of it is clicked.
+    plugin: str = "",
+    run: str = "",
+    file: str = "",
+    input: str = "",
+    events: Vec<str> = [],
+}
+
+priv fn bt_lens_run(plugin: str, run: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let saw: Result<str, str> = bt_budgeted("$plugin.lens", run, BT_BUDGET_MS)
+    match saw { .Ok(text) => std.text.trim_end(text).clone(), .Err(why) => "$plugin's lens failed: $why" }
+}
+
+priv fn bt_lines_of(text: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    for l in std.text.lines(text) { lines.push(l.clone()) }
+    lines
+}
+
+/// A line's action, if it can be clicked, and the text it shows.
+priv fn bt_lens_line(line: str) -> (str, str) {
+    if !line.starts_with("@act\t") { return ("", line.clone()) }
+    let rest: str = line[5u64..line.len()].clone()
+    let at: u64 = std.text.find(rest, "\t") ?? return ("", rest.clone())
+    (rest[0u64..at].clone(), rest[at + 1u64..rest.len()].clone())
+}
+
+/// A click on a line of a lens that does something: the lens hears it and draws anew.
+priv fn bt_lens_press(mut app: BtApp, win_id: u64, pr: LyPaneRect, px: f32, py: f32) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return false }
+    let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pr.pane) else { return false }
+    let body: LyRect = bt_body(app.wins[wi].model, pr)
+    let cell_h: f32 = app.wins[wi].model.panes[pi].state.metrics.cell_h
+    let down: f32 = py - body.y - app.wins[wi].model.panes[pi].state.metrics.pad_y
+    if down < 0.0 || px < body.x || px > body.x + body.w { return false }
+    let at: u64 = (down / cell_h).to_u64()
+    for (i, row, rows, lines) in bt_lenses_shown(app.wins[wi].model, pi) {
+        if at < row || at >= row + rows || at - row >= lines.len() { continue }
+        let (act, _) = bt_lens_line(lines[at - row])
+        if act.is_empty() { return false }
+        app.wins[wi].model.lensed[i].events.push(act.clone())
+        let events: str = ""
+        for e in app.wins[wi].model.lensed[i].events { events.push("$e\n") }
+        let _ = try std.sys.Fs.write(app.wins[wi].model.lensed[i].file, std.bytes.of_str(app.wins[wi].model.lensed[i].input))
+        let shown: str = bt_lens_run(app.wins[wi].model.lensed[i].plugin, "export BTERM_EVENTS=${desk.quoted(events.trim())}; ${app.wins[wi].model.lensed[i].run}")
+        app.wins[wi].model.lensed[i].lines = bt_lines_of(shown)
+        app.wins[wi].model.dirty = true
+        return true
+    }
+    false
+}
+
+/// Where on the pane's screen a lens lies: its first row and how many.
+priv fn bt_lens_rows(term: vt.Terminal, id: vt.RowId) -> Option<(u64, u64)> {
+    let top: u64 = term.scrollback_len() - std.num.min(term.viewport_offset(), term.scrollback_len())
+    let rows: u64 = term.size().rows
+    for c in bt_commands(term) {
+        if c.id != id { continue }
+        let .Some(from) = c.from else { return .None }
+        let .Some(to) = c.to else { return .None }
+        // The end is marked where the next thing is written.
+        let end: u64 = if to.col == 0u64 { to.abs_row } else { to.abs_row + 1u64 }
+        let first: u64 = std.num.max(from.abs_row, top)
+        let last: u64 = std.num.min(end, top + rows)
+        return if last > first { .Some((first - top, last - first)) } else { .None }
+    }
+    .None
+}
+
+priv fn bt_lensed(mut app: BtApp, win_id: u64, move lens: BtLensed, text: str) needs { ui.WindowHost } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    lens.lines = bt_lines_of(text)
+    if app.wins[wi].model.lensed.len() >= BT_LENSES_KEPT { let _ = app.wins[wi].model.lensed.try_remove(0u64) }
+    app.wins[wi].model.lensed.push(move lens)
+    app.wins[wi].model.dirty = true
+}
+
+/// The pane's lenses that are on its screen now: where each lies and what it says.
+/// A lens with more lines than the output had ends saying how many are left out.
+priv fn bt_lenses_shown(m: BtWinModel, pi: u64) -> Vec<(u64, u64, u64, Vec<str>)> {
+    let out: Vec<(u64, u64, u64, Vec<str>)> = []
+    let pane: u64 = ly_pane_raw(m.panes[pi].id)
+    for i in 0u64..m.lensed.len() {
+        if m.lensed[i].pane != pane || m.lensed[i].raw { continue }
+        let .Some((row, rows)) = bt_lens_rows(m.panes[pi].state.term, m.lensed[i].id) else { continue }
+        let fits: u64 = std.num.min(rows, m.lensed[i].lines.len())
+        let lines: Vec<str> = []
+        for k in 0u64..fits { lines.push(m.lensed[i].lines[k].clone()) }
+        if m.lensed[i].lines.len() > rows { lines[fits - 1u64] = "… ${m.lensed[i].lines.len() - rows + 1u64} more lines" }
+        out.push((i, row, rows, lines))
+    }
+    out
+}
+
+/// A pane's terminal, with its lenses over it.
+priv fn bt_view_lensed(m: BtWinModel, pal: ChPalette, pi: u64, w: f32, h: f32, mut v: ui.View<BtMsg>) {
+    let shown: Vec<(u64, u64, u64, Vec<str>)> = bt_lenses_shown(m, pi)
+    if shown.is_empty() {
+        bt_view_term(m, pal, pi, w, mut v)
+        return
+    }
+    let cell_h: f32 = m.panes[pi].state.metrics.cell_h
+    let pad_y: f32 = m.panes[pi].state.metrics.pad_y
+    v.stack("bt_lensed", ui.Box { w: .Fill, h: .Fixed { pt: h } }) { mut v =>
+        bt_view_term(m, pal, pi, w, mut v)
+        for (i, row, rows, lines) in shown {
+            let clear: ui.StyleId = v.style(ui.Style {})
+            let box_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_bg(pal, 1.0)), pad: ui.Insets.xy(m.panes[pi].state.metrics.pad_x, 0.0), clip_children: true })
+            let line_st: ui.StyleId = v.style(ui.Style { color: .Some(ch_fg(pal, 0.95)), font: ui.Font.sized(12.0, ui.FACE_REGULAR), text_trim: .Cap })
+            let act_st: ui.StyleId = v.style(ui.Style { color: .Some(ch_fg(pal, 0.95)), font: ui.Font.sized(12.0, ui.FACE_MEDIUM), text_trim: .Cap })
+            v.row_ix(i, ui.Box { style: clear, w: .Fill, h: .Fill }) { mut v =>
+                v.col("at", ui.Box { style: clear, w: .Fill, h: .Fill }) { mut v =>
+                    v.spacer_styled("above", .Fill, .Fixed { pt: pad_y + row.to_f32() * cell_h }, clear)
+                    v.col("lens", ui.Box { style: box_st, w: .Fill, h: .Fixed { pt: rows.to_f32() * cell_h } }) { mut v =>
+                        for k in 0u64..lines.len() {
+                            v.row_ix(k, ui.Box { w: .Fill, h: .Fixed { pt: cell_h }, align: .Center }) { mut v =>
+                                let (act, text) = bt_lens_line(lines[k])
+                                v.text_box("line", text.clone(), .Fill, .Hug, if act.is_empty() { line_st } else { act_st })
+                                v.decorative()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `ctl lens`: what each pane shows in place of output, and on which rows.
+priv fn bt_lens_told(m: BtWinModel) -> str {
+    let out: str = ""
+    for pi in 0u64..m.panes.len() {
+        for (_, row, rows, lines) in bt_lenses_shown(m, pi) {
+            out.push("${m.win_id}.${ly_pane_raw(m.panes[pi].id)} rows $row to ${row + rows - 1u64}\n")
+            for l in lines { let (_, text) = bt_lens_line(l); out.push("  $text\n") }
+        }
+    }
+    out
+}
+
+/// Turns the lenses of a pane over to the output under them, and back.
+priv fn bt_lens_turn(mut m: BtWinModel, pane: u64) -> bool {
+    let any: bool = false
+    for i in 0u64..m.lensed.len() {
+        if m.lensed[i].pane != pane { continue }
+        m.lensed[i].raw = !m.lensed[i].raw
+        any = true
+    }
+    if any { m.dirty = true }
+    any
+}

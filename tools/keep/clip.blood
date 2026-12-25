@@ -1,0 +1,84 @@
+/// Recording what a kept program shows, as an asciicast (version 2), which
+/// `keep serve` plays in a browser and asciinema plays elsewhere.
+namespace keep
+
+/// No clip while `path` is empty. `held` is the start of a character whose end
+/// has not been printed yet.
+priv struct Clip { path: str = "", at: u64 = 0u64, since: u64 = 0u64, held: Vec<u8> = [] }
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
+
+priv fn clips_dir() -> str needs { std.sys.Env } { std.path.join(home(), "clips") }
+
+priv fn clip_line(mut clip: Clip, line: str) needs { std.sys.Fs } {
+    let wrote = try {
+        let fd = std.sys.Fs.open(clip.path, .ReadWrite)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_at(fd, clip.at, std.bytes.of_str(line).view_of())?
+    }
+    // A clip that cannot be written stops; the program goes on.
+    if wrote is .Ok(n) { clip.at += n } else { clip.path = "" }
+}
+
+/// What was printed, at the time it was.
+priv fn clip_printed(mut clip: Clip, bytes: [u8]) needs { std.sys.Fs, std.sys.Clock } {
+    if clip.path.is_empty() { return }
+    clip.held.push_bytes(bytes)
+    let whole: u64 = clip.held.len()
+    // Up to three bytes at the end may be the start of a character.
+    for back in 1u64..4u64 {
+        if back > clip.held.len() { break }
+        let b: u8 = clip.held[clip.held.len() - back]
+        if b < 128u8 { break }
+        if b >= 192u8 {
+            let needs: u64 = if b >= 240u8 { 4u64 } else if b >= 224u8 { 3u64 } else { 2u64 }
+            if needs > back { whole = clip.held.len() - back }
+            break
+        }
+    }
+    let text: str = std.text.from_utf8_lossy(clip.held[0u64..whole])
+    let rest: Vec<u8> = []
+    rest.push_bytes(clip.held[whole..clip.held.len()])
+    clip.held = rest
+    if text.is_empty() { return }
+    let ms: u64 = now_ms() - clip.since
+    let part: str = "${1000u64 + ms % 1000u64}"
+    clip_line(mut clip, "[${ms / 1000u64}.${part[1u64..4u64]}, \"o\", ${std.json.encode(text)}]\n")
+}
+
+/// Starts a clip with what is on screen now. Gives its file.
+priv fn clip_start(mut clip: Clip, name: str, screen: str, size: pty.WinSize) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if !clip.path.is_empty() { return clip.path.clone() }
+    let dir = clips_dir()
+    let path = std.path.join(dir, "$name-${now_ms()}.cast")
+    let made = try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write(path, std.bytes.of_str(""))?
+    }
+    if made is .Err(_) { return "" }
+    clip.path = path.clone()
+    clip.at = 0u64
+    clip.since = now_ms()
+    clip.held.clear()
+    clip_line(mut clip, "{\"version\": 2, \"width\": ${size.cols}, \"height\": ${size.rows}}\n")
+    clip_printed(mut clip, std.bytes.of_str(screen).view_of())
+    path
+}
+
+/// The clips there are, oldest first.
+priv fn clips() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<str> = []
+    for f in std.sys.Fs.list(clips_dir()) ?? [] { if f.name.ends_with(".cast") { out.push(f.name.clone()) } }
+    out
+}
+
+/// The text of the clip called `name`, which is a file name and no path.
+priv fn clip_text(name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    for known in clips() {
+        if known == name {
+            let got: Option<str> = try std.sys.Fs.read_text(std.path.join(clips_dir(), name))
+            if got is .Some(text) { return .Some(text.clone()) }
+        }
+    }
+    .None
+}

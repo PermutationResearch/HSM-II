@@ -1,0 +1,663 @@
+/// A chat with any agent that speaks the Agent Client Protocol: ours, a vendor's
+/// or your own. It starts the agent, shows what it says, thinks and does as
+/// blocks that fold, shows its changes as diffs, and asks you what it asks.
+namespace look
+
+priv struct Diff { path: str, old: str, new: str }
+
+/// One thing in the chat: what someone said, a thought, a tool's run, a question.
+priv struct Block {
+    kind: str, id: str = "", title: str = "", text: str = "", status: str = "",
+    diffs: Vec<Diff> = [], open: bool = true,
+    /// When it began and when it last grew, in nanoseconds.
+    began: i64 = 0, grew: i64 = 0,
+}
+
+pub struct Talk {
+    version: str = "",
+    priv child: std.sys.IoChild
+    priv got: std.bytes.Bytes
+    priv blocks: Vec<Block>
+    priv name: str
+    priv session: str
+    priv next: u64
+    /// The request that the running turn answers to; 0 when none runs.
+    priv turn: u64
+    priv input: str
+    priv at: Option<u64>
+    priv scroll: u64
+    /// The agent's question that waits: its id as JSON and its choices.
+    priv asked: str
+    priv choices: Vec<(str, str)>
+    priv first_of_turn: u64
+    priv gone: bool
+    /// Tokens in the context, its size and what was spent, as the agent says.
+    priv used: u64 = 0
+    priv size: u64 = 0
+    priv cost: str = ""
+    priv told: str = ""
+    /// Tool calls and thoughts stand under one head, one line each.
+    priv fold_work: bool = false
+    /// Thoughts are shown in full as they come.
+    priv full_thoughts: bool = false
+}
+
+/// The agents that are known by name; ~/.config/look/agents adds and replaces.
+priv fn agent_command(name: str) -> str needs { Disk } {
+    let file = std.path.join(std.sys.Env.var("HOME") ?? "", ".config/look/agents")
+    for l in std.text.lines(std.sys.Fs.read_text(file) ?? "") {
+        if found(l, "=") is .Some(at) && std.text.trim(l[0..at]) == name { return std.text.trim(l[at + 1..l.len()]).clone() }
+    }
+    match name {
+        "code" => "${std.sys.Env.var("CODE_AGENT_BIN") ?? "code-agent"} chat --acp",
+        "claude" => "claude-agent-acp",
+        "codex" => "codex-acp",
+        "copilot" => "copilot --acp",
+        "agy" => "agy acp",
+        "vibe" => "vibe-acp",
+        _ => "",
+    }
+}
+
+priv fn quoted_json(s: str) -> str { std.json.encode(s.clone()) }
+
+/// The MCP servers of ~/.config/look/mcp.json, as a session is told of them.
+priv fn mcp_servers(assistant: bool) -> str needs { Disk, std.os.Libc } {
+    let out: Vec<str> = []
+    // The assistant is given the terminal itself as a tool.
+    if assistant {
+        let me = std.os.self_path() ?? "look"
+        out.push("{\"name\":\"bterm\",\"command\":${quoted_json(me)},\"args\":[\"mcp\"],\"env\":[{\"name\":\"HSM_BTERM\",\"value\":${quoted_json(std.sys.Env.var("HSM_BTERM") ?? "bterm")}}]}")
+    }
+    let file = std.path.join(std.sys.Env.var("HOME") ?? "", ".config/look/mcp.json")
+    let read = try std.json.Value.parse(std.sys.Fs.read_text(file) ?? "{}")
+    if read is .Ok(v) && v.get_view("mcpServers") is .Some(servers) && servers is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let command = match values[i].get_view("command") { .Some(c) => c.as_str() ?? "", .None => "" }
+            if command.is_empty() { continue }
+            let args: Vec<str> = []
+            if values[i].get_view("args") is .Some(a) { for k in 0..a.len() { if a.at_view(k) is .Some(x) { args.push(quoted_json(x.as_str() ?? "")) } } }
+            let env: Vec<str> = []
+            if values[i].get_view("env") is .Some(e) && e is .Object { keys, values } {
+                for k in 0..keys.len() { env.push("{\"name\":${quoted_json(keys[k])},\"value\":${quoted_json(values[k].as_str() ?? "")}}") }
+            }
+            out.push("{\"name\":${quoted_json(keys[i])},\"command\":${quoted_json(command)},\"args\":[${std.text.join(args, ",")}],\"env\":[${std.text.join(env, ",")}]}")
+        }
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+priv fn Talk.send(mut t: Talk, line: str) {
+    let went = try t.child.write_all(std.bytes.of_str("$line\n").view_of())
+    if went is .Err(_) { t.gone = true }
+}
+
+priv fn Talk.request(mut t: Talk, method: str, params: str) -> u64 {
+    t.next += 1
+    t.send("{\"jsonrpc\":\"2.0\",\"id\":${t.next},\"method\":\"$method\",\"params\":$params}")
+    t.next
+}
+
+priv fn Talk.note(mut t: Talk, text: str) { t.blocks.push(Block { kind: "note", text: text.clone() }) }
+
+/// Tells the terminal how the agent is doing, as programs tell it (OSC 7501).
+priv fn report(state: str, said: str) needs { std.sys.Stdio } {
+    let msg = if said.is_empty() { "" } else { ":msg=${std.enc.base64_str(std.bytes.of_str(said).view_of(), .Standard)}" }
+    let _ = try std.sys.Stdio.write_out("\u{1b}]7501;state=$state$msg\u{1b}\\")
+}
+
+priv fn text_in(v: view std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(x) => x.as_str() ?? "", .None => "" }
+}
+
+/// The words of a content block or a list of them, and the diffs among them.
+priv fn content_of(v: view std.json.Value, mut text: str, mut diffs: Vec<Diff>) {
+    if v.is_array() {
+        for i in 0..v.len() { if v.at_view(i) is .Some(x) { content_of(x, mut text, mut diffs) } }
+        return
+    }
+    let kind = text_in(v, "type")
+    if kind == "diff" {
+        diffs.push(Diff { path: text_in(v, "path"), old: text_in(v, "oldText"), new: text_in(v, "newText") })
+    } else if kind == "content" {
+        if v.get_view("content") is .Some(inner) { content_of(inner, mut text, mut diffs) }
+    } else {
+        text.push(text_in(v, "text"))
+    }
+}
+
+/// Adds words to the last block of this kind, or starts one.
+priv fn Talk.say(mut t: Talk, kind: str, words: str) needs { std.sys.Clock } {
+    let n = t.blocks.len()
+    let now = std.sys.Clock.wall().ns
+    if n > 0 && t.blocks[n - 1].kind == kind && t.blocks[n - 1].id.is_empty() { t.blocks[n - 1].text.push(words); t.blocks[n - 1].grew = now; return }
+    t.blocks.push(Block { kind: kind.clone(), text: words.clone(), open: kind != "think" || t.full_thoughts, began: now, grew: now })
+}
+
+priv fn Talk.update(mut t: Talk, u: view std.json.Value) needs { std.sys.Clock } {
+    let kind = text_in(u, "sessionUpdate")
+    let text: str = ""
+    let diffs: Vec<Diff> = []
+    if u.get_view("content") is .Some(c) { content_of(c, mut text, mut diffs) }
+    match kind {
+        "agent_message_chunk" => t.say("say", text),
+        "agent_thought_chunk" => t.say("think", text),
+        "user_message_chunk" => t.say("you", text),
+        "tool_call" => {
+            let title = text_in(u, "title")
+            let sub = title.starts_with("crew") || title.starts_with("task") || title.starts_with("Task")
+            t.blocks.push(Block { kind: if sub { "subagent" } else { "tool" }, id: text_in(u, "toolCallId"), title, text, status: text_in(u, "status"), diffs, open: sub, began: std.sys.Clock.wall().ns, grew: std.sys.Clock.wall().ns })
+        },
+        "tool_call_update" => {
+            let id = text_in(u, "toolCallId")
+            for i in 0..t.blocks.len() {
+                if t.blocks[i].id != id { continue }
+                t.blocks[i].grew = std.sys.Clock.wall().ns
+                let status = text_in(u, "status")
+                if !status.is_empty() { t.blocks[i].status = status }
+                if !text.is_empty() { if !t.blocks[i].text.is_empty() { t.blocks[i].text.push("\n") }; t.blocks[i].text.push(text) }
+                for d in diffs { t.blocks[i].diffs.push(Diff { path: d.path.clone(), old: d.old.clone(), new: d.new.clone() }) }
+            }
+        },
+        "usage_update" => {
+            t.used = match u.get_view("used") { .Some(x) => x.as_u64() ?? 0, .None => t.used }
+            t.size = match u.get_view("size") { .Some(x) => x.as_u64() ?? 0, .None => t.size }
+            if u.get_view("cost") is .Some(c) {
+                let amount = match c.get_view("amount") { .Some(a) => std.json.Value.encode(a.to_owned()), .None => "" }
+                t.cost = "$amount ${text_in(c, "currency")}"
+            }
+        },
+        "plan" => {
+            let out: str = ""
+            if u.get_view("entries") is .Some(entries) {
+                for i in 0..entries.len() {
+                    let .Some(e) = entries.at_view(i) else { continue }
+                    let mark = match text_in(e, "status") { "completed" => "☑", "in_progress" => "▸", _ => "☐" }
+                    out.push("$mark ${text_in(e, "content")}\n")
+                }
+            }
+            t.blocks.push(Block { kind: "plan", text: out })
+        },
+        _ => {},
+    }
+}
+
+// Diffs ------------------------------------------------------------------------
+
+/// The lines that went and the lines that came, between what stayed the same at
+/// both ends.
+pub fn changed_lines(old: str, new: str) -> (Vec<str>, Vec<str>) {
+    let a: Vec<str> = []
+    for l in std.text.lines(old) { a.push(l.clone()) }
+    let b: Vec<str> = []
+    for l in std.text.lines(new) { b.push(l.clone()) }
+    let head: u64 = 0
+    while head < a.len() && head < b.len() && a[head] == b[head] { head += 1 }
+    let tail: u64 = 0
+    while tail < a.len() - head && tail < b.len() - head && a[a.len() - 1 - tail] == b[b.len() - 1 - tail] { tail += 1 }
+    let went: Vec<str> = []
+    for i in head..a.len() - tail { went.push(a[i].clone()) }
+    let came: Vec<str> = []
+    for i in head..b.len() - tail { came.push(b[i].clone()) }
+    (went, came)
+}
+
+/// The files a run changed, by folder, each with how many lines came and went.
+priv fn Talk.sum_up(mut t: Talk) {
+    let files: Vec<(str, u64, u64)> = []
+    for i in t.first_of_turn..t.blocks.len() {
+        for d in 0..t.blocks[i].diffs.len() {
+            let (went, came) = changed_lines(t.blocks[i].diffs[d].old, t.blocks[i].diffs[d].new)
+            let path = t.blocks[i].diffs[d].path.clone()
+            let seen = false
+            for k in 0..files.len() { if files[k].0 == path { files[k] = (path.clone(), files[k].1 + came.len(), files[k].2 + went.len()); seen = true } }
+            if !seen { files.push((path, came.len(), went.len())) }
+        }
+    }
+    if files.is_empty() { return }
+    files.sort_by { a, b => std.Ord.cmp(a.0, b.0) }
+    let out: str = ""
+    let folder = "\u{0}"
+    for (path, came, went) in files {
+        let dir = std.path.parent(path) ?? ""
+        if dir != folder { folder = dir.clone(); out.push("${if dir.is_empty() { "." } else { dir }}/\n") }
+        out.push("  ${std.path.file_name(path) ?? path}  +$came -$went\n")
+    }
+    t.blocks.push(Block { kind: "files", title: "Changed in this run", text: out })
+}
+
+// What the inspector reads -------------------------------------------------------
+
+/// One chat as the inspector shows it.
+@derive(std.Json)
+pub struct Live {
+    pub name: str = "", pub session: str = "", pub pane: str = "", pub state: str = "",
+    pub used: u64 = 0, pub size: u64 = 0, pub cost: str = "",
+    pub tools: Vec<str> = [], pub subagents: Vec<str> = [],
+}
+
+pub fn live_dir() -> str needs { std.sys.Env } { std.path.join(state_dir(), "live") }
+
+priv fn Talk.live_file(t: Talk) -> str needs { std.sys.Env } {
+    std.path.join(live_dir(), "${t.name}-${t.session}".replace("/", "_"))
+}
+
+/// Keeps the inspector's picture of this chat up to date.
+priv fn Talk.publish(mut t: Talk) needs { Disk } {
+    if t.session.is_empty() { return }
+    let tools: Vec<str> = []
+    let subagents: Vec<str> = []
+    for i in 0..t.blocks.len() {
+        let running = t.blocks[i].status != "completed" && t.blocks[i].status != "failed"
+        if t.blocks[i].kind == "tool" && running { tools.push(t.blocks[i].title.clone()) }
+        if t.blocks[i].kind == "subagent" { subagents.push("${t.blocks[i].title}  ${if running { "running" } else { t.blocks[i].status }}") }
+    }
+    let state = if !t.asked.is_empty() { "needs you" } else if t.turn != 0 { "working" } else { "idle" }
+    let text = std.json.encode(Live { name: t.name.clone(), session: t.session.clone(), pane: std.sys.Env.var("HSM_PANE") ?? "", state, used: t.used, size: t.size, cost: t.cost.clone(), tools, subagents })
+    if text == t.told { return }
+    t.told = text.clone()
+    let _ = try std.sys.Fs.make_dir_all(live_dir())
+    let _ = try std.sys.Fs.write(t.live_file(), std.bytes.of_str(text))
+}
+
+// What the agent sends ----------------------------------------------------------
+
+priv fn Talk.hear(mut t: Talk, line: str) needs { All } {
+    let read = try std.json.Value.parse(line)
+    let .Ok(m) = read else { return }
+    let method = text_in(m, "method")
+    let id: str = match m.get_view("id") { .Some(i) => std.json.Value.encode(i.to_owned()), .None => "" }
+    if method == "session/update" {
+        if m.get_view("params") is .Some(p) && p.get_view("update") is .Some(u) { t.update(u) }
+        return
+    }
+    if method == "session/request_permission" {
+        let .Some(p) = m.get_view("params") else { return }
+        let title = match p.get_view("toolCall") { .Some(c) => text_in(c, "title"), .None => "" }
+        t.choices.clear()
+        if p.get_view("options") is .Some(options) {
+            for i in 0..options.len() {
+                if options.at_view(i) is .Some(o) { t.choices.push((text_in(o, "optionId"), text_in(o, "name"))) }
+            }
+        }
+        t.asked = id
+        let how: Vec<str> = []
+        for i in 0..t.choices.len() { how.push("${i + 1} ${t.choices[i].1}") }
+        t.blocks.push(Block { kind: "ask", title: title.clone(), text: std.text.join(how, "   ") })
+        report("blocked", title)
+        return
+    }
+    if !method.is_empty() {
+        // We offer nothing else, and say so rather than leave it waiting.
+        if !id.is_empty() { t.send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"not offered\"}}") }
+        return
+    }
+    if id != "${t.turn}" { return }
+    t.turn = 0
+    if m.get_view("error") is .Some(e) { t.note("The agent said: ${text_in(e, "message")}") }
+    t.sum_up()
+    report("done", "")
+}
+
+/// Takes in what has arrived, a line at a time.
+priv fn Talk.listen(mut t: Talk, wait_ns: u64) needs { All } {
+    let read = try t.child.read_stdout_within(mut t.got, wait_ns)
+    if read is .Ok(n) && n == 0 && !t.gone { t.gone = true; t.note("The agent has ended") }
+    loop {
+        let text = std.text.from_utf8_lossy(t.got.view_of())
+        let .Some(end) = found(text, "\n") else { return }
+        // Only whole lines are taken, so what follows stays as bytes.
+        let cut: u64 = 0
+        while t.got.view_of()[cut] != 10u8 { cut += 1 }
+        let line = std.text.from_utf8_lossy(t.got.view_of()[0..cut])
+        let rest = std.bytes.Bytes.with_capacity(t.got.len() - cut + 4096)
+        rest.push_bytes(t.got.view_of()[cut + 1..t.got.len()])
+        t.got = rest
+        t.hear(line)
+    }
+}
+
+/// Asks and waits for the answer to one question, while the agent's updates are
+/// taken in.
+priv fn Talk.ask_and_wait(mut t: Talk, method: str, params: str) -> Option<std.json.Value> needs { All } {
+    let id = t.request(method, params)
+    for _ in 0..600 {
+        let read = try t.child.read_stdout_within(mut t.got, 100_000_000)
+        if read is .Ok(n) && n == 0 { t.gone = true; return .None }
+        loop {
+            let cut: u64 = 0
+            while cut < t.got.len() && t.got.view_of()[cut] != 10u8 { cut += 1 }
+            if cut == t.got.len() { break }
+            let line = std.text.from_utf8_lossy(t.got.view_of()[0..cut])
+            let rest = std.bytes.Bytes.with_capacity(t.got.len() - cut + 4096)
+            rest.push_bytes(t.got.view_of()[cut + 1..t.got.len()])
+            t.got = rest
+            let parsed = try std.json.Value.parse(line)
+            if parsed is .Ok(m) && text_in(m, "method").is_empty() && m.get_view("id") is .Some(back) && back.as_u64() == .Some(id) {
+                if m.get_view("error") is .Some(e) { t.note("The agent said: ${text_in(e, "message")}") }
+                return match m.get_view("result") { .Some(r) => .Some(r.to_owned()), .None => .None }
+            }
+            t.hear(line)
+        }
+    }
+    .None
+}
+
+// The screen -------------------------------------------------------------------
+
+priv fn wrapped(text: str, width: u64, mut out: Vec<(u64, str)>, block: u64) {
+    for l in std.text.lines(text) {
+        let line = l.clone()
+        loop {
+            let i: u64 = 0
+            let n: u64 = 0
+            while i < line.len() && n < width { i = after(line, i); n += 1 }
+            out.push((block, line[0..i].clone()))
+            if i >= line.len() { break }
+            line = line[i..line.len()].clone()
+        }
+    }
+}
+
+/// The lines of the chat, each with the block it belongs to.
+/// Whether a block is a thought or a tool's run of the agent, not a note of ours.
+priv fn is_work(b: view Block) -> bool { (b.kind == "think" || b.kind == "tool" || b.kind == "subagent") && !b.id.starts_with("new-") }
+
+priv fn seconds(from: i64, to: i64) -> str { "${if to > from { (to - from) / 1_000_000_000 } else { 0 }}s" }
+
+/// A folding setting, kept as a file that is there or not.
+priv fn kept(name: str) -> bool needs { Disk } { std.sys.Fs.exists(std.path.join(state_dir(), name)) ?? false }
+
+priv fn keep_setting(name: str, on: bool) needs { Disk } {
+    let at = std.path.join(state_dir(), name)
+    if on {
+        let _ = try std.sys.Fs.make_dir_all(state_dir())
+        let _ = try std.sys.Fs.write(at, std.bytes.of_str(""))
+    } else {
+        let _ = try std.sys.Fs.remove(at)
+    }
+}
+
+priv fn Talk.lines(t: Talk, width: u64) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    let room = if width > 4 { width - 4 } else { 1 }
+    for i in 0..t.blocks.len() {
+        let kind = t.blocks[i].kind.clone()
+        let open = t.blocks[i].open
+        let mark = if t.at == .Some(i) { "▸" } else { " " }
+        let body: Vec<(u64, str)> = []
+        let under = t.fold_work && is_work(t.blocks[i])
+        if under && (i == 0 || !is_work(t.blocks[i - 1])) {
+            let last = i
+            while last + 1 < t.blocks.len() && is_work(t.blocks[last + 1]) { last += 1 }
+            let going = t.turn != 0 && last + 1 == t.blocks.len()
+            out.push((i, "  \u{1b}[2m${if going { "Working…" } else { "Worked for ${seconds(t.blocks[i].began, t.blocks[last].grew)}" }}"))
+        }
+        match kind {
+            "you" => { wrapped(t.blocks[i].text, room, mut body, i); for (_, l) in body { out.push((i, "$mark \u{1b}[1;34m›\u{1b}[0m \u{1b}[1m${plain(l)}")) } },
+            "say" => {
+                wrapped(t.blocks[i].text, room, mut body, i)
+                for (_, l) in body {
+                    let (shown, inks) = formed(l)
+                    out.push((i, "$mark ${painted(shown, inks, [], room)}"))
+                }
+            },
+            "note" => out.push((i, "$mark \u{1b}[33m${plain(t.blocks[i].text)}")),
+            "ask" => {
+                out.push((i, "$mark \u{1b}[33;1m? ${plain(t.blocks[i].title)}"))
+                out.push((i, "$mark    \u{1b}[33m${plain(t.blocks[i].text)}"))
+            },
+            _ => {
+                let status = match t.blocks[i].status { "completed" => "\u{1b}[32m✓", "failed" => "\u{1b}[31m✗", "" => "", _ => "\u{1b}[33m…" }
+                let name = match kind { "think" => "Thought for ${seconds(t.blocks[i].began, t.blocks[i].grew)}", "subagent" => "◆ subagent: ${t.blocks[i].title}", "plan" => "plan", _ => t.blocks[i].title.clone() }
+                // Under a head a step is one line until it is chosen.
+                let shown = open && (!under || t.at == .Some(i))
+                out.push((i, "$mark ${if under { "  " } else { "" }}\u{1b}[2m${if shown { "▾" } else { "▸" }} ${plain(name)}\u{1b}[0m $status"))
+                if !shown { continue }
+                wrapped(t.blocks[i].text, room, mut body, i)
+                for (_, l) in body { out.push((i, "$mark    \u{1b}[2m${plain(l)}")) }
+                for d in 0..t.blocks[i].diffs.len() {
+                    out.push((i, "$mark    \u{1b}[1m${plain(t.blocks[i].diffs[d].path)}"))
+                    let (went, came) = changed_lines(t.blocks[i].diffs[d].old, t.blocks[i].diffs[d].new)
+                    for l in went { out.push((i, "$mark    \u{1b}[31m- ${cut(plain(l), room)}")) }
+                    for l in came { out.push((i, "$mark    \u{1b}[32m+ ${cut(plain(l), room)}")) }
+                }
+            },
+        }
+    }
+    out
+}
+
+priv fn Talk.picture(t: Talk, width: u64, height: u64) -> str {
+    let lines = t.lines(width)
+    let room: u64 = if height > 4 { height - 3 } else { 1 }
+    let last: u64 = if lines.len() > room { lines.len() - room } else { 0 }
+    let top: u64 = if t.scroll > last { 0 } else { last - t.scroll }
+    // A chosen block is kept on the screen.
+    if t.at is .Some(at) {
+        let first: u64 = 0
+        for k in 0..lines.len() { if lines[k].0 == at { first = k; break } }
+        if first < top { top = first } else if first >= top + room { top = first }
+    }
+    let out: str = "\u{1b}[?2026h\u{1b}[?7l\u{1b}[?25l"
+    row_out(mut out, 1, "\u{1b}[1m${plain(t.name)}\u{1b}[0m \u{1b}[2mbterm://chat/${t.name}/${plain(t.session)}")
+    for k in 0..room {
+        row_out(mut out, k + 2, if top + k < lines.len() { lines[top + k].1 } else { "" })
+    }
+    let state = if !t.asked.is_empty() { "a number answers" } else if t.turn != 0 { "working… ^C stops it" } else { "↩ send   ↑↓ choose a block, space folds it   alt-w fold work   alt-t thoughts   ^Q quit" }
+    row_out(mut out, height - 1, "\u{1b}[1;34m›\u{1b}[0m ${plain(t.input)}▏")
+    row_out(mut out, height, "\u{1b}[2m${cut(state, width)}")
+    out.push("\u{1b}[?2026l")
+    out
+}
+
+// The loop ---------------------------------------------------------------------
+
+priv fn Talk.on_key(mut t: Talk, key: Press) -> bool needs { All } {
+    if !t.asked.is_empty() {
+        if key is .Text(s) && (std.num.parse_u64(s) ?? 0) >= 1 && (std.num.parse_u64(s) ?? 0) <= t.choices.len() {
+            let choice = t.choices[(std.num.parse_u64(s) ?? 1) - 1].0.clone()
+            t.send("{\"jsonrpc\":\"2.0\",\"id\":${t.asked},\"result\":{\"outcome\":{\"outcome\":\"selected\",\"optionId\":${quoted_json(choice)}}}}")
+            t.asked = ""
+            report("working", "")
+            return true
+        }
+        if !(key is .Ctrl(_)) { return true }
+    }
+    match key {
+        .Text(s) => {
+            if t.input.is_empty() && s == " " && t.at is .Some(at) { t.blocks[at].open = !t.blocks[at].open; return true }
+            t.at = .None
+            t.input.push(s)
+        },
+        .Rub => t.input = t.input[0..before(t.input, t.input.len())].clone(),
+        .Alt(c) => match c {
+            "w" => { t.fold_work = !t.fold_work; keep_setting("chat-fold-work", t.fold_work) },
+            "t" => {
+                t.full_thoughts = !t.full_thoughts
+                keep_setting("chat-full-thoughts", t.full_thoughts)
+                for i in 0..t.blocks.len() { if t.blocks[i].kind == "think" { t.blocks[i].open = t.full_thoughts } }
+            },
+            _ => {},
+        },
+        .Up => { let n = t.blocks.len(); if n > 0 { t.at = .Some(match t.at { .Some(a) => if a > 0 { a - 1 } else { 0 }, .None => n - 1 }) } },
+        .Down => if t.at is .Some(a) { t.at = if a + 1 < t.blocks.len() { .Some(a + 1) } else { .None } },
+        .PgUp => t.scroll += 10,
+        .PgDn => t.scroll = if t.scroll > 10 { t.scroll - 10 } else { 0 },
+        .Esc => { t.at = .None; t.scroll = 0 },
+        .Enter => {
+            let words = t.input.clone()
+            if words.is_empty() || t.turn != 0 || t.gone { return true }
+            t.input = ""
+            t.at = .None
+            t.scroll = 0
+            if words == "/changelog" {
+                let notes = released(t.name, t.version, "")
+                if notes.is_empty() { t.note("No release notes could be read") } else { t.card("Changes: ${t.name} ${t.version} and the four releases before it", notes) }
+                return true
+            }
+            t.blocks.push(Block { kind: "you", text: words.clone() })
+            t.first_of_turn = t.blocks.len()
+            t.turn = t.request("session/prompt", "{\"sessionId\":${quoted_json(t.session)},\"prompt\":[{\"type\":\"text\",\"text\":${quoted_json(words)}}]}")
+            report("working", words)
+        },
+        .Ctrl(b) => {
+            if b == 17 { return false }
+            if b == 3 {
+                if t.turn == 0 { return false }
+                t.send("{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":${quoted_json(t.session)}}}")
+                if !t.asked.is_empty() { t.send("{\"jsonrpc\":\"2.0\",\"id\":${t.asked},\"result\":{\"outcome\":{\"outcome\":\"cancelled\"}}}"); t.asked = "" }
+                t.note("Asked to stop")
+            }
+        },
+        _ => {},
+    }
+    true
+}
+
+/// Where the public notes of an agent's releases are; `LOOK_NOTES_URL` names
+/// another place for them.
+priv fn notes_url(agent: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var("LOOK_NOTES_URL") is .Some(own) { return own.clone() }
+    let name = std.text.lower(agent)
+    let repo = if name.contains("claude") { "anthropics/claude-code" }
+        else if name.contains("codex") { "openai/codex" }
+        else if name.contains("gemini") { "google-gemini/gemini-cli" }
+        else if name.contains("copilot") { "github/copilot-cli" }
+        else { "" }
+    if repo.is_empty() { "" } else { "https://api.github.com/repos/$repo/releases?per_page=40" }
+}
+
+/// The notes of the releases from `version` back to, not with, `was`; with no
+/// `was`, of `version` and the four before it.
+priv fn released(agent: str, version: str, was: str) -> str needs { Disk } {
+    let url = notes_url(agent)
+    if url.is_empty() { return "" }
+    let said = ran(["curl", "-fsSL", "--max-time", "10", url.clone()]) ?? return ""
+    let all = std.json.Value.parse(said) ?? return ""
+    let out: str = ""
+    let taken: u64 = 0
+    let n: u64 = 0
+    while all.at_view(n) is .Some(release) {
+        n += 1
+        let tag = text_in(release, "tag_name")
+        if taken == 0 && !tag.ends_with(version) { continue }
+        if !was.is_empty() && tag.ends_with(was) || was.is_empty() && taken == 5 || taken == 30 { break }
+        taken += 1
+        out.push("${text_in(release, "body")}\n")
+    }
+    out
+}
+
+/// The kinds of change a note's lines are folded under.
+priv fn kind_of(line: str) -> u64 {
+    let low = std.text.lower(line)
+    if low.starts_with("add") || low.starts_with("new") { 0 }
+    else if low.starts_with("fix") { 1 }
+    else if low.starts_with("chang") || low.starts_with("improv") || low.starts_with("updat") { 2 }
+    else if low.starts_with("remov") || low.starts_with("deprecat") { 3 }
+    else { 4 }
+}
+
+/// Puts the notes on the screen as one card: a folded block for each kind.
+priv fn Talk.card(mut t: Talk, title: str, notes: str) {
+    let kinds = ["Added", "Fixed", "Changed", "Removed", "Other"]
+    let lines = std.text.split(notes, "\n")
+    let at: u64 = t.blocks.len()
+    t.blocks.push(Block { kind: "plan", text: title.clone() })
+    for k in 0u64..5u64 {
+        let body: str = ""
+        let count: u64 = 0
+        for raw in lines {
+            let line = std.text.trim(raw)
+            if line.is_empty() || line.starts_with("#") { continue }
+            let bare = if line.starts_with("- ") || line.starts_with("* ") { std.text.trim(line[2..line.len()]) } else { line }
+            if kind_of(bare) != k { continue }
+            body.push("$bare\n")
+            count += 1
+        }
+        if count > 0 { t.blocks.push(Block { kind: "tool", id: "new-$at-$k", title: "${kinds[k]} ($count)", text: body, open: false }) }
+    }
+}
+
+priv fn whats_new_off() -> bool needs { Disk } { agent_command("whats-new") == "off" }
+
+/// Says when the agent is not the version it was, with what is new since then.
+priv fn Talk.newer(mut t: Talk, hello: view std.json.Value) needs { Disk } {
+    let .Some(info) = hello.get_view("agentInfo") else { return }
+    let version = text_in(info, "version")
+    if version.is_empty() { return }
+    t.version = version.clone()
+    let dir = std.path.join(state_dir(), "agents")
+    let file = std.path.join(dir, t.name.replace("/", "_"))
+    let was = std.sys.Fs.read_text(file) ?? ""
+    if was == version { return }
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let _ = try std.sys.Fs.write(file, std.bytes.of_str(version))
+    if was.is_empty() || whats_new_off() { return }
+    let notes = match info.get_view("_meta") { .Some(m) => text_in(m, "releaseNotes"), .None => "" }
+    if notes.is_empty() && std.sys.Env.var("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC") is .None { notes = released(t.name, version, was) }
+    t.card("What is new: ${t.name} $version (was $was)", notes)
+}
+
+/// Chats with the agent called `name`, or one it starts from a session `load`.
+pub fn chat(name: str, load: str, assistant: bool) -> u8 needs { All } fails { Failed, std.sys.IoError } {
+    let command = agent_command(name)
+    if command.is_empty() { fail Failed { why: "no agent is called $name; add it to ~/.config/look/agents as `$name = command`" } }
+    let tty: std.os.Fd = std.os.from_raw(0i32)
+    defer { let _ = std.os.into_raw(move tty) }
+    let before = std.sys.Tty.raw_mode(tty)?
+    std.sys.Stdio.write_out("\u{1b}[?1049h\u{1b}[?2004l")?
+    let went: Result<(), std.sys.IoError> = try converse(command, name, load, assistant, tty)
+    std.sys.Stdio.write_out("\u{1b}[?25h\u{1b}[?7h\u{1b}[?1049l")?
+    std.sys.Tty.restore(tty, before)?
+    went?
+    0u8
+}
+
+/// Starts the agent, talks until the person leaves, and ends it.
+priv fn converse(command: str, name: str, load: str, assistant: bool, tty: std.os.Fd) needs { All } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", "exec $command"] { std.sys.arg(mut cmd, a) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true })?
+    let t = Talk {
+        child, got: std.bytes.Bytes.with_capacity(65536), blocks: [], name: name.clone(), session: "", next: 0, turn: 0,
+        input: "", at: .None, scroll: 0, asked: "", choices: [], first_of_turn: 0, gone: false,
+    }
+    t.fold_work = kept("chat-fold-work")
+    t.full_thoughts = kept("chat-full-thoughts")
+    let went: Result<(), std.sys.IoError> = try talk_loop(mut t, load, assistant, tty)
+    let _ = try std.sys.Fs.remove(t.live_file())
+    let Talk { child, .. } = t
+    std.sys.IoChild.abort(move child)
+    went?
+}
+
+priv fn talk_loop(mut t: Talk, load: str, assistant: bool, tty: std.os.Fd) needs { All } fails { std.sys.IoError } {
+    let hello = t.ask_and_wait("initialize", "{\"protocolVersion\":1,\"clientCapabilities\":{}}")
+    if hello is .Some(h) { t.newer(h) } else { t.note("The agent did not answer; is it installed?") }
+    let here = std.sys.Fs.resolve(".")?
+    if hello is .Some(_) {
+        if load.is_empty() {
+            if t.ask_and_wait("session/new", "{\"cwd\":${quoted_json(here)},\"mcpServers\":${mcp_servers(assistant)}}") is .Some(r) { t.session = text_in(r, "sessionId") }
+        } else {
+            t.session = load.clone()
+            let _ = t.ask_and_wait("session/load", "{\"sessionId\":${quoted_json(load)},\"cwd\":${quoted_json(here)},\"mcpServers\":${mcp_servers(assistant)}}")
+        }
+    }
+    let drawn = ""
+    loop {
+        let height: u64 = 24
+        let width: u64 = 80
+        let got = try std.sys.Tty.winsize(tty)
+        if got is .Ok(s) && s.rows > 0 && s.cols > 0 { height = s.rows.to_u64(); width = s.cols.to_u64() }
+        t.publish()
+        let now = t.picture(width, height)
+        if now != drawn { std.sys.Stdio.write_out(now)?; drawn = now }
+        if !t.gone { t.listen(20_000_000) }
+        if !typed(if t.gone { 500 } else { 30 }) { continue }
+        let into = std.bytes.Bytes.new()
+        if std.sys.read_fd_within(0i32, "the terminal", mut into, 0, true)? == 0 { return }
+        for key in presses(into.view_of()) { if !t.on_key(key) { return } }
+    }
+}

@@ -1,0 +1,126 @@
+/// Hold Space in the "Ask the agent" field to speak: what is said fills the
+/// field, and letting go sends it when it is two words or more. A tap still
+/// types a space.
+namespace bterm
+
+/// Records with `$1` until the flag `$0.on` is gone, writes it down with `$2`
+/// and leaves the words in `$0.said`. Each command is given the file as "$1".
+priv const BT_DICTATE: str = r##"sh -c "exec $1" record "$0.wav" 2>"$0.why" &
+p=$!
+while [ -e "$0.on" ] && kill -0 $p 2>/dev/null; do sleep 0.05; done
+kill $p 2>/dev/null
+wait $p 2>/dev/null
+if [ -s "$0.wav" ]; then sh -c "$2" transcribe "$0.wav" >"$0.tmp" 2>"$0.why" || : >"$0.tmp"; else : >"$0.tmp"; fi
+rm -f "$0.wav" "$0.on"
+mv "$0.tmp" "$0.said"
+"##
+
+/// How long after the last Space the key counts as let go, and how close
+/// together spaces come when it is held.
+priv const BT_LET_GO_NS: u64 = 700_000_000u64
+priv const BT_HELD_NS: u64 = 200_000_000u64
+
+priv enum BtHearing { Idle, Recording, Writing }
+
+priv struct BtDictation {
+    state: BtHearing = .Idle,
+    win: u64 = 0u64,
+    /// The spaces at the end of the field, and when one last came.
+    spaces: u64 = 0u64,
+    ns: u64 = 0u64,
+}
+
+priv fn bt_asked_query(m: BtWinModel) -> Option<str> {
+    let .Palette { query, .. } = m.overlay else { return .None }
+    if query.starts_with(BT_ASKING) { .Some(query.clone()) } else { .None }
+}
+
+priv fn bt_set_query(mut win: BtWin, query: str) {
+    win.model.palette_filtered = km_filter_palette(win.model.palette_entries.view_of(), query)
+    win.model.overlay = BtOverlay.Palette { query: query.clone(), selected: 0u64 }
+    win.model.dirty = true
+}
+
+priv fn bt_dictate_tick(mut app: BtApp, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let base: str = std.path.join(app.extra.dir, "dictation")
+    let d_win: u64 = app.extra.dictation.win
+    match app.extra.dictation.state {
+        .Idle => {
+            for wi in 0u64..app.wins.len() {
+                let .Some(query) = bt_asked_query(app.wins[wi].model) else { continue }
+                let spaces: u64 = 0u64
+                let bytes: Vec<u8> = std.bytes.of_str(query)
+                while spaces < query.len() && bytes[query.len() - 1u64 - spaces] == 32u8 { spaces += 1u64 }
+                // The question's own last space is not one of them.
+                let spaces: u64 = if query.len() - spaces < BT_ASKING.len() { query.len() - BT_ASKING.len() } else { spaces }
+                if spaces > app.extra.dictation.spaces {
+                    let kept: bool = now_ns.saturating_sub(app.extra.dictation.ns) < BT_HELD_NS
+                    if !kept { app.extra.dictation.spaces = spaces - 1u64 }
+                    app.extra.dictation.ns = now_ns
+                    if spaces - app.extra.dictation.spaces >= 1u64 && spaces >= 6u64 {
+                        bt_dictate_begin(mut app, wi, query[0u64..query.len() - spaces].clone(), base.clone(), now_ns)
+                    }
+                    return
+                }
+                if now_ns.saturating_sub(app.extra.dictation.ns) >= BT_HELD_NS { app.extra.dictation.spaces = spaces }
+                return
+            }
+            app.extra.dictation.spaces = 0u64
+        },
+        .Recording => {
+            let wi: Option<u64> = bt_find_win_idx(app.wins.view_of(), d_win)
+            let .Some(wi) = wi else { bt_dictate_stop(mut app, base); return }
+            let .Some(query) = bt_asked_query(app.wins[wi].model) else { bt_dictate_stop(mut app, base); return }
+            let held: str = query.trim_end().clone()
+            if held.len() + 1u64 < query.len() {
+                // Still held: the spaces that keep coming are taken away.
+                app.extra.dictation.ns = now_ns
+                bt_set_query(mut app.wins[wi], "$held ")
+            } else if now_ns.saturating_sub(app.extra.dictation.ns) >= BT_LET_GO_NS {
+                let _ = try std.sys.Fs.remove("$base.on")
+                app.extra.dictation.state = .Writing
+                bt_set_toast(mut app, d_win, "Writing it down…", now_ns)
+            }
+        },
+        .Writing => {
+            if !(std.sys.Fs.exists("$base.said") ?? false) { return }
+            let written: str = std.sys.Fs.read_text("$base.said") ?? ""
+            let said: str = written.trim().clone()
+            if said.is_empty() {
+                let why: str = (std.sys.Fs.read_text("$base.why") ?? "").trim().clone()
+                app.extra.dictation = BtDictation {}
+                bt_set_toast(mut app, d_win, if why.is_empty() { "Nothing was heard" } else { why }, now_ns)
+                return
+            }
+            app.extra.dictation = BtDictation {}
+            let .Some(wi) = bt_find_win_idx(app.wins.view_of(), d_win) else { return }
+            let .Some(query) = bt_asked_query(app.wins[wi].model) else { return }
+            let words: u64 = 0u64
+            for w in std.text.split(said.replace("\n", " "), " ") { if !w.is_empty() { words += 1u64 } }
+            let full: str = "${query.trim_end()} ${said.replace("\n", " ")}"
+            bt_set_query(mut app.wins[wi], full.clone())
+            if words >= 2u64 { let _ = bt_prompted(mut app, wi, full, mux, now_ns) }
+        },
+    }
+}
+
+priv fn bt_dictate_begin(mut app: BtApp, wi: u64, query: str, base: str, now_ns: u64) needs { ui.WindowHost, std.sys.Fs, std.sys.Process } {
+    let win_id: u64 = app.wins[wi].model.win_id
+    bt_set_query(mut app.wins[wi], "${query.trim_end()} ")
+    app.extra.dictation.spaces = 0u64
+    if app.cfg.voice_transcribe.is_empty() {
+        bt_set_toast(mut app, win_id, "To speak, set voice_transcribe to a command that prints what is said in \"$1\"", now_ns)
+        return
+    }
+    let record: str = if !app.cfg.voice_record.is_empty() { app.cfg.voice_record.clone() } else if app.platform is ui.terminal.HostPlatform.MacOs { "ffmpeg -nostdin -loglevel error -y -f avfoundation -i :default -ac 1 -ar 16000 \"$1\"" } else { "arecord -q -f S16_LE -c 1 -r 16000 \"$1\"" }
+    let _ = try std.sys.Fs.remove("$base.said")
+    let _ = try std.sys.Fs.write("$base.on", std.bytes.of_str(""))
+    bt_in_background(BT_DICTATE, [base.clone(), record, app.cfg.voice_transcribe.clone()])
+    app.extra.dictation = BtDictation { state: .Recording, win: win_id, ns: now_ns }
+    bt_set_toast(mut app, win_id, "Listening… let go of Space to stop", now_ns)
+}
+
+priv fn bt_dictate_stop(mut app: BtApp, base: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.remove("$base.on")
+    app.extra.dictation = BtDictation {}
+}

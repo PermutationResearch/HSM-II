@@ -20,6 +20,9 @@ priv const ESC: u8 = 27u8
 /// All that one terminal's programs have reported and not taken back.
 pub struct Reports {
     pub all: Vec<Report> = [],
+    /// What an agent says stands by its composer: lines of `name TAB text`,
+    /// sent as the report named `composer`. It is not a report of its own.
+    pub bar: str = "",
     at: OscAt = .Out,
     held: Vec<u8> = [],
     /// Longer than any report may be, so it is something else.
@@ -30,10 +33,13 @@ pub struct Reports {
 @derive(Eq, Show)
 pub struct News {
     pub changed: bool = false,
+    pub bar: bool = false,
     /// How often a program asked whether this terminal knows the protocol.
     pub asked: u64 = 0u64,
     /// The last report that wants the person: waiting, done or failed.
     pub calls: Option<Report> = .None,
+    /// Notes programs sent with OSC 9 or 777: a title, maybe empty, and the text.
+    pub notes: Vec<(str, str)> = [],
 }
 
 pub const ANSWER: str = "\u{1b}]7501;?:states=idle,working,done,blocked,error,clear:kinds=permission,question,auth\u{1b}\\"
@@ -56,7 +62,8 @@ pub fn most_urgent(r: Reports) -> Option<Report> {
 pub fn program_ended(mut r: Reports) -> bool {
     let left: Vec<Report> = []
     for x in r.all { if x.mood is .Done | .Error { left.push(x.clone()) } }
-    let changed: bool = left.len() != r.all.len()
+    let changed: bool = left.len() != r.all.len() || !r.bar.is_empty()
+    r.bar = ""
     r.all = left
     changed
 }
@@ -86,7 +93,12 @@ pub fn read_reports(mut r: Reports, data: [u8]) -> News {
                 if b == 93u8 { r.at = .In; r.held = []; r.over = false } else if b != ESC {
                     r.at = .Out
                     // A full reset, ESC c.
-                    if b == 99u8 && r.all.len() > 0u64 { r.all = []; news.changed = true }
+                    if b == 99u8 && (r.all.len() > 0u64 || !r.bar.is_empty()) {
+                        r.all = []
+                        news.changed = true
+                        news.bar = !r.bar.is_empty()
+                        r.bar = ""
+                    }
                 }
             },
             .In => {
@@ -111,9 +123,11 @@ priv fn take(mut r: Reports, mut news: News) {
     if r.over { return }
     let text: str = utf8(r.held.view_of()) ?? return
     if text == "133;A" || text.starts_with("133;A;") {
-        if program_ended(mut r) { news.changed = true }
+        let had: bool = !r.bar.is_empty()
+        if program_ended(mut r) { news.changed = true; if had { news.bar = true } }
         return
     }
+    if note_of(text) is .Some(note) { news.notes.push(note); return }
     if !text.starts_with("7501;") { return }
     let rest: str = text[5u64..text.len()].clone()
     if rest == "?" { news.asked += 1u64; return }
@@ -121,6 +135,7 @@ priv fn take(mut r: Reports, mut news: News) {
     let id: str = ""
     let title: str = ""
     let said: str = ""
+    let bar: str = ""
     for pair in std.text.split(rest, ":") {
         let eq: u64 = std.text.find(pair, "=") ?? continue
         let value: str = pair[eq + 1u64..pair.len()].clone()
@@ -129,8 +144,14 @@ priv fn take(mut r: Reports, mut news: News) {
             "id" => { if !id_ok(value) { return }; id = value },
             "title" => title = text_of(value, 256u64) ?? return,
             "msg" => said = text_of(value, 2732u64) ?? return,
+            "bar" => bar = value,
             _ => {},
         }
+    }
+    if id == "composer" || (state == "clear" && id.is_empty()) {
+        let next: str = if state == "clear" { "" } else { bar_of(bar) ?? return }
+        if next != r.bar { r.bar = next; news.changed = true; news.bar = true }
+        if id == "composer" { return }
     }
     if state == "clear" {
         let under: str = "$id/"
@@ -166,6 +187,38 @@ priv fn id_ok(id: str) -> bool {
     deep <= 8u64
 }
 
+/// Base64 of the composer bar: its lines and tabs, and no other control byte.
+priv fn bar_of(coded: str) -> Option<str> {
+    if coded.is_empty() || coded.len() > 3000u64 { return .None }
+    let went = try std.enc.base64_decode_vec_with(std.bytes.of_str(coded).view_of(), .Standard, .Lenient)
+    let .Ok(raw) = went else { return .None }
+    let text: str = utf8(raw.view_of()) ?? return .None
+    for i in 0u64..raw.len() {
+        if (raw[i] < 32u8 && raw[i] != 9u8 && raw[i] != 10u8) || raw[i] == 127u8 || (raw[i] == 0xC2u8 && raw[i + 1u64] < 0xA0u8) { return .None }
+    }
+    .Some(text)
+}
+
+/// `9;TEXT` as iTerm2 reads it, or `777;notify;TITLE;TEXT`. `9;4;…` and other
+/// numbers after 9 are ConEmu's progress reports, not notes.
+priv fn note_of(text: str) -> Option<(str, str)> {
+    let (title, body) = if text.starts_with("9;") {
+        let rest: str = text[2u64..text.len()].clone()
+        let number: u64 = std.text.find(rest, ";") ?? rest.len()
+        let progress: bool = number > 0u64 && number < 3u64 && try { let _ = std.num.parse_u64(rest[0u64..number].clone())?; true } catch { _ => false }
+        if progress { return .None }
+        ("", rest)
+    } else if text.starts_with("777;notify;") {
+        let rest: str = text[11u64..text.len()].clone()
+        let at: u64 = std.text.find(rest, ";") ?? rest.len()
+        (rest[0u64..at].clone(), if at < rest.len() { rest[at + 1u64..rest.len()].clone() } else { "" })
+    } else {
+        return .None
+    }
+    for b in std.bytes.of_str("$title$body") { if b < 32u8 || b == 127u8 { return .None } }
+    if title.is_empty() && body.is_empty() { .None } else { .Some((title, body)) }
+}
+
 /// Base64 of one line of text. Control characters could fake other output.
 priv fn text_of(coded: str, most: u64) -> Option<str> {
     if coded.len() > most { return .None }
@@ -184,6 +237,7 @@ priv fn utf8(raw: [u8]) -> Option<str> { try { .Some(std.bytes.to_str(raw)?) } c
 /// The same reports as a program would send them, for a window that was not there.
 pub fn said_again(r: Reports) -> str {
     let out: str = ""
+    if !r.bar.is_empty() { out.push("\u{1b}]7501;state=idle:id=composer:bar=${std.enc.base64_str(r.bar, .Standard)}\u{1b}\\") }
     for x in r.all {
         let state = match x.mood { .Idle => "idle", .Working => "working", .Done => "done", .Error => "error", .Blocked => "blocked" }
         out.push("\u{1b}]7501;state=$state")
