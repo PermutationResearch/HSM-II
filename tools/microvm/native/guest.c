@@ -637,10 +637,26 @@ static void put_piece(char kind, int id, const char *body, int n) {
 // The addresses are of a block that is kept for tests and used by no one.
 static const byte OURS[4] = {198, 18, 0, 1}, THEIRS[4] = {198, 18, 0, 2};
 enum { TAKEN = 3129, FIRST_PORT = 20000, KEPT = 4096, ASKING = 64 };
+enum { DATAGRAMS = 128, MOST_DATAGRAM = 32768 };
 // Where each connection was going: at its number, the program's port and the
 // address and port it asked for.
 static struct { byte to[4]; unsigned short from, port; } went[KEPT];
 static struct { byte from[4], to[4]; unsigned short port; } asked[ASKING];
+
+static int same(const byte *a, const byte *b) { return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]; }
+
+// The same for what is not a connection: UDP and pings, at their number the
+// program's port (a ping's: its identifier) and where it goes (a ping: port 0).
+static struct { byte to[4]; unsigned short from, port; } loose[DATAGRAMS];
+
+static int loose_at(const byte *to, unsigned from, unsigned port) {
+  static int newest;
+  for (int at = 0; at < DATAGRAMS; at++)
+    if (loose[at].from == from && loose[at].port == port && same(loose[at].to, to)) return at;
+  newest = (newest + 1) % DATAGRAMS;
+  loose[newest].from = from, loose[newest].port = port, memcpy(loose[newest].to, to, 4);
+  return newest;
+}
 
 static unsigned short checked(const byte *p, int n, unsigned long sum) {
   for (int i = 0; i + 1 < n; i += 2) sum += p[i] << 8 | p[i + 1];
@@ -656,7 +672,6 @@ static void ip_sum(byte *p) {
   store(p + 10, checked(p, (p[0] & 15) * 4, 0));
 }
 
-static int same(const byte *a, const byte *b) { return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]; }
 
 // One packet from the device: a lookup goes to the host, and TCP is turned
 // round with other addresses.
@@ -671,6 +686,17 @@ static void packet(int tun, byte *p, int n) {
     slot = (slot + 1) % ASKING;
     memcpy(asked[slot].from, p + 12, 4), memcpy(asked[slot].to, p + 16, 4), asked[slot].port = from;
     put_piece('q', slot + 1, (char *)t + 8, n - head - 8);
+    return;
+  }
+  static byte out[6 + 65536];
+  if (p[9] == 17 && n >= head + 8) {
+    memcpy(out, p + 16, 4), store(out + 4, to), memcpy(out + 6, t + 8, n - head - 8);
+    if (n - head - 8 <= MOST_DATAGRAM) put_piece('u', loose_at(p + 16, from, to) + 1, (char *)out, 6 + n - head - 8);
+    return;
+  }
+  if (p[9] == 1 && n >= head + 8 && t[0] == 8) { // a ping
+    memcpy(out, p + 16, 4), memcpy(out + 4, t, n - head);
+    if (n - head <= MOST_DATAGRAM) put_piece('i', loose_at(p + 16, t[4] << 8 | t[5], 0) + 1, (char *)out, 4 + n - head);
     return;
   }
   if (p[9] != 6 || n < head + 20) return;
@@ -711,6 +737,25 @@ static void looked_up(int tun, int slot, const char *answer, int n) {
   memcpy(p + 28, answer, n);
   ip_sum(p);
   whole(tun, (char *)p, 28 + n);
+}
+
+// What came back for UDP or a ping, as a packet from where it went.
+static void came_back(int tun, int udp, int slot, const char *data, int n) {
+  static byte p[28 + MOST_DATAGRAM];
+  if (slot < 0 || slot >= DATAGRAMS || n > MOST_DATAGRAM || (!udp && n < 8)) return;
+  int head = udp ? 28 : 20;
+  memset(p, 0, head);
+  p[0] = 0x45, p[8] = 64, p[9] = udp ? 17 : 1;
+  store(p + 2, head + n);
+  memcpy(p + 12, loose[slot].to, 4), memcpy(p + 16, OURS, 4);
+  memcpy(p + head, data, n);
+  if (udp) store(p + 20, loose[slot].port), store(p + 22, loose[slot].from), store(p + 24, 8 + n); // no checksum
+  else {
+    store(p + 24, loose[slot].from); // the identifier the program chose
+    store(p + 22, 0), store(p + 22, checked(p + 20, n, 0));
+  }
+  ip_sum(p);
+  whole(tun, (char *)p, head + n);
 }
 
 // Names are looked up at the device's far side.
@@ -812,6 +857,7 @@ static int egress(void) {
       int id = h[1] | h[2] << 8, n = h[3] | h[4] << 8;
       if (have - done < 5 + n) break;
       if (h[0] == 'r') { looked_up(tun, id - 1, in + done + 5, n); done += 5 + n; continue; }
+      if (h[0] == 'u' || h[0] == 'i') { came_back(tun, h[0] == 'u', id - 1, in + done + 5, n); done += 5 + n; continue; }
       for (int i = 0; i < 100; i++) {
         if (w[4 + i].fd < 0 || of[i] != id) continue;
         if (h[0] == 'd' && whole(w[4 + i].fd, in + done + 5, n)) continue;
@@ -1350,6 +1396,8 @@ static int metrics(void) {
   unsigned long total = meminfo(text, "MemTotal:"), free_now = meminfo(text, "MemAvailable:"), cache = meminfo(text, "Cached:");
   unsigned long disk[15] = {0};
   if (statfs("/", disk) || !disk[2]) statfs("/tmp", disk);
+  // Figures that could not be read are no answer, rather than zeros.
+  if (!cpus || !total || !free_now || !disk[2]) return 1;
   char out[512];
   int n = snprintf(out, sizeof out, "{\"cpuCount\":%lu,\"cpuUsedPct\":%lu.%lu,\"memTotal\":%lu,\"memUsed\":%lu,\"memCache\":%lu,\"diskTotal\":%lu,\"diskUsed\":%lu}\n",
     cpus, span ? busy * 100 / span : 0, span ? busy * 1000 / span % 10 : 0, total, total - free_now, cache, disk[2] * disk[1], (disk[2] - disk[3]) * disk[1]);

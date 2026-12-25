@@ -21,12 +21,56 @@ pub struct ServeSettings {
     pub open_ports: bool = false
 }
 
+/// A setting of the server, by its name here (MICROVM_NAME) or else by the one
+/// vibemon gives it (VMON_...).
+pub fn env_of(name: str) -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("MICROVM_$name") is .Some(v) { return .Some(v.clone()) }
+    let theirs = match name {
+        "CLUSTER_JOIN" => "JOIN",
+        "CLUSTER_ADVERTISE" => "ADVERTISE",
+        "CLUSTER_EXPECT" => "BOOTSTRAP_EXPECT",
+        "CLUSTER_REAP_AFTER" => "RAFT_REAP_AFTER",
+        "CLUSTER_RESP" => "KV_RESP_LISTEN",
+        "CLUSTER_ROLE" => "ROLE",
+        "CLUSTER_CPUS" => "MAX_VCPUS",
+        "CLUSTER_MEMORY_MB" => "MAX_MEMORY_MB",
+        "MIRROR" => "REGISTRY_MIRROR",
+        "STORE" => "OBJECT_STORE",
+        "VOLUME_STORE" => "OBJECT_STORE",
+        "PASSWORD" => "ADMIN_PASSWORD",
+        "API_URL" => "CLUSTER_URL",
+        _ => name,
+    }
+    std.sys.Env.var("VMON_$theirs")
+}
+
 /// What was given, else what the environment says.
-pub fn setting(given: Option<str>, variable: str) -> str needs { std.sys.Env } {
+pub fn setting(given: Option<str>, name: str) -> str needs { std.sys.Env } {
     match given {
         .Some(g) => g.clone(),
-        .None => std.sys.Env.var(variable) ?? "",
+        .None => env_of(name) ?? "",
     }
+}
+
+/// The cluster's secret: what the file holds, else MICROVM_CLUSTER_SECRET or
+/// VMON_CLUSTER_SECRET itself.
+pub fn cluster_secret(file: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Refused } {
+    if file.is_empty() { return env_of("CLUSTER_SECRET") ?? "" }
+    let text = std.sys.Fs.read_text(file) ?? fail Refused { why: "$file cannot be read" }
+    std.text.trim(text).clone()
+}
+
+/// ADDRESS:PORT, or an address alone.
+pub fn address_and_port(text: str) -> (str, str) {
+    if (try std.text.rfind(text, ":")) is .Ok(colon) { (text[0..colon].clone(), text[(colon + 1u64)..text.len()].clone()) } else { (text.clone(), "") }
+}
+
+/// Lines for requests are written from `info` down; VMON_LOG may hold a list
+/// of filters, of which the first is the general one.
+pub fn log_level(text: str) -> str {
+    let first = text.clone()
+    if (try std.text.split_once(text, ",")) is .Ok(cut) { first = cut.before.clone() }
+    if first == "debug" || first == "trace" { "info" } else { first }
 }
 
 pub fn yes_or_no(text: str, what: str) -> bool fails { Refused } {

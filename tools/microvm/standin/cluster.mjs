@@ -703,6 +703,16 @@ await step("what one server holds is reached through every one", async () => {
     await new Promise((done_) => setTimeout(done_, 500));
   }
   assert(spread(), "all on one server");
+  // Without --force, what another server runs of the team stops it too.
+  for (const one of servers) {
+    let refused = "";
+    try {
+      cli(one, "team", "delete", team);
+    } catch (e) {
+      refused = String(e.stderr);
+    }
+    assert(/sandbox/.test(refused), `${one.name}: ${refused}`);
+  }
   cli(n1, "team", "delete", team, "--force");
   await until("none left", () => [...nodes.values()].every((x) => machines(x).length === 0));
   await until(

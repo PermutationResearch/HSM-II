@@ -345,11 +345,11 @@ priv fn take_upload(s: Server, mut c: Conn, token: str, hash: str, until: str) -
     empty_reply(200u16)
 }
 
-/// A value as a recipe takes it literally.
-priv fn quoted(text: str) -> str {
+/// A value as a recipe takes it literally, or with `$NAME` filled in.
+priv fn quoted(text: str, filled: bool) -> str {
     let out: Vec<u8> = [34u8]
     for b in std.bytes.of_str(text) {
-        if b == 34u8 || b == 92u8 || b == 36u8 { out.push(92u8) }
+        if b == 34u8 || b == 92u8 || (b == 36u8 && !filled) { out.push(92u8) }
         out.push(b)
     }
     out.push(34u8)
@@ -360,6 +360,12 @@ priv fn one_line(text: str) -> str fails { Wrong } {
     if std.text.contains(text, "\n") || std.text.contains(text, "\r") { fail wrong("this cannot span lines") }
     text.clone()
 }
+
+/// Makes the user `$$1` where there is none; with "true" in `$$2`, gives it
+/// sudo without a password, as vibemon does.
+priv const AS_USER: str = "set -eu; u=$$1; if ! id -u \"$$u\" >/dev/null 2>&1; then s=/bin/sh; [ -x /bin/bash ] && s=/bin/bash; if command -v useradd >/dev/null 2>&1; then useradd --create-home --shell \"$$s\" \"$$u\"; else adduser -D -s \"$$s\" \"$$u\"; fi; fi; [ \"$$2\" = true ] || exit 0; if command -v usermod >/dev/null 2>&1; then for g in sudo wheel; do grep -q \"^$$g:\" /etc/group && { usermod -aG $$g \"$$u\"; break; }; done; else addgroup \"$$u\" wheel 2>/dev/null || true; fi; passwd -d \"$$u\" >/dev/null 2>&1 || true; mkdir -p /etc/sudoers.d; echo \"$$u ALL=(ALL:ALL) NOPASSWD: ALL\" >/etc/sudoers.d/$$u; chmod 440 /etc/sudoers.d/$$u"
+
+priv const AT_HOME: str = "[ \"$$PWD\" != / ] || cd \"$$HOME\" 2>/dev/null; "
 
 /// The steps as vibemon reads them, in any case of letters and by either name,
 /// and refused in its words.
@@ -404,24 +410,44 @@ priv fn recipe_of(ask: Start, context: str) -> str needs { Stay } fails { Wrong,
     if std.text.contains(from, " ") { fail wrong("fromImage is not an image") }
     let out = "FROM ${one_line(from)?}\n"
     let steps = lowered(ask.steps.clone())?
+    // Without a WORKDIR, a command starts in the home of its user.
+    let moved = false
     for i in 0..steps.len() {
         let step = steps[i].clone()
         let a = step.args.clone()
         let first = a.get(0u64) ?? ""
         match step.r#type {
             "RUN" => {
-                if a.len() > 1 && !a[1].is_empty() { out = "${out}USER ${one_line(a[1])?}\n" }
-                let words: Vec<str> = ["/bin/sh", "-c", first.clone()]
-                out = "${out}RUN ${std.json.encode(words)}\n"
+                // In the user's login shell, and as the user named for this step alone.
+                let words: Vec<str> = ["/bin/sh", "-c", "${if moved { "" } else { AT_HOME }}s=/bin/bash; [ -x $$s ] || s=/bin/sh; exec $$s -l -c \"$$1\"", "sh", first.clone()]
+                let user = a.get(1u64) ?? ""
+                out = "${out}RUN ${if user.is_empty() { "" } else { "--user=${one_line(user)?} " }}${std.json.encode(words)}\n"
             },
             "ENV" => {
+                // One line, so that every value is filled in from what was set before the step, as vibemon does.
+                out = "${out}ENV"
                 let i = 0u64
-                while i + 1u64 < a.len() { out = "${out}ENV ${one_line(a[i])?}=${quoted(one_line(a[i + 1u64])?)}\n"; i += 2u64 }
+                while i < a.len() {
+                    if a[i].is_empty() || std.text.contains(a[i], "=") || std.text.contains(a[i], " ") { fail wrong("invalid environment variable name \"${a[i]}\"") }
+                    out = "$out ${one_line(a[i])?}=${quoted(one_line(a[i + 1u64])?, true)}"
+                    i += 2u64
+                }
+                out = "$out\n"
             },
-            "WORKDIR" => out = "${out}WORKDIR ${quoted(one_line(first)?)}\n",
-            "USER" => out = "${out}USER ${one_line(first)?}\n",
+            "WORKDIR" => {
+                moved = true
+                out = "${out}WORKDIR ${quoted(one_line(first)?, false)}\n"
+            },
+            "USER" => {
+                // The user is made where there is none, and may be given sudo.
+                let words: Vec<str> = ["/bin/sh", "-c", AS_USER, "sh", one_line(first)?, a.get(1u64) ?? ""]
+                out = "${out}RUN --user=root ${std.json.encode(words)}\nUSER ${quoted(one_line(first)?, false)}\n"
+            },
             "COPY" => {
-                let into = std.path.join(context, step.filesHash)
+                let mode = a.get(3u64) ?? ""
+                // Files given another mode are unpacked apart.
+                let under = if mode.is_empty() { step.filesHash.clone() } else { "${step.filesHash}-$mode" }
+                let into = std.path.join(context, under)
                 if !there(upload_path(step.filesHash)) { fail wrong("files for step ${i + 1u64} (${step.filesHash}) were not uploaded") }
                 if !there(into) {
                     std.sys.Fs.create_dir_mode(into, 448)?
@@ -429,10 +455,24 @@ priv fn recipe_of(ask: Start, context: str) -> str needs { Stay } fails { Wrong,
                     for w in ["-xf", upload_path(step.filesHash), "-C", into.clone()] { std.sys.arg(mut tar, w) }
                     let ran = with_input(tar, "")?
                     if !(ran.status is .Code { code } && code == 0u8) { fail wrong("the files of a COPY step cannot be unpacked") }
+                    if !mode.is_empty() {
+                        // Every entry that is copied, and not the folder they are in.
+                        let chmod = std.sys.command("/usr/bin/find")
+                        for w in [into.clone(), "-mindepth", "1", "-depth", "!", "-type", "l", "-exec", "chmod", mode.clone(), "{}", "+"] { std.sys.arg(mut chmod, w) }
+                        let set = with_input(chmod, "")?
+                        if !(set.status is .Code { code } && code == 0u8) { fail wrong("the mode of a COPY step cannot be set") }
+                    }
                 }
                 let owner = a.get(2u64) ?? ""
-                let words: Vec<str> = ["${step.filesHash}/${a[0]}", a[1].clone()]
-                out = "${out}COPY ${if owner.is_empty() { "" } else { "--chown=${one_line(owner)?} " }}${std.json.encode(words)}\n"
+                // A pattern stands for the folder it starts in: only what matched was uploaded.
+                let under_hash: Vec<str> = [under.clone()]
+                for part in std.text.split(a[0], "/") {
+                    if std.text.contains(part, "*") || std.text.contains(part, "?") || std.text.contains(part, "[") || std.text.contains(part, "{") { break }
+                    if part == ".." { fail wrong("COPY source \"${a[0]}\" escapes the file context") }
+                    if !part.is_empty() && part != "." { under_hash.push(part.clone()) }
+                }
+                let words: Vec<str> = [std.text.join(under_hash, "/"), a[1].clone()]
+                out = "${out}COPY --of-user ${if owner.is_empty() { "" } else { "--chown=${one_line(owner)?} " }}${std.json.encode(words)}\n"
             },
             _ => {},
         }

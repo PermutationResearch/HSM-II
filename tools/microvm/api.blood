@@ -789,7 +789,7 @@ priv fn sandbox_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Repl
             awake(l)?
             let name = match ask.name { .Some(n) => snapshot_name(checked_name(n)?), .None => new_id("snap") }
             if ask.memory ?? true {
-                snapshot(id, name, s.me)?
+                snapshot_over(id, name, s.me)?
                 std.sys.Fs.write_atomic(std.path.join(std.path.join(snapshots(), name), "source"), std.bytes.of_str(id))?
             } else { snapshot_disk(id, name, s.me)? }
             return json_reply(201u16, Snapshot { snapshotID: name.clone(), names: if ask.name is .Some(_) { [name.clone()] } else { [] } })
@@ -850,7 +850,15 @@ priv fn snapshot_route(r: Request) -> Reply needs { Stay } fails { Wrong } {
         let .Some(of) = disk_snapshot_of(name) else { continue }
         if from.is_empty() || of == from { out.push(Snapshot { snapshotID: name.clone(), names: [name.clone()] }) }
     }
-    paged(r, mut out, { x => x.snapshotID.clone() }, 100u64, 100u64, false)?
+    // Newest first, as vibemon lists them.
+    let keys: std.Map<str, str> = std.Map.new()
+    for one in out {
+        let found: Option<std.sys.Stat> = try std.sys.Fs.stat(std.path.join(snapshots(), one.snapshotID))
+        let image: Option<std.sys.Stat> = try std.sys.Fs.stat(std.path.join(images(), one.snapshotID))
+        let made: i64 = match found { .Some(st) => st.modified.ns, .None => match image { .Some(st) => st.modified.ns, .None => 0i64 } }
+        keys.insert(one.snapshotID.clone(), "${made + 1_000_000_000_000_000_000i64}__${one.snapshotID}")
+    }
+    paged(r, mut out, { x => keys.get(x.snapshotID) ?? x.snapshotID.clone() }, 100u64, 100u64, true)?
 }
 
 @derive(std.Json)

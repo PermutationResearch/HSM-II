@@ -175,6 +175,8 @@ priv fn hold_in(dir: str, name: str) needs { Stay } fails { Refused, std.sys.IoE
     if !k.quiet && !k.once { emit(if paused || from_disk { "sandbox.lifecycle.resumed" } else { "sandbox.lifecycle.created" }, name, life.template, "") }
     log_line(dir, "info", if paused || from_disk { "the machine went on" } else { "the machine started" })
 
+    // For whoever has to end a keeper that no longer answers.
+    std.sys.Fs.write_atomic(std.path.join(dir, "pid"), std.bytes.of_str("${std.os.current_pid()}"))?
     let at = std.path.join(dir, "line")
     let _ = try std.sys.Fs.remove(at)
     let door = std.sys.Unix.listen(at, 64i32)?

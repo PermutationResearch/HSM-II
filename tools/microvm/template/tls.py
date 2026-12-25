@@ -19,6 +19,7 @@ import hashlib
 import http.client
 import os
 import queue
+import re
 import socket
 import ssl
 import struct
@@ -29,7 +30,8 @@ import threading
 OPENSSL = "/usr/bin/openssl"
 BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
 MOST_HEAD = 65536
-MOST_BODY = 8 * 1024 * 1024
+# A connection that says nothing for this long is closed.
+IDLE = 600
 
 
 def openssl(*words):
@@ -84,49 +86,207 @@ def trust(folder, me, name):
     subprocess.run([me, "exec", "--root", "--input", name, "--", "/bin/sh", "-c", put], input=pem, check=True)
 
 
-def head_of(conn):
-    """A request's head and what came after it."""
-    held = b""
-    while b"\r\n\r\n" not in held:
-        more = conn.recv(65536)
-        if not more or len(held) > MOST_HEAD:
-            raise ValueError("no request")
-        held += more
-    head, _, rest = held.partition(b"\r\n\r\n")
-    return head + b"\r\n\r\n", rest
+class Reader:
+    """One side of an HTTP/1.1 connection: heads and lines are taken in whole,
+    bodies go on as they come."""
+
+    def __init__(self, sock):
+        self.sock, self.held = sock, b""
+
+    def fill(self):
+        more = self.sock.recv(65536)
+        self.held += more
+        return bool(more)
+
+    def until(self, mark):
+        """Through `mark`; None when the side closed between two messages."""
+        while mark not in self.held:
+            if len(self.held) > MOST_HEAD:
+                raise ValueError("too long a head")
+            if not self.fill():
+                if self.held:
+                    raise ValueError("cut short")
+                return None
+        end = self.held.index(mark) + len(mark)
+        got, self.held = self.held[:end], self.held[end:]
+        return got
+
+    def line(self):
+        got = self.until(b"\r\n")
+        if got is None:
+            raise ValueError("cut short")
+        return got
+
+    def copy(self, to, n):
+        while n:
+            if not self.held and not self.fill():
+                raise ValueError("cut short")
+            part, self.held = self.held[:n], self.held[n:]
+            to.sendall(part)
+            n -= len(part)
+
+    def copy_chunks(self, to):
+        while True:
+            line = self.line()
+            size = line.split(b";")[0].strip()
+            if not re.fullmatch(rb"[0-9a-fA-F]{1,15}", size):
+                raise ValueError("a chunk without its size")
+            to.sendall(line)
+            if int(size, 16) == 0:
+                # The trailers, then the empty line.
+                while line != b"\r\n":
+                    line = self.line()
+                    to.sendall(line)
+                return
+            self.copy(to, int(size, 16))
+            if self.line() != b"\r\n":
+                raise ValueError("a chunk longer than it says")
+            to.sendall(b"\r\n")
+
+    def copy_rest(self, to):
+        to.sendall(self.held)
+        self.held = b""
+        pipe(self.sock, to)
+
+
+def message(head):
+    """The first line of a head, its fields, and how its body ends: chunked, so
+    many bytes, or neither. A head that two readers could take differently is
+    refused."""
+    first, *lines = head[:-4].split(b"\r\n")
+    fields = {}
+    for line in lines:
+        name, colon, value = line.partition(b":")
+        if not colon or name != name.strip() or b"\n" in line or b"\r" in line:
+            raise ValueError("a header that is not one")
+        fields.setdefault(name.lower(), []).append(value.strip())
+    coded = b",".join(fields.get(b"transfer-encoding", [])).lower()
+    lengths = set(fields.get(b"content-length", []))
+    if len(lengths) > 1 or (coded and lengths):
+        raise ValueError("two lengths")
+    length = None
+    if lengths:
+        said = lengths.pop()
+        if not re.fullmatch(rb"[0-9]{1,18}", said):
+            raise ValueError("a length that is no number")
+        length = int(said)
+    closes = b"close" in b",".join(fields.get(b"connection", [])).lower() or b"HTTP/1.0" in first
+    return first, fields, coded, length, closes
+
+
+def reach(ip, host):
+    context = ssl.create_default_context()
+    context.set_alpn_protocols(["http/1.1"])
+    plain = socket.create_connection((ip, 443), timeout=30)
+    plain.settimeout(IDLE)
+    try:
+        return context.wrap_socket(plain, server_hostname=host)
+    except (OSError, ssl.SSLError):
+        plain.close()
+        raise
+
+
+def refuse(conn, status, why):
+    conn.sendall(f"HTTP/1.1 {status} Refused\r\nContent-Type: text/plain\r\nContent-Length: {len(why) + 1}\r\nConnection: close\r\n\r\n{why}\n".encode())
+
+
+def requests(conn, me, name, host, once):
+    """The requests of one connection, each put to the rules as it comes, sent on
+    over TLS with what they add, and answered as the answer comes. With `once`
+    the connection ends after the first answer."""
+    asked, outside, at, answered = Reader(conn), None, None, None
+    try:
+        while True:
+            head = asked.until(b"\r\n\r\n")
+            if head is None:
+                return
+            first, fields, coded, length, closes = message(head)
+            if coded and coded != b"chunked":
+                return refuse(conn, 400, "a request body is chunked or has a length")
+            if b"100-continue" in b",".join(fields.get(b"expect", [])).lower():
+                conn.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
+            ran = subprocess.run([me, "ruled", name, host], input=head, capture_output=True, timeout=30).stdout
+            if not ran or ran.startswith(b"HTTP/"):
+                return conn.sendall(ran) if ran else refuse(conn, 502, "the header rules cannot be applied")
+            ip, _, sent = ran.partition(b"\n")
+            ip = ip.decode()
+            # One that has been still may have been closed at the far end: a
+            # request without a body is then asked once more, over a new one.
+            fresh = outside is None or ip != at
+            while True:
+                if fresh:
+                    if outside:
+                        outside.close()
+                    try:
+                        outside, at = reach(ip, host), ip
+                    except (OSError, ssl.SSLError):
+                        return refuse(conn, 502, f"{host} did not answer over HTTPS")
+                    answered = Reader(outside)
+                try:
+                    outside.sendall(sent)
+                    if coded:
+                        asked.copy_chunks(outside)
+                    elif length:
+                        asked.copy(outside, length)
+                    answer = answered.until(b"\r\n\r\n")
+                except (OSError, ssl.SSLError):
+                    answer = None
+                if answer is not None:
+                    break
+                if fresh or coded or length:
+                    return refuse(conn, 502, f"{host} did not answer over HTTPS")
+                fresh = True
+            while True:
+                top, its, coded, length, ends = message(answer)
+                status = int(top.split(b" ", 2)[1])
+                if once and status >= 200:
+                    answer = re.sub(rb"(?i)\r\nconnection:[^\r]*", b"", answer)[:-2] + b"Connection: close\r\n\r\n"
+                conn.sendall(answer)
+                if status == 101:
+                    # No longer HTTP: what comes goes on, both ways.
+                    outside.settimeout(None)
+                    conn.settimeout(None)
+                    outside.sendall(asked.held)
+                    threading.Thread(target=pipe, args=(conn, outside), daemon=True).start()
+                    return answered.copy_rest(conn)
+                if status >= 200:
+                    break
+                answer = answered.until(b"\r\n\r\n")
+                if answer is None:
+                    return
+            if not (first.startswith(b"HEAD ") or status in (204, 304)):
+                if coded.endswith(b"chunked"):
+                    answered.copy_chunks(conn)
+                elif length is not None and not coded:
+                    answered.copy(conn, length)
+                else:
+                    return answered.copy_rest(conn)
+            if once or closes or ends:
+                return
+    finally:
+        if outside:
+            outside.close()
 
 
 def answer_as(raw, folder, me, name):
-    """One intercepted connection: a line with the host, then its TLS."""
-    host = b""
-    while not host.endswith(b"\n") and len(host) < 300:
+    """One connection to a host with header rules: a line with the host, then
+    its TLS; or "plain HOST" from the proxy, for a request asked with http://."""
+    line = b""
+    while not line.endswith(b"\n") and len(line) < 300:
         byte = raw.recv(1)
         if not byte:
             return
-        host += byte
-    host = host.strip().decode("ascii").lower()
+        line += byte
+    words = line.decode("ascii").split()
+    host = words[-1].lower()
+    raw.settimeout(IDLE)
+    if words[0] == "plain":
+        return requests(raw, me, name, host, once=True)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(*certificate(folder, host))
     context.set_alpn_protocols(["http/1.1"])
     with context.wrap_socket(raw, server_side=True) as conn:
-        head, body = head_of(conn)
-        length = 0
-        for line in head.split(b"\r\n")[1:]:
-            field, _, value = line.partition(b":")
-            if field.strip().lower() == b"content-length":
-                length = int(value)
-            if field.strip().lower() == b"transfer-encoding":
-                length = MOST_BODY + 1
-        if length > MOST_BODY:
-            conn.sendall(b"HTTP/1.1 413 Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-            return
-        while len(body) < length:
-            more = conn.recv(65536)
-            if not more:
-                return
-            body += more
-        ran = subprocess.run([me, "ruled", name, host], input=head + body[:length], capture_output=True, timeout=90)
-        conn.sendall(ran.stdout or b"HTTP/1.1 502 Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        requests(conn, me, name, host, once=False)
         try:
             conn.unwrap()
         except OSError:

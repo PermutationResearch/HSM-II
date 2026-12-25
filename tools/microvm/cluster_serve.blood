@@ -48,8 +48,8 @@ pub fn start_member(told: ClusterOptions, listen: str, port: u16, me: str) -> (s
         if there(left) { std.sys.Fs.remove(left)? }
         return ("", "")
     }
-    let secret = if told.secret_file.is_empty() { "" } else { std.text.trim(std.sys.Fs.read_text(told.secret_file) ?? fail Refused { why: "${told.secret_file} cannot be read" }) }
-    if secret.len() < 20u64 { fail Refused { why: "--cluster-secret-file names a file with a secret of 20 characters or more" } }
+    let secret = cluster_secret(told.secret_file)?
+    if secret.len() < 20u64 { fail Refused { why: "--cluster-secret-file names a file with a secret of 20 characters or more, or VMON_CLUSTER_SECRET holds one" } }
     let dir = cluster_dir()
     std.sys.Fs.make_dir_all(dir)?
     let id = told.id.clone()
@@ -63,10 +63,12 @@ pub fn start_member(told: ClusterOptions, listen: str, port: u16, me: str) -> (s
     }
     if !good_name(id) { fail Refused { why: "a node's name has 1 to 40 characters, from a to z, 0 to 9 and -" } }
     note_private(std.path.join(dir, "id"), id)?
-    let role = if told.role.is_empty() { "both" } else { told.role.clone() }
+    let role = if told.role.is_empty() || told.role == "node,driver" || told.role == "driver,node" { "both" } else { told.role.clone() }
     if !(role == "driver" || role == "node" || role == "both") { fail Refused { why: "--role is driver, node or both" } }
     let advertise: Vec<str> = []
-    for a in std.text.split(if told.advertise.is_empty() { told.listen.clone() } else { told.advertise.clone() }, ",") {
+    let (_, its_port) = address_and_port(told.listen)
+    for said in std.text.split(if told.advertise.is_empty() { told.listen.clone() } else { told.advertise.clone() }, ",") {
+        let a = if std.text.contains(said, ":") { said.clone() } else { "$said:$its_port" }
         if socket_of(a) is .None { fail Refused { why: "a cluster address is IP:PORT, not $a; give one with --cluster-advertise" } }
         if a.starts_with("0.0.0.0:") { fail Refused { why: "0.0.0.0 is no address for others: give --cluster-advertise" } }
         advertise.push(a.clone())
@@ -76,9 +78,9 @@ pub fn start_member(told: ClusterOptions, listen: str, port: u16, me: str) -> (s
     let marker = std.path.join(main_home(), "node-only")
     if role == "node" { note_private(marker, "")? } else { let _ = try std.sys.Fs.remove(marker) }
     shared_key("key", "e2b_${derived(secret, "api-key")[0..40]}", "\n")?
-    if (std.sys.Env.var("MICROVM_ADMIN_TOKEN") ?? "").is_empty() { shared_key("admin-key", "admin_${derived(secret, "admin-key")[0..40]}", "\n")? }
+    if (env_of("ADMIN_TOKEN") ?? "").is_empty() { shared_key("admin-key", "admin_${derived(secret, "admin-key")[0..40]}", "\n")? }
     // A sandbox that moves takes its sealed rules along.
-    if (std.sys.Env.var("MICROVM_SECRET") ?? "").is_empty() { shared_key("secret-key", derived(secret, "sealing"), "")? }
+    if (env_of("SECRET") ?? "").is_empty() { shared_key("secret-key", derived(secret, "sealing"), "")? }
     let set = ClusterSettings {
         id: id.clone(), listen: told.listen.clone(), advertise, join, secret_file: told.secret_file.clone(), role,
         expect: std.num.max(count(told.expect, "--bootstrap-expect")?, 1u64),
@@ -614,6 +616,24 @@ priv fn ask_all(s: Server, method: str, path: str) -> Others needs { Serving } f
 priv fn cluster_admin(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Option<Reply> needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let get = r.method == "GET"
     let what = seg.get(1u64) ?? ""
+    // Deleting a team is about what every server has of it: the others are
+    // asked, or told to end it, before this one removes it.
+    if r.method == "DELETE" && what == "teams" && seg.len() == 3u64 {
+        if r.param("force") == "true" {
+            let _ = ask_all(s, "POST", "/admin/teams/${seg[2]}/sandboxes/kill")?
+            return .None
+        }
+        let others = ask_all(s, "GET", "/admin/teams/${seg[2]}/in-use")?
+        for o in others.said {
+            let made = try std.json.decode<InUse>(o.text)
+            match made {
+                .Ok(u) => if !u.why.is_empty() { fail Wrong { status: 409u16, why: "on the server ${o.id}: ${u.why}" } },
+                .Err(_) => others.missing.push(o.id.clone()),
+            }
+        }
+        if !others.missing.is_empty() { fail Wrong { status: 409u16, why: "these servers did not answer and may run something of the team: ${std.text.join(others.missing, ", ")}; force the delete to remove it" } }
+        return .None
+    }
     if get && what == "cluster" {
         let st = cluster_now()?
         let out: Vec<ClusterNode> = []
@@ -1152,20 +1172,58 @@ pub fn cluster_upkeep(s: Server) needs { Serving } {
 @derive(std.Json)
 priv struct Seen { sandboxID: str, state: str, templateID: str, teamID: str = "" }
 
+@derive(std.Json)
+priv struct InUse { why: str = "" }
+
+/// One request to a server, as the operator; the answer with its head.
+priv fn ask_server(method: str, address: str) -> std.sys.Output needs { Stay } fails { Refused, std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/curl")
+    for a in ["-sS", "-i", "-X", method.clone(), "-K", "-", address.clone()] { std.sys.arg(mut cmd, a) }
+    // The key goes in by the input, where other programs cannot read it.
+    let ran: Option<std.sys.Output> = try with_input(cmd, "header = \"X-Admin-Token: ${admin_key()?}\"\n")
+    let .Some(o) = ran else { fail Refused { why: "cannot run curl" } }
+    if !(o.status is .Code { code } && code == 0u8) { fail Refused { why: "cannot ask the server at $address: ${std.text.trim(o.stderr)}" } }
+    o.clone()
+}
+
+/// Where this computer's server answers.
+priv fn server_address() -> str needs { std.sys.Env, std.sys.Fs } {
+    if env_of("API_URL") is .Some(at) { return at.clone() }
+    let port = std.sys.Env.var("MICROVM_PORT") ?? "3999"
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(cluster_dir(), "settings.json"))
+    if read is .Some(text) {
+        if (try std.json.decode<ClusterSettings>(text)) is .Ok(set) { port = set.http.clone() }
+    }
+    "http://127.0.0.1:$port"
+}
+
+/// Ends a team: in a cluster through this computer's server, which sees what the
+/// others run of it.
+pub fn end_team(id: str, force: bool) needs { Stay, Door } fails { Refused, std.sys.IoError } {
+    if clustered() {
+        let o = ask_server("DELETE", "${server_address()}/admin/teams/$id${if force { "?force=true" } else { "" }}")?
+        if !o.stdout.starts_with("HTTP/1.1 204") {
+            let parts = std.text.split_once(o.stdout, "\r\n\r\n") ?? fail Refused { why: "the server gave no answer" }
+            fail Refused { why: std.text.trim(parts.after).clone() }
+        }
+        return
+    }
+    if !force {
+        let why = team_in_use(id)
+        if !why.is_empty() { fail Refused { why } }
+    }
+    remove_team(id)?
+}
+
 /// `list --everywhere`: the server on this computer is asked, as the operator,
 /// for the sandboxes of every server, and those that did not answer are named.
 pub fn list_everywhere(json: bool, state: Option<str>) needs { Stay, std.sys.Stdio } fails { Refused, std.sys.IoError } {
-    let at = std.sys.Env.var("MICROVM_API_URL") ?? "http://127.0.0.1:${std.sys.Env.var("MICROVM_PORT") ?? "3999"}"
+    let at = server_address()
     let all: Vec<Seen> = []
     let missing: Vec<str> = []
     let next = ""
     while true {
-        let cmd = std.sys.command("/usr/bin/curl")
-        for a in ["-sS", "-i", "-K", "-", "$at/admin/sandboxes?limit=1000${if next.is_empty() { "" } else { "&nextToken=$next" }}"] { std.sys.arg(mut cmd, a) }
-        // The key goes in by the input, where other programs cannot read it.
-        let ran: Option<std.sys.Output> = try with_input(cmd, "header = \"X-Admin-Token: ${admin_key()?}\"\n")
-        let .Some(o) = ran else { fail Refused { why: "cannot run curl" } }
-        if !(o.status is .Code { code } && code == 0u8) { fail Refused { why: "cannot ask the server at $at: ${std.text.trim(o.stderr)}" } }
+        let o = ask_server("GET", "$at/admin/sandboxes?limit=1000${if next.is_empty() { "" } else { "&nextToken=$next" }}")?
         let parts = std.text.split_once(o.stdout, "\r\n\r\n") ?? fail Refused { why: "the server at $at gave no answer" }
         let head = std.text.lower(parts.before)
         if !head.starts_with("http/1.1 200") { fail Refused { why: "the server at $at answers: ${std.text.trim(parts.after)}" } }

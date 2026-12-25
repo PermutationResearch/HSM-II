@@ -1,7 +1,9 @@
 // The official e2b package against the server over the stand-in (try.sh).
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
+import { createSocket } from "node:dgram";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:https";
 import tls from "node:tls";
 import net from "node:net";
 import { Sandbox, Secret, Volume } from "e2b";
@@ -551,6 +553,126 @@ await step("network rules, a change of them, and a secret added on the way out",
   assert.equal(await direct("https://example.org"), "000 000");
   await box.updateNetwork({});
   assert.ok(await Secret.destroy("api-token"));
+});
+await step("UDP and pings go out both ways, where the rules allow them", async () => {
+  // This computer's own address, which try.sh lets sandboxes reach.
+  const inside = execSync("hostname -I").toString().split(" ")[0];
+  const echo = createSocket("udp4");
+  echo.on("message", (m, from) => echo.send(`re:${m}`, from.port, from.address));
+  await new Promise((up) => echo.bind(0, up));
+  const script = `
+import socket, struct
+to = ("${inside}", ${echo.address().port})
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(3)
+try:
+    for word in (b"one", b"two", b"x" * 20000):
+        s.sendto(word, to)
+        back, frm = s.recvfrom(65535)
+        assert frm == to and back == b"re:" + word, (frm, back[:20])
+    print("udp ok")
+except TimeoutError:
+    print("udp silent")
+r = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP)
+r.settimeout(3)
+data = b"ping-data"
+def summed(b):
+    b += bytes(len(b) % 2)
+    n = sum(struct.unpack("!%dH" % (len(b) // 2), b))
+    n = (n >> 16) + (n & 0xffff)
+    return ~(n + (n >> 16)) & 0xffff
+ask = struct.pack("!BBHHH", 8, 0, 0, 0x1234, 7) + data
+r.sendto(ask[:2] + struct.pack("!H", summed(ask)) + ask[4:], (to[0], 0))
+try:
+    while True:
+        got = r.recv(1500)
+        got = got[(got[0] & 15) * 4:]
+        if got[0] == 0:
+            assert struct.unpack("!HH", got[4:8]) == (0x1234, 7) and got[8:] == data, got
+            assert summed(got) == 0, "checksum"
+            break
+    print("ping ok")
+except TimeoutError:
+    print("ping silent")
+`;
+  const tried = async (network) => {
+    const one = await Sandbox.create("base", { timeoutMs: 60_000, network });
+    try {
+      await one.files.write("/tmp/datagrams.py", script);
+      return (await one.commands.run("python3 /tmp/datagrams.py", { user: "root" })).stdout;
+    } finally {
+      await one.kill();
+    }
+  };
+  try {
+    assert.equal(await tried({ denyOut: ["1.1.1.1/32"] }), "udp ok\nping ok\n");
+    assert.equal(await tried({ denyOut: ["0.0.0.0/0"] }), "udp silent\nping silent\n");
+    assert.equal(
+      await tried({ denyOut: ["0.0.0.0/0"], allowOut: [`${inside}/32`] }),
+      "udp ok\nping ok\n",
+    );
+  } finally {
+    echo.close();
+  }
+});
+await step("header rules go with every request, and bodies stream both ways", async () => {
+  let connections = 0;
+  let held;
+  const server = createServer(
+    { key: readFileSync("/tmp/upstream.key"), cert: readFileSync("/tmp/upstream.crt") },
+    (req, res) => {
+      if (req.url === "/count") {
+        let n = 0;
+        req.on("data", (d) => (n += d.length));
+        req.on("end", () => res.end(`${n} ${req.headers["x-token"]}`));
+      } else if (req.url === "/slow") {
+        // The rest is held back until the sandbox has the first line.
+        held = res;
+        res.write("first\n");
+      } else res.end(`${req.headers["x-token"]} ${req.headers.host}\n`);
+    },
+  );
+  server.on("secureConnection", () => connections++);
+  await new Promise((up) => server.listen(443, up));
+  const one = await Sandbox.create("base", {
+    timeoutMs: 120_000,
+    network: {
+      allowOut: ["upstream.test"],
+      denyOut: ["0.0.0.0/0"],
+      rules: { "upstream.test": [{ transform: { headers: { "x-token": "added" } } }] },
+    },
+  });
+  const run = async (command, opts) => (await one.commands.run(command, opts)).stdout;
+  try {
+    const two = await run(
+      "curl -sS -m 20 -H 'x-token: mine' -w '%{num_connects}\\n' https://upstream.test/a https://upstream.test/b",
+    );
+    assert.equal(two, "added upstream.test\n1\nadded upstream.test\n0\n");
+    assert.equal(connections, 1, "one connection to the host for both");
+    // Asked with http://, it still goes out over HTTPS.
+    assert.equal(await run("curl -sS -m 20 http://upstream.test/a"), "added upstream.test\n");
+    await run("head -c 9437184 /dev/zero >/tmp/nine");
+    for (const how of ["--data-binary @/tmp/nine", "-T - </tmp/nine -X POST"]) {
+      const said = await run(`curl -sS -m 60 https://upstream.test/count ${how}`);
+      assert.equal(said, "9437184 added", how);
+    }
+    let came = "";
+    await one.commands.run("curl -sSN -m 20 https://upstream.test/slow", {
+      onStdout: (d) => {
+        came += d;
+        if (came === "first\n") held.end("second\n");
+      },
+    });
+    assert.equal(came, "first\nsecond\n");
+    assert.equal(
+      await run("curl -sS -m 20 -I https://upstream.test/a -o /dev/null -w '%{http_code}'"),
+      "200",
+    );
+  } finally {
+    await one.kill();
+    server.closeAllConnections();
+    server.close();
+  }
 });
 await step("an egress proxy that speaks SOCKS5", async () => {
   const went = [];

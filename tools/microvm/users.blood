@@ -52,7 +52,7 @@ priv fn password_hash(password: str, salt: str) -> str fails { Refused } {
     std.text.to_hex(bytes.clone())
 }
 
-pub fn add_user(email: str, password: str, team: str) needs { Stay } fails { Refused, std.sys.IoError } {
+pub fn add_user(email: str, password: str, team: Option<str>) -> User needs { Stay } fails { Refused, std.sys.IoError } {
     let mail = std.text.lower(email)
     if !std.text.contains(mail, "@") || mail.len() > 254u64 { fail Refused { why: "an email address is needed" } }
     if password.len() < 8u64 { fail Refused { why: "a password has 8 characters or more" } }
@@ -61,8 +61,12 @@ pub fn add_user(email: str, password: str, team: str) needs { Stay } fails { Ref
     let all = users_in(held.text)
     for u in all { if u.email == mail { fail Refused { why: "there is a user $mail already" } } }
     let salt = random_hex(16)
-    all.push(User { id: random_hex(8), email: mail.clone(), salt: salt.clone(), hash: password_hash(password, salt)?, teams: [team.clone()] })
+    let of: Vec<str> = []
+    if team is .Some(t) { of.push(t.clone()) }
+    let made = User { id: random_hex(8), email: mail.clone(), salt: salt.clone(), hash: password_hash(password, salt)?, teams: of }
+    all.push(made.clone())
     note_users(held, all)?
+    made
 }
 
 /// Adds a user to a team, or with `first` makes that the team used by default.

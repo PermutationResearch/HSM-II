@@ -228,7 +228,8 @@ test(
     assert.equal(b.ok("exec", box1.sandboxID, "--", "/probe", "read", "/hello"), "sent\n");
     assert.equal(
       b.ok("exec", box1.sandboxID, "--", "/probe", "env", "COLOUR").split("\n")[0],
-      "deep $blue",
+      // vibemon fills $NAME in from what was set before, and nothing sets blue.
+      "deep ",
     );
     await s.want(204, "DELETE", `/sandboxes/${box1.sandboxID}`);
 

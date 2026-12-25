@@ -1005,7 +1005,7 @@ pub fn member(dir: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let made = try std.json.decode<ClusterSettings>(text)
     let .Ok(set) = made else { fail Refused { why: "the cluster settings are damaged" } }
     let secret: Vec<u8> = []
-    secret.push_bytes(std.bytes.of_str(std.text.trim(std.sys.Fs.read_text(set.secret_file) ?? fail Refused { why: "${set.secret_file} cannot be read" })))
+    secret.push_bytes(std.bytes.of_str(cluster_secret(set.secret_file)?))
     let udp = udp_at(set.listen)?
     let sock = std.path.join(dir, "sock")
     let _ = try std.sys.Fs.remove(sock)
@@ -1118,7 +1118,7 @@ priv fn look_at_self(mut me: Member) needs { Stay } {
     for e in images { names.push(e.name.clone()) }
     me.images = names
     let features: Vec<str> = []
-    if !(std.sys.Env.var("MICROVM_VOLUME_STORE") ?? "").is_empty() { features.push("object-store") }
+    if !(env_of("VOLUME_STORE") ?? "").is_empty() { features.push("object-store") }
     me.features = features
     me.disk_free_mb = disk_free_mb()
 }

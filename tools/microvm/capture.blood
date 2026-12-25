@@ -55,10 +55,16 @@ pub fn thinned(all: Vec<Metrics>, from: i64, to: i64) -> Vec<Metrics> {
 
 /// What a running machine uses. A paused one is not woken for it, and asking
 /// does not count as use.
+/// Every field is 0 where nothing was said, and no running machine has none of
+/// these, so such an answer is not a reading.
+priv fn whole_reading(m: Metrics) -> bool { m.cpuCount > 0u64 && m.memTotal > 0u64 && m.memUsed > 0u64 && m.diskTotal > 0u64 }
+
 pub fn metrics_of(name: str, me: str) -> Metrics needs { Stay } fails { Refused, std.sys.IoError } {
     if doing(name) is .None { fail Refused { why: "$name does not run" } }
     let said = capture(name, Order { words: ["\x01metrics"], folder: "/", user: "root", quiet: true }, me)?
-    let m = std.json.decode<Metrics>(std.text.from_utf8_lossy(said.out.view_of())) ?? fail Refused { why: "$name gave no numbers" }
+    let text = std.text.from_utf8_lossy(said.out.view_of())
+    let m = std.json.decode<Metrics>(text) ?? Metrics {}
+    if !whole_reading(m) { fail Refused { why: "$name gave no numbers: ${std.text.trim(text)}" } }
     m.timestamp = time_text()
     m.timestampUnix = now_s()
     m
@@ -74,6 +80,7 @@ priv fn history_of(dir: str) -> str { std.path.join(dir, "metrics.jsonl") }
 priv fn record_metrics(dir: str, said: str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
     let made = try std.json.decode<Metrics>(said)
     let .Ok(m) = made else { return }
+    if !whole_reading(m) { return }
     let one = m.clone()
     one.timestamp = time_text()
     one.timestampUnix = now_s()

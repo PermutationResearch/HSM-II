@@ -270,7 +270,8 @@ process on the Mac decides about each connection. Programs that read
 routes lead to a `tun` device in the machine (`198.18.0.1`), which gives their
 TCP connections to the same process and has their names looked up on the Mac.
 
-- the Mac, its network and other private addresses are always shut;
+- the Mac, its network and other private addresses are shut, but for the blocks
+  the operator names in `MICROVM_EGRESS_INTERNAL_ALLOW=CIDR,...`;
 - `allowOut` (addresses, blocks, names, `*.name`) goes before `denyOut`
   (addresses and blocks);
 - names in `allowOut` need `denyOut` to hold `0.0.0.0/0`, and what is written
@@ -284,9 +285,16 @@ What this enforces: root in a sandbox cannot get round it, as there is no other
 way out; a sandbox reaches neither the Mac nor its local network, and builds and
 their start commands run through the server are held the same way.
 
-What does not work, with or without the proxy variables: UDP other than name
-lookups (no QUIC, NTP or VPN), ping, IPv6, and lookups other than for IPv4
-addresses (no MX, SRV or TXT). Without the proxy variables, also: a refused
+UDP and pings (ICMP echo) go out and come back the same way. They are held to
+the address blocks of `allowOut` and `denyOut` (a datagram names no host, so a
+name opens nothing to it), and what is not allowed is dropped. A datagram has at
+most 32 KiB, and 128 exchanges are kept at once; one that has been still for a
+minute starts anew. The Mac sends pings through the socket that needs no rights.
+
+What does not work, with or without the proxy variables: other ICMP, such as
+what `traceroute` waits for; IPv6, which vibemon drops too in a sandbox with
+rules; and lookups other than for IPv4 addresses (no MX, SRV or TXT). Without
+the proxy variables, also: a refused
 connection is closed rather than told why; header rules hold for HTTPS on port
 443 only; a name is allowed only if it was looked up inside the sandbox; when
 all is shut by `denyOut`, only the names in `allowOut` are looked up, so a name
@@ -302,7 +310,11 @@ those domains only: it answers with a certificate of a CA made for that sandbox,
 which is put into the sandbox's `/etc/ssl/certs/ca-certificates.crt`, and the
 key stays on the Mac. Programs that keep their own list of CAs are pointed there
 by `REQUESTS_CA_BUNDLE` and `NODE_EXTRA_CA_CERTS`; one that pins a certificate
-will refuse. Such a connection carries one HTTP/1.1 request of at most 8 MiB.
+will refuse. Such a connection carries HTTP/1.1, request after request, each put
+to the rules anew, with bodies of any size passed on as they come, and an
+upgraded one (a WebSocket) goes on both ways. A request whose length could be
+read two ways is refused. One asked with `http://` through the proxy gets a
+connection of its own.
 Secrets (`/secrets`) are for these headers: `${e2b.secrets.NAME}` in a rule
 becomes the value on the way out, and the value is never inside the sandbox or
 sent back by the server.
@@ -376,7 +388,9 @@ bare name if `microvm team set-system ID` made the team a system team
 of the same name. A team is named by its id or its name. Deleting one removes
 all it had; while it has sandboxes or builds going, or is a system team, that
 takes `--force` (`?force=true` through the API), as in vibemon. In a cluster
-only what this server has of the team is looked at.
+what every server has of the team counts, and the command line asks the server
+on this computer; the numbers `microvm admin delete-team` prints are of what
+this one had.
 
 A team names places the server connects to from the Mac: a build's registry and
 where that registry sends it, a token address, a webhook, an egress proxy. The

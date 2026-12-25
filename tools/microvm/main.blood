@@ -39,6 +39,39 @@ priv enum Command {
         system: bool,
         @cli.Command(help: "With create: leave a team of that name as it is")
         if_missing: bool,
+        json: bool,
+    },
+    /// Teams and people as `vmon admin` has them: create-team NAME, list-teams,
+    /// delete-team TEAM, create-api-key TEAM, create-user EMAIL, add-member
+    /// EMAIL TEAM, set-limits TEAM, block, unblock, set-system, unset-system.
+    Admin {
+        @cli.Command(positional: true)
+        what: str,
+        @cli.Command(positional: true)
+        words: Vec<str>,
+        system: bool,
+        @cli.Command(long: "if-missing")
+        if_missing: bool,
+        force: bool,
+        @cli.Command(help: "With add-member: the user's team unless they say", long: "default")
+        make_default: bool,
+        name: Option<str>,
+        @cli.Command(help: "With create-user; else VMON_ADMIN_PASSWORD")
+        password: Option<str>,
+        team: Option<str>,
+        json: bool,
+        @cli.Command(long: "max-concurrent-sandboxes")
+        max_sandboxes: Option<u64>,
+        @cli.Command(long: "max-concurrent-builds")
+        max_builds: Option<u64>,
+        @cli.Command(long: "max-vcpus")
+        max_vcpus: Option<u64>,
+        @cli.Command(long: "max-memory-mb")
+        max_memory_mb: Option<u64>,
+        @cli.Command(long: "max-disk-mb")
+        max_disk_mb: Option<u64>,
+        @cli.Command(long: "max-length-hours")
+        max_hours: Option<u64>,
     },
     /// People who sign in to the server: create EMAIL [TEAM], add EMAIL TEAM,
     /// default EMAIL TEAM, list, delete EMAIL. The password of a new one is
@@ -48,6 +81,7 @@ priv enum Command {
         what: str,
         @cli.Command(positional: true)
         words: Vec<str>,
+        json: bool,
     },
     /// Run a command in a new machine, which is thrown away afterwards.
     Run {
@@ -371,6 +405,7 @@ priv enum Command {
     Key {
         /// The operator's key instead, for /admin and /nodes.
         admin: bool,
+        json: bool,
     },
     /// Machines and snapshots.
     List {
@@ -424,7 +459,7 @@ priv enum Command {
     /// What has happened to machines, or to one.
     Events { @cli.Command(positional: true) name: Option<str>, json: bool },
     /// Named volumes: create, list or remove.
-    Volume { @cli.Command(positional: true) action: str, @cli.Command(positional: true) name: Option<str> },
+    Volume { @cli.Command(positional: true) action: str, @cli.Command(positional: true) name: Option<str>, json: bool },
     /// Addresses that are told of events: add URL, list or remove ID.
     Webhook {
         @cli.Command(positional: true)
@@ -435,6 +470,7 @@ priv enum Command {
         event: Vec<str>,
         @cli.Command(help: "What it signs with; by default a new one, which is printed")
         secret: Option<str>,
+        json: bool,
     },
     /// Internal: runs one template build for the server.
     @cli.Command(hidden: true)
@@ -600,50 +636,72 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
                 for e in all { std.sys.Stdio.write_out("${e.timestamp}  ${e.sandboxId}  ${e.r#type}${if e.reason.is_empty() { "" } else { "  (${e.reason})" }}\n")? }
             }
         },
-        .Volume { action, name } => match (action, name) {
+        .Volume { action, name, json } => match (action, name) {
             ("create", .Some(n)) => create_volume(n)?,
             ("remove", .Some(n)) => remove_volume(n)?,
-            ("list", .None) => for v in list_of_volumes() { std.sys.Stdio.write_out("$v\n")? },
+            ("list", .None) => if json { std.sys.Stdio.write_out("${std.json.encode(list_of_volumes())}\n")? } else {
+                for v in list_of_volumes() { std.sys.Stdio.write_out("$v\n")? }
+            },
             _ => fail Refused { why: "write: volume create NAME, volume list, or volume remove NAME" },
         },
-        .Webhook { action, what, event, secret } => match (action, what) {
+        .Webhook { action, what, event, secret, json } => match (action, what) {
             ("add", .Some(url)) => {
                 let h = Hook { url: url.clone(), events: event.clone(), signatureSecret: match secret { .Some(x) => x.clone(), .None => "" } }
                 let made = add_hook(mut h)?
-                std.sys.Stdio.write_out("${made.id}\n")?
-                if secret is .None { std.sys.Stdio.write_out("secret ${made.signatureSecret}\n")? }
+                let shown = if secret is .None { made.signatureSecret.clone() } else { "" }
+                if json {
+                    std.sys.Stdio.write_out("${std.json.encode(ShownHook { id: made.id.clone(), url: made.url.clone(), events: made.events.clone(), signatureSecret: shown })}\n")?
+                } else {
+                    std.sys.Stdio.write_out("${made.id}\n")?
+                    if !shown.is_empty() { std.sys.Stdio.write_out("secret $shown\n")? }
+                }
             },
             ("remove", .Some(id)) => remove_hook(id)?,
-            ("list", .None) => for h in hooks() { std.sys.Stdio.write_out("${h.id}  ${h.url}  ${std.text.join(h.events, ",")}\n")? },
+            ("list", .None) => if json {
+                let all: Vec<ShownHook> = []
+                for h in hooks() { all.push(ShownHook { id: h.id.clone(), url: h.url.clone(), events: h.events.clone() }) }
+                std.sys.Stdio.write_out("${std.json.encode(all)}\n")?
+            } else {
+                for h in hooks() { std.sys.Stdio.write_out("${h.id}  ${h.url}  ${std.text.join(h.events, ",")}\n")? }
+            },
             _ => fail Refused { why: "write: webhook add URL, webhook list, or webhook remove ID" },
         },
         .Deliver { event, hook } => deliver(event, hook)?,
         .Serve { listen, port, domain, tls_listen, tls_cert, tls_key, max_builds, boot_concurrency, log, log_json, cluster_listen, join, cluster_advertise, cluster_secret_file, role, bootstrap_expect, node_id, resp_listen, reap_after, node_cpus, node_memory_mb, public_ports } => {
             let told = ServeSettings {
-                domain: setting(domain, "MICROVM_DOMAIN"), tls_listen: setting(tls_listen, "MICROVM_TLS_LISTEN"),
-                tls_cert: setting(tls_cert, "MICROVM_TLS_CERT"), tls_key: setting(tls_key, "MICROVM_TLS_KEY"),
-                max_builds: count(setting(max_builds, "MICROVM_MAX_BUILDS"), "--max-builds")?,
-                boot_concurrency: count(setting(boot_concurrency, "MICROVM_BOOT_CONCURRENCY"), "--boot-concurrency")?,
-                log: setting(log, "MICROVM_LOG"), log_json: log_json || std.sys.Env.var("MICROVM_LOG_JSON") is .Some(_),
-                open_ports: public_ports || yes_or_no(std.sys.Env.var("MICROVM_PUBLIC_PORTS") ?? "", "MICROVM_PUBLIC_PORTS")?,
+                domain: setting(domain, "DOMAIN"), tls_listen: setting(tls_listen, "TLS_LISTEN"),
+                tls_cert: setting(tls_cert, "TLS_CERT"), tls_key: setting(tls_key, "TLS_KEY"),
+                max_builds: count(setting(max_builds, "MAX_BUILDS"), "--max-builds")?,
+                boot_concurrency: count(setting(boot_concurrency, "BOOT_CONCURRENCY"), "--boot-concurrency")?,
+                log: log_level(setting(log, "LOG")), log_json: log_json || yes_or_no(env_of("LOG_JSON") ?? "", "MICROVM_LOG_JSON")?,
+                open_ports: public_ports || yes_or_no(env_of("PUBLIC_PORTS") ?? "", "MICROVM_PUBLIC_PORTS")?,
             }
-            let listen = listen ?? std.sys.Env.var("MICROVM_LISTEN") ?? "127.0.0.1"
-            let given = std.sys.Env.var("MICROVM_PORT") ?? "3999"
+            // VMON_LISTEN names the port with the address.
+            let (address, its_port) = address_and_port(env_of("LISTEN") ?? "")
+            let listen = listen ?? if address.is_empty() { "127.0.0.1" } else { address.clone() }
+            let given = std.sys.Env.var("MICROVM_PORT") ?? if its_port.is_empty() { "3999" } else { its_port.clone() }
             let port = port ?? (std.num.parse_u64(given) ?? fail Refused { why: "MICROVM_PORT is a number" }).to_u16()
             let cluster = ClusterOptions {
-                listen: setting(cluster_listen, "MICROVM_CLUSTER_LISTEN"), join: setting(join, "MICROVM_CLUSTER_JOIN"),
-                advertise: setting(cluster_advertise, "MICROVM_CLUSTER_ADVERTISE"), secret_file: setting(cluster_secret_file, "MICROVM_CLUSTER_SECRET_FILE"),
-                role: setting(role, "MICROVM_CLUSTER_ROLE"), expect: setting(bootstrap_expect, "MICROVM_CLUSTER_EXPECT"),
-                id: setting(node_id, "MICROVM_CLUSTER_ID"), resp: setting(resp_listen, "MICROVM_CLUSTER_RESP"),
-                reap: setting(reap_after, "MICROVM_CLUSTER_REAP_AFTER"), cpus: setting(node_cpus, "MICROVM_CLUSTER_CPUS"),
-                memory: setting(node_memory_mb, "MICROVM_CLUSTER_MEMORY_MB"),
+                listen: setting(cluster_listen, "CLUSTER_LISTEN"), join: setting(join, "CLUSTER_JOIN"),
+                advertise: setting(cluster_advertise, "CLUSTER_ADVERTISE"), secret_file: setting(cluster_secret_file, "CLUSTER_SECRET_FILE"),
+                role: setting(role, "CLUSTER_ROLE"), expect: setting(bootstrap_expect, "CLUSTER_EXPECT"),
+                id: setting(node_id, "CLUSTER_ID"), resp: setting(resp_listen, "CLUSTER_RESP"),
+                reap: setting(reap_after, "CLUSTER_REAP_AFTER"), cpus: setting(node_cpus, "CLUSTER_CPUS"),
+                memory: setting(node_memory_mb, "CLUSTER_MEMORY_MB"),
             }
             serve(listen, port, told, cluster, me)?
         },
-        .Team { what, words, force, system, if_missing } => team_command(what, words, force, system, if_missing)?,
-        .User { what, words } => user_command(what, words)?,
+        .Team { what, words, force, system, if_missing, json } => team_command(what, words, force, system, if_missing, json)?,
+        .Admin { what, words, system, if_missing, force, make_default, name, password, team, max_sandboxes, max_builds, max_vcpus, max_memory_mb, max_disk_mb, max_hours, json } => admin_command(what, words, AdminFlags {
+            system, if_missing, force, make_default, json, name: name.clone(), password: password.clone(), team: team.clone(),
+            sandboxes: max_sandboxes, builds: max_builds, vcpus: max_vcpus, memory: max_memory_mb, disk: max_disk_mb, hours: max_hours,
+        })?,
+        .User { what, words, json } => user_command(what, words, json)?,
         .Kernel { from, sha256 } => fetch_kernel(from ?? "", sha256 ?? "")?,
-        .Key { admin } => std.sys.Stdio.write_out("${if admin { admin_key()? } else { server_key()? }}\n")?,
+        .Key { admin, json } => {
+            let key = if admin { admin_key()? } else { server_key()? }
+            std.sys.Stdio.write_out(if json { "${std.json.encode(ShownKey { key: key.clone() })}\n" } else { "$key\n" })?
+        },
         .List { json, tag, state, everywhere } => {
             if everywhere {
                 if !tag.is_empty() { fail Refused { why: "--tag is for this computer's own machines" } }
@@ -674,58 +732,69 @@ pub fn main() -> u8 needs { std.sys.Host } {
     }
 }
 
-priv fn team_command(what: str, words: Vec<str>, force: bool, system: bool, if_missing: bool) needs { Stay, Door } fails { Refused, std.sys.IoError } {
+@derive(std.Json)
+priv struct ShownKey { key: str }
+
+/// A webhook as the command line shows it: the secret only when it was made.
+@derive(std.Json)
+priv struct ShownHook { id: str, url: str, events: Vec<str>, @std.Json(omit_empty: true) signatureSecret: str = "" }
+
+priv fn team_command(what: str, words: Vec<str>, force: bool, system: bool, if_missing: bool, json: bool) needs { Stay, Door } fails { Refused, std.sys.IoError } {
     // As `vmon admin`, a team is named by its id or its name.
     let first = words.get(0u64) ?? ""
-    if what != "create" { for t in teams() { if t.name == first { first = t.id.clone() } } }
+    if what != "create" && what != "list" { first = team_meant(first)? }
     match what {
         "create" => {
             // `--system` and `--if-missing` as `vmon admin create-team` has them.
             let there: Option<Team> = .None
             for t in teams() { if t.name == first { there = .Some(t.clone()) } }
             if if_missing && there is .Some(t) {
-                std.sys.Stdio.write_out("${t.id}\n")?
+                std.sys.Stdio.write_out(if json { team_line(t.id, true) } else { "${t.id}\n" })?
                 std.sys.Stdio.eprintln("team $first already exists; left unchanged")
                 return
             }
             let most = words.get(1u64) ?? "0"
             let t = add_team(first, std.num.parse_u64(most) ?? fail Refused { why: "the most sandboxes is a number" })?
             if system { set_system(t.id, true)? }
-            std.sys.Stdio.write_out("${t.id}\n")?
+            std.sys.Stdio.write_out(if json { team_line(t.id, true) } else { "${t.id}\n" })?
         },
-        "list" => for t in teams() { std.sys.Stdio.write_out("${t.id}  ${t.name}${if t.blocked { "  blocked" } else { "" }}\n")? },
-        "block" => block_team(first, true)?,
-        "unblock" => block_team(first, false)?,
-        "set-system" => set_system(first, true)?,
-        "unset-system" => set_system(first, false)?,
-        "delete" => {
-            if !force {
-                let why = team_in_use(first)
-                if !why.is_empty() { fail Refused { why } }
-            }
-            remove_team(first)?
-        },
-        "limit" => limit_team(first, words[1..words.len()])?,
+        "list" => print_teams(json)?,
+        "block" => { block_team(first, true)?; std.sys.Stdio.write_out(team_line(first, json))? },
+        "unblock" => { block_team(first, false)?; std.sys.Stdio.write_out(team_line(first, json))? },
+        "set-system" => { set_system(first, true)?; std.sys.Stdio.write_out(team_line(first, json))? },
+        "unset-system" => { set_system(first, false)?; std.sys.Stdio.write_out(team_line(first, json))? },
+        "delete" => end_team(first, force)?,
+        "limit" => { limit_team(first, words[1..words.len()])?; std.sys.Stdio.write_out(team_line(first, json))? },
         "key" => {
             if team_of(first).id != first { fail Refused { why: "there is no team $first" } }
             enter(first)
             let (_, value) = add_key(words.get(1u64) ?? "", .None)?
-            std.sys.Stdio.write_out("$value\n")?
+            std.sys.Stdio.write_out(if json { "${std.json.encode(ShownKey { key: value.clone() })}\n" } else { "$value\n" })?
         },
         _ => fail Refused { why: "say create, list, block, unblock, limit, set-system, unset-system, key or delete" },
     }
 }
 
-priv fn user_command(what: str, words: Vec<str>) needs { Stay } fails { Refused, std.sys.IoError } {
+/// A user as the command line shows one: no password hash.
+@derive(std.Json)
+priv struct ShownUser { id: str, email: str, teams: Vec<str> }
+
+priv fn user_command(what: str, words: Vec<str>, json: bool) needs { Stay } fails { Refused, std.sys.IoError } {
     let email = words.get(0u64) ?? ""
     let asked = words.get(1u64) ?? "local"
     let team = if asked == "local" { "" } else { asked.clone() }
     if !team_ids().contains(team) { fail Refused { why: "there is no team $asked" } }
     match what {
-        "create" => add_user(email, std.sys.Env.var("MICROVM_PASSWORD") ?? "", team)?,
+        "create" => { let _ = add_user(email, env_of("PASSWORD") ?? "", .Some(team))? },
         "add" => add_member(email, team, false)?,
         "default" => add_member(email, team, true)?,
-        "list" => for u in users() { std.sys.Stdio.write_out("${u.email}\n")? },
+        "list" => if json {
+            let all: Vec<ShownUser> = []
+            for u in users() { all.push(ShownUser { id: u.id.clone(), email: u.email.clone(), teams: u.teams.clone() }) }
+            std.sys.Stdio.write_out("${std.json.encode(all)}\n")?
+        } else {
+            for u in users() { std.sys.Stdio.write_out("${u.email}\n")? }
+        },
         "delete" => remove_user(email)?,
         _ => fail Refused { why: "say create, add, default, list or delete" },
     }

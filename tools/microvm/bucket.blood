@@ -25,13 +25,13 @@ pub fn store_of(text: str) -> Store needs { std.sys.Env } fails { Refused } {
     if p.before.is_empty() { fail Refused { why: "$text names no bucket" } }
     let prefix = p.after.clone()
     if !prefix.is_empty() && !prefix.ends_with("/") { prefix = "$prefix/" }
-    let at = std.sys.Env.var("MICROVM_S3_ENDPOINT") ?? ""
+    let at = env_of("S3_ENDPOINT") ?? ""
     if at.is_empty() { at = if google { "https://storage.googleapis.com" } else { "https://s3.${aws_region()}.amazonaws.com" } }
     Store { at, bucket: p.before.clone(), prefix, google }
 }
 
 priv fn aws_region() -> str needs { std.sys.Env } {
-    let r = std.sys.Env.var("AWS_REGION") ?? ""
+    let r = env_of("S3_REGION") ?? std.sys.Env.var("AWS_REGION") ?? ""
     if r.is_empty() { "us-east-1" } else { r }
 }
 
@@ -75,6 +75,8 @@ priv fn metadata_said(method: str, url: str, headers: Vec<str>, work: str) -> st
 
 /// Who we are: keys in the environment, or what the cloud gives this machine.
 priv fn store_keys(st: Store, work: str) -> Keys needs { Stay } fails { Refused, std.sys.IoError } {
+    let theirs = env_of("S3_ACCESS_KEY") ?? ""
+    if !theirs.is_empty() { return Keys { id: theirs, secret: env_of("S3_SECRET_KEY") ?? "", session: env_of("S3_SESSION_TOKEN") ?? "" } }
     let id = std.sys.Env.var("AWS_ACCESS_KEY_ID") ?? ""
     if !id.is_empty() { return Keys { id, secret: std.sys.Env.var("AWS_SECRET_ACCESS_KEY") ?? "", session: std.sys.Env.var("AWS_SESSION_TOKEN") ?? "" } }
     if st.google {

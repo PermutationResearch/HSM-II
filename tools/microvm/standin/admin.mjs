@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, execSync, spawnSync } from "node:child_process";
 import { createHash, createHmac, generateKeyPairSync, randomBytes, verify } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import { promisify } from "node:util";
@@ -349,14 +349,14 @@ await step("a masked Host", async () => {
 });
 await step("teams and people, from the command line", async () => {
   const id = cli("team", "create", "beta");
-  assert.match(cli("team", "list"), new RegExp(`${id}  beta`));
+  assert.match(cli("team", "list"), new RegExp(`${id}\tbeta\tbeta\tsandboxes=100 builds=20 `));
   const key = { "X-API-KEY": cli("team", "key", id, "ci") };
   cli("team", "block", id);
   // A blocked team may look, and change nothing, as vibemon has it.
   assert.equal((await api("GET", "/sandboxes", key)).status, 200);
   const stopped = await api("POST", "/sandboxes", key, { templateID: "base" });
   assert.deepEqual([stopped.status, stopped.json.message], [403, "team is blocked"]);
-  assert.match(cli("team", "list"), /blocked/);
+  assert.match(cli("team", "list"), /BLOCKED/);
   cli("team", "unblock", id);
   assert.equal((await api("GET", "/sandboxes", key)).status, 200);
   cli("team", "limit", id, "vcpus=1", "hours=1");
@@ -668,6 +668,67 @@ await step(
   },
   180_000,
 );
+await step("teams and people as vmon admin names and prints them", async () => {
+  const said = cli("admin", "create-team", "My Team!", "--max-vcpus", "2");
+  const id = said.match(/^team {4}My Team! \((\w+)\)\nslug {4}my-team\napi key e2b_/)[1];
+  const again = cli("admin", "create-team", "my team", "--if-missing");
+  assert.equal(again, `team    My Team! (${id})\nslug    my-team`);
+  const line = `${id}\tmy-team\tMy Team!\tsandboxes=100 builds=20 vcpus=2 memory_mb=8192 disk_mb=20480 hours=24`;
+  assert.ok(cli("admin", "list-teams").split("\n").includes(line));
+  const set = cli("admin", "set-limits", "my-team", "--max-length-hours", "3");
+  assert.equal(set, line.replace("hours=24", "hours=3"));
+  assert.match(cli("admin", "block", "my-team"), /\tBLOCKED$/);
+  assert.match(cli("admin", "unblock", id), /hours=3$/);
+  assert.match(cli("admin", "set-system", "my-team"), /\tSYSTEM$/);
+  cli("admin", "unset-system", "my-team");
+  const key = cli("admin", "create-api-key", "my-team", "--name", "second");
+  assert.equal((await api("GET", "/sandboxes", { "X-API-KEY": key })).status, 200);
+  const user = cli("admin", "create-user", "c@example.test", "--password", "long-enough-here");
+  assert.match(user, /^user c@example\.test \(\w+\)$/);
+  cli("admin", "add-member", "c@example.test", "my-team", "--default");
+  assert.equal(
+    cli("admin", "delete-team", "my-team"),
+    `deleted team my-team (${id})\nkilled sandboxes=0 cancelled builds=0\n` +
+      "removed templates=0 volumes=0 secrets=0 webhooks=0 api keys=2",
+  );
+  cli("user", "delete", "c@example.test");
+});
+await step("--json on the commands that print data", () => {
+  const json = (...words) => JSON.parse(cli(...words, "--json"));
+  const made = json("admin", "create-team", "printed");
+  assert.equal(made.slug, "printed");
+  assert.match(made.apiKey, /^e2b_/);
+  const row = json("team", "list").find((t) => t.id === made.id);
+  assert.deepEqual([row.vcpus, row.memory_mb, row.builds, row.blocked], [8, 8192, 20, false]);
+  assert.equal(json("admin", "block", "printed").blocked, true);
+  assert.equal(json("admin", "list-teams").length, json("team", "list").length);
+  assert.match(json("team", "key", made.id, "k").key, /^e2b_/);
+  assert.match(json("admin", "create-api-key", "printed").apiKey, /^e2b_/);
+  const user = json("admin", "create-user", "j@example.test", "--password", "long-enough-here");
+  const listed = json("user", "list").find((u) => u.id === user.id);
+  assert.deepEqual(Object.keys(listed).sort(), ["email", "id", "teams"]);
+  assert.match(json("key").key, /./);
+  cli("volume", "create", "printed-volume");
+  assert.ok(json("volume", "list").includes("printed-volume"));
+  cli("volume", "remove", "printed-volume");
+  const hook = json("webhook", "add", "https://example.test/hook");
+  assert.match(hook.signatureSecret, /./);
+  assert.equal(json("webhook", "list").find((h) => h.id === hook.id).signatureSecret, undefined);
+  cli("webhook", "remove", hook.id);
+  cli("user", "delete", "j@example.test");
+  assert.equal(json("admin", "delete-team", "printed").apiKeys, 3);
+});
+await step("VMON_ settings are read where MICROVM_ ones are not set", () => {
+  const asRoot = (...words) =>
+    execFileSync("sudo", ["env", ...words], { encoding: "utf8", timeout: 25_000 }).trim();
+  const home = `MICROVM_HOME=${process.env.MICROVM_HOME}`;
+  const password = "VMON_ADMIN_PASSWORD=long-enough-here";
+  asRoot(home, password, process.env.MICROVM_BIN, "user", "create", "v@example.test");
+  cli("user", "delete", "v@example.test");
+  const env = { PATH: process.env.PATH, VMON_HOME: "/tmp/mv-vmon-home" };
+  execFileSync(process.env.MICROVM_BIN, ["volume", "create", "from-vmon-home"], { env });
+  assert.deepEqual(readdirSync("/tmp/mv-vmon-home/volumes"), ["from-vmon-home"]);
+});
 await step("deleting a team ends what it had", async () => {
   const id = cli("team", "create", "gone");
   const key = { "X-API-KEY": cli("team", "key", id, "ci") };
@@ -1471,6 +1532,45 @@ const ends = async (at) => {
   }
 };
 
+await step("build steps through the API run as vibemon runs them", async () => {
+  const run = (command, as = "") => ({ type: "RUN", args: as ? [command, as] : [command] });
+  const hash = "cd".repeat(32);
+  const steps = [
+    { type: "ENV", args: ["A", "x"] },
+    // A value is filled in from what was set before its step, not beside it.
+    { type: "ENV", args: ["B", "$A-y", "D", "<$B>"] },
+    { type: "ARG", args: ["C", ""] },
+    run('test "$B" = x-y && test "$D" = "<>" && test -z "$C" && test "$(id -un)" = root'),
+    run('test "$(id -un)" = nobody', "nobody"),
+    // The user of one step does not stay for the next.
+    run('test "$(id -un)" = root'),
+    { type: "USER", args: ["stepper", "true"] },
+    run('test "$(id -un)" = stepper && sudo -n true'),
+    // Without a WORKDIR, a command and a file are in the home of the user.
+    run('test "$PWD" = /home/stepper'),
+    { type: "COPY", args: ["sub/*.sh", "bin/", "", "0750"], filesHash: hash },
+    run('test "$(stat -c %U:%a bin/go.sh)" = stepper:750'),
+  ];
+  execSync("mkdir -p /tmp/copied/sub && echo true >/tmp/copied/sub/go.sh");
+  const tar = execSync("tar -czf - -C /tmp/copied sub");
+  await api("POST", "/v3/templates", user, { name: "stepped" });
+  const upload = await api("GET", `/templates/stepped/files/${hash}`, user);
+  await fetch(upload.json.url, { method: "PUT", body: tar });
+  const done = await ends(await build("stepped", steps));
+  assert.equal(done.status, "ready", JSON.stringify(done));
+  await api("DELETE", "/templates/stepped");
+  for (const [step, message] of [
+    [{ type: "FETCH", args: ["x"] }, /command type FETCH is not implemented/],
+    [{ type: "ENV", args: ["A"] }, /invalid step 1 \(ENV\): expected key\/value pairs/],
+  ]) {
+    const { json } = await api("POST", "/v3/templates", user, { name: "stepped" });
+    const at = `/v2/templates/stepped/builds/${json.buildID}`;
+    const r = await api("POST", at, user, { fromImage: "base", steps: [step] });
+    assert.equal(r.status, 400, r.text);
+    assert.match(r.json.message, message);
+    await api("DELETE", "/templates/stepped");
+  }
+});
 await step("a service is waited for as vibemon waits for it", async () => {
   const served = async (name, startCmd, readyCmd) =>
     ends(await build(name, [], { startCmd, readyCmd }));
@@ -1621,9 +1721,11 @@ await step("private registries: a password, Amazon, Google, and a mirror", async
   const seen = [];
   const sha = (b) => "sha256:" + createHash("sha256").update(b).digest("hex");
   const config = Buffer.from("{}");
-  const manifest = Buffer.from(
+  const plain = Buffer.from(
     JSON.stringify({ config: { digest: sha(config), size: config.length }, layers: [] }),
   );
+  let manifest = plain;
+  let full = false;
   const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   let login = "";
   const registry = createServer((q, a) => {
@@ -1631,6 +1733,7 @@ await step("private registries: a password, Amazon, Google, and a mirror", async
     q.on("data", (d) => (body += d));
     q.on("end", () => {
       seen.push({ url: q.url, headers: q.headers, body });
+      if (full) return a.writeHead(429, { "Retry-After": "3600" }).end("too many");
       if (q.url === "/ecr") {
         const token = Buffer.from("AWS:from-ecr").toString("base64");
         return a.end(JSON.stringify({ authorizationData: [{ authorizationToken: token }] }));
@@ -1719,6 +1822,22 @@ await step("private registries: a password, Amazon, Google, and a mirror", async
     ),
   );
   assert.equal(JSON.parse(Buffer.from(jwt[1], "base64url")).iss, "builder@project.test");
+
+  // A layer of a kind that cannot be unpacked, and a registry that is full.
+  login = "";
+  manifest = Buffer.from(
+    JSON.stringify({
+      config: { digest: sha(config), size: config.length },
+      layers: [{ mediaType: "application/x-nonsense", digest: sha(config), size: 2 }],
+    }),
+  );
+  assert.match(await pulls(image), /unsupported layer media type application\/x-nonsense/);
+  full = true;
+  assert.match(await pulls(image), /registry rate limit exceeded \(HTTP 429\).*too many/);
+  full = false;
+  manifest = Buffer.concat([plain, Buffer.alloc(5 * 1024 * 1024, " ")]);
+  assert.match(await pulls(image), /manifest larger than 4 MiB/);
+  manifest = plain;
 
   // Docker Hub's images are asked of the mirror first.
   login = "";
@@ -2339,6 +2458,24 @@ await step("a snapshot of the disk alone is an image", async () => {
   assert.equal((await api("GET", "/snapshots?name=no%20such.name")).status, 400);
   const unnamed = await api("POST", `${path}/snapshots`, user, {});
   assert.deepEqual(unnamed.json.names, []);
+  // Newest first; a name in use takes the new snapshot and comes to the front.
+  const full = async (name) => {
+    const made = await api("POST", `${path}/snapshots`, user, name ? { name } : {});
+    assert.equal(made.status, 201, made.text);
+    return made.json.snapshotID;
+  };
+  await from.commands.run("echo one >/tmp/mark");
+  await full("kept");
+  const later = await full();
+  assert.deepEqual((await listed(`sandboxID=${from.sandboxId}`)).slice(0, 2), [later, "kept"]);
+  await from.commands.run("echo two >/tmp/mark");
+  await full("kept");
+  assert.deepEqual((await listed(`sandboxID=${from.sandboxId}`)).slice(0, 2), ["kept", later]);
+  const again = await Sandbox.create("kept", { timeoutMs: 60_000 });
+  assert.equal((await again.commands.run("cat /tmp/mark")).stdout, "two\n");
+  await again.kill();
+  cli("forget", "kept");
+  cli("forget", later);
   assert.deepEqual(
     (await listed(`sandboxID=${from.sandboxId}`)).sort(),
     ["disk-only", unnamed.json.snapshotID].sort(),
