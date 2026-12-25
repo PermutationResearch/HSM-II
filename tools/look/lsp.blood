@@ -184,17 +184,32 @@ priv fn pos_in(v: view std.json.Value, key: str) -> (u64, u64) {
     (line, at)
 }
 
-/// Where the word under the cursor is defined: a file and a place in it.
-pub fn Lsp.definition(mut l: Lsp, e: Ed) -> Option<(str, u64, u64)> {
-    l.tell(e.text())
-    let r = l.ask("textDocument/definition", "{${l.place(e)}}") ?? return .None
-    let first = if r.is_array() { match r.at_view(0) { .Some(f) => f.to_owned(), .None => return .None } } else { r.clone() }
-    let uri = str_at(first, "uri")
+/// The place a location, or a link to one, points at.
+priv fn location(v: view std.json.Value) -> Option<(str, u64, u64)> {
+    let uri = str_at(v, "uri")
     let range_key = if uri.is_empty() { "targetSelectionRange" } else { "range" }
-    if uri.is_empty() { uri = str_at(first, "targetUri") }
-    let .Some(range) = first.get_view(range_key) else { return .None }
+    if uri.is_empty() { uri = str_at(v, "targetUri") }
+    let .Some(range) = v.get_view(range_key) else { return .None }
     let (row, unit) = pos_in(range, "start")
     .Some((path_of(uri), row, unit))
+}
+
+/// The places the server gives for the word under the cursor: its
+/// `definition`, `typeDefinition` or `references`.
+pub fn Lsp.places(mut l: Lsp, e: Ed, what: str) -> Vec<(str, u64, u64)> {
+    l.tell(e.text())
+    let out: Vec<(str, u64, u64)> = []
+    let context = if what == "references" { ",\"context\":{\"includeDeclaration\":true}" } else { "" }
+    let .Some(r) = l.ask("textDocument/$what", "{${l.place(e)}$context}") else { return out }
+    if !r.is_array() {
+        if location(r) is .Some(at) { out.push(at) }
+        return out
+    }
+    for i in 0..std.num.min(r.len(), 200) {
+        let .Some(one) = r.at_view(i) else { continue }
+        if location(one) is .Some(at) { out.push(at) }
+    }
+    out
 }
 
 priv fn changes_of(edit: view std.json.Value, mut out: Vec<Change>) needs { Disk } {

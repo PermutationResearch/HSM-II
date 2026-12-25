@@ -184,24 +184,36 @@ pub fn more_keys(mut s: State, mut here: Here, c: str) -> bool needs { All } {
             let got = try outline(path)
             match got { .Ok(rows) => shown_as(mut s, "Keys of $path", rows.clone()), .Err(e) => s.said = e.why.clone() }
         },
-        "w" if place is .Records(_) => if chosen is .At { line, .. } {
-            let .Records(path) = place else { return true }
-            ask(mut s, "jq change, like .name = \"x\"", "record", "$line $path")
+        "w" if place is .Records(_) || place is .Picked { .. } => match chosen {
+            .At { path, line } => ask(mut s, "jq change, like .name = \"x\"", "record", "$line $path"),
+            .Field { path, line, at } => ask(mut s, "New value", "field", "$line\t$at\t$path"),
+            _ => {},
         },
         "w" if place is .Table { .. } => { let .Table { db, name } = place else { return true }; ask(mut s, "ROWID column=value", "cell", "$db\t$name") },
         "p" if place is .Table { .. } || (place is .Nowhere && s.pages[last].text) => shown_as(mut s, "Plot", plot(s.pages[last].rows.view_of())),
         "d" if place is .Item { kind: "pr", .. } => {
             let .Item { id, .. } = place else { return true }
             let got = try pr_diff(here.root, id)
-            match got { .Ok(rows) => s.pages.push(Page { place: .PrDiff(id.clone()), title: "Pull request $id", rows: rows.clone() }), .Err(e) => s.said = e.why.clone() }
+            match got {
+                .Ok(rows) => {
+                    let page = Page { place: .PrDiff(id.clone()), title: "Pull request $id", rows: rows.clone() }
+                    with_notes(here.root, mut page)
+                    s.pages.push(move page)
+                },
+                .Err(e) => s.said = e.why.clone(),
+            }
         },
-        "C" if place is .File(_) || place is .Range { .. } || place is .Diff { .. } || place is .PrDiff(_) => {
-            let path = match place { .File(p) => p.clone(), .Diff { path, .. } | .Range { path, .. } => std.path.join(here.root, path), .PrDiff(id) => "pull request $id", _ => "" }
-            ask(mut s, "Comment for the review", "comment-kept", path)
+        "C" if place is .File(_) || place is .Range { .. } || place is .Diff { .. } || place is .PrDiff(_) || place is .Commit(_) => ask(mut s, "Comment for the review", "comment-kept", ""),
+        "C" if place is .Changes || place is .Review(_) => match chosen {
+            .Diff { path, .. } | .Range { path, .. } => ask(mut s, "Comment on the whole of $path", "comment-kept", path),
+            _ => {},
         },
-        "A" if !s.review.is_empty() => {
-            let got = try hand_over("Review comments:\n\n${std.text.join(s.review, "\n")}")
-            match got { .Ok(said) => { s.review = []; s.said = said.clone() }, .Err(e) => s.said = e.why.clone() }
+        "O" => s.pages.push(Page { place: .Notes, title: "Review comments", rows: noted(here.root) }),
+        "w" if place is .Notes => if chosen is .Note { at, .. } { ask(mut s, "Comment", "comment-edit", "$at") },
+        "d" if place is .Notes => if chosen is .Note { at, .. } { confirm(mut s, "Delete this comment", "comment-drop", "$at") },
+        "A" => if !has_notes(here.root) { s.said = "No comments to send" } else {
+            let got = try hand_over(review_message(here.root))
+            match got { .Ok(said) => { drop_notes(here.root); reread(mut s, here); s.said = said.clone() }, .Err(e) => s.said = e.why.clone() }
         },
         "S" if place is .Changes => ask(mut s, "Stage which changes", "stage-described", ""),
         "G" if place is .Changes => s.pages.push(Page { place: .Settings, title: "Git settings of ${here.root}", rows: git_settings(here.root) }),
@@ -222,6 +234,14 @@ pub fn more_answered(mut s: State, here: Here, then: str, about: str, words: str
                 match got { .Ok(bytes) => { change(mut s, here, .Write { path: path.clone(), bytes: bytes.clone() }); reread(mut s, here) }, .Err(e) => s.said = e.why.clone() }
             }
         },
+        "field" => {
+            let part = std.text.splitn(about, "\t", 3)
+            let line: Option<u64> = try std.num.parse_u64(part[0u64].clone())
+            if line is .Some(n) && part.len() == 3u64 {
+                let got = try updated_record(part[2u64], n, set_field(part[1u64], words))
+                match got { .Ok(bytes) => { change(mut s, here, .Write { path: part[2u64].clone(), bytes: bytes.clone() }); reread(mut s, here) }, .Err(e) => s.said = e.why.clone() }
+            }
+        },
         "cell" => {
             let tab = std.text.find(about, "\t") ?? about.len()
             let db: str = about[0u64..tab].clone()
@@ -232,9 +252,11 @@ pub fn more_answered(mut s: State, here: Here, then: str, about: str, words: str
                 .Err(e) => s.said = e.why.clone(),
             }
         },
-        "comment-kept" => {
-            s.review.push(quoted_lines(s, about, words))
-            s.said = "Comment ${s.review.len()} kept; A sends them"
+        "comment-kept" => if !words.trim().is_empty() { keep_note(mut s, here.root, about, words) },
+        "comment-edit" | "comment-drop" => {
+            let at: Option<u64> = try std.num.parse_u64(about.clone())
+            let kept = if then == "comment-drop" { "" } else { words.trim().clone() }
+            if at is .Some(i) && (then == "comment-drop" || !kept.is_empty()) && change_note(here.root, i, kept) { reread(mut s, here) }
         },
         "stage-described" => {
             let got = try staged_by(here.root, words)

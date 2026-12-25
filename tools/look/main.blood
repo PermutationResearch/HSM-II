@@ -9,7 +9,7 @@ Usage:
   look changes [FOLDER]   what has changed in its Git repository: read, stage, commit
   look find [FOLDER]      open a file by its name
   look processes          what runs on this machine, the busiest first
-  look board FILE         a Markdown task list as cards
+  look board [FILE]       a Markdown task list as cards; TODO.md of the project
   look db FILE            an SQLite database
   look preview FILE       a picture, PDF, video or sound (`look FILE` does this too)
   look notebook FILE      a Jupyter notebook: run cells in a kernel, edit, add
@@ -37,8 +37,10 @@ priv struct Here {
     hidden: bool = false,
     /// A file that is chosen is typed into the pane that asked, not opened.
     pick: bool = false,
-    /// Files by name (0), newest first (1) or largest first (2).
+    /// Files by name (0), date modified (1), size (2), hand (3) or date created (4).
     sort: u64 = 0,
+    /// The order is turned around.
+    back: bool = false,
     /// The letters a folder's list is narrowed to, and which folder's.
     only: str = "",
     only_in: str = "",
@@ -52,6 +54,12 @@ priv struct Here {
 }
 
 priv fn page_of(place: Place, here: Here) -> Page needs { Disk } fails { Failed } {
+    let p = built(place, here)?
+    with_notes(here.root, mut p)
+    move p
+}
+
+priv fn built(place: Place, here: Here) -> Page needs { Disk } fails { Failed } {
     match place {
         .Settings => Page { place: place.clone(), title: "Git settings of ${here.root}", rows: git_settings(here.root) },
         .Setting(_) => fail Failed { why: "nothing to open there" },
@@ -61,8 +69,13 @@ priv fn page_of(place: Place, here: Here) -> Page needs { Disk } fails { Failed 
         .Choose => Page { place: place.clone(), title: "New block", rows: choices() },
         .Choice(_) => fail Failed { why: "nothing to open there" },
         .Card { .. } => Page { place: .Nowhere, title: "", rows: [] },
-        .Cards(kind) => Page { place: place.clone(), title: if kind == "waiting" { "Waiting for you" } else if kind == "parked" { "Parked panes" } else if kind == "agents" { "Agent jobs" } else { "All panes" }, rows: cards(kind)? },
-        .Folder(dir) => Page { place: place.clone(), title: "$dir${if here.pinned { "  · pinned" } else { "" }}${if !here.only.is_empty() && here.only_in == dir { "  · only “${here.only}”" } else { "" }}${if here.sort == 1 { "  · newest first" } else if here.sort == 2 { "  · largest first" } else if here.sort == 3 { "  · your order" } else { "" }}", rows: narrowed(listed(dir, here.hidden, here.sort)?, here, dir) },
+        .Cards(kind) => {
+            let rows = cards(kind)?
+            // The first head is not a card.
+            let at: u64 = if kind == "parked" && rows.len() > 1u64 { 1u64 } else { 0u64 }
+            Page { place: place.clone(), title: if kind == "waiting" { "Waiting for you" } else if kind == "parked" { "Parked panes" } else if kind == "agents" { "Agent jobs" } else { "All panes" }, rows: move rows, at }
+        },
+        .Folder(dir) => Page { place: place.clone(), title: "$dir${if here.pinned { "  · pinned" } else { "" }}${if !here.only.is_empty() && here.only_in == dir { "  · only “${here.only}”" } else { "" }}${sorted_as(here.sort, here.back)}", rows: narrowed(listed(dir, here.hidden, here.sort, here.back)?, here, dir) },
         .File(path) => if path.ends_with(".jsonl") || path.ends_with(".ndjson") {
             Page { place: .Records(path.clone()), title: path.clone(), rows: records(path)? }
         } else { Page { place: place.clone(), title: path.clone(), rows: file(path)?, text: true } },
@@ -73,11 +86,17 @@ priv fn page_of(place: Place, here: Here) -> Page needs { Disk } fails { Failed 
         .Range { base, path } => Page { place: place.clone(), title: "$path · since the branch left", rows: since(here.root, base, path)?, text: true },
         .Hub(kind) => Page { place: place.clone(), title: "${std.path.file_name(here.root) ?? here.root} · GitHub $kind", rows: hub(here.root, kind)? },
         .Item { kind, id } => Page { place: place.clone(), title: "$kind #$id", rows: item(here.root, kind, id)?, text: true },
+        .Actions { kind, id } => Page { place: place.clone(), title: "$kind #$id · actions", rows: actions(kind, id) },
+        .Do { .. } => fail Failed { why: "↩ does it" },
+        .Notes => Page { place: .Notes, title: "Review comments", rows: noted(here.root) },
+        .Note { file: named, line, .. } => Page { place: .File(named.clone()), title: named.clone(), rows: file(named)?, text: true, top: if line > 0 { line - 1 } else { 0 } },
         .Processes => Page { place: .Processes, title: "Processes, the busiest first", rows: processes()? },
         .Board(path) => Page { place: place.clone(), title: path.clone(), rows: board(path)? },
         .Db(db) => Page { place: place.clone(), title: db.clone(), rows: tables(db)? },
         .Table { db, name } => Page { place: place.clone(), title: "$name · first 500 rows", rows: with_rowids(db, name)?, text: true },
         .Records(path) => Page { place: place.clone(), title: path.clone(), rows: records(path)? },
+        .Picked { path, query } => Page { place: place.clone(), title: "$path · $query", rows: filtered(path, query)? },
+        .Field { .. } => fail Failed { why: "w changes it, ↩ shows its record" },
         .Proc(_) => fail Failed { why: "nothing to open there" },
         .Changes => Page { place: .Changes, title: standing(here.root), rows: changes(here.root)?, at: 1 },
         // A new file is only read; the lines of a change are chosen one by one.
@@ -103,6 +122,16 @@ priv fn page_of(place: Place, here: Here) -> Page needs { Disk } fails { Failed 
     }
 }
 
+priv fn sorted_as(sort: u64, back: bool) -> str {
+    match sort {
+        1 => if back { "  · oldest first" } else { "  · newest first" },
+        2 => if back { "  · smallest first" } else { "  · largest first" },
+        3 => "  · your order",
+        4 => if back { "  · first created first" } else { "  · last created first" },
+        _ => if back { "  · names Z to A" } else { "" },
+    }
+}
+
 priv fn base_name(full: str) -> str {
     for p in ["refs/heads/", "refs/remotes/", "refs/tags/"] { if full.starts_with(p) { return full[p.len()..full.len()].clone() } }
     full.clone()
@@ -114,10 +143,18 @@ priv fn go(mut s: State, place: Place, here: Here) needs { Disk } {
     match got { .Ok(p) => { s.pages.push(p.clone()); s.move_by(0) }, .Err(e) => s.said = e.why.clone() }
 }
 
+/// The file and line a row of records stands for.
+priv fn record_of(s: State, place: Place) -> Option<(str, u64)> {
+    match s.pages[s.pages.len() - 1].place {
+        .Records(_) | .Picked { .. } => match place { .At { path, line } | .Field { path, line, .. } => .Some((path.clone(), line)), _ => .None },
+        _ => .None,
+    }
+}
+
 /// Reads the shown page again, if it lists things that change.
 priv fn again(mut s: State, here: Here) needs { Disk } {
     let place = s.pages[s.pages.len() - 1].place.clone()
-    if place is .Changes || place is .Folder(_) || place is .Branches || place is .Processes || place is .Board(_) || place is .Review(_) || place is .Cards(_) || place is .Notebook(_) || place is .Remote { .. } || place is .Settings || place is .Prefs || place is .Assistant || (place is .Diff { .. } && !s.pages[s.pages.len() - 1].text) {
+    if place is .Changes || place is .Folder(_) || place is .Branches || place is .Processes || place is .Board(_) || place is .Review(_) || place is .Notes || place is .Cards(_) || place is .Notebook(_) || place is .Remote { .. } || place is .Settings || place is .Prefs || place is .Assistant || (place is .Diff { .. } && !s.pages[s.pages.len() - 1].text) {
         let got = try page_of(place, here)
         if got is .Ok(p) {
             s.pages[s.pages.len() - 1].title = p.title.clone()
@@ -306,11 +343,15 @@ priv fn run(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, tty: std.os.
     let glimpse: bool = std.sys.Env.var("LOOK_GLIMPSE") is .Some(_)
     let fetch_every = (std.num.parse_u64(std.sys.Env.var("LOOK_AUTO_FETCH") ?? "") ?? 0).to_i64()
     let fetched_at: i64 = 0
+    let told = ""
     while true {
         let now = draw(s)
         if now != shown { std.sys.Stdio.write_out(now)?; shown = now }
         if fetch_every > 0 && !here.root.is_empty() && std.sys.Clock.wall().ns - fetched_at > fetch_every * 1_000_000_000 {
-            keep_current(here.root)
+            // News of a branch gone apart is told once.
+            let news = keep_current(here.root)
+            if !news.is_empty() && news != told { s.said = news.clone() }
+            told = news.clone()
             fetched_at = std.sys.Clock.wall().ns
             again(mut s, here)
         }
@@ -396,7 +437,12 @@ priv fn run(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, tty: std.os.
                 .End => s.move_by(1_000_000_000),
                 // A glimpse is left the way it was opened: Esc at its first page.
                 .Back => { if glimpse && s.pages.len() == 1 { return }; back(mut s, here) },
-                .Rub => back(mut s, here),
+                // On a parked card it closes that pane, as Tern's does.
+                .Rub => if s.chosen() is .Some(r) && r.place is .Card { kind: "parked", pane } {
+                    confirm(mut s, "Close $pane and end its program", "close-parked", pane)
+                } else {
+                    back(mut s, here)
+                },
                 .Enter => if s.chosen() is .Some(r) {
                     if r.place is .Choice(_) {
                         let went = try choose(match r.place { .Choice(c) => c.clone(), _ => "" })
@@ -426,8 +472,10 @@ priv fn run(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, tty: std.os.
                             .Err(e) => s.said = e.why.clone(),
                         }
                         again(mut s, here)
-                    } else if r.place is .At { line, .. } && s.pages[s.pages.len() - 1].place is .Records(_) {
-                        let path = match s.pages[s.pages.len() - 1].place { .Records(p) => p.clone(), _ => "" }
+                    } else if r.place is .Do { kind, id, what } {
+                        chosen_action(mut s, here, kind, id, what)
+                    } else if record_of(s, r.place) is .Some(found) {
+                        let (path, line) = found
                         let got = try queried(path, ".", line)
                         match got { .Ok(rows) => s.pages.push(Page { place: .Nowhere, title: "$path:$line", rows: rows.clone(), text: true }), .Err(e) => s.said = e.why.clone() }
                     } else if s.pages[s.pages.len() - 1].place is .Board(_) {
@@ -668,23 +716,37 @@ priv fn start(all: [str]) -> u8 needs { All } fails { Failed, std.sys.IoError } 
     }
     let mode = if all.len() > 0 && (all[0] == "changes" || all[0] == "find" || all[0] == "processes" || all[0] == "board" || all[0] == "db" || all[0] == "pick" || all[0] == "cards" || all[0] == "settings" || all[0] == "choose") { all[0].clone() } else { "" }
     let rest = if mode.is_empty() { 0 } else { 1 }
-    if all.len() > rest + 1 || ((mode == "board" || mode == "db" || mode == "cards") && all.len() != 2) { std.sys.Stdio.write_out(HELP)?; return 2u8 }
+    if all.len() > rest + 1 || ((mode == "db" || mode == "cards") && all.len() != 2) { std.sys.Stdio.write_out(HELP)?; return 2u8 }
     let asked = if all.len() > rest { all[rest].clone() } else { "." }
     // `FILE:LINE`, as compilers write it, opens the file there.
     let (name, line) = if mode.is_empty() && !(std.sys.Fs.exists(asked) ?? true) { at_line(asked) } else { (asked.clone(), 0u64) }
-    let path = std.sys.Fs.resolve(name)?
+    // A board that is not named is the project's task list, there or not yet.
+    let path = if mode == "board" && all.len() == 1 {
+        let here = std.sys.Fs.resolve(".")?
+        let got = try root_of(here)
+        let root: str = match got { .Ok(r) => r.clone(), .Err(_) => here.clone() }
+        let listed = std.path.join(root, "todo.md")
+        if std.sys.Fs.exists(listed) ?? false { listed } else { std.path.join(root, "TODO.md") }
+    } else {
+        std.sys.Fs.resolve(name)?
+    }
     let here = Here { follows: all.is_empty() && std.sys.Env.var("HSM_BTERM") is .Some(_) }
     let place = match mode {
         "changes" => { here.root = root_of(path)?; Place.Changes },
-        "find" => { here.root = path.clone(); Place.Folder(path) },
-        "pick" => { here.root = path.clone(); here.pick = true; Place.Folder(path) },
+        "find" => { here.root = path.clone(); Place.Folder(path.clone()) },
+        "pick" => { here.root = path.clone(); here.pick = true; Place.Folder(path.clone()) },
         "processes" => Place.Processes,
         "cards" => Place.Cards(asked.clone()),
         "settings" => Place.Prefs,
         "choose" => Place.Choose,
-        "board" => Place.Board(path),
-        "db" => Place.Db(path),
-        _ => if is_folder(path) { Place.Folder(path) } else if line > 0 { Place.At { path, line } } else { Place.File(path) },
+        "board" => Place.Board(path.clone()),
+        "db" => Place.Db(path.clone()),
+        _ => if is_folder(path) { Place.Folder(path.clone()) } else if line > 0 { Place.At { path: path.clone(), line } } else { Place.File(path.clone()) },
+    }
+    // A file opened by name has its repository, for what is kept there.
+    if place is .File(_) || place is .At { .. } {
+        let got = try root_of(std.path.parent(path) ?? "/")
+        if got is .Ok(r) { here.root = r.clone() }
     }
     let first = page_of(place, here)?
     show(first, mut here, mode == "find" || mode == "pick")?

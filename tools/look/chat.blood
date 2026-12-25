@@ -9,6 +9,8 @@ priv struct Diff { path: str, old: str, new: str }
 priv struct Block {
     kind: str, id: str = "", title: str = "", text: str = "", status: str = "",
     diffs: Vec<Diff> = [], open: bool = true,
+    /// When it began and when it last grew, in nanoseconds.
+    began: i64 = 0, grew: i64 = 0,
 }
 
 pub struct Talk {
@@ -34,6 +36,10 @@ pub struct Talk {
     priv size: u64 = 0
     priv cost: str = ""
     priv told: str = ""
+    /// Tool calls and thoughts stand under one head, one line each.
+    priv fold_work: bool = false
+    /// Thoughts are shown in full as they come.
+    priv full_thoughts: bool = false
 }
 
 /// The agents that are known by name; ~/.config/look/agents adds and replaces.
@@ -121,13 +127,14 @@ priv fn content_of(v: view std.json.Value, mut text: str, mut diffs: Vec<Diff>) 
 }
 
 /// Adds words to the last block of this kind, or starts one.
-priv fn Talk.say(mut t: Talk, kind: str, words: str) {
+priv fn Talk.say(mut t: Talk, kind: str, words: str) needs { std.sys.Clock } {
     let n = t.blocks.len()
-    if n > 0 && t.blocks[n - 1].kind == kind && t.blocks[n - 1].id.is_empty() { t.blocks[n - 1].text.push(words); return }
-    t.blocks.push(Block { kind: kind.clone(), text: words.clone(), open: kind != "think" })
+    let now = std.sys.Clock.wall().ns
+    if n > 0 && t.blocks[n - 1].kind == kind && t.blocks[n - 1].id.is_empty() { t.blocks[n - 1].text.push(words); t.blocks[n - 1].grew = now; return }
+    t.blocks.push(Block { kind: kind.clone(), text: words.clone(), open: kind != "think" || t.full_thoughts, began: now, grew: now })
 }
 
-priv fn Talk.update(mut t: Talk, u: view std.json.Value) {
+priv fn Talk.update(mut t: Talk, u: view std.json.Value) needs { std.sys.Clock } {
     let kind = text_in(u, "sessionUpdate")
     let text: str = ""
     let diffs: Vec<Diff> = []
@@ -139,12 +146,13 @@ priv fn Talk.update(mut t: Talk, u: view std.json.Value) {
         "tool_call" => {
             let title = text_in(u, "title")
             let sub = title.starts_with("crew") || title.starts_with("task") || title.starts_with("Task")
-            t.blocks.push(Block { kind: if sub { "subagent" } else { "tool" }, id: text_in(u, "toolCallId"), title, text, status: text_in(u, "status"), diffs, open: sub })
+            t.blocks.push(Block { kind: if sub { "subagent" } else { "tool" }, id: text_in(u, "toolCallId"), title, text, status: text_in(u, "status"), diffs, open: sub, began: std.sys.Clock.wall().ns, grew: std.sys.Clock.wall().ns })
         },
         "tool_call_update" => {
             let id = text_in(u, "toolCallId")
             for i in 0..t.blocks.len() {
                 if t.blocks[i].id != id { continue }
+                t.blocks[i].grew = std.sys.Clock.wall().ns
                 let status = text_in(u, "status")
                 if !status.is_empty() { t.blocks[i].status = status }
                 if !text.is_empty() { if !t.blocks[i].text.is_empty() { t.blocks[i].text.push("\n") }; t.blocks[i].text.push(text) }
@@ -352,6 +360,24 @@ priv fn wrapped(text: str, width: u64, mut out: Vec<(u64, str)>, block: u64) {
 }
 
 /// The lines of the chat, each with the block it belongs to.
+/// Whether a block is a thought or a tool's run of the agent, not a note of ours.
+priv fn is_work(b: view Block) -> bool { (b.kind == "think" || b.kind == "tool" || b.kind == "subagent") && !b.id.starts_with("new-") }
+
+priv fn seconds(from: i64, to: i64) -> str { "${if to > from { (to - from) / 1_000_000_000 } else { 0 }}s" }
+
+/// A folding setting, kept as a file that is there or not.
+priv fn kept(name: str) -> bool needs { Disk } { std.sys.Fs.exists(std.path.join(state_dir(), name)) ?? false }
+
+priv fn keep_setting(name: str, on: bool) needs { Disk } {
+    let at = std.path.join(state_dir(), name)
+    if on {
+        let _ = try std.sys.Fs.make_dir_all(state_dir())
+        let _ = try std.sys.Fs.write(at, std.bytes.of_str(""))
+    } else {
+        let _ = try std.sys.Fs.remove(at)
+    }
+}
+
 priv fn Talk.lines(t: Talk, width: u64) -> Vec<(u64, str)> {
     let out: Vec<(u64, str)> = []
     let room = if width > 4 { width - 4 } else { 1 }
@@ -360,6 +386,13 @@ priv fn Talk.lines(t: Talk, width: u64) -> Vec<(u64, str)> {
         let open = t.blocks[i].open
         let mark = if t.at == .Some(i) { "▸" } else { " " }
         let body: Vec<(u64, str)> = []
+        let under = t.fold_work && is_work(t.blocks[i])
+        if under && (i == 0 || !is_work(t.blocks[i - 1])) {
+            let last = i
+            while last + 1 < t.blocks.len() && is_work(t.blocks[last + 1]) { last += 1 }
+            let going = t.turn != 0 && last + 1 == t.blocks.len()
+            out.push((i, "  \u{1b}[2m${if going { "Working…" } else { "Worked for ${seconds(t.blocks[i].began, t.blocks[last].grew)}" }}"))
+        }
         match kind {
             "you" => { wrapped(t.blocks[i].text, room, mut body, i); for (_, l) in body { out.push((i, "$mark \u{1b}[1;34m›\u{1b}[0m \u{1b}[1m${plain(l)}")) } },
             "say" => {
@@ -376,9 +409,11 @@ priv fn Talk.lines(t: Talk, width: u64) -> Vec<(u64, str)> {
             },
             _ => {
                 let status = match t.blocks[i].status { "completed" => "\u{1b}[32m✓", "failed" => "\u{1b}[31m✗", "" => "", _ => "\u{1b}[33m…" }
-                let name = match kind { "think" => "thought", "subagent" => "◆ subagent: ${t.blocks[i].title}", "plan" => "plan", _ => t.blocks[i].title.clone() }
-                out.push((i, "$mark \u{1b}[2m${if open { "▾" } else { "▸" }} ${plain(name)}\u{1b}[0m $status"))
-                if !open { continue }
+                let name = match kind { "think" => "Thought for ${seconds(t.blocks[i].began, t.blocks[i].grew)}", "subagent" => "◆ subagent: ${t.blocks[i].title}", "plan" => "plan", _ => t.blocks[i].title.clone() }
+                // Under a head a step is one line until it is chosen.
+                let shown = open && (!under || t.at == .Some(i))
+                out.push((i, "$mark ${if under { "  " } else { "" }}\u{1b}[2m${if shown { "▾" } else { "▸" }} ${plain(name)}\u{1b}[0m $status"))
+                if !shown { continue }
                 wrapped(t.blocks[i].text, room, mut body, i)
                 for (_, l) in body { out.push((i, "$mark    \u{1b}[2m${plain(l)}")) }
                 for d in 0..t.blocks[i].diffs.len() {
@@ -409,7 +444,7 @@ priv fn Talk.picture(t: Talk, width: u64, height: u64) -> str {
     for k in 0..room {
         row_out(mut out, k + 2, if top + k < lines.len() { lines[top + k].1 } else { "" })
     }
-    let state = if !t.asked.is_empty() { "a number answers" } else if t.turn != 0 { "working… ^C stops it" } else { "↩ send   ↑↓ choose a block, space folds it   ^Q quit" }
+    let state = if !t.asked.is_empty() { "a number answers" } else if t.turn != 0 { "working… ^C stops it" } else { "↩ send   ↑↓ choose a block, space folds it   alt-w fold work   alt-t thoughts   ^Q quit" }
     row_out(mut out, height - 1, "\u{1b}[1;34m›\u{1b}[0m ${plain(t.input)}▏")
     row_out(mut out, height, "\u{1b}[2m${cut(state, width)}")
     out.push("\u{1b}[?2026l")
@@ -436,6 +471,15 @@ priv fn Talk.on_key(mut t: Talk, key: Press) -> bool needs { All } {
             t.input.push(s)
         },
         .Rub => t.input = t.input[0..before(t.input, t.input.len())].clone(),
+        .Alt(c) => match c {
+            "w" => { t.fold_work = !t.fold_work; keep_setting("chat-fold-work", t.fold_work) },
+            "t" => {
+                t.full_thoughts = !t.full_thoughts
+                keep_setting("chat-full-thoughts", t.full_thoughts)
+                for i in 0..t.blocks.len() { if t.blocks[i].kind == "think" { t.blocks[i].open = t.full_thoughts } }
+            },
+            _ => {},
+        },
         .Up => { let n = t.blocks.len(); if n > 0 { t.at = .Some(match t.at { .Some(a) => if a > 0 { a - 1 } else { 0 }, .None => n - 1 }) } },
         .Down => if t.at is .Some(a) { t.at = if a + 1 < t.blocks.len() { .Some(a + 1) } else { .None } },
         .PgUp => t.scroll += 10,
@@ -580,6 +624,8 @@ priv fn converse(command: str, name: str, load: str, assistant: bool, tty: std.o
         child, got: std.bytes.Bytes.with_capacity(65536), blocks: [], name: name.clone(), session: "", next: 0, turn: 0,
         input: "", at: .None, scroll: 0, asked: "", choices: [], first_of_turn: 0, gone: false,
     }
+    t.fold_work = kept("chat-fold-work")
+    t.full_thoughts = kept("chat-full-thoughts")
     let went: Result<(), std.sys.IoError> = try talk_loop(mut t, load, assistant, tty)
     let _ = try std.sys.Fs.remove(t.live_file())
     let Talk { child, .. } = t

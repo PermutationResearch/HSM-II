@@ -46,20 +46,33 @@ commit, `a` asks the agent to explain it.
 
 In the changes, `M` commits with a message the agent writes, which you edit
 first; `z` stashes; `d` opens `git difftool`; `h` shows the pull requests, issues
-and Actions runs that `gh` tells of, where `c` comments, `m` merges and `r` runs
-again. In the log, `z` takes the last commit back and keeps its changes. In the
+and Actions runs that `gh` tells of. On one of them, `m` lists what can be done:
+approve or ask for changes, merge (squash, rebase, merge commit or auto-merge),
+ready or draft, close and reopen, edit title, labels, assignees and reviewers,
+check out in a new tab; on a run, run again or cancel. Merging, closing,
+approving and running ask first. In the log, `z` takes the last commit back and keeps its changes. In the
 branches, `d` deletes one and `v` reviews what HEAD has against it: `v` there
 marks a file read until it changes. With `LOOK_AUTO_FETCH=SECONDS` it fetches
 and moves the default branch up where that loses nothing.
 
-A file of JSON lines (`.jsonl`) lists its records; Enter shows one and `:` puts
-a `jq` filter to the file. In a database, `:` runs the SQL you write.
+A file of JSON lines (`.jsonl`) lists its records; Enter shows one and `:`
+filters them: words found in a key or a value, `.level=error` or
+`.status="404"` for one field, or `jq:` and a query (a query that starts with
+`select(` needs no `jq:`). The query only selects values that are there; `w`
+changes a selected one. To transform them, run `jq` in a terminal. In a database, `:` runs the SQL you write.
+
+`o` orders by name, date modified, size, by hand or date created, and `v` turns
+it around.
 
 `o` also has your own order, where `J` and `K` move a name (kept in
 `~/.look-order`). In a replacement `$1` to `$9` are what the pattern caught.
 
 On a pull request, `d` shows its diff. `C` keeps a comment on the marked lines
-and `A` sends all the comments to the agent. In the changes, `S` stages the files
+of a file, a change, a commit or that diff, or on a whole changed file from the
+list; `O` lists the comments, where `w` rewords one and `d` deletes it, and `A`
+sends them all to the agent. They are kept in the repository's Git directory,
+show beside their lines, follow them when the file changes, and are marked
+outdated when the line is gone. In the changes, `S` stages the files
 the agent says fit your description, and `G` shows Git's signing, SSH and diff
 tool settings; Enter changes one.
 
@@ -68,7 +81,8 @@ expression. On a table, `w` sets one cell (`ROWID column=value`) and `p` plots
 the last column as bars.
 
 `look cards waiting|all|parked|agents` shows panes of Blood Terminal as cards:
-Enter answers a waiting one, brings a parked one back or goes to it.
+Enter answers a waiting one, brings a parked one back or goes to it. Parked ones
+stand under what they need, and Backspace closes one after asking.
 
 It shows text without colors for the language, up to 8 MB. What a file or
 its name holds cannot steer the terminal, and showing a change starts no program
@@ -95,8 +109,17 @@ is set.
 | ^N                   | complete: the language server, note names after `[[`, else words of the text |
 | alt-d or F12         | follow a `[[link]]` or go to the definition; alt-b comes back                |
 | alt-r or F2, alt-a   | rename everywhere, what the server offers                                    |
+| alt-t, alt-f         | go to the type definition, list the references                               |
 | alt-m                | Markdown formatted (on for `.md`; the line with the cursor is as written)    |
 | alt-s                | auto-save on or off, kept for next time                                      |
+| alt-w, alt-v         | save under another name, revert to saved                                     |
+| alt-z                | wrap long lines; up and down still move by whole lines                       |
+| Alt+F5, Alt+Shift+F5 | next and previous change since the last commit                               |
+| alt-e, alt-l         | read with another encoding (UTF-8, UTF-16, Latin-1), convert line endings    |
+
+A file that is not UTF-8 opens as UTF-16 (marked at its start) or Latin-1 and is
+saved the same way. A file another program changed is not saved over: auto-save
+leaves it, and ^S asks to be pressed again.
 
 A quit saves nothing and loses nothing: unsaved text is kept in
 `~/.local/state/look/drafts` and comes back when the file is opened again.
@@ -129,6 +152,8 @@ Video is not played inside the pane.
 (ours), `claude`, `codex`, `copilot`, `agy`, `vibe`, or your own, one
 `name = command` per line in `~/.config/look/agents`. A vendor's agent needs its
 own ACP program installed. MCP servers come from `~/.config/look/mcp.json`.
+alt-w puts each run's work under one `Worked for` head, a line a step, and alt-t
+shows thoughts in full; both are kept.
 Messages are formatted; thoughts and tool runs fold (↑↓ then space); changes are
 shown as diffs, with the files of each run under their folders; subagents have
 their own cards; a number answers a question; ^C stops a turn. The line at the

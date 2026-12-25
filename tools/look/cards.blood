@@ -39,8 +39,12 @@ pub fn cards(kind: str) -> Vec<Row> needs { Disk } fails { Failed } {
         return out
     }
     if kind == "parked" {
+        // Under heads by what each needs; the list comes in that order.
+        let head = ""
         for line in std.text.split(bterm_says(["parked"])?, "\n") {
             if line.is_empty() { continue }
+            let need: str = if line.contains("  [blocked") { "Needs you" } else if line.contains("  [done") { "Done" } else if line.contains("  [error") { "Failed" } else if line.contains("  [working") { "Working" } else { "Idle" }
+            if need != head { out.push(Row { text: need.clone(), tone: .Strong }); head = need }
             let name: str = line[0u64..std.text.find(line, "  ") ?? line.len()].clone()
             out.push(Row { text: plain(line), place: .Card { kind: kind.clone(), pane: name } })
         }

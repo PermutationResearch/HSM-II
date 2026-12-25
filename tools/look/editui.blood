@@ -4,7 +4,7 @@ namespace look
 
 priv enum Press {
     Up, Down, Left, Right, Home, End, PgUp, PgDn, Del, Enter, Rub, Tab, Esc,
-    Ctrl(u8), Alt(str), Text(str), F2, F12, Other,
+    Ctrl(u8), Alt(str), Text(str), F2, F12, NextChange, PrevChange, Other,
 }
 
 /// Splits what the terminal sent into keys; text between them stays whole.
@@ -24,7 +24,7 @@ priv fn presses(bytes: [u8]) -> Vec<Press> {
                 ("[A", Press.Up), ("[B", Press.Down), ("[C", Press.Right), ("[D", Press.Left), ("[H", Press.Home), ("[F", Press.End),
                 ("OA", Press.Up), ("OB", Press.Down), ("OC", Press.Right), ("OD", Press.Left), ("OH", Press.Home), ("OF", Press.End),
                 ("[1~", Press.Home), ("[4~", Press.End), ("[3~", Press.Del), ("[5~", Press.PgUp), ("[6~", Press.PgDn),
-                ("OQ", Press.F2), ("[12~", Press.F2), ("[24~", Press.F12),
+                ("OQ", Press.F2), ("[12~", Press.F2), ("[24~", Press.F12), ("[15;3~", Press.NextChange), ("[15;4~", Press.PrevChange),
             ] {
                 if hit is .None && rest.starts_with(seq) { hit = .Some((seq.len(), key.clone())) }
             }
@@ -104,6 +104,19 @@ pub fn formed(line: str) -> (str, Vec<Ink>) {
 
 priv fn row_out(mut to: str, at: u64, text: str) { to.push("\u{1b}[$at;1H\u{1b}[0m\u{1b}[K$text\u{1b}[0m") }
 
+/// Where each screen row of a wrapped line starts.
+priv fn line_rows(text: str, width: u64) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    let i: u64 = 0
+    let n: u64 = 0
+    while i < text.len() {
+        if n == width { out.push(i); n = 0 }
+        i = after(text, i)
+        n += 1
+    }
+    out
+}
+
 priv fn Ed.picture(mut e: Ed) -> str {
     let shown = e.shown()
     let main = e.curs[e.curs.len() - 1].clone()
@@ -114,6 +127,21 @@ priv fn Ed.picture(mut e: Ed) -> str {
     if at >= e.top + room { e.top = at + 1 - room }
     if e.top >= shown.len() { e.top = shown.len() - 1 }
     let wide = "${e.lines.len()}".len()
+    let width = if e.width > wide + 3 { e.width - wide - 3 } else { 1 }
+    // How far down its own line the cursor is, and what of it cannot be shown.
+    let down: u64 = 0
+    let skip: u64 = 0
+    if e.wrap {
+        let starts = line_rows(e.lines[main.row], width)
+        for k in 0..starts.len() { if starts[k] <= main.col { down = k } }
+        while e.top < at {
+            let used = down + 1
+            for k in e.top..at { used += line_rows(e.lines[shown[k]], width).len() }
+            if used <= room { break }
+            e.top += 1
+        }
+        if e.top == at && down >= room { skip = down + 1 - room }
+    }
     let out: str = "\u{1b}[?2026h\u{1b}[?7l\u{1b}[?25l"
     let name = std.path.file_name(e.path) ?? e.path.clone()
     let more = if e.curs.len() > 1 { "  ·  ${e.curs.len()} cursors" } else { "" }
@@ -121,9 +149,11 @@ priv fn Ed.picture(mut e: Ed) -> str {
     // The colors of a line follow from all the lines before it.
     let stack: Vec<u64> = []
     let done: u64 = 0
-    for k in 0..room {
-        let i = e.top + k
-        if i >= shown.len() { row_out(mut out, k + 2, ""); continue }
+    let screen: u64 = 0
+    let under: u64 = 3
+    let i = e.top
+    while screen < room {
+        if i >= shown.len() { row_out(mut out, screen + 2, ""); screen += 1; continue }
         let r = shown[i]
         let inks: Vec<Ink> = []
         if e.syntax is .Some(sx) {
@@ -142,22 +172,38 @@ priv fn Ed.picture(mut e: Ed) -> str {
         let n = "${r + 1}"
         while n.len() < wide { n = " $n" }
         let folds = if e.folded.contains(r) { "  ⋯ ${e.block_end(r) - r - 1} lines" } else { "" }
-        let width = if e.width > wide + 3 { e.width - wide - 3 } else { 1 }
-        // A long line slides so that its cursor is seen.
-        let from: u64 = 0
-        if !marks.is_empty() {
+        let starts: Vec<u64> = [0]
+        if e.wrap {
+            starts = line_rows(text, width)
+        } else if !marks.is_empty() {
+            // A long line slides so that its cursor is seen.
             let col = std.num.min(main.col, text.len())
-            if col >= width { from = col + 1 - width; while from < text.len() && (text.byte(from) & 0xC0) == 0x80 { from += 1 } }
+            if col >= width {
+                let from = col + 1 - width
+                while from < text.len() && (text.byte(from) & 0xC0) == 0x80 { from += 1 }
+                starts[0] = from
+            }
         }
-        let cut_inks: Vec<Ink> = []
-        for x in inks { if x.hi > from { cut_inks.push(Ink { lo: if x.lo > from { x.lo - from } else { 0 }, hi: x.hi - from, scope: x.scope.clone() }) } }
-        let cut_marks: Vec<u64> = []
-        for m in marks { if m >= from { cut_marks.push(m - from) } }
-        row_out(mut out, k + 2, "\u{1b}[90m$n \u{1b}[0m${if e.folded.contains(r) { "▸" } else { " " }} ${painted(text[from..text.len()], cut_inks, cut_marks, width)}\u{1b}[90m$folds")
+        for s in 0..starts.len() {
+            if screen >= room { break }
+            if i == at && s < skip { continue }
+            let from = starts[s]
+            let last = s + 1 == starts.len()
+            let to = if last { text.len() } else { starts[s + 1] }
+            let cut_inks: Vec<Ink> = []
+            for x in inks { if x.hi > from && x.lo < to { cut_inks.push(Ink { lo: if x.lo > from { x.lo - from } else { 0 }, hi: std.num.min(x.hi, to) - from, scope: x.scope.clone() }) } }
+            let cut_marks: Vec<u64> = []
+            for m in marks { if m >= from && (m < to || last) { cut_marks.push(m - from) } }
+            let gutter = if s == 0 { "$n " } else { " ".repeat(wide + 1) }
+            let fold = if s == 0 && e.folded.contains(r) { "▸" } else { " " }
+            row_out(mut out, screen + 2, "\u{1b}[90m$gutter\u{1b}[0m$fold ${painted(text[from..to], cut_inks, cut_marks, width)}\u{1b}[90m${if last { folds.clone() } else { "" }}")
+            if i == at && s == down { under = screen + 3 }
+            screen += 1
+        }
+        i += 1
     }
     if e.menu is .Some(menu) {
         let first: u64 = if menu.at >= 8 { menu.at - 7 } else { 0 }
-        let under = at - e.top + 3
         for k in 0..std.num.min(menu.items.len() - first, 8) {
             let (label, _) = menu.items[first + k]
             let row = if under + 8 < e.height { under + k } else { 2 + k }
@@ -169,6 +215,8 @@ priv fn Ed.picture(mut e: Ed) -> str {
     out.push("\u{1b}[?2026l")
     out
 }
+
+priv const ENCODING_ASKED: str = "Encoding (utf-8, utf-16le, utf-16be, latin-1)"
 
 // Links between notes ----------------------------------------------------------
 
@@ -229,7 +277,7 @@ priv fn Ed.go(mut e: Ed, path: str, row: u64, col: u64) needs { Disk } {
     if path == e.path {
         e.from.push(here)
     } else {
-        if e.auto && e.changed() { e.save() }
+        if e.auto && e.changed() { e.save(false) }
         e.remember()
         let made = try open_text(path, 0)
         let .Ok(other) = made else { e.said = "Cannot open $path"; return }
@@ -285,10 +333,17 @@ priv fn Ed.offer(mut e: Ed, mut server: Vec<Lsp>) needs { Disk } {
 }
 
 /// Puts the chosen entry in place of what was typed of it.
-priv fn Ed.take(mut e: Ed, mut pending: Vec<(str, Vec<Change>)>) {
+priv fn Ed.take(mut e: Ed, mut pending: Vec<(str, Vec<Change>)>) needs { Disk } {
     let .Some(menu) = e.menu.clone() else { return }
     e.menu = .None
     let (label, insert) = menu.items[menu.at]
+    if menu.what == "reference" {
+        let part = std.text.splitn(insert, " ", 3)
+        let row: Option<u64> = try std.num.parse_u64(part[0u64].clone())
+        let unit: Option<u64> = try std.num.parse_u64(part[1u64].clone())
+        e.go(part[2u64].clone(), row ?? 0u64, unit ?? 0u64)
+        return
+    }
     if menu.what == "action" {
         for (title, changes) in pending {
             if title == label { e.keep_step(); apply_changes(mut e.lines, changes, e.path) }
@@ -315,11 +370,36 @@ priv fn Ed.follow(mut e: Ed, mut server: Vec<Lsp>) needs { Disk } {
         e.go(to, 0, 0)
         return
     }
-    if !server.is_empty() && server[0].definition(e) is .Some((path, row, unit)) {
-        e.go(path, row, unit)
-        return
+    e.jump(mut server, "definition", "No link or definition here")
+}
+
+/// Goes to the first place the server gives.
+priv fn Ed.jump(mut e: Ed, mut server: Vec<Lsp>, what: str, none: str) needs { Disk } {
+    if !server.is_empty() {
+        let places = server[0].places(e, what)
+        if !places.is_empty() {
+            let (path, row, unit) = places[0u64]
+            e.go(path, row, unit)
+            return
+        }
     }
-    e.said = "No link or definition here"
+    e.said = none.clone()
+}
+
+/// Lists where the word is used; choosing one goes there.
+priv fn Ed.references(mut e: Ed, mut server: Vec<Lsp>) needs { Disk } {
+    let items: Vec<(str, str)> = []
+    if !server.is_empty() {
+        for (path, row, unit) in server[0].places(e, "references") {
+            let text = std.sys.Fs.read_text(path) ?? ""
+            let lines = std.text.split(text, "\n")
+            let line: str = if row < lines.len() { lines[row].trim().clone() } else { "" }
+            let name = std.path.file_name(path) ?? path.clone()
+            items.push(("$name:${row + 1u64}  $line", "$row $unit $path"))
+        }
+    }
+    if items.is_empty() { e.said = "No references here"; return }
+    e.menu = .Some(Menu { what: "reference", items })
 }
 
 /// Gives the word under the cursor another name, here and in the other files.
@@ -364,6 +444,8 @@ priv fn Ed.on_key(mut e: Ed, key: Press, mut server: Vec<Lsp>, mut pending: Vec<
                 if asked == "Find" { e.find(words) }
                 if asked == "Line" { let n = std.num.parse_u64(words) ?? 0; if n > 0 { e.curs = [Cur { row: n - 1, col: 0 }]; e.tidy() } }
                 if asked == "Rename to" && !words.is_empty() { e.rename(mut server, words) }
+                if asked == "Save as" && !words.trim().is_empty() { e.save_as(words.trim().clone()) }
+                if asked == ENCODING_ASKED && !words.is_empty() { e.reopen(words) }
             },
             _ => {},
         }
@@ -394,13 +476,22 @@ priv fn Ed.on_key(mut e: Ed, key: Press, mut server: Vec<Lsp>, mut pending: Vec<
         .Esc => e.curs = [e.curs[e.curs.len() - 1].clone()],
         .F2 => { e.asks = "Rename to"; e.words = "" },
         .F12 => e.follow(mut server),
+        .NextChange => e.to_change(true),
+        .PrevChange => e.to_change(false),
         .Alt(c) => match c {
             "j" => e.cursor_beside(true),
             "k" => e.cursor_beside(false),
             "c" => { e.keep_step(); e.comment() },
             "m" => e.formed = !e.formed,
             "s" => e.set_auto(!e.auto),
+            "z" => { e.wrap = !e.wrap; e.said = if e.wrap { "Lines wrap" } else { "Lines do not wrap" } },
+            "w" => { e.asks = "Save as"; e.words = "" },
+            "v" => e.revert(),
+            "e" => { e.asks = ENCODING_ASKED; e.words = "" },
+            "l" => e.line_endings(),
             "d" => e.follow(mut server),
+            "t" => e.jump(mut server, "typeDefinition", "No type definition here"),
+            "f" => e.references(mut server),
             "b" => e.go_back(),
             "r" => { e.asks = "Rename to"; e.words = "" },
             "a" => {
@@ -415,7 +506,7 @@ priv fn Ed.on_key(mut e: Ed, key: Press, mut server: Vec<Lsp>, mut pending: Vec<
             _ => {},
         },
         .Ctrl(b) => match b {
-            19 => e.save(),
+            19 => e.save(true),
             26 => e.undo(false),
             25 => e.undo(true),
             4 => e.next_same(),
@@ -480,7 +571,7 @@ priv fn edit_loop(mut e: Ed, mut server: Vec<Lsp>, tty: std.os.Fd) needs { All }
         if now != drawn { std.sys.Stdio.write_out(now)?; drawn = now }
         if !typed(500) {
             // A pause in typing.
-            if e.auto && e.changed() && !e.overwrite { e.save() }
+            if e.auto && e.changed() { e.save(false) }
             continue
         }
         let into = std.bytes.Bytes.new()
@@ -493,5 +584,5 @@ priv fn edit_loop(mut e: Ed, mut server: Vec<Lsp>, tty: std.os.Fd) needs { All }
         if text != written { e.remember(); written = text }
         if !stay { break }
     }
-    if e.auto && e.changed() { e.save() }
+    if e.auto && e.changed() { e.save(false) }
 }

@@ -81,13 +81,28 @@ priv fn default_branch(root: str) -> Option<str> needs { Disk } {
     .None
 }
 
-/// Fetches, and moves the default branch up where that loses nothing.
-pub fn keep_current(root: str) needs { Disk } {
+/// Fetches, and moves the default branch up where that loses nothing. It never
+/// merges, and leaves a checked-out branch alone while tracked files have
+/// changes or a merge, rebase, cherry-pick or revert runs. Says what there is to
+/// tell: that the branch moved, or that it and the remote have gone apart.
+pub fn keep_current(root: str) -> str needs { Disk } {
     let got = try git(root, ["fetch", "--quiet", "origin"])
-    if got is .Err(_) { return }
-    let name = default_branch(root) ?? return
+    if got is .Err(_) { return "" }
+    let name = default_branch(root) ?? return ""
+    let counts = std.text.split_whitespace(git(root, ["rev-list", "--left-right", "--count", "$name...origin/$name"]) ?? "")
+    if counts.len() != 2u64 || counts[1u64] == "0" { return "" }
+    if counts[0u64] != "0" { return "$name and origin/$name have gone apart" }
     let here = std.text.trim_end(git(root, ["branch", "--show-current"]) ?? "")
-    let _ = try git(root, if here == name { ["merge", "--ff-only", "--quiet", "origin/$name"] } else { ["fetch", "--quiet", "origin", "$name:$name"] })
+    if here == name {
+        let changed = git(root, ["status", "--porcelain", "--untracked-files=no"]) ?? return ""
+        if !std.text.trim(changed).is_empty() { return "" }
+        let dir = std.text.trim_end(git(root, ["rev-parse", "--absolute-git-dir"]) ?? return "")
+        for held in ["MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD"] {
+            if std.sys.Fs.exists(std.path.join(dir, held)) ?? true { return "" }
+        }
+    }
+    let moved = try git(root, if here == name { ["merge", "--ff-only", "--quiet", "origin/$name"] } else { ["fetch", "--quiet", "origin", "$name:$name"] })
+    match moved { .Ok(_) => "$name moved up to origin/$name", .Err(_) => "" }
 }
 
 // GitHub ----------------------------------------------------------------------
@@ -122,6 +137,88 @@ pub fn item(root: str, kind: str, id: str) -> Vec<Row> needs { Disk } fails { Fa
     let out: Vec<Row> = []
     for l in std.text.lines(said_by(root, "gh", [kind.clone(), "view", id.clone()], 0)?) { out.push(Row { text: plain(l) }) }
     out
+}
+
+/// What `gh` can do with each kind, by the names Tern gives them.
+priv fn actions_of(kind: str) -> Vec<(str, str)> {
+    if kind == "issue" {
+        return [("comment", "Comment"), ("completed", "Close as completed"), ("not-planned", "Close as not planned"), ("reopen", "Reopen issue"), ("title", "Edit title")]
+    }
+    if kind == "run" {
+        return [("rerun", "Re-run all jobs"), ("rerun-failed", "Re-run failed jobs"), ("rerun-job", "Re-run one job"), ("cancel", "Cancel run")]
+    }
+    [
+        ("approve", "Approve"), ("request-changes", "Request changes"), ("comment", "Comment"),
+        ("squash", "Squash and merge"), ("rebase", "Rebase and merge"), ("merge", "Merge with a merge commit"),
+        ("auto-squash", "Auto-merge: squash"), ("auto-rebase", "Auto-merge: rebase"), ("auto-merge", "Auto-merge: merge commit"),
+        ("ready", "Mark ready for review"), ("draft", "Convert to draft"), ("close", "Close pull request"), ("reopen", "Reopen pull request"),
+        ("title", "Edit title"), ("add-label", "Add labels"), ("remove-label", "Remove labels"),
+        ("add-assignee", "Add assignees"), ("remove-assignee", "Remove assignees"),
+        ("add-reviewer", "Add reviewers"), ("remove-reviewer", "Remove reviewers"), ("checkout", "Check out in a new tab"),
+    ]
+}
+
+pub fn actions(kind: str, id: str) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for a in actions_of(kind) {
+        let (what, name) = a
+        out.push(Row { text: name.clone(), place: .Do { kind: kind.clone(), id: id.clone(), what: what.clone() } })
+    }
+    out
+}
+
+priv fn action_name(kind: str, what: str) -> str {
+    for a in actions_of(kind) {
+        let (w, name) = a
+        if w == what { return name.clone() }
+    }
+    what.clone()
+}
+
+/// What has to be typed before an action can be done; empty when nothing.
+priv fn action_asks(what: str) -> str {
+    match what {
+        "request-changes" => "What should change",
+        "comment" => "Comment",
+        "title" => "New title",
+        "add-label" | "remove-label" => "Labels, separated by commas",
+        "add-assignee" | "remove-assignee" | "add-reviewer" | "remove-reviewer" => "Logins, separated by commas",
+        "rerun-job" => "Job ID, as the run shows it",
+        _ => "",
+    }
+}
+
+/// Whether an action is asked about first: merging, closing, approving and
+/// what starts or stops a run.
+priv fn action_confirms(what: str) -> bool {
+    match what {
+        "approve" | "squash" | "rebase" | "merge" | "auto-squash" | "auto-rebase" | "auto-merge" | "close" | "completed" | "not-planned" | "rerun" | "rerun-failed" | "cancel" => true,
+        _ => false,
+    }
+}
+
+/// The words `gh` is given.
+priv fn action_args(kind: str, id: str, what: str, words: str) -> Vec<str> {
+    match what {
+        "approve" => ["pr", "review", id.clone(), "--approve"],
+        "request-changes" => ["pr", "review", id.clone(), "--request-changes", "--body", words.clone()],
+        "comment" => [kind.clone(), "comment", id.clone(), "--body", words.clone()],
+        "squash" | "rebase" | "merge" => ["pr", "merge", id.clone(), "--$what"],
+        "auto-squash" => ["pr", "merge", id.clone(), "--auto", "--squash"],
+        "auto-rebase" => ["pr", "merge", id.clone(), "--auto", "--rebase"],
+        "auto-merge" => ["pr", "merge", id.clone(), "--auto", "--merge"],
+        "ready" => ["pr", "ready", id.clone()],
+        "draft" => ["pr", "ready", id.clone(), "--undo"],
+        "completed" => ["issue", "close", id.clone(), "--reason", "completed"],
+        "not-planned" => ["issue", "close", id.clone(), "--reason", "not planned"],
+        "title" => [kind.clone(), "edit", id.clone(), "--title", words.clone()],
+        "add-label" | "remove-label" | "add-assignee" | "remove-assignee" | "add-reviewer" | "remove-reviewer" => [kind.clone(), "edit", id.clone(), "--$what", words.clone()],
+        "rerun" => ["run", "rerun", id.clone()],
+        "rerun-failed" => ["run", "rerun", id.clone(), "--failed"],
+        "rerun-job" => ["run", "rerun", "--job", words.clone()],
+        "cancel" => ["run", "cancel", id.clone()],
+        _ => [kind.clone(), what.clone(), id.clone()],
+    }
 }
 
 /// Asks the agent for a commit message about what is staged.

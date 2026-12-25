@@ -18,7 +18,13 @@ pub enum Place {
     Review(str), Range { base: str, path: str },
     /// The lists of GitHub and one thing of them.
     Hub(str), Item { kind: str, id: str },
+    /// What can be done with one of them, and one such thing.
+    Actions { kind: str, id: str }, Do { kind: str, id: str, what: str },
+    /// The review comments, and one of them: which, and where it is.
+    Notes, Note { at: u64, file: str, line: u64 },
     Processes, Proc(u64), Board(str), Db(str), Table { db: str, name: str }, Records(str),
+    /// What a filter leaves of a file of records, and one value in them.
+    Picked { path: str, query: str }, Field { path: str, line: u64, at: str },
     /// Panes as cards, and one of them.
     Cards(str), Card { kind: str, pane: str },
     PrDiff(str), Settings, Setting(str), Prefs, Pref(str), Choose, Choice(str),
@@ -30,7 +36,9 @@ pub enum Place {
 }
 
 @derive(Eq, Show)
-pub struct Row { pub text: str, pub tone: Tone = .Plain, pub place: Place = .Nowhere, pub marked: bool = false, pub inks: Vec<Ink> = [] }
+pub struct Row { pub text: str, pub tone: Tone = .Plain, pub place: Place = .Nowhere, pub marked: bool = false, pub inks: Vec<Ink> = [],
+    /// A review comment on this line.
+    pub note: str = "" }
 
 pub struct Page {
     pub place: Place
@@ -60,7 +68,6 @@ pub struct State {
     pub width: u64 = 80
     pub said: str = ""
     /// Comments kept to be sent to the agent together.
-    pub review: Vec<str> = []
     pub asking: Asking = .Nothing
     pub words: str = ""
     /// The question at the bottom, what its answer does, and to what.
@@ -227,6 +234,7 @@ pub fn draw(s: State) -> str {
             for x in r.inks { inks.push(Ink { lo: x.lo + mark.len(), hi: x.hi + mark.len(), scope: x.scope.clone() }) }
             out.push("\u{1b}[${i + 2};1H\u{1b}[0m\u{1b}[K${painted(text, inks, [], s.width)}")
         }
+        if !r.note.is_empty() { out.push("\u{1b}[0;33m  ● ${plain(r.note)}\u{1b}[0m") }
     }
     let foot = if s.asking == .Say { "${s.label}: ${s.words}▏" } else if s.asking == .Sure { "${s.label}?  y does it" } else if s.asking == .Find { "/${s.words}▏" } else if s.asking == .NewBranch { "New branch: ${s.words}▏" } else if !s.said.is_empty() { plain(s.said) } else { help(p) }
     line(mut out, s.width, s.height, if s.asking != .Nothing || !s.said.is_empty() { "\u{1b}[33m" } else { "\u{1b}[2m" }, foot)
@@ -247,12 +255,15 @@ priv fn help(p: Page) -> str {
         .Log => "↩ show   z take the last commit back   ← back   q quit",
         .Commit(_) => "a ask the agent to explain   ← back   q quit",
         .Hub(kind) if !kind.is_empty() => "↩ show   ← back   q quit",
-        .Item { kind, .. } => if kind == "pr" { "m merge   c comment   ← back" } else if kind == "issue" { "c comment   ← back" } else { "r run again   ← back" },
+        .Item { kind, .. } => if kind == "pr" { "m actions   c comment   d diff   ← back" } else if kind == "issue" { "m actions   c comment   ← back" } else { "m actions   r run again   ← back" },
+        .Actions { .. } => "↩ do it   ← back   q quit",
+        .Notes => "↩ show   w edit   d delete   A send to agent   ← back",
         .Processes => "x end the process   ← back   q quit",
         .Assistant => "r run now   p pause or resume   x delete   q quit",
         .Board(_) => "space done or not   a new card   e edit   q quit",
         .Db(_) | .Table { .. } => "↩ show   : SQL   ← back   q quit",
-        .Records(_) => "↩ show the record   : jq filter   e edit   ← back   q quit",
+        .Records(_) => "↩ show the record   : filter   e edit   ← back   q quit",
+        .Picked { .. } => "↩ show the record   w change   u undo   : filter   ← back   q quit",
         _ => "↩ show   ← back   / find   n next   q quit",
     }
 }

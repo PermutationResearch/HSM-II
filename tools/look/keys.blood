@@ -59,7 +59,8 @@ priv fn extra(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, c: str) ->
             ask(mut s, "Rename or move to", "rename", from)
             s.words = (std.path.file_name(from) ?? "").clone()
         },
-        "o" if place is .Folder(_) => { here.sort = (here.sort + 1) % 4; reread(mut s, here) },
+        "o" if place is .Folder(_) => { here.sort = (here.sort + 1) % 5; reread(mut s, here) },
+        "v" if place is .Folder(_) => { here.back = !here.back; reread(mut s, here) },
         "f" if place is .Folder(_) => { here.root = folder_of(s); ask(mut s, "Open by name", "name", "") },
         "F" if place is .Folder(_) => { here.root = folder_of(s); ask(mut s, "Search", "search", "") },
         "R" if place is .Matches(_) => ask(mut s, "Replace with", "replace", ""),
@@ -98,18 +99,51 @@ priv fn extra(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, c: str) ->
         "d" if place is .Branches => if chosen is .Branch(full) { confirm(mut s, "Delete ${base_name(full)}", "branch", full) },
         "z" if place is .Log => confirm(mut s, "Take the last commit back, keeping its changes", "uncommit", ""),
         "z" if place is .Changes => change(mut s, here, .Run { go: ["stash", "push", "--include-untracked", "--quiet"], back: ["stash", "pop", "--quiet"] }),
-        "u" if place is .Notebook(_) || place is .Records(_) || place is .Table { .. } || place is .Folder(_) || place is .Branches || place is .Log || place is .File(_) || place is .Matches(_) || place is .Board(_) => retrace(mut s, here, false),
+        "u" if place is .Notebook(_) || place is .Records(_) || place is .Picked { .. } || place is .Table { .. } || place is .Folder(_) || place is .Branches || place is .Log || place is .File(_) || place is .Matches(_) || place is .Board(_) => retrace(mut s, here, false),
         "U" if place is .Notebook(_) || place is .Folder(_) || place is .Branches || place is .Log || place is .File(_) || place is .Matches(_) || place is .Board(_) => retrace(mut s, here, true),
         "h" if place is .Changes => go(mut s, .Hub(""), here),
-        "m" if place is .Item { kind: "pr", .. } => confirm(mut s, "Merge this pull request", "merge", ""),
-        "c" if place is .Item { kind: "pr", .. } || place is .Item { kind: "issue", .. } => ask(mut s, "Comment", "comment", ""),
-        "r" if place is .Item { kind: "run", .. } => confirm(mut s, "Run it again", "rerun", ""),
+        "m" if place is .Item { .. } => if place is .Item { kind, id } { go(mut s, .Actions { kind: kind.clone(), id: id.clone() }, here) },
+        "c" if place is .Item { kind: "pr", .. } || place is .Item { kind: "issue", .. } => if place is .Item { kind, id } { chosen_action(mut s, here, kind, id, "comment") },
+        "r" if place is .Item { kind: "run", .. } => if place is .Item { kind, id } { chosen_action(mut s, here, kind, id, "rerun") },
         "x" if place is .Processes => if chosen is .Proc(pid) { confirm(mut s, "End process $pid", "kill", "$pid") },
         ":" if place is .Db(_) || place is .Table { .. } => ask(mut s, "SQL", "sql", match place { .Db(d) => d.clone(), .Table { db, .. } => db.clone(), _ => "" }),
-        ":" if place is .Records(_) => ask(mut s, "jq filter", "jq", match place { .Records(p) => p.clone(), _ => "" }),
+        ":" if place is .Records(_) || place is .Picked { .. } => ask(mut s, "Filter: words, .path=value, jq: or select(", "filter", match place { .Records(p) | .Picked { path: p, .. } => p.clone(), _ => "" }),
         _ => return false,
     }
     true
+}
+
+/// Asks for what an action needs, or whether to do it, or does it.
+priv fn chosen_action(mut s: State, here: Here, kind: str, id: str, what: str) needs { All } {
+    let about = "$kind $id $what"
+    let asked = action_asks(what)
+    if !asked.is_empty() { ask(mut s, asked, "gh", about) }
+    else if action_confirms(what) { confirm(mut s, "${action_name(kind, what)} #$id", "gh", about) }
+    else { done_on_github(mut s, here, about, "") }
+}
+
+/// Does `KIND ID WHAT` through `gh` and shows the thing as it now is.
+priv fn done_on_github(mut s: State, here: Here, about: str, words: str) needs { All } {
+    let part = std.text.splitn(about, " ", 3)
+    if part.len() != 3u64 { return }
+    let (kind, id, what) = (part[0u64].clone(), part[1u64].clone(), part[2u64].clone())
+    let got = try {
+        if what == "checkout" { bterm_says(["new-tab", "--dir", here.root.clone(), "--", "/bin/sh", "-c", "gh pr checkout $id; exec \"$${SHELL:-/bin/sh}\""])? }
+        else { said_by(here.root, "gh", action_args(kind, id, what, words).view_of(), 0)? }
+    }
+    match got {
+        .Ok(_) => {
+            if s.pages[s.pages.len() - 1].place is .Actions { .. } { let _ = try s.pages.pop() }
+            reread(mut s, here)
+            s.said = match what {
+                "comment" => "Commented",
+                "squash" | "rebase" | "merge" => "Merged",
+                "rerun" | "rerun-failed" | "rerun-job" => "Started again",
+                _ => "Done: ${action_name(kind, what)}",
+            }
+        },
+        .Err(e) => s.said = e.why.clone(),
+    }
 }
 
 /// Reads the page again, whatever it lists.
@@ -185,14 +219,16 @@ priv fn answered(mut s: State, here: Here) needs { All } {
             let got = try answer_card(about, words)
             match got { .Ok(said) => { again(mut s, here); s.said = said.clone() }, .Err(e) => s.said = e.why.clone() }
         },
-        "sql" | "jq" => {
-            let got = try { if then == "sql" { answer(about, words)? } else { queried(about, words, 0)? } }
+        "filter" => {
+            // A new filter takes the place of the one that is shown.
+            if place is .Picked { .. } { let _ = try s.pages.pop() }
+            go(mut s, .Picked { path: about.clone(), query: words.clone() }, here)
+        },
+        "sql" => {
+            let got = try answer(about, words)
             match got { .Ok(rows) => shown_as(mut s, words, rows.clone()), .Err(e) => s.said = e.why.clone() }
         },
-        "comment" => if place is .Item { kind, id } {
-            let got = try said_by(here.root, "gh", [kind.clone(), "comment", id.clone(), "--body", words.clone()], 0)
-            match got { .Ok(_) => { reread(mut s, here); s.said = "Commented" }, .Err(e) => s.said = e.why.clone() }
-        },
+        "gh" => done_on_github(mut s, here, about, words),
         _ => {},
     }
 }
@@ -212,11 +248,8 @@ priv fn sure(mut s: State, here: Here) needs { All } {
             let got = try uncommit(here.root)
             match got { .Ok(step) => { change(mut s, here, step.clone()); reread(mut s, here) }, .Err(e) => s.said = e.why.clone() }
         },
-        "merge" | "rerun" => if place is .Item { kind, id } {
-            let args: Vec<str> = if then == "merge" { [kind.clone(), "merge", id.clone(), "--merge"] } else { [kind.clone(), "rerun", id.clone()] }
-            let got = try said_by(here.root, "gh", args.view_of(), 0)
-            match got { .Ok(_) => { reread(mut s, here); s.said = if then == "merge" { "Merged" } else { "Started again" } }, .Err(e) => s.said = e.why.clone() }
-        },
+        "comment-drop" => { let _ = more_answered(mut s, here, then, about, "") },
+        "gh" => done_on_github(mut s, here, about, ""),
         "unschedule" => {
             let went = try schedule_drop(about)
             match went { .Ok(_) => s.said = "Deleted $about", .Err(e) => s.said = e.why.clone() }
@@ -227,6 +260,10 @@ priv fn sure(mut s: State, here: Here) needs { All } {
             let went = try fact_drop(about[gap + 1..about.len()].clone(), number(about[0..gap].clone()), row.text)
             match went { .Ok(_) => s.said = "Forgotten", .Err(e) => s.said = e.why.clone() }
             again(mut s, here)
+        },
+        "close-parked" => {
+            let got = try bterm_says(["close-parked", about.clone()])
+            match got { .Ok(_) => { reread(mut s, here); s.said = "Closed $about" }, .Err(e) => s.said = e.why.clone() }
         },
         "kill" => {
             let got = try said_by("/", "kill", [about.clone()], 0)

@@ -621,7 +621,14 @@ esac`,
   w.press("enter");
   w.see("Commented");
   w.type("m");
-  w.see("Merge this pull request?");
+  w.see("Squash and merge");
+  w.type("/Squash");
+  w.press("enter", "enter");
+  w.see("Squash and merge #7?");
+  w.type("n");
+  w.see("Left as it is");
+  assert.doesNotMatch(readFileSync(calls, "utf8"), /merge/, "a no merges nothing");
+  w.press("enter");
   w.type("y");
   w.see("Merged");
   w.press("left", "left");
@@ -635,7 +642,7 @@ esac`,
   w.type("y");
   w.see("Started again");
   const said = readFileSync(calls, "utf8");
-  for (const c of ["pr comment 7 --body looks good", "pr merge 7 --merge", "run rerun 99"])
+  for (const c of ["pr comment 7 --body looks good", "pr merge 7 --squash", "run rerun 99"])
     assert.ok(said.includes(c), `${c} in\n${said}`);
   w.type("q");
 });
@@ -701,10 +708,10 @@ test("browses a database and records, and asks them things", () => {
   r.see('"b": 2');
   r.press("left");
   r.type(":");
-  r.type(".a.b + 40");
+  r.type("jq: .a.b");
   r.press("enter");
-  r.see("41");
-  r.see("42");
+  r.see("1  .a.b  1");
+  r.see("2  .a.b  2");
   r.type("q");
 });
 
@@ -1032,7 +1039,7 @@ test("completes and follows links between notes, and keeps notes", async () => {
   await holds(d, "notes/session-main.md", "# Session main\n\nremember this\n");
 });
 
-test("asks a language server for completion, definition, rename and actions", async () => {
+test("asks a language server for completion, definitions, references, rename and actions", async () => {
   const d = desk("ed-lsp", { "a.zz": "gad\nwidget()\n", "b.zz": "def widget\n" });
   const server = path.join(d.dir, "server.mjs");
   writeFileSync(
@@ -1055,6 +1062,8 @@ process.stdin.on("data", (d) => {
       initialize: () => ({ capabilities: {} }),
       "textDocument/completion": () => ({ items: [{ label: "gadget" }, { label: "gadfly" }] }),
       "textDocument/definition": () => [{ uri: uri("b.zz"), range: span(0, 4, 10) }],
+      "textDocument/typeDefinition": () => ({ uri: uri("b.zz"), range: span(0, 0, 3) }),
+      "textDocument/references": () => (m.params.context.includeDeclaration ? [{ uri: uri("a.zz"), range: span(1, 0, 6) }, { uri: uri("b.zz"), range: span(0, 4, 10) }] : []),
       "textDocument/rename": () => ({ changes: { [uri("a.zz")]: [{ range: span(1, 0, 6), newText: m.params.newName }], [uri("b.zz")]: [{ range: span(0, 4, 10), newText: m.params.newName }] } }),
       "textDocument/codeAction": () => [{ title: "Add a header", edit: { changes: { [m.params.textDocument.uri]: [{ range: span(0, 0, 0), newText: "header\\n" }] } } }],
     }[m.method];
@@ -1086,6 +1095,15 @@ process.stdin.on("data", (d) => {
   await holds(d, "a.zz", "header\ngadget\npart()\n");
   w.press("alt-d");
   w.see("def part");
+  w.press("alt-b");
+  w.see("header");
+  w.press("alt-f");
+  w.see("a.zz:2  gadget");
+  w.see("b.zz:1  def part");
+  w.press("down", "enter");
+  w.see("b.zz  1:5");
+  w.press("alt-b", "alt-t");
+  w.see("b.zz  1:1");
 });
 
 // Chat over the Agent Client Protocol -----------------------------------------
@@ -1151,7 +1169,7 @@ test("chats with an agent over ACP: blocks, permission, diffs, subagents, files"
   w.press("enter");
   w.see("write src/a.txt");
   w.see("Hello bold world");
-  w.see("thought");
+  w.see("Thought for 0s");
   assert.doesNotMatch(w.screen(), /let me think/, "a thought is folded");
   assert.equal(keep("wait", "acp", "--state", "blocked", "--timeout", "5").status, 0);
   w.type("1");
@@ -1167,6 +1185,19 @@ test("chats with an agent over ACP: blocks, permission, diffs, subagents, files"
   w.type(" ");
   w.see("- old line");
   w.see("+ new line");
+  // Work folds under one head, a line a step; thoughts can be shown in full.
+  w.press("esc", "alt-w");
+  w.see("Worked for 0s");
+  w.see("▸ ◆ subagent: crew scout");
+  assert.doesNotMatch(w.screen(), /scout found two files|old line/);
+  w.press("alt-t");
+  w.see("▸ Thought for 0s");
+  w.press("alt-w");
+  w.see("let me think");
+  w.press("alt-t");
+  until(() => !w.screen().includes("let me think"));
+  w.press("alt-w");
+  w.see("Worked for");
   const heard = d.read("heard");
   assert.match(
     heard,
@@ -1179,6 +1210,11 @@ test("chats with an agent over ACP: blocks, permission, diffs, subagents, files"
   const again = openWith("acp-2", d.own, "chat", "fake", "--load", "s1");
   again.see("an earlier question");
   again.see("an earlier answer");
+  assert.equal(
+    existsSync(path.join(d.dir, "state/look/chat-fold-work")),
+    true,
+    "kept for next time",
+  );
   again.see("What is new: fake 2.0 (was 1.0)");
   again.see("Other (1)");
   again.press("ctrl-q");
@@ -1604,5 +1640,459 @@ test("shows the assistant's schedules and memory, and runs, pauses and deletes t
       .filter(Boolean).length,
     1,
   );
+  w.type("q");
+});
+
+test("never saves over what another program wrote", async () => {
+  const d = desk("ed-theirs", { "a.txt": "first\n" });
+  const file = path.join(d.dir, "a.txt");
+  const theirs = "theirs, written by another program\n";
+  let w = d.edit("ed-theirs", "a.txt");
+  w.see("first");
+  w.press("alt-s");
+  w.see("Auto-save is on");
+  w.type("MINE ");
+  writeFileSync(file, theirs);
+  w.see("not saved over it");
+  w.press("ctrl-q");
+  await settled();
+  assert.equal(d.read("a.txt"), theirs, "a quit writes nothing over it");
+
+  // The unsaved text is back, and auto-save still leaves their file alone.
+  w = d.edit("ed-theirs-2", "a.txt");
+  w.see("the file has changed on disk since");
+  w.see("MINE first");
+  await settled();
+  await settled();
+  assert.equal(d.read("a.txt"), theirs, "a pause writes nothing over it");
+  // One ^S warns; a change in between takes a new warning.
+  w.press("ctrl-s");
+  w.see("^S again writes over it");
+  writeFileSync(file, "theirs again\n");
+  w.press("ctrl-s");
+  w.see("^S again writes over it");
+  await settled();
+  assert.equal(d.read("a.txt"), "theirs again\n");
+  w.press("ctrl-s");
+  await holds(d, "a.txt", "MINE first\n");
+});
+
+test("filters records by words, by a field, and by a jq query that only selects", () => {
+  const file = path.join(base, "f.jsonl");
+  const lines = [
+    '{"level":"error","status":500,"request":{"path":"/pay","method":"POST"},"retry":null}',
+    '{"level":"info","status":404,"request":{"path":"/home","method":"GET"}}',
+    '{"level":"info","status":"404","attempts":[{"duration":7},{"duration":9}],"request.id":"abc"}',
+  ];
+  writeFileSync(file, `${lines.join("\n")}\n`);
+  const w = open("filter", file);
+  w.see("/pay");
+  /** Asks and gives the rows that are left, by the line each is from. */
+  const ask = (query, title = query) => {
+    w.type(":");
+    w.type(query);
+    w.press("enter");
+    w.see(`· ${title}`);
+    return w
+      .screen()
+      .split("\n")
+      .slice(1, -1)
+      .filter((l) => /^\s*\d/.test(l));
+  };
+  const from = (rows) => rows.map((r) => r.trim().split(/\s+/)[0]).join(",");
+  assert.equal(from(ask(".level=error")), "1");
+  assert.equal(from(ask(".request.method=POST")), "1");
+  assert.equal(from(ask(".status=404")), "2");
+  assert.equal(from(ask('.status="404"')), "3");
+  assert.equal(from(ask(".retry=null")), "1");
+  assert.equal(from(ask("HOME")), "2");
+  assert.equal(from(ask("duration")), "3");
+  assert.equal(from(ask('select(.level == "error" and .status >= 500)')), "1");
+  assert.deepEqual(ask("jq: .request.path"), [
+    '1  .request.path  "/pay"',
+    '2  .request.path  "/home"',
+  ]);
+  assert.deepEqual(ask("jq: .retry"), ["1  .retry  null"]);
+  assert.deepEqual(ask('jq: .["request.id"]'), ['3  .["request.id"]  "abc"']);
+  assert.deepEqual(ask("jq: .attempts[-1].duration"), ["3  .attempts[-1].duration  9"]);
+  assert.deepEqual(ask("jq: select(.attempts) | .attempts[] | .duration"), [
+    "3  .attempts[0].duration  7",
+    "3  .attempts[1].duration  9",
+  ]);
+  // A field that is selected is changed in the file, and the change taken back.
+  w.type("w");
+  w.type("70");
+  w.press("enter");
+  w.see(".attempts[0].duration  70");
+  assert.match(readFileSync(file, "utf8"), /"duration":70},\{"duration":9/);
+  w.type("u");
+  w.see("Taken back");
+  assert.match(readFileSync(file, "utf8"), /"duration":7},\{"duration":9/);
+  // What would make new values is refused.
+  w.type(":");
+  w.type("jq: map(.x)");
+  w.press("enter");
+  w.see("only values that are there can be selected");
+  assert.equal(readFileSync(file, "utf8").split("\n")[1], lines[1]);
+  w.type("q");
+});
+
+test("does with pull requests, issues and runs what Tern's GitHub blocks do", () => {
+  const dir = repo("hubdo");
+  const calls = path.join(base, "gh-done");
+  // Each call is written down with its words apart, to see how they were given.
+  const bin = stubs("hubdo-bin", {
+    gh: `case "$1 $2" in
+"pr list") echo '[{"number":7,"title":"Add pears","state":"OPEN"}]' ;;
+"issue list") echo '[{"number":3,"title":"No pears","state":"OPEN"}]' ;;
+"run list") echo '[{"databaseId":99,"displayTitle":"CI","status":"completed","conclusion":"failure"}]' ;;
+"pr view"|"issue view"|"run view") echo "body" ;;
+"pr ready") printf '[%s]' "$@" >> "${calls}"; echo >> "${calls}"; echo "not a draft" >&2; exit 1 ;;
+*) printf '[%s]' "$@" >> "${calls}"; echo >> "${calls}" ;;
+esac`,
+    bterm: `printf '[%s]' "$@" >> "${calls}"; echo >> "${calls}"`,
+  });
+  const env = { PATH: `${bin}:${process.env.PATH}`, HSM_BTERM: path.join(bin, "bterm") };
+  const made = () => (existsSync(calls) ? readFileSync(calls, "utf8") : "");
+  /** Chooses an action by its name on the actions page. */
+  const choose = (w, name) => {
+    w.type("m");
+    w.see("actions");
+    w.type(`/${name}`);
+    w.press("enter", "enter");
+  };
+  /** Runs each, answering what it asks, and returns what gh was given. */
+  const each = (w, list) => {
+    for (const [name, words, asks, wanted] of list) {
+      const before = made();
+      choose(w, name);
+      if (asks === "yes") {
+        w.see(`${name} #`);
+        assert.equal(made(), before, `${name} waits for a yes`);
+        w.type("y");
+      } else if (asks) {
+        w.see(asks);
+        w.type(words);
+        w.press("enter");
+      }
+      until(() => made() !== before);
+      assert.equal(made().slice(before.length), `${wanted}\n`, name);
+      until(() => !w.screen().includes("· actions"));
+    }
+  };
+  const at = (name, list) => {
+    const w = openWith(name, env, "changes", dir);
+    w.see("Nothing has changed");
+    w.type("h");
+    w.see(list);
+    w.type(`/${list}`);
+    w.press("enter", "enter");
+    w.see("#");
+    w.press("enter");
+    w.see("m actions");
+    return w;
+  };
+  let w = at("hub-pr", "Pull requests");
+  each(w, [
+    ["Approve", "", "yes", "[pr][review][7][--approve]"],
+    [
+      "Request changes",
+      "no apples",
+      "What should change",
+      "[pr][review][7][--request-changes][--body][no apples]",
+    ],
+    ["Rebase and merge", "", "yes", "[pr][merge][7][--rebase]"],
+    ["Merge with a merge commit", "", "yes", "[pr][merge][7][--merge]"],
+    ["Auto-merge: squash", "", "yes", "[pr][merge][7][--auto][--squash]"],
+    ["Close pull request", "", "yes", "[pr][close][7]"],
+    ["Reopen pull request", "", "", "[pr][reopen][7]"],
+    ["Edit title", "More pears", "New title", "[pr][edit][7][--title][More pears]"],
+    ["Add labels", "fruit,ripe", "Labels", "[pr][edit][7][--add-label][fruit,ripe]"],
+    ["Remove assignees", "ann", "Logins", "[pr][edit][7][--remove-assignee][ann]"],
+    ["Add reviewers", "bo", "Logins", "[pr][edit][7][--add-reviewer][bo]"],
+  ]);
+  // What gh refuses is said in its words.
+  choose(w, "Convert to draft");
+  w.see("not a draft");
+  assert.match(made(), /\[pr\]\[ready\]\[7\]\[--undo\]\n/);
+  w.press("left");
+  const before = made();
+  choose(w, "Check out in a new tab");
+  until(() => made() !== before);
+  assert.match(
+    made().slice(before.length),
+    /^\[ctl\]\[new-tab\]\[--dir\]\[.*hubdo\]\[--\]\[\/bin\/sh\]\[-c\]\[gh pr checkout 7;/,
+  );
+  w.type("q");
+
+  w = at("hub-issue", "Issues");
+  each(w, [
+    ["Close as completed", "", "yes", "[issue][close][3][--reason][completed]"],
+    ["Close as not planned", "", "yes", "[issue][close][3][--reason][not planned]"],
+    ["Reopen issue", "", "", "[issue][reopen][3]"],
+  ]);
+  w.type("q");
+
+  w = at("hub-run", "Actions runs");
+  each(w, [
+    ["Re-run failed jobs", "", "yes", "[run][rerun][99][--failed]"],
+    ["Re-run one job", "1234", "Job ID", "[run][rerun][--job][1234]"],
+    ["Cancel run", "", "yes", "[run][cancel][99]"],
+  ]);
+  w.type("q");
+});
+
+test("saves under another name, reverts, wraps long lines and goes to the changes", () => {
+  const dir = repo("edit-more");
+  const file = path.join(dir, "a.txt");
+  const committed = `${["one", "two", "three", "four", "five", "six"].join("\n")}\n`;
+  writeFileSync(file, committed);
+  spawnSync("git", ["-C", dir, "add", "a.txt"]);
+  spawnSync("git", [
+    "-C",
+    dir,
+    "-c",
+    "user.name=t",
+    "-c",
+    "user.email=t@example.com",
+    "commit",
+    "-qm",
+    "a",
+  ]);
+  writeFileSync(file, committed.replace("two", "TWO").replace("five", `${"long ".repeat(30)}END`));
+  const w = open("edit-more", "edit", file);
+  w.see("six");
+  w.type("\u001b[15;3~");
+  w.see("2:1");
+  w.type("\u001b[15;3~");
+  w.see("5:1");
+  w.type("\u001b[15;4~");
+  w.see("2:1");
+  assert.doesNotMatch(w.screen(), /END/, "a long line is cut");
+  w.press("alt-z");
+  w.see("END");
+  w.press("alt-z");
+  w.see("Lines do not wrap");
+  w.type("MINE ");
+  w.press("alt-v");
+  w.see("Reverted to saved");
+  assert.doesNotMatch(w.screen(), /MINE/);
+  w.press("ctrl-z");
+  w.see("MINE TWO");
+  // Another file that is there is written over only when asked twice.
+  writeFileSync(path.join(dir, "b.txt"), "theirs\n");
+  const saveAs = (name) => {
+    w.press("alt-w");
+    w.see("Save as");
+    w.type(name);
+    w.press("enter");
+  };
+  saveAs("b.txt");
+  w.see("there already");
+  assert.equal(readFileSync(path.join(dir, "b.txt"), "utf8"), "theirs\n");
+  saveAs("b.txt");
+  w.see("Saved as b.txt");
+  assert.match(readFileSync(path.join(dir, "b.txt"), "utf8"), /^one\nMINE TWO\n/);
+  assert.doesNotMatch(readFileSync(file, "utf8"), /MINE/, "the old file keeps what it had");
+  w.press("ctrl-q");
+});
+
+test("reads and saves other encodings, and converts line endings", () => {
+  const dir = repo("edit-enc");
+  const file = path.join(dir, "latin.txt");
+  writeFileSync(file, Buffer.from("caf\xe9\n", "latin1"));
+  const w = open("edit-enc", "edit", file);
+  w.see("Read as latin-1");
+  w.see("café");
+  w.type("x");
+  w.press("ctrl-s");
+  w.see("latin.txt  1:2");
+  assert.deepEqual(readFileSync(file), Buffer.from("xcaf\xe9\n", "latin1"), "saved as it was read");
+  w.press("alt-l");
+  w.see("Lines now end with CRLF");
+  w.press("ctrl-s");
+  until(() => readFileSync(file).includes("\r\n"));
+  w.press("alt-l");
+  w.see("Lines now end with LF");
+  w.press("ctrl-s");
+  until(() => !readFileSync(file).includes("\r\n"));
+  const reopen = (name) => {
+    w.press("alt-e");
+    w.see("Encoding (");
+    w.type(name);
+    w.press("enter");
+  };
+  reopen("utf-8");
+  w.see("It is not utf-8 text");
+  reopen("utf-16le");
+  w.see("Read as utf-16le");
+  reopen("latin-1");
+  w.see("xcafé");
+  w.press("ctrl-q");
+  // UTF-16 with its mark is read, and written back with it.
+  const wide = path.join(dir, "wide.txt");
+  writeFileSync(wide, Buffer.from("\ufeffhé 😀\n", "utf16le"));
+  const u = open("edit-enc-wide", "edit", wide);
+  u.see("Read as utf-16le");
+  u.see("hé 😀");
+  u.type("!");
+  u.press("ctrl-s");
+  u.see("wide.txt  1:2");
+  assert.deepEqual(readFileSync(wide), Buffer.from("\ufeff!hé 😀\n", "utf16le"));
+  u.press("ctrl-q");
+});
+
+test("keeps review comments with the repository, beside lines that move, to edit and delete", () => {
+  const dir = repo("notes");
+  const file = path.join(dir, "n.txt");
+  writeFileSync(file, "alpha\nbravo\ncharlie\n");
+  const handed = path.join(base, "notes-handed");
+  const bin = stubs("notes-bin", { bterm: `printf '%s' "$3" > "${handed}"` });
+  const env = { HSM_BTERM: path.join(bin, "bterm") };
+  const comment = (w, words, told) => {
+    w.type("C");
+    w.type(words);
+    w.press("enter");
+    w.see(told);
+  };
+  let w = openWith("notes", env, file);
+  w.see("charlie");
+  w.type(" j");
+  comment(w, "why bravo", "Comment 1 kept");
+  w.see("bravo  ● why bravo");
+  w.type("q");
+  // The file grows above the line, and the comment goes with it.
+  writeFileSync(file, "new\nnewer\nalpha\nbravo\ncharlie\n");
+  w = openWith("notes-again", env, file);
+  w.see("bravo  ● why bravo");
+  w.type("O");
+  w.see("n.txt:4  why bravo");
+  w.press("enter");
+  w.see("● why bravo");
+  w.press("left", "left");
+  // A comment on a whole file, from the list of changes.
+  w.type("q");
+  w = openWith("notes-changes", env, "changes", dir);
+  w.see("n.txt");
+  comment(w, "all of it", "Comment 2 kept");
+  w.type("O");
+  w.see("why bravo");
+  w.see("all of it");
+  w.type("w");
+  w.type("because");
+  w.press("enter");
+  w.see("n.txt:4  because");
+  w.type("q");
+  // Its text gone, a comment is outdated.
+  writeFileSync(file, "alpha\ncharlie\n");
+  w = openWith("notes-gone", env, "changes", dir);
+  w.see("n.txt");
+  w.type("O");
+  w.see("Outdated  n.txt:4  because");
+  w.type("A");
+  w.see("Sent to the agent");
+  const said = readFileSync(handed, "utf8");
+  assert.match(said, /n\.txt:4 \(outdated\)\n```\nbravo\n```\nbecause/);
+  assert.match(said, /n\.txt\nall of it/);
+  w.see("No comments");
+  w.press("left");
+  comment(w, "gone soon", "Comment 1 kept");
+  w.type("O");
+  w.see("gone soon");
+  w.type("d");
+  w.type("y");
+  w.see("No comments");
+  w.type("q");
+});
+
+test("says a conflict, turns a sort around, and opens the project's task list", () => {
+  const dir = repo("small");
+  const main = git(dir, "branch", "--show-current").trim();
+  git(dir, "switch", "-qc", "other");
+  writeFileSync(path.join(dir, "a.txt"), "theirs\n");
+  git(dir, "commit", "-qam", "theirs");
+  git(dir, "switch", "-q", main);
+  writeFileSync(path.join(dir, "a.txt"), "ours\n");
+  git(dir, "commit", "-qam", "ours");
+  spawnSync("git", ["-C", dir, "merge", "other"], { env });
+  writeFileSync(path.join(dir, "z.txt"), "z\n");
+  const w = open("small", dir);
+  w.see("a.txt  · conflicted");
+  w.type("v");
+  w.see("names Z to A");
+  assert.match(w.screen(), /sub\/[\s\S]*z\.txt[\s\S]*a\.txt/, "folders stay first");
+  w.type("v");
+  w.type("oooo");
+  w.see("last created first");
+  w.type("q");
+  // The task list is the one at the repository's root, made with its first card.
+  const list = path.join(dir, "TODO.md");
+  const c = start("small-board-2", ["env", "-C", path.join(dir, "sub"), LOOK, "board"]);
+  c.see("No cards yet");
+  assert.ok(!existsSync(list), "not there before a change");
+  c.type("a");
+  c.type("sand");
+  c.press("enter");
+  c.see("☐ sand");
+  assert.equal(readFileSync(list, "utf8"), "- [ ] sand\n");
+  c.type("q");
+});
+
+test("moves the default branch up only where nothing is under way", () => {
+  const origin = path.join(base, "ff-origin.git");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin], { env });
+  const dir = repo("ff");
+  git(dir, "branch", "-M", "main");
+  git(dir, "remote", "add", "origin", origin);
+  git(dir, "push", "-q", "-u", "origin", "main");
+  git(dir, "remote", "set-head", "origin", "main");
+  const other = path.join(base, "ff-other");
+  execFileSync("git", ["clone", "-q", origin, other], { env });
+  const theirs = (name) => {
+    writeFileSync(path.join(other, name), `${name}\n`);
+    git(other, "add", "-A");
+    git(other, "-c", "user.name=O", "-c", "user.email=o@example.invalid", "commit", "-qm", name);
+    git(other, "push", "-q", "origin", "HEAD");
+  };
+  theirs("one.txt");
+  // A change not committed holds the checked-out branch where it is.
+  writeFileSync(path.join(dir, "a.txt"), "mine\n");
+  const before = git(dir, "rev-parse", "HEAD");
+  const w = openWith("ff", { LOOK_AUTO_FETCH: "1" }, "changes", dir);
+  w.see("a.txt");
+  until(() => git(dir, "rev-parse", "origin/main") !== before);
+  spawnSync("sleep", ["2"]);
+  assert.equal(git(dir, "rev-parse", "HEAD"), before);
+  git(dir, "checkout", "-q", "HEAD", "--", "a.txt");
+  w.see("main moved up to origin/main");
+  assert.equal(git(dir, "rev-parse", "HEAD"), git(dir, "rev-parse", "origin/main"));
+  writeFileSync(path.join(dir, "mine.txt"), "mine\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "Mine");
+  theirs("two.txt");
+  const mine = git(dir, "rev-parse", "HEAD");
+  w.see("have gone apart");
+  assert.equal(git(dir, "rev-parse", "HEAD"), mine, "nothing is merged");
+  w.type("q");
+});
+
+test("deals parked panes under what they need, and closes one after asking", () => {
+  const calls = path.join(base, "parked-calls");
+  const bin = stubs("parked-bin", {
+    bterm: `if [ "$2" = parked ]; then
+  grep -q close "${calls}" 2>/dev/null || echo 'kept-1  /a  claude  [blocked: may I]'
+  echo 'kept-2  /b  tests  [working]'
+  echo 'kept-3  /c  shell'
+else echo "$*" >> "${calls}"; fi`,
+  });
+  const w = openWith("parked", { HSM_BTERM: path.join(bin, "bterm") }, "cards", "parked");
+  w.see("kept-1");
+  assert.match(w.screen(), /Needs you\n.*kept-1[^\n]*\nWorking\n.*kept-2[^\n]*\nIdle\n.*kept-3/);
+  w.press("backspace");
+  w.see("Close kept-1 and end its program?");
+  assert.equal(existsSync(calls), false, "nothing before a yes");
+  w.type("y");
+  w.see("Closed kept-1");
+  assert.equal(readFileSync(calls, "utf8"), "ctl close-parked kept-1\n");
   w.type("q");
 });

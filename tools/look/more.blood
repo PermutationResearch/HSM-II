@@ -47,22 +47,39 @@ priv fn marks_in(dir: str) -> Vec<(str, str)> needs { Disk } {
         if !path.starts_with(prefix) { continue }
         let rest = path[prefix.len()..path.len()].clone()
         let name = std.text.splitn(rest, "/", 2)[0].clone()
-        let mark = if e[0..2] == "??" { "new" } else if e[1..2] == " " { "staged" } else { "edited" }
+        let unmerged = match e[0..2] { "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU" => true, _ => false }
+        let mark = if unmerged { "conflicted" } else if e[0..2] == "??" { "new" } else if e[1..2] == " " { "staged" } else { "edited" }
         out.push((name, mark))
     }
     out
 }
 
-/// The files of a folder, in the order asked for: by name, newest first or
-/// largest first. Folders stay first.
-pub fn listed(dir: str, hidden: bool, sort: u64) -> Vec<Row> needs { Disk } fails { Failed } {
+/// When a file was made, in seconds; 0 where the system does not say.
+priv fn made_at(path: str) -> i64 needs { Disk } {
+    // GNU `stat`, then BSD's.
+    let gnu = try said_by("/", "stat", ["-c", "%W", path.clone()], 0)
+    let said: str = match gnu {
+        .Ok(t) => t.clone(),
+        .Err(_) => {
+            let bsd = try said_by("/", "stat", ["-f", "%B", path.clone()], 0)
+            match bsd { .Ok(t) => t.clone(), .Err(_) => "" }
+        },
+    }
+    let n: Option<u64> = try std.num.parse_u64(std.text.trim(said).clone())
+    (n ?? 0u64).to_i64()
+}
+
+/// The files of a folder, in the order asked for: by name (0), date modified
+/// (1), size (2), hand (3) or date created (4), dates and sizes with the most
+/// first. `back` turns the order around. Folders stay first.
+pub fn listed(dir: str, hidden: bool, sort: u64, back: bool) -> Vec<Row> needs { Disk } fails { Failed } {
     let rows = folder(dir, hidden)?
     if sort == 3 { rows = by_hand(dir, rows.view_of()) }
-    if sort == 1 || sort == 2 {
+    if sort == 1 || sort == 2 || sort == 4 {
         let keyed: Vec<(i64, Row)> = []
         for r in rows {
             let key: i64 = match r.place {
-                .File(p) => {
+                .File(p) => if sort == 4 { made_at(p) } else {
                     let got = try std.sys.Fs.stat(p)
                     match got { .Ok(s) => if sort == 1 { s.modified.ns } else { s.len.to_i64() }, .Err(_) => 0 }
                 },
@@ -73,6 +90,14 @@ pub fn listed(dir: str, hidden: bool, sort: u64) -> Vec<Row> needs { Disk } fail
         keyed.sort_by { a, b => { let (x, _) = a; let (y, _) = b; std.Ord.cmp(y, x) } }
         rows = []
         for k in keyed { let (_, r) = k; rows.push(r.clone()) }
+    }
+    if back {
+        let folders: Vec<Row> = []
+        let files: Vec<Row> = []
+        for r in rows { if r.place is .Folder(_) { folders.push(r.clone()) } else { files.push(r.clone()) } }
+        files.reverse()
+        for r in files { folders.push(r.clone()) }
+        rows = move folders
     }
     let marks = marks_in(dir)
     if marks.is_empty() { return rows }
@@ -239,6 +264,15 @@ pub fn give_path(path: str) -> str needs { Disk } fails { Failed } {
 /// The marked lines of the shown file or diff, with where they are and the
 /// person's note.
 pub fn quoted_lines(s: State, path: str, note: str) -> str {
+    let (from, to, body) = picked_lines(s)
+    let span = if to > from { "$from-$to" } else { "$from" }
+    let note_line = if note.is_empty() { "" } else { "$note\n" }
+    "$path:$span\n```\n$body```\n$note_line"
+}
+
+/// The marked lines, or the chosen one: the numbers of the first and last, and
+/// their text.
+pub fn picked_lines(s: State) -> (u64, u64, str) {
     let last = s.pages.len() - 1
     let picked: Vec<u64> = []
     for i in 0..s.pages[last].rows.len() { if s.pages[last].rows[i].marked { picked.push(i) } }
@@ -261,9 +295,7 @@ pub fn quoted_lines(s: State, path: str, note: str) -> str {
     }
     let from = if picked[0] < numbers.len() { numbers[picked[0]] } else { 0 }
     let to = if picked[picked.len() - 1] < numbers.len() { numbers[picked[picked.len() - 1]] } else { 0 }
-    let span = if to > from { "$from-$to" } else { "$from" }
-    let note_line = if note.is_empty() { "" } else { "$note\n" }
-    "$path:$span\n```\n$body```\n$note_line"
+    (from, to, body)
 }
 
 // Processes -------------------------------------------------------------------
@@ -291,7 +323,7 @@ pub fn processes() -> Vec<Row> needs { Disk } fails { Failed } {
 
 /// The cards of a Markdown task list, under their headings.
 pub fn board(path: str) -> Vec<Row> needs { Disk } fails { Failed } {
-    let lines = std.text.lines(read_string(path)?)
+    let lines = std.text.lines(board_text(path)?)
     let out: Vec<Row> = []
     for i in 0..lines.len() {
         let l = std.text.trim(lines[i])
@@ -303,10 +335,16 @@ pub fn board(path: str) -> Vec<Row> needs { Disk } fails { Failed } {
     out
 }
 
+/// A task list's text; empty while the file is not there.
+priv fn board_text(path: str) -> str needs { Disk } fails { Failed } {
+    if !(std.sys.Fs.exists(path) ?? true) { return "" }
+    read_string(path)?
+}
+
 /// The list with the card on `line` done or not done, or with a new card under
 /// the heading or card there.
 pub fn edited_board(path: str, line: u64, add: str) -> Vec<u8> needs { Disk } fails { Failed } {
-    let text = read_string(path)?
+    let text = board_text(path)?
     let lines = std.text.split(text, "\n")
     let out: str = ""
     for i in 0..lines.len() {
