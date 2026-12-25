@@ -2233,12 +2233,13 @@ test("headers, dimming and the agent's bar are drawn in the window's picture", d
   // The pane without the keyboard is dimmed: its empty ground differs, or its text does.
   const foot = y + h - 40;
   const split = x + w / 2;
-  await run(m, "1.1", "printf '\\033[41m%60s\\033[0m\\n' ''", "$");
-  await run(m, "1.2", "printf '\\033[41m%60s\\033[0m\\n' ''", "$");
+  await run(m, "1.1", "printf '\\033[41m%20s\\033[0m\\n' ''; echo pain''ted", "painted");
+  await run(m, "1.2", "printf '\\033[41m%20s\\033[0m\\n' ''; echo pain''ted", "painted");
   const red = (shot, from) => {
     for (let py = y; py < foot; py++) {
-      const [r, g, b] = shot.at(from + 12, py);
-      if (r > 80 && r > 2 * g && r > 2 * b) return r;
+      const [r, g, b] = shot.at(from + 40, py);
+      // The theme's red is a soft one.
+      if (r > 80 && r > 1.5 * g && r > 1.5 * b) return r;
     }
     return 0;
   };
