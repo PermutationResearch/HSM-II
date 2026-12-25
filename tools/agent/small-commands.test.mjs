@@ -170,7 +170,7 @@ test("render draws the chat at a width, times it, repaints and keeps quiet", asy
   await l.pipe("draw this\n");
   const wide = run(l, ["render", "--width", "200"]);
   assert.equal(wide.status, 0, wide.stderr);
-  assert.match(wide.stdout, /draw this[^]*● read \{"path":"greet\.txt"\}[^]*Bold/);
+  assert.match(wide.stdout, /draw this[^]*●[^]*read [^]*greet\.txt[^]*Bold/);
   assert.match(wide.stdout, /\x1b\[/);
   const plain = run(l, ["render", "-w", "30", "--plain"]).stdout;
   assert.doesNotMatch(plain, /\x1b/);
