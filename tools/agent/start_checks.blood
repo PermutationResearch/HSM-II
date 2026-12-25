@@ -54,7 +54,7 @@ priv const START_CHECKS: [(str, str, str, str); 721] = [
     ("browser.headless", "browser.headless", "boolean", ""),
     ("browser.idleCloseSec", "browser.idleCloseSec", "number", ""),
     ("browser.relay", "browser.relay", "boolean", ""),
-    ("browser.relayBrowser", "browser.relayBrowser", "enum", "auto|chrome|chrome-beta|chrome-dev|chrome-canary|chromium|brave|helium"),
+    ("browser.relayBrowser", "browser.relayBrowser", "enum", "auto|chrome|chrome-beta|chrome-dev|chrome-canary|chromium|edge|brave|helium"),
     ("browser.relayUrl", "browser.relayUrl", "string", ""),
     ("browser.screenshotDir", "browser.screenshotDir", "string", ""),
     ("browser.tern", "browser.tern", "boolean", ""),
