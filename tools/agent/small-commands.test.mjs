@@ -80,9 +80,10 @@ test("gc keeps omp's defaults, checkpoints databases and compresses", async (t) 
   const banks = join(l.root, "config/memory/banks");
   mkdirSync(banks, { recursive: true });
   const db = join(banks, "one.db");
-  execFileSync("sqlite3", [db], {
-    input:
-      ".filectrl persist_wal 1\nPRAGMA journal_mode=WAL;\ncreate table t(x);\ninsert into t values(1);\n",
+  // Copied while it is open, since a Mac's sqlite3 empties the log as it closes.
+  const open = join(l.root, "open.db");
+  execFileSync("sqlite3", [open], {
+    input: `PRAGMA journal_mode=WAL;\ncreate table t(x);\ninsert into t values(1);\n.shell cp ${open} ${db} && cp ${open}-wal ${db}-wal\n`,
   });
   assert.ok(existsSync(`${db}-wal`));
   assert.match(run(l, ["gc", "--wal"]).stdout, /^wal {2}.*one\.db$/m);
