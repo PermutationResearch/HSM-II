@@ -140,3 +140,32 @@ test("Vim's mode shows as omp's signs, and the cursor takes its shape", async (t
     r.out.includes(ESC + "[2 q") && r.out.includes(ESC + "[6 q") && r.out.includes(ESC + "[0 q"),
   );
 });
+
+test("display.usage.items draws a row under each request", async (t) => {
+  const l = await lab(t, [{ calls: [["bash", { command: "true" }]] }, { say: "done" }]);
+  config(l, {
+    display: {
+      usage: {
+        items: [
+          "request.stamp",
+          "request.delta",
+          "request.duration",
+          "request.input",
+          "request.output",
+        ],
+      },
+    },
+  });
+  const r = await l.type(
+    [
+      [PROMPT, "go\r"],
+      ["done", "\x04", 1.5],
+    ],
+    "--yolo",
+  );
+  assert.equal(r.code, 0, r.err + r.out);
+  const rows = r.out.match(
+    /\d{4}-\d\d-\d\d \d\d:\d\d:\d\d {2}Δ \d+[\d.]*m?s {2}took [\d.]+m?s {2}⤵ \d+ {2}⤴ \d+/g,
+  );
+  assert.equal(rows?.length, 2, r.out);
+});

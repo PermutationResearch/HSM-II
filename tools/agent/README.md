@@ -908,7 +908,9 @@ of the instructions and said when an answer breaks it.
 
 The screen and its keys follow omp's settings of the same names: `statusLine`
 (presets, `leftSegments`, `rightSegments`, `separator`), `theme.dark` and
-`theme.light` (our themes: `default`, `light`, `colour-blind`, `mono`),
+`theme.light` (our themes `default`, `light`, `colour-blind` and `mono`, omp's
+built-in names such as `titanium` or `dark-nord` in our own colours, or one of
+omp's theme files),
 `colorBlindMode`, `tui.titlePrefix`, `tui.titleState`, `tui.motion`,
 `tui.spinnerInterval`, `tui.maxFps`, `terminal.showProgress`,
 `terminal.programStatus`, `input.confirmExit`, `input.confirmClear`,
@@ -933,7 +935,11 @@ tell apart (Ctrl-Shift-letter) does nothing until you give it another.
 
 `composer.shape` draws around the line: `box`, `band`, `claude`, `pi`,
 `borderless`, `rule`, `field`, `rail`, or one an extension registers (also by
-`composer.setShape`). The drawings are our own; only the names are omp's. A
+`composer.setShape`). They are drawn as omp's screen shows them; `band` is
+the one under `defaults.set: omp`. `display.usage.items` picks the line under an
+answer (`turn.time`, `turn.tokens`, `turn.cost`) and a row under each request
+(`request.stamp`, `delta`, `duration`, `input`, `output`, `cache`, `ttft`,
+`rate`, `cost`). A
 paste of `paste.largeMenuThreshold` (100) lines asks whether to wrap it in a
 code block or XML tags or put it in a file; over `paste.autoFileThreshold`
 (2000) it goes to a file at once, which is sent with the message.
@@ -1913,8 +1919,8 @@ gist instead. Unset, `sessions share` makes a plain gist after you have read it.
 
 ### Sealed keys, telemetry and vault notes
 
-| Setting                       | What it does                                                                                                                                                 |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `auth.encrypt`                | Seals the keys of the file store (Linux without a keychain) under a master key that `secret-tool` holds. `OMP_AUTH_ENCRYPT=1` or `0` says it for one run.    |
+| Setting                       | What it does                                                                                                                                                                               |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `auth.encrypt`                | Seals the keys of the file store (Linux without a keychain) under a master key that `secret-tool` holds. `OMP_AUTH_ENCRYPT=1` or `0` says it for one run.                                  |
 | `telemetry.otlpExportEnabled` | On unless `false`, and sends nothing unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set: one span, two metrics and a log record for each answered question, with the model and the cost, no text. |
-| `vault.enabled`               | `read` and `write` take `vault://NAME/path` for a note of an Obsidian vault, found with the `obsidian` program.                                              |
+| `vault.enabled`               | `read` and `write` take `vault://NAME/path` for a note of an Obsidian vault, found with the `obsidian` program.                                                                            |

@@ -250,7 +250,8 @@ test("with omp's defaults the next question is predicted", async (t) => {
   const meanwhile = () => new Promise((r) => setTimeout(r, 200));
   const replies = [{ say: "It is fixed." }, { say: "run the tests", meanwhile }];
   const steps = [
-    [PROMPT, "fix it\r"],
+    // omp's defaults draw its curved prompt.
+    ["╰─", "fix it\r"],
     ["run the tests", "\x03\x04", 0.5],
   ];
   await chat(t, { defaults: { set: "omp" }, memory: { kind: "off" } }, steps, replies);
@@ -299,4 +300,20 @@ test("tui.resizeScrollback rebuild prints the talk again at the new width", asyn
   };
   assert.match(await run("rebuild"), /\x1b\[3J[^]*› [^\r]*hi[^]*the answer/);
   assert.doesNotMatch(await run(""), /\x1b\[3J/);
+});
+
+test("omp's defaults show the prompt early, unless --prepaint off", async (t) => {
+  const early = async (args) =>
+    (
+      await chat(
+        t,
+        { defaults: { set: "omp" }, memory: { kind: "off" } },
+        [["╰─", "\x04"]],
+        [],
+        undefined,
+        args,
+      )
+    ).out;
+  assert.match(await early([]), /^› /);
+  assert.doesNotMatch(await early(["--prepaint", "off"]), /^› /);
 });

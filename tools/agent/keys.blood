@@ -23,7 +23,7 @@ priv fn next_line(mut input: std.bytes.Bytes) -> Option<str> needs { std.sys.Std
 priv enum Typed { Text { text: str }, End, Due, Picture, Editor, Find, Order { text: str } }
 
 /// Which help with writing the person wants.
-pub struct Help { pub veils: bool = false, pub on: bool, pub corrects: bool, pub emoji: bool, pub holds: bool, pub submit: str, pub shape: str = "", pub menu_from: u64 = 100, pub spill_over: u64 = 2000, starts_normal: bool = false, shows_command: bool = true, mode_shown: str = "text", ime_safe: bool = false, reflows: bool = false }
+pub struct Help { pub veils: bool = false, pub on: bool, pub corrects: bool, pub emoji: bool, pub holds: bool, pub submit: str, pub shape: str = "", pub menu_from: u64 = 100, pub spill_over: u64 = 2000, starts_normal: bool = false, shows_command: bool = true, mode_shown: str = "text", ime_safe: bool = false, reflows: bool = false, accent: str = "" }
 
 /// Lets the person type, starting with what came in during the last answer.
 priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, root: str, desk: str, commands: [str], due: i64, status: str, me: str, help: Help) -> Typed needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { std.sys.IoError } {
@@ -122,7 +122,9 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let shown = if !line.vim || help.mode_shown == "none" { "" } else { line.mode_word(help.mode_shown == "icon") }
         let mode_word: str = "$shown$begun"
         let state: str = std.text.replace(status, VIM_SEGMENT, mode_word)
-        let around = if shape_of_extension(shape) && Addons.on() { framed_by_extension(desk, shape, text, cols, state) } else { framed(shape, text, cols, state, help.ime_safe) }
+        // The frame takes the chat's colour, and Vim's mode over it.
+        let tint: str = if line.vim && line.normal { if line.v.anchor.is_none() { "\u{1b}[33m" } else { "\u{1b}[35m" } } else { help.accent.clone() }
+        let around = if shape_of_extension(shape) && Addons.on() { framed_by_extension(desk, shape, text, cols, state) } else { framed(shape, text, cols, state, help.ime_safe, tint) }
         let r = around.rows.clone()
         let shown_status: str = if around.holds_status { "" } else { state }
         // Only what fits; the part with the cursor when not all of it does.

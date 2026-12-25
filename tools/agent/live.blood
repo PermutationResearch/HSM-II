@@ -9,7 +9,7 @@ priv struct Delta { content: Option<str> = .None, reasoning_content: Option<str>
 @derive(std.Json)
 priv struct DeltaChoice { delta: Delta = Delta {}, finish_reason: Option<str> = .None }
 @derive(Copy, std.Json)
-pub struct Usage { prompt_tokens: u64 = 0, completion_tokens: u64 = 0, prompt_cache_hit_tokens: u64 = 0 }
+pub struct Usage { prompt_tokens: u64 = 0, completion_tokens: u64 = 0, prompt_cache_hit_tokens: u64 = 0, cache_creation_tokens: u64 = 0 }
 @derive(std.Json)
 priv struct Chunk { choices: Vec<DeltaChoice> = [], usage: Option<Usage> = .None }
 
@@ -109,6 +109,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         let _ = ext_emit(m.desk, "turn_start", "{}")?
         let (as_said, offered) = me.as_begun(mut messages, tools)
         let going = me.drawn_prompt(s.root, mut as_said)
+        let asked_at = std.sys.Clock.wall().ns
         let got = if ext_hears(m.desk, "context") {
             let all: Vec<str> = [std.json.encode(x) for x in going]
             let r = ext_emit(m.desk, "context", "{\"messages\":[${std.text.join(all, ",")}]}")?
@@ -156,7 +157,9 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         m.note_used(a.usage.prompt_tokens + a.usage.completion_tokens)
         me.pay(a.usage)
         v.mark_cache(m.desk, a.usage)?
-        me.count_tokens(a.usage, a.first)
+        let priced: Option<f64> = match (try me.choice()) { .Ok(c) => cost_of(c, a.usage), .Err(_) => .None }
+        v.request_row(a.usage, asked_at, a.first, priced)?
+        me.count_tokens(a.usage, asked_at, a.first)
         total = Usage { prompt_tokens: total.prompt_tokens + a.usage.prompt_tokens, completion_tokens: total.completion_tokens + a.usage.completion_tokens, prompt_cache_hit_tokens: total.prompt_cache_hit_tokens + a.usage.prompt_cache_hit_tokens }
         // DeepSeek refuses a conversation with tools that lacks its thoughts;
         // the others want theirs back as they gave them.

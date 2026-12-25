@@ -1,0 +1,40 @@
+namespace agent
+
+// omp's built-in themes by name, as its theme list shows them. The colours
+// are ours: what omp's program holds is not read.
+
+/// Names that share their colours, whether for a light background, and the two
+/// that tell them apart: the accent and code.
+priv const BUILT_IN: [(str, bool, str, str); 18] = [
+    (" dark-abyss dark-arctic dark-celestial dark-cosmos dark-github dark-lunar dark-midnight dark-nord dark-ocean dark-one dark-tokyo-night ", false, "75", "80"),
+    (" light-arctic light-cirrus light-frost light-github light-glacier light-ocean light-one light-tokyo-night ", true, "25", "30"),
+    (" dark-poimandres dark-reef ", false, "80", "116"),
+    (" light-aurora-day light-lagoon light-poimandres ", true, "30", "24"),
+    (" dark-forest dark-rainforest dark-swamp dark-taiga dark-terminal ", false, "114", "150"),
+    (" light-eucalyptus light-forest light-meadow light-mint light-orchard light-wetland ", true, "28", "65"),
+    (" anthracite basalt dark-cavern dark-monochrome dark-slate dark-tundra graphite obsidian onyx titanium ", false, "250", "252"),
+    (" alabaster birch light-monochrome limestone marble pearl porcelain ", true, "238", "240"),
+    (" dark-copper dark-ember dark-retro dark-sunset mahogany ", false, "215", "180"),
+    (" light-canyon light-dunes light-honeycomb light-retro light-sand light-savanna light-soleil light-sunset sandstone ", true, "130", "94"),
+    (" dark-cyberpunk dark-neon-noir dark-rose-pine dark-sakura dark-synthwave ", false, "212", "218"),
+    (" light-cyberpunk light-synthwave ", true, "162", "126"),
+    (" amethyst dark-aurora dark-catppuccin dark-dracula dark-eclipse dark-lavender dark-nebula dark-twilight ", false, "141", "183"),
+    (" light-catppuccin light-haze light-lavender light-opal light-prism quartz ", true, "91", "97"),
+    (" dark-volcanic ", false, "174", "216"),
+    (" light-coral ", true, "124", "131"),
+    (" dark-equinox dark-gruvbox dark-monokai dark-solarized dark-solstice dark-starfall ", false, "178", "186"),
+    (" light-dawn light-gruvbox light-paper light-solarized light-zenith ", true, "94", "136"),
+]
+
+/// The five colours of a built-in theme: dim, red, green, the accent and code.
+pub fn built_in_theme(name: str, colour_blind: bool) -> Option<[str; 5]> {
+    // `dark` is the terminal's own colours.
+    if name == "dark" { return .Some(["2", "31", "32", "34", "36"]) }
+    for t in BUILT_IN {
+        if name.is_empty() || name.contains(" ") || !t.0.contains(" $name ") { continue }
+        let (dim, red, green): (str, str, str) = if t.1 { ("38;5;242", "38;5;160", "38;5;28") } else { ("38;5;244", "38;5;203", "38;5;114") }
+        let good: str = if colour_blind { "38;5;33" } else { green }
+        return .Some([dim, red, good, "38;5;${t.2}", "38;5;${t.3}"])
+    }
+    .None
+}

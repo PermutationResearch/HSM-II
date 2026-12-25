@@ -13,18 +13,20 @@ pub fn theme_of(s: Settings) -> Vec<(str, str)> needs { std.sys.Env, std.sys.Fs 
     // A name that is none of ours may be a theme file's, which then says the colours.
     let one_of_ours = false
     for n in THEMES { if n == named { one_of_ours = true } }
+    let read_one = false
     if !named.is_empty() && !one_of_ours {
         let read = theme_file(named, s.yes("chat", "colorBlindMode"))
-        if !(read is .Null) { given = read }
+        if !(read is .Null) { given = read; read_one = true }
     }
     let names: [str; 5] = ["dim", "red", "green", "blue", "code"]
     let ours: [str; 5] = ["2", "31", "32", "34", "36"]
+    let built: Option<[str; 5]> = if read_one { .None } else { built_in_theme(named, s.yes("chat", "colorBlindMode")) }
     let theirs: [str; 5] = match named {
             // Blue and orange can be told apart by nearly everyone.
         "colour-blind" => ["2", "38;5;208", "38;5;33", "34", "36"],
         "light" => ["38;5;242", "38;5;160", "38;5;28", "38;5;25", "38;5;30"],
         "mono" => ["2", "1", "1", "1", "4"],
-        _ => ours.clone(),
+        _ => built ?? ours.clone(),
     }
     let out: Vec<(str, str)> = []
     for k in 0..5 {

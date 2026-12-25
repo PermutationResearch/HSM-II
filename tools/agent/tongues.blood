@@ -369,6 +369,7 @@ pub fn Answer.count_claude(mut a: Answer, u: std.json.Value) {
     let whole = number_at(u, "input_tokens") + cached + number_at(u, "cache_creation_input_tokens")
     // The last event may tell only what went out.
     if whole > 0 { a.usage.prompt_tokens = whole; a.usage.prompt_cache_hit_tokens = cached }
+    if number_at(u, "cache_creation_input_tokens") > 0 { a.usage.cache_creation_tokens = number_at(u, "cache_creation_input_tokens") }
     if number_at(u, "output_tokens") > 0 { a.usage.completion_tokens = number_at(u, "output_tokens") }
 }
 

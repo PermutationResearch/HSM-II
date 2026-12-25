@@ -120,7 +120,9 @@ pub fn asked_before(root: str) -> Vec<str> needs { Machine } {
 /// The line below the text: what one wants to know before asking.
 pub fn Talk.foot(t: Talk) -> str needs { Machine, std.sys.Tty } {
     let out = t.own_foot()
-    for x in if t.set.value("statusLine", "showHookStatus") is .Some(v) && !(v.as_bool() ?? true) { [] } else { ext_statuses(t.mind.desk) } { out.push("${if out.is_empty() { "" } else { " · " }}$x") }
+    // Once, where the `status` segment does not already hold them.
+    let placed = t.set.list("statusLine", "leftSegments").contains("status") || t.set.list("statusLine", "rightSegments").contains("status")
+    for x in if placed || (t.set.value("statusLine", "showHookStatus") is .Some(v) && !(v.as_bool() ?? true)) { [] } else { ext_statuses(t.mind.desk) } { out.push("${if out.is_empty() { "" } else { " · " }}$x") }
     let widgets = ext_widgets(t.mind.desk)
     let todos = t.todo_panel()
     if !todos.is_empty() { widgets.push(todos) }
