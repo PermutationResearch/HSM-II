@@ -310,7 +310,11 @@ those domains only: it answers with a certificate of a CA made for that sandbox,
 which is put into the sandbox's `/etc/ssl/certs/ca-certificates.crt`, and the
 key stays on the Mac. Programs that keep their own list of CAs are pointed there
 by `REQUESTS_CA_BUNDLE` and `NODE_EXTRA_CA_CERTS`; one that pins a certificate
-will refuse. Such a connection carries one HTTP/1.1 request of at most 8 MiB.
+will refuse. Such a connection carries HTTP/1.1, request after request, each put
+to the rules anew, with bodies of any size passed on as they come, and an
+upgraded one (a WebSocket) goes on both ways. A request whose length could be
+read two ways is refused. One asked with `http://` through the proxy gets a
+connection of its own.
 Secrets (`/secrets`) are for these headers: `${e2b.secrets.NAME}` in a rule
 becomes the value on the way out, and the value is never inside the sandbox or
 sent back by the server.

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
 import { createSocket } from "node:dgram";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:https";
 import tls from "node:tls";
 import net from "node:net";
 import { Sandbox, Secret, Volume } from "e2b";
@@ -568,6 +569,65 @@ except TimeoutError:
     );
   } finally {
     echo.close();
+  }
+});
+await step("header rules go with every request, and bodies stream both ways", async () => {
+  let connections = 0;
+  let held;
+  const server = createServer(
+    { key: readFileSync("/tmp/upstream.key"), cert: readFileSync("/tmp/upstream.crt") },
+    (req, res) => {
+      if (req.url === "/count") {
+        let n = 0;
+        req.on("data", (d) => (n += d.length));
+        req.on("end", () => res.end(`${n} ${req.headers["x-token"]}`));
+      } else if (req.url === "/slow") {
+        // The rest is held back until the sandbox has the first line.
+        held = res;
+        res.write("first\n");
+      } else res.end(`${req.headers["x-token"]} ${req.headers.host}\n`);
+    },
+  );
+  server.on("secureConnection", () => connections++);
+  await new Promise((up) => server.listen(443, up));
+  const one = await Sandbox.create("base", {
+    timeoutMs: 120_000,
+    network: {
+      allowOut: ["upstream.test"],
+      denyOut: ["0.0.0.0/0"],
+      rules: { "upstream.test": [{ transform: { headers: { "x-token": "added" } } }] },
+    },
+  });
+  const run = async (command, opts) => (await one.commands.run(command, opts)).stdout;
+  try {
+    const two = await run(
+      "curl -sS -m 20 -H 'x-token: mine' -w '%{num_connects}\\n' https://upstream.test/a https://upstream.test/b",
+    );
+    assert.equal(two, "added upstream.test\n1\nadded upstream.test\n0\n");
+    assert.equal(connections, 1, "one connection to the host for both");
+    // Asked with http://, it still goes out over HTTPS.
+    assert.equal(await run("curl -sS -m 20 http://upstream.test/a"), "added upstream.test\n");
+    await run("head -c 9437184 /dev/zero >/tmp/nine");
+    for (const how of ["--data-binary @/tmp/nine", "-T - </tmp/nine -X POST"]) {
+      const said = await run(`curl -sS -m 60 https://upstream.test/count ${how}`);
+      assert.equal(said, "9437184 added", how);
+    }
+    let came = "";
+    await one.commands.run("curl -sSN -m 20 https://upstream.test/slow", {
+      onStdout: (d) => {
+        came += d;
+        if (came === "first\n") held.end("second\n");
+      },
+    });
+    assert.equal(came, "first\nsecond\n");
+    assert.equal(
+      await run("curl -sS -m 20 -I https://upstream.test/a -o /dev/null -w '%{http_code}'"),
+      "200",
+    );
+  } finally {
+    await one.kill();
+    server.closeAllConnections();
+    server.close();
   }
 });
 await step("an egress proxy that speaks SOCKS5", async () => {

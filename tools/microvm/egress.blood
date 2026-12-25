@@ -17,8 +17,6 @@ priv struct Way {
 }
 
 priv const MOST_ASKED: u64 = 65_536
-/// A request with header rules is taken in whole before it goes on.
-priv const MOST_RULED: u64 = 8_388_608
 priv const WAYS: u64 = 100
 
 /// UDP to one address, or pings of it (port 0), for a program in the machine.
@@ -206,7 +204,7 @@ priv fn begin_way(dir: str, me: str, asked: [u8]) -> Began needs { Out } {
         let t = target_of(first[1], 443u16)
         // Only HTTPS to a host with header rules is opened and looked into.
         let ruled_host = t.port == 443u16 && !rule_name(p, t.host).is_empty()
-        let (fd, why) = if ruled_host { opened(dir, me, p, t.host) } else { dial(dir, p, t.host, t.port) }
+        let (fd, why) = if ruled_host { opened(dir, me, p, t.host, "") } else { dial(dir, p, t.host, t.port) }
         if fd < 0i32 { return Began { back: refusal(why) } }
         let step = Began { on: fd }
         step.back.push_bytes(std.bytes.of_str("HTTP/1.1 200 Connection Established\r\n\r\n"))
@@ -216,12 +214,14 @@ priv fn begin_way(dir: str, me: str, asked: [u8]) -> Began needs { Out } {
     let .Ok(rest) = try std.text.strip_prefix(first[1], "http://") else { return Began { back: refusal("400 ask with http:// or CONNECT") } }
     let t = target_of(rest, 80u16)
     if t.host == SELF { return itself(dir, first[0], t.path, lines, body) }
-    let name = rule_name(p, t.host)
-    if !name.is_empty() {
-        let length = std.num.parse_u64(header_in(lines, "content-length")) ?? 0u64
-        if length > MOST_RULED || !header_in(lines, "transfer-encoding").is_empty() { return Began { back: refusal("413 a request with header rules needs a Content-Length of at most 8 MiB") } }
-        if body.len() < length { return Began { waiting: true } }
-        return Began { back: ruled(p, name, t, first[0], lines, body) }
+    // One with header rules goes to the helper whole, which asks what each
+    // request goes out as.
+    if !rule_name(p, t.host).is_empty() {
+        let (fd, why) = opened(dir, me, p, t.host, "plain ")
+        if fd < 0i32 { return Began { back: refusal(why) } }
+        let step = Began { on: fd }
+        step.ahead.push_bytes(asked)
+        return step
     }
     let (fd, why) = dial(dir, p, t.host, t.port)
     if fd < 0i32 { return Began { back: refusal(why) } }
@@ -230,13 +230,13 @@ priv fn begin_way(dir: str, me: str, asked: [u8]) -> Began needs { Out } {
 
 /// A way to the helper that answers as `host` with a certificate of the
 /// sandbox's own CA, adds what the rules say and passes the request on.
-priv fn opened(dir: str, me: str, p: Policy, host: str) -> (i32, str) needs { Out } {
+priv fn opened(dir: str, me: str, p: Policy, host: str, how: str) -> (i32, str) needs { Out } {
     let .Some(ip) = address_of(host) else { return (-1i32, "502 the name $host has no address") }
     if !may_go(p, host, ip) { return (-1i32, "403 the network rules do not allow $host") }
     let helper: Option<Option<i32>> = try mitm(dir, me)
     let .Some(helper) = helper else { return (-1i32, "502 the header rules cannot be applied") }
     let .Some(fd) = helper else { return (-1i32, "502 the header rules cannot be applied") }
-    if !send_raw(fd, std.bytes.of_str("$host\n")) { close_raw(fd); return (-1i32, "502 the header rules cannot be applied") }
+    if !send_raw(fd, std.bytes.of_str("$how$host\n")) { close_raw(fd); return (-1i32, "502 the header rules cannot be applied") }
     (fd, "")
 }
 
@@ -277,52 +277,43 @@ priv fn itself(dir: str, method: str, path: str, lines: Vec<str>, body: [u8]) ->
     sent_on(fd, method.clone(), path.clone(), own_host, body)
 }
 
-/// A request to a name with header rules. It goes out over HTTPS, so that what
-/// the rules add, which may be a secret, is never sent in the clear; the program
-/// in the machine asks with http://.
-priv fn ruled(p: Policy, name: str, t: Target, method: str, lines: Vec<str>, body: [u8]) -> Vec<u8> needs { Out } {
-    let .Some(ip) = address_of(t.host) else { return refusal("502 the name ${t.host} has no address") }
-    if !may_go(p, t.host, ip) { return refusal("403 the network rules do not allow ${t.host}") }
-    let heads: std.Map<str, str> = std.Map.new()
+/// What one request to a name with header rules goes out as: on a line the
+/// address to send it to, then its head with what the rules add; else the answer
+/// to give in its place. It goes out over HTTPS, so that what the rules add,
+/// which may be a secret, is never sent in the clear.
+priv fn ruled(p: Policy, name: str, host: str, method: str, path: str, lines: Vec<str>) -> Vec<u8> needs { Out } {
+    let .Some(ip) = address_of(host) else { return refusal("502 the name $host has no address") }
+    if !may_go(p, host, ip) { return refusal("403 the network rules do not allow $host") }
     let asked: std.Map<str, str> = std.Map.new()
     for i in 1..lines.len() {
         let h = std.text.split_once(lines[i], ":") ?? std.text.Pair { before: "", after: "" }
-        let n = std.text.lower(h.before)
-        if n.is_empty() || n.starts_with("proxy-") || n == "connection" || n == "content-length" || n == "host" { continue }
-        heads.insert(n.clone(), std.text.trim(h.after))
-        asked.insert(n, std.text.trim(h.after))
+        asked.insert(std.text.lower(h.before), std.text.trim(h.after))
     }
+    // What the rules say of a header, and what goes away. How the body ends is
+    // not theirs to say, nor where the request goes.
+    let added: std.Map<str, str> = std.Map.new()
+    let gone: Vec<str> = ["host", "connection", "keep-alive", "expect"]
     for r in p.rules.get(name) ?? [] {
         let .Some(t) = r.transform else { continue }
         for n in t.headers.keys_view() {
             let low = std.text.lower(n)
+            if low == "host" || low == "content-length" || low == "transfer-encoding" { continue }
             let set = t.headers.get(n) ?? ""
+            gone.push(low.clone())
             // A placeholder of its own is changed only where the program put it.
-            if std.text.contains(set, "$${e2b.secrets.v2.") && (asked.get(low) ?? "") != set { let _ = heads.remove(low); continue }
-            heads.insert(low, revealed(set))
+            if std.text.contains(set, "$${e2b.secrets.v2.") && (asked.get(low) ?? "") != set { let _ = added.remove(low); continue }
+            added.insert(low, revealed(set))
         }
     }
-    // The headers go in a file of the owner's, not on a command line.
-    let file = std.path.join(home(), "egress-${random_hex(8)}")
-    let text = ""
-    for n in heads.keys_view() { text = "$text$n: ${std.text.replace(heads.get(n) ?? "", "\n", " ")}\n" }
-    let kept = try note_private(file, text)
-    if kept is .Err(_) { return refusal("502 the request could not be prepared") }
-    defer { let _ = try std.sys.Fs.remove(file) }
-    let sent = "$file.body"
-    if (try std.sys.Fs.write_atomic(sent, body)) is .Err(_) { return refusal("502 the request could not be prepared") }
-    defer { let _ = try std.sys.Fs.remove(sent) }
-    let cmd = std.sys.command("/usr/bin/curl")
-    // The address is the one the rules were asked about. `--raw` leaves the
-    // answer's body as its headers describe it.
-    for w in ["-sS", "-i", "--raw", "--http1.1", "--max-time", "60", "--resolve", "${t.host}:443:${std.sys.Ipv4Addr.text(std.sys.Ipv4Addr.from_bits(ip))}", "-H", "@$file"] { std.sys.arg(mut cmd, w) }
-    if method == "HEAD" { std.sys.arg(mut cmd, "--head") } else { std.sys.arg(mut cmd, "-X"); std.sys.arg(mut cmd, method.clone()) }
-    if !body.is_empty() { std.sys.arg(mut cmd, "--data-binary"); std.sys.arg(mut cmd, "@$sent") }
-    std.sys.arg(mut cmd, "https://${t.host}${t.path}")
-    let ran = try std.sys.run_bytes(cmd, MOST_RULED * 8u64)
-    let out = match ran { .Ok(o) => o.clone(), .Err(_) => return refusal("502 ${t.host} did not answer over HTTPS") }
-    if !(out.status is .Code { code } && code == 0u8) { return refusal("502 ${t.host} did not answer over HTTPS") }
-    out.stdout.clone()
+    let head = "$method $path HTTP/1.1\r\nHost: $host\r\n"
+    for i in 1..lines.len() {
+        let n = std.text.lower((std.text.split_once(lines[i], ":") ?? std.text.Pair { before: "", after: "" }).before)
+        if !n.starts_with("proxy-") && !gone.contains(n) { head = "$head${lines[i]}\r\n" }
+    }
+    for n in added.keys_view() { head = "$head$n: ${std.text.replace(std.text.replace(added.get(n) ?? "", "\r", " "), "\n", " ")}\r\n" }
+    let out: Vec<u8> = []
+    out.push_bytes(std.bytes.of_str("${std.sys.Ipv4Addr.text(std.sys.Ipv4Addr.from_bits(ip))}\n$head\r\n"))
+    out
 }
 
 /// Whether all is shut but what is named, so that only those names are looked up.
@@ -381,7 +372,7 @@ priv fn routed(dir: str, me: str, ip: u32, port: u16, names: std.Map<str, Vec<st
     for n in names.get("$ip") ?? [] {
         if !may_go(p, n, ip) { continue }
         host = n.clone()
-        if port == 443u16 && !rule_name(p, n).is_empty() { return opened(dir, me, p, n) }
+        if port == 443u16 && !rule_name(p, n).is_empty() { return opened(dir, me, p, n, "") }
     }
     dial_at(dir, p, host, ip, port)
 }
@@ -528,7 +519,7 @@ priv fn heard(dir: str, me: str, mut ways: Vec<Way>, mut back: std.bytes.Bytes, 
         ways[i].asked.push_bytes(body)
         let step = begin_way(dir, me, ways[i].asked.view_of())
         if step.waiting {
-            if ways[i].asked.len() > MOST_RULED + MOST_ASKED { back.push_bytes(piece(99u8, id, []).view_of()); ways[i].over = true }
+            if ways[i].asked.len() > MOST_ASKED { back.push_bytes(piece(99u8, id, []).view_of()); ways[i].over = true }
             return
         }
         ways[i].asked = []
