@@ -1989,6 +1989,25 @@ await step(
   100_000,
 );
 
+await step("a step that skips the cache is done again, and those after it", async () => {
+  const kept = async (force) => {
+    const steps = ["echo one", "echo two", "echo three"].map((c, i) => ({
+      type: "RUN",
+      args: [c],
+      force: i === force,
+    }));
+    const at = await build("forced", steps);
+    assert.equal((await ends(at)).status, "ready");
+    const lines = (await api("GET", `${at}/logs`)).json.logs.map((l) => l.message);
+    return ["one", "two", "three"].map((w) =>
+      lines.some((l) => l.includes(`echo ${w}`) && l.endsWith("(kept)")),
+    );
+  };
+  await kept();
+  assert.deepEqual(await kept(), [true, true, true]);
+  assert.deepEqual(await kept(1), [true, false, false]);
+});
+
 await step("an archive unpacks with its attributes, times and hidden files", async () => {
   // Made with GNU tar, as layers are: an attribute in a pax header, a folder
   // older than what is in it, and a file that hides what was in a folder.
@@ -1998,9 +2017,14 @@ await step("an archive unpacks with its attributes, times and hidden files", asy
      cd ${work}/tree && echo new >kept/new && echo new >emptied/new && : >emptied/.wh..wh..opq && : >kept/.wh.gone &&
      echo old >${work}/to/emptied/old/file && echo old >${work}/to/kept/gone && echo old >${work}/to/kept/stays &&
      setfattr -n user.made -v here kept/new && touch -d @1000000000 kept emptied &&
-     tar --xattrs --format=posix --sort=name -cf ${work}/context/layer.tar kept emptied`,
+     tar --xattrs --format=posix --sort=name -cf ${work}/context/layer.tar kept emptied &&
+     truncate -s 8M holes && for at in 0 1 2 3 4 5 6; do printf part$at | dd of=holes bs=1M seek=$at conv=notrunc status=none; done &&
+     tar --format=gnu --sparse -cf ${work}/context/holes.tar holes`,
   );
-  writeFileSync(`/tmp/sdk/Recipe`, `FROM base\nADD layer.tar ${work}/to/\n`);
+  writeFileSync(
+    `/tmp/sdk/Recipe`,
+    `FROM base\nADD layer.tar ${work}/to/\nADD holes.tar ${work}/to/\n`,
+  );
   execSync(`sudo cp /tmp/sdk/Recipe ${work}/context/Dockerfile`);
   execSync(
     `sudo env MICROVM_HOME=${process.env.MICROVM_HOME} MV_GUEST=${process.env.MV_GUEST} MICROVM_KERNEL=/bin/true ${process.env.MICROVM_BIN} build ${work}/context --as unpacked`,
@@ -2008,8 +2032,10 @@ await step("an archive unpacks with its attributes, times and hidden files", asy
   const said = (command) => execSync(`sudo ${command}`).toString().trim();
   assert.equal(
     said(`find ${work}/to -type f | sort`),
-    [`${work}/to/emptied/new`, `${work}/to/kept/new`, `${work}/to/kept/stays`].join("\n"),
+    ["emptied/new", "holes", "kept/new", "kept/stays"].map((f) => `${work}/to/${f}`).join("\n"),
   );
+  // Seven parts of a sparse file, more than its header holds.
+  said(`cmp ${work}/tree/holes ${work}/to/holes`);
   assert.equal(said(`getfattr --only-values -n user.made ${work}/to/kept/new`), "here");
   assert.equal(said(`stat -c %Y ${work}/to/kept ${work}/to/emptied`), "1000000000\n1000000000");
   cli("images", "--remove", "unpacked");

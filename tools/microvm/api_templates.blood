@@ -8,7 +8,7 @@ priv struct NewTemplate { name: str = "", alias: str = "", cpuCount: Option<i64>
 priv struct Announced { templateID: str, buildID: str, @std.Json(rename: "public") isPublic: bool = false, names: Vec<str>, tags: Vec<str>, aliases: Vec<str> }
 
 @derive(std.Json)
-priv struct Step { r#type: str = "", args: Vec<str> = [], filesHash: str = "" }
+priv struct Step { r#type: str = "", args: Vec<str> = [], filesHash: str = "", force: bool = false }
 
 @derive(std.Json)
 priv struct Start { fromImage: str = "", fromTemplate: str = "", steps: Vec<Step> = [], startCmd: str = "", readyCmd: str = "", force: bool = false, fromImageRegistry: Option<std.json.Value> = .None }
@@ -412,7 +412,7 @@ priv fn lowered(steps: Vec<Step>) -> Vec<Step> fails { Wrong } {
         if kind == "COPY" && !mode.is_empty() && !octal(mode) { fail wrong("$at: invalid mode '$mode'") }
         if !step.filesHash.is_empty() && !good_hash(step.filesHash) { fail wrong("$at: Invalid files hash") }
         if kind == "COPY" && step.filesHash.is_empty() { fail wrong("$at: filesHash is required") }
-        out.push(Step { r#type: kind, args: a, filesHash: step.filesHash.clone() })
+        out.push(Step { r#type: kind, args: a, filesHash: step.filesHash.clone(), force: step.force })
     }
     out
 }
@@ -450,6 +450,8 @@ priv fn recipe_of(ask: Start, context: str, old_sdk: bool) -> (str, Vec<str>) ne
         let a = step.args.clone()
         let first = a.get(0u64) ?? ""
         let before = out.len()
+        // A step that skips the cache, and with it every step after it.
+        if step.force { out = "${out}FRESH\n" }
         match step.r#type {
             "RUN" => {
                 // In the user's login shell, and as the user named for this step alone.

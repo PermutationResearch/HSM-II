@@ -21,6 +21,7 @@ extern int rmdir(const char *), link(const char *, const char *), mknod(const ch
 extern int statfs(const char *, void *), usleep(unsigned), rename(const char *, const char *), *__errno_location(void);
 extern int inotify_init1(int), inotify_add_watch(int, const char *, unsigned);
 extern long lseek(int, long, int), atol(const char *);
+extern int ftruncate(int, long);
 extern long llistxattr(const char *, char *, size_t), lgetxattr(const char *, const char *, void *, size_t);
 extern int fsetxattr(int, const char *, const void *, size_t, int), lremovexattr(const char *, const char *);
 extern int lsetxattr(const char *, const char *, const void *, size_t, int);
@@ -568,7 +569,7 @@ static int unpack(const char *to) {
     if (kind == 'g') { if (!skip(size + rest)) return 1; continue; }
     if (!long_name) {
       size_t n = 0;
-      if (!strncmp((char *)head + 257, "ustar", 5) && head[345]) { while (n < 155 && head[345 + n]) { name[n] = head[345 + n]; n++; } name[n++] = '/'; }
+      if (!strncmp((char *)head + 257, "ustar", 6) && !head[262] && head[345]) { while (n < 155 && head[345 + n]) { name[n] = head[345 + n]; n++; } name[n++] = '/'; }
       for (int i = 0; i < 100 && head[i]; i++) name[n++] = head[i];
       name[n] = 0;
     }
@@ -590,6 +591,27 @@ static int unpack(const char *to) {
     pax_uid = pax_gid = pax_time = -1;
     attributes = 0;
     if (kind == '1' || kind == '2') size = rest = 0;
+    // Where the data that follows belongs: all of it at the start, or for GNU's
+    // sparse files in parts, which are listed in the header and in blocks after it.
+    static unsigned long parts[4096][2];
+    int count = 1;
+    unsigned long full = 0;
+    parts[0][0] = 0; parts[0][1] = size;
+    if (kind == 'S') {
+      static byte block[512];
+      const byte *map = head + 386;
+      full = number_of(head + 483, 12);
+      count = 0;
+      for (int n = 4, more = head[482]; ; map = block, n = 21, more = block[504]) {
+        for (int i = 0; i < n && map[i * 24]; i++, count++) {
+          if (count == 4096) return 1;
+          parts[count][0] = number_of(map + i * 24, 12);
+          parts[count][1] = number_of(map + i * 24 + 12, 12);
+        }
+        if (!more) break;
+        if (!fill(0, (char *)block, 512)) return 1;
+      }
+    }
     if (!strncmp(path + last, ".wh.", 4)) {
       if (!strcmp(path + last, ".wh..wh..opq")) {
         path[last - 1] = 0;
@@ -619,12 +641,16 @@ static int unpack(const char *to) {
       } else failed = (f = open(path, WRONLY | CREATE | EXCL | CLOEXEC, 0600)) < 0;
     }
     if (failed) { complain("make", path); bad = 1; }
-    while (size) {
-      size_t part = size < sizeof piece ? size : sizeof piece;
-      if (!fill(0, piece, part)) return 1;
-      if (f >= 0 && !whole(f, piece, part)) { complain("write", path); close(f); return 1; }
-      size -= part;
+    for (int i = 0; i < count; i++) {
+      if (f >= 0 && kind == 'S') lseek(f, parts[i][0], 0);
+      for (unsigned long left = parts[i][1]; left; ) {
+        size_t part = left < sizeof piece ? left : sizeof piece;
+        if (!fill(0, piece, part)) return 1;
+        if (f >= 0 && !whole(f, piece, part)) { complain("write", path); close(f); return 1; }
+        left -= part;
+      }
     }
+    if (f >= 0 && kind == 'S' && ftruncate(f, full)) { complain("write", path); bad = 1; }
     close(f);
     if (!skip(rest)) return 1;
     if (failed) continue;
