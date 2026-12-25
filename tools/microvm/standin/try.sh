@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 top=$PWD
-standin/build.sh 2>&1 | grep -v '^ *|'
+[ -n "${MV_BUILT:-}" ] || standin/build.sh 2>&1 | grep -v '^ *|'
 export MICROVM_HOME=/tmp/mv MV_GUEST=$top/standin/guest MICROVM_KERNEL=/bin/true
 # An image that no machine boots: the stand-in only copies it.
 mkdir -p $MICROVM_HOME/images/base
@@ -18,7 +18,8 @@ for n in 1 2 3; do echo 1 >/tmp/cpus/cpu$n/online; done
 export MV_CPUS=/tmp/cpus
 # Control groups for the machines' programs, to be frozen in.
 export MV_CGROUP=/sys/fs/cgroup/mv-standin
-sudo mkdir -p $MV_CGROUP
+# Not where a test has the top group stand for the machines' own (owninit.sh).
+[ -n "${MV_CGROUP_TOP:-}" ] || sudo mkdir -p $MV_CGROUP
 # A test that puts a program here gets it as the init of its machines.
 export MV_INIT=/tmp/fake-init
 # Where the sizes that balloons are asked for go.
@@ -36,7 +37,7 @@ sudo sysctl -qw net.ipv4.ip_unprivileged_port_start=443
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=upstream.test -addext subjectAltName=DNS:upstream.test -keyout /tmp/upstream.key -out /tmp/upstream.crt 2>/dev/null
 cat /etc/ssl/certs/ca-certificates.crt /tmp/upstream.crt >/tmp/authorities.pem
 # As root, as the guest changes to the user it is asked for.
-sudo env SSL_CERT_FILE=/tmp/authorities.pem MICROVM_EGRESS_INTERNAL_ALLOW=$MICROVM_EGRESS_INTERNAL_ALLOW MICROVM_HOME=$MICROVM_HOME MV_GUEST=$MV_GUEST MICROVM_KERNEL=$MICROVM_KERNEL MV_CPUS=$MV_CPUS MV_CGROUP=$MV_CGROUP MV_INIT=$MV_INIT MV_BALLOON=$MV_BALLOON MV_BUILD_SECONDS=$MV_BUILD_SECONDS MICROVM_S3_COPY_BYTES=${MICROVM_S3_COPY_BYTES:-} "$top/microvm" serve --port 4999 >/tmp/serve.log 2>&1 &
+sudo env SSL_CERT_FILE=/tmp/authorities.pem MICROVM_EGRESS_INTERNAL_ALLOW=$MICROVM_EGRESS_INTERNAL_ALLOW MICROVM_HOME=$MICROVM_HOME MV_GUEST=$MV_GUEST MICROVM_KERNEL=$MICROVM_KERNEL MV_CPUS=$MV_CPUS MV_CGROUP=$MV_CGROUP MV_CGROUP_TOP=${MV_CGROUP_TOP:-} MV_INIT=$MV_INIT MV_BALLOON=$MV_BALLOON MV_BUILD_SECONDS=$MV_BUILD_SECONDS MICROVM_S3_COPY_BYTES=${MICROVM_S3_COPY_BYTES:-} "$top/microvm" serve --port 4999 >/tmp/serve.log 2>&1 &
 for i in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:4999/health && break; sleep 0.2; done
 mkdir -p /tmp/sdk && cp standin/*.mjs /tmp/sdk/ && cd /tmp/sdk
 npm i e2b@2.68.0 >/dev/null 2>&1

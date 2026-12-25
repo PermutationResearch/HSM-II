@@ -56,6 +56,8 @@ for part; do
       run mac_suites
       # Several servers as one cluster.
       run standin/cluster.sh
+      # Freeze and thaw beside a real systemd, in a container.
+      run standin/owninit.sh
       ;;
     stores)
       run standin/try.sh stores.mjs

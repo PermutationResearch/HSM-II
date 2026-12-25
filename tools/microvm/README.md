@@ -380,10 +380,12 @@ Served, under `/`, `/v2` or `/v3` as E2B has them:
   `/files/compose`, `/freeze` and
   `/unfreeze` (stop every program and let them go on), and `/fsfreeze` and
   `/fsthaw` (hold back writes to the disk). Programs are frozen by control
-  group, and a second freeze while one is at work gets a 503. An image with its
-  own init, such as systemd, keeps its groups itself: there programs are
-  stopped and continued by signals, so that one that handles `SIGCONT` can tell,
-  and the report of `maxWaitMs` has zeros for groups
+  group, and a second freeze while one is at work gets a 503. In an image with
+  its own init, the groups of what the host started are beside the init's own:
+  `/freeze` stops those, and `?mode=hierarchy` the image's services too, but
+  not `init.scope` or `systemd-*` (tried beside systemd in a container:
+  `standin/owninit.sh`). Where there are no control groups, programs are
+  stopped and continued by signals;
 - a port of a sandbox: `/sandboxes/ID/ports/PORT/`, the headers
   `E2b-Sandbox-Id` and `E2b-Sandbox-Port`, or the name
   `PORT-ID.localhost`. It wants the sandbox's `e2b-traffic-access-token` or a

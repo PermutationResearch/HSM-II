@@ -1293,12 +1293,48 @@ static int freeze_group(const char *name, struct frozen *f, char *list, size_t *
   return 1;
 }
 
+// This program's group below the top one, without the leading slash.
+static void own_group(char *to, size_t cap) {
+  char text[512];
+  long n = read_file("/proc/self/cgroup", text, sizeof text);
+  to[0] = 0;
+  for (long i = 0; i + 4 <= n; i++) {
+    if ((i && text[i - 1] != '\n') || strncmp(text + i, "0::/", 4)) continue;
+    size_t k = 0;
+    for (long c = i + 4; c < n && text[c] != '\n' && k + 1 < cap; c++) to[k++] = text[c];
+    to[k] = 0;
+  }
+}
+
+// Every group right below `at` but the system's own.
+static int freeze_below(const char *at, const char *own, long most, struct frozen *f, char *list, size_t *have) {
+  char path[512];
+  snprintf(path, sizeof path, "%s/%s", groups, at);
+  void *d = opendir(path);
+  if (!d) return *at ? 0 : failed("list", path);
+  for (char *e; (e = readdir(d)); ) {
+    const char *name = e + 19;
+    if (e[18] != 4 /* a folder */ || name[0] == '.') continue;
+    char below[256];
+    snprintf(below, sizeof below, "%s%s%s", at, *at ? "/" : "", name);
+    size_t n = strlen(below);
+    if (!strncmp(own, below, n) && (!own[n] || own[n] == '/')) continue;
+    if (!*at && !strcmp(name, "system.slice")) continue;
+    if (f->visited >= (unsigned long)most) { f->truncated = 1; break; }
+    f->visited++;
+    if (!strcmp(name, "system") || !strcmp(name, "init.scope") || !strncmp(name, "systemd-", 8)) { f->allowed++; continue; }
+    freeze_group(below, f, list, have);
+  }
+  closedir(d);
+  return 0;
+}
+
 static int programs_stopped_or_not(int on, int hierarchy, long wait_ms, long most) {
   static char list[1 << 16];
   struct frozen f;
   memset(&f, 0, sizeof f);
   unsigned long began = now_ms();
-  int grouped = groups[0] && !beside;
+  int grouped = groups[0] != 0;
   if (!grouped) {
     int bad = all_signalled(on);
     if (bad) return bad;
@@ -1322,18 +1358,14 @@ static int programs_stopped_or_not(int on, int hierarchy, long wait_ms, long mos
       freeze_group("user", &f, list, &have);
       freeze_group("ptys", &f, list, &have);
     } else {
-      void *d = opendir(groups);
-      if (!d) return failed("list", groups);
+      // What holds this program is gone into and not frozen; so is where an
+      // init keeps its services, as that is where envd is one in vibemon.
+      char own[256];
+      own_group(own, sizeof own);
       if (most <= 0) most = 4096;
-      for (char *e; (e = readdir(d)); ) {
-        const char *name = e + 19;
-        if (e[18] != 4 /* a folder */ || name[0] == '.') continue;
-        if (f.visited >= (unsigned long)most) { f.truncated = 1; break; }
-        f.visited++;
-        if (!strcmp(name, "system") || !strcmp(name, "init.scope") || !strncmp(name, "systemd-", 8)) { f.allowed++; continue; }
-        freeze_group(name, &f, list, &have);
-      }
-      closedir(d);
+      int bad = freeze_below("", own, most, &f, list, &have);
+      if (!bad) bad = freeze_below("system.slice", own, most, &f, list, &have);
+      if (bad) return bad;
     }
     int to = open(frozen_list(), WRONLY | CREATE | 01000 /* truncate */ | CLOEXEC, 0600);
     if (to >= 0) { write(to, list, have); close(to); }
@@ -2091,7 +2123,7 @@ static void start(int id, char *body, unsigned n) {
     dup2(tty < 0 ? in[0] : tty, 0); dup2(tty < 0 ? out[1] : tty, 1); dup2(tty < 0 ? err[1] : tty, 2);
     if (tty >= 0) ioctl(0, 0x540e, 0);
     // What the server runs for itself stays outside, and so does a builtin.
-    if (groups[0] && !beside && (flags & (32 | 4)) != 32 && command[0][0] != 1) {
+    if (groups[0] && (flags & (32 | 4)) != 32 && command[0][0] != 1) {
       char procs[256];
       snprintf(procs, sizeof procs, "%s/%s/cgroup.procs", groups, tty < 0 ? "user" : "ptys");
       put(procs, "0", 1);
@@ -2303,6 +2335,8 @@ _Noreturn static void service(void) {
   if (trouble) { tell('f', 0, trouble, strlen(trouble)); end(); }
   beside = getpid();
   put("/proc/self/oom_score_adj", "-1000", 5);
+  byte there[256];
+  if (!stat("/sys/fs/cgroup/cgroup.controllers", there)) program_groups("/sys/fs/cgroup");
 #endif
   serve();
 }
@@ -2319,6 +2353,9 @@ int main(int argc, char **argv) {
   test_volumes = getenv("MV_VOLUMES");
   // A control group that a test made: each machine takes a folder in it.
   const char *top = getenv("MV_CGROUP");
+  // Or the top one itself, where a test has a real init's groups beside them.
+  const char *whole = getenv("MV_CGROUP_TOP");
+  if (whole) program_groups(whole), top = 0;
   for (int i = 0; top && i < 1000; i++) {
     char mine[200];
     snprintf(mine, sizeof mine, "%s/mv%u", top, getpid() * 1000 + i);
