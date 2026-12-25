@@ -289,7 +289,7 @@ test("a run gets saved output, shared and private folders, and what it leaves is
     // What an owner says next.
     JSON.stringify({ do: "change", answer: "" }),
     ["write", { path: "more.txt", content: "more\n" }],
-    "Added it.",
+    "Added it.\n\n![before](shot.png)",
   ];
   const { url } = await model(t, steps);
   l.config((_c, r) => (r.url = url));
@@ -310,8 +310,9 @@ test("a run gets saved output, shared and private folders, and what it leaves is
     .split(" ");
   assert.equal(private_, join(run, "tmp/cache/p"));
   assert.equal(greeting, "hello");
-  assert.ok(!existsSync(join(run, "tmp")), "the run's scratch folder is gone");
-  assert.ok(!existsSync(join(root, "node_modules")), "and the packages");
+  // Reclaiming comes just after the event is marked done.
+  await until("the scratch folder to go", () => !existsSync(join(run, "tmp")));
+  await until("the packages to go", () => !existsSync(join(root, "node_modules")));
   assert.ok(existsSync(join(root, "add.sh")), "the work stays");
   assert.deepEqual(
     entries(l, "lib")
@@ -324,10 +325,10 @@ test("a run gets saved output, shared and private folders, and what it leaves is
   // It is gone on with: what was deleted is prepared again.
   const [mended] = [d.id];
   l.config((_c, r) => (r.prepare = "mkdir -p node_modules && echo x >node_modules/dep"));
-  await s.hook("issue_comment", commented(4, 7, "also add more.txt", OWNER));
+  await s.hook("issue_comment", commented(4, 7, "/agent also add more.txt", OWNER));
   await until("the change", () => l.events().every((e) => e.state === "done"));
   assert.ok(existsSync(join(root, "more.txt")), l.ok("log", l.events()[1].id));
-  assert.ok(!existsSync(join(root, "node_modules")));
+  await until("the packages to go again", () => !existsSync(join(root, "node_modules")));
 
   const newest = l.drafts().find((x) => x.id !== mended) ?? d;
   const r = l.post(newest.id, "yes,yes");
