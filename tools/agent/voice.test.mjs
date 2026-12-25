@@ -273,6 +273,10 @@ test("a server writes down speech and reads aloud", async (t) => {
     speed: 1,
   });
   assert.match(readFileSync(l.played, "latin1"), /RIFFsound/);
+  assert.equal((await run(l, ["say", "hi", "--model", "far/other"])).code, 0);
+  const last = far.forms.filter((f) => f[0].endsWith("/audio/speech")).at(-1);
+  assert.equal(JSON.parse(last[2]).model, "other");
+  assert.notEqual((await run(l, ["say", "hi", "--model", "kokoro"])).code, 0);
 });
 
 test("/live talks, gives work to the chat, and can be spoken over", async (t) => {

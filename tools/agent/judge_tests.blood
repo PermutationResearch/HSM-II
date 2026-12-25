@@ -2,11 +2,12 @@ namespace agent
 
 // `act.enabled`: what is made of the judge's answers.
 
-test "act.enabled is true or on, and auto offers nothing" {
-    assert judge_enabled(std.json.Value.parse("true") ?? std.json.Value.Null)
-    assert judge_enabled(std.json.Value.parse("\"on\"") ?? std.json.Value.Null)
-    assert !judge_enabled(std.json.Value.parse("\"auto\"") ?? std.json.Value.Null)
-    assert !judge_enabled(std.json.Value.parse("false") ?? std.json.Value.Null)
+test "act.enabled is true or on, and auto only with a decision model" {
+    assert judge_enabled(std.json.Value.parse("true") ?? std.json.Value.Null, [])
+    assert judge_enabled(std.json.Value.parse("\"on\"") ?? std.json.Value.Null, [])
+    assert !judge_enabled(std.json.Value.parse("\"auto\"") ?? std.json.Value.Null, ["fake/chat"])
+    assert judge_enabled(std.json.Value.parse("\"auto\"") ?? std.json.Value.Null, ["typesafe/jev-latest"])
+    assert !judge_enabled(std.json.Value.parse("false") ?? std.json.Value.Null, [])
 }
 
 test "the judge picks an element that is there, or none" {
