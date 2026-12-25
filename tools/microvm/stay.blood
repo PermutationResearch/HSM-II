@@ -134,6 +134,7 @@ pub fn begin_with(name: str, move k: Kind, move life: Life, me: str) needs { Sta
     life.started = life.started_ms / 1000i64
     life.cpus = k.cpus
     life.memory = k.memory
+    if !life.template.is_empty() { life.build = build_of(life.template) }
     if life.seconds > 0u64 { life.ends = life.started + life.seconds.to_i64() }
     note_life(dir, life)?
     begin_in(dir, name, k, me)?

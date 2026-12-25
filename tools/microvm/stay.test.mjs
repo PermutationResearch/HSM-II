@@ -323,6 +323,17 @@ test("a port of the machine answers on this Mac, without a network", async (t) =
       s.on("error", bad);
       s.end(text);
     });
+  // `--detach` returns before the program listens: ask until it answers.
+  const limit = Date.now() + 10_000;
+  while (
+    (await ask("up").then(
+      (got) => got,
+      () => "",
+    )) !== "UP"
+  ) {
+    assert.ok(Date.now() < limit, "the port does not answer");
+    await pause(50);
+  }
   const many = Array.from({ length: 20 }, (_, i) => `hello ${i} `.repeat(i === 7 ? 200_000 : 3));
   assert.deepEqual(
     await Promise.all(many.map(ask)),

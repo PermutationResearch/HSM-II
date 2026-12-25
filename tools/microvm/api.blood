@@ -464,7 +464,7 @@ priv fn template_of(name: str) -> (Option<str>, Option<str>) needs { Stay } fail
     if good_name(real) && there(std.path.join(images(), real)) { return (.None, .Some(real)) }
     // One that another Mac published is brought when it is first asked for.
     if fetch_published(real)? { return (.None, .Some(real)) }
-    fail missing(if builtin_recipe(real).is_empty() { "template '$name' not found" } else { "there is no template $name yet; build it with: microvm template $name" })
+    fail missing(if !known_template(real) { "template '$name' not found" } else { "there is no template $name yet; build it with: microvm template $name" })
 }
 
 priv fn too_many(most: u64) -> str { "you have reached the maximum number of concurrent E2B sandboxes ($most). If you need more, please visit 'https://e2b.dev/docs/billing'" }
@@ -670,6 +670,7 @@ priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fa
     if there(service) { std.sys.Fs.write_atomic(std.path.join(std.path.join(machines(), id), "service.json"), std.sys.Fs.read(service)?)? }
     if snapshot is .None { start_again(id, s.me)? }
     count_create("+")
+    if ask.envVars is .Some(vars) { if vars.len() > 0u64 { leave_envs(id, s.me) } }
     note_spawn(snapshot ?? image ?? "")
     if !once.is_empty() { std.sys.Fs.write_atomic(kept, std.bytes.of_str("$asked $id ${if public { "open" } else { "closed" }}"))? }
     done = true

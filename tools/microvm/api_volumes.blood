@@ -211,10 +211,15 @@ priv fn content_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Repl
 
 priv fn content_call(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     if seg.len() != 3 { fail missing("there is no such address") }
-    let what = seg[2].clone()
-    if what != "path" && what != "dir" && what != "file" { fail missing("unknown operation '$what'") }
     need_volume_token(s, seg[1], r.header("authorization"))?
     let name = volume_of_id(seg[1]) ?? fail missing("volume '${seg[1]}' not found")
+    volume_call(mut c, r, name, seg[2])?
+}
+
+/// One call on a volume's files, for a caller who may.
+priv fn volume_call(mut c: Conn, r: Request, name: str, what: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    if what != "path" && what != "dir" && what != "file" { fail missing("unknown operation '$what'") }
+    if !list_of_volumes().contains(name) { fail missing("volume '$name' not found") }
     let path = r.param("path")
     if path.is_empty() { fail wrong("missing path") }
     // In an object store, a volume that no machine can write to is brought up to

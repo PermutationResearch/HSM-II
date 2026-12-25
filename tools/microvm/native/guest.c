@@ -16,6 +16,7 @@ extern long sendto(int, const void *, size_t, int, const void *, unsigned);
 extern void cfmakeraw(void *), sync(void), _exit(int), *malloc(size_t), free(void *), *opendir(const char *), *readdir(void *), (*signal(int, void (*)(int)))(int);
 extern void *memcpy(void *, const void *, size_t), *memset(void *, int, size_t);
 extern size_t strlen(const char *);
+extern int flock(int, int);
 extern int strcmp(const char *, const char *), strncmp(const char *, const char *, size_t), closedir(void *);
 extern int rmdir(const char *), link(const char *, const char *), mknod(const char *, unsigned, unsigned long), lchown(const char *, unsigned, unsigned), utimensat(int, const char *, const long *, int);
 extern int statfs(const char *, void *), usleep(unsigned), rename(const char *, const char *), *__errno_location(void);
@@ -681,7 +682,12 @@ static int unpack(const char *to) {
     lchown(path, uid, gid);
     if (kind != '2') chmod(path, mode); // after the owner, which clears setuid
     for (int i = 0; i < noted; i++) // and after it too, which clears capabilities
-      if (lsetxattr(path, attribute[i].name, attribute[i].value, attribute[i].n, 0)) { complain("set an attribute of", path); bad = 1; }
+      // A name or a file system that takes none such (95, EOPNOTSUPP) is passed
+      // over: every archive of a Mac's tar names com.apple.provenance.
+      if (lsetxattr(path, attribute[i].name, attribute[i].value, attribute[i].n, 0) && *__errno_location() != 95) {
+        complain("set an attribute of", path);
+        bad = 1;
+      }
     long when[4] = {changed, 0, changed, 0};
     // A folder's time is set when nothing more is put in it.
     if (kind == '5') { if (!keep(&folders, &changed, sizeof changed) || !keep_text(&folders, path)) return 1; }
@@ -762,11 +768,12 @@ static int take(const char *to, const char *name, const char *owner, int content
 }
 
 // Joins the channel to a port of the guest.
-static int join_port(int port) {
+static int join_port(int port, int tell) {
   static char piece[65536];
   byte to[16] = {2, 0, port >> 8, port, 127, 0, 0, 1};
   int s = socket(2, 1 | CLOEXEC, 0);
   if (connect(s, to, 16)) { say(2, "microvm: nothing listens on that port\n"); return 1; }
+  if (tell) say(2, "microvm: joined\n");
   struct { int fd; short events, revents; } w[2] = {{0, IN, 0}, {s, IN, 0}};
   while (w[1].fd >= 0) {
     if (poll(w, 2, -1) <= 0) continue;
@@ -1324,12 +1331,52 @@ static int freeze_group(const char *name, struct frozen *f, char *list, size_t *
   return 1;
 }
 
-static int all_programs(int on, int hierarchy, long wait_ms, long most) {
+// This program's group as a folder; empty when it is the top one.
+static void own_group(char *to, size_t cap) {
+  char text[512];
+  long n = read_file("/proc/self/cgroup", text, sizeof text);
+  to[0] = 0;
+  for (long i = 0; i + 4 <= n; i++) {
+    if ((i && text[i - 1] != '\n') || strncmp(text + i, "0::/", 4)) continue;
+    char below[256];
+    size_t k = 0;
+    for (long c = i + 4; c < n && text[c] != '\n' && k + 1 < sizeof below; c++) below[k++] = text[c];
+    below[k] = 0;
+    if (k) snprintf(to, cap, "/sys/fs/cgroup/%s", below);
+  }
+}
+
+// Every group right below `at` but the system's own.
+static int freeze_below(const char *at, const char *own, long most, struct frozen *f, char *list, size_t *have) {
+  char path[512];
+  snprintf(path, sizeof path, "%s/%s", groups, at);
+  void *d = opendir(path);
+  if (!d) return *at ? 0 : failed("list", path);
+  for (char *e; (e = readdir(d)); ) {
+    const char *name = e + 19;
+    if (e[18] != 4 /* a folder */ || name[0] == '.') continue;
+    char below[256];
+    snprintf(below, sizeof below, "%s%s%s", at, *at ? "/" : "", name);
+    char folder[512];
+    snprintf(folder, sizeof folder, "%s/%s", groups, below);
+    size_t n = strlen(folder);
+    if (!strncmp(own, folder, n) && (!own[n] || own[n] == '/')) continue;
+    if (!*at && !strcmp(name, "system.slice")) continue;
+    if (f->visited >= (unsigned long)most) { f->truncated = 1; break; }
+    f->visited++;
+    if (!strcmp(name, "system") || !strcmp(name, "init.scope") || !strncmp(name, "systemd-", 8)) { f->allowed++; continue; }
+    freeze_group(below, f, list, have);
+  }
+  closedir(d);
+  return 0;
+}
+
+static int programs_stopped_or_not(int on, int hierarchy, long wait_ms, long most) {
   static char list[1 << 16];
   struct frozen f;
   memset(&f, 0, sizeof f);
   unsigned long began = now_ms();
-  int grouped = groups[0] && !beside;
+  int grouped = groups[0] != 0;
   if (!grouped) {
     int bad = all_signalled(on);
     if (bad) return bad;
@@ -1353,18 +1400,14 @@ static int all_programs(int on, int hierarchy, long wait_ms, long most) {
       freeze_group("user", &f, list, &have);
       freeze_group("ptys", &f, list, &have);
     } else {
-      void *d = opendir(groups);
-      if (!d) return failed("list", groups);
+      // What holds this program is gone into and not frozen; so is where an
+      // init keeps its services, as that is where envd is one in vibemon.
+      char own[300];
+      own_group(own, sizeof own);
       if (most <= 0) most = 4096;
-      for (char *e; (e = readdir(d)); ) {
-        const char *name = e + 19;
-        if (e[18] != 4 /* a folder */ || name[0] == '.') continue;
-        if (f.visited >= (unsigned long)most) { f.truncated = 1; break; }
-        f.visited++;
-        if (!strcmp(name, "system") || !strcmp(name, "init.scope") || !strncmp(name, "systemd-", 8)) { f.allowed++; continue; }
-        freeze_group(name, &f, list, &have);
-      }
-      closedir(d);
+      int bad = freeze_below("", own, most, &f, list, &have);
+      if (!bad) bad = freeze_below("system.slice", own, most, &f, list, &have);
+      if (bad) return bad;
     }
     int to = open(frozen_list(), WRONLY | CREATE | 01000 /* truncate */ | CLOEXEC, 0600);
     if (to >= 0) { write(to, list, have); close(to); }
@@ -1401,6 +1444,17 @@ static int all_programs(int on, int hierarchy, long wait_ms, long most) {
     write(1, said, n);
   }
   return 0;
+}
+
+// One freeze at a time: a second is refused, and a thaw waits for it.
+static int all_programs(int on, int hierarchy, long wait_ms, long most) {
+  char lock[300];
+  snprintf(lock, sizeof lock, "%s.lock", frozen_list());
+  int held = open(lock, WRONLY | CREATE | CLOEXEC, 0600);
+  if (held >= 0 && flock(held, on ? 2 | 4 /* at once or not at all */ : 2)) { close(held); return 75; }
+  int code = programs_stopped_or_not(on, hierarchy, wait_ms, most);
+  if (held >= 0) close(held);
+  return code;
 }
 
 #ifdef STANDIN
@@ -1730,7 +1784,7 @@ static void forget(unsigned long node, unsigned long times) {
 }
 
 // The kernel's `struct fuse_attr`, from the host's kind, size and time.
-static void attributes(byte *to, unsigned long node, const byte *of, unsigned owner) {
+static void attributes(byte *to, unsigned long node, const byte *of, unsigned n, unsigned owner) {
   int folder = of[0] == 'd';
   unsigned long size = folder ? 4096 : u64_at(of + 1), when = u64_at(of + 9);
   memset(to, 0, 88);
@@ -1741,6 +1795,13 @@ static void attributes(byte *to, unsigned long node, const byte *of, unsigned ow
   set32(to + 60, folder ? 0040755 : 0100644);
   set32(to + 64, folder ? 2 : 1);
   set32(to + 68, owner), set32(to + 72, owner);
+  // What the store keeps of a mode and an owner; all ones is none.
+  if (n >= 29) {
+    unsigned mode = u32_at(of + 17), uid = u32_at(of + 21), gid = u32_at(of + 25);
+    if (mode != ~0u) set32(to + 60, (folder ? 0040000 : 0100000) | (mode & 07777));
+    if (uid != ~0u) set32(to + 68, uid);
+    if (gid != ~0u) set32(to + 72, gid);
+  }
   set32(to + 80, 4096);
 }
 
@@ -1766,7 +1827,7 @@ static int entry_of(const char *path, unsigned owner, byte *out) {
       node_held[node]++;
       memset(out, 0, 40);
       set64(out, node);
-      attributes(out + 40, node, said, owner);
+      attributes(out + 40, node, said, n, owner);
     }
   }
   free(said);
@@ -1806,18 +1867,78 @@ static unsigned entries(const struct listing *l, unsigned long from, byte *out, 
   return used;
 }
 
-static int mounted_bucket(const char *place, int read_only, unsigned owner) {
+// What a rename took with it: the file or folder and all that is below.
+static void renamed(const char *from, const char *to) {
+  size_t a = strlen(from), b = strlen(to);
+  for (long i = 2; i < NODES; i++) {
+    char *old = node_path[i];
+    if (!old || strncmp(old, from, a) || (old[a] && old[a] != '/')) continue;
+    size_t rest = strlen(old + a) + 1;
+    char *now = malloc(b + rest);
+    memcpy(now, to, b);
+    memcpy(now + b, old + a, rest);
+    free(old);
+    node_path[i] = now;
+  }
+}
+
+static int mounted_bucket(const char *place, const char *mode, unsigned owner, const char *index) {
   static byte in[PIECE + 4096], out[PIECE];
-  static char path[4096], to[4096], options[96];
+  static char path[4096], to[4096], options[256], layers[48], lower[64], upper[64], work[64];
+  int overlay = !strcmp(mode, "overlay"), read_only = strcmp(mode, "writeback") != 0;
   umount2(place, 2); // what an earlier one left
   folders_to(place);
+  const char *at = place;
+  // An overlay is the guest's own, as vibemon's is: the store's folder below,
+  // read-only, and what the machine writes above, on its disk.
+  if (overlay) {
+    snprintf(layers, sizeof layers, "/var/lib/microvm/s3/%s", index);
+    snprintf(lower, sizeof lower, "%s/lower", layers);
+    snprintf(upper, sizeof upper, "%s/upper", layers);
+    snprintf(work, sizeof work, "%s/work", layers);
+    folders_to(layers);
+    // A disk that is itself a layer cannot hold one; memory does then.
+    long seen[32];
+    if (!statfs(layers, seen) && seen[0] == 0x794c7630 && mount("tmpfs", layers, "tmpfs", 0, 0)) return failed("mount", layers);
+    umount2(lower, 2);
+    folders_to(lower), folders_to(upper), folders_to(work);
+    at = lower;
+  }
   int fuse = open("/dev/fuse", RDWR | CLOEXEC);
   if (fuse < 0) return failed("open", "/dev/fuse");
   snprintf(options, sizeof options, "fd=%u,rootmode=40000,user_id=0,group_id=0,allow_other", fuse);
-  if (mount("bucket", place, "fuse.microvm", MS_NOSUID | MS_NODEV | (read_only ? MS_RDONLY : 0), options)) return failed("mount", place);
+  if (mount("bucket", at, "fuse.microvm", MS_NOSUID | MS_NODEV | (read_only ? MS_RDONLY : 0), options)) return failed("mount", at);
   node_path[1] = "";
-  ask('!', 0, 0, "", "", 0, 0, 0, 0);
+  // Mounting the overlay asks this very file system about its folder, so
+  // another process does it, and says here whether it went.
+  int mounting[2] = {-1, -1};
+  if (!overlay) ask('!', 0, 0, "", "", 0, 0, 0, 0);
+  else {
+    if (pipe2(mounting, CLOEXEC)) return failed("open", "a pipe");
+    if (!fork()) {
+      close(fuse);
+      chmod(upper, 0777);
+      snprintf(options, sizeof options, "lowerdir=%s,upperdir=%s,workdir=%s", lower, upper, work);
+      byte went = !mount("overlay", place, "overlay", MS_NOSUID | MS_NODEV, options);
+      write(mounting[1], &went, 1);
+      _exit(0);
+    }
+    close(mounting[1]);
+  }
   for (;;) {
+    if (mounting[0] >= 0) {
+      struct { int fd; short events, revents; } w[2] = {{fuse, IN, 0}, {mounting[0], IN, 0}};
+      if (poll(w, 2, -1) <= 0) continue;
+      if (w[1].revents) {
+        byte went = 0;
+        read(mounting[0], &went, 1);
+        close(mounting[0]);
+        mounting[0] = -1;
+        if (!went) { complain("mount", place); return 1; }
+        ask('!', 0, 0, "", "", 0, 0, 0, 0);
+      }
+      if (!w[0].revents) continue;
+    }
     long got = read(fuse, in, sizeof in - 1);
     if (got < 0 && (*__errno_location() == 4 /* interrupted */ || *__errno_location() == 2 /* taken back */)) continue;
     if (got < 40) return 0; // unmounted
@@ -1845,10 +1966,16 @@ static int mounted_bucket(const char *place, int read_only, unsigned owner) {
     else if (what == 1) { // lookup
       if (!join_path(path, here, (char *)body)) e = 36; else e = entry_of(path, owner, out), n = 128;
     } else if (what == 3 || what == 4) { // getattr, setattr
-      // Only a new size is kept; a store knows nothing of modes, owners or times.
       if (what == 4 && u32_at(body) & 8) e = ask('t', u64_at(body + 16), 0, here, "", 0, 0, 0, 0);
+      // Mode, owner and time are metadata of the object.
+      if (what == 4 && !e && u32_at(body) & (1 | 2 | 4 | 32 | 256)) {
+        byte set[24];
+        set32(set, u32_at(body)), set32(set + 4, u32_at(body + 68)), set32(set + 8, u32_at(body + 76)), set32(set + 12, u32_at(body + 80));
+        set64(set + 16, u64_at(body + 40));
+        e = ask('a', 0, 0, here, "", set, 24, 0, 0);
+      }
       if (!e) e = ask('s', 0, 0, here, "", 0, 0, &said, &said_n);
-      if (!e && said_n >= 17) attributes(out + 16, node, said, owner), n = 104;
+      if (!e && said_n >= 17) attributes(out + 16, node, said, said_n, owner), n = 104;
     } else if (what == 27) { // opendir
       struct listing *l = malloc(sizeof *l);
       e = ask('l', 0, 0, here, "", 0, 0, &l->all, &l->n);
@@ -1872,22 +1999,29 @@ static int mounted_bucket(const char *place, int read_only, unsigned owner) {
     else if (what == 18) e = ask('z', 0, 0, here, "", 0, 0, 0, 0); // release
     else if (what == 35) { // create
       if (!join_path(path, here, (char *)body + 16)) e = 36;
-      else if (!(e = ask('c', 0, 0, path, "", 0, 0, 0, 0))) e = entry_of(path, owner, out), n = 144;
+      else {
+        // The mode asked for, and who asks.
+        byte made[12];
+        set32(made, u32_at(body + 4)), set32(made + 4, u32_at(in + 24)), set32(made + 8, u32_at(in + 28));
+        if (!(e = ask('c', 0, 0, path, "", made, 12, 0, 0))) e = entry_of(path, owner, out), n = 144;
+      }
     } else if (what == 9) { // mkdir
       if (!join_path(path, here, (char *)body + 8)) e = 36;
-      else if (!(e = ask('m', 0, 0, path, "", 0, 0, 0, 0))) e = entry_of(path, owner, out), n = 128;
+      else {
+        byte made[12];
+        set32(made, u32_at(body)), set32(made + 4, u32_at(in + 24)), set32(made + 8, u32_at(in + 28));
+        if (!(e = ask('m', 0, 0, path, "", made, 12, 0, 0))) e = entry_of(path, owner, out), n = 128;
+      }
     } else if (what == 10 || what == 11) { // unlink, rmdir
       if (!join_path(path, here, (char *)body)) e = 36; else e = ask(what == 10 ? 'u' : 'd', 0, 0, path, "", 0, 0, 0, 0);
     } else if (what == 12 || what == 45) { // rename
       unsigned long into = u64_at(body);
       const char *old = (char *)body + (what == 12 ? 8 : 16), *new = old + strlen(old) + 1;
-      if (what == 45 && u32_at(body + 8)) e = 22;
+      unsigned flags = what == 45 ? u32_at(body + 8) : 0;
+      if (flags & ~1u) e = 22; // only "do not replace"
       else if (into >= NODES || !node_path[into] || !join_path(path, here, old) || !join_path(to, node_path[into], new)) e = 2;
-      else if (!(e = ask('n', 0, 0, path, to, 0, 0, 0, 0))) {
-        // The kernel keeps the file's number under its new name.
-        long moved = node_of(path);
-        if (moved > 0) { free(node_path[moved]); node_path[moved] = malloc(strlen(to) + 1); memcpy(node_path[moved], to, strlen(to) + 1); }
-      }
+      // The kernel keeps the numbers under the new names.
+      else if (!(e = ask('n', 0, flags, path, to, 0, 0, 0, 0))) renamed(path, to);
     } else if (what == 17) { // statfs: a store has no size
       set64(out, 1ul << 30), set64(out + 8, 1ul << 30), set64(out + 16, 1ul << 30);
       set64(out + 24, 1 << 20), set64(out + 32, 1 << 20);
@@ -1935,10 +2069,10 @@ static int ourselves(char **w) {
   if (!strcmp(w[0], "\1unpack") && w[1]) return unpack_archive(w[1], w[2] != 0);
   if (!strcmp(w[0], "\1folder") && w[1]) { folders_to(w[1]); return !is_folder(w[1]); }
   if (!strcmp(w[0], "\1sync")) { sync(); return 0; }
-  if (!strcmp(w[0], "\1join") && w[1]) return join_port(atoi(w[1]));
+  if (!strcmp(w[0], "\1join") && w[1]) return join_port(atoi(w[1]), w[2] != 0);
   if (!strcmp(w[0], "\1egress")) return egress();
   if (!strcmp(w[0], "\1volume") && w[1] && w[2] && w[3]) return given_volume(w[1], w[2], atoi(w[3]));
-  if (!strcmp(w[0], "\1mount") && w[1] && w[2] && w[3]) return mounted_bucket(w[1], atoi(w[2]), atoi(w[3]));
+  if (!strcmp(w[0], "\1mount") && w[1] && w[2] && w[3] && w[4]) return mounted_bucket(w[1], w[2], atoi(w[3]), w[4]);
   if (!strcmp(w[0], "\1freeze") && w[1]) return all_programs(atoi(w[1]), w[2] && !strcmp(w[2], "hierarchy"), w[2] && w[3] ? atoi(w[3]) : 0, w[2] && w[3] && w[4] ? atoi(w[4]) : 0);
   if (!strcmp(w[0], "\1fsfreeze") && w[1]) return disk_writes(atoi(w[1]));
   if (!strcmp(w[0], "\1cpus") && w[1]) return processors(atoi(w[1]));
@@ -2031,7 +2165,7 @@ static void start(int id, char *body, unsigned n) {
     dup2(tty < 0 ? in[0] : tty, 0); dup2(tty < 0 ? out[1] : tty, 1); dup2(tty < 0 ? err[1] : tty, 2);
     if (tty >= 0) ioctl(0, 0x540e, 0);
     // What the server runs for itself stays outside, and so does a builtin.
-    if (groups[0] && !beside && (flags & (32 | 4)) != 32 && command[0][0] != 1) {
+    if (groups[0] && (flags & (32 | 4)) != 32 && command[0][0] != 1) {
       char procs[256];
       snprintf(procs, sizeof procs, "%s/%s/cgroup.procs", groups, tty < 0 ? "user" : "ptys");
       put(procs, "0", 1);
@@ -2243,6 +2377,8 @@ _Noreturn static void service(void) {
   if (trouble) { tell('f', 0, trouble, strlen(trouble)); end(); }
   beside = getpid();
   put("/proc/self/oom_score_adj", "-1000", 5);
+  byte there[256];
+  if (!stat("/sys/fs/cgroup/cgroup.controllers", there)) program_groups("/sys/fs/cgroup");
 #endif
   serve();
 }
@@ -2259,6 +2395,9 @@ int main(int argc, char **argv) {
   test_volumes = getenv("MV_VOLUMES");
   // A control group that a test made: each machine takes a folder in it.
   const char *top = getenv("MV_CGROUP");
+  // Or the top one itself, where a test has a real init's groups beside them.
+  const char *whole = getenv("MV_CGROUP_TOP");
+  if (whole && *whole) program_groups(whole), top = 0;
   for (int i = 0; top && i < 1000; i++) {
     char mine[200];
     snprintf(mine, sizeof mine, "%s/mv%u", top, getpid() * 1000 + i);

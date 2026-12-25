@@ -1275,7 +1275,18 @@ await step("lists and single things", async () => {
     events.json.some((e) => e.sandboxId === box.sandboxId),
     events.text,
   );
-  assert.equal((await api("GET", "/nodes/local", admin)).json.nodeID, "local");
+  const node = (await api("GET", "/nodes/local", admin)).json;
+  assert.equal(node.nodeID, "local");
+  const mine = node.sandboxes.find((x) => x.sandboxId === box.sandboxId);
+  assert.deepEqual(Object.keys(mine), [
+    ..."sandboxId teamId templateId buildId state vcpus memoryMb diskMb".split(" "),
+    ..."startedAtMs endAtMs envdVersion".split(" "),
+  ]);
+  assert.ok(mine.state === "running" && mine.endAtMs > mine.startedAtMs, JSON.stringify(mine));
+  assert.match(mine.buildId, /^[0-9a-f-]{36}$/);
+  assert.ok(Array.isArray(node.cachedBuilds), JSON.stringify(node));
+  const listed = (await api("GET", "/nodes", admin)).json[0];
+  assert.deepEqual([listed.sandboxes, listed.cachedBuilds], [undefined, undefined]);
   const cluster = await api("GET", "/admin/cluster", admin);
   assert.equal(cluster.json.members[0].id, "local", cluster.text);
 });
@@ -2057,7 +2068,8 @@ await step("an archive unpacks with its attributes, times and hidden files", asy
      cd ${work}/tree && echo new >kept/new && echo new >emptied/new && : >emptied/.wh..wh..opq && : >kept/.wh.gone &&
      echo old >${work}/to/emptied/old/file && echo old >${work}/to/kept/gone && echo old >${work}/to/kept/stays &&
      setfattr -n user.made -v here kept/new && touch -d @1000000000 kept emptied &&
-     tar --xattrs --format=posix --sort=name -cf ${work}/context/layer.tar kept emptied &&
+     tar --xattrs --format=posix --sort=name --pax-option=SCHILY.xattr.com.apple.provenance:=mac \
+       -cf ${work}/context/layer.tar kept emptied &&
      truncate -s 8M holes && for at in 0 1 2 3 4 5 6; do printf part$at | dd of=holes bs=1M seek=$at conv=notrunc status=none; done &&
      tar --format=gnu --sparse -cf ${work}/context/holes.tar holes &&
      echo squeezed >squeezed && tar -cf - squeezed holes | zstd -q -19 >${work}/context/more.tar.zst`,
@@ -2721,12 +2733,16 @@ await step(
         })
       ).stdout;
     const got = () => store.seen.filter((s) => s.includes("/big"));
-    // Nothing of a file is fetched before it is read, and then only what is.
+    // Nothing of a file is fetched before it is read, and then only what is. A
+    // mount that writes asks for its mode and owner, which fetches none of it.
     assert.equal(
       await run("stat -c %s /data/big; ls /data"),
       `${big.length}\nbig\nfrom\nmade.txt\n`,
     );
-    assert.deepEqual(got(), []);
+    assert.deepEqual(
+      got().filter((s) => !s.startsWith("HEAD ")),
+      [],
+    );
     const hash = createHash("sha256")
       .update(big.subarray(5 << 20, (5 << 20) + 4096))
       .digest("hex");
@@ -3118,8 +3134,13 @@ await step("a command left running is gone back to, given input, and left again"
 await step("every file that is built into the program comes out whole", async () => {
   const entry = (which) => execFileSync(process.env.MICROVM_BIN, ["built-in", String(which)]);
   const top = process.env.MICROVM_BIN.replace(/[^/]*$/, "");
-  const files = ["page/page.html", "page/page.js", "page/page.css", "template/interpreter.py"];
-  files.push("template/tls.py", null, "template/uefi.sh");
+  const files = [
+    "page/page.html",
+    "page/page.js",
+    "page/page.css",
+    "template/code-interpreter.Dockerfile",
+  ];
+  files.push("template/tls.py", null, "template/uefi.sh", "template/desktop.Dockerfile");
   for (const [which, file] of files.entries()) {
     const got = entry(which);
     if (file) assert.ok(got.equals(readFileSync(top + file)), `entry ${which} is not ${file}`);

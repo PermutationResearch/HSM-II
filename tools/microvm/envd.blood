@@ -154,7 +154,11 @@ priv fn envd_freeze(s: Server, r: Request, id: str, mode: str) -> Reply needs { 
     // The guest is given a minute for an order.
     if wait > 50_000u64 { wait = 50_000u64 }
     let most = std.num.parse_u64(r.param("maxCgroups")) ?? 0u64
-    let said = guest_said(id, ["\x01freeze", "1", if mode == "hierarchy" { "hierarchy" } else { "legacy" }, "$wait", "$most"], s.me)?
+    let words: Vec<str> = ["\x01freeze", "1", if mode == "hierarchy" { "hierarchy" } else { "legacy" }, "$wait", "$most"]
+    let said = capture(id, Order { words: words.clone(), user: "root", quiet: true }, s.me)?
+    // Another freeze is at work.
+    if said.code == 75u8 { return empty_reply(503u16) }
+    if said.code != 0u8 { fail guest_fault(said.code, std.text.from_utf8_lossy(said.err.view_of())) }
     if wait == 0u64 { return empty_reply(204u16) }
     Reply { status: 200u16, body: std.text.from_utf8_lossy(said.out.view_of()), headers: ["Content-Type: application/json"] }
 }
@@ -264,6 +268,7 @@ priv fn envd_init(s: Server, mut c: Conn, id: str, keyed: bool) -> Reply needs {
     let first = k.remote.len()
     for m in wanted.remote { k.remote.push(m.clone()) }
     note(dir, k)?
+    if ask.envVars is .Some(_) { leave_envs(id, s.me) }
     for i in first..k.remote.len() {
         let why = ""
         try { mount_up(dir, id, i, s.me)? } catch {
@@ -319,7 +324,20 @@ priv fn initialised(id: str, me: str, correction: Option<i64>, skipped: bool) ->
     Reply { status: 204u16, headers }
 }
 
-priv fn envs_reply(id: str) -> Reply needs { Stay } {
+priv fn envs_reply(id: str) -> Reply needs { Stay } { json_reply(200u16, envs_of(id)) }
+
+/// Leaves a sandbox's variables in it, where a program that asks envd for them
+/// from inside is answered from: E2B's code interpreter does. An image without a
+/// shell goes without.
+priv fn leave_envs(id: str, me: str) needs { Stay } {
+    try { run_inside(id, NOTE_ID, [std.json.encode(envs_of(id)), ".E2B_ENVS"], me)? } catch {
+        Wrong { .. } => {},
+        Refused { .. } => {},
+        std.sys.IoError { .. } => {},
+    }
+}
+
+priv fn envs_of(id: str) -> std.Map<str, str> needs { Stay } {
     let out: std.Map<str, str> = std.Map.new()
     out.insert("E2B_SANDBOX", "true")
     out.insert("E2B_SANDBOX_ID", id.clone())
@@ -328,5 +346,5 @@ priv fn envs_reply(id: str) -> Reply needs { Stay } {
         let p = std.text.split_once(e, "=") ?? std.text.Pair { before: e.clone(), after: "" }
         out.insert(p.before.clone(), p.after.clone())
     }
-    json_reply(200u16, out)
+    out
 }

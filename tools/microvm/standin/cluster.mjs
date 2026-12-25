@@ -174,7 +174,7 @@ const assert = (yes, what) => {
 const nodeOf = async (id, via) => {
   for (const m of await members(via)) {
     const all = (await call(via, "GET", `/nodes/${m.nodeID}`, admin)).json.sandboxes;
-    if (all.includes(id)) return nodes.get(m.nodeID);
+    if (all?.some((x) => x.sandboxId === id)) return nodes.get(m.nodeID);
   }
 };
 const tokens = new Map();
@@ -351,6 +351,16 @@ await step("a sandbox lands on another node, which gets the image without its ho
   tokens.set(box, r.json.envdAccessToken);
   const at = await nodeOf(box, n1);
   assert(at === n2 || at === n3, `it is on ${at?.name}`);
+  const name = at.name;
+  const theirs = (await call(n1, "GET", `/nodes/${name}`, admin)).json;
+  const one = theirs.sandboxes.find((x) => x.sandboxId === box);
+  assert(one.state === "running" && one.templateId && one.startedAtMs > 0, JSON.stringify(one));
+  // A member's counts and builds come with what it says of itself.
+  await until("its counts", async () => {
+    const said = (await members(n1)).find((m) => m.nodeID === name);
+    return said.createSuccesses >= 1;
+  });
+  assert(Array.isArray(theirs.cachedBuilds), JSON.stringify(theirs));
   const disk = `${at.home}/images/base/disk`;
   assert(sha(disk) === sha(`${n1.home}/images/base/disk`), "the image differs");
   assert(
@@ -739,7 +749,7 @@ await step("what one server holds is reached through every one", async () => {
   const whose = async (id) => {
     for (const m of await members(n1)) {
       const said = (await call(n1, "GET", `/nodes/${m.nodeID}`, admin)).json.sandboxes;
-      if (said.includes(id)) return m.nodeID;
+      if (said?.some((x) => x.sandboxId === id)) return m.nodeID;
     }
   };
   const machines = (one) => {
@@ -1025,7 +1035,7 @@ await step("the operator sees and moves the sandboxes of every server", async ()
   const where = async (id) => {
     for (const m of await members(n1)) {
       const said = (await call(n1, "GET", `/nodes/${m.nodeID}`, admin)).json.sandboxes;
-      if (said.includes(id)) return m.nodeID;
+      if (said?.some((x) => x.sandboxId === id)) return m.nodeID;
     }
   };
   const from = await where(ids[0]);
@@ -1379,6 +1389,387 @@ await step(
     }
   },
 );
+
+// vibemon's published node API, called as a vibemon driver calls it: with the
+// cluster's secret as a bearer token.
+const bearer = { Authorization: `Bearer ${secret}`, "Content-Type": "application/json" };
+const nodeApi = (one, method, path, body, headers = bearer) =>
+  call(one, method, `/node/v1${path}`, headers, body);
+const expect = async (status, one, method, path, body) => {
+  const r = await nodeApi(one, method, path, body);
+  assert(r.status === status, `${method} ${path}: ${r.status} ${r.text}`);
+  return r.json;
+};
+const bytes = async (one, path, headers = {}) => {
+  const r = await fetch(`http://127.0.0.1:${one.http}/node/v1${path}`, {
+    headers: { ...bearer, ...headers },
+  });
+  return { status: r.status, body: Buffer.from(await r.arrayBuffer()), headers: r.headers };
+};
+const eight = (n) => {
+  const b = Buffer.alloc(8);
+  b.writeBigUInt64LE(BigInt(n));
+  return b;
+};
+// A file of a manifest is its extents, and its digest is over them.
+const checkFile = (file, sent) => {
+  const h = createHash("sha256");
+  let at = 0;
+  for (const [offset, len] of file.extents) {
+    h.update(eight(offset))
+      .update(eight(len))
+      .update(sent.subarray(at, at + len));
+    at += len;
+  }
+  assert(at === sent.length, `${file.path}: ${sent.length} bytes, extents of ${at}`);
+  assert(h.update(eight(file.size)).digest("hex") === file.sha256, `${file.path}: another digest`);
+};
+// The status of an upgraded request, and what came over it after `send`.
+const tunnel = (one, id, port, send) =>
+  new Promise((ok, no) => {
+    const socket = net.connect(one.http, "127.0.0.1");
+    let got = "";
+    let sent = false;
+    socket.setTimeout(15_000, () => (socket.destroy(), no(new Error(`tunnel: ${got}`))));
+    socket.on("data", (d) => {
+      got += d;
+      // A refusal is whole once its JSON is; the connection is kept for more.
+      if (!sent && !got.startsWith("HTTP/1.1 101") && got.endsWith("}")) socket.destroy();
+      if (!sent && got.startsWith("HTTP/1.1 101") && got.includes("\r\n\r\n")) {
+        sent = true;
+        socket.write(send);
+      }
+    });
+    socket.on("close", () => ok(got));
+    socket.on("error", no);
+    socket.write(
+      `GET /node/v1/sandboxes/${id}/tunnel/${port} HTTP/1.1\r\nHost: 127.0.0.1:${one.http}\r\n` +
+        `Authorization: Bearer ${secret}\r\nConnection: Upgrade\r\nUpgrade: vmon-tunnel\r\n\r\n`,
+    );
+  });
+
+await step("every published node route refuses a caller without the cluster's secret", async () => {
+  const table = readFileSync(new URL("../node_routes.blood", import.meta.url), "utf8")
+    .split("NODE_ROUTES: [str; ")[1]
+    .split("\n]")[0];
+  const routes = [...table.matchAll(/"([A-Z]+) ([^"]+)"/g)];
+  assert(routes.length === Number(table.split("]")[0]), `${routes.length} routes read`);
+  for (const [, method, pattern] of routes) {
+    const path = `/${pattern.replaceAll("**", "x").replaceAll("*", "x")}`;
+    for (const headers of [{}, { Authorization: `Bearer ${"0".repeat(48)}` }]) {
+      const r = await nodeApi(
+        n1,
+        method === "ANY" ? "GET" : method,
+        path,
+        ["POST", "PUT"].includes(method) ? "{}" : undefined,
+        headers,
+      );
+      assert(r.status === 401 && r.json?.code === "unauthorized", `${method} ${path}: ${r.status}`);
+    }
+  }
+});
+
+await step("a sandbox is made, used, paused and moved by the published node routes", async () => {
+  await ready(n1);
+  const ends = Date.now() + 600_000;
+  const none = "00000000-0000-0000-0000-000000000000";
+  const made = await expect(201, n1, "POST", "/sandboxes", {
+    sandboxId: "idriven",
+    teamId: "driver-team",
+    templateId: "base",
+    buildId: none,
+    vcpus: 1,
+    memoryMb: 128,
+    diskMb: 64,
+    endAtMs: ends,
+    init: { envVars: { SAID: "by the driver" }, envdAccessToken: "driver-token" },
+    network: { allowOut: [], denyOut: [], egressProxy: null, rules: {} },
+    volumeMounts: [],
+    coldBoot: false,
+  });
+  assert(made.state === "running" && made.teamId === "driver-team", JSON.stringify(made));
+  assert(made.endAtMs === ends && made.memoryMb === 128, JSON.stringify(made));
+  tokens.set("idriven", "driver-token");
+  assert(
+    (await writeIn(n2, "idriven", "/tmp/kept", "driven")).ok,
+    "its token is not the one given",
+  );
+  const all = await expect(200, n1, "GET", "/sandboxes");
+  assert(
+    all.some((x) => x.sandboxId === "idriven"),
+    JSON.stringify(all),
+  );
+  assert((await expect(200, n1, "GET", "/sandboxes/idriven")).templateId === "base", "no template");
+  const gone = await nodeApi(n1, "GET", "/sandboxes/inothere");
+  assert(gone.status === 404 && gone.json.code === "not_found", gone.text);
+  await expect(409, n1, "POST", "/sandboxes", { sandboxId: "idriven", endAtMs: ends });
+  await expect(204, n1, "POST", "/sandboxes/idriven/deadline", { endAtMs: ends + 60_000 });
+  assert((await expect(200, n1, "GET", "/sandboxes/idriven")).endAtMs === ends + 60_000, "not set");
+  await expect(204, n1, "PUT", "/sandboxes/idriven/network", {
+    allowOut: ["example.com"],
+    denyOut: ["0.0.0.0/0"],
+    egressProxy: null,
+    rules: { "example.com": [{ headers: { "X-From": "driver" } }] },
+  });
+  const samples = await expect(200, n1, "GET", "/sandboxes/idriven/metrics");
+  assert(samples.at(-1).memTotal > 0 && samples.at(-1).timestampMs > 0, JSON.stringify(samples));
+  const lines = await expect(200, n1, "GET", "/sandboxes/idriven/logs?direction=forward");
+  assert(
+    lines.every((l) => l.timestampMs > 0 && l.level && l.message),
+    JSON.stringify(lines),
+  );
+  const started = await expect(201, n1, "POST", "/sandboxes/idriven/processes", {
+    cmd: "/bin/sh",
+    args: ["-c", "echo started >/tmp/by-process"],
+  });
+  assert(started.pid > 0, JSON.stringify(started));
+  await until("it has run", async () =>
+    (await readIn(n1, "idriven", "/tmp/by-process")).startsWith("started"),
+  );
+  await expect(201, n1, "POST", "/sandboxes/idriven/processes", {
+    cmd: "/bin/sh",
+    args: ["-c", "exec python3 -m http.server 4321 --bind 127.0.0.1"],
+    cwd: "/tmp",
+  });
+  const answer = await until("an answer through the tunnel", async () => {
+    const got = await tunnel(
+      n1,
+      "idriven",
+      4321,
+      "GET /by-process HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    return got.includes(" 200 OK") && got;
+  });
+  assert(answer.includes("started"), `through the tunnel: ${answer}`);
+  const closed = await tunnel(n1, "idriven", 1, "");
+  assert(closed.startsWith("HTTP/1.1 502") && closed.includes("port_closed"), closed);
+  await expect(409, n1, "GET", "/sandboxes/idriven/handover");
+  const snapshot = await expect(200, n1, "POST", "/sandboxes/idriven/snapshot", {
+    buildId: "bsnap",
+    templateId: "tsnap",
+    memory: true,
+  });
+  assert(snapshot.buildId === "bsnap" && snapshot.hasSnapshot, JSON.stringify(snapshot));
+
+  const paused = await expect(200, n1, "POST", "/sandboxes/idriven/pause", { memory: true });
+  assert(paused.state === "paused", JSON.stringify(paused));
+  await expect(409, n1, "POST", "/sandboxes/idriven/processes", { cmd: "/bin/true" });
+  const handover = await expect(200, n1, "GET", "/sandboxes/idriven/handover");
+  assert(
+    handover.files.some((f) => f.path.startsWith("paused/")),
+    JSON.stringify(handover),
+  );
+  for (const file of handover.files) {
+    const got = await bytes(n1, `/sandboxes/idriven/handover/${file.path}`);
+    assert(got.status === 200, `${file.path}: ${got.status}`);
+    checkFile(file, got.body);
+  }
+  assert((await bytes(n1, "/sandboxes/idriven/handover/paused/no-such")).status === 404, "served");
+  const woken = await expect(200, n1, "POST", "/sandboxes/idriven/resume", {
+    endAtMs: ends,
+    init: { envdAccessToken: "driver-token" },
+    network: { allowOut: [], denyOut: [], rules: {} },
+    volumeMounts: [],
+    coldBoot: false,
+  });
+  assert(woken.state === "running", JSON.stringify(woken));
+  assert((await readIn(n1, "idriven", "/tmp/kept")) === "driven", "its file is lost");
+
+  await expect(200, n1, "POST", "/sandboxes/idriven/pause", { memory: true });
+  await expect(409, n1, "POST", "/sandboxes/idriven/adopt", { source: "n2" });
+  await expect(502, n2, "POST", "/sandboxes/idriven/adopt", { source: "nnone" });
+  const adopted = await expect(200, n2, "POST", "/sandboxes/idriven/adopt", { source: "n1" });
+  assert(adopted.state === "paused" && adopted.teamId === "driver-team", JSON.stringify(adopted));
+  // The source's copy is dropped with the move; asking again does no harm.
+  await expect(204, n1, "DELETE", "/sandboxes/idriven/paused");
+  await expect(200, n2, "POST", "/sandboxes/idriven/resume", {
+    endAtMs: ends,
+    init: {},
+    volumeMounts: [],
+    coldBoot: false,
+  });
+  await expect(409, n2, "DELETE", "/sandboxes/idriven/paused");
+  await expect(204, n2, "DELETE", "/sandboxes/idriven");
+  await expect(404, n2, "GET", "/sandboxes/idriven");
+});
+
+await step("builds, their files and volumes by the published node routes", async () => {
+  await ready(n1);
+  const hash = "a".repeat(64);
+  mkdirSync(`${root}/context`, { recursive: true });
+  writeFileSync(`${root}/context/sent.txt`, "sent ahead");
+  execFileSync("tar", ["-cf", `${root}/context.tar`, "-C", `${root}/context`, "sent.txt"]);
+  const archive = readFileSync(`${root}/context.tar`);
+  const put = await fetch(`http://127.0.0.1:${n1.http}/node/v1/files/tdriven/${hash}`, {
+    method: "PUT",
+    headers: bearer,
+    body: archive,
+  });
+  assert(put.status === 204, `${put.status} ${await put.text()}`);
+  const back = await bytes(n1, `/files/tdriven/${hash}`);
+  assert(back.body.equals(archive), "another archive came back");
+
+  await expect(202, n1, "POST", "/builds", {
+    buildId: "bdriven",
+    templateId: "tdriven",
+    teamId: "driver-team",
+    from: { kind: "image", image: "base", registry: null },
+    steps: [
+      { type: "COPY", args: ["sent.txt", "/copied.txt"], filesHash: hash, force: false },
+      { type: "RUN", args: ["echo built by the driver"], filesHash: null, force: false },
+    ],
+    startCmd: null,
+    readyCmd: null,
+    vcpus: 1,
+    memoryMb: 128,
+    diskMb: 64,
+    fileSources: [],
+    force: false,
+  });
+  const over = await until(
+    "the build to end",
+    async () => {
+      const got = await expect(200, n1, "GET", "/builds/bdriven");
+      return ["ready", "error"].includes(got.status) && got;
+    },
+    90_000,
+  );
+  assert(over.status === "ready", JSON.stringify(over));
+  assert(over.logs.length === over.logsTotal && over.logsTotal > 0, JSON.stringify(over));
+  assert(
+    over.logs.some((l) => l.message.includes("built by the driver")),
+    JSON.stringify(over),
+  );
+  assert(over.artifact.buildId === "bdriven" && over.artifact.nodeId === "n1", "no artifact");
+  const later = await expect(200, n1, "GET", `/builds/bdriven?logsOffset=${over.logsTotal - 1}`);
+  assert(later.logs.length === 1, JSON.stringify(later));
+
+  const manifest = await expect(200, n1, "GET", "/artifacts/bdriven/manifest");
+  assert(manifest.info.memoryMb === 128 && manifest.files.length > 0, JSON.stringify(manifest));
+  for (const file of manifest.files) {
+    const got = await bytes(n1, `/artifacts/bdriven/files/${file.path}?sparse=true`);
+    assert(got.status === 200, `${file.path}: ${got.status}`);
+    checkFile(file, got.body);
+  }
+  const file = manifest.files.find((f) => f.size > 4);
+  const whole = await bytes(n1, `/artifacts/bdriven/files/${file.path}`);
+  assert(whole.body.length === file.size, `${whole.body.length} of ${file.size}`);
+  const part = await bytes(n1, `/artifacts/bdriven/files/${file.path}`, { Range: "bytes=1-3" });
+  assert(part.status === 206 && part.body.equals(whole.body.subarray(1, 4)), `${part.status}`);
+  await expect(202, n2, "POST", "/artifacts/bdriven/prefetch", { sources: [] });
+  await until("n2 has the image", () => existsSync(`${n2.home}/images/tdriven`));
+  await expect(204, n1, "DELETE", "/artifacts/bdriven");
+  assert(!existsSync(`${n1.home}/images/tdriven`), "the image is still there");
+  await expect(404, n1, "GET", "/artifacts/bdriven/manifest");
+
+  await expect(202, n1, "POST", "/builds", {
+    buildId: "bstopped",
+    templateId: "tstopped",
+    from: { kind: "image", image: "base" },
+    steps: [{ type: "RUN", args: ["sleep 30"] }],
+  });
+  await expect(204, n1, "DELETE", "/builds/bstopped");
+  const stopped = await expect(200, n1, "GET", "/builds/bstopped");
+  assert(stopped.status === "cancelled", JSON.stringify(stopped));
+
+  await expect(204, n1, "POST", "/volumes/vdriven");
+  const content = "/volumes/vdriven/content";
+  const wrote = await nodeApi(n1, "PUT", `${content}/file?path=/said.txt`, "in the volume");
+  assert(wrote.status === 201, wrote.text);
+  assert(
+    (await bytes(n1, `${content}/file?path=/said.txt`)).body.toString() === "in the volume",
+    "",
+  );
+  const listed = await expect(200, n1, "GET", `${content}/dir?path=/`);
+  assert(
+    listed.some((e) => e.name === "said.txt"),
+    JSON.stringify(listed),
+  );
+  await expect(204, n1, "DELETE", "/volumes/vdriven");
+  await expect(404, n1, "GET", `${content}/dir?path=/`);
+});
+
+await step("one broken link does not make a member dead", async () => {
+  await ready(n1);
+  const lead = nodes.get(await leaderSeenBy(n1));
+  const [apart] = others(lead);
+  // The sandbox stays: its node is not given up.
+  const id = await newSandbox(apart);
+  const rules = [
+    [lead.udp, apart.udp],
+    [apart.udp, lead.udp],
+  ].map(([from, to]) => [
+    "INPUT",
+    "-p",
+    "udp",
+    "--sport",
+    String(from),
+    "--dport",
+    String(to),
+    "-j",
+    "DROP",
+  ]);
+  for (const rule of rules) execFileSync("iptables", ["-I", ...rule]);
+  try {
+    // Longer than it takes to suspect and then give up a member.
+    const third = others(lead, apart)[0];
+    const end = Date.now() + 12_000;
+    while (Date.now() < end) {
+      // The one cut off from the leader cannot read the store; the others say.
+      for (const [here, there] of [
+        [lead, apart],
+        [third, apart],
+        [third, lead],
+      ]) {
+        const told = await call(here, "GET", "/nodes", admin);
+        assert(Array.isArray(told.json), `${here.name}: ${told.status} ${told.text}`);
+        const seen = told.json.find((m) => m.nodeID === there.name)?.status;
+        assert(seen === "ready", `${here.name} sees ${there.name} as ${seen}`);
+      }
+      await pause(500);
+    }
+    assert((await call(lead, "GET", `/sandboxes/${id}`)).status !== 404, "it was given up");
+  } finally {
+    for (const rule of rules) execFileSync("iptables", ["-D", ...rule]);
+  }
+  await ready(n1);
+  assert((await call(n1, "DELETE", `/sandboxes/${id}`)).status === 204, "not removed");
+});
+
+await step("no more than two sandboxes move off one node at a time", async () => {
+  await ready(n1);
+  const [from, ...rest] = [n2, n1, n3];
+  const ids = [];
+  await status([...rest, n4], "draining");
+  for (let i = 0; i < 5; i++) ids.push(await newSandbox(n1));
+  await status([...rest, n4], "ready");
+  for (const id of ids) {
+    execFileSync("dd", [
+      "if=/dev/urandom",
+      `of=${from.home}/machines/${id}/ballast`,
+      "bs=1M",
+      "count=150",
+    ]);
+  }
+  await status([from], "draining");
+  let most = 0;
+  await until(
+    "all have left",
+    () => {
+      const coming = [n1, n3].flatMap((one) =>
+        readdirSync(`${one.home}/machines`).filter((e) => e.startsWith(".incoming-")),
+      );
+      most = Math.max(most, coming.length);
+      return ids.every((id) => !existsSync(`${from.home}/machines/${id}`));
+    },
+    90_000,
+  );
+  assert(most === 2, `${most} moved at once`);
+  await status([from], "ready");
+  for (const id of ids) {
+    assert((await call(n1, "DELETE", `/sandboxes/${id}`)).status === 204, "not removed");
+  }
+});
 
 await step("after all have stopped, the store and the cluster are read from disk", async () => {
   const id = (await members(n1))[0].clusterID;

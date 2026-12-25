@@ -557,6 +557,67 @@ priv struct Node {
     machineInfo: MachineInfo, status: str, statusChangedAt: str, sandboxCount: u64, maxSandboxes: u64, outstandingWork: u64
     metrics: NodeMetrics
     createSuccesses: u64 = 0u64, createFails: u64 = 0u64, sandboxStartingCount: u64 = 0u64
+    /// Only for one node by itself, not in the list.
+    @std.Json(omit_empty: true) sandboxes: Option<Vec<NodeSandbox>> = .None
+    @std.Json(omit_empty: true) cachedBuilds: Option<Vec<str>> = .None
+}
+
+/// A sandbox as vibemon's node tells of it.
+@derive(std.Json)
+priv struct NodeSandbox {
+    sandboxId: str, teamId: str, templateId: str, buildId: str, state: str, vcpus: u32, memoryMb: u64, diskMb: u64
+    startedAtMs: i64, endAtMs: i64, envdVersion: str
+}
+
+priv fn epoch_ms(text: str) -> i64 {
+    let made = try std.time.parse_rfc3339(text)
+    match made { .Ok(t) => t.ns / 1_000_000i64, .Err(_) => 0i64 }
+}
+
+priv fn node_sandboxes(s: Server) -> Vec<NodeSandbox> needs { Serving } {
+    let out: Vec<NodeSandbox> = []
+    let was = current_team()
+    for team in team_ids() {
+        enter(team)
+        let owner = team_of(team).id
+        for l in listed() {
+            if l.state == "snapshot" || l.state == "lost" { continue }
+            let d = detail_of(s, l)
+            let build = life_in(std.path.join(machines(), l.name)).build
+            out.push(NodeSandbox {
+                sandboxId: d.sandboxID.clone(), teamId: owner.clone(), templateId: d.templateID.clone(), buildId: if build.is_empty() { NO_BUILD.clone() } else { build.clone() },
+                state: d.state.clone(), vcpus: d.cpuCount, memoryMb: d.memoryMB, diskMb: d.diskSizeMB,
+                startedAtMs: epoch_ms(d.startedAt), endAtMs: epoch_ms(d.endAt), envdVersion: d.envdVersion.clone(),
+            })
+        }
+    }
+    enter(was)
+    out
+}
+
+/// The ready builds whose image this node has, from its own disk alone: the
+/// member asks this, and must not ask the cluster's store, which it answers.
+priv fn cached_builds() -> Vec<str> needs { Stay, Door } {
+    let out: Vec<str> = []
+    let was = current_team()
+    for team in team_ids() {
+        enter(team)
+        for e in std.sys.Fs.list(images()) ?? [] {
+            let build = build_of(e.name)
+            if build != NO_BUILD && !out.contains(build) { out.push(build.clone()) }
+        }
+    }
+    enter(was)
+    out
+}
+
+/// How many sandboxes this node was asked to start and did, and did not.
+priv fn creates_counted() -> (u64, u64) needs { std.sys.Fs, std.sys.Env } {
+    let counted: Option<str> = try std.sys.Fs.read_text(std.path.join(main_home(), "node-creates"))
+    let asked = 0u64
+    let started_well = 0u64
+    for b in std.bytes.of_str(counted ?? "") { if b == 97u8 { asked += 1u64 } else if b == 43u8 { started_well += 1u64 } }
+    (started_well, asked - std.num.min(asked, started_well))
 }
 
 @derive(std.Json)
@@ -581,12 +642,9 @@ priv fn node() -> Node needs { Serving } {
     let arch = if std.os.host_cpu() is .Aarch64 { "aarch64" } else { "x86_64" }
     let started: Option<str> = try std.sys.Fs.read_text(std.path.join(main_home(), "node-started"))
     let here = node_of("local", "local", if there(draining()) { "draining" } else { "ready" }, n, arch, host_cpus(), host_memory_mb(), 0u64, 0u64, started ?? time_text())
-    let counted: Option<str> = try std.sys.Fs.read_text(std.path.join(main_home(), "node-creates"))
-    let asked = 0u64
-    let started_well = 0u64
-    for b in std.bytes.of_str(counted ?? "") { if b == 97u8 { asked += 1u64 } else if b == 43u8 { started_well += 1u64 } }
+    let (started_well, failed) = creates_counted()
     here.createSuccesses = started_well
-    here.createFails = asked - std.num.min(asked, started_well)
+    here.createFails = failed
     here
 }
 
@@ -628,14 +686,19 @@ priv fn node_status_asked(said: str) -> str fails { Wrong } {
     said.clone()
 }
 
-priv fn node_route(mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+priv fn node_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     if seg.len() == 1u64 && r.method == "GET" {
         let all: Vec<Node> = [node()]
         return json_reply(200u16, all)
     }
     if seg.len() != 2u64 { fail missing("there is no such address") }
     if seg[1] != "local" { fail missing("node '${seg[1]}' not found") }
-    if r.method == "GET" { return json_reply(200u16, node()) }
+    if r.method == "GET" {
+        let here = node()
+        here.sandboxes = .Some(node_sandboxes(s))
+        here.cachedBuilds = .Some(cached_builds())
+        return json_reply(200u16, here)
+    }
     if r.method != "POST" { fail missing("there is no such address") }
     let ask: NodeAsk = read_json(mut c)?
     let status = node_status_asked(ask.status)?

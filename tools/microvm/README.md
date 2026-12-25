@@ -125,17 +125,24 @@ others write is seen within a second or so. A written file is sent when it is
 closed or flushed, whole, as a store has no other way; the first write fetches
 it first. It is not a disk:
 
-- there are no links, devices, owners, modes or times of your own to set;
-- a renamed file is copied by the store itself; a folder cannot be renamed
-  (`mv` then copies it, file by file);
+- a mode, an owner and a time are kept as metadata of the object, as s3fs and
+  vibemon keep them; what has none shows 644 (folders 755), where vibemon shows
+  666 to all;
+- there are no links or devices;
+- a renamed file is copied by the store itself, and a folder key by key, up to
+  10,000 keys (past that `mv` copies it); it is not done at one stroke;
 - if two write one file, the later send wins;
 - what a program had written and not closed when the machine stopped is sent
   then, as far as it got.
 
+A `ro` mount shows 444 (folders 555) and reads no metadata. An `overlay` mount
+is the guest's own overlayfs over a read-only one, as vibemon's: all may write,
+links and renames work, and what is written is on the machine's disk, so it
+goes with a fork or a copy and ends with the machine.
+
 A paused machine's mounts are made anew when it goes on, so a program that had a
-file open there has to open it again. A machine with an `overlay` bucket cannot
-be forked or copied from its snapshot; a copy of a `writeback` one may write
-only with `--rw`. A volume's files asked for through the API are fetched at each
+file open there has to open it again. A copy of a `writeback` one may write only
+with `--rw`. A volume's files asked for through the API are fetched at each
 request and a change is sent at once.
 
 ## Machines that stay
@@ -343,11 +350,10 @@ server speaks TLS to them and does not check their certificates.
 Both use `/usr/bin/python3` (it comes with Apple's command line tools) and
 `/usr/bin/openssl`, through `template/tls.py`.
 
-A sandbox from `desktop` has a screen (Xvfb, fluxbox, `DISPLAY=:0`) that is
-shown at `/vnc.html` of its port 6080. VNC itself asks no password and listens
-only inside; the port asks for the sandbox's traffic token or a key, like any
-other. The recipe's commands and its screen were tried on Linux; building the
-template needs a Mac and has not been tried. It is not E2B's desktop SDK's image.
+A sandbox from `desktop` has no screen until E2B's desktop package starts one;
+its stream is noVNC on port 6080, which asks for the sandbox's traffic token or
+a key, like any other port. On Linux the recipe was built and its screen, panel,
+VNC and programs tried in a container; on a Mac it has not been.
 
 Served, under `/`, `/v2` or `/v3` as E2B has them:
 
@@ -376,7 +382,13 @@ Served, under `/`, `/v2` or `/v3` as E2B has them:
   store only),
   `/files/compose`, `/freeze` and
   `/unfreeze` (stop every program and let them go on), and `/fsfreeze` and
-  `/fsthaw` (hold back writes to the disk)
+  `/fsthaw` (hold back writes to the disk). Programs are frozen by control
+  group, and a second freeze while one is at work gets a 503. In an image with
+  its own init, the groups of what the host started are beside the init's own:
+  `/freeze` stops those, and `?mode=hierarchy` the image's services too, but
+  not `init.scope` or `systemd-*` (tried beside systemd in a container:
+  `standin/owninit.sh`). Where there are no control groups, programs are
+  stopped and continued by signals;
 - a port of a sandbox: `/sandboxes/ID/ports/PORT/`, the headers
   `E2b-Sandbox-Id` and `E2b-Sandbox-Port`, or the name
   `PORT-ID.localhost`. It wants the sandbox's `e2b-traffic-access-token` or a
@@ -485,29 +497,33 @@ takes commands once the init does, waiting at most 10 seconds. Other images have
 the guest program as their first process.
 
 Builds need the image in `FROM` and can use `RUN` only if it has a shell. Five
-templates are known:
+templates are known, each with what vibemon's has and its sizes:
 
-    microvm template base                  Debian with bash, curl, git
-    microvm template code-interpreter-v1   Python with IPython, numpy, pandas
-    microvm template desktop               a screen with a window manager, by noVNC
+    microvm template base                  e2bdev/base, with a user who has sudo
+    microvm template code-interpreter-v1   Jupyter for Python, JavaScript, R, Bash and Java
+    microvm template desktop               XFCE, LibreOffice, Firefox, Chrome, VS Code, noVNC
     microvm template ubuntu-systemd        Ubuntu 24.04 that boots systemd
     microvm template mcp-gateway           Docker and an MCP gateway on port 50005
     microvm template debian-uefi           Debian 13, started by a firmware (also alpine-uefi)
+
+`code-interpreter-v1` and `desktop` are E2B's own templates (Apache-2.0), whose
+files are fetched from GitHub at the commits vibemon copied. The interpreter's
+server runs in every sandbox made from it, on port 49999, which E2B's
+code-interpreter package talks to. The desktop's screen is started by E2B's
+desktop package, as with vibemon; nothing listens on it before. It does not
+have vibemon's wallpaper and icons. `ubuntu-systemd` has vibemon's probe unit
+and heartbeat start command, under vibemon's names.
 
 `mcp-gateway` is what E2B's `Sandbox.create(mcp={...})` uses; the SDK starts the
 gateway with `mcp-gateway --config`. It needs a kernel of `kernel/build.sh`,
 which has what Docker asks for, and 2 CPUs and 2 GiB, which the template is
 given. The gateway is vibemon's (`template/mcp-gateway`, MIT).
-`kernel/try-template.sh` builds `ubuntu-systemd` or `mcp-gateway` for arm64 with Docker on a
-Linux machine and boots it in QEMU.
+`kernel/try-template.sh` builds `ubuntu-systemd` or `mcp-gateway` for arm64 with
+Docker on a Linux machine and boots it in QEMU. `standin/templates.sh` builds
+the five with Docker on an x86_64 Linux machine and tries what each holds in a
+container. No template has been built or started by this program on a Mac here.
 
-All fetch from Docker Hub and the package servers. The second also has
-`template/interpreter.py` running in it on port 49999, which E2B's
-code-interpreter package talks to: contexts, what a cell prints and returns,
-charts and errors. It runs Python only. The interpreter has been tried with the
-package (2.9.1) on the stand-in; building the template needs a Mac and has not
-been tried. Not served: access
-tokens and clusters.
+All fetch from Docker Hub, the package servers and, for two, GitHub.
 
 `standin/` is for tests only: it runs the guest's first program as a plain
 process on Linux, so that the server can be tried where there is no Mac.
@@ -529,7 +545,9 @@ microvm serve --cluster-listen 10.0.0.4:7100 --cluster-secret-file secret --role
   address must be one the others reach, at the IP it advertises.
 - `--cluster-advertise` takes several addresses. The one that a member was last
   heard from is used; while there is none, they are tried in turn. Every member
-  tells every other that it lives, which is meant for tens of hosts.
+  tells every other that it lives, and whom it has itself heard in the last
+  second, so that one broken link does not make a member dead. This is meant for
+  tens of hosts.
 - Drivers keep a key-value store with Raft: a leader, a log on disk, a write
   acknowledged once a majority has it. Without a majority it refuses reads and
   writes. A value has at most 16 KiB, and a listing must fit a datagram, about a
@@ -580,6 +598,13 @@ microvm serve --cluster-listen 10.0.0.4:7100 --cluster-secret-file secret --role
   the list, and `microvm list --everywhere` (the sandboxes of every server, as
   the server on this computer tells them, at `MICROVM_API_URL`) on its error
   output.
+- vibemon's published node API is at `/node/v1` under its own paths and shapes
+  (its `ARCHITECTURE.md` 8.5), so that a driver written for it can work with
+  these nodes. It takes the cluster secret as a bearer token, which then crosses
+  the network as it is. Gossip and Raft here are our own: vibemon's servers and
+  these cannot be in one cluster. No GPUs, no zstd, and the digests of a
+  manifest write offsets and sizes as eight bytes, low first, which was not
+  checked against a vibemon program.
 - A node has no list of teams and no keys. A member that checked a caller's key
   says for which team it asks, under its proof; a node asked directly with a
   key passes the request to a member that has them.
@@ -610,10 +635,10 @@ if an option does not survive. It runs on Linux; on the Mac, in a container:
       /k/build.sh /k/Image'
     MICROVM_KERNEL=$PWD/kernel/Image ...
 
-It was built by cross compiling on x86-64 Linux and booted in QEMU, where
-cgroup2, overlayfs, FUSE and virtiofs were there; it has not been booted by
-Apple's framework, the command above has not been run, and Docker itself has not
-been tried on it.
+It was built by cross compiling on x86-64 Linux. In QEMU `kernel/try-template.sh
+mcp-gateway` then ran Docker 29.10.2 in it (overlay2, cgroup2), a container and
+the MCP gateway; under Apple's framework it boots, but Docker has not been tried
+there. The command above has not been run.
 
 `build.sh` signs the program locally with the virtualization entitlement;
 without it macOS refuses to start a machine.
@@ -656,6 +681,13 @@ counterpart on a Mac. `tools/parity` lists every feature.
 
 They start real machines. Those with disks need `mke2fs`, as images do:
 `brew install e2fsprogs`. `standin/mac.sh` runs the official E2B client against
-real machines. `blood test` checks how recipes are read.
-`standin/check.sh` checks on a throwaway Linux machine what needs no Mac, and
+real machines, and `MV_DOWNLOAD=1 standin/mac.sh TEMPLATE...` builds, tries and
+removes the known templates one at a time. `blood test` checks how recipes are
+read.
+`standin/check.sh` checks on a throwaway Linux machine what needs no Mac, in
+four parts that can be run one at a time (`server`, `clients`, `build`,
+`stores`), and builds the known templates with Docker in three more
+(`templates`, `interpreter`, `desktop`); `MV_RUN=COMMAND standin/all.sh` runs
+all seven side by side on machines that COMMAND starts, and says of each
+whether it ran to its end.
 `standin/cluster.sh` runs a cluster of several servers there.
