@@ -1605,7 +1605,7 @@ static void forget(unsigned long node, unsigned long times) {
 }
 
 // The kernel's `struct fuse_attr`, from the host's kind, size and time.
-static void attributes(byte *to, unsigned long node, const byte *of, unsigned owner) {
+static void attributes(byte *to, unsigned long node, const byte *of, unsigned n, unsigned owner) {
   int folder = of[0] == 'd';
   unsigned long size = folder ? 4096 : u64_at(of + 1), when = u64_at(of + 9);
   memset(to, 0, 88);
@@ -1616,6 +1616,13 @@ static void attributes(byte *to, unsigned long node, const byte *of, unsigned ow
   set32(to + 60, folder ? 0040755 : 0100644);
   set32(to + 64, folder ? 2 : 1);
   set32(to + 68, owner), set32(to + 72, owner);
+  // What the store keeps of a mode and an owner; all ones is none.
+  if (n >= 29) {
+    unsigned mode = u32_at(of + 17), uid = u32_at(of + 21), gid = u32_at(of + 25);
+    if (mode != ~0u) set32(to + 60, (folder ? 0040000 : 0100000) | (mode & 07777));
+    if (uid != ~0u) set32(to + 68, uid);
+    if (gid != ~0u) set32(to + 72, gid);
+  }
   set32(to + 80, 4096);
 }
 
@@ -1641,7 +1648,7 @@ static int entry_of(const char *path, unsigned owner, byte *out) {
       node_held[node]++;
       memset(out, 0, 40);
       set64(out, node);
-      attributes(out + 40, node, said, owner);
+      attributes(out + 40, node, said, n, owner);
     }
   }
   free(said);
@@ -1720,10 +1727,16 @@ static int mounted_bucket(const char *place, int read_only, unsigned owner) {
     else if (what == 1) { // lookup
       if (!join_path(path, here, (char *)body)) e = 36; else e = entry_of(path, owner, out), n = 128;
     } else if (what == 3 || what == 4) { // getattr, setattr
-      // Only a new size is kept; a store knows nothing of modes, owners or times.
       if (what == 4 && u32_at(body) & 8) e = ask('t', u64_at(body + 16), 0, here, "", 0, 0, 0, 0);
+      // Mode, owner and time are metadata of the object.
+      if (what == 4 && !e && u32_at(body) & (1 | 2 | 4 | 32 | 256)) {
+        byte set[24];
+        set32(set, u32_at(body)), set32(set + 4, u32_at(body + 68)), set32(set + 8, u32_at(body + 76)), set32(set + 12, u32_at(body + 80));
+        set64(set + 16, u64_at(body + 40));
+        e = ask('a', 0, 0, here, "", set, 24, 0, 0);
+      }
       if (!e) e = ask('s', 0, 0, here, "", 0, 0, &said, &said_n);
-      if (!e && said_n >= 17) attributes(out + 16, node, said, owner), n = 104;
+      if (!e && said_n >= 17) attributes(out + 16, node, said, said_n, owner), n = 104;
     } else if (what == 27) { // opendir
       struct listing *l = malloc(sizeof *l);
       e = ask('l', 0, 0, here, "", 0, 0, &l->all, &l->n);
@@ -1747,10 +1760,19 @@ static int mounted_bucket(const char *place, int read_only, unsigned owner) {
     else if (what == 18) e = ask('z', 0, 0, here, "", 0, 0, 0, 0); // release
     else if (what == 35) { // create
       if (!join_path(path, here, (char *)body + 16)) e = 36;
-      else if (!(e = ask('c', 0, 0, path, "", 0, 0, 0, 0))) e = entry_of(path, owner, out), n = 144;
+      else {
+        // The mode asked for, and who asks.
+        byte made[12];
+        set32(made, u32_at(body + 4)), set32(made + 4, u32_at(in + 24)), set32(made + 8, u32_at(in + 28));
+        if (!(e = ask('c', 0, 0, path, "", made, 12, 0, 0))) e = entry_of(path, owner, out), n = 144;
+      }
     } else if (what == 9) { // mkdir
       if (!join_path(path, here, (char *)body + 8)) e = 36;
-      else if (!(e = ask('m', 0, 0, path, "", 0, 0, 0, 0))) e = entry_of(path, owner, out), n = 128;
+      else {
+        byte made[12];
+        set32(made, u32_at(body)), set32(made + 4, u32_at(in + 24)), set32(made + 8, u32_at(in + 28));
+        if (!(e = ask('m', 0, 0, path, "", made, 12, 0, 0))) e = entry_of(path, owner, out), n = 128;
+      }
     } else if (what == 10 || what == 11) { // unlink, rmdir
       if (!join_path(path, here, (char *)body)) e = 36; else e = ask(what == 10 ? 'u' : 'd', 0, 0, path, "", 0, 0, 0, 0);
     } else if (what == 12 || what == 45) { // rename
