@@ -361,3 +361,20 @@ test("modelTags: /model shows the roles of a model under their names", async (t)
   assert.match(out, /m {2}\[default\]/);
   assert.match(out, /other {2}\[Reads the diff\]/);
 });
+
+test("dev.perfSampling: a run is profiled, and the hot functions are summed", async (t) => {
+  const l = await lab(t, [call("bash", { command: "sleep 3" }), { say: "ok" }]);
+  const sampler = join(l.root, "sampler");
+  writeFileSync(
+    sampler,
+    "#!/bin/sh\nsleep 0.3\nprintf 'Sort by top of stack, same collapsed:\\n        hot_one  (in agent)        7\\n\\n'\n",
+    { mode: 0o755 },
+  );
+  l.env.AGENT_SAMPLE = sampler;
+  l.env.AGENT_SAMPLE_EVERY = "0";
+  config(l, { dev: { perfSampling: true } });
+  await l.pipe("go\n", "--approve", "never");
+  const sums = readFileSync(join(l.env.AGENT_STATE, "perf", "hotspots.tsv"), "utf8");
+  const [, count] = sums.match(/^(\d+)\thot_one \(in agent\)$/m) ?? [];
+  assert.ok(Number(count) >= 14 && Number(count) % 7 === 0, sums);
+});

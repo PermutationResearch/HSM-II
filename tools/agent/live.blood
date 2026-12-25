@@ -57,6 +57,8 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     // A model that stood in earlier may still do so.
     if me.fallen() is .Some(other) { me.model = other }
     me.others = me.chain_of(m.others)?
+    let sampling = me.start_sampling(s.root)?
+    defer me.start_sampling_end(move sampling)
     let pruned_from: u64 = 0
     s.drop_launched()
     if s.may_launch_early() { me.early = .Some(s.clone()) }
