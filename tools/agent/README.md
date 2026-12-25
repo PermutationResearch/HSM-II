@@ -442,6 +442,11 @@ The tools have the settings of omp, under its names, such as
   (`xhigh`, or `max`). Without a judge the server's usual is used.
 - `providers.kimiApiFormat`: `anthropic` speaks to Kimi Code with Claude's
   messages; `openai` and `auto` with chat completions.
+- In a cell of `eval`, `workpool(agent, name, context, model, fresh_agents)`
+  gives items to helpers: `push(...)`, `status()`, `peek()`, `close()`. A new
+  helper while there is room, then round robin to those there are. With
+  `fresh_agents`, or `eval.workpool.freshAgents`, each item gets a new helper.
+  Their answers come as any helper's do.
 - `shellMinimizer.sourceOutlineLevel`: `cat` of one long source file keeps the
   declarations and leaves out bodies (`default`: those `read` would leave out;
   `aggressive`: all); the whole output stays in a file.
