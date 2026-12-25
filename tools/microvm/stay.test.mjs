@@ -4,8 +4,10 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
+  constants,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -108,7 +110,12 @@ test("a paused machine uses no memory and goes on where it was, with the time of
   // Twice from the same memory: the second time has other random numbers.
   b.ok("pause", "one");
   const saved = join(b.env.MICROVM_HOME, "machines", "one");
-  cpSync(saved, `${saved}.kept`, { recursive: true });
+  cpSync(saved, `${saved}.kept`, {
+    recursive: true,
+    preserveTimestamps: true,
+    mode: constants.COPYFILE_FICLONE,
+    filter: (path) => !lstatSync(path).isSocket(),
+  });
   const first = b.probe("one", "random");
   b.ok("pause", "one");
   rmSync(saved, { recursive: true });
