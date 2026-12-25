@@ -371,6 +371,71 @@ test("bash, a side question, compaction, export and a large frame in pieces", as
   assert.equal(await c.close(), 0, c.errors());
 });
 
+test("subagents are told of, listed, spoken to and read", async (t) => {
+  const helper = hold();
+  const step = (body) => {
+    const words = JSON.stringify(body.messages);
+    const rounds = body.messages.filter((m) => m.role === "assistant").length;
+    if (body.messages[1].content.startsWith("go"))
+      return rounds === 0
+        ? {
+            calls: [
+              [
+                "task",
+                { context: "Count.", tasks: [{ name: "Look", agent: "scout", task: "two" }] },
+              ],
+            ],
+          }
+        : rounds === 1
+          ? { calls: [["wait", {}]] }
+          : { say: "All done." };
+    return words.includes("also this")
+      ? { say: "found it, and this" }
+      : { say: "found it", meanwhile: helper.meanwhile };
+  };
+  const l = await lab(t, Array(12).fill(step));
+  const c = rpc(t, l, ["--helpers", "2"]);
+  await c.wait((f) => f.type === "ready");
+  await c.data("set_subagent_subscription", { level: "progress" });
+  const run = await c.call("prompt", { message: "go" });
+  const seen = (status) => (f) =>
+    f.type === "subagent_lifecycle" && f.payload.id === "Look" && f.payload.status === status;
+  await c.wait(seen("started"));
+  const { subagents } = await c.data("get_subagents");
+  assert.deepEqual(
+    subagents.map((h) => [h.id, h.status]),
+    [["Look", "running"]],
+  );
+  await c.data("steer_subagent", { subagentId: "Look", message: "also this" });
+  helper.release();
+  await c.wait(seen("completed"));
+  await c.wait((f) => f.type === "prompt_result" && f.id === run.id);
+  const read = await c.data("get_subagent_messages", { subagentId: "Look" });
+  assert.ok(JSON.stringify(read.messages).includes("found it"), JSON.stringify(read));
+  assert.ok(read.nextByte > read.fromByte);
+  assert.deepEqual(await c.data("cancel_subagent", { subagentId: "Look" }), { cancelled: false });
+  assert.equal(await c.close(), 0, c.errors());
+});
+
+test("a sign-in opens its link through the host", async (t) => {
+  const l = await lab(t, []);
+  const bin = join(l.root, "bin");
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, "claude"),
+    "#!/bin/sh\necho 'Open https://example.test/login?code=1 to sign in'\n",
+    { mode: 0o755 },
+  );
+  l.env.CLAUDE_BIN = join(bin, "claude");
+  const c = rpc(t, l);
+  await c.wait((f) => f.type === "ready");
+  await c.data("login", { providerId: "claude" });
+  const open = c.frames.find((f) => f.method === "open_url");
+  assert.equal(open.url, "https://example.test/login?code=1");
+  assert.equal(open.type, "extension_ui_request");
+  assert.equal(await c.close(), 0, c.errors());
+});
+
 test("a helper can be seen and stopped", async (t) => {
   const l = await lab(t, []);
   mkdirSync(join(l.src, "x"), { recursive: true });
