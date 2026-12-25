@@ -24,7 +24,7 @@ export MV_INIT=/tmp/fake-init
 # Where the sizes that balloons are asked for go.
 export MV_BALLOON=/tmp/balloon
 # A build ends after this many seconds here, not after vibemon's hour.
-export MV_BUILD_SECONDS=60
+export MV_BUILD_SECONDS=${MV_BUILD_SECONDS:-60}
 # Sandboxes may reach this computer's own address, for the tests of UDP and
 # pings, and the server may ping.
 export MICROVM_EGRESS_INTERNAL_ALLOW=$(hostname -I | cut -d' ' -f1)/32

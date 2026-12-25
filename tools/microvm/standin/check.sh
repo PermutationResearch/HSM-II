@@ -21,3 +21,8 @@ MICROVM_BIN=$PWD/microvm MV_GUEST=$PWD/standin/guest MICROVM_KERNEL=/bin/true \
   node --test --test-name-pattern='only a caller|the page is|known templates' serve.test.mjs 2>&1 | tail -9
 # Several servers as one cluster.
 standin/cluster.sh
+sudo rm -rf /tmp/mv
+standin/try.sh stores.mjs
+# Last, as its build installs packages on this machine.
+sudo rm -rf /tmp/mv
+MV_BUILD_SECONDS=600 standin/try.sh offline.mjs
