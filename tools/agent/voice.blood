@@ -162,6 +162,8 @@ pub fn written_down(set: Settings, desk: str, samples: [u8]) -> str needs { Mach
         let model = whisper_file(word) ?? fail Failed { why: "whisper-cli has no model yet: agent voice get base" }
         let c = std.sys.command(program)
         for a in ["-m", model, "-f", file.clone(), "-nt", "-np", "-l", language] { std.sys.arg(mut c, a) }
+        // As omp's local speech models, held to the processor where that is asked.
+        if one_of(["cpu", "wasm", "webnn-cpu"], start_tiny_word("PI_TINY_DEVICE", "tinyModelDevice")) { std.sys.arg(mut c, "-ng") }
         (c, "")
     }
     cmd.timeout_ns = 120_000_000_000
@@ -369,11 +371,14 @@ pub fn goes_off(way: str, mut line: Line) -> bool {
 
 // ---- reading aloud ----
 
+/// The voices of omp's own engine, which a system's voice does not know.
+priv const OMP_VOICES: [str; 12] = ["harper", "hadley", "delia", "everly", "easton", "preston", "miles", "trevor", "maeve", "bryony", "edwin", "hugh"]
+
 /// Reads a file of text into a WAV file. `voice.say` is a command that is
 /// given $TEXT_FILE, $OUT, $VOICE and $SPEED; `voice.speaker` is
 /// PROVIDER/MODEL of a server like OpenAI's; else the system's own voice.
 pub fn read_into(set: Settings, text: str, out: str, voice: str, speed: f64) needs { Machine } fails { Failed } {
-    let who = if voice.is_empty() { set.word("", "voice", "voice", "") } else { voice.clone() }
+    let who: str = if voice.is_empty() { set.word("", "voice", "voice", "") } else { voice.clone() }
     let pace = std.text.fmt_f64_fixed(speed, 2)
     let rate = "${(175.0 * speed).to_u64()}"
     let own = set.word("", "voice", "say", "")
@@ -390,11 +395,13 @@ pub fn read_into(set: Settings, text: str, out: str, voice: str, speed: f64) nee
         for a in ["-sS", "--fail", "--proto", "=http,https", "--max-time", "300", "-K", "-", "-o", out.clone(), "--data-binary", "@$body", "--", "${c.place.url}/audio/speech"] { std.sys.arg(mut k, a) }
         k
     } else if std.os.linux() {
+        if one_of(OMP_VOICES, who) { who = "" }
         let k = std.sys.command(std.sys.which("espeak-ng", .AllowScripts) ?? fail Failed { why: "nothing here can speak: install espeak-ng, or set voice.speaker or voice.say" })
         for a in ["-f", text.clone(), "-w", out.clone(), "-s", rate] { std.sys.arg(mut k, a) }
         if !who.is_empty() { std.sys.arg(mut k, "-v"); std.sys.arg(mut k, who) }
         k
     } else {
+        if one_of(OMP_VOICES, who) { who = "" }
         let k = std.sys.command("/usr/bin/say")
         for a in ["-f", text.clone(), "-o", out.clone(), "--file-format=WAVE", "--data-format=LEI16@24000", "-r", rate] { std.sys.arg(mut k, a) }
         if !who.is_empty() { std.sys.arg(mut k, "-v"); std.sys.arg(mut k, who) }
@@ -429,6 +436,8 @@ pub fn say_aloud(text: str, file: str, voice: str, speed: f64, out: str) -> u8 n
     let usual = set.number(-1.0, "tts", "localSpeed", 0.0)
     let pace = if speed > 0.0 { speed } else if usual > 0.0 { std.num.min(std.num.max(usual, 0.8), 1.3) } else { set.number(-1.0, "voice", "speed", 1.0) }
     if pace < 0.5 || pace > 2.0 { fail Failed { why: "--speed is from 0.5 to 2" } }
+    let named = std.sys.Env.var("AGENT_SAY_LOCAL") ?? ""
+    if !named.is_empty() { std.sys.Stdio.eprintln("agent say: there is no $named here; speaking with this computer's own voice") }
     let base = std.path.join(desk_of(""), ".say-${Posix.pid()}")
     std.sys.Fs.make_dir_all(desk_of(""))?
     std.sys.Fs.write_atomic("$base.txt", words)?

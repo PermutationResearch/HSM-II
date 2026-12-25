@@ -5,20 +5,23 @@ namespace agent
 // its `num_gpu`, and the number type is part of the model's tag.
 
 /// The setting, or the variable that overrides it.
-priv fn start_tiny_word(variable: str, key: str) -> str needs { std.sys.Fs, std.sys.Env } {
+pub fn start_tiny_word(variable: str, key: str) -> str needs { std.sys.Fs, std.sys.Env } {
     let over = std.sys.Env.var(variable) ?? ""
     if over.is_empty() { knob_word(".", "providers", key, "default") } else { over }
 }
 
 /// What a tag of Ollama ends in for a number type.
 priv fn start_tiny_tags(dtype: str) -> Vec<str> {
-    match dtype { "q4" => ["q4_K_M", "q4_0"], "q8" => ["q8_0"], "int8" => ["q8_0"], "fp16" => ["fp16"], "q2" => ["q2_K"], _ => [] }
+    match dtype {
+        "q4" | "q4f16" => ["q4_K_M", "q4_0"], "bnb4" => ["q4_0"], "q8" | "int8" | "uint8" => ["q8_0"],
+        "q2" | "q2f16" => ["q2_K"], "fp16" => ["fp16"], "fp32" => ["fp32", "f32"], _ => [],
+    }
 }
 
 /// The model of `name` that has this number type, among those Ollama holds.
 priv fn start_tiny_typed(base: str, name: str, dtype: str) -> str needs { Machine } fails { Failed } {
     let ends = start_tiny_tags(dtype)
-    if ends.is_empty() { fail Failed { why: "providers.tinyModelDtype: Ollama has no $dtype models; it takes q2, q4, q8, int8 or fp16" } }
+    if ends.is_empty() { fail Failed { why: "providers.tinyModelDtype: Ollama has no $dtype models; it has none below q2" } }
     let full: str = if name.contains(":") { name.clone() } else { "$name:latest" }
     let held = far_json("$base/api/tags", "GET", "", "", 5)?
     for m in parts_of(dig(held, ["models"])) {
@@ -44,18 +47,29 @@ pub fn Mind.start_tiny_answer(m: Mind, prompt: str, v: View) -> str needs { Mach
     asked?
 }
 
+priv fn start_tiny_posted(base: str, model: str, layers: str, prompt: str) -> std.json.Value needs { Machine } fails { Failed } {
+    let options = if layers.is_empty() { "{}" } else { "{\"num_gpu\":$layers}" }
+    let body = "{\"model\":${std.json.encode(model)},\"stream\":false,\"options\":$options,\"messages\":[{\"role\":\"user\",\"content\":${std.json.encode(prompt)}}]}"
+    far_json("$base/api/chat", "POST", body, "", 60)?
+}
+
 priv fn start_tiny_asked(c: Choice, device: str, dtype: str, prompt: str) -> str needs { Machine } fails { Failed } {
     let base = std.text.trim_matches(c.place.url, "/").clone()
     if base.ends_with("/v1") { base = base[0..base.len() - 3].clone() }
-    let options: str = match device {
-        "default" | "auto" => "{}",
-        "cpu" => "{\"num_gpu\":0}",
+    // omp's names for where it runs: Ollama knows the processor, or the card.
+    let layers: str = match device {
+        "default" | "auto" => "",
+        "cpu" | "wasm" | "webnn-cpu" => "0",
         // More layers than any model has: all of them.
-        "gpu" => "{\"num_gpu\":999}",
-        _ => fail Failed { why: "providers.tinyModelDevice: through Ollama it is cpu, gpu or auto, not $device" },
+        "gpu" | "metal" | "mlx" | "cuda" | "dml" | "coreml" | "webgpu" | "webnn" | "webnn-gpu" | "webnn-npu" => "999",
+        _ => fail Failed { why: "providers.tinyModelDevice: there is no device $device" },
     }
     let model: str = if dtype == "default" || dtype == "auto" { c.model.clone() } else { start_tiny_typed(base, c.model, dtype)? }
-    let body = "{\"model\":${std.json.encode(model)},\"stream\":false,\"options\":$options,\"messages\":[{\"role\":\"user\",\"content\":${std.json.encode(prompt)}}]}"
-    let got = far_json("$base/api/chat", "POST", body, "", 60)?
+    let got = try start_tiny_posted(base, model, layers, prompt)
+    // As omp does, a card that cannot take it is tried once more on the processor.
+    let got: std.json.Value = match got {
+        .Ok(v) => v.clone(),
+        .Err(e) => if layers == "999" { start_tiny_posted(base, model, "0", prompt)? } else { fail e },
+    }
     text_at(dig(got, ["message"]), "content")
 }
