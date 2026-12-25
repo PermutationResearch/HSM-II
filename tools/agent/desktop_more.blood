@@ -266,9 +266,20 @@ priv fn Shop.most_wide(s: Shop, a: Move) -> u64 needs { Machine } fails { Failed
 }
 
 pub fn Shop.capture(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    s.captured(a, s.most_wide(a)?)?
+}
+
+/// A picture to a file, no wider or higher than asked; gives its size.
+pub fn Shop.capture_within(s: Shop, a: Move, wide: u64, high: u64) -> (u64, u64) needs { Machine } fails { Failed } {
+    let (w, h) = if !a.window.is_empty() { let (_, _, w, h) = window_box(a.window)?; (w, h) } else if !a.display.is_empty() { let (_, _, w, h) = display_box(a.display)?; (w, h) } else if wayland() { (wide, high) } else { screen_size()? }
+    let most = std.num.min(std.num.min(s.most_wide(a)?, wide), high * w / std.num.max(h, 1))
+    let _ = s.captured(a, most)?
+    (std.num.min(most, w), std.num.min(most, w) * h / std.num.max(w, 1))
+}
+
+priv fn Shop.captured(s: Shop, a: Move, most: u64) -> str needs { Machine } fails { Failed } {
     let file = std.path.join(s.scratch, ".screen-${std.sys.Clock.wall().ns}.jpg")
     s.grab(file, a)?
-    let most = s.most_wide(a)?
     let _ = if std.os.linux() { desk_run(["convert", file.clone(), "-resize", "${most}x>", file.clone()])? } else { desk_run(["/usr/bin/sips", "--resampleWidth", "$most", file.clone()])? }
     let data = std.text.replace(desk_run(["/usr/bin/base64", "-i", file.clone()])?, "\n", "")
     let _ = try std.sys.Fs.remove(file)

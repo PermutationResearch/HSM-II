@@ -542,7 +542,7 @@ test("pictures are labelled and compared, and there is a profile and a video", a
 });
 
 test("a picture is in CSS pixels, devices are omp's, and compact drops unnamed holders", async (t) => {
-  const { ok, b } = await helpers(t);
+  const { s, ok, b } = await helpers(t);
   await ok({ action: "emulate", width: 400, height: 300, scale: 2 });
   const wide = (png) => Buffer.from(png, "base64").readUInt32BE(16);
   assert.equal(wide((await b({ action: "screenshot", format: "png" })).part.data), 400);

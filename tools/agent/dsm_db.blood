@@ -180,13 +180,14 @@ pub fn Shop.database(s: Shop, a: Look) -> str needs { Machine } fails { Failed }
     match a.action {
         "get" => std.json.encode(n),
         "handle" => handle_of(id),
-        "save" => { write_notes(folder, "db.json", n)?; "saved $id" },
+        "save" => { write_notes(folder, "db.json", n)?; "saved $id${s.write_back(n)?}" },
         "close" => {
-            if a.save { write_notes(folder, "db.json", n)? }
+            let written: str = ""
+            if a.save { write_notes(folder, "db.json", n)?; written = s.write_back(n)? }
             stop_worker(id)?
             try { std.sys.Fs.remove(std.path.join(folder, "draft.json"))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot close: ${kind.message()}" } }
             let _ = try std.sys.Fs.remove(std.path.join(folder, "born"))
-            "closed $id${if a.save { "" } else { ", without saving" }}"
+            "closed $id${if a.save { written } else { ", without saving" }}"
         },
         _ => {
             let value = if a.action == "rename" { a.name.clone() } else if a.action == "comment" { a.text.clone() } else { a.decl.clone() }
@@ -196,6 +197,25 @@ pub fn Shop.database(s: Shop, a: Look) -> str needs { Machine } fails { Failed }
             "${a.action} noted in $id"
         },
     }
+}
+
+/// With `disassembler.writeDatabase`, what is saved is also written into the
+/// database file, as omp writes it; without it the file is never changed.
+priv fn Shop.write_back(s: Shop, n: DsmNotes) -> str needs { Machine } fails { Failed } {
+    let owner = database_owner(n.path)
+    // Read from the person's own settings: a project cannot have its files written.
+    if owner.is_empty() || !knob_on("", "disassembler", "writeDatabase", false) { return "" }
+    if s.dsm_backend()? != owner { fail Failed { why: "${n.path} is written only by its own program: set disassembler.backend to $owner" } }
+    let _ = s.vendor(owner, Look { action: "save", path: n.path.clone() }, n.path, n)?
+    " and wrote into ${n.path}"
+}
+
+/// Whether omp's tiers let this call of `dsm` go unasked: reading under every
+/// mode, writing our notes too where only running code is asked about.
+pub fn dsm_unasked(input: str, mode: Asking) -> bool {
+    let action = text_at(std.json.Value.parse(input) ?? std.json.Value.Null, "action")
+    let reads = one_of(["list", "get", "overview", "headers", "functions", "symbols", "imports", "exports", "strings", "disasm", "decompile", "xrefs", "hexdump"], action)
+    reads || mode is .Changes && action != "exec"
 }
 
 /// Edits left alone for ten seconds are saved. There is nothing that waits for

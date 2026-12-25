@@ -673,7 +673,7 @@ priv fn as_page(title: str, all: [Exchange]) -> str {
     out
 }
 
-priv fn escaped(text: str) -> str { std.text.replace(std.text.replace(std.text.replace(std.text.replace(text, "&", "&amp;"), "<", "&lt;"), ">", "&gt;"), "\"", "&quot;") }
+pub fn escaped(text: str) -> str { std.text.replace(std.text.replace(std.text.replace(std.text.replace(text, "&", "&amp;"), "<", "&lt;"), ">", "&gt;"), "\"", "&quot;") }
 
 /// A question beside the work, which keeps no trace in the talk.
 pub fn Talk.ask_beside(mut t: Talk, question: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {

@@ -238,5 +238,5 @@ pub fn Shop.show_cursor(s: Shop, a: Move) needs { Machine } fails { Failed } {
             more = " 0 $tx $ty"
         }
         s.ring_at("$x $y ${if a.action == "hold" { "${a.seconds + 1.0}" } else { "1.5" }}$more")?
-    } else if one_of(["screenshot", "zoom", "ocr", "frames"], a.action) { s.ring_at("")? }
+    } else if one_of(["screenshot", "zoom", "ocr", "frames", "observe"], a.action) { s.ring_at("")? }
 }

@@ -57,7 +57,7 @@ priv fn Shop.chosen_display(s: Shop) -> str needs { Machine } fails { Failed } {
 pub fn Shop.pick_display(s: Shop, mut a: Move) needs { Machine } fails { Failed } {
     if !a.window.is_empty() || !a.display.is_empty() { return }
     let file = std.path.join(s.desk(), "display")
-    if one_of(["screenshot", "ocr", "frames", "video"], a.action) {
+    if one_of(["screenshot", "ocr", "frames", "video", "observe"], a.action) {
         a.display = s.chosen_display()?
         try { std.sys.Fs.write_atomic(file, a.display)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
     } else if one_of(["click", "move", "drag", "scroll", "hold", "zoom"], a.action) {

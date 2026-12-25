@@ -237,7 +237,7 @@ test("cmux's browser is driven through its command line", async (t) => {
   const env = { AGENT_CMUX: cmux, CMUX_SOCKET_PATH: join(dir, "cmux.sock") };
   const { s, ok, call } = browser(
     t,
-    { browser: { cmux: true } },
+    { defaults: { set: "omp" } },
     { more: ["--network", "all", "--answering"], env },
   );
   const asked = s.answer("y");

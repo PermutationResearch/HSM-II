@@ -184,6 +184,12 @@ limit of a helper: limits on time and money stay.
 | Helpers' own checkouts | off        | on for writers   |
 | Memory                 | off        | plain memory on  |
 | Cache warming          | while idle | off              |
+| A tab inside cmux      | in cmux    | our Chrome       |
+
+Of the desktop and browser settings these stay ours even so: pictures are at
+most 1280x896 (omp 3840x2400, which it then makes smaller for Claude), and
+`browser.webkit` is off, since omp's WebKit is its own engine and ours is the
+system's, which does less than Chrome.
 
 ### Helpers (`task`)
 
@@ -1163,6 +1169,12 @@ takes none, so it needs the network `all`. It clicks, types, reads, waits,
 scripts, takes pictures and keeps tabs; requests, routes, emulation, PDF,
 recording and downloads are Chrome's alone, and it says so.
 
+omp ships its own WebKit instead, a patched engine run by a program of its own:
+tabs there can be shown in a window, pages see no automation flag, and the
+console and every request are read from the engine. None of that is here, since
+a stock WebDriver gives none of it, and building that engine is not part of this
+port.
+
 `screenshot` gives PNG, or JPEG with `format` or a `.jpg` path, at a `quality`
 of 1 to 100; WebKit and cmux give PNG only. `open` with `downloads`, a folder of
 the project, has that tab's files copied there at its next call or
@@ -1264,6 +1276,13 @@ program.
 rizin, radare2, IDA and Binary Ninja are told our names, comments and made
 functions before they answer; IDA and Binary Ninja the types too.
 
+Two settings of your own (a project's cannot set them) take omp's way with
+`dsm`. `disassembler.approval: "omp"` asks less under `--approve`: reading is
+never asked about, and under `changes` neither are our own notes; only `exec`
+is. `disassembler.writeDatabase: true` also writes renames, comments and types
+into an `.i64`, `.idb` or `.bndb` file on `save` and `close`; without it those
+files are never changed, and the notes are ours.
+
 An IDA `.i64` or `.idb` opens under the `ida` backend, a `.bndb` under `binja`.
 Edits left alone for ten seconds are saved when the database is next used. With
 `ghidra.download` true and no Ghidra here, you are asked, then Ghidra and a JDK
@@ -1341,6 +1360,19 @@ takes a lease for a `gesture`, a list of pointer and key steps, in one go or
 held between calls (`gesture_start`, `gesture_advance`, `gesture_refresh`,
 `gesture_finish`), and `viewer_screenshot` or `capture_scoped` takes one window's
 picture for a named purpose. You are asked for each of these.
+`viewer_screenshot` takes only a window of a remote viewer it knows.
+`capture_scoped` gives an `observationId`, which canvas actions take as `basis`
+so that marks are placed by the pixels of that picture.
+
+`observe` gives the picture and the tree in one call. `frames` asks you, then
+writes up to 120 pictures at `fps` 1 to 15 (default 5), no larger than
+`max_width` and `max_height` (1280x720), and says each one's size, time and how
+many turns were missed. `record_audio` stops at `seconds` or `max_bytes`; on a
+Mac the size bounds the sound and the file's own header comes on top.
+`present_canvas` lasts `duration_ms` and goes when the window moves or changes
+size. `paste` takes `markdown`, rendered to HTML first; into an element it shows
+you the content and asks. `click` with `menu` is a right click that then chooses
+that command.
 
 You come first. While the desktop is in use a small program listens for your
 own keys and buttons. Input is sent only after five quiet seconds, stops when
