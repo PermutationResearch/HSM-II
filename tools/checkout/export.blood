@@ -11,6 +11,8 @@ pub fn Places.export(p: Places, what: str) -> Export needs { Disk } fails { Refu
         return x
     }
     let r = p.record(what)?
+    // Never one of our own mounts: the server would wait for itself.
+    if p.unsafe_to_read(r.source)? is .Some(why) { fail Refused { why: "$what cannot be served: $why" } }
     let x = Export.empty(what, p.own_folder(r), p.store(what))
     x.dropped_file = std.path.join(std.path.join(p.state, what), "dropped")
     for path in gone_paths(x.dropped_file)? { x.dropped.insert(path.clone(), true) }

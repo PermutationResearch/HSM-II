@@ -50,11 +50,12 @@ pub fn Places.take_up(p: Places, mut s: Share) needs { Disk, std.sys.Stdio } fai
         let file = std.path.join(s.live, entry.name)
         let parts = std.text.split(read(file)?, "\0")
         let asked = parts[0].clone()
-        let what: str = if asked.starts_with("ro:") { asked[3..asked.len()].clone() } else { asked.clone() }
+        let meant = asked_for(asked)
         // Its checkout may be gone by now.
         let got: Option<()> = try {
-            let x = p.export(what)?
-            x.read_only = asked != what
+            let x = p.export(meant.0)?
+            x.read_only = meant.1
+            x.apart = meant.2
             for k in 0..(parts.len() - 1) / 2 {
                 let node: Option<u64> = try std.num.parse_u64(parts[2 * k + 1].clone())
                 if node is .Some(n) { x.put_id(n, parts[2 * k + 2]) }

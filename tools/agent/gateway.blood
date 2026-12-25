@@ -694,7 +694,14 @@ pub fn gateway(what: str, bind: str, clients: str, no_auth: bool, trust: bool, a
             for a in ["-sS", "--max-time", "5", "http://$bind/healthz"] { std.sys.arg(mut cmd, a) }
             let ran = listen(cmd, 10)?
             let up = ran.status is .Code { code: 0 }
-            std.sys.Stdio.write_out(if json { "{\"running\":$up,\"at\":${std.json.encode(bind)}}\n" } else if up { "running at http://$bind\n" } else { "nothing answers at http://$bind\n" })?
+            let file = std.path.join(settings_folder(), "gateway.token")
+            let there = std.sys.Fs.exists(file) ?? false
+            let (broker, lends) = broker_state()
+            std.sys.Stdio.write_out(if json {
+                "{\"running\":$up,\"at\":${std.json.encode(bind)},\"tokenFile\":${std.json.encode(file)},\"tokenPresent\":$there,\"broker\":${if broker.is_empty() { "null" } else { std.json.encode(broker) }},\"brokerConfigured\":${!broker.is_empty()},\"brokerAuthenticated\":$lends}\n"
+            } else {
+                "${if up { "running at" } else { "nothing answers at" }} http://$bind\ntoken: ${if there { "present" } else { "missing" }} at $file\n${if broker.is_empty() { "no broker is set: the gateway uses this computer's keys" } else { "broker: $broker${if lends { "" } else { ", which does not let us in" }}" }}\n"
+            })?
             return if up { 0 } else { 1 }
         },
         "check" => {

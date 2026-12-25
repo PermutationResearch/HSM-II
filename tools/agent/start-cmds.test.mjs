@@ -32,6 +32,7 @@ test("shell --timeout stops a command that takes too long, and goes on", async (
   mkdirSync(join(l.src, "inner"));
   // Typed line by line, each once the one before is done.
   const many = spawn(BIN, ["shell", l.src, "--timeout", "1000"], { env: l.env });
+  t.after(() => many.stdin.destroy() && many.kill());
   let out = "";
   many.stdout.on("data", (d) => (out += d));
   many.stderr.on("data", (d) => (out += d));
@@ -41,9 +42,9 @@ test("shell --timeout stops a command that takes too long, and goes on", async (
       await setTimeout(50);
     }
   };
-  await see(/\$ /);
+  // A Mac's bash asks nothing where its input is no terminal.
   many.stdin.write("sleep 9\n");
-  await see(/timed out[^]*\$ /);
+  await see(/timed out/);
   many.stdin.write("cd inner\n");
   await setTimeout(500);
   many.stdin.write("basename $PWD\n");

@@ -1,0 +1,134 @@
+namespace agent
+
+// The template language, against what omp's `render-system` prints.
+
+priv fn template_gives(source: str, want: str) -> bool {
+    let data = std.json.Value.parse("{\"tools\":[\"read\",\"bash\",\"edit\"],\"toolRefs\":{\"bash\":\"bash\"},\"skills\":[],\"cwd\":\"/w\"}") ?? std.json.Value.Null
+    let got = try template_render(source, data)
+    match got { .Ok(text) => text == want, .Err(_) => false }
+}
+
+priv fn template_refuses(source: str, part: str) -> bool {
+    let got = try template_render("line one\n$source", std.json.Value.Null)
+    match got { .Ok(_) => false, .Err(e) => e.why.contains(part) && e.why.contains("(line 2:") }
+}
+
+test "values, members and what is not there 1" {
+    assert template_gives("{{ cwd }} {{ toolRefs.bash }} {{ toolRefs[\"bash\"] }} {{ tools[0] }}", "/w bash bash read")
+}
+
+test "values, members and what is not there 2" {
+    assert template_gives("[{{ missing }}] [{{ missing.a.b }}] [{{ none ?? \"n\" }}] [{{ false ?? 9 }}]", "[] [] [n] [false]")
+}
+
+test "values, members and what is not there 3" {
+    assert template_gives("{{ missing is defined }} {{ 1 is defined }} {{ missing is not defined }}", "false true true")
+}
+
+test "values, members and what is not there 4" {
+    assert template_gives("{{ 1 + 2 }} {{ \"a\" ~ 1 }} {{ 10 - 2 - 3 }} {{ \"a\" + \"b\" }} {{ 0 or \"x\" }} {{ 1 and 2 }}", "3 a1 5 ab x 2")
+}
+
+test "values, members and what is not there 5" {
+    assert template_gives("{{ \"y\" if \"read\" in tools else \"n\" }} {{ \"read\" not in tools }} [{{ \"q\" if false }}]", "y false []")
+}
+
+test "values, members and what is not there 6" {
+    assert template_gives("{{ 1 < 2 }} {{ 1 == \"1\" }} {{ \"a\" if false else \"b\" if false else \"c\" }}", "true false c")
+}
+
+
+test "the filters 1" {
+    assert template_gives("{{ tools | join(\", \") }} {{ tools | length }} {{ missing | length }}", "read, bash, edit 3 0")
+}
+
+test "the filters 2" {
+    assert template_gives("{{ 0 | default(\"z\") }} {{ \"\" | default(\"d\") }} {{ 1 | plural(\"box\", \"boxes\") }} {{ 2 | plural(\"box\", \"boxes\") }}", "z d 1 box 2 boxes")
+}
+
+test "the filters 3" {
+    assert template_gives("{{ \"x\" | wrap(\"<\", \">\") }}[{{ \"\" | wrap(\"<\", \">\") }}] {{ \"  t  \" | trim }} {{ \"a\\nb\" | indent(4) }}", "<x>[] t a\n    b")
+}
+
+test "the filters 4" {
+    assert template_gives("{{ [1, \"a\", true, none] | tojson }}", "[1,\"a\",true,null]")
+}
+
+test "the filters 5" {
+    assert template_gives("{{ {\"properties\": {\"b\": {\"enum\": [\"x\", \"y\"]}}, \"optionalProperties\": {\"n\": {\"type\": \"int32\"}}} | yield_schema }}", "{\n  data: {\n    b: \"x\" | \"y\";\n    n?: number;\n  };\n}")
+}
+
+
+test "if, for, set, raw, comments and slots 1" {
+    assert template_gives("  {% if false %}\na\n  {% elif \"bash\" in tools %}\nb\n  {% else %}\nc\n  {% endif %}\nd", "b\nd")
+}
+
+test "if, for, set, raw, comments and slots 2" {
+    assert template_gives("{% for t in tools if t != \"read\" sep \", \" %}\n{{ t }}\n{% else %}\nnone\n{% endfor %}\nnext", "bash, edit\nnext")
+}
+
+test "if, for, set, raw, comments and slots 3" {
+    assert template_gives("{% for t in skills %}{{ t }}{% else %}empty{% endfor %}", "empty")
+}
+
+test "if, for, set, raw, comments and slots 4" {
+    assert template_gives("{% for x in [1, 2] %}\n- {{ x }} {{ loop.index }} {{ loop.last }}\n{% endfor %}", "- 1 1 false\n- 2 2 true")
+}
+
+test "if, for, set, raw, comments and slots 5" {
+    assert template_gives("{% set v = \"a\" %}{% for x in [1] %}{% set v = \"b\" %}{% endfor %}{{ v }}{# gone #}{% slot here %}{% raw %}{{ v }}{% endraw %}", "a{{ v }}")
+}
+
+test "if, for, set, raw, comments and slots 6" {
+    assert template_gives("[ {{- \"x\" -}} ]\n{%- if true %} y {% endif -%}\n!", "[x] y !")
+}
+
+
+test "lines that come out empty are left out 1" {
+    assert template_gives("a\n{{ missing }}\nb\n\n\n\nc  \n\n{% if false %}\nz\n{% endif %}\n\nd\n```\n\n\n```", "a\nb\n\nc\n\nd\n```\n\n\n```")
+}
+
+test "lines that come out empty are left out 2" {
+    assert template_gives("{{ \"v\\n\\n\\nw\" }}", "v\n\n\nw")
+}
+
+
+test "what cannot be read is an error with the line 1" {
+    assert template_refuses("{{ \"a\" | upper }}", "Unknown filter `upper`")
+}
+
+test "what cannot be read is an error with the line 2" {
+    assert template_refuses("{% macro x %}", "Unknown tag `{% macro x %}`")
+}
+
+test "what cannot be read is an error with the line 3" {
+    assert template_refuses("{% if false %}{{ 1 | nope }}{% endif %}", "Unknown filter `nope`")
+}
+
+test "what cannot be read is an error with the line 4" {
+    assert template_refuses("{% if true %}x", "Unclosed `{% if %}`")
+}
+
+test "what cannot be read is an error with the line 5" {
+    assert template_refuses("{% endfor %}", "Unexpected `endfor`")
+}
+
+test "what cannot be read is an error with the line 6" {
+    assert template_refuses("{{ 1 + }}", "Expected an expression")
+}
+
+test "what cannot be read is an error with the line 7" {
+    assert template_refuses("{{#if a}}x{{/if}}", "Handlebars")
+}
+
+test "what cannot be read is an error with the line 8" {
+    assert template_refuses("{{ 1 is number }}", "Only the `defined` test")
+}
+
+test "what cannot be read is an error with the line 9" {
+    assert template_refuses("{{ [1] }}", "an array")
+}
+
+test "what cannot be read is an error with the line 10" {
+    assert template_refuses("{{ {} | join }}", "join expects an array")
+}

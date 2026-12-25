@@ -12,8 +12,11 @@ pub fn Share.open_listing(mut s: Share, ticket: str, conn: u64) -> bool needs { 
     let path = "$ALL/$ticket"
     if s.v4.walked.get_view(path) is .Some(held) { return held.to_owned() / 4294967296 == conn }
     let said: Option<Option<str>> = try claim(s.tickets, ticket)
-    if !(said is .Some(.Some(what)) && what == ALL) { return false }
+    let .Some(.Some(what)) = said else { return false }
+    let meant = asked_for(what)
+    if meant.0 != ALL { return false }
     s.note_walked(path, conn, 0)
+    if meant.2 { s.note_walked("far:$path", conn, 0) }
     true
 }
 
@@ -46,7 +49,9 @@ pub fn Share.listed_child(mut s: Share, p: Places, listing: str, name: str, conn
     }
     try {
         let x = p.export(name)?
-        let id = s.keep_export(move x, name)?
+        x.apart = s.v4.walked.contains("far:$listing")
+        let said = x.said()
+        let id = s.keep_export(move x, said)?
         s.note_walked(path, conn, id)
         .Some(id)
     } catch {
