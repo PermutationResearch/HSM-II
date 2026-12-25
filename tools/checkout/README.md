@@ -443,14 +443,14 @@ It prints the share, the port, the user `checkout` and a password made for this
 run, then answers SMB 3.1.1, or SMB 2.1 to a client that does not offer it:
 
     smbclient //127.0.0.1/fix-dates -p PORT -U checkout%PASSWORD
-    mount -t cifs //127.0.0.1/fix-dates /mnt -o port=PORT,user=checkout,vers=2.1
+    mount -t cifs //127.0.0.1/fix-dates /mnt -o port=PORT,user=checkout,vers=3.1.1
 
 - It listens on 127.0.0.1 unless `--listen` says otherwise. The password is
   proven by NTLMv2 and never sent. What passes is signed if the client asks, and
   **encrypted if the client asks** (SMB 3.1.1, AES-128-GCM); the server does not
   insist, so from another machine use `--client-protection=encrypt` or `seal`.
-  3.1.1 is spoken only to a client that offers to sign with HMAC-SHA256, as
-  Samba does.
+  What is not encrypted is signed with HMAC-SHA256 for a client that offers it,
+  as Samba does, else with AES-CMAC, as Linux expects.
 - Byte-range locks are kept among those connected, and a client that would wait
   for one waits. Programs on this machine read and write without asking.
 - A watcher is told what SMB clients change as they do it: added, removed,
@@ -458,9 +458,9 @@ run, then answers SMB 3.1.1, or SMB 2.1 to a client that does not offer it:
   folder, twice a second while someone waits, so a file made and removed between
   two looks is not told.
 - Links in the checkout are not shown: following one here could lead out of it.
-- Tested on Linux with `smbclient` and `smbtorture`'s `smb2.lock` and
-  `smb2.notify` tests named in `smb.test.mjs`, not with the kernel's `cifs`,
-  macOS or Windows.
+- Tested with `smbclient`, `smbtorture`'s `smb2.lock` and `smb2.notify` tests
+  named in `smb.test.mjs`, and Linux's own `cifs` in a virtual machine
+  (`cifs.test.mjs`); not with macOS or Windows.
 
 ## Mounted checkouts
 
@@ -709,7 +709,7 @@ more), three runs each: `new` 5.2 to 6.1 s, `rm` 0.2 to 0.3 s; `ovnfs new` took
 
 ## Tests
 
-    blood build -o checkout && node --test cli.test.mjs serve.test.mjs mesh.test.mjs update.test.mjs verbs.test.mjs fuse.test.mjs remotefs.test.mjs send.test.mjs linked.test.mjs smb.test.mjs
+    blood build -o checkout && node --test cli.test.mjs serve.test.mjs mesh.test.mjs update.test.mjs verbs.test.mjs fuse.test.mjs remotefs.test.mjs send.test.mjs linked.test.mjs smb.test.mjs cifs.test.mjs
 
 `serve.test.mjs` mounts for real and starts an `sshd` of its own on 127.0.0.1.
 Where there is no `mount_nfs`, mounts are by FUSE and what needs NFS is skipped.
