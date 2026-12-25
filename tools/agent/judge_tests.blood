@@ -27,3 +27,10 @@ test "the judge says whether a claim holds, and must say it" {
     let unsaid = try judge_held("{\"reason\":\"unsure\"}")
     assert unsaid is .Err(_)
 }
+
+test "a decision model is posted where its maker says, or where the person says" {
+    assert start_decision_at("liquid", "") == "https://api.liquid.ai/decisions/v1/systemone"
+    assert start_decision_at("nace", "") == "https://console.nace.ai/v1/systemone"
+    assert start_decision_at("typesafe", "") == "https://api.typesafe.ai/v1/systemone"
+    assert start_decision_at("nace", "http://127.0.0.1:9") == "http://127.0.0.1:9/v1/systemone"
+}
