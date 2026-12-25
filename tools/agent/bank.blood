@@ -41,7 +41,7 @@ pub fn bank_scope(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
     if one_of(["project", "all", "both"], word) { word } else { "project" }
 }
 
-priv fn banks_folder(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
+pub fn banks_folder(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
     let given = (settings(root, "") ?? return std.path.join(settings_folder(), "memory/banks")).word("", "bank", "folder", "")
     if given.is_empty() { std.path.join(settings_folder(), "memory/banks") } else if given.starts_with("~/") { std.path.join(std.sys.Env.var("HOME") ?? "/", given[2..given.len()].clone()) } else { given }
 }

@@ -109,6 +109,14 @@ priv fn start_compress(program: str, folder: str) needs { Machine } fails { Fail
     std.sys.Fs.remove_tree(old)?
 }
 
+/// Puts what a database's log holds into the database, and empties the log.
+priv fn start_checkpoint(db: str) needs { Machine } fails { Failed, std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/sqlite3")
+    std.sys.arg(mut cmd, db)
+    let ran = talk(cmd, "PRAGMA wal_checkpoint(TRUNCATE);\n")?
+    if ran.code != 0 { fail Failed { why: "cannot checkpoint $db: ${clip(std.text.trim(ran.note), 400)}" } }
+}
+
 priv fn start_before(now: i64, days: f64) -> i64 { now - (days * START_DAY.to_f64()).to_i64() }
 
 /// Leftovers in `folder` with these beginnings that are older than `days`, but
@@ -153,16 +161,17 @@ pub fn start_gc(g: StartGc) -> u8 needs { Machine, std.sys.Stdio } fails { Faile
     let set = settings(std.sys.Fs.resolve(".")?, "")?
     let named = g.blobs || g.archive || g.wal || g.stale || g.compress || g.strip
     let does_archive = if named { g.archive } else { set.on_or("gc", "archive", true) }
-    let does_stale = if named { g.stale } else { set.on_or("gc", "stale", true) }
+    let does_stale = if named { g.stale } else { set.on_or("gc", "stale", false) }
     let does_compress = if named { g.compress } else { set.on_or("gc", "compress", false) }
     let does_strip = if named { g.strip } else { set.on_or("gc", "strip", false) }
+    let does_wal = if named { g.wal } else { set.on_or("gc", "wal", true) }
     let cold = if g.cold_days >= 0.0 { g.cold_days } else { set.number(-1.0, "gc", "coldArchiveAfterDays", 30.0) }
     let global = (if g.global >= 0.0 { g.global } else { set.number(-1.0, "gc", "retainNewestGlobal", 20.0) }).to_u64()
-    let per = (if g.per_folder >= 0.0 { g.per_folder } else { set.number(-1.0, "gc", "retainNewestPerCwd", 5.0) }).to_u64()
-    let stale_days = if g.stale_days >= 0.0 { g.stale_days } else { set.number(-1.0, "gc", "staleRetainDays", 14.0) }
-    let stale_newest = (if g.stale_newest >= 0.0 { g.stale_newest } else { set.number(-1.0, "gc", "staleRetainNewest", 5.0) }).to_u64()
+    let per = (if g.per_folder >= 0.0 { g.per_folder } else { set.number(-1.0, "gc", "retainNewestPerCwd", 10.0) }).to_u64()
+    let stale_days = if g.stale_days >= 0.0 { g.stale_days } else { set.number(-1.0, "gc", "staleRetainDays", 30.0) }
+    let stale_newest = (if g.stale_newest >= 0.0 { g.stale_newest } else { set.number(-1.0, "gc", "staleRetainNewest", 20.0) }).to_u64()
     let compress_days = if g.compress_days >= 0.0 { g.compress_days } else { set.number(-1.0, "gc", "compressAfterDays", 7.0) }
-    let strip_days = if g.strip_days >= 0.0 { g.strip_days } else { set.number(-1.0, "gc", "stripAfterDays", 14.0) }
+    let strip_days = if g.strip_days >= 0.0 { g.strip_days } else { set.number(-1.0, "gc", "stripAfterDays", 30.0) }
     let state = if g.state.is_empty() { std.path.parent(desk_of("x")) ?? "." } else { std.sys.Fs.resolve(g.state)? }
     let now = std.sys.Clock.wall().ns
     let done: Vec<StartDone> = []
@@ -204,12 +213,21 @@ pub fn start_gc(g: StartGc) -> u8 needs { Machine, std.sys.Stdio } fails { Faile
             if g.apply { let _ = try std.sys.Fs.remove_tree(p); let _ = try std.sys.Fs.remove(p) }
         }
     }
+    if does_wal {
+        let banks = banks_folder(std.sys.Fs.resolve(".")?)
+        for e in std.sys.Fs.list(banks) ?? [] {
+            if !e.name.ends_with(".db-wal") { continue }
+            let db = std.path.join(banks, e.name[0..e.name.len() - 4].clone())
+            done.push(StartDone { kind: "wal", what: db.clone() })
+            if g.apply { start_checkpoint(db)? }
+        }
+    }
     if g.json {
         let rows = ["{\"phase\":\"${d.kind}\",\"what\":${std.json.encode(d.what)}}" for d in done]
         std.sys.Stdio.write_out("{\"applied\":${g.apply},\"actions\":[${std.text.join(rows, ",")}]}\n")?
     } else {
         for d in done { std.sys.Stdio.write_out("${d.kind}  ${plain(d.what)}\n")? }
-        std.sys.Stdio.write_out("${done.len()} ${if g.apply { "done" } else { "to do; --apply does them" }}. No chat is deleted; we keep no blobs or database logs.\n")?
+        std.sys.Stdio.write_out("${done.len()} ${if g.apply { "done" } else { "to do; --apply does them" }}. No chat is deleted; we keep no blobs.\n")?
     }
     if does_compress && packer is .None { std.sys.Stdio.eprintln("compressing in place needs the Mac's file system; nothing was compressed") }
     0

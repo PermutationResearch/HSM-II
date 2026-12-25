@@ -134,10 +134,15 @@ priv fn run_approve(args: [str]) -> Option<Start> fails { Failed } {
 /// omp's flags, taken apart. Words we do not know stay where they are.
 pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Failed } {
     if start_shortcut_words(args) is .Some(words) { return Start { words: words.clone() } }
-    if start_alias(args) is .Some(words) {
+    if start_alias(args) is .Some(aliased) {
+        let (words, env) = start_variables(aliased[0], aliased)?
         // The person asked for `find` itself, so it is offered.
-        let env: Vec<(str, str)> = if args[0] == "find" && (std.sys.Env.var("AGENT_OVERLAY") ?? "").is_empty() { [("AGENT_OVERLAY", "{\"find\":{\"enabled\":\"on\"}}")] } else { [] }
-        return Start { words: words.clone(), env }
+        if args[0] == "find" && (std.sys.Env.var("AGENT_OVERLAY") ?? "").is_empty() { env.push(("AGENT_OVERLAY", "{\"find\":{\"enabled\":\"on\"}}")) }
+        return Start { words, env }
+    }
+    if !args.is_empty() && one_of(["seek", "stats", "size-bench"], args[0]) {
+        let (words, env) = start_variables(args[0], args)?
+        return Start { words, env }
     }
     if args.len() > 1 && args[0] == "config" { if config_overlays(args)? is .Some(s) { return s } }
     if args.len() > 1 && (args[0] == "run" || args[0] == "resume") { if run_approve(args)? is .Some(s) { return s } }
