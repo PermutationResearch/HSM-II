@@ -14,6 +14,8 @@ priv struct Leaf {
     title: str = ""
     /// The first or the last of its branch.
     edge: bool = false
+    /// A call of a tool on the way to an answer.
+    tool: bool = false
 }
 
 /// A copy of a chat from before question `n`, in which to go another way.
@@ -106,6 +108,25 @@ priv fn leaves_of(here: str) -> Vec<Leaf> needs { Machine } {
     out
 }
 
+/// The calls of tools that answering `x` took, from the chat's exact messages
+/// as they were before it was summed up, if it was since.
+priv fn calls_of(name: str, x: Exchange) -> Vec<str> needs { Machine } {
+    if x.at == 0 { return [] }
+    let desk = desk_of(name)
+    let old = std.path.join(desk, "talk-${x.era}.jsonl")
+    let lines = std.text.lines(file_text(old) ?? file_text(std.path.join(desk, "talk.jsonl")) ?? "")
+    let out: Vec<str> = []
+    let k = x.at - 1
+    let asked = false
+    while k < lines.len() {
+        let m = std.json.Value.parse(lines[k]) ?? std.json.Value.Null
+        k += 1
+        if text_at(m, "role") == "user" { if asked { break }; asked = true; continue }
+        for c in parts_of(dig(m, ["tool_calls"])) { out.push("${text_at(dig(c, ["function"]), "name")} ${one_line(text_at(dig(c, ["function"]), "arguments"), 80)}") }
+    }
+    out
+}
+
 priv fn grow(all: [Twig], which: u64, deep: u64, now: [Exchange], mut out: Vec<Leaf>) needs { Machine } {
     let t = all[which].clone()
     let labels = labels_of(t.name)
@@ -114,13 +135,15 @@ priv fn grow(all: [Twig], which: u64, deep: u64, now: [Exchange], mut out: Vec<L
         for k in 0..all.len() { if k != which && all[k].mother == t.name && all[k].from == n && deep < 40 { grow(all, k, deep + 1, now, mut out) } }
         if n == t.all.len() { break }
         let x = t.all[n].clone()
-        out.push(Leaf { chat: t.name.clone(), n: n + 1, yours: true, text: x.asked, deep, here: n < same, label: text_at(labels, "${n + 1}"), edge: n == t.from, title: if n == t.from { (kept_of(t.name) ?? continue).title.clone() } else { "" } })
+        out.push(Leaf { chat: t.name.clone(), n: n + 1, yours: true, text: x.asked.clone(), deep, here: n < same, label: text_at(labels, "${n + 1}"), edge: n == t.from, title: if n == t.from { (kept_of(t.name) ?? continue).title.clone() } else { "" } })
+        let calls = calls_of(t.name, x.clone())
+        for call in calls { out.push(Leaf { chat: t.name.clone(), n: n + 1, yours: false, text: call.clone(), deep, here: n < same, tool: true }) }
         out.push(Leaf { chat: t.name.clone(), n: n + 1, yours: false, text: x.said, deep, here: n < same, label: text_at(labels, "${n + 1}a"), edge: n + 1 == t.all.len() })
     }
 }
 
 priv fn leaf_line(l: Leaf) -> str {
-    "${if l.here { "•" } else { " " }} ${std.text.repeat("  ", l.deep)}${if l.label.is_empty() { "" } else { "[${l.label}] " }}${if l.title.is_empty() { "" } else { "(${l.title}) " }}${if l.yours { "you" } else { "agent" }}: ${one_line(l.text, 200)}"
+    "${if l.here { "•" } else { " " }} ${std.text.repeat("  ", l.deep)}${if l.label.is_empty() { "" } else { "[${l.label}] " }}${if l.title.is_empty() { "" } else { "(${l.title}) " }}${if l.yours { "you" } else if l.tool { "tool" } else { "agent" }}: ${one_line(l.text, 200)}"
 }
 
 /// Sets, or with no text takes away, the label of a place.
@@ -144,12 +167,12 @@ pub fn Talk.label(t: Talk, rest: str) needs { Machine } fails { Failed } {
     put_label(last ?? fail Failed { why: "nothing was said yet" }, rest)?
 }
 
-priv const TREE_SHOWS: [str; 4] = ["all", "you", "labels", "branches"]
+priv const TREE_SHOWS: [str; 5] = ["all", "you", "labels", "branches", "no-tools"]
 /// The keys of the tree beside those of every list: labels, the filters of
 /// `app.tree.*` and Alt-Up and Alt-Down.
 priv const TREE_KEYS: str = "+L\u{f}\u{1b}[111;6u\u{1b}d\u{1b}t\u{1b}u\u{1b}l\u{1b}a\u{1b}b\u{1b}[1;3A\u{1b}[1;3B@prevBranch@nextBranch\u{1b}[13;2u\u{1b}[27;2;13~"
 
-/// `/tree [all|you|labels|branches]`: every place of this chat and of those it
+/// `/tree [all|you|labels|branches|no-tools]`: every place of this chat and of those it
 /// shares a beginning with; `/tree N [sum [ABOUT]]` goes to one.
 pub fn Talk.tree(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
     let words = [ w.clone() for w in std.text.split(rest, " ") if !w.is_empty() ]
@@ -167,7 +190,7 @@ pub fn Talk.tree(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, st
         // It is the selector's: a listing keeps every place, for `/tree NUMBER`.
         if words.is_empty() && v.screen {
             let usual = t.set.word("", "", "treeFilterMode", "branches")
-            only = match usual { "user-only" => "you", "labeled-only" => "labels", "branches" => "branches", _ => "all" }
+            only = match usual { "user-only" => "you", "labeled-only" => "labels", "branches" => "branches", "no-tools" => "no-tools", _ => "all" }
             let edges = false
             for l in leaves_of(t.name) { if l.edge && !l.here { edges = true } }
             if only == "branches" && !edges { only = "all" }
@@ -181,7 +204,7 @@ pub fn Talk.tree(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, st
             let some: Vec<u64> = []
             for k in 0..all.len() {
                 let l: view Leaf = all[k]
-                if match only { "you" => l.yours, "labels" => !l.label.is_empty(), "branches" => l.edge, _ => true } { some.push(k) }
+                if match only { "you" => l.yours, "labels" => !l.label.is_empty() && !l.tool, "branches" => l.edge, "no-tools" => !l.tool, _ => true } { some.push(k) }
             }
             if !v.screen {
                 if some.is_empty() { fail Failed { why: "nothing to show" } }
@@ -211,9 +234,10 @@ pub fn Talk.tree(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, st
                     }
                     continue
                 },
-                "\u{f}" => { only = match only { "branches" => "all", "all" => "you", "you" => "labels", _ => "branches" }; continue },
-                "\u{1b}[111;6u" => { only = match only { "branches" => "labels", "labels" => "you", "you" => "all", _ => "branches" }; continue },
-                "\u{1b}d" | "\u{1b}t" | "\u{1b}a" => { only = "all"; continue },
+                "\u{f}" => { only = match only { "branches" => "all", "all" => "no-tools", "no-tools" => "you", "you" => "labels", _ => "branches" }; continue },
+                "\u{1b}[111;6u" => { only = match only { "branches" => "labels", "labels" => "you", "you" => "no-tools", "no-tools" => "all", _ => "branches" }; continue },
+                "\u{1b}d" | "\u{1b}a" => { only = "all"; continue },
+                "\u{1b}t" => { only = "no-tools"; continue },
                 "\u{1b}u" => { only = "you"; continue },
                 "\u{1b}l" => { only = "labels"; continue },
                 "\u{1b}b" => { only = if only == "branches" { "all" } else { "branches" }; continue },

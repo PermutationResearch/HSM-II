@@ -1,4 +1,5 @@
-// Transcript presenters of a module, through a real chat.
+// How modules draw the transcript (presenters and reply renderers), through a
+// real chat.
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -56,4 +57,35 @@ test("with the setting off no presenter is asked", async (t) => {
   const out = await drawn(t, {});
   assert.match(out, /secret\.txt/);
   assert.doesNotMatch(out, /ran a command/);
+});
+
+test("an assistant text renderer changes what is drawn, not what is kept", async (t) => {
+  for (const [assistantText, shown] of [
+    [true, /shouted: HELLO[^]*TAIL/],
+    [false, /hello \{\{mark\}\}/],
+  ]) {
+    const l = await lab(t, [{ say: "hello {{mark}}" }, { say: "again" }]);
+    mkdirSync(join(l.root, "config", "extensions"), { recursive: true });
+    writeFileSync(
+      join(l.root, "config", "config.json"),
+      JSON.stringify({ extensionRenderers: { assistantText } }),
+    );
+    writeFileSync(
+      join(l.root, "config", "extensions", "shout.ts"),
+      `export default (pi) => {
+  pi.registerAssistantTextRenderer(() => { throw new Error("broken"); });
+  pi.registerAssistantTextRenderer(({ text, streaming }) =>
+    streaming ? undefined : "shouted: " + text.replace("{{mark}}", "").trim().toUpperCase() + " TAIL");
+};\n`,
+    );
+    const r = await l.type([
+      [PROMPT, "go\r"],
+      ["tokens", "more\r", 1],
+      ["tokens", "\x04", 1.2],
+    ]);
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.match(r.out, shown);
+    const kept = l.asked[1].body.messages.find((m) => m.role === "assistant");
+    assert.equal(kept.content, "hello {{mark}}");
+  }
 });

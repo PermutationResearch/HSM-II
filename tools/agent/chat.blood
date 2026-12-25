@@ -347,6 +347,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     let line = Line.with(past)
     line.keys = own_keys(t.set)?
     line.ways = input_ways(t.set)?
+    line.mouse = v.screen && t.set.yes("tui", "mouse")
     line.full = full.clone()
     line.full.thoughts = v.thoughts
     line.vim = t.set.yes("chat", "vim")
@@ -360,6 +361,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     Addons.note("picking_keys", picking_keys()?)
     for said in line.bind()? { v.say("${DIM}keybindings: ${plain(said)}$OFF\n")? }
     t.ext_begin(mut v)?
+    if v.screen && links_on(t.set) && ext_hears(t.mind.desk, "assistant_text") { v.renders = t.mind.desk.clone() }
     if links_on(t.set) && !ext_named(t.mind.desk, "linkSchemes").is_empty() && key_bytes("alt-o") is .Some(k) { line.keys.push((k, "/links")) }
     let foot = if v.screen { t.tell_bar(); t.foot() } else { "" }
     if !t.draft.is_empty() { if v.screen { line.put(t.draft) } else { v.say("${plain(t.draft)}\n")? }; t.draft = "" }
@@ -660,7 +662,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
         .Ok(note) => {
             if !brief.is_empty() { t.kept.brief = ""; t.kept.other_way = ""; t.settle()? }
             v.rest()?
-            v.show_embeds(t.set, t.kept.root)?
+            v.show_embeds(t.set, t.shop)?
             let under: str = "${usage_line(t.set, v.took(), note)}${if t.shop.looking { " · plan mode" } else { "" }}${t.running()}"
             if !under.is_empty() { v.say("$DIM$under$OFF\n")? }
             v.tells(Fed { kind: "done", text: t.foot() })

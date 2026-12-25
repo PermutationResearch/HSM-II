@@ -487,6 +487,32 @@ test("display.pinnedAgents lists helpers at work, with their last call if asked"
   }
 });
 
+test("tui.mouse: a click on a pinned helper's row opens it, outside fullscreen", async (t) => {
+  const l = await crew(
+    t,
+    async (who, body) => {
+      if (who === "main")
+        return rounds(body)
+          ? "It is under way."
+          : [["crew", { tasks: [{ what: "look", name: "eye" }], background: true }]];
+      if (!rounds(body)) return [["read", { path: "greet.txt" }]];
+      await new Promise((r) => setTimeout(r, 30_000).unref());
+      return "done";
+    },
+    { display: { pinnedAgents: "collapsed" }, tui: { mouse: true } },
+  );
+  const r = await l.screen([
+    ["› ", "go\r"],
+    ["under way", "", 3],
+    // The terminal says the cursor is on row 5; the helper's row is below it.
+    ["◆ eye at work", "\x1b[5;3R\x1b[<0;4;6M", 1],
+    ["", "\x04", 2],
+    ["", "\x04", 0.5],
+  ]);
+  assert.ok(r.out.includes("\x1b[?1000h") && r.out.includes("\x1b[?1000l"), r.out);
+  assert.match(r.out, /greet\.txt/);
+});
+
 test(
   "--restore=ID takes up the chat and the helper that was cut off with it",
   { timeout: 90_000 },

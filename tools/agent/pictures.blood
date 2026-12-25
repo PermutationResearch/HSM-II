@@ -69,7 +69,7 @@ pub fn kitty_picture(data: str, keys: str) -> str {
 }
 
 /// The same picture as PNG, made with `sips` or ImageMagick where there is one.
-priv fn as_png(desk: str, mime: str, data: str) -> str needs { Machine } {
+pub fn as_png(desk: str, mime: str, data: str) -> str needs { Machine } {
     if data.starts_with("iVBOR") { return data.clone() }
     let bytes = std.enc.base64_decode_vec(std.bytes.of_str(data), .Standard) ?? return ""
     let from = std.path.join(desk, "picture.${std.text.replace(mime[6..mime.len()].clone(), "+xml", "")}")
