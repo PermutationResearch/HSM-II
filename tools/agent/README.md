@@ -193,6 +193,11 @@ Parts of `config.json`, with what is done when they are unset.
   stops it going on. A module's `ctx.sessionModes` can do the same, and begin a
   loop without a question, which then repeats the next one typed; its
   `condition` is `{command, until}`, as omp's.
+- A goal and plan mode keep each other out, and a chat without tools has none.
+  It goes on by itself until a turn uses no tool, and again after your next one;
+  stopping a turn (Esc, Ctrl-C, RPC `abort`) pauses it, and so does opening it
+  when the program starts. The model has a `goal` tool while there is one;
+  `/guided-goal [IDEA]` asks you questions and ends with the model setting it.
 - `retry.fallback_chains` keys are a model, `provider/model`, a role name of
   `models`, `provider/*` or `default`.
 - `features.unexpected_stop_detection`: `on` goes on after an empty answer;
@@ -867,7 +872,7 @@ is written down on this computer by `whisper-cli`, and read by `say` or
 | `voice`, `speed`, `language`          | Whose voice, how fast (1 is usual), and the language spoken, `auto` if not set                                                                 |
 | `hold`                                | On: holding the space bar dictates. Off if not set                                                                                             |
 | `submit`                              | When a dictation is sent: `never` (default), `release`, `release-complete` if it ends as a sentence, `say-submit` if its last word is "submit" |
-| `aloud`                               | On: every answer is read aloud                                                                                                                 |
+| `aloud`                               | On: every answer is read aloud, a sentence at a time as it arrives (at its end for `speech.mode: yield` and `speech.enhanced`)                 |
 | `live`, `live_voice`, `live_listener` | The model of `/live`, `openai/gpt-realtime` if not set, its voice, and what writes down your words                                             |
 | `live_minutes`, `live_rules`          | It ends after 10 minutes without a word, 0 for never; more it should know                                                                      |
 | `headphones`                          | On: you can speak over the voice. Without them it does not listen while it talks, as it would hear itself                                      |
@@ -1032,6 +1037,9 @@ A project says what of the packs holds there in `.agent/plugin-overrides.json`
 `features` and `settings` say by package name what is on and set there, before
 what `agent pack features` and `agent pack config` keep:
 `{"disabled":["other"],"features":{"omp-shout":["loud"]},"settings":{"omp-shout":{"times":3}}}`.
+A project's file leaves packs out without asking. What it turns on or sets
+counts once you have said yes to it in a chat, and you are asked again when it
+changes; where nobody can be asked it does not count, unlike omp.
 omp names these three things the file can do and does not publish its shape, so
 the keys are our reading.
 

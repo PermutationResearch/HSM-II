@@ -32,7 +32,8 @@ priv fn Shop.judge_asked(s: Shop, rules: str, question: str, typed: str = "") ->
     let judges = start_judges(s.root)
     let why: str = "no judge: name one as `modelRoles.judge`, or as `models.judge` in config.json"
     let asked: Vec<str> = ["{\"role\":\"system\",\"content\":${std.json.encode(rules)}}", "{\"role\":\"user\",\"content\":${std.json.encode(clip(question, 24_000))}}"]
-    for named in judges {
+    for k in 0..judges.len() {
+        let named = judges[k].clone()
         if start_decides(named) {
             if typed.is_empty() { why = "$named answers only act and expect"; continue }
             let decided = try start_decided(named, question, typed)
@@ -42,7 +43,10 @@ priv fn Shop.judge_asked(s: Shop, rules: str, question: str, typed: str = "") ->
             }
             continue
         }
-        let judge = Mind { engine: .Local, model: named.clone(), url: "http://127.0.0.1:11434/v1", rules: "", desk: s.desk(), me: "", how: ways_at(s.root) }
+        // One that fails is asked again only where no other judge is left.
+        let how = ways_at(s.root)
+        if k + 1 < judges.len() { how.retry.on = false }
+        let judge = Mind { engine: .Local, model: named.clone(), url: "http://127.0.0.1:11434/v1", rules: "", desk: s.desk(), me: "", how }
         let got = try judge.post(asked, "", 30)
         match got {
             .Ok(answer) => { judge.pay(answer.usage); return answer.said.clone() },

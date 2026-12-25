@@ -1,6 +1,6 @@
 namespace agent
 
-priv const ORDERS: [(str, str); 93] = [
+priv const ORDERS: [(str, str); 94] = [
     ("/name", "the same as /title"),
     ("/reload", "the same as /restart"),
     ("/sitrep", "where the work stands, asked beside the talk; words after it say what to look at"),
@@ -16,6 +16,7 @@ priv const ORDERS: [(str, str); 93] = [
     ("/cleanse", "mend all that the project's checks report"),
     ("/compress", "shorten a file of instructions without losing a rule"),
     ("/rename", "the same as /title"),
+    ("/guided-goal", "be asked questions until the goal is clear: /guided-goal [IDEA]"),
     ("/goal", "keep working until this is reached; after ` -- `, a command that proves it; also show, pause, resume, drop, budget N|off"),
     ("/loop", "ask the same N times: /loop 5 QUESTION"),
     ("/every", "ask again every N minutes while the chat is open; /every off"),
@@ -179,7 +180,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             t.kept.talk = ""
             t.kept.branch = false
             t.kept.brief = ""
-            t.goal = ""
+            t.goal_clear(v)?
             t.rounds = 0
             t.every = 0
             t.mind.note_used(0)
@@ -254,13 +255,13 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             t.draft = ran.text.clone()
         },
         "/plan" => {
-            if !memory_yes(t.set, "plan", "enabled") { fail Failed { why: "plan mode is turned off (plan.enabled)" } }
+            t.plan_allowed()?
             t.lock(true)?
             v.say("${DIM}plan mode: the files are locked until /go$OFF\n")?
             if !rest.is_empty() { t.turn(rest, mut v)? }
         },
         "/plan-go" => {
-            if !memory_yes(t.set, "plan", "enabled") { fail Failed { why: "plan mode is turned off (plan.enabled)" } }
+            t.plan_allowed()?
             if rest.is_empty() { fail Failed { why: "it is /plan-go TASK" } }
             t.lock(true)?
             t.turn(rest, mut v)?
@@ -285,13 +286,20 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             t.turn(if rest.is_empty() { "Go ahead with the plan." } else { "Go ahead with the plan. $rest" }, mut v)?
             t.follow(mut v)?
         },
+        "/guided-goal" => {
+            t.goal_allowed()?
+            if !t.goal.is_empty() { fail Failed { why: "there is a goal already; /goal drop ends it" } }
+            t.shop.keep_file("goal.json", std.json.encode(GoalSaved { guided: true }))?
+            t.turn("Help me set a goal${if rest.is_empty() { "" } else { " from this idea: $rest" }}. Ask me, one question at a time, what you need to know: what is to be true at the end, how it is checked, and what is out of bounds. When the goal is clear, call `goal` with op `create`.", mut v)?
+            t.follow(mut v)?
+        },
         "/goal" => {
             if !memory_yes(t.set, "goal", "enabled") { fail Failed { why: "goals are turned off (goal.enabled)" } }
             let .Some(rest) = t.goal_words(rest, mut v)? else { return .Stay }
             let at = std.text.find(rest, " -- ") ?? rest.len()
             t.goal = std.text.trim(rest[0..at])
             t.proof = if at < rest.len() { std.text.trim(rest[at + 4..rest.len()]) } else { "" }
-            t.ext_goal()?
+            t.goal_changed(v)?
             t.turn("Work until this is reached, without asking: ${t.goal}\n\nWhen it is, and you have checked it, end with the words GOAL REACHED.${if t.proof.is_empty() { "" } else { " Then this must succeed: ${t.proof}" }}", mut v)?
             t.follow(mut v)?
         },
@@ -715,4 +723,9 @@ priv fn Talk.asked_beside(mut t: Talk, question: str, mut v: View) needs { Machi
         v.note_down(MARK_END)
         v.say(hint)?
     }
+}
+
+priv fn Talk.plan_allowed(t: Talk) fails { Failed } {
+    if !memory_yes(t.set, "plan", "enabled") { fail Failed { why: "plan mode is turned off (plan.enabled)" } }
+    if !t.goal.is_empty() { fail Failed { why: "plan mode is refused while a goal is set; /goal drop ends it" } }
 }

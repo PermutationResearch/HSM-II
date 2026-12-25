@@ -454,6 +454,7 @@ fn Rpc.hear(mut r: Rpc, text: str) needs { Machine, std.sys.Stdio } fails { std.
         "tool" => r.tool(words, dig(v, ["input"]))?,
         "result" => r.result(text_at(v, "tool"), words)?,
         "asked" => { r.started = false; r.user(words, "")? },
+        "goal" => r.event("goal_updated", ",\"goal\":${dig(v, ["goal"]).encode()}")?,
         "note" => if r.slash is .Some(_) && !r.started { r.line("{\"type\":\"command_output\",\"text\":${quote(words)}}")? } else { r.event("notice", ",\"level\":\"info\",\"message\":${quote(words)}")? },
         "error" => r.event("notice", ",\"level\":\"error\",\"message\":${quote(words)}")?,
         "question" => r.question(v)?,
@@ -530,13 +531,18 @@ fn Rpc.replied(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } f
         "state" => { if ok { r.state = data }; let now = r.state_of(); r.done(a.ticket, a.command, now)? },
         "goal" => {
             if ok { r.state = data }
-            if a.arg != "resume" { r.done(a.ticket, a.command, "{\"goal\":${goal_json(r.state)}}")?; return }
-            if text_at(r.state, "goal").is_empty() { r.wrong(a.ticket, a.command, "there is no goal")?; return }
-            r.done(a.ticket, a.command, "{}")?
+            if a.arg.is_empty() { r.done(a.ticket, a.command, "{\"goal\":${goal_json(r.state)}}")?; return }
+            // `create` and `resume`, once the chat has said how it stands.
+            let asked = std.json.Value.parse(a.arg) ?? std.json.Value.Null
+            let creates = dig(asked, ["data"]).get_view("goal") is .Some(_)
+            let has = !text_at(r.state, "goal").is_empty()
+            let why = if !text_at(r.state, "goalRefusal").is_empty() { text_at(r.state, "goalRefusal") } else if creates && has { "there is a goal already, active or paused" } else if !creates && !has { "there is no goal" } else { "" }
+            if !why.is_empty() { r.wrong(a.ticket, a.command, why)?; return }
+            r.done(a.ticket, a.command, dig(asked, ["data"]).encode())?
             r.started = false
             r.slash = .None
             r.begin()?
-            r.tell("\"say\":\"/goal resume\"", "slash", "prompt", "")
+            r.tell("\"say\":${quote(text_at(asked, "say"))}", "slash", "prompt", "")
         },
         "commands" => r.done(a.ticket, a.command, "{\"commands\":${commands_of(data)}}")?,
         "found" => if ok { r.done(a.ticket, a.command, data.encode())? } else { r.wrong(a.ticket, a.command, why)? },

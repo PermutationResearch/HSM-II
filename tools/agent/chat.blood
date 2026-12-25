@@ -153,6 +153,11 @@ pub struct Talk {
     /// The tokens the goal may use, none for 0, counted from `limit_from`.
     goal_limit: u64 = 0
     limit_from: u64 = 0
+    /// Used before this chat was opened; the model says it is reached; the last
+    /// turn toward it used no tool.
+    goal_carried: u64 = 0
+    goal_claimed: bool = false
+    goal_idle: bool = false
     /// Ask this again and again: how often still, and every so many seconds.
     again_ask: str = ""
     /// Rounds of `/loop` begun so far.
@@ -198,6 +203,8 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
         std.sys.Fs.make_dir_all(std.path.parent(desk) ?? desk)?
         std.sys.Fs.create_dir_mode(desk, 448)?
     }
+    // Before anything of a pack is loaded.
+    if !again { ask_overrides(root)? }
     // Before the model is looked for, since an extension may serve it.
     let loaded: Result<str, Failed> = try ext_load(desk, root, w.extensions, w.flags, Person.there())
     let unloaded = match loaded { .Ok(_) => "", .Err(e) => e.why.clone() }
@@ -251,6 +258,10 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     t.shop.keep_leaves(l)?
     t.shop.keep_file("open", "${Posix.pid()}")?
     if w.restore { t.restore()? }
+    // Opened by going from another chat, here or for an RPC host.
+    let moved = Addons.noted("opened") == "yes" || std.sys.Env.var("AGENT_MOVED") is .Some(_)
+    Addons.note("opened", "yes")
+    t.goal_restore(moved)?
     if !again && memory_yes(t.set, "plan", "enabled") && t.set.yes("plan", "default_on_startup") { t.shop.looking = true; t.kept.looking = true }
     if !again && t.kept.engine is .Local && t.set.yes("prewalk", "enabled") { t.mind.arm_prewalk(prewalk_target(t.set)) }
     Person.at(std.path.parent(t.shop.log) ?? "")
@@ -593,6 +604,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     hush(t.mind.desk)
     Halt.rearm()
     v.begin()
+    t.read_along(mut v)
     t.mind.within()?
     let veil = veil_of(t.kept.root)
     if Addons.noted("secrets-warned").is_empty() {
@@ -650,6 +662,13 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     t.mind = mind
     t.messages[0] = system
     t.broke = went is .Err(_)
+    t.goal_taken(v)?
+    // Stopped by the person: the goal waits, so that no later turn takes it up.
+    if Halt.asked() && !t.goal.is_empty() && !t.goal_paused {
+        t.goal_paused = true
+        t.goal_changed(v)?
+        v.say("${DIM}goal paused; /goal resume goes on with it$OFF\n")?
+    }
     start_otel(t.kept.root, asked_of, t.paid() - paid_before, t.broke, began)
     if ext_hears(t.mind.desk, "agent_end") {
         let all: Vec<str> = [std.json.encode(m) for m in t.messages[1..t.messages.len()]]
@@ -671,6 +690,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
         .Err(e) => { v.rest()?; v.trouble = e.why.clone(); v.say("$RED${plain(e.why)}$OFF\n")?; v.tells(Fed { kind: "error", text: e.why.clone() }); tell("error", text, v.long() && t.set.word("", "error", "notify", "off") != "off") },
     }
     append(std.path.join(t.mind.desk, "turns.jsonl"), "${std.json.encode(Exchange { asked: text.clone(), said: v.last.clone(), at, era })}\n")?
+    if t.broke { if !v.aloud.is_empty() { hush(t.mind.desk) } }
     // Summed up in the middle of this turn: what was before it goes too.
     if t.mind.era() != era { t.collapse_shown(mut v, 1)? }
     if !t.broke { if v.screen { t.read_out(v) }; t.memory_hears(text); if v.screen && (t.set.yes("chat", "predict") || t.set.yes("composer", "predictions")) && !t.fleeting { memory_begin(t.mind.me, ["predict", t.name.clone()]) } }
@@ -718,19 +738,22 @@ pub fn Talk.follow(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std
     let goes = modes.contains(if v.wire is .None { "interactive" } else { "rpc" })
     while !t.goal.is_empty() && !t.goal_paused && !t.broke {
         round += 1
-        if t.goal_spent() && !v.last.contains("GOAL REACHED") { t.goal_paused = true; t.ext_goal()?; v.say("${DIM}the goal's budget of ${t.goal_limit} tokens is spent; /goal budget N gives it more, /goal resume goes on$OFF\n")?; break }
-        if round > 50 { v.say("${DIM}50 rounds and no end; /goal starts again$OFF\n")?; t.goal = ""; t.ext_goal()?; return }
-        let claimed = v.last.contains("GOAL REACHED")
+        let claimed = t.goal_claimed || v.last.contains("GOAL REACHED")
+        t.goal_claimed = false
+        if t.goal_spent() && !claimed { t.goal_paused = true; t.goal_changed(v)?; v.say("${DIM}the goal's budget of ${t.goal_limit} tokens is spent; /goal budget N gives it more, /goal resume goes on$OFF\n")?; break }
+        if round > 50 { v.say("${DIM}50 rounds and no end; /goal starts again$OFF\n")?; t.goal_clear(v)?; return }
         let why: str = "You have not said GOAL REACHED. Go on, or say what stops you."
         if claimed {
-            if t.proof.is_empty() { t.goal = ""; t.ext_goal()?; v.say("${GREEN}✓$OFF goal reached\n")?; return }
+            if t.proof.is_empty() { t.goal_clear(v)?; v.say("${GREEN}✓$OFF goal reached\n")?; return }
             let ran = t.shop.run(["/bin/bash", "-c", t.proof.clone()], LONGEST)?
-            if ran.code == 0 { t.goal = ""; t.ext_goal()?; v.say("${GREEN}✓$OFF goal reached: ${plain(t.proof)}\n")?; return }
+            if ran.code == 0 { t.goal_clear(v)?; v.say("${GREEN}✓$OFF goal reached: ${plain(t.proof)}\n")?; return }
             why = "The goal is not reached: `${t.proof}` ends with [exit ${ran.code}]\n${t.shop.shown(ran.text, 8_000)?}"
         }
-        if !goes { break }
-        t.turn(why, mut v)?
+        if !goes || t.goal_idle { break }
+        t.goal_turn(why, mut v)?
     }
+    t.goal_idle = false
+    if !t.goal.is_empty() { t.goal_keep()? }
     t.room_after(mut v)?
     t.remind(mut v)?
     t.capture(from, v)?

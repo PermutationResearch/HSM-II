@@ -58,7 +58,7 @@ test("speech.enhanced has the answer rewritten before it is read", async (t) => 
   });
   const r = await l.type([
     [PROMPT, "go\r"],
-    ["tokens", "\x04", 2],
+    ["tokens", "\x04", 4],
   ]);
   assert.equal(r.code, 0, r.err + r.out);
   assert.match(l.asked[1].body.messages.at(-1).content, /natural spoken prose[^]*ls -l/);

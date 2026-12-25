@@ -164,6 +164,7 @@ fn Rpc.reject(mut r: Rpc) {
 fn Rpc.reopen(mut r: Rpc, resume: str, a: RpcAsked) {
     r.resume = resume.clone()
     r.restart = true
+    r.set_env("AGENT_MOVED", "1")
     r.restarted = .Some(a.clone())
     r.history = []
 }
@@ -492,14 +493,12 @@ fn Rpc.command(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } f
                 let budget = dig(v, ["token_budget"]).as_i64()
                 if objective.is_empty() || (budget ?? 1) <= 0 { r.wrong(id, kind, if objective.is_empty() { "`objective` is missing" } else { "`token_budget` must be a positive integer" })?; return }
                 if r.busy { r.wrong(id, kind, "the agent is working", "session_busy")?; return }
-                r.done(id, kind, "{\"goal\":{\"objective\":${quote(objective)},\"status\":\"active\"${match budget { .Some(n) => ",\"tokenBudget\":$n", .None => "" }}}}")?
-                r.started = false
-                r.slash = .None
-                r.begin()?
-                r.tell("\"say\":${quote(match budget { .Some(n) => "/goal budget $n $objective", .None => "/goal $objective" })}", "slash", "prompt", "")
+                let say: str = match budget { .Some(n) => "/goal budget $n $objective", .None => "/goal set $objective" }
+                let made = "{\"goal\":{\"objective\":${quote(objective)},\"status\":\"active\"${match budget { .Some(n) => ",\"tokenBudget\":$n", .None => "" }},\"tokensUsed\":0}}"
+                r.tell("\"get\":\"state\"", "goal", kind, id, "{\"say\":${quote(say)},\"data\":$made}")
             },
             "pause" => if r.busy { r.wrong(id, kind, "the agent is working", "session_busy")? } else { r.order("/goal pause", "plain", kind, id, "") },
-            "resume" => if r.busy { r.wrong(id, kind, "the agent is working", "session_busy")? } else { r.tell("\"get\":\"state\"", "goal", kind, id, "resume") },
+            "resume" => if r.busy { r.wrong(id, kind, "the agent is working", "session_busy")? } else { r.tell("\"get\":\"state\"", "goal", kind, id, "{\"say\":\"/goal resume\",\"data\":{}}") },
             "drop" => if r.busy { r.wrong(id, kind, "the agent is working", "session_busy")? } else { r.order("/goal off", "plain", kind, id, "") },
             other => r.wrong(id, kind, "a goal is created, read, paused, resumed or dropped, not ${other}")?,
         },

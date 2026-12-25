@@ -860,6 +860,10 @@ const sessionModes = {
       return refuse("invalid_request", "not a transition this program can make");
     const now = state();
     if (goalOnly && now.modes.goal === "inactive") return refuse("conflict", "there is no goal");
+    // Plan mode and a goal keep each other out.
+    const other = mode === "goal" ? "plan" : mode === "plan" ? "goal" : "";
+    if (other && (action === "enter" || action === "resume") && now.modes[other] !== "inactive")
+      return refuse("conflict", `${other} mode is on`);
     const next = action === "pause" ? "paused" : action === "enter" || goalOnly ? "active" : "inactive";
     const anew = mode === "goal" || (mode === "loop" && condition !== undefined);
     const changed = now.modes[mode] !== next || (anew && action === "enter");

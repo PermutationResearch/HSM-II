@@ -453,7 +453,8 @@ test("tinyModelDevice and tinyModelDtype are Ollama's num_gpu and tag", async (t
     [{ tinyModelDevice: "cpu" }, "tiny:1b", { num_gpu: 0 }],
     [{ tinyModelDevice: "gpu", tinyModelDtype: "q8" }, "tiny:1b-q8_0", { num_gpu: 999 }],
     [{ tinyModelDtype: "fp16" }, undefined, undefined, /Ollama holds no fp16 form of tiny:1b/],
-    [{ tinyModelDevice: "webgpu" }, undefined, undefined, /cpu, gpu or auto, not webgpu/],
+    [{ tinyModelDevice: "metal" }, "tiny:1b", { num_gpu: 999 }],
+    [{ tinyModelDevice: "abacus" }, undefined, undefined, /there is no device abacus/],
   ]) {
     const l = await lab(t, []);
     const o = await ollama(t, ["tiny:1b", "tiny:1b-q8_0"]);
