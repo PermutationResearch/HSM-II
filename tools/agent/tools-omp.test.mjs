@@ -574,15 +574,33 @@ test("lsp takes a timeout, checks the whole project and formats or reports an ed
   assert.match(said[1], /no checker for this project/);
 });
 
+// The requests of a stage come at once, so the judge answers by what it is asked.
+const judge = (names, sketches, passages) => (body) => {
+  const asked = body.messages.at(-1).content;
+  if (!asked.startsWith("For each numbered")) return { say: "done" };
+  const items = asked.split("\n=== ").slice(1);
+  const by = asked.startsWith("For each numbered file name")
+    ? names
+    : asked.startsWith("For each numbered sketch")
+      ? sketches
+      : passages;
+  return { say: JSON.stringify(Object.fromEntries(items.map((x, k) => [k + 1, by(x)]))) };
+};
+
 test("find judges passages and reports what reaches the threshold", async (t) => {
+  const answer = judge(
+    (x) => (x.includes("net.js") ? 0.9 : 0.1),
+    (x) => (x.includes("net.js") ? 0.9 : 0.5),
+    (x) => (x.includes("net.js") ? 0.9 : 0.05),
+  );
   const l = await lab(t, [
     { calls: [["find", { query: "where the retry delay grows", grep_keywords: ["backoff"] }]] },
     // The names, the sketches, then each file's passages.
-    { say: '{"1":0.9,"2":0.1}' },
-    { say: '{"1":0.9,"2":0.5}' },
-    { say: '{"1":0.9}' },
-    { say: '{"1":0.05}' },
-    { say: '{"1":0.05}' },
+    answer,
+    answer,
+    answer,
+    answer,
+    answer,
     { say: "done" },
   ]);
   config(l, { find: { enabled: "on" } });
@@ -599,7 +617,7 @@ test("find judges passages and reports what reaches the threshold", async (t) =>
   const sent = l.asked.slice(1, 6).map((a) => a.body.messages.at(-1).content);
   assert.match(sent[0], /=== 1: net\.js/);
   assert.match(sent[1], /sketch of a passage/);
-  assert.match(sent[2], /L2\| {3}return 2 \*\* n;/);
+  assert.ok(sent.slice(2).some((x) => /L2\| {3}return 2 \*\* n;/.test(x)));
   const off = await run(t, [["read", { path: "greet.txt" }]]);
   assert.ok(!offered(off.l).some((f) => f.name === "find"));
 });
@@ -775,33 +793,92 @@ const FORM = `<form>
 <label>Replicas <input type="number" name="replicas" value="1" max="10"></label>
 <label>Name <input name="title" value="api" pattern="[a-z]+"></label>
 <input type="hidden" name="v" value="2">
-<booldeck yes="Keep" no="Drop"><card name="logs"><p>Keep the logs?</p></card></booldeck>
 </form>`;
 
-test("ask walks a whole form in the terminal and checks each answer", async (t) => {
+const DOWN = "\u001b[B";
+
+test("ask shows the whole form on one screen and checks it when sent", async (t) => {
   const l = await lab(t, [{ calls: [["ask", { html: FORM }]] }, { say: "done" }]);
   const r = await l.type([
     ["› ", "go\r"],
-    ["Database", "2\r"],
-    ["What else?", "1, terraform\r"],
-    ["Replicas", "99\r"],
-    ["at most 10", "7\r"],
-    ["Name", "\r"],
-    ["Keep the logs?", "1\r"],
+    // SQLite, with a note; CI and an answer of one's own; too many replicas.
+    [
+      "[ Send ]",
+      `${DOWN} nsmall\r${DOWN}${DOWN} ${DOWN}${DOWN}terraform${DOWN}\u007f99${DOWN}${DOWN}\r`,
+    ],
+    ["at most 10", `\u007f\u007f7${DOWN}${DOWN}\r`],
     ["14 out", "\u0004"],
   ]);
   assert.equal(r.code, 0, r.err + r.out);
-  assert.match(r.out, /Other \(type your own\)/);
+  assert.match(r.out, /Other: /);
+  assert.match(r.out, /Before we deploy\./);
   const said = answers(l)[0];
   assert.match(said, /^User answers:\n/);
-  assert.deepEqual(JSON.parse(said.slice(said.indexOf("{"))), {
+  assert.deepEqual(JSON.parse(said.slice(said.indexOf("{"), said.indexOf("\nOption notes"))), {
     db: "lite",
     extra: ["ci", "terraform"],
     replicas: 7,
     title: "api",
     v: "2",
-    logs: true,
   });
+  assert.match(said, /Option notes:\n- db \/ SQLite: small$/);
+});
+
+test("a booldeck is answered card by card, and stands alone in its form", async (t) => {
+  const html = `<form><booldeck yes="Keep" no="Drop"><card name="logs"><p>Keep the logs?</p></card>
+<card name="dumps"><p>Keep the dumps?</p></card><card name="cores"><p>Keep the cores?</p></card></booldeck></form>`;
+  const mixed = `<form><input name="x"><booldeck><card name="a">A?</card></booldeck></form>`;
+  const l = await lab(t, [
+    { calls: [["ask", { html }]] },
+    { calls: [["ask", { html: mixed }]] },
+    { say: "done" },
+  ]);
+  const r = await l.type([
+    ["› ", "go\r"],
+    // Yes; a note and no; back to the first to change it, and skip the last.
+    ["Card 1 of 3", "\u001b[C"],
+    ["Card 2 of 3", "\u001b[Alater\r\u001b[D"],
+    ["Card 3 of 3", "\r"],
+    ["not every card is decided", `${DOWN}${DOWN}ns\r`],
+    ["21 out", "\u0004"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  const [said, refused] = answers(l);
+  assert.equal(
+    said,
+    'User answers:\n{\n  "logs": false,\n  "dumps": false\n}\nOption notes:\n- dumps / Drop: later',
+  );
+  assert.match(refused, /a <booldeck> form holds only cards; `x`/);
+});
+
+test("pictures pasted into a form's answers go to the model", async (t) => {
+  const dot =
+    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAIAAAA2iEnWAAAAFElEQVR4nGP4z8AARAwMDP///wcAGvAE/CdX1kkAAAAASUVORK5CYII=";
+  const html = `<form><label>Why <textarea name="why"></textarea></label></form>`;
+  const l = await lab(t, [{ calls: [["ask", { html }]] }, { say: "done" }]);
+  config(l, { images: { noAutoResize: true } });
+  const png = join(l.root, "shot.png");
+  writeFileSync(png, Buffer.from(dot, "base64"));
+  const clip = join(l.root, "clip.sh");
+  writeFileSync(clip, `#!/bin/sh\ncp '${png}' "$1"\necho ok\n`, { mode: 0o755 });
+  const r = await l.type(
+    [
+      ["› ", "go\r"],
+      // One dragged in as a path, one from the clipboard, one taken out again.
+      ["[ Send ]", `see \u001b[200~${png}\u001b[201~\u001b[200~${png}\u001b[201~\u007f and \u0016`],
+      ["[Image #3]", `${DOWN}\r`],
+      ["14 out", "\u0004"],
+    ],
+    { PICTURE_PASTE_BIN: clip },
+  );
+  assert.equal(r.code, 0, r.err + r.out);
+  const messages = l.asked[1].body.messages;
+  const tool = messages.findLast((m) => m.role === "tool").content;
+  assert.match(tool, /^\[the 2 pictures follow\]\nUser answers:/);
+  assert.match(tool, /"why": "see \[Image #1, 2x3\] and \[Image #2, 2x3\]"/);
+  const shown = messages.filter((m) => m.content?.[0]?.type === "image_url");
+  assert.equal(shown.length, 2);
+  assert.equal(shown[0].content[0].image_url.url, `data:image/png;base64,${dot}`);
 });
 
 test("a form nobody fills in submits what it holds after ask.timeout", async (t) => {
@@ -897,7 +974,9 @@ test("find.verifyModel names the judge and find.hitThreshold what counts", async
   put(l, "net.js", "function backoff(n) {\n  return 2 ** n; // retry delay grows\n}\n");
   put(l, "other.js", "// backoff button\n");
   await l.pipe("go\n");
-  assert.equal(l.asked[1].body.model, "judge-7");
+  // Names and sketches stay with the judge of the chat.
+  assert.equal(l.asked[1].body.model, "m");
+  assert.equal(l.asked[3].body.model, "judge-7");
   assert.match(answers(l)[0], /^2 hits for .* \(τ 0\.01\)/);
 });
 
@@ -1025,8 +1104,8 @@ test("a form takes notes on options, and draws its pictures where the terminal c
   l.env.TERM_PROGRAM = "iTerm.app";
   const r = await l.type([
     ["› ", "go\r"],
-    ["A note: add", "?2 -- too small\r"],
-    ["Noted. Now the answer", "1 -- it is what we run\r"],
+    // A note on SQLite without choosing it; Postgres chosen, with a note.
+    ["[ Send ]", `${DOWN}ntoo small\r\u001b[A nit is what we run\r${DOWN}${DOWN}${DOWN}\r`],
     ["done", "\u0004"],
   ]);
   assert.equal(r.code, 0, r.err + r.out);
@@ -1036,7 +1115,7 @@ test("a form takes notes on options, and draws its pictures where the terminal c
   assert.ok(r.out.includes(`\u001b]1337;File=inline=1;height=12:${png}\u0007`));
   assert.equal(
     answers(l)[0],
-    'User answers:\n{\n  "db": "pg"\n}\nOption notes:\n- db / SQLite (not chosen): too small\n- db / Postgres: it is what we run',
+    'User answers:\n{\n  "db": "pg"\n}\nOption notes:\n- db / Postgres: it is what we run\n- db / SQLite (not chosen): too small',
   );
 });
 
@@ -1731,4 +1810,74 @@ test("pack add --json says what is there, and browser-relay sync keeps the token
   run("browser-relay", "sync", "--dir", relay);
   assert.ok(existsSync(join(relay, "extension", "background.js")));
   assert.equal(token(), before);
+});
+
+test("find asks its judge sixteen requests at once, and stops at find.timeoutMs", async (t) => {
+  const many = async (config_, reply) => {
+    let now = 0;
+    let most = 0;
+    const step = (body) => {
+      const asked = body.messages.at(-1).content;
+      if (!asked.startsWith("For each numbered")) return { say: "done" };
+      now += 1;
+      most = Math.max(most, now);
+      const meanwhile = async () => {
+        await reply(asked);
+        now -= 1;
+      };
+      return {
+        ...judge(
+          () => 0.9,
+          () => 0.9,
+          () => 0.9,
+        )(body),
+        meanwhile,
+      };
+    };
+    const call = { calls: [["find", { query: "the backoff", grep_keywords: ["backoff"] }]] };
+    const l = await lab(t, [call, ...Array(25).fill(step)]);
+    config(l, { find: { enabled: "on", ...config_ } });
+    for (let k = 0; k < 20; k += 1) put(l, `f${k}.js`, `// backoff ${k}\n`);
+    await l.pipe("go\n");
+    return { said: answers(l)[0], most };
+  };
+  const slow = () => new Promise((r) => setTimeout(r, 700));
+  const all = await many({}, slow);
+  assert.equal(all.most, 16, all.said);
+  assert.match(all.said, /^20 hits for/);
+  assert.match(all.said, /22 requests\]$/);
+  // The names and sketches are answered; the passages never are.
+  const never = (asked) =>
+    asked.startsWith("For each numbered passage") ? new Promise(() => {}) : Promise.resolve();
+  const late = await many({ timeoutMs: 4000 }, never);
+  assert.match(late.said, /^no hits for "the backoff" \(τ 0\.2\); these lines have the words/);
+  assert.match(late.said, /f0\.js:1-1 {2}L1\| \/\/ backoff 0/);
+  assert.match(late.said, /stopped by find\.timeoutMs while judging passages\]$/);
+});
+
+test("magic mode's model searches and reads, and may not leave a file unparsable", async (t) => {
+  const answer = (x) => ({ say: JSON.stringify(x) });
+  const edit = (old_string, new_string) => answer({ edits: [{ old_string, new_string }] });
+  const l = await lab(t, [
+    { calls: [["edit", { input: "# a.json\nSet n to 2.\n# b.json\nBreak it.\n" }]] },
+    answer({ search: '"n"' }),
+    answer({ read: [1, 2] }),
+    edit('"n": 1', '"n": 2,'),
+    edit('"n": 2,', '"n": 2'),
+    edit("{", "{{"),
+    answer({}),
+    answer({ declined: "cannot" }),
+    { say: "done" },
+  ]);
+  config(l, { edit: { mode: "magic" } });
+  put(l, "a.json", '{\n  "n": 1\n}\n');
+  put(l, "b.json", '{\n  "m": 1\n}\n');
+  await l.pipe("go\n");
+  const last = (k) => l.asked[k].body.messages.at(-1).content;
+  assert.equal(last(2), '2|   "n": 1\n');
+  assert.equal(last(3), '1| {\n2|   "n": 1\n');
+  assert.match(last(4), /no longer parse/);
+  assert.equal(file(l, "a.json"), '{\n  "n": 2\n}\n');
+  assert.equal(file(l, "b.json"), '{\n  "m": 1\n}\n');
+  assert.match(answers(l)[0], /\[b\.json\] not applied: declined: cannot/);
 });

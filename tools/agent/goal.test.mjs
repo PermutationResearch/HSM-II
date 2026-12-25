@@ -182,7 +182,12 @@ test("the host's own changes of a goal are events with the tokens and the budget
   await c.data("prompt", { message: "/goal budget 100000" });
   await c.data("goal", { op: "drop" });
   await until(async () => (await c.goal()) === null);
-  const seen = c.frames.filter((f) => f.type === "goal_updated").map((f) => f.goal);
+  const events = c.frames.filter((f) => f.type === "goal_updated");
+  for (const e of events)
+    assert.deepEqual(e.state, e.goal && { enabled: e.goal.status === "active", goal: e.goal });
+  const got = await c.data("goal", { op: "get" });
+  assert.deepEqual(got, { goal: null, state: null });
+  const seen = events.map((f) => f.goal);
   assert.deepEqual(
     seen.map((g) => g && [g.status, g.tokenBudget, typeof g.tokensUsed]),
     [
@@ -192,5 +197,33 @@ test("the host's own changes of a goal are events with the tokens and the budget
       null,
     ],
   );
+  assert.equal(await c.close(), 0, c.errors());
+});
+
+test("a chat gone to with an active goal takes it up at once", async (t) => {
+  const steps = [{ say: "a start" }, { say: "only talk" }, { say: "on again" }];
+  const l = await set(t, steps);
+  await l.pipe("/goal paint\n/fork\n");
+  assert.equal(l.asked.length, 3);
+  assert.match(said(l.asked[2]), /Go on toward the goal/u);
+});
+
+test("over RPC too, and it is not settled before that turn has ended", async (t) => {
+  const slow = hold();
+  const l = await set(t, [{ say: "a start" }, { say: "only talk" }, { ...slow, say: "on" }]);
+  const c = await host(t, l);
+  await c.data("goal", { op: "create", objective: "paint" });
+  await c.wait((f) => f.type === "session_settled");
+  const { sessionId } = await c.data("get_state");
+  await c.data("new_session");
+  assert.equal(await c.goal(), null);
+  const from = c.frames.length;
+  await c.data("switch_session", { sessionId });
+  await until(() => l.asked.length === 3);
+  assert.match(said(l.asked[2]), /Go on toward the goal/u);
+  assert.equal((await c.data("get_state")).isSettled, false);
+  assert.ok(!c.frames.slice(from).some((f) => f.type === "session_settled"));
+  slow.release();
+  await c.wait((f) => f.type === "session_settled", from);
   assert.equal(await c.close(), 0, c.errors());
 });

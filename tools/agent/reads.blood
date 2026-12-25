@@ -51,7 +51,7 @@ pub fn Shop.told(s: Shop, words: [str]) -> str needs { Machine } fails { Failed 
 }
 
 /// Made small enough for a model, and in a form all of them know.
-priv fn Shop.picture(s: Shop, path: str) -> str needs { Machine } fails { Failed } {
+pub fn Shop.picture(s: Shop, path: str) -> str needs { Machine } fails { Failed } {
     let kind = std.text.lower(path)
     let own: str = if kind.ends_with(".png") { "image/png" } else if kind.ends_with(".jpg") || kind.ends_with(".jpeg") { "image/jpeg" } else if kind.ends_with(".gif") { "image/gif" } else if kind.ends_with(".webp") { "image/webp" } else { "" }
     // Kept at its own size, which a provider may refuse.

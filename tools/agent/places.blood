@@ -414,6 +414,25 @@ priv fn has_secret(stored: Option<Vec<str>>, account: str) -> bool needs { Machi
     !secret_get("agent-chat", account).is_empty()
 }
 
+/// Remembers in the settings that there is an account of this name.
+priv fn know_account(name: str, account: str, known: Vec<str>) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if account.is_empty() || known.contains(account) { return }
+    let all = known.clone()
+    all.push(account.clone())
+    let done: Option<u8> = try configure("providers.$name.accounts", std.json.encode(all), false)
+    if done is .None { fail Failed { why: "the key is kept, but the settings could not name the account $account" } }
+}
+
+/// Keeps a key that a sign-in gave, where one typed in would go.
+pub fn keep_key(name: str, account: str, key: str) needs { Machine, std.sys.Stdio } fails { Failed } {
+    let host: str = ""
+    let known: Vec<str> = []
+    for p in places()? { if p.name == name { host = host_of(p.url); known = p.accounts.clone() } }
+    if host.is_empty() { fail Failed { why: "there is no provider $name" } }
+    if !lend_key(name, host, account, key)? { secret_put("agent-chat", if account.is_empty() { host.clone() } else { "$host#$account" }, key)? }
+    know_account(name, account, known)?
+}
+
 pub fn manage_keys(what: str, name: str, account: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     if what == "list" {
         let lent = lent_snapshot() ?? std.json.Value.Null
@@ -436,15 +455,12 @@ pub fn manage_keys(what: str, name: str, account: str) -> u8 needs { Machine, st
     let known: Vec<str> = []
     for p in places()? { if p.name == name { host = host_of(p.url); known = p.accounts.clone() } }
     if host.is_empty() { fail Failed { why: "there is no provider $name; add it to `providers` in ${std.path.join(settings_folder(), "config.json")}" } }
-    let full = if account.is_empty() { host } else { "$host#$account" }
+    let full = if account.is_empty() { host.clone() } else { "$host#$account" }
     if what == "add" && lender()? is .Some(_) {
         let key = sound_key(ask_key()?)?
         if !lend_key(name, host, account, key)? { secret_put("agent-chat", full, key)? }
     } else if what == "add" { secret_ask("agent-chat", full)? } else if !unlend_key(host, account)? { secret_drop("agent-chat", full)? }
-    if what == "add" && !account.is_empty() && !known.contains(account) {
-        known.push(account.clone())
-        let _ = configure("providers.$name.accounts", std.json.encode(known), false)?
-    }
+    if what == "add" { know_account(name, account, known)? }
     std.sys.Stdio.write_out("${if what == "add" { "stored" } else { "removed" }}\n")?
     0
 }

@@ -694,8 +694,11 @@ priv fn unfolded(mut all: Vec<str>, mut rows: Vec<str>, head: str) needs { Machi
     rows = shown
 }
 
-pub fn Talk.pasted(t: Talk) -> str needs { Machine } fails { Failed } {
-    let path = std.path.join(t.shop.scratch, "pasted-${std.sys.Clock.wall().ns}.png")
+pub fn Talk.pasted(t: Talk) -> str needs { Machine } fails { Failed } { t.shop.clipboard_picture()? }
+
+/// The picture on the clipboard, in a file.
+pub fn Shop.clipboard_picture(s: Shop) -> str needs { Machine } fails { Failed } {
+    let path = std.path.join(s.scratch, "pasted-${std.sys.Clock.wall().ns}.png")
     let ran = try { talk(paster(path), "")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot read the clipboard: ${kind.message()}" } }
     if std.text.trim(ran.text) != "ok" || !(std.sys.Fs.exists(path) ?? false) { fail Failed { why: "there is no picture on the clipboard" } }
     path

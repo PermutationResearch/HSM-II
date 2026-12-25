@@ -93,6 +93,7 @@ pub fn Talk.goal_restore(mut t: Talk, moved: bool) needs { std.sys.Fs } fails { 
     t.goal_begins(g.budget)
     t.goal_carried = g.used
     t.goal_paused = g.paused || !moved || !t.goal_refusal().is_empty()
+    t.goal_moved = moved
     t.goal_keep()?
 }
 
@@ -150,6 +151,7 @@ pub fn Talk.goal_words(mut t: Talk, rest: str, mut v: View) -> Option<str> needs
             if t.goal_spent() { fail Failed { why: "the goal's budget is spent; give it more with /goal budget N" } }
         }
         t.goal_paused = rest == "pause"
+        t.goal_moved = false
         t.goal_changed(v)?
         if t.goal_paused { v.say("${DIM}goal paused; /goal resume goes on with it$OFF\n")?; return .None }
         t.broke = false
@@ -203,6 +205,25 @@ pub fn goal_json(state: std.json.Value) -> str {
     if goal.is_empty() { "null" } else { goal_object(goal, dig(state, ["goalPaused"]).as_bool() ?? false, number_at(state, "goalBudget"), number_at(state, "goalUsed")) }
 }
 
-priv fn goal_object(objective: str, paused: bool, budget: u64, used: u64) -> str {
+pub fn goal_object(objective: str, paused: bool, budget: u64, used: u64) -> str {
     "{\"objective\":${std.json.encode(objective)},\"status\":\"${if paused { "paused" } else { "active" }}\"${if budget > 0 { ",\"tokenBudget\":$budget" } else { "" }},\"tokensUsed\":$used}"
+}
+
+/// The two fields the protocols give a goal in: it, and the state of goal mode.
+/// omp's manual names the state but not its shape.
+pub fn goal_answer(goal: str) -> str {
+    let state: str = if goal == "null" { "null" } else { "{\"enabled\":${goal.contains("\"status\":\"active\"")},\"goal\":$goal}" }
+    "\"goal\":$goal,\"state\":$state"
+}
+
+/// `goal.continuation_modes`: whether a goal goes on by itself in `mode`.
+pub fn Talk.goal_goes(t: Talk, mode: str) -> bool {
+    let modes: Vec<str> = match t.set.value("goal", "continuation_modes") { .Some(_) => t.set.list("goal", "continuation_modes"), .None => ["interactive"] }
+    modes.contains(mode)
+}
+
+/// A chat gone to with an active goal takes it up at once, as omp does.
+pub fn Talk.goal_moved_on(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    if !t.goal_moved || t.goal_paused || !t.goal_goes("interactive") { return }
+    let _ = t.goal_words("resume", mut v)?
 }
