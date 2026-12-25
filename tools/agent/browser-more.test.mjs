@@ -694,7 +694,8 @@ test("a script takes omp's positional forms, and its listener changes, refuses a
     });
     const away = await page.evaluate(() => fetch('/away').then(() => 'went', (e) => e.name));
     await page.setRequestInterception(false);
-    return { got, away, seen: seen.filter((s) => !s.endsWith('.ico')), after: await page.evaluate(async () => (await fetch('/refused')).status) };`;
+    const after = await page.evaluate(async () => (await fetch('/refused')).status);
+    return { got, away, seen: seen.filter((s) => !s.endsWith('.ico')), after };`;
   const said = await ok({ action: "run", script: held });
   assert.deepEqual(JSON.parse(said), {
     got: ["200 POST yes né", "TypeError", "201 made up é", "200 GET - "],
