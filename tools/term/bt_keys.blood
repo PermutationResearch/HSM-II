@@ -168,21 +168,22 @@ priv fn bt_preset_keys(name: str) -> Vec<BtKeybind> {
     out
 }
 
-/// Tern's shortcuts in place of ours: an action Tern has a key for loses the
-/// ones it had.
+/// Tern's shortcuts over ours. A key Tern uses does what it does there; ours
+/// that Tern has no use for stay. Tern's come first, so they are the ones shown.
 priv fn bt_tern_keymap(platform: ui.terminal.HostPlatform) -> BtKeymap {
     let tern: Vec<BtKeybind> = Vec.new<BtKeybind>()
+    let chords: Vec<BtChord> = Vec.new<BtChord>()
     for (mac, other, action) in BT_TERN_KEYS {
-        tern.push(BtKeybind { chord: (if platform is ui.terminal.HostPlatform.MacOs { mac } else { other }).clone(), action: action.clone() })
+        let chord: str = (if platform is ui.terminal.HostPlatform.MacOs { mac } else { other }).clone()
+        if km_parse_chord(chord, platform) is .Some(c) { chords.push(c) }
+        tern.push(BtKeybind { chord, action: action.clone() })
     }
     let km: BtKeymap = km_default(platform)
-    let texts: Vec<str> = Vec.new<str>()
-    let actions: Vec<BtAction> = Vec.new<BtAction>()
-    for k in tern { if km_parse_action(k.action, mut texts) is .Some(a) { actions.push(a) } }
-    let kept: Vec<BtBinding> = Vec.new<BtBinding>()
-    for b in km.bindings { if !actions.contains(b.action) { kept.push(b.clone()) } }
-    km.bindings = move kept
     km_apply(mut km, platform, tern.view_of())
+    let shown: Vec<BtBinding> = Vec.new<BtBinding>()
+    for b in km.bindings { if chords.contains(b.chord) { shown.push(b.clone()) } }
+    for b in km.bindings { if !chords.contains(b.chord) { shown.push(b.clone()) } }
+    km.bindings = move shown
     km
 }
 

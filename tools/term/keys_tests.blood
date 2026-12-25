@@ -35,6 +35,8 @@ test "a new user gets Tern's keys, and keys of one's own stay" {
     assert km_match_event(new, bt_press(1u32, 107i32), mac) == .Some(BtAction.OpenPalette)
     assert km_match_event(new, bt_press(1u32 | 2u32, 107i32), mac) == .Some(BtAction.ClearScrollback)
     assert km_match_event(new, bt_press(1u32 | 8u32, 98i32), mac) == .Some(BtAction.TypeTogether)
+    // A key of ours that Tern has no use for stays: cmd++ makes the text larger.
+    assert km_match_event(new, bt_press(1u32, 43i32), mac) == .Some(BtAction.FontIncrease)
     let new_pc = bt_keymap_for(other, BtConfig {})
     assert km_match_event(new_pc, bt_press(1u32 | 2u32, ui.engine.HOST_KEY_ENTER), other) == .Some(BtAction.SplitRight)
     for kept in [BtConfig { key_preset: "ghostty" }, BtConfig { keys: [BtKeybind { chord: "cmd+y", action: "new_tab" }] }] {
