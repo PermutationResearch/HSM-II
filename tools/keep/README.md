@@ -36,8 +36,12 @@ The two talk over a Unix socket in `~/.local/state/keep` (or `HSM_KEEP_DIR`),
 which only its owner may enter. An idle program costs about 5 MB for its keeper
 and 3 MB for the window's side; after a lot of output the keeper holds about 10 MB.
 
-It does not survive a restart of the Mac. Pictures drawn in the terminal do not
-come back, and the lock that `bterm` shows at a password prompt does not appear.
+Programs do not survive a restart of the Mac, but their screen and last 3,000
+lines do, with the pictures on the screen: a keeper writes them to `NAME.lines` in its folder after output rests,
+and the next keeper of that name puts them back above the new program. A program
+that ends with exit code 0, or that `keep end` ends, takes the file with it.
+Pictures with a number (`i=`) come back to a window that attaches; iTerm2's
+`OSC 1337 File` pictures are turned into such ones. The lock that `bterm` shows at a password prompt does not appear.
 
     blood test && blood build -o keep && python3 -m unittest test_keep.py
 
@@ -49,7 +53,7 @@ A restart of the computer ends every program. One that should come back asks wit
 `keep again NAME` (from inside: `keep again $KEEP_NAME`), and `keep at-login on`
 writes a LaunchAgent that runs `keep resume` when you log in. The program starts
 again with no window, in the folder it was in, with the same words. What it had
-in memory and on screen is gone. `keep end NAME`, `keep again NAME --off`, or the
+in memory is gone. `keep end NAME`, `keep again NAME --off`, or the
 program ending with exit code 0 takes the wish back.
 
 ## From a web browser

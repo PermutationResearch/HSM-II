@@ -30,6 +30,8 @@ priv struct BtExtra {
     plans: Vec<BtSavedWindow> = [],
     /// Kept programs that a pane brought back may show.
     alive: Vec<BtKept> = [],
+    /// The name the next new program takes, so that it finds its old lines.
+    reuse: str = "",
     /// Where `bterm ctl` asks, and what tells a window that somebody does.
     door: i32 = -1i32,
     wake: Vec<ui.FdWake> = [],
@@ -204,6 +206,7 @@ priv fn bt_spawn_leaf(mut app: BtApp, win_id: u64, leaf: BtLeaf, mux: view BtMux
             break
         }
     }
+    if mine.is_empty() { app.extra.reuse = leaf.kept.clone() }
     // `bt_spawn_pane` shows the first program waiting, so only this pane's waits.
     let rest: Vec<BtKept> = std.mem.replace(mut app.to_show, mine)
     let metrics: ui.terminal.CellMetrics = bt_measure_metrics(app.wins[wi].sh, app.cfg, app.wins[wi].reg_face, app.is_headless)

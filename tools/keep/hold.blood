@@ -84,24 +84,36 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) needs { Keep, pty.PtySys
     }
     let screen = vt.Terminal.with_config(vt.Config { size: vt.GridSize { rows: size.rows.to_u64(), cols: size.cols.to_u64() }, scrollback: .Lines(LINES_KEPT) })
     let seen = Seen { cwd: std.sys.cwd() ?? "" }
+    let pictures = Pictures {}
+    if read_lines(name, mut screen, mut pictures) && guest >= 0i32 {
+        let _ = send(guest, OUTPUT, std.bytes.of_str(picture(mut screen, seen, pictures)).view_of())
+    }
+    // When the lines on disk last matched, while they do not.
+    let unwritten: Option<i64> = .None
     let typed: Vec<u8> = []
     let clip = Clip {}
     // Those who want to hear how it ends.
     let watchers: Vec<i32> = []
     let printed = std.sys.Clock.wall().ns
     let over = false
+    // Somebody asked for its end, so nothing of it is kept.
+    let finished = false
     let events: Vec<vt.Event> = []
     while !over {
         let master = p.wait_handle().as_raw_fd() ?? -1i32
         let fds: Vec<i32> = [master, door.borrow().raw_fd(), children]
         if guest >= 0i32 { fds.push(guest) }
         let wants: Vec<bool> = [!typed.is_empty(), false, false, false]
-        let came = wait(fds.view_of(), wants[0..fds.len()], -1i32)
+        let came = wait(fds.view_of(), wants[0..fds.len()], if unwritten is .None { -1i32 } else { REST_MS })
+        if unwritten is .Some(since) {
+            let quiet: bool = came[0] == 0i16 && std.sys.Clock.wall().ns - printed >= REST_MS.to_i64() * 1_000_000i64
+            if quiet || std.sys.Clock.wall().ns - since >= MOST_UNWRITTEN_NS { write_lines(name, mut screen, pictures); unwritten = .None }
+        }
         // The program printed.
-        if (came[0] & (std.os.POLLIN | std.os.POLLHUP | std.os.POLLERR)) != 0i16 { printed = std.sys.Clock.wall().ns; over = !pass_on(mut p, mut guest, mut screen, mut seen, mut events, mut typed, mut clip) }
+        if (came[0] & (std.os.POLLIN | std.os.POLLHUP | std.os.POLLERR)) != 0i16 { printed = std.sys.Clock.wall().ns; over = !pass_on(mut p, mut guest, mut screen, mut seen, mut events, mut typed, mut clip, mut pictures); if unwritten is .None { unwritten = .Some(printed) } }
         if !over && came[2] != 0i16 && hush(children) && p.try_wait() is .Some(_) {
             // What it left behind may hold the terminal open, so only what is there is read.
-            while wait([master], [false], 50i32)[0] != 0i16 && pass_on(mut p, mut guest, mut screen, mut seen, mut events, mut typed, mut clip) {}
+            while wait([master], [false], 50i32)[0] != 0i16 && pass_on(mut p, mut guest, mut screen, mut seen, mut events, mut typed, mut clip, mut pictures) {}
             over = true
         }
         if !over && !typed.is_empty() && (came[0] & std.os.POLLOUT) != 0i16 {
@@ -135,11 +147,14 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) needs { Keep, pty.PtySys
                 .Some(f) if f.kind == ATTACH => {
                     if guest >= 0i32 { let _ = send(guest, TAKEN, []); leave(guest) }
                     resize(p, mut screen, size_of(f.body.view_of()))
-                    let _ = send(who, OUTPUT, std.bytes.of_str(picture(mut screen, seen)).view_of())
+                    let _ = send(who, OUTPUT, std.bytes.of_str(picture(mut screen, seen, pictures)).view_of())
                     box = first
                     guest = who
                 },
                 .Some(f) if f.kind == FINISH => {
+                    drop_lines(name)
+                    unwritten = .None
+                    finished = true
                     let _ = try p.signal(.Hangup)
                     leave(who)
                     // A shell ends at once; what does not is ended below.
@@ -166,7 +181,7 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) needs { Keep, pty.PtySys
                 },
                 .Some(f) if f.kind == RECORD => {
                     let file: str = if f.body.len() > 0u64 && f.body[0] == 1u8 {
-                        clip_start(mut clip, name, picture(mut screen, seen), size)
+                        clip_start(mut clip, name, picture(mut screen, seen, pictures), size)
                     } else {
                         let was: str = clip.path.clone()
                         clip.path = ""
@@ -186,6 +201,7 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) needs { Keep, pty.PtySys
     // It ended well by itself, so nothing is left to start again. Ended by a signal,
     // as at a shutdown, it is still wanted.
     if code == 0u8 { forget(name) }
+    if code == 0u8 || finished { drop_lines(name) } else { write_lines(name, mut screen, pictures) }
 }
 
 priv fn seen_words(words: [str]) -> Vec<str> { let out: Vec<str> = []; for w in words { out.push(w.clone()) }; out }
@@ -207,7 +223,7 @@ priv fn resize(p: pty.Pty, mut screen: vt.Terminal, size: pty.WinSize) needs { p
 priv struct Seen { title: str = "", cwd: str = "", place: str = "", reports: Reports = Reports {} }
 
 /// Takes what the program printed to the window and to our own screen. False once there is no more.
-priv fn pass_on(mut p: pty.Pty, mut guest: i32, mut screen: vt.Terminal, mut seen: Seen, mut events: Vec<vt.Event>, mut typed: Vec<u8>, mut clip: Clip) -> bool needs { Keep, pty.PtySys } {
+priv fn pass_on(mut p: pty.Pty, mut guest: i32, mut screen: vt.Terminal, mut seen: Seen, mut events: Vec<vt.Event>, mut typed: Vec<u8>, mut clip: Clip, mut pictures: Pictures) -> bool needs { Keep, pty.PtySys } {
     // The system gives about 1 KB at a time, so all that is ready goes on together.
     let into = std.bytes.Bytes.with_capacity(MOST_AT_ONCE + 4096u64)
     let ended = false
@@ -218,9 +234,10 @@ priv fn pass_on(mut p: pty.Pty, mut guest: i32, mut screen: vt.Terminal, mut see
         break
     }
     if into.len() == 0u64 { return !ended }
-    if guest >= 0i32 && !send(guest, OUTPUT, into.view_of()) { leave(guest); guest = -1i32 }
-    screen.feed(into.view_of())
-    clip_printed(mut clip, into.view_of())
+    let shown: Vec<u8> = drawn(mut pictures, into.view_of())
+    if guest >= 0i32 && !send(guest, OUTPUT, shown.view_of()) { leave(guest); guest = -1i32 }
+    screen.feed(shown.view_of())
+    clip_printed(mut clip, shown.view_of())
     let news = read_reports(mut seen.reports, into.view_of())
     screen.drain_events(mut events)
     let alone: bool = guest < 0i32
@@ -247,11 +264,12 @@ priv fn folder(url: str) -> str {
 
 /// What to print in an empty window so that it looks and acts as if it had been
 /// there all along.
-priv fn picture(mut screen: vt.Terminal, seen: Seen) -> str {
+priv fn picture(mut screen: vt.Terminal, seen: Seen, pictures: Pictures) -> str {
     let out: str = ""
     let other: bool = screen.modes.screen is .Alternate
     screen.modes.screen = .Primary
     out.push(vt.format_terminal_vt(screen, LINES_KEPT))
+    if !other { out.push(redrawn(pictures, screen)) }
     if other {
         screen.modes.screen = .Alternate
         out.push("\u{1b}[?1049h")

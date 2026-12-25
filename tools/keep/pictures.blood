@@ -1,0 +1,184 @@
+/// Pictures a program draws. iTerm2's (OSC 1337 File) become the kitty ones the
+/// terminal shows, and every kitty picture with a number is remembered, so that
+/// a window that attaches later gets it again.
+namespace keep
+
+priv const ITERM: str = "\u{1b}]1337;File="
+priv const KITTY: str = "\u{1b}_G"
+/// The longest sequence waited for, and all that is remembered.
+priv const MOST_HELD: u64 = 25_165_824u64
+priv const MOST_KEPT: u64 = 33_554_432u64
+priv const CHUNK: u64 = 4096u64
+/// Numbers for iTerm2's pictures, away from the small ones programs choose.
+priv const FIRST_ID: u64 = 1_900_000_000u64
+
+priv struct Picture { id: u64, seq: Vec<u8> = [] }
+
+priv struct Pictures {
+    /// The start of a sequence whose end has not come yet.
+    held: Vec<u8> = [],
+    kept: Vec<Picture> = [],
+    made: u64 = 0u64,
+    /// The picture whose further parts are still coming.
+    open: u64 = 0u64,
+}
+
+priv fn starts_at(data: [u8], at: u64, mark: str) -> bool {
+    at + mark.len() <= data.len && std.bytes.eq(data[at..at + mark.len()], std.bytes.of_str(mark))
+}
+
+/// Whether what is left of `data` could still grow into `mark`.
+priv fn may_be(data: [u8], at: u64, mark: str) -> bool {
+    let left: u64 = data.len - at
+    left < mark.len() && std.bytes.eq(data[at..data.len], std.bytes.of_str(mark)[0..left])
+}
+
+/// Where the sequence that starts at `at` ends: its terminator and what follows.
+priv fn ending(data: [u8], at: u64, bell: bool) -> Option<(u64, u64)> {
+    for k in at..data.len {
+        if bell && data[k] == 7u8 { return .Some((k, k + 1u64)) }
+        if data[k] == 27u8 && k > at && k + 1u64 < data.len && data[k + 1u64] == 92u8 { return .Some((k, k + 2u64)) }
+    }
+    .None
+}
+
+/// The output as the terminal is to get it.
+priv fn drawn(mut p: Pictures, data: [u8]) -> Vec<u8> {
+    let all: Vec<u8> = std.mem.replace(mut p.held, Vec.new<u8>())
+    all.push_bytes(data)
+    let out: Vec<u8> = Vec.new<u8>()
+    let from: u64 = 0u64
+    let i: u64 = 0u64
+    while i < all.len() {
+        if all[i] != 27u8 { i += 1u64; continue }
+        let iterm: bool = starts_at(all.view_of(), i, ITERM)
+        let kitty: bool = starts_at(all.view_of(), i, KITTY)
+        if !iterm && !kitty {
+            if may_be(all.view_of(), i, ITERM) || may_be(all.view_of(), i, KITTY) { break }
+            i += 1u64
+            continue
+        }
+        let .Some((end, after)) = ending(all.view_of(), i + 2u64, iterm) else {
+            if all.len() - i < MOST_HELD { break }
+            i += 2u64
+            continue
+        }
+        if iterm {
+            out.push_bytes(all[from..i])
+            let made: Vec<u8> = from_iterm(mut p, all[i + ITERM.len()..end])
+            out.push_bytes(made.view_of())
+            from = after
+        } else {
+            remember(mut p, all[i..after])
+        }
+        i = after
+    }
+    out.push_bytes(all[from..i])
+    p.held.push_bytes(all[i..all.len()])
+    out
+}
+
+/// `File=name=…;inline=1;width=N:BASE64` as kitty's sequences; nothing for what
+/// is not to be shown or cannot be read.
+priv fn from_iterm(mut p: Pictures, body: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new<u8>()
+    let .Some(colon) = std.bytes.find_byte_opt(body, 58u8) else { return out }
+    let shown: bool = false
+    let cols: u64 = 0u64
+    let rows: u64 = 0u64
+    for word in std.text.split(std.text.from_utf8_lossy(body[0..colon]), ";") {
+        let pair = std.text.splitn(word, "=", 2u64)
+        if pair.len() < 2u64 { continue }
+        match pair[0u64] {
+            "inline" => shown = pair[1u64] == "1",
+            // Only whole cells; pixels and percentages keep the picture's own size.
+            "width" => cols = std.num.parse_u64(pair[1u64]) ?? 0u64,
+            "height" => rows = std.num.parse_u64(pair[1u64]) ?? 0u64,
+            _ => {},
+        }
+    }
+    if !shown { return out }
+    let data: Vec<u8> = std.enc.base64_decode_vec(body[colon + 1u64..body.len], .Standard) ?? return out
+    let what: str = "f=100"
+    let load: str = std.text.from_utf8_lossy(body[colon + 1u64..body.len])
+    if !std.enc.hex_str(data[0..std.num.min(data.len(), 4u64)]).starts_with("89504e47") {
+        // Kitty takes PNG or plain pixels, so the others are decoded.
+        let got = try image.decode(data.view_of(), image.Caps.default())
+        let .Ok(pic) = got else { return out }
+        what = "f=32,s=${pic.w},v=${pic.h}"
+        load = std.enc.base64_str(pic.pixels.view_of(), .Standard)
+    }
+    p.made += 1u64
+    let size: str = "${if cols > 0u64 { ",c=$cols" } else { "" }}${if rows > 0u64 { ",r=$rows" } else { "" }}"
+    let at: u64 = 0u64
+    while at < load.len() {
+        let to: u64 = std.num.min(at + CHUNK, load.len())
+        let first: str = if at == 0u64 { "a=T,$what,i=${FIRST_ID + p.made},q=2$size," } else { "q=2," }
+        let part: str = "\u{1b}_G${first}m=${if to < load.len() { 1u64 } else { 0u64 }};${load[at..to]}\u{1b}\\"
+        remember(mut p, std.bytes.of_str(part))
+        out.push_bytes(std.bytes.of_str(part))
+        at = to
+    }
+    out
+}
+
+/// The value of `key` among a kitty sequence's `a=T,i=3`.
+priv fn keyed(control: str, key: str) -> Option<str> {
+    for word in std.text.split(control, ",") {
+        let pair = std.text.splitn(word, "=", 2u64)
+        if pair.len() == 2u64 && pair[0u64] == key { return .Some(pair[1u64].clone()) }
+    }
+    .None
+}
+
+priv fn forget_picture(mut p: Pictures, id: u64) {
+    let i: u64 = 0u64
+    while i < p.kept.len() { if p.kept[i].id == id { let _ = p.kept.try_remove(i) } else { i += 1u64 } }
+}
+
+/// Keeps a picture's data, whole or in its parts, and drops what is deleted.
+priv fn remember(mut p: Pictures, seq: [u8]) {
+    let to: u64 = 3u64
+    while to < seq.len && seq[to] != 59u8 && seq[to] != 27u8 { to += 1u64 }
+    let control: str = std.text.from_utf8_lossy(seq[3u64..to])
+    let action: str = keyed(control, "a") ?? "t"
+    let id: u64 = std.num.parse_u64(keyed(control, "i") ?? "") ?? 0u64
+    let more: bool = keyed(control, "m") == .Some("1")
+    if action == "d" {
+        if id == 0u64 { p.kept = Vec.new<Picture>() } else { forget_picture(mut p, id) }
+        return
+    }
+    if id > 0u64 && (action == "t" || action == "T") {
+        forget_picture(mut p, id)
+        p.kept.push(Picture { id })
+        p.open = if more { id } else { 0u64 }
+    } else if p.open == 0u64 || keyed(control, "m") is .None { return }
+    let goes: u64 = if id > 0u64 { id } else { p.open }
+    if !more { p.open = 0u64 }
+    for i in 0u64..p.kept.len() { if p.kept[i].id == goes { p.kept[i].seq.push_bytes(seq) } }
+    let held: u64 = 0u64
+    for k in p.kept { held += k.seq.len() }
+    while held > MOST_KEPT && !p.kept.is_empty() {
+        held -= p.kept[0u64].seq.len()
+        let _ = p.kept.try_remove(0u64)
+    }
+}
+
+/// What draws the pictures of the screen again, to follow its text.
+priv fn redrawn(p: Pictures, screen: vt.Terminal) -> str {
+    let out: str = ""
+    let placed: Vec<vt.KittyPlacement> = screen.kitty_placements_sorted(false)
+    for at in placed {
+        let .Absolute { row_id, col, .. } = at.anchor else { continue }
+        let row: Option<u64> = .None
+        for r in 0u64..screen.size().rows { if screen.row_id(r) == row_id { row = .Some(r) } }
+        let .Some(row) = row else { continue }
+        for k in p.kept {
+            if k.id != at.image_id.to_u64() { continue }
+            out.push(std.text.from_utf8_lossy(k.seq.view_of()).replace("a=T,", "a=t,"))
+            let size: str = "${if at.req_cols > 0u32 { ",c=${at.req_cols}" } else { "" }}${if at.req_rows > 0u32 { ",r=${at.req_rows}" } else { "" }}"
+            out.push("\u{1b}7\u{1b}[${row + 1u64};${col + 1u32}H\u{1b}_Ga=p,i=${k.id},p=${at.placement_id}$size,C=1,q=2\u{1b}\\\u{1b}8")
+        }
+    }
+    out
+}

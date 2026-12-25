@@ -119,6 +119,7 @@ pub fn finish(name: str) -> bool needs { Visit } {
     let path = try socket_of(name)
     let .Ok(at) = path else { return false }
     forget(name)
+    drop_lines(name)
     match call(at) {
         .Ok(fd) => {
             let went = send(fd, FINISH, [])

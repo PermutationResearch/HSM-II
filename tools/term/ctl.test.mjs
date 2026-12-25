@@ -212,6 +212,42 @@ test(
   },
 );
 
+test("after the keepers are killed the panes show their old lines", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  await run(m, "1.1", "echo kept-$((40 + 2))", "kept-42");
+  const name = m.pane("1.1").kept;
+  const lines = path.join(m.env.HSM_KEEP_DIR, `${name}.lines`);
+  await until(() => existsSync(lines) && readFileSync(lines, "utf8").includes("kept-42"), "a copy");
+  await m.stop();
+  // As a restart of the computer does: nothing gets to tidy up.
+  const pids = execFileSync("lsof", ["-t", path.join(m.env.HSM_KEEP_DIR, `${name}.sock`)], {
+    encoding: "utf8",
+  });
+  for (const pid of pids.split("\n").filter(Boolean)) process.kill(Number(pid), "SIGKILL");
+  await m.start();
+  const [pane] = m.panes();
+  assert.equal(pane.kept, name);
+  await until(
+    () => /kept-42[^]*from before the restart/.test(m.ok("text", `${pane.window}.${pane.pane}`)),
+    "the old lines",
+  );
+});
+
+test("a picture that iTerm2's imgcat prints is shown", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  const png =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgGAWjYBQAAAQAAAGbcwxZAAAAAElFTkSuQmCC";
+  await run(
+    m,
+    "1.1",
+    `printf '\\033]1337;File=inline=1;width=2:%s\\007\\nshown\\n' ${png}`,
+    "shown",
+  );
+  await until(() => m.ok("images", "1.1") === "1 1", "the picture");
+});
+
 test("a closed tab is reopened as it was laid out", { skip }, async (t) => {
   const m = machine(t);
   await m.start();
@@ -2098,7 +2134,12 @@ test(
     // What an input method commits.
     await run(m, "1.1", "cat", "cat");
     m.ok("focus", "1.1");
+    // The preview while composing: drawn at the cursor, not sent to the program.
+    m.ok("compose", "かん");
+    assert.equal(m.ok("composing", "1.1"), "かん");
+    assert.doesNotMatch(m.ok("text", "1.1"), /かん/);
     m.ok("write", "né 漢字");
+    assert.equal(m.ok("composing", "1.1"), "");
     await shows(m, "1.1", "né 漢字");
   },
 );
@@ -2310,5 +2351,4 @@ test("each command in view is a block with its end and its time", { skip }, asyn
     }, said);
   await clicked(20, "Output copied");
   await clicked(41, "Command copied");
-
 });

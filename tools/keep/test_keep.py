@@ -174,10 +174,57 @@ class Keep(unittest.TestCase):
             os.kill(int(pid), signal.SIGKILL)
         self.assertEqual(w.code(), 1)
         self.assertEqual(self.list(), [])
-        self.assertEqual(os.listdir(self.home), [])
+        self.assertEqual([f for f in os.listdir(self.home) if not f.endswith(".lines")], [])
         # The name can be used again.
         w = Window(self.home, "a", "/bin/sh", "-c", "echo again; sleep 60")
         w.until("again")
+        w.shut()
+
+    def killed(self, name):
+        found = subprocess.run(["lsof", "-t", self.home + "/" + name + ".sock"], capture_output=True, text=True).stdout.split()
+        for pid in found:
+            os.kill(int(pid), signal.SIGKILL)
+
+    def test_the_lines_come_back_when_the_keeper_is_gone(self):
+        w = Window(self.home, "a", "/bin/sh", "-c", "echo remembered; sleep 60")
+        w.until("remembered")
+        self.wait_for(lambda: os.path.exists(self.home + "/a.lines"))
+        self.assertEqual(os.stat(self.home + "/a.lines").st_mode & 0o077 and os.stat(self.home).st_mode & 0o077, 0)
+        self.killed("a")
+        w.code()
+        w = Window(self.home, "a", "/bin/sh", "-c", "echo fresh; sleep 60")
+        got = w.until("fresh")
+        self.assertIn(b"remembered", got)
+        self.assertIn(b"from before the restart", got)
+        w.shut()
+        # Ended for good, it leaves nothing.
+        self.keep("end", "a")
+        self.wait_for(lambda: not os.path.exists(self.home + "/a.lines"))
+
+    def test_pictures_are_shown_again_and_iterm2_ones_are_understood(self):
+        png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgGAWjYBQAAAQAAAGbcwxZAAAAAElFTkSuQmCC"
+        say = "printf '\\033]1337;File=inline=1;width=2:%s\\007ready\\n' " + png + "; sleep 60"
+        w = Window(self.home, "a", "/bin/sh", "-c", say)
+        got = w.until("ready")
+        self.assertIn(b"\x1b_Ga=T,f=100,i=1900000001,q=2,c=2,m=0;", got)
+        self.assertNotIn(b"1337", got)
+        w.shut()
+        self.wait_for(lambda: [a["attached"] for a in self.list()] == [False])
+        w = Window(self.home, "a")
+        got = w.until("i=1900000001,p=")
+        self.assertIn(b"\x1b_Ga=t,f=100,i=1900000001", got)
+        w.shut()
+
+    def test_a_picture_on_screen_comes_back_when_the_keeper_is_gone(self):
+        say = "printf '\\033_Ga=T,f=32,s=1,v=1,i=7;/wAA/w==\\033\\\\'; echo drawn; sleep 60"
+        w = Window(self.home, "a", "/bin/sh", "-c", say)
+        w.until("drawn")
+        self.wait_for(lambda: os.path.exists(self.home + "/a.lines") and b"a=p,i=7," in open(self.home + "/a.lines", "rb").read())
+        self.killed("a")
+        w.code()
+        w = Window(self.home, "a", "/bin/sh", "-c", "echo fresh; sleep 60")
+        got = w.until("fresh")
+        self.assertIn(b"\x1b_Ga=t,f=32,s=1,v=1,i=7;/wAA/w==", got)
         w.shut()
 
     def test_only_a_window_starts_the_program(self):
