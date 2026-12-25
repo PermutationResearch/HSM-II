@@ -85,7 +85,7 @@ priv fn with_fallbacks(word: str) -> Vec<str> needs { Machine } {
         if usual.is_empty() { role.clone() } else { usual }
     }
     let whole = match (try choose(first, "")) { .Ok(c) => "${c.place.name}/${c.model}", .Err(_) => first.clone() }
-    let next = stand_ins(chains, first, whole)
+    let next = stand_ins(chains, first, whole, [])
     let provider = whole[0..std.text.find(whole, "/") ?? 0].clone()
     let keyed = !(dig(chains, [first.clone()]) is .Null) || !(dig(chains, [whole.clone()]) is .Null) || !(dig(chains, ["$provider/*"]) is .Null)
     if !keyed {

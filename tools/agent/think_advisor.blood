@@ -177,7 +177,7 @@ priv fn Advice.review(mut a: Advice, m: Mind, root: str, messages: [str], ends: 
     a.seen = messages.len()
     let text = talk_as_text(messages[start..messages.len()])
     let already = if a.told.is_empty() { "" } else { "\n\nYou said before: ${std.text.join([t.0.clone() for t in a.told], "; ")}" }
-    let ask = AdvisorAsk { model: how.model.clone(), tier: how.tier.clone(), evict: how.evict, question: "$text$already" }
+    let ask = AdvisorAsk { model: kept_home(root, "", m.model, how.model), tier: how.tier.clone(), evict: how.evict, question: "$text$already" }
     // Only a chat that is kept has somewhere to leave the reviews.
     let beside = how.backlog != "strict" && (std.sys.Fs.exists(std.path.join(m.desk, "chat.json")) ?? false)
     let notes: Vec<Advised> = []

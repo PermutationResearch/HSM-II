@@ -83,14 +83,23 @@ pub fn Shop.own_tool(s: Shop, name: str, input: str) -> Option<str> needs { Mach
 /// Rules that are said only when they are broken: a pattern in what the model
 /// writes, and the words it then gets. Theirs and the project's.
 @derive(std.Json)
-pub struct Watch { pub when: str, pub say: str, pub name: str = "" }
+/// `when` is a pattern; a rule with a `question` instead is judged, and its
+/// `when` is that question after a `?`, which no pattern begins with.
+pub struct Watch { pub when: str = "", pub say: str, pub name: str = "", pub question: str = "" }
 
 pub fn watches(root: str) -> Vec<Watch> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<Watch> = []
     if !run_allows(root, "rules", "enabled") { return out }
     let all = plugged("watch", root)
     all.push(dig(std.json.Value.parse(file_text(std.path.join(root, ".agent/config.json")) ?? "{}") ?? std.json.Value.Null, ["watch"]))
-    for group in all { for w in parts_of(group) { out.push(std.json.decode<Watch>(w.encode()) ?? continue) } }
+    for group in all {
+        for w in parts_of(group) {
+            let got = std.json.decode<Watch>(w.encode()) ?? continue
+            if got.when.is_empty() { got.when = "?${got.question}" }
+            out.push(got)
+        }
+    }
+    if knob_on(root, "ttsr", "builtin_rules", false) { for w in shipped_rules() { out.push(w.clone()) } }
     for w in pack_watches(root) { out.push(Watch { when: w.when.clone(), say: w.say.clone() }) }
     out
 }

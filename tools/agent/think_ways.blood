@@ -75,6 +75,7 @@ pub struct Compacting {
     pub retained: u64 = 64_000
     /// `snapcompact.*`: the grid of the pictures, and what else is drawn.
     pub shape: str = "auto"
+    pub font: str = ""
     pub pictured_results: bool = false
     pub pictured_prompt: str = "none"
     /// The maker's summary is asked for before it is needed.
@@ -110,6 +111,8 @@ pub struct Sampled {
     pub alone: bool = false
     /// Ask for no summaries of the thoughts.
     pub omit: bool = false
+    /// `titles` or `updates` in place of the summaries of thoughts.
+    pub shown: str = ""
 }
 
 pub struct Ways {
@@ -182,6 +185,7 @@ priv fn compacting(s: Settings) -> Compacting {
         handoff_seconds: count_of(s, "compaction", "handoff_timeout_seconds", c.handoff_seconds), streamed: flag(s, "compaction", "remote_streaming_v2_enabled", c.streamed), retained: count_of(s, "compaction", "v2_retained_message_budget", c.retained),
         ahead: flag(s, "compaction", "async_enabled", c.ahead), auto_continue: flag(s, "compaction", "auto_continue", c.auto_continue),
         shape: match s.value("snapcompact", "shape") { .Some(v) => v.as_str() ?? "auto", .None => "auto" },
+        font: s.word("", "snapcompact", "font", ""),
         pictured_results: flag(s, "snapcompact", "tool_results", false),
         pictured_prompt: match s.value("snapcompact", "system_prompt") { .Some(v) => v.as_str() ?? "none", .None => "none" },
     }
@@ -193,7 +197,7 @@ priv fn asking(s: Settings) -> Sampled {
         temperature: s.number(-1.0, "sampling", "temperature", a.temperature), top_p: s.number(-1.0, "sampling", "top_p", a.top_p), top_k: s.number(-1.0, "sampling", "top_k", a.top_k), min_p: s.number(-1.0, "sampling", "min_p", a.min_p),
         presence: s.number(-1.0, "sampling", "presence_penalty", a.presence), repetition: s.number(-1.0, "sampling", "repetition_penalty", a.repetition),
         verbosity: s.word("", "sampling", "text_verbosity", ""), tier_openai: s.word("", "tier", "openai", "none"), tier_anthropic: s.word("", "tier", "anthropic", "none"), tier_google: s.word("", "tier", "google", "none"),
-        budgets: object(s, "chat", "thinking_budgets"), route: s.word("", "sampling", "openrouter_variant", ""), fireworks: s.word("", "providers", "fireworksTier", ""), keep: if start_keeps_alive(s) { "long" } else { s.word("", "providers", "cacheRetention", "") }, alone: !((s.part("providers", "anthropic.serverSideFallback") ?? std.json.Value.Null).as_bool() ?? true), omit: flag(s, "chat", "omit_thinking", false),
+        budgets: object(s, "chat", "thinking_budgets"), route: s.word("", "sampling", "openrouter_variant", ""), fireworks: s.word("", "providers", "fireworksTier", ""), keep: if start_keeps_alive(s) { "long" } else { s.word("", "providers", "cacheRetention", "") }, alone: !((s.part("providers", "anthropic.serverSideFallback") ?? std.json.Value.Null).as_bool() ?? true), omit: flag(s, "chat", "omit_thinking", false), shown: if flag(s, "chat", "thinking_titles", false) { "titles" } else if flag(s, "chat", "thinking_progress_updates", false) { "updates" } else { "" },
     }
 }
 

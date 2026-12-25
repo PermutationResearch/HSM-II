@@ -173,7 +173,9 @@ priv fn claude_body(c: Choice, messages: [str], tools: str, live: bool) -> str {
     if c.cache != "none" { out.push("\"cache_control\":{\"type\":\"ephemeral\"${if c.cache == "long" { ",\"ttl\":\"1h\"" } else { "" }}}") }
     if !system.is_empty() { out.push("\"system\":${std.json.encode(system)}") }
     if !tools.is_empty() { out.push("\"tools\":[${offers_as(tools, .Claude, live && !c.place.plain)}]") }
-    if !old_claude(c.model) {
+    if c.think == "none" && !old_claude(c.model) {
+        out.push("\"thinking\":{\"type\":\"disabled\"}")
+    } else if !old_claude(c.model) {
         // A summed-up beginning leaves later thoughts without their ground.
         let binding = if c.place.plain { "" } else { ",\"block_binding\":{\"prefix_mismatch_behavior\":\"drop_block\"}" }
         out.push("\"thinking\":{\"type\":\"adaptive\",\"display\":\"summarized\"$binding}")

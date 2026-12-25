@@ -165,6 +165,27 @@ Parts of `config.json`, with what is done when they are unset.
 | `chat`                          | `personality`, `model_in_prompt`, `workspace_tree`, `skillful`, `thinking_budgets`, `omit_thinking`; thoughts are shown unless `hide_thinking`        |
 | `todo`, `plan`, `goal`, `ttsr`  | `enabled: false` turns each off; `plan.default_on_startup` begins in plan mode                                                                        |
 
+- `chat.think: auto` (or a model ending `:auto`) has a small model choose the
+  effort of each question, up to `providers.auto_thinking_max_effort` (`xhigh`).
+- `chat.thinking_titles`, `thinking_progress_updates` ask Claude for them;
+  `prose_only_thinking` leaves code blocks out of shown thoughts and
+  `expand_thinking: false` folds them on the full screen; `external_thinking`
+  turns the server's reasoning off and gives the model a scratchpad tool.
+- `chat.follow_up_mode: all` asks what was typed during an answer as one;
+  `interrupt_mode: immediate` leaves the calls not yet begun when a message
+  arrives; `steering_target: aside` has a side question turn it into a steer.
+- `chat.system_prompt_templates`, `inline_tool_descriptors` (`off`, `on`,
+  `auto` for Gemini).
+- `/loop [N] [--while 'CMD' | --until 'CMD'] QUESTION` goes on as the command
+  says (`loop.condition_timeout_ms`, 30 s). `goal.status_in_footer` and
+  `goal.continuation_modes` (`interactive`, `rpc`).
+- `retry.fallback_chains` keys are a model, `provider/model`, a role name of
+  `models`, `provider/*` or `default`.
+- `features.unexpected_stop_detection`: `on` goes on after an empty answer;
+  `smart` also asks the small model whether an answer in words stopped short.
+- `ttsr.judge` and `ttsr.builtin_rules` add rules a small model judges and rules
+  of our own. `models.offline` and `models.no_judge` keep side work at home.
+
 ### Where the defaults differ from omp's
 
 Summing up does not draw pictures (`snapcompact`) unless `method_order` names it
@@ -228,15 +249,15 @@ can use them.
 
 ### Summing up (`compaction`)
 
-| Key                               | What it does                                                                                                                                                    |
-| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `method_order`                    | A method that fails or is refused leaves the talk whole, and the next one tries. `/context` names what made the last summary                                    |
-| `remote_streaming_v2_enabled`     | OpenAI is first asked in the stream, keeping what was asked up to `v2_retained_message_budget` (on)                                                             |
-| `handoff_timeout_seconds`         | How long `handoff` may take (0: no limit)                                                                                                                       |
-| `async_enabled`                   | The maker's summary is asked for at 80% of the threshold, and may go unused; a paid request (off)                                                               |
-| `auto_continue`                   | After an answer that outgrew the room, sums up and tells the model to go on; paid requests (off)                                                                |
-| `experimental_context_management` | No summary: a new window keeps the notes, the latest request and the last steps; `new_context` asks for one, and `history://current/full` has all that was said |
-| `method_order: snapcompact`       | No model is asked: the older talk is drawn onto pictures (ASCII only). `/compact snapcompact`; `snapcompact.shape`, `tool_results`, `system_prompt`             |
+| Key                               | What it does                                                                                                                                                                                                 |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `method_order`                    | A method that fails or is refused leaves the talk whole, and the next one tries. `/context` names what made the last summary                                                                                 |
+| `remote_streaming_v2_enabled`     | OpenAI is first asked in the stream, keeping what was asked up to `v2_retained_message_budget` (on)                                                                                                          |
+| `handoff_timeout_seconds`         | How long `handoff` may take (0: no limit)                                                                                                                                                                    |
+| `async_enabled`                   | The maker's summary is asked for at 80% of the threshold, and may go unused; a paid request (off)                                                                                                            |
+| `auto_continue`                   | After an answer that outgrew the room, sums up and tells the model to go on; paid requests (off)                                                                                                             |
+| `experimental_context_management` | No summary: a new window keeps the notes, the latest request and the last steps; `new_context` asks for one, and `history://current/full` has all that was said                                              |
+| `method_order: snapcompact`       | No model is asked: the older talk is drawn onto pictures (ASCII; other letters need `snapcompact.font`, a Unifont `.hex` file). `/compact snapcompact`; `snapcompact.shape`, `tool_results`, `system_prompt` |
 
 What the model or the maker takes to sum up counts in the chat's cost and
 against `--budget`. `retry.first_event_seconds` also bounds the maker's summary,
@@ -718,6 +739,8 @@ is kept. Known secrets are taken out first, but not every secret can be known.
 - `/memory find WORDS`, `stats`, `diagnose`, `queue`, `sync` and `clear` work with all
   kinds; `/memory models` lists Hindsight's mental models.
 - `memory://ID` and `memory://root/MEMORY.md` can be read like files.
+- `bank.llm_mode: none` asks no model about what a bank keeps; `bank.debug`
+  writes every embedding failure to `bank.log`.
 
 ### Help with writing
 

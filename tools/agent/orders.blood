@@ -290,17 +290,30 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             if rest.is_empty() || rest == "off" { v.say("$DIM${if t.goal.is_empty() { "no goal" } else { "goal dropped: ${plain(t.goal)}" }}$OFF\n")?; t.goal = ""; t.ext_goal()?; return .Stay }
             let at = std.text.find(rest, " -- ") ?? rest.len()
             t.goal = std.text.trim(rest[0..at])
+            t.goal_from = t.tokens().0 + t.tokens().1
             t.proof = if at < rest.len() { std.text.trim(rest[at + 4..rest.len()]) } else { "" }
             t.ext_goal()?
             t.turn("Work until this is reached, without asking: ${t.goal}\n\nWhen it is, and you have checked it, end with the words GOAL REACHED.${if t.proof.is_empty() { "" } else { " Then this must succeed: ${t.proof}" }}", mut v)?
             t.follow(mut v)?
         },
         "/loop" => {
-            let at = std.text.find(rest, " ") ?? rest.len()
-            let n = std.num.parse_u64(rest[0..at]) ?? 0
-            if n == 0 || n > 1_000 || at == rest.len() { fail Failed { why: "it is /loop NUMBER QUESTION" } }
-            t.again_ask = std.text.trim(rest[at..rest.len()])
-            t.rounds = n
+            let usage = "it is /loop [NUMBER] [--while 'COMMAND' | --until 'COMMAND'] QUESTION"
+            let left: str = rest.clone()
+            let at = std.text.find(left, " ") ?? left.len()
+            let n: u64 = std.num.parse_u64(left[0..at]) ?? 0
+            if n > 0 { left = std.text.trim(left[at..left.len()]) }
+            t.loop_check = ""
+            t.loop_until = left.starts_with("--until ")
+            if t.loop_until || left.starts_with("--while ") {
+                left = std.text.trim(left[8..left.len()])
+                if left.len() < 3 || left.byte(0) != 39 && left.byte(0) != 34 { fail Failed { why: usage.clone() } }
+                let close = place(left, left[0..1].clone(), 1) ?? fail Failed { why: usage.clone() }
+                t.loop_check = left[1..close].clone()
+                left = std.text.trim(left[close + 1..left.len()])
+            }
+            if left.is_empty() || n > 1_000 || n == 0 && t.loop_check.is_empty() { fail Failed { why: usage } }
+            t.again_ask = left
+            t.rounds = if n == 0 { 1_000 } else { n }
             t.looped = 0
             t.every = 0
             t.broke = false

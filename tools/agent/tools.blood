@@ -92,6 +92,7 @@ priv fn Shop.perform(s: Shop, name: str, input: str, mut far: Outside) -> str ne
             s.index(["search", "--json", "--limit", "${std.num.clamp(a.limit, 1, 50)}", "--", a.query])?
         },
         "code_grep" => s.grep(input)?,
+        "scratchpad" => "noted",
         "papercut" => {
             let a = given<Papercut>(name, input)?
             note_papercut(s.root, a)?

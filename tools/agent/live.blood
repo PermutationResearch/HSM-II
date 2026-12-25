@@ -56,7 +56,8 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     let me = m.clone()
     // A model that stood in earlier may still do so.
     if me.fallen() is .Some(other) { me.model = other }
-    me.others = me.chain_of(m.others)?
+    let chain = me.chain_of(m.others)?
+    me.others = [x.clone() for x in chain if kept_home(s.root, "", me.model, x) == x]
     let pruned_from: u64 = 0
     s.drop_launched()
     if s.may_launch_early() { me.early = .Some(s.clone()) }
@@ -79,7 +80,11 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     // Written with the first answer, so that what is kept can always be sent.
     let unsaved = "$asked\n"
     let tracing = intent_on(s.root)
-    let tools: str = intent_offered(tracing, "${s.functions(far)}${context_offer(s)}")
+    // `chat.external_thinking`: the model thinks into a pad of its own, not
+    // shown, and its reasoning is off.
+    let pad = knob_on(s.root, "chat", "external_thinking", false)
+    if pad { me.think = "none" }
+    let tools: str = intent_offered(tracing, "${s.functions(far)}${context_offer(s)}${if pad { SCRATCHPAD } else { "" }}")
     let turning = Turning {}
     let reminded = false
     let nudged = false
@@ -88,6 +93,8 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     let rounds = Rounds {}
     let advice = Advice { seen: messages.len() - 1 }
     let circled: u64 = 0
+    let sides: Vec<str> = []
+    let aside_typed = knob_word(s.root, "chat", "steering_target", "steer") == "aside"
     let moved = false
     let gate = Prewalk {}
     let listed = Nudging {}
@@ -103,9 +110,10 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         if shorten(mut messages) && unsaved.is_empty() { me.save_talk(messages)? }
         v.tick()?
         me.probe(mut probe, messages)
-        if knob_on(s.root, "context", "apply_tool_changes_immediately", false) { tools = intent_offered(tracing, "${s.functions(far)}${context_offer(s)}") }
+        if knob_on(s.root, "context", "apply_tool_changes_immediately", false) { tools = intent_offered(tracing, "${s.functions(far)}${context_offer(s)}${if pad { SCRATCHPAD } else { "" }}") }
         let _ = ext_emit(m.desk, "turn_start", "{}")?
-        let (as_said, offered) = me.as_begun(mut messages, tools)
+        let (begun, whole) = me.as_begun(mut messages, tools)
+        let (as_said, offered) = me.inlined(mut begun, whole)
         let going = me.drawn_prompt(s.root, mut as_said)
         let got = if ext_hears(m.desk, "context") {
             let all: Vec<str> = [std.json.encode(x) for x in going]
@@ -204,7 +212,8 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         if !a.halted && !me.watch.is_empty() {
             let all = a.said.clone()
             for c in a.calls { all.push("\n${c.function.arguments}") }
-            if broken_rule(me.watch, all) is .Some(k) {
+            let found: Option<u64> = match broken_rule(me.watch, all) { .Some(k) => .Some(k), .None => me.judged_rule(s.root, all) }
+            if found is .Some(k) {
                 let w = me.watch[k].clone()
                 me.watch = [x.clone() for x in me.watch if x.when != w.when]
                 me.rule_fired(w.when)
@@ -232,7 +241,8 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         }
         // It ended with nothing to read: `features.unexpected_stop_detection`
         // has it go on, once.
-        if !a.halted && a.whole && a.calls.is_empty() && a.said.is_empty() && !nudged && one_of(["on", "smart"], settings(s.root, "")?.word("", "features", "unexpected_stop_detection", "off")) {
+        let stop_check = settings(s.root, "")?.word("", "features", "unexpected_stop_detection", "off")
+        if !a.halted && a.whole && a.calls.is_empty() && !nudged && (a.said.is_empty() && one_of(["on", "smart"], stop_check) || stop_check == "smart" && me.cut_short(s.root, a.said)) {
             nudged = true
             let pair = "{\"role\":\"assistant\",\"content\":\"[stopped]\"$thought${a.native}}\n{\"role\":\"user\",\"content\":\"[You ended without an answer that can be read. Go on, or say what you did.]\"}"
             append(kept, "$unsaved$pair\n")?
@@ -259,13 +269,17 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         let named: Vec<str> = []
         let answers: Vec<str> = []
         let pictures: Vec<str> = []
+        // `chat.interrupt_mode: immediate`: a message typed meanwhile leaves
+        // the calls that have not begun.
+        let at_once = knob_word(s.root, "chat", "interrupt_mode", "wait") == "immediate"
+        let interrupted = false
         for c in a.calls {
             named.push("{\"id\":${std.json.encode(c.id)},\"type\":\"function\",\"function\":{\"name\":${std.json.encode(c.function.name)},\"arguments\":${std.json.encode(c.function.arguments)}}}")
-            let text: str = "Not done: the person stopped it"
-            if !Halt.asked() {
+            let text: str = if interrupted { "Not done: the person sent a message meanwhile" } else { "Not done: the person stopped it" }
+            if !Halt.asked() && !interrupted {
                 let (asked_with, why) = intent_taken(tracing, c.function.arguments)
                 if !why.is_empty() { v.say("$DIM${plain(why)}$OFF\n")? }
-                v.call(c.function.name, asked_with)?
+                if c.function.name != "scratchpad" { v.call(c.function.name, asked_with)? }
                 let sound = try std.json.Value.parse(c.function.arguments)
                 text = "Failed: the arguments are not JSON"
                 if a.stopped is .Some(x) && x.0 == c.id {
@@ -275,6 +289,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
                     text = match went { .Ok(t) => t.clone(), .Err(e) => "Failed: ${e.why}" }
                 }
                 v.result(c.function.name, text)?
+                if at_once && Person.waiting() { interrupted = true }
             }
             if !me.sees { text = s.described(text) }
             let drawn: Option<str> = if me.sees && me.how.room.pictured_results { result_picture(c.function.name, text) } else { .None }
@@ -310,6 +325,11 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             v.rest()?
             v.tells(Fed { kind: "ask", text: line.clone() })
             v.say("› ${plain(line)}\n")?
+            if aside_typed && !line.starts_with("/") {
+                let steer = me.answered_beside(messages, mut sides, line, mut v)?
+                if !steer.is_empty() { more.push("{\"role\":\"user\",\"content\":${std.json.encode(steer)}}") }
+                continue
+            }
             more.push("{\"role\":\"user\",\"content\":${std.json.encode(line)}}")
         }
         let called: Vec<(str, str)> = [(c.function.name.clone(), c.function.arguments.clone()) for c in a.calls]
