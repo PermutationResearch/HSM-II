@@ -96,7 +96,9 @@ int main(int argc, char **argv) {
         // A link meant for a new window opens here.
         web.line.stringValue = [port stringByAppendingString:@"/"];
         [web go];
-        CHECK(until(^{ return [web.page.title isEqual:@"First"]; }));
+        // The old page has that title already: wait for the new load to end, or
+        // it arrives after the click and takes the second page's place.
+        CHECK(until(^{ return (BOOL)(!web.page.isLoading && [web.page.title isEqual:@"First"]); }));
         [web.page evaluateJavaScript:@"document.querySelector('a').click()" completionHandler:nil];
         CHECK(until(^{ return [web.page.title isEqual:@"Second"]; }));
         CHECK([web.line.stringValue hasSuffix:@"/second"] && web.page.canGoBack);
