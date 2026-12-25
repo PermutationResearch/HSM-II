@@ -2762,6 +2762,42 @@ test("the picture behind the panes shows through them", drawn, async (t) => {
   assert.ok(over[0] > plain[0] + 40 && over[1] < over[0], `${plain} then ${over}`);
 });
 
+test("a lens is drawn over the output it was made of", drawn, async (t) => {
+  const m = machine(t);
+  await m.start();
+  m.ok("set", "shell", "/bin/bash");
+  const pane = m.ok("new-tab");
+  await sleep(1500);
+  linked(m, "plain", {
+    lenses: [{ pattern: "printf*", run: ["sh", "-c", "cat >/dev/null; echo quiet"] }],
+  });
+  m.ok(
+    "type",
+    pane,
+    "printf '\\033[31m%s\\033[0m\\n' XXXXXXXXXXXXXXXX XXXXXXXXXXXXXXXX",
+    "--enter",
+  );
+  await until(() => m.ok("lens").includes("quiet"), "the lens");
+  await sleep(500);
+  // Red pixels anywhere below the bar at the top: only the output has them.
+  const reds = () => {
+    const { at, width, height, scale } = picture(m);
+    let count = 0;
+    for (let y = 60; y < height / scale; y += 2)
+      for (let x = 0; x < width / scale; x += 2) {
+        const [r, g, b] = at(x, y);
+        if (r > 80 && r > 1.5 * g && r > 1.5 * b) count++;
+      }
+    return count;
+  };
+  const lensed = reds();
+  m.ok("focus", pane);
+  m.ok("do", "lens_raw");
+  await sleep(500);
+  const raw = reds();
+  assert.ok(raw > lensed + 50, `${lensed} red with the lens, ${raw} without`);
+});
+
 test("panes keep the gap asked for, and the five layouts set theirs", { skip }, async (t) => {
   const m = machine(t);
   await m.start();

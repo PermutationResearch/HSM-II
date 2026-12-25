@@ -12,7 +12,7 @@ priv fn st_three() -> (LyWorkspace, PaneId, PaneId, PaneId) {
 }
 
 priv fn st_rect(ws: LyWorkspace, pane: PaneId) -> LyRect {
-    for r in ly_compute_rects(ws, st_bounds(), BT_DIVIDER_PT).panes { if r.pane == pane { return r.rect } }
+    for r in ly_compute_rects(ws, st_bounds(), 8.0f32).panes { if r.pane == pane { return r.rect } }
     LyRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
 }
 
@@ -70,15 +70,15 @@ test "letting a dragged pane go moves it where the pointer is" {
     let (ws, a, b, c) = st_three()
     let right = st_rect(ws, b)
     // In the middle of another pane the two change places.
-    assert bt_let_go(mut ws, a, st_bounds(), right.x + right.w / 2.0, right.y + right.h / 2.0)
+    assert bt_let_go(mut ws, a, st_bounds(), right.x + right.w / 2.0, right.y + right.h / 2.0, 8.0f32)
     assert st_rect(ws, a).x == right.x && st_rect(ws, b).x == 8.0
     // Near its left edge it goes to that side of it.
     let over = st_rect(ws, c)
-    assert bt_let_go(mut ws, b, st_bounds(), over.x + 4.0, over.y + over.h / 2.0)
+    assert bt_let_go(mut ws, b, st_bounds(), over.x + 4.0, over.y + over.h / 2.0, 8.0f32)
     assert st_rect(ws, b).x < st_rect(ws, c).x && st_rect(ws, b).y == st_rect(ws, c).y
     // Above the panes is the tab bar.
-    assert bt_let_go(mut ws, b, st_bounds(), 300.0, 10.0) && ws.tabs.len() == 2
-    assert !bt_let_go(mut ws, c, st_bounds(), 4000.0, 4000.0)
+    assert bt_let_go(mut ws, b, st_bounds(), 300.0, 10.0, 8.0f32) && ws.tabs.len() == 2
+    assert !bt_let_go(mut ws, c, st_bounds(), 4000.0, 4000.0, 8.0f32)
 }
 
 test "a dragged tab lands as many places on as it was pulled" {

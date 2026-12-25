@@ -17,11 +17,11 @@ priv fn dt_model(open: bool) -> BtWinModel {
 
 test "the panel takes its room from the panes, and never more than half" {
     let m = dt_model(true)
-    assert bt_ws_bounds(dt_model(false)).w == 1200.0 - BT_DIVIDER_PT * 2.0
-    assert bt_ws_bounds(m).w == 1200.0 - BT_DESK_W_PT - BT_DIVIDER_PT * 2.0
+    assert bt_ws_bounds(dt_model(false)).w == 1200.0 - 8.0f32 * 2.0
+    assert bt_ws_bounds(m).w == 1200.0 - BT_DESK_W_PT - 8.0f32 * 2.0
     assert bt_over_desk(m, 1100.0, 300.0) && !bt_over_desk(m, 100.0, 300.0) && !bt_over_desk(m, 1100.0, 5.0)
     m.win_w = 500.0
-    assert bt_ws_bounds(m).w == 250.0 - BT_DIVIDER_PT * 2.0
+    assert bt_ws_bounds(m).w == 250.0 - 8.0f32 * 2.0
 }
 
 test "clicks and typing in the panel reach desk" {
