@@ -1293,16 +1293,18 @@ static int freeze_group(const char *name, struct frozen *f, char *list, size_t *
   return 1;
 }
 
-// This program's group below the top one, without the leading slash.
+// This program's group as a folder; empty when it is the top one.
 static void own_group(char *to, size_t cap) {
   char text[512];
   long n = read_file("/proc/self/cgroup", text, sizeof text);
   to[0] = 0;
   for (long i = 0; i + 4 <= n; i++) {
     if ((i && text[i - 1] != '\n') || strncmp(text + i, "0::/", 4)) continue;
+    char below[256];
     size_t k = 0;
-    for (long c = i + 4; c < n && text[c] != '\n' && k + 1 < cap; c++) to[k++] = text[c];
-    to[k] = 0;
+    for (long c = i + 4; c < n && text[c] != '\n' && k + 1 < sizeof below; c++) below[k++] = text[c];
+    below[k] = 0;
+    if (k) snprintf(to, cap, "/sys/fs/cgroup/%s", below);
   }
 }
 
@@ -1317,8 +1319,10 @@ static int freeze_below(const char *at, const char *own, long most, struct froze
     if (e[18] != 4 /* a folder */ || name[0] == '.') continue;
     char below[256];
     snprintf(below, sizeof below, "%s%s%s", at, *at ? "/" : "", name);
-    size_t n = strlen(below);
-    if (!strncmp(own, below, n) && (!own[n] || own[n] == '/')) continue;
+    char folder[512];
+    snprintf(folder, sizeof folder, "%s/%s", groups, below);
+    size_t n = strlen(folder);
+    if (!strncmp(own, folder, n) && (!own[n] || own[n] == '/')) continue;
     if (!*at && !strcmp(name, "system.slice")) continue;
     if (f->visited >= (unsigned long)most) { f->truncated = 1; break; }
     f->visited++;
@@ -1360,7 +1364,7 @@ static int programs_stopped_or_not(int on, int hierarchy, long wait_ms, long mos
     } else {
       // What holds this program is gone into and not frozen; so is where an
       // init keeps its services, as that is where envd is one in vibemon.
-      char own[256];
+      char own[300];
       own_group(own, sizeof own);
       if (most <= 0) most = 4096;
       int bad = freeze_below("", own, most, &f, list, &have);
