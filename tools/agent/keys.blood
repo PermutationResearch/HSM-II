@@ -126,7 +126,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
                 let near = like_most(line.ways.shown, if word.starts_with("@") { files ?? [] } else { [c.clone() for c in commands] }, if word.starts_with("@") { word[1..word.len()].clone() } else { word.clone() })
                 for n in near { extra.push("  $DIM${plain(first_columns(n, cols - 3))}$OFF") }
             }
-            if help.emoji && offers.is_empty() && word.len() > 2 && word.starts_with(":") { for e in EMOJI { if e.starts_with(word) && extra.len() < 6 { extra.push("  $DIM$e$OFF") } } }
+            if help.emoji && offers.is_empty() && word.len() > 2 && word.starts_with(":") { for e in emoji_starting(word, 6) { if extra.len() < 6 { extra.push("  $DIM$e$OFF") } } }
             for k in 0..offers.len() { extra.push(if k + 1 == turn { "› ${plain(first_columns(offers[k], cols - 3))}" } else { "  $DIM${plain(first_columns(offers[k], cols - 3))}$OFF" }) }
             if !foot.is_empty() || line.normal {
                 // Above the status, the widgets of extensions, one a line.
@@ -168,7 +168,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
                 if offers.is_empty() {
                     let word = line.word_before()
                     for w in line.wrong { if w[0] == word { offers = ["$g " for g in w[1..w.len()]] } }
-                    if help.emoji && word.len() > 2 && word.starts_with(":") { for e in EMOJI { if e.starts_with(word) && offers.len() < 6 && place(e, " ", 0) is .Some(k) { offers.push("${e[k + 1..e.len()]} ") } } }
+                    if help.emoji && word.len() > 2 && word.starts_with(":") { for e in emoji_starting(word, 6) { if offers.len() < 6 && place(e, " ", 0) is .Some(k) { offers.push("${e[k + 1..e.len()]} ") } } }
                     if !offers.is_empty() { line.swap_word(offers[0]); turn = 1; continue }
                     let sure = completion(root, word, commands)
                     line.put(sure)

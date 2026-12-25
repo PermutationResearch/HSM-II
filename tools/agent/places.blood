@@ -235,6 +235,16 @@ priv fn sound_key(key: str) -> str fails { Failed } {
     key.clone()
 }
 
+/// What a command of the person's prints, for a key.
+pub fn printed_by(command: str, who: str) -> str needs { Machine } fails { Failed } {
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", command.clone()] { std.sys.arg(mut cmd, a) }
+    let got: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let k = match got { .Some(o) => std.text.trim(o.stdout), .None => "" }
+    if k.is_empty() { fail Failed { why: "$who printed nothing" } }
+    k
+}
+
 /// The keys for a server, best first: from its own variable, $AGENT_API_KEY,
 /// its command, and the login keychain. One empty key if it needs none.
 pub fn Provider.keys(p: Provider, stored: Option<Vec<str>> = .None) -> Vec<str> needs { Machine } fails { Failed } {
@@ -276,12 +286,7 @@ pub fn Provider.keys(p: Provider, stored: Option<Vec<str>> = .None) -> Vec<str> 
     }
     if out.is_empty() && p.cloud is .Amazon { let k = aws_keys(); if !k.is_empty() { out.push(sound_key(k)?) } }
     if out.is_empty() && !p.command.is_empty() {
-        let cmd = std.sys.command("/bin/sh")
-        for a in ["-c", p.command.clone()] { std.sys.arg(mut cmd, a) }
-        let got: Option<std.sys.Output> = try std.sys.Process.run(cmd)
-        let k = match got { .Some(o) => std.text.trim(o.stdout), .None => "" }
-        if k.is_empty() { fail Failed { why: "the key_command of ${p.name} printed nothing" } }
-        out.push(sound_key(k)?)
+        out.push(sound_key(printed_by(p.command.clone(), "the key_command of ${p.name}")?)?)
     }
     if !ours {
         if out.is_empty() { out = lent_keys(host)? }

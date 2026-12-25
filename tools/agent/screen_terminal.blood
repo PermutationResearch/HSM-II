@@ -6,7 +6,9 @@ namespace agent
 priv fn said_off(s: Settings, part: str, key: str) -> bool { if s.value(part, key) is .Some(v) { !(v.as_bool() ?? true) } else { false } }
 
 /// Kept where `tell` and the view can read it, since neither has the settings.
-pub fn terminal_told(s: Settings) needs { Addons } {
+pub fn terminal_told(s: Settings) needs { Addons, std.sys.Env } {
+    // Tern and its like read OSC 7501.
+    Addons.note("marked", if !(std.sys.Env.var("TERN_PANE") is .None) || (std.sys.Env.var("TERM_PROGRAM") ?? "") == "BloodTerminal" { "1" } else { "" })
     Addons.note("title_state", if said_off(s, "tui", "titleState") { "off" } else { "" })
     let prefix = one_line(plain(s.word("", "tui", "titlePrefix", "")), 40)
     Addons.note("title_prefix", if prefix.is_empty() { "" } else { "$prefix " })
@@ -30,11 +32,19 @@ pub fn spinner_pace(s: Settings) -> i64 needs { Addons } fails { Failed } {
 
 /// What goes to the terminal when the state of a turn changes.
 pub fn state_marks(state: str, said: str, call: bool, marked: bool) -> str needs { Addons } {
+    if state != "blocked" { Addons.note("state", state) }
     let out: str = ""
     let status = Addons.noted("program_status")
     // Tern and its like read OSC 7501; others only the title, unless asked.
     if marked && status != "off" || status == "on" { out.push(status_line(state, said)) }
     if (!marked || status == "off") && Addons.noted("title_state") != "off" { out.push(title_line(state, said, call, Addons.noted("title_prefix"))) }
-    if Addons.noted("progress") == "on" && state != "clear" { out.push("\u{1b}]9;4;${if state == "working" { "3" } else { "0" }}\u{1b}\\") }
+    if Addons.noted("progress") == "on" && state != "clear" && state != "blocked" { out.push("\u{1b}]9;4;${if state == "working" { "3" } else { "0" }}\u{1b}\\") }
     out
+}
+
+/// The marks of a question that waits for the person, and of its answer, which
+/// puts back the state there was.
+pub fn waiting_marks(said: str, waiting: bool) -> str needs { Addons } {
+    let was = Addons.noted("state")
+    state_marks(if waiting { "blocked" } else if was.is_empty() { "clear" } else { was }, said, false, Addons.noted("marked") == "1")
 }

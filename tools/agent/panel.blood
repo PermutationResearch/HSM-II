@@ -175,7 +175,7 @@ pub fn own_keys(s: Settings) -> Vec<(str, str)> fails { Failed } {
     out
 }
 
-pub const USUAL: [(str, str); 7] = [("ctrl-l", "/live"), ("ctrl-o", "/open"), ("alt-m", "/model pick"), ("alt-a", "/hub"), ("alt-/", "/scroll"), ("alt-s", "/settings"), ("alt-g", "/local")]
+pub const USUAL: [(str, str); 8] = [("alt-t", "/activity"), ("ctrl-l", "/live"), ("ctrl-o", "/open"), ("alt-m", "/model pick"), ("alt-a", "/hub"), ("alt-/", "/scroll"), ("alt-s", "/settings"), ("alt-g", "/local")]
 
 /// `/hotkeys`.
 pub fn Talk.hotkeys(t: Talk, v: View) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {

@@ -291,11 +291,11 @@ pub fn Speaking.enter(mut s: Speaking, line: Line, desk: str) needs { std.sys.Fs
     s.after = line.text[line.at..line.text.len()].clone()
 }
 
-/// Whether keys are for the dictation and not for the line. Space held down
-/// comes again and again, faster than anybody types.
+/// Whether keys are for the dictation and not for the line. A key held down,
+/// Space as a rule, comes again and again, faster than anybody types.
 pub fn Speaking.key(mut s: Speaking, bytes: [u8], mut line: Line, holds: bool, desk: str, me: str) -> bool needs { Machine } {
     let spaces = bytes.len() > 0
-    for b in bytes { if b != 32 { spaces = false } }
+    for b in bytes { if b != line.talk_byte { spaces = false } }
     let now = std.sys.Clock.wall().ns
     if s.on {
         if spaces { s.pressed = now } else if bytes.len() == 1 && (bytes[0] == 13 || bytes[0] == 3) {
@@ -313,7 +313,7 @@ pub fn Speaking.key(mut s: Speaking, bytes: [u8], mut line: Line, holds: bool, d
     if s.reads < 6 { return false }
     // The spaces that came before it was clear are taken back.
     let from = line.at
-    while from > 0 && line.at - from < s.bytes - bytes.len() && line.text.byte(from - 1) == 32 { from -= 1 }
+    while from > 0 && line.at - from < s.bytes - bytes.len() && line.text.byte(from - 1) == line.talk_byte { from -= 1 }
     line.cut(from, line.at)
     s.reads = 0
     let went = try dictate_switch(desk, std.path.file_name(desk) ?? "", me)

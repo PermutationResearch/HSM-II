@@ -295,6 +295,28 @@ test("dialogs, status, shortcuts and leaving work in a terminal", async (t) => {
     assert.ok(r.out.includes(text), r.out);
 });
 
+test("statusLine.showHookStatus off leaves out what a module says of its state", async (t) => {
+  const l = await lab(t, []);
+  const file = ext(
+    l,
+    "s.js",
+    `pi.registerCommand("state", { handler: async (a, ctx) => ctx.ui.setStatus("k", "STATUSTEXT") });`,
+  );
+  for (const showHookStatus of [true, false]) {
+    config(l, { statusLine: { showHookStatus } });
+    const r = await l.type(
+      [
+        ["› ", "/state\r"],
+        ["› ", "\x04", 1],
+      ],
+      "-e",
+      file,
+    );
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.equal(r.out.includes("STATUSTEXT"), showHookStatus, r.out);
+  }
+});
+
 test("a module serves models, keeps the steps, and can stop summing up", async (t) => {
   const l = await lab(t, [{ calls: [["todo", { op: "init", items: ["one"] }]] }, { say: "done" }]);
   const provider = ext(

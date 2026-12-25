@@ -59,6 +59,8 @@ pub struct Line {
     /// The person's chords for what the line does, each with what it stands for.
     pub remap: Vec<(str, str)> = []
     pub ways: InputWays = InputWays {}
+    /// The byte of the key that dictates while it is held.
+    pub talk_byte: u8 = 32
     /// Something to say under the line.
     pub note: str = ""
     pub armed_clear: i64 = 0

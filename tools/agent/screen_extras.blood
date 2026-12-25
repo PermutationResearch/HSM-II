@@ -15,7 +15,7 @@ pub struct Working {
 pub fn working_look(s: Settings) -> Working needs { Machine } {
     let still = one_of(["none", "reduced"], s.word(Addons.noted("motion"), "tui", "motion", "full"))
     if still { return Working {} }
-    let title: str = match s.word("", "tui", "titleSpinner", "") {
+    let title: str = match s.word("", "tui", "titleSpinner", "centered") {
         "braille" => "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏", "centered" => "⠂⠒⠲⠶⠖⠒", "pulse" => "○◔◑◕●◕◑◔", "dots" => "⠁⠂⠄⠂", "line" => "|/-\\", _ => "",
     }
     // Only where the title is what shows the state.
