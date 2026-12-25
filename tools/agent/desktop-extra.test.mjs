@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { join } from "node:path";
 import test from "node:test";
 import { server } from "./hands-bench.mjs";
+import { lab } from "./chat-bench.mjs";
 
 const APP = `
 import gi
@@ -153,6 +154,13 @@ test("a drag follows its path with keys held, and HTML is pasted", async (t) => 
   // A click that names a command opens the menu there and chooses it.
   const chosen = await c({ action: "click", ...middle(all, "\\] text "), menu: "Select All" });
   assert.match(chosen, /ran Select All/);
+  // An element of the tree opens its menu the same way.
+  const line = all.split("\n").find((l) => /\] text /.test(l));
+  const element = line.match(/\[(\d+)\]/)[1];
+  assert.match(
+    await c({ action: "act", element, act: "click", menu: "Select All" }),
+    /ran Select All/,
+  );
 });
 
 test("a script drives the desktop and can do nothing else", async (t) => {
@@ -731,4 +739,31 @@ test("the tree is narrowed and walked, and keys are held with the mouse", async 
   assert.match(await c({ action: "windows", seconds: 2 }), /^\d+ /);
   assert.equal(await c({ action: "windows", app: "no-such-program" }), "");
   assert.match(await c({ action: "scroll", x: 40, y: 40, dy: 250, pixels: true }), /./);
+});
+
+test("act_on and expect on the desktop ask the judge", async (t) => {
+  const picks = (body) => {
+    const [system, asked] = body.messages.map((m) => m.content);
+    if (system.includes('"holds"'))
+      return { say: JSON.stringify({ holds: asked.includes("menu bar"), reason: "seen" }) };
+    const line = asked.split("\n").find((l) => l.startsWith("[") && /text|entry/i.test(l));
+    return { say: JSON.stringify({ index: line ? Number(line.slice(1, line.indexOf("]"))) : -1 }) };
+  };
+  const l = await lab(t, Array(2).fill(picks));
+  const d = await desktop(t);
+  const s = server(t, ["--answering"], {
+    settings: {
+      computer: { enabled: true },
+      act: { enabled: "on" },
+      models: { judge: "fake/weigher" },
+      providers: { fake: { url: l.url } },
+    },
+    env: d.env,
+  });
+  s.answer("y");
+  const acted = await s.call("computer", { action: "act_on", text: "the entry", value: "judged" });
+  assert.equal(acted.bad, false, acted.text);
+  await d.saw(/text judged/);
+  const held = await s.call("computer", { action: "expect", text: "there is a menu bar" });
+  assert.match(held.text, /"holds":true/);
 });
