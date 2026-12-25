@@ -718,8 +718,13 @@ priv struct ClusterNode {
     metrics: NodeMetrics
     createSuccesses: u64 = 0u64, createFails: u64 = 0u64, sandboxStartingCount: u64 = 0u64
     role: str, arch: str, cpuCount: u64, memoryMB: u64, addresses: Vec<str>, leader: bool
-    @std.Json(omit_empty: true) sandboxes: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) sandboxes: Option<Vec<NodeSandbox>> = .None
+    @std.Json(omit_empty: true) cachedBuilds: Option<Vec<str>> = .None
 }
+
+/// What a member says of itself for one node by itself.
+@derive(std.Json)
+priv struct MemberSandboxes { sandboxes: Vec<NodeSandbox> = [] }
 
 priv fn cluster_node(st: Answer, m: Member) -> ClusterNode needs { Stay } fails { Wrong } {
     // Without a majority the store cannot be read; what members say still can.
@@ -728,6 +733,7 @@ priv fn cluster_node(st: Answer, m: Member) -> ClusterNode needs { Stay } fails 
         nodeID: n.nodeID.clone(), id: n.id.clone(), serviceInstanceID: n.serviceInstanceID.clone(), clusterID: n.clusterID.clone(), version: n.version.clone(), commit: n.commit.clone(),
         machineInfo: n.machineInfo.clone(), status: n.status.clone(), statusChangedAt: n.statusChangedAt.clone(), sandboxCount: n.sandboxCount,
         maxSandboxes: n.maxSandboxes, outstandingWork: n.outstandingWork, metrics: n.metrics.clone(),
+        createSuccesses: m.create_successes, createFails: m.create_fails,
         role: m.role.clone(), arch: m.arch.clone(), cpuCount: m.cpus, memoryMB: m.memory_mb, addresses: m.addrs.clone(), leader: st.leader == m.id,
     }
 }
@@ -747,10 +753,19 @@ priv fn cluster_nodes(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Repl
     let m = member_named(st, id) ?? fail missing("node '$id' not found")
     if r.method == "GET" {
         let n = cluster_node(st, m)?
-        let all = store(Cmd { op: "list", key: "sbx/" })?
-        let mine: Vec<str> = []
-        for i in 0..all.keys.len() { if all.values[i] == id { mine.push(all.keys[i][4u64..all.keys[i].len()].clone()) } }
-        n.sandboxes = .Some(mine)
+        n.cachedBuilds = .Some(m.builds.clone())
+        // As vibemon's, only a node that is alive is asked for its sandboxes.
+        if id == s.node_id {
+            n.sandboxes = .Some(node_sandboxes(s))
+            n.cachedBuilds = .Some(cached_builds())
+        } else if m.state == "alive" && m.role != "driver" {
+            let (status, text) = ask_peer(s, m, "GET", "/nodes/$id", "", ["x-admin-token: ${admin_key()?}"], [])?
+            let made = try std.json.decode<MemberSandboxes>(text)
+            match made {
+                .Ok(theirs) => if status == 200u16 { n.sandboxes = .Some(theirs.sandboxes.clone()) } else { fail Wrong { status: 503u16, why: "node $id did not list its sandboxes" } },
+                .Err(_) => fail Wrong { status: 503u16, why: "node $id did not list its sandboxes" },
+            }
+        }
         return json_reply(200u16, n)
     }
     if r.method != "POST" { fail missing("there is no such address") }

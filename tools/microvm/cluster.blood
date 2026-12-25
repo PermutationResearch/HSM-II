@@ -65,6 +65,9 @@ pub struct Member {
     pub sandboxes: u64 = 0u64
     pub features: Vec<str> = []
     pub images: Vec<str> = []
+    pub builds: Vec<str> = []
+    pub create_successes: u64 = 0u64
+    pub create_fails: u64 = 0u64
     pub cluster: str = ""
     /// Filled in by whoever tells: alive, suspect or dead.
     pub state: str = ""
@@ -1000,7 +1003,7 @@ priv fn accept_line(door: i32, resp: bool, mut lines: Vec<Talk>) needs { std.sys
 }
 
 /// Serves until the server that started it is gone.
-pub fn member(dir: str) needs { Stay } fails { Refused, std.sys.IoError } {
+pub fn member(dir: str) needs { Stay, Door } fails { Refused, std.sys.IoError } {
     let text = std.sys.Fs.read_text(std.path.join(dir, "settings.json")) ?? fail Refused { why: "there are no cluster settings" }
     let made = try std.json.decode<ClusterSettings>(text)
     let .Ok(set) = made else { fail Refused { why: "the cluster settings are damaged" } }
@@ -1099,7 +1102,7 @@ priv fn host_cpus() -> u64 needs { Stay } {
 }
 
 /// What this host has in use and at hand.
-priv fn look_at_self(mut me: Member) needs { Stay } {
+priv fn look_at_self(mut me: Member) needs { Stay, Door } {
     let n = 0u64
     let cpus = 0u64
     let memory = 0u64
@@ -1117,6 +1120,10 @@ priv fn look_at_self(mut me: Member) needs { Stay } {
     let names: Vec<str> = []
     for e in images { names.push(e.name.clone()) }
     me.images = names
+    me.builds = cached_builds()
+    let (started_well, failed) = creates_counted()
+    me.create_successes = started_well
+    me.create_fails = failed
     let features: Vec<str> = []
     if !(env_of("VOLUME_STORE") ?? "").is_empty() { features.push("object-store") }
     me.features = features

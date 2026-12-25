@@ -1,23 +1,77 @@
 #!/usr/bin/env bash
 # What can be checked without a Mac, on a Linux machine that is thrown away: the
 # program and the guest compile for the Mac, `blood test` passes, and the server
-# over the stand-in serves the official client. The C and Objective-C of the Mac
+# over the stand-in serves the official clients. The C and Objective-C of the Mac
 # (native/vm.m, native/serve.m for the Mac) are not compiled by this.
-set -euo pipefail
+#
+# `standin/check.sh PART...` checks only those parts: `server`, `clients` and
+# `build`, which make up a run without parts; and `templates`, `interpreter` and
+# `desktop`, which build the known templates with Docker and try them. Each
+# takes its own machine's time; all of them on one machine are
+# too long for some runners, and `standin/all.sh` runs each on its own. The
+# last line of a part says that it ran to its end.
+set -uo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.blood/bin:$PATH"
-command -v clang >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq clang >/dev/null; }
-clang --target=aarch64-linux-musl -O2 -Wall -Wno-incompatible-library-redeclaration -ffreestanding -fno-stack-protector -c native/guest.c -o /tmp/guest.o
-echo 'guest.c compiles for the guest'
-blood build microvm.main --emit ir --target aarch64-apple-darwin --all-errors -o /tmp/ir 2>&1 | grep -v '^ *|' | tail -5
-standin/build.sh >/dev/null 2>&1 # also writes native/page.inc
-blood test 2>&1 | tail -4
-standin/try.sh sdk.mjs admin.mjs sdk.py cli.mjs interpreter.mjs
-# The page counts what there is, so it has a server that has seen nothing.
-sudo rm -rf /tmp/mv
-standin/try.sh page.mjs desktop.mjs
+
+failed=()
+run() {
+  echo "== $*"
+  "$@" || failed+=("$*")
+}
+
+guest_compiles() {
+  clang --target=aarch64-linux-musl -O2 -Wall -Wno-incompatible-library-redeclaration -ffreestanding -fno-stack-protector -c native/guest.c -o /tmp/guest.o
+}
+mac_code() { blood build microvm.main --emit ir --target aarch64-apple-darwin --all-errors -o /tmp/ir 2>&1 | grep -v '^ *|' | tail -5; }
+unit_tests() { blood test 2>&1 | tail -4; }
 # What of the Mac's suites needs no machine; the others are skipped here.
-MICROVM_BIN=$PWD/microvm MV_GUEST=$PWD/standin/guest MICROVM_KERNEL=/bin/true \
-  node --test --test-name-pattern='only a caller|the page is|known templates' serve.test.mjs 2>&1 | tail -9
-# Several servers as one cluster.
-standin/cluster.sh
+mac_suites() {
+  MICROVM_BIN=$PWD/microvm MV_GUEST=$PWD/standin/guest MICROVM_KERNEL=/bin/true \
+    node --test --test-name-pattern='only a caller|the page is|known templates' serve.test.mjs 2>&1 | tail -9
+}
+# A test that counts what there is needs a server that has seen nothing.
+fresh() { sudo rm -rf /tmp/mv; }
+
+[ $# -gt 0 ] || set -- server clients build
+command -v clang >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq clang >/dev/null; }
+standin/build.sh >/dev/null 2>&1 || { echo "the stand-in does not build"; standin/build.sh 2>&1 | grep -v '^ *|' | tail -20; exit 2; } # also writes native/page.inc
+for part; do
+  before=${#failed[@]}
+  case $part in
+    server)
+      run standin/try.sh sdk.mjs admin.mjs
+      ;;
+    clients)
+      run standin/try.sh sdk.py cli.mjs
+      fresh
+      run standin/try.sh page.mjs
+      fresh
+      run env MICROVM_S3_COPY_BYTES=5242880 standin/try.sh s3real.mjs
+      ;;
+    build)
+      run guest_compiles
+      run mac_code
+      run unit_tests
+      run mac_suites
+      # Several servers as one cluster.
+      run standin/cluster.sh
+      ;;
+    templates)
+      run standin/templates.sh base ubuntu-systemd mcp-gateway
+      ;;
+    interpreter)
+      run standin/templates.sh code-interpreter-v1
+      ;;
+    desktop)
+      run standin/templates.sh desktop
+      ;;
+    *) echo "there is no part '$part'"; exit 2 ;;
+  esac
+  if [ ${#failed[@]} -eq "$before" ]; then
+    echo "part $part: ran to its end, all passed"
+  else
+    echo "part $part: ran to its end, FAILED: ${failed[*]:$before}"
+  fi
+done
+[ ${#failed[@]} -eq 0 ]

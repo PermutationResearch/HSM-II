@@ -323,7 +323,7 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
     }
     if top == "admin" || top == "nodes" {
         if !same(r.header("x-admin-token"), admin_key()?) { fail Wrong { status: 401u16, why: if r.header("x-admin-token").is_empty() { "authorization header is missing" } else { "Invalid admin token" } } }
-        return if top == "admin" { admin_route(s, mut c, r, seg)? } else { node_route(mut c, r, seg)? }
+        return if top == "admin" { admin_route(s, mut c, r, seg)? } else { node_route(s, mut c, r, seg)? }
     }
     // Upstream's operations on pools of machines: there are none here, and only
     // the operator is told so.

@@ -1,6 +1,6 @@
 // The official e2b package against the server over the stand-in (try.sh).
 import assert from "node:assert/strict";
-import { execSync } from "node:child_process";
+import { execSync, spawn } from "node:child_process";
 import { createSocket } from "node:dgram";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:https";
@@ -788,6 +788,17 @@ await step("put files together, freeze and thaw, and what is gone", async () => 
   });
   const ticks = async () => Number((await box.commands.run("wc -l </tmp/ticks")).stdout);
   await new Promise((done) => setTimeout(done, 1000));
+  // One freeze at a time: while another holds the lock, a second is refused.
+  // The stand-in's machines each have a group of their own, named in the lock.
+  const group = (await box.commands.run("cat /proc/self/cgroup")).stdout.match(
+    /mv-standin\/(mv\d+)/,
+  )[1];
+  const lock = `/tmp/mv-frozen-${group}.lock`;
+  const holder = spawn("sudo", ["flock", lock, "sh", "-c", "echo held; sleep 3"]);
+  await new Promise((done) => holder.stdout.once("data", done));
+  const busy = await post(...own("/freeze", inside));
+  assert.deepEqual([busy.status, await busy.text()], [503, ""]);
+  await new Promise((done) => holder.once("exit", done));
   // With a time to wait, the answer says how many groups stand still.
   const frozen = await post(...own("/freeze?maxWaitMs=2000", inside));
   assert.equal(frozen.status, 200);

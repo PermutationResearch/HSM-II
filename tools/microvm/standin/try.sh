@@ -60,16 +60,6 @@ case "$*" in *admin.mjs*)
   ;;
 esac
 case "$*" in *cli.mjs*) command -v e2b >/dev/null || sudo npm i -g @e2b/cli@2.26.2 >/dev/null 2>&1 ;; esac
-case "$*" in *interpreter.mjs*)
-  cp "$top/template/interpreter.py" /tmp/sdk/
-  if ! python3 -m venv /tmp/py >/dev/null 2>&1; then
-    sudo apt-get update -qq && sudo apt-get install -qqy python3-venv >/dev/null
-    python3 -m venv /tmp/py
-  fi
-  /tmp/py/bin/pip install -q ipython matplotlib >/dev/null
-  npm i @e2b/code-interpreter@2.9.1 >/dev/null 2>&1
-  ;;
-esac
 export MICROVM_BIN="$top/microvm"
 export E2B_API_URL=http://127.0.0.1:4999 E2B_SANDBOX_URL=http://127.0.0.1:4999 E2B_VOLUME_API_URL=http://127.0.0.1:4999
 E2B_API_KEY=$(sudo env MICROVM_HOME=$MICROVM_HOME "$top/microvm" key)

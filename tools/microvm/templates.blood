@@ -44,14 +44,19 @@ pub struct Built {
 priv fn templates() -> str needs { std.sys.Env } { std.path.join(main_home(), "templates") }
 priv fn builds() -> str needs { std.sys.Env } { std.path.join(home(), "builds") }
 
+/// Whether there is a recipe for `name`.
+pub fn known_template(name: str) -> bool {
+    match name { "base" | "code-interpreter-v1" | "desktop" | "ubuntu-systemd" | "mcp-gateway" | "debian-uefi" | "alpine-uefi" => true, _ => false }
+}
+
 /// What each of the known templates holds.
-pub fn builtin_recipe(name: str) -> str {
+pub fn builtin_recipe(name: str) -> str needs { Door } {
     match name {
-        "base" => "FROM debian:bookworm-slim\nRUN apt-get update && apt-get install -y --no-install-recommends bash ca-certificates curl git procps sudo && rm -rf /var/lib/apt/lists/*\nRUN useradd --create-home --shell /bin/bash user && echo 'user ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/user\nUSER user\nWORKDIR /home/user\n",
-        "code-interpreter-v1" => "FROM python:3.12-slim-bookworm\nRUN apt-get update && apt-get install -y --no-install-recommends bash ca-certificates curl procps sudo && rm -rf /var/lib/apt/lists/*\nRUN pip install --no-cache-dir ipython numpy pandas matplotlib requests\nCOPY interpreter.py /opt/microvm/interpreter.py\nRUN useradd --create-home --shell /bin/bash user && echo 'user ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/user\nUSER user\nWORKDIR /home/user\n",
-        "desktop" => "FROM debian:bookworm-slim\nRUN apt-get update && apt-get install -y --no-install-recommends bash ca-certificates curl procps sudo xvfb x11vnc x11-utils fluxbox xterm novnc websockify && rm -rf /var/lib/apt/lists/*\nRUN mkdir -p /opt/microvm && printf '%s\\n' 'export DISPLAY=:0' 'Xvfb :0 -screen 0 1280x800x24 -nolisten tcp &' 'until xdpyinfo >/dev/null 2>&1; do sleep 0.2; done' 'fluxbox >/dev/null 2>&1 &' 'x11vnc -display :0 -forever -shared -nopw -localhost -rfbport 5900 -quiet &' 'exec websockify --web /usr/share/novnc 6080 localhost:5900' >/opt/microvm/desktop.sh\nRUN useradd --create-home --shell /bin/bash user && echo 'user ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/user\nUSER user\nWORKDIR /home/user\nENV DISPLAY=:0\n",
-        "ubuntu-systemd" => "FROM ubuntu:24.04\nRUN apt-get update && apt-get install -y --no-install-recommends systemd systemd-sysv dbus bash ca-certificates curl procps sudo && rm -rf /var/lib/apt/lists/*\nRUN useradd --create-home --shell /bin/bash user && echo 'user ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/user\nUSER user\nWORKDIR /home/user\n",
-        "mcp-gateway" => "FROM debian:bookworm-slim\nCOPY mcp-gateway.b64 /tmp/mcp-gateway.b64\nRUN base64 -d /tmp/mcp-gateway.b64 | tar -xz -C /tmp && sh /tmp/mcp-gateway/install.sh && rm -r /tmp/mcp-gateway /tmp/mcp-gateway.b64\nUSER user\nWORKDIR /home/user\n",
+        "base" => "FROM e2bdev/base\nUSER root\nRUN apt-get update && apt-get install -y --no-install-recommends sudo && rm -rf /var/lib/apt/lists/*\nRUN useradd --create-home --shell /bin/bash user && echo 'user ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/user\nUSER user\nWORKDIR /home/user\n",
+        "code-interpreter-v1" => built_in(3i32),
+        "desktop" => built_in(7i32),
+        "ubuntu-systemd" => "FROM ubuntu:24.04\nRUN apt-get update && apt-get install -y --no-install-recommends systemd systemd-sysv dbus bash ca-certificates curl procps sudo && rm -rf /var/lib/apt/lists/*\nRUN printf '%s\\n' '[Unit]' 'Description=vibemon probe: systemd starts enabled units at boot' '' '[Service]' 'Type=oneshot' 'RemainAfterExit=yes' \"ExecStart=/bin/sh -c 'echo ok > /run/vmon-probe'\" '' '[Install]' 'WantedBy=multi-user.target' >/etc/systemd/system/vmon-probe.service && mkdir -p /etc/systemd/system/multi-user.target.wants && ln -sf ../vmon-probe.service /etc/systemd/system/multi-user.target.wants/vmon-probe.service\nRUN printf '%s\\n' '#!/bin/sh' 'echo $$$$ > /tmp/vmon-heartbeat.pid' 'i=0' 'while :; do i=$$((i + 1)); echo \"$$i\" > /tmp/vmon-heartbeat.tmp; mv -f /tmp/vmon-heartbeat.tmp /tmp/vmon-heartbeat; sleep 1; done' >/usr/local/bin/vmon-heartbeat && chmod 0755 /usr/local/bin/vmon-heartbeat\nRUN useradd --create-home --shell /bin/bash user && echo 'user ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/user\nUSER user\nWORKDIR /home/user\n",
+        "mcp-gateway" => "FROM e2bdev/base\nUSER root\nCOPY mcp-gateway.b64 /tmp/mcp-gateway.b64\nRUN base64 -d /tmp/mcp-gateway.b64 | tar -xz -C /tmp && sh /tmp/mcp-gateway/install.sh && rm -r /tmp/mcp-gateway /tmp/mcp-gateway.b64\nUSER user\nWORKDIR /home/user\n",
         "debian-uefi" => "FROM debian:trixie-slim\nRUN apt-get update && apt-get install -y --no-install-recommends linux-image-cloud-arm64 initramfs-tools systemd-sysv udev dbus systemd-boot-efi dosfstools mtools bash ca-certificates curl procps sudo && rm -rf /var/lib/apt/lists/*\nRUN useradd --create-home --shell /bin/bash user && echo 'user ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/user\nUSER user\nWORKDIR /home/user\n",
         "alpine-uefi" => "FROM alpine:3.22\nRUN apk add --no-cache linux-virt openrc sudo systemd-boot dosfstools mtools bash\nRUN adduser -D -s /bin/bash user && echo 'user ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/user\nUSER user\nWORKDIR /home/user\n",
         _ => "",
@@ -64,24 +69,31 @@ pub fn build_builtin(name: str, from: str, me: str) needs { Stay, Door, std.sys.
     if recipe.is_empty() { fail Refused { why: "the templates known here are base, code-interpreter-v1, desktop, ubuntu-systemd, mcp-gateway, debian-uefi and alpine-uefi" } }
     let work = work_folder()?
     defer { let _ = try std.sys.Fs.remove_tree(work) }
-    let text = recipe
-    if !from.is_empty() { text = "FROM $from${recipe[std.text.find(recipe, "\n") ?? 0u64..recipe.len()]}" }
-    // What the code interpreter's recipe copies in.
-    std.sys.Fs.write_atomic(std.path.join(work, "interpreter.py"), std.bytes.of_str(built_in(3i32)))?
-    // And the gateway's.
+    // Their disks, which take the room that is written only.
+    let disk = match name { "desktop" => 24u64, "code-interpreter-v1" | "mcp-gateway" => 16u64, _ => 8u64 }
+    let text = recipe.clone()
+    if !from.is_empty() {
+        let lines = std.text.split(recipe, "\n")
+        let out: Vec<str> = []
+        for line in lines { out.push(if line.starts_with("FROM ") { "FROM $from" } else { line.clone() }) }
+        text = std.text.join(out, "\n")
+    }
+    // What the gateway's recipe copies in.
     std.sys.Fs.write_atomic(std.path.join(work, "mcp-gateway.b64"), std.bytes.of_str(built_in(5i32)))?
     let file = std.path.join(work, "Dockerfile")
     std.sys.Fs.write_atomic(file, std.bytes.of_str(text))?
-    build(Build { context: work.clone(), file, args: [], target: "", size: 8u64, fresh: false, me: me.clone() }, name)?
-    // A Docker engine and the servers it runs do not fit the usual 512 MiB.
-    if name == "mcp-gateway" {
-        let held = hold_template(name)?
-        defer { release_shared(held) }
-        let t = template_in(held.text)
-        t.cpuCount = 2u32
-        t.memoryMB = 2048u64
-        note_template(held, t)?
+    build(Build { context: work.clone(), file, args: [], target: "", size: disk, fresh: false, me: me.clone() }, name)?
+    // vibemon's sizes for them.
+    let held = hold_template(name)?
+    defer { release_shared(held) }
+    let t = template_in(held.text)
+    match name {
+        "base" | "ubuntu-systemd" => { t.cpuCount = 2u32; t.memoryMB = 1024u64 },
+        "code-interpreter-v1" | "mcp-gateway" => { t.cpuCount = 2u32; t.memoryMB = 2048u64 },
+        "desktop" => { t.cpuCount = 8u32; t.memoryMB = 8192u64 },
+        _ => return,
     }
+    note_template(held, t)?
 }
 
 pub fn template_info(name: str) -> Template needs { Stay } {

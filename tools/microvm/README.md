@@ -331,11 +331,10 @@ server speaks TLS to them and does not check their certificates.
 Both use `/usr/bin/python3` (it comes with Apple's command line tools) and
 `/usr/bin/openssl`, through `template/tls.py`.
 
-A sandbox from `desktop` has a screen (Xvfb, fluxbox, `DISPLAY=:0`) that is
-shown at `/vnc.html` of its port 6080. VNC itself asks no password and listens
-only inside; the port asks for the sandbox's traffic token or a key, like any
-other. The recipe's commands and its screen were tried on Linux; building the
-template needs a Mac and has not been tried. It is not E2B's desktop SDK's image.
+A sandbox from `desktop` has no screen until E2B's desktop package starts one;
+its stream is noVNC on port 6080, which asks for the sandbox's traffic token or
+a key, like any other port. On Linux the recipe was built and its screen, panel,
+VNC and programs tried in a container; on a Mac it has not been.
 
 Served, under `/`, `/v2` or `/v3` as E2B has them:
 
@@ -364,7 +363,11 @@ Served, under `/`, `/v2` or `/v3` as E2B has them:
   store only),
   `/files/compose`, `/freeze` and
   `/unfreeze` (stop every program and let them go on), and `/fsfreeze` and
-  `/fsthaw` (hold back writes to the disk)
+  `/fsthaw` (hold back writes to the disk). Programs are frozen by control
+  group, and a second freeze while one is at work gets a 503. An image with its
+  own init, such as systemd, keeps its groups itself: there programs are
+  stopped and continued by signals, so that one that handles `SIGCONT` can tell,
+  and the report of `maxWaitMs` has zeros for groups
 - a port of a sandbox: `/sandboxes/ID/ports/PORT/`, the headers
   `E2b-Sandbox-Id` and `E2b-Sandbox-Port`, or the name
   `PORT-ID.localhost`. It wants the sandbox's `e2b-traffic-access-token` or a
@@ -466,29 +469,33 @@ takes commands once the init does, waiting at most 10 seconds. Other images have
 the guest program as their first process.
 
 Builds need the image in `FROM` and can use `RUN` only if it has a shell. Five
-templates are known:
+templates are known, each with what vibemon's has and its sizes:
 
-    microvm template base                  Debian with bash, curl, git
-    microvm template code-interpreter-v1   Python with IPython, numpy, pandas
-    microvm template desktop               a screen with a window manager, by noVNC
+    microvm template base                  e2bdev/base, with a user who has sudo
+    microvm template code-interpreter-v1   Jupyter for Python, JavaScript, R, Bash and Java
+    microvm template desktop               XFCE, LibreOffice, Firefox, Chrome, VS Code, noVNC
     microvm template ubuntu-systemd        Ubuntu 24.04 that boots systemd
     microvm template mcp-gateway           Docker and an MCP gateway on port 50005
     microvm template debian-uefi           Debian 13, started by a firmware (also alpine-uefi)
+
+`code-interpreter-v1` and `desktop` are E2B's own templates (Apache-2.0), whose
+files are fetched from GitHub at the commits vibemon copied. The interpreter's
+server runs in every sandbox made from it, on port 49999, which E2B's
+code-interpreter package talks to. The desktop's screen is started by E2B's
+desktop package, as with vibemon; nothing listens on it before. It does not
+have vibemon's wallpaper and icons. `ubuntu-systemd` has vibemon's probe unit
+and heartbeat start command, under vibemon's names.
 
 `mcp-gateway` is what E2B's `Sandbox.create(mcp={...})` uses; the SDK starts the
 gateway with `mcp-gateway --config`. It needs a kernel of `kernel/build.sh`,
 which has what Docker asks for, and 2 CPUs and 2 GiB, which the template is
 given. The gateway is vibemon's (`template/mcp-gateway`, MIT).
-`kernel/try-template.sh` builds `ubuntu-systemd` or `mcp-gateway` for arm64 with Docker on a
-Linux machine and boots it in QEMU.
+`kernel/try-template.sh` builds `ubuntu-systemd` or `mcp-gateway` for arm64 with
+Docker on a Linux machine and boots it in QEMU. `standin/templates.sh` builds
+the five with Docker on an x86_64 Linux machine and tries what each holds in a
+container. No template has been built or started by this program on a Mac here.
 
-All fetch from Docker Hub and the package servers. The second also has
-`template/interpreter.py` running in it on port 49999, which E2B's
-code-interpreter package talks to: contexts, what a cell prints and returns,
-charts and errors. It runs Python only. The interpreter has been tried with the
-package (2.9.1) on the stand-in; building the template needs a Mac and has not
-been tried. Not served: access
-tokens and clusters.
+All fetch from Docker Hub, the package servers and, for two, GitHub.
 
 `standin/` is for tests only: it runs the guest's first program as a plain
 process on Linux, so that the server can be tried where there is no Mac.
@@ -637,5 +644,8 @@ counterpart on a Mac. `tools/parity` lists every feature.
 They start real machines. Those with disks need `mke2fs`, as images do:
 `brew install e2fsprogs`. `standin/mac.sh` runs the official E2B client against
 real machines. `blood test` checks how recipes are read.
-`standin/check.sh` checks on a throwaway Linux machine what needs no Mac, and
+`standin/check.sh` checks on a throwaway Linux machine what needs no Mac, in
+three parts that can be run one at a time (`server`, `clients`, `build`);
+`MV_RUN=COMMAND standin/all.sh` runs them side by side on machines that
+COMMAND starts, and says of each whether it ran to its end.
 `standin/cluster.sh` runs a cluster of several servers there.

@@ -16,6 +16,7 @@ extern long sendto(int, const void *, size_t, int, const void *, unsigned);
 extern void cfmakeraw(void *), sync(void), _exit(int), *malloc(size_t), free(void *), *opendir(const char *), *readdir(void *), (*signal(int, void (*)(int)))(int);
 extern void *memcpy(void *, const void *, size_t), *memset(void *, int, size_t);
 extern size_t strlen(const char *);
+extern int flock(int, int);
 extern int strcmp(const char *, const char *), strncmp(const char *, const char *, size_t), closedir(void *);
 extern int rmdir(const char *), link(const char *, const char *), mknod(const char *, unsigned, unsigned long), lchown(const char *, unsigned, unsigned), utimensat(int, const char *, const long *, int);
 extern int statfs(const char *, void *), usleep(unsigned), rename(const char *, const char *), *__errno_location(void);
@@ -1187,7 +1188,7 @@ static int freeze_group(const char *name, struct frozen *f, char *list, size_t *
   return 1;
 }
 
-static int all_programs(int on, int hierarchy, long wait_ms, long most) {
+static int programs_stopped_or_not(int on, int hierarchy, long wait_ms, long most) {
   static char list[1 << 16];
   struct frozen f;
   memset(&f, 0, sizeof f);
@@ -1264,6 +1265,17 @@ static int all_programs(int on, int hierarchy, long wait_ms, long most) {
     write(1, said, n);
   }
   return 0;
+}
+
+// One freeze at a time: a second is refused, and a thaw waits for it.
+static int all_programs(int on, int hierarchy, long wait_ms, long most) {
+  char lock[300];
+  snprintf(lock, sizeof lock, "%s.lock", frozen_list());
+  int held = open(lock, WRONLY | CREATE | CLOEXEC, 0600);
+  if (held >= 0 && flock(held, on ? 2 | 4 /* at once or not at all */ : 2)) { close(held); return 75; }
+  int code = programs_stopped_or_not(on, hierarchy, wait_ms, most);
+  if (held >= 0) close(held);
+  return code;
 }
 
 #ifdef STANDIN
