@@ -14,8 +14,8 @@ with ⌘⇧F (files) and ⌘⇧G (changes); it works in any other terminal too.
 
 Arrows, Page Up and Down, the wheel, a click to choose and a second to open. The
 line at the bottom names the other keys: `e` opens your editor (`VISUAL`,
-`EDITOR`, else `vi`), `/` finds and `n` finds the next (in a folder, `/` narrows the list to the names
-that have what you type; `/` and Enter with nothing shows all again), `.` shows hidden files,
+`EDITOR`, else `vi`), `/` finds and `n` finds the next (in a folder, `t` narrows the list to the names
+that have what you type; `t` and Enter with nothing shows all again), `.` shows hidden files,
 `g` goes from a folder to its changes, `q` quits.
 
 In the changes, `s` stages or unstages the chosen file, `c` runs `git commit` as

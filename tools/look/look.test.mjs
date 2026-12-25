@@ -110,7 +110,7 @@ test("narrows a folder's list to the names typed", () => {
   writeFileSync(path.join(dir, "keepme.txt"), "x\n");
   const w = open("narrow", dir);
   w.see("a.txt");
-  w.type("/keep");
+  w.type("tkeep");
   w.see("only “keep”");
   assert.doesNotMatch(w.screen(), /a\.txt/);
   w.press("enter");
@@ -118,7 +118,7 @@ test("narrows a folder's list to the names typed", () => {
   w.see("1  x");
   w.press("left");
   w.see("keepme.txt");
-  w.type("/");
+  w.type("t");
   w.press("enter");
   w.see("a.txt");
   w.type("q");

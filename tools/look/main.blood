@@ -41,6 +41,8 @@ priv struct Here {
     /// The letters a folder's list is narrowed to, and which folder's.
     only: str = "",
     only_in: str = "",
+    /// What is being typed narrows the list, and does not find in it.
+    narrowing: bool = false,
     /// Opened without a folder, so it goes where the person works.
     follows: bool = false,
     pinned: bool = false,
@@ -319,10 +321,10 @@ priv fn run(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, tty: std.os.
             if s.asking == .Find {
                 // In a folder the list is narrowed as the letters come; in a text the next place is found.
                 let at = s.pages[s.pages.len() - 1].place.clone()
-                if at is .Folder(dir) {
+                if here.narrowing && at is .Folder(dir) {
                     match k {
-                        .Enter => s.asking = .Nothing,
-                        .Back => { s.asking = .Nothing; s.words = "" },
+                        .Enter => { s.asking = .Nothing; here.narrowing = false },
+                        .Back => { s.asking = .Nothing; s.words = ""; here.narrowing = false },
                         .Rub => if !s.words.is_empty() { s.words = s.words[0..std.text.prev_grapheme(s.words, s.words.len())].clone() },
                         .Char(c) => s.words.push(c),
                         _ => {},
@@ -505,6 +507,7 @@ priv fn run(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, tty: std.os.
                             s.move_by(1)
                         } else { s.move_by(page) },
                         "/" => { s.asking = .Find; s.words = "" },
+                        "t" => if place is .Folder(_) { s.asking = .Find; s.words = ""; here.narrowing = true },
                         "n" => s.find_next(),
                         "." => if place is .Folder(_) { here.hidden = !here.hidden; again(mut s, here) },
                         "P" => if place is .Folder(_) { here.pinned = !here.pinned; again(mut s, here) },
