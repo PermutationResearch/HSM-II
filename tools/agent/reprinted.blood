@@ -1,0 +1,31 @@
+namespace agent
+
+// `display.collapseCompacted` and `tui.resizeScrollback`: the two times the
+// scrollback is cleared and what is to be kept is printed again. Both are off
+// unless asked for, since what stood there before the chat goes too.
+
+priv const CLEARED: str = "\u{1b}[H\u{1b}[2J\u{1b}[3J"
+priv const DIVIDER: str = "\u{1b}[2m── the talk before was summed up ──\u{1b}[0m"
+
+/// Puts what was said before a summary behind a line that says so.
+pub fn Talk.collapse_shown(t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if !t.set.yes("display", "collapseCompacted") || !v.screen || !(v.wire is .None) || !v.log.is_empty() { return }
+    Addons.note("collapsed", "${exchanges(t.name).len()}")
+    v.say("$CLEARED$DIVIDER\n")?
+}
+
+/// The talk of the chat `name` as it is to stand in a terminal of `cols`
+/// columns: the questions and the answers, without the calls between them.
+pub fn reprinted(name: str, cols: u64) -> str needs { Machine } {
+    let all = exchanges(name)
+    let behind = std.num.parse_u64(Addons.noted("collapsed")) ?? 0
+    let out: str = CLEARED.clone()
+    if behind > 0 { out.push("$DIVIDER\n") }
+    for k in std.num.min(behind, all.len())..all.len() {
+        let paint = Paint { cols }
+        out.push("\n$BLUE› $OFF${plain(all[k].asked)}\n\n")
+        out.push(paint.feed("${all[k].said}\n"))
+        out.push(paint.end())
+    }
+    std.text.replace(out, "\n", "\r\n")
+}

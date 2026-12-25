@@ -23,7 +23,7 @@ priv fn next_line(mut input: std.bytes.Bytes) -> Option<str> needs { std.sys.Std
 priv enum Typed { Text { text: str }, End, Due, Picture, Editor, Find, Order { text: str } }
 
 /// Which help with writing the person wants.
-pub struct Help { pub veils: bool = false, pub on: bool, pub corrects: bool, pub emoji: bool, pub holds: bool, pub submit: str, pub shape: str = "", pub menu_from: u64 = 100, pub spill_over: u64 = 2000, starts_normal: bool = false, shows_command: bool = true, mode_shown: str = "text", ime_safe: bool = false }
+pub struct Help { pub veils: bool = false, pub on: bool, pub corrects: bool, pub emoji: bool, pub holds: bool, pub submit: str, pub shape: str = "", pub menu_from: u64 = 100, pub spill_over: u64 = 2000, starts_normal: bool = false, shows_command: bool = true, mode_shown: str = "text", ime_safe: bool = false, reflows: bool = false }
 
 /// Lets the person type, starting with what came in during the last answer.
 priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, root: str, desk: str, commands: [str], due: i64, status: str, me: str, help: Help) -> Typed needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { std.sys.IoError } {
@@ -62,6 +62,12 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
     while true {
         let size = try std.sys.Tty.winsize(tty)
         let (cols, high): (u64, u64) = match size { .Ok(s) if s.cols > 0 && s.rows > 0 => (s.cols.to_u64(), s.rows.to_u64()), _ => (80, 24) }
+        // A terminal that was made wider or narrower has its talk printed anew.
+        if help.reflows && !line.full.on {
+            let was = std.num.parse_u64(Addons.noted("columns")) ?? cols
+            Addons.note("columns", "$cols")
+            if was != cols { std.sys.Stdio.write_out(reprinted(std.path.file_name(desk) ?? "", cols))?; up = 0; drawn = "" }
+        }
         let voiced = voice_line(desk)
         while line.escapes > 0 {
             line.escapes -= 1

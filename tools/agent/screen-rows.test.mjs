@@ -2,10 +2,11 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { lab } from "./chat-bench.mjs";
+import { BIN, lab, PTY } from "./chat-bench.mjs";
 
 const PROMPT = "› ";
 const ESC = "\x1b";
@@ -243,4 +244,59 @@ test("a chord of one's own for app.session.tree opens the tree", async (t) => {
     [{ say: "answer" }],
     "app.session.tree: Alt+j\n",
   );
+});
+
+test("with omp's defaults the next question is predicted", async (t) => {
+  const meanwhile = () => new Promise((r) => setTimeout(r, 200));
+  const replies = [{ say: "It is fixed." }, { say: "run the tests", meanwhile }];
+  const steps = [
+    [PROMPT, "fix it\r"],
+    ["run the tests", "\x03\x04", 0.5],
+  ];
+  await chat(t, { defaults: { set: "omp" }, memory: { kind: "off" } }, steps, replies);
+});
+
+test("--prepaint shows the prompt before the chat has started", async (t) => {
+  const early = async (args) => (await chat(t, {}, QUIT, [], undefined, args)).out;
+  assert.match(await early(["--prepaint", "on"]), /^› \r\x1b\[K/);
+  assert.doesNotMatch(await early([]), /^› /);
+});
+
+test("display.collapseCompacted clears what was summed up", async (t) => {
+  const steps = [
+    [PROMPT, "first\r"],
+    ["tokens", "second\r", 0.5],
+    ["two", "/compact soft\r", 0.8],
+    [PROMPT, "\x04", 1.5],
+  ];
+  const replies = [{ say: "one" }, { say: "two" }, { say: "SUMMARY" }];
+  const run = async (collapseCompacted) =>
+    (await chat(t, { display: { collapseCompacted } }, steps, replies)).out;
+  assert.match(await run(true), /\x1b\[3J[^\r]*summed up/);
+  assert.doesNotMatch(await run(false), /\x1b\[3J/);
+});
+
+test("tui.resizeScrollback rebuild prints the talk again at the new width", async (t) => {
+  // The bench's driver, where the step RESIZE makes the terminal wider.
+  const driver = PTY.replace(
+    "os.write(fd,keys.pop(0)[1].encode());due=None",
+    'k=keys.pop(0)[1];due=None\n        if k=="RESIZE": fcntl.ioctl(fd,termios.TIOCSWINSZ,struct.pack("HHHH",24,90,0,0))\n        else: os.write(fd,k.encode())',
+  );
+  const run = async (resizeScrollback) => {
+    const l = await lab(t, [{ say: "the answer" }]);
+    set(l, { tui: { resizeScrollback } });
+    const steps = [
+      [PROMPT, "hi\r"],
+      ["tokens", "RESIZE", 0.5],
+      ["", "\x04", 1.2],
+    ];
+    const words = [BIN, "chat", l.src, "--url", l.url, "--model", "m"];
+    const child = spawn("python3", ["-c", driver, JSON.stringify(steps), ...words], { env: l.env });
+    let out = "";
+    child.stdout.setEncoding("utf8").on("data", (x) => (out += x));
+    assert.equal(await new Promise((done) => child.on("close", done)), 0, out);
+    return out;
+  };
+  assert.match(await run("rebuild"), /\x1b\[3J[^]*› [^\r]*hi[^]*the answer/);
+  assert.doesNotMatch(await run(""), /\x1b\[3J/);
 });
