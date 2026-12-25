@@ -142,9 +142,19 @@ priv fn maker_of(s: Server, r: Request) -> Option<Maker> needs { Stay } {
 }
 
 /// What was wrong with a request that names no team.
-priv fn why_no_team(r: Request) -> str needs { Stay } {
+priv fn why_no_team(s: Server, r: Request) -> str needs { Stay } {
+    let key = r.header("x-api-key")
+    if !key.is_empty() {
+        if !key.starts_with("e2b_") { return "API key is malformed: expected the \"e2b_\" prefix, visit https://docs.e2b.dev/api-key for more information" }
+        let whole = key.len() == 44u64 && (try std.enc.hex_decode_vec(key[4..44].clone())) is .Ok(_)
+        return "Invalid API key, please visit https://docs.e2b.dev/api-key for more information.\n${if whole { "Cannot get the team for the given API key" } else { "Invalid API key format" }}"
+    }
+    let bearer = r.header("authorization")
+    if bearer.starts_with("Bearer ") {
+        return if user_of_token(s.key, bearer[7..bearer.len()].clone()) is .Some(_) { "Cannot get the team for the given user and team ID" } else { "Invalid or expired access token" }
+    }
     let admin = r.header("x-admin-token")
-    if admin.is_empty() || !r.header("x-api-key").is_empty() || !r.header("authorization").is_empty() { return "give the server's key in X-API-KEY; `microvm key` prints it" }
+    if admin.is_empty() { return "authorization header is missing" }
     let kept: Option<str> = try admin_key()
     if !(match kept { .Some(k) => same(admin, k), .None => false }) { return "Invalid admin token" }
     if r.header("x-team-id").is_empty() { return "X-Team-ID header is required with X-Admin-Token" }
@@ -153,7 +163,7 @@ priv fn why_no_team(r: Request) -> str needs { Stay } {
 
 /// Goes to the home of the team whose key the request has.
 priv fn need_key(s: Server, r: Request) needs { Serving } fails { Wrong } {
-    let team = team_of_request(s, r) ?? fail Wrong { status: 401u16, why: why_no_team(r) }
+    let team = team_of_request(s, r) ?? fail Wrong { status: 401u16, why: why_no_team(s, r) }
     // As vibemon: a blocked team may look, and change nothing.
     if team_of(team).blocked && !(r.method == "GET" || r.method == "HEAD" || r.method == "OPTIONS") { fail Wrong { status: 403u16, why: "team is blocked" } }
     enter(team)
@@ -163,7 +173,7 @@ priv fn need_key(s: Server, r: Request) needs { Serving } fails { Wrong } {
 priv fn enter_team_of(id: str) needs { Serving } fails { Wrong } {
     for team in team_ids() {
         if !there(std.path.join(std.path.join(team_home(team), "machines"), id)) { continue }
-        if team_of(team).blocked { fail Wrong { status: 403u16, why: "this team is blocked" } }
+        if team_of(team).blocked { fail Wrong { status: 403u16, why: "team is blocked" } }
         enter(team)
         return
     }
@@ -254,15 +264,15 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
     if !seg.is_empty() && (seg[0] == "v2" || seg[0] == "v3") { let _ = try seg.remove(0u64) }
     if seg.is_empty() { fail missing("there is no such address") }
     // E2B's older clients write a sandbox's name as ID-CLIENT.
-    if seg.len() >= 2 && seg[0] == "sandboxes" && seg[1].ends_with("-local") { seg[1] = seg[1][0..seg[1].len() - 6u64].clone() }
+    if seg.len() >= 2 && seg[0] == "sandboxes" && seg[1].ends_with("-$CLIENT_ID") { seg[1] = seg[1][0..seg[1].len() - CLIENT_ID.len() - 1u64].clone() }
     if !s.secret.is_empty() { if cluster_route(s, mut c, r, seg, "")? is .Some(done) { return done } }
     // The address of an upload holds its own token.
     if seg.len() == 3 && seg[0] == "uploads" && r.method == "PUT" {
         for team in team_ids() {
             enter(team)
-            if same(seg[1], token_for(s, "upload:${seg[2]}")) { break }
+            if same(seg[1], upload_token(s, seg[2], r.param("expires"))) { break }
         }
-        return take_upload(s, mut c, seg[1], seg[2])?
+        return take_upload(s, mut c, seg[1], seg[2], r.param("expires"))?
     }
     // The sandbox, its envd and its ports have their tokens too.
     if seg[0] == "sandboxes" && seg.len() >= 3 && (seg[2] == "envd" || seg[2] == "ports") {
@@ -298,19 +308,23 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
     if own && team_of_request(s, r) is .None {
         let _ = named(machines(), seg[1])?
         enter_team_of(seg[1])?
-        if !same(r.header("x-access-token"), access_of(s, seg[1])) { fail Wrong { status: 401u16, why: "this is not the sandbox's token" } }
+        if !same(r.header("x-access-token"), access_of(s, seg[1])) { fail Wrong { status: 401u16, why: "Invalid or expired access token" } }
         return sandbox_route(s, mut c, r, seg)?
     }
     if top == "admin" || top == "nodes" {
-        if !same(r.header("x-admin-token"), admin_key()?) { fail Wrong { status: 401u16, why: if r.header("x-admin-token").is_empty() { "give the admin key in X-Admin-Token; `microvm key --admin` prints it" } else { "Invalid admin token" } } }
+        if !same(r.header("x-admin-token"), admin_key()?) { fail Wrong { status: 401u16, why: if r.header("x-admin-token").is_empty() { "authorization header is missing" } else { "Invalid admin token" } } }
         return if top == "admin" { admin_route(s, mut c, r, seg)? } else { node_route(mut c, r, seg)? }
     }
     // Upstream's operations on pools of machines: there are none here, and only
     // the operator is told so.
     if top == "clusters" && seg.len() >= 3 && seg[2] == "rigs" {
-        if !same(r.header("x-admin-token"), admin_key()?) { fail Wrong { status: 401u16, why: if r.header("x-admin-token").is_empty() { "give the admin key in X-Admin-Token; `microvm key --admin` prints it" } else { "Invalid admin token" } } }
+        if !same(r.header("x-admin-token"), admin_key()?) { fail Wrong { status: 401u16, why: if r.header("x-admin-token").is_empty() { "authorization header is missing" } else { "Invalid admin token" } } }
         fail Wrong { status: 501u16, why: "Not implemented by this deployment" }
     }
+    // As vibemon, whoever asks: there are none any more.
+    if top == "access-tokens" && (r.method == "POST" || r.method == "DELETE") { return fault_reply(410u16, "E2B_ACCESS_TOKEN is deprecated and no longer supported. Use an API key (E2B_API_KEY) instead. See https://e2b.dev/docs/migration/access-token-deprecation") }
+    // The teams are a person's, not a team key's.
+    if top == "teams" && seg.len() == 1 && r.method == "GET" { return teams_reply(s, r)? }
     need_key(s, r)?
     match top {
         "sandboxes" => sandbox_route(s, mut c, r, seg)?,
@@ -322,9 +336,9 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
         "api-keys" => {
             // As vibemon: keys are not looked after with a key of the team.
             not_by_team_key(s, r)?
+            if r.method == "POST" && !r.header("x-admin-token").is_empty() { fail Wrong { status: 401u16, why: "authorization header is missing" } }
             key_route(mut c, r, seg, maker_of(s, r))?
         },
-        "access-tokens" => fault_reply(410u16, "access tokens are gone; use a key from /api-keys"),
         "secrets" => secret_route(mut c, r, seg)?,
         _ => fail missing("there is no such address"),
     }
@@ -335,7 +349,7 @@ priv fn read_json<T: std.Json + std.Clone>(mut c: Conn) -> T needs { std.sys.Net
     let body = body_all(mut c, MOST_JSON)?
     let text = std.text.from_utf8_lossy(body.view_of())
     let made = try std.json.decode<T>(if std.text.trim(text).is_empty() { "{}" } else { text })
-    match made { .Ok(v) => v.clone(), .Err(e) => fail wrong("the body is not the JSON that is wanted: ${e.format()}") }
+    match made { .Ok(v) => v.clone(), .Err(e) => fail wrong("validation error: ${e.format()}") }
 }
 
 /// Everything one connection asks, and then it is closed.

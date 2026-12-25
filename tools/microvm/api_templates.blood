@@ -2,7 +2,7 @@
 namespace microvm
 
 @derive(std.Json)
-priv struct NewTemplate { name: str = "", alias: str = "", cpuCount: Option<i64> = .None, memoryMB: Option<i64> = .None, minFreeDiskMB: Option<i64> = .None }
+priv struct NewTemplate { name: str = "", alias: str = "", cpuCount: Option<i64> = .None, memoryMB: Option<i64> = .None, minFreeDiskMB: Option<i64> = .None, tags: Vec<str> = [], teamID: str = "" }
 
 @derive(std.Json)
 priv struct Announced { templateID: str, buildID: str, @std.Json(rename: "public") isPublic: bool = false, names: Vec<str>, tags: Vec<str>, aliases: Vec<str> }
@@ -17,7 +17,7 @@ priv struct Start { fromImage: str = "", fromTemplate: str = "", steps: Vec<Step
 priv struct Entry { timestamp: str, message: str, level: str = "info" }
 
 @derive(std.Json)
-priv struct Reason { message: str }
+priv struct Reason { message: str, logEntries: Vec<Entry> }
 
 @derive(std.Json)
 priv struct Status { templateID: str, buildID: str, status: str, logs: Vec<str>, logEntries: Vec<Entry>, @std.Json(omit_empty: true) reason: Option<Reason> = .None }
@@ -26,8 +26,9 @@ priv struct Status { templateID: str, buildID: str, status: str, logs: Vec<str>,
 priv struct Logs { logs: Vec<Entry> }
 
 @derive(std.Json)
-priv struct BuildShown { buildID: str, status: str, createdAt: str, updatedAt: str, finishedAt: str, cpuCount: u32, memoryMB: u64, envdVersion: str = ENVD_VERSION }
+priv struct BuildShown { buildID: str, status: str, createdAt: str, updatedAt: str, @std.Json(omit_empty: true) finishedAt: str = "", cpuCount: u32, memoryMB: u64, diskSizeMB: u64, envdVersion: str = ENVD_VERSION }
 
+/// A template in a list.
 @derive(std.Json)
 priv struct Shown {
     templateID: str
@@ -40,16 +41,30 @@ priv struct Shown {
     names: Vec<str>
     createdAt: str
     updatedAt: str
-    lastSpawnedAt: str
+    createdBy: Option<std.json.Value> = .None
+    lastSpawnedAt: Option<str> = .None
     spawnCount: u64
     buildCount: u64
-    buildStatus: str
     envdVersion: str = ENVD_VERSION
+    buildStatus: str
+}
+
+/// One template, with its builds.
+@derive(std.Json)
+priv struct Detailed {
+    templateID: str
+    @std.Json(rename: "public") isPublic: bool
+    aliases: Vec<str>
+    names: Vec<str>
+    createdAt: str
+    updatedAt: str
+    lastSpawnedAt: Option<str> = .None
+    spawnCount: u64
     builds: Vec<BuildShown>
 }
 
 @derive(std.Json)
-priv struct Upload { present: bool, @std.Json(omit_empty: true) url: str = "" }
+priv struct Upload { present: bool, url: str }
 
 @derive(std.Json)
 priv struct Alias { templateID: str, @std.Json(rename: "public") isPublic: bool }
@@ -69,26 +84,84 @@ priv struct Tagged { tags: Vec<str>, buildID: str }
 @derive(std.Json)
 priv struct TagShown { tag: str, buildID: str, createdAt: str }
 
-priv fn shown(name: str, with_builds: bool) -> Shown needs { Stay } {
-    let t = template_info(name)
-    let all: Vec<BuildShown> = []
-    let status = "ready"
-    let last = ""
+/// `TEAM/NAME`, and the bare name for the operator's.
+priv fn full_name(t: Template, name: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    // What the operator made by hand has no builds and goes by its bare name.
+    if t.team.is_empty() && t.builds.is_empty() { name.clone() } else { "${team_of(t.team).name}/$name" }
+}
+
+priv fn disk_mb(name: str) -> u64 needs { std.sys.Fs, std.sys.Env } {
+    let disk: Option<std.sys.Stat> = try std.sys.Fs.stat(std.path.join(std.path.join(images(), name), "disk"))
+    match disk { .Some(d) => d.len / 1_048_576u64, .None => 0u64 }
+}
+
+priv fn cpus_of(t: Template) -> u32 { if t.cpuCount == 0u32 { 2u32 } else { t.cpuCount } }
+priv fn memory_of(t: Template) -> u64 { if t.memoryMB == 0u64 { 512u64 } else { t.memoryMB } }
+
+/// The builds of a template that are still there, oldest first.
+priv fn builds_of(t: Template) -> Vec<Built> needs { Stay } {
+    let all: Vec<Built> = []
     for id in t.builds {
         let read: Option<Built> = try built(id)
         let .Some(b) = read else { continue }
+        all.push(b.clone())
+    }
+    all
+}
+
+priv fn shown(name: str) -> Shown needs { Stay } {
+    let t = template_info(name)
+    let all = builds_of(t.clone())
+    // The build that a sandbox would get: the last that is ready, else the last.
+    let status = "ready"
+    let ready = ""
+    let last = ""
+    for b in all {
         status = b.status.clone()
         last = b.buildID.clone()
-        if with_builds { all.push(BuildShown { buildID: b.buildID.clone(), status: b.status.clone(), createdAt: b.createdAt.clone(), updatedAt: b.createdAt.clone(), finishedAt: b.finishedAt.clone(), cpuCount: t.cpuCount, memoryMB: t.memoryMB }) }
+        if b.status == "ready" { ready = b.buildID.clone() }
     }
-    let disk: Option<std.sys.Stat> = try std.sys.Fs.stat(std.path.join(std.path.join(images(), name), "disk"))
+    let build = if !ready.is_empty() { ready } else if !last.is_empty() { last } else { name.clone() }
     Shown {
-        templateID: name.clone(), buildID: if last.is_empty() { name.clone() } else { last },
-        cpuCount: if t.cpuCount == 0u32 { 2u32 } else { t.cpuCount }, memoryMB: if t.memoryMB == 0u64 { 512u64 } else { t.memoryMB },
-        diskSizeMB: match disk { .Some(d) => d.len / 1_048_576u64, .None => 0u64 }, isPublic: t.isPublic, aliases: [name.clone()], names: [name.clone()],
-        createdAt: t.createdAt.clone(), updatedAt: t.updatedAt.clone(), lastSpawnedAt: t.lastSpawnedAt.clone(), spawnCount: t.spawnCount,
-        buildCount: t.builds.len(), buildStatus: status, builds: all,
+        templateID: name.clone(), buildID: build, cpuCount: cpus_of(t.clone()), memoryMB: memory_of(t.clone()),
+        diskSizeMB: disk_mb(name), isPublic: t.isPublic, aliases: [name.clone()], names: [full_name(t.clone(), name)],
+        createdAt: t.createdAt.clone(), updatedAt: t.updatedAt.clone(),
+        lastSpawnedAt: if t.lastSpawnedAt.is_empty() { .None } else { .Some(t.lastSpawnedAt.clone()) },
+        spawnCount: t.spawnCount, buildCount: t.builds.len(), buildStatus: status,
     }
+}
+
+/// The list of templates, the newest first: all of them at `/templates`, and in
+/// parts at `/v2/templates`.
+priv fn template_list(r: Request) -> Reply needs { Serving } fails { Wrong, Refused } {
+    let asked = r.param("teamID")
+    if !asked.is_empty() && asked != current_team() { fail Wrong { status: 403u16, why: "You are not allowed to access this team" } }
+    let all: Vec<Shown> = []
+    for n in template_names() { all.push(shown(n)) }
+    if r.path.starts_with("/v2/") { return paged(r, mut all, { s => "${s.createdAt}__${s.templateID}" }, 100u64, 100u64, true)? }
+    all.sort_by { x, y => std.Ord.cmp("${y.createdAt}__${y.templateID}", "${x.createdAt}__${x.templateID}") }
+    json_reply(200u16, all)
+}
+
+priv fn template_detail(r: Request, name: str) -> Reply needs { Serving } fails { Wrong, Refused } {
+    let t = template_info(name)
+    let disk = disk_mb(name)
+    let all: Vec<BuildShown> = []
+    for b in builds_of(t.clone()) {
+        all.push(BuildShown { buildID: b.buildID.clone(), status: b.status.clone(), createdAt: b.createdAt.clone(), updatedAt: if b.finishedAt.is_empty() { b.createdAt.clone() } else { b.finishedAt.clone() }, finishedAt: b.finishedAt.clone(), cpuCount: cpus_of(t.clone()), memoryMB: memory_of(t.clone()), diskSizeMB: disk })
+    }
+    // The builds are given in parts, the newest first; the header says where the next starts.
+    let part = paged(r, mut all, { b => "${b.createdAt}__${b.buildID}" }, 100u64, 100u64, true)?
+    let builds = try std.json.decode<Vec<BuildShown>>(part.body.clone())
+    let detail = Detailed {
+        templateID: name.clone(), isPublic: t.isPublic, aliases: [name.clone()], names: [full_name(t.clone(), name)],
+        createdAt: t.createdAt.clone(), updatedAt: t.updatedAt.clone(),
+        lastSpawnedAt: if t.lastSpawnedAt.is_empty() { .None } else { .Some(t.lastSpawnedAt.clone()) },
+        spawnCount: t.spawnCount, builds: match builds { .Ok(v) => v.clone(), .Err(_) => [] },
+    }
+    let reply = json_reply(200u16, detail)
+    for h in part.headers { reply.headers.push(h.clone()) }
+    reply
 }
 
 /// The name of a template, without a tag.
@@ -146,16 +219,30 @@ priv fn bare_name(text: str) -> str {
 
 priv fn announce(mut c: Conn) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let ask: NewTemplate = read_json(mut c)?
+    if !ask.teamID.is_empty() && ask.teamID != current_team() { fail Wrong { status: 403u16, why: "You are not allowed to access this team" } }
     let text = if ask.name.is_empty() { ask.alias.clone() } else { ask.name.clone() }
-    let named = checked_name(text)?
-    let name = bare_name(named)
-    let tag = (std.text.split_once(named, ":") ?? std.text.Pair { before: "", after: "" }).after.clone()
-    if template_names_all().contains(name) && !may_change(name) { fail wrong("another team or the operator has a template of this name") }
+    if std.text.trim(text).is_empty() { fail wrong("Name is required") }
+    if text.len() > 128 { fail wrong("Name must be at most 128 characters") }
+    let tried = try checked_name(text)
+    let named = match tried { .Ok(n) => n.clone(), .Err(e) => fail wrong("Invalid name: ${e.why}") }
+    let p = std.text.split_once(named, ":") ?? std.text.Pair { before: named.clone(), after: "" }
+    let q = std.text.split_once(p.before, "/") ?? std.text.Pair { before: "", after: p.before.clone() }
+    let own = team_of(current_team()).name
+    if p.before.contains("/") && q.before != own { fail wrong("Namespace '${q.before}' does not match the team namespace '$own'") }
+    let name = bare_name(q.after)
+    let tags: Vec<str> = []
+    if !p.after.is_empty() { tags.push(p.after.clone()) }
+    for raw in ask.tags {
+        let tag = checked_tag(raw)?
+        if !tags.contains(tag) { tags.push(tag.clone()) }
+    }
+    if tags.is_empty() { tags.push("default") }
+    if template_names_all().contains(name) && !may_change(name) { fail Wrong { status: 409u16, why: "Alias '$name' is already used" } }
     let held = hold_template(name)?
     defer { release_shared(held) }
     let t = template_in(held.text)
     let id = new_id("build")
-    note_build(Built { buildID: id.clone(), templateID: name.clone(), createdAt: time_text() })?
+    note_build(Built { buildID: id.clone(), templateID: name.clone(), createdAt: time_text(), tags: tags.clone() })?
     if t.createdAt.is_empty() {
         t.createdAt = time_text()
         t.team = current_team()
@@ -169,9 +256,11 @@ priv fn announce(mut c: Conn) -> Reply needs { Serving } fails { Wrong, Refused,
         if n > most { fail wrong("Minimum free disk exceeds team limits ($most MiB)") }
     }
     t.builds.push(id.clone())
-    if !tag.is_empty() { tag_template(mut t, tag, name) }
+    for tag in tags { if tag != "default" { tag_template(mut t, tag, name) } }
+    let full = full_name(t.clone(), name)
+    let public = t.isPublic
     note_template(held, t)?
-    json_reply(202u16, Announced { templateID: name.clone(), buildID: id, names: [name.clone()], tags: if tag.is_empty() { [] } else { [tag.clone()] }, aliases: [name.clone()] })
+    json_reply(202u16, Announced { templateID: name.clone(), buildID: id, isPublic: public, names: [full], tags, aliases: [name.clone()] })
 }
 
 /// The size of a template's machines, as vibemon takes it: 2 CPUs and 1024 MiB
@@ -203,17 +292,41 @@ priv fn tag_template(mut t: Template, tag: str, target: str) needs { std.sys.Clo
     t.tags = kept
 }
 
+/// A SHA-256 in small letters, which is what E2B's clients call a file.
 priv fn good_hash(hash: str) -> bool {
-    if hash.len() < 16 || hash.len() > 128 { return false }
-    for b in std.bytes.of_str(hash) { if !std.text.is_ascii_alnum(b) { return false } }
+    if hash.len() != 64 { return false }
+    for b in std.bytes.of_str(hash) { if !((b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)) { return false } }
+    true
+}
+
+/// How long the address of an upload holds.
+priv const UPLOAD_S: i64 = 1800
+
+priv fn upload_token(s: Server, hash: str, until: str) -> str needs { std.sys.Env } { token_for(s, "upload:$hash:$until") }
+
+priv fn upload_url(s: Server, r: Request, hash: str) -> str needs { std.sys.Env, std.sys.Clock } {
+    let until = "${std.sys.Clock.wall().ns / 1_000_000_000i64 + UPLOAD_S}"
+    "${scheme(s, r.header("host"))}://${r.header("host")}/uploads/${upload_token(s, hash, until)}/$hash?expires=$until"
+}
+
+/// A tar file, packed with gzip or not, by its first bytes.
+priv fn archive(path: str) -> bool needs { std.sys.Fs } {
+    let read: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let .Some(b) = read else { return false }
+    if b.len() >= 2u64 && b[0] == 31u8 && b[1] == 139u8 { return true }
+    if b.len() >= 262u64 && std.text.from_utf8_lossy(b.view_of()[257u64..262u64]) == "ustar" { return true }
+    if b.is_empty() || b.len() % 512u64 != 0u64 { return false }
+    for x in b { if x != 0u8 { return false } }
     true
 }
 
 priv fn upload_path(hash: str) -> str needs { std.sys.Env } { std.path.join(std.path.join(home(), "uploads"), hash) }
 
 /// The files of a COPY step come here, without a key: the address holds a token.
-priv fn take_upload(s: Server, mut c: Conn, token: str, hash: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
-    if !good_hash(hash) || !same(token, token_for(s, "upload:$hash")) { fail Wrong { status: 401u16, why: "this upload address is not one of ours" } }
+priv fn take_upload(s: Server, mut c: Conn, token: str, hash: str, until: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let late = (std.num.parse_i64(until) ?? 0i64) < std.sys.Clock.wall().ns / 1_000_000_000i64
+    if late || !same(token, upload_token(s, hash, until)) { fail Wrong { status: 403u16, why: "invalid or expired upload signature" } }
+    if !good_hash(hash) { fail wrong("Invalid files hash") }
     let dir = std.path.join(home(), "uploads")
     if !there(dir) { std.sys.Fs.make_dir_all(home())?; std.sys.Fs.create_dir_mode(dir, 448)? }
     let part = "${upload_path(hash)}.part"
@@ -227,6 +340,7 @@ priv fn take_upload(s: Server, mut c: Conn, token: str, hash: str) -> Reply need
     }
     std.sys.Fs.close(move fd)?
     if !fine { std.sys.Fs.remove(part)?; fail wrong("the upload broke off or is too large") }
+    if !archive(part) { std.sys.Fs.remove(part)?; fail wrong("upload must be a tar or gzip-compressed tar archive") }
     std.sys.Fs.rename(part, upload_path(hash))?
     empty_reply(200u16)
 }
@@ -247,16 +361,54 @@ priv fn one_line(text: str) -> str fails { Wrong } {
     text.clone()
 }
 
+/// The steps as vibemon reads them, in any case of letters and by either name,
+/// and refused in its words.
+priv fn lowered(steps: Vec<Step>) -> Vec<Step> fails { Wrong } {
+    let out: Vec<Step> = []
+    for i in 0..steps.len() {
+        let step = steps[i].clone()
+        let said = std.text.upper(std.text.trim(step.r#type))
+        let kind = match said { "ADD" => "COPY", "ARG" => "ENV", "RUN" => "RUN", "COPY" => "COPY", "ENV" => "ENV", "WORKDIR" => "WORKDIR", "USER" => "USER", _ => fail wrong("command type $said is not implemented") }
+        let a = step.args.clone()
+        let first = a.get(0u64) ?? ""
+        let second = a.get(1u64) ?? ""
+        let blank = std.text.trim(first).is_empty()
+        let n = a.len()
+        let what = match kind {
+            "RUN" => if n < 1u64 || n > 2u64 || blank { "expected [command, user?]" } else { "" },
+            "COPY" => if n < 2u64 || n > 4u64 || first.is_empty() || second.is_empty() { "expected [src, dest, owner?, mode?]" } else { "" },
+            "ENV" => if n == 0u64 || n % 2u64 != 0u64 { "expected key/value pairs" } else { "" },
+            "WORKDIR" => if n != 1u64 || blank { "expected [path]" } else { "" },
+            _ => if n < 1u64 || n > 2u64 || blank { "expected [user]" } else { "" },
+        }
+        let at = "invalid step ${i + 1u64} (${step.r#type})"
+        if !what.is_empty() { fail wrong("$at: $what") }
+        let mode = a.get(3u64) ?? ""
+        if kind == "COPY" && !mode.is_empty() && !octal(mode) { fail wrong("$at: invalid mode '$mode'") }
+        if !step.filesHash.is_empty() && !good_hash(step.filesHash) { fail wrong("$at: Invalid files hash") }
+        if kind == "COPY" && step.filesHash.is_empty() { fail wrong("$at: filesHash is required") }
+        out.push(Step { r#type: kind, args: a, filesHash: step.filesHash.clone() })
+    }
+    out
+}
+
+priv fn octal(mode: str) -> bool {
+    for b in std.bytes.of_str(mode) { if b < 48u8 || b > 55u8 { return false } }
+    mode.len() == 3 || mode.len() == 4
+}
+
 /// The recipe that a build request stands for. What a COPY step needs is
 /// unpacked into the build's context.
 priv fn recipe_of(ask: Start, context: str) -> str needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
-    let from = if !ask.fromImage.is_empty() { ask.fromImage.clone() } else if !ask.fromTemplate.is_empty() { resolve_template(ask.fromTemplate)? } else { "" }
-    if from.is_empty() || std.text.contains(from, " ") { fail wrong("fromImage or fromTemplate is needed") }
+    let from = if !ask.fromImage.is_empty() { ask.fromImage.clone() } else { parent_of(ask.fromTemplate)? }
+    if std.text.contains(from, " ") { fail wrong("fromImage is not an image") }
     let out = "FROM ${one_line(from)?}\n"
-    for step in ask.steps {
+    let steps = lowered(ask.steps.clone())?
+    for i in 0..steps.len() {
+        let step = steps[i].clone()
         let a = step.args.clone()
         let first = a.get(0u64) ?? ""
-        match std.text.upper(step.r#type) {
+        match step.r#type {
             "RUN" => {
                 if a.len() > 1 && !a[1].is_empty() { out = "${out}USER ${one_line(a[1])?}\n" }
                 let words: Vec<str> = ["/bin/sh", "-c", first.clone()]
@@ -269,13 +421,12 @@ priv fn recipe_of(ask: Start, context: str) -> str needs { Stay } fails { Wrong,
             "WORKDIR" => out = "${out}WORKDIR ${quoted(one_line(first)?)}\n",
             "USER" => out = "${out}USER ${one_line(first)?}\n",
             "COPY" => {
-                if a.len() < 2 || !good_hash(step.filesHash) { fail wrong("a COPY step has a source, a target and the hash of its files") }
                 let into = std.path.join(context, step.filesHash)
-                if !there(upload_path(step.filesHash)) { fail wrong("the files of a COPY step have not been uploaded") }
+                if !there(upload_path(step.filesHash)) { fail wrong("files for step ${i + 1u64} (${step.filesHash}) were not uploaded") }
                 if !there(into) {
                     std.sys.Fs.create_dir_mode(into, 448)?
                     let tar = std.sys.command("/usr/bin/tar")
-                    for w in ["-xzf", upload_path(step.filesHash), "-C", into.clone()] { std.sys.arg(mut tar, w) }
+                    for w in ["-xf", upload_path(step.filesHash), "-C", into.clone()] { std.sys.arg(mut tar, w) }
                     let ran = with_input(tar, "")?
                     if !(ran.status is .Code { code } && code == 0u8) { fail wrong("the files of a COPY step cannot be unpacked") }
                 }
@@ -283,10 +434,45 @@ priv fn recipe_of(ask: Start, context: str) -> str needs { Stay } fails { Wrong,
                 let words: Vec<str> = ["${step.filesHash}/${a[0]}", a[1].clone()]
                 out = "${out}COPY ${if owner.is_empty() { "" } else { "--chown=${one_line(owner)?} " }}${std.json.encode(words)}\n"
             },
-            _ => fail wrong("the step ${step.r#type} is not known here"),
+            _ => {},
         }
     }
     out
+}
+
+/// The template that `fromTemplate` names, which has to have a build to start from.
+priv fn parent_of(asked: str) -> str needs { Stay } fails { Wrong, Refused } {
+    let tried = try checked_name(asked)
+    if tried is .Err(e) { fail wrong("Invalid fromTemplate: ${e.why}") }
+    let found = usable_template(std.text.lower(std.text.trim(asked)))?
+    let name = match found { .Some(n) => n.clone(), .None => fail Wrong { status: 403u16, why: "you don't have access to template '$asked'" } }
+    if !template_names_all().contains(name) { fail wrong("template '$asked' not found") }
+    let all = builds_of(template_info(name))
+    let ready = there(named(images(), name)?) || there(named(snapshots(), name)?)
+    for b in all { if b.status == "ready" { ready = true } }
+    if !ready { fail wrong("template '$asked' has no ready build") }
+    name
+}
+
+/// A newer build of a template takes the place of those still going that have
+/// one of its tags.
+priv fn supersede(name: str, id: str, tags: Vec<str>) needs { Stay } fails { Refused, std.sys.IoError } {
+    let dir = std.path.join(home(), "builds")
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if e.name == id { continue }
+        let read: Option<Built> = try built(e.name)
+        let .Some(b) = read else { continue }
+        if b.templateID != name || b.status != "building" { continue }
+        let shared = false
+        for t in b.tags { if tags.contains(t) { shared = true } }
+        if !shared { continue }
+        let _ = stop_build(std.path.join(dir, e.name))
+        let old = b.clone()
+        old.status = "error"
+        old.reason = "The build was canceled because a newer build of the template was started."
+        old.finishedAt = time_text()
+        note_build(old)?
+    }
 }
 
 /// The builds of the team in use that are still going.
@@ -301,9 +487,11 @@ priv fn building() -> u64 needs { Stay } {
 
 priv fn begin_build(s: Server, mut c: Conn, name: str, id: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let ask: Start = read_json(mut c)?
-    let b = built(id)?
-    if b.templateID != name { fail missing("$name has no build $id") }
-    if b.status != "waiting" { fail Wrong { status: 409u16, why: "the build $id has been started already" } }
+    if ask.fromImage.is_empty() && ask.fromTemplate.is_empty() { fail wrong("must specify either fromImage or fromTemplate") }
+    if !ask.fromImage.is_empty() && !ask.fromTemplate.is_empty() { fail wrong("cannot specify both fromImage and fromTemplate") }
+    if !template_names_all().contains(name) { fail missing("template '$name' not found") }
+    let b = build_under(name, id)?
+    if b.status != "waiting" { fail wrong("build is not in waiting state") }
     // 20 at once where the team has no limit of its own, as vibemon.
     let own = team_of(current_team()).maxBuilds
     let most = if own == 0u64 { 20u64 } else { own }
@@ -323,6 +511,7 @@ priv fn begin_build(s: Server, mut c: Conn, name: str, id: str) -> Reply needs {
     // The files of its steps may have been sent to another server.
     if !s.secret.is_empty() { for step in ask.steps { if good_hash(step.filesHash) && !there(upload_path(step.filesHash)) { fetch_upload(s, step.filesHash)? } } }
     std.sys.Fs.write_atomic(std.path.join(dir, "Dockerfile"), std.bytes.of_str(recipe_of(ask, context)?))?
+    supersede(name, id, b.tags.clone())?
     if ask.fromImageRegistry is .Some(auth) { note_private(std.path.join(dir, "registry.json"), std.json.encode(auth.clone()))? }
     b.start = ask.startCmd.clone()
     b.ready = ask.readyCmd.clone()
@@ -333,18 +522,77 @@ priv fn begin_build(s: Server, mut c: Conn, name: str, id: str) -> Reply needs {
     empty_reply(202u16)
 }
 
-priv fn entries(id: str, from: u64, most: u64) -> Vec<Entry> needs { Stay } fails { Refused } {
-    let b = built(id)?
-    let lines = build_log(id)?
+priv fn build_under(name: str, id: str) -> Built needs { Stay } fails { Wrong } {
+    let read: Option<Built> = try built(id)
+    let .Some(b) = read else { fail missing("build '$id' not found") }
+    if b.templateID != name { fail missing("build '$id' not found") }
+    b.clone()
+}
+
+priv fn level_asked(r: Request) -> u64 fails { Wrong } {
+    let level = r.param("level")
+    if level.is_empty() { return 0u64 }
+    if level != "debug" && level != "info" && level != "warn" && level != "error" { fail wrong("invalid log level '$level'") }
+    level_rank(level)
+}
+
+/// The lines of a build of at least the level `rank`. A build that waits has none.
+priv fn entries(b: Built, rank: u64) -> Vec<Entry> needs { Stay } fails { Refused } {
     let out: Vec<Entry> = []
-    for i in from..std.num.min(lines.len(), from + most) {
-        out.push(Entry { timestamp: b.createdAt.clone(), message: lines[i].clone(), level: if lines[i].starts_with("microvm:") { "error" } else { "info" } })
+    if b.status == "waiting" { return out }
+    for line in build_log(b.buildID)? {
+        let level = if line.starts_with("microvm:") { "error" } else { "info" }
+        if level_rank(level) >= rank { out.push(Entry { timestamp: b.createdAt.clone(), message: line.clone(), level }) }
     }
     out
 }
 
-priv fn number_param(r: Request, name: str, fallback: u64) -> u64 {
-    std.num.parse_u64(r.param(name)) ?? fallback
+/// How many lines of a build's log one answer may hold: vibemon's 100.
+priv fn log_page(r: Request) -> u64 fails { Wrong } {
+    let n = query_int(r, "limit")? ?? 100i64
+    if n < 0i64 || n > 100i64 { fail wrong("limit must be between 0 and 100") }
+    n.to_u64()
+}
+
+priv fn build_status(r: Request, b: Built) -> Reply needs { Serving } fails { Wrong, Refused } {
+    let from = query_int(r, "logsOffset")? ?? 0i64
+    if from < 0i64 { fail wrong("logsOffset must not be negative") }
+    let most = log_page(r)?
+    let all = entries(b.clone(), level_asked(r)?)?
+    let page: Vec<Entry> = []
+    for i in from.to_u64()..std.num.min(all.len(), from.to_u64() + most) { page.push(all[i].clone()) }
+    let reason: Option<Reason> = .None
+    if b.status == "error" {
+        let bad: Vec<Entry> = []
+        for e in page { if level_rank(e.level) >= 2u64 { bad.push(e.clone()) } }
+        reason = .Some(Reason { message: if b.reason.is_empty() { "The build failed." } else { b.reason.clone() }, logEntries: bad })
+    }
+    json_reply(200u16, Status { templateID: b.templateID.clone(), buildID: b.buildID.clone(), status: b.status.clone(), logs: [], logEntries: page, reason })
+}
+
+priv fn build_logs_reply(r: Request, b: Built) -> Reply needs { Serving } fails { Wrong, Refused } {
+    let most = log_page(r)?
+    let rank = level_asked(r)?
+    let direction = r.param("direction")
+    if !direction.is_empty() && direction != "forward" && direction != "backward" { fail wrong("invalid direction '$direction'") }
+    let source = r.param("source")
+    if !source.is_empty() && source != "temporary" && source != "persistent" { fail wrong("invalid source '$source'") }
+    let cursor = query_int(r, "cursor")?
+    if cursor is .Some(n) && n < 0i64 { fail wrong("cursor must not be negative") }
+    let back = direction == "backward"
+    let all = entries(b, rank)?
+    let page: Vec<Entry> = []
+    for i in 0..all.len() {
+        if page.len() == most { break }
+        let e = all[if back { all.len() - 1u64 - i } else { i }].clone()
+        if cursor is .Some(n) {
+            let made = try std.time.parse_rfc3339(e.timestamp)
+            let at = match made { .Ok(t) => t.ns / 1_000_000i64, .Err(_) => 0i64 }
+            if (back && at > n) || (!back && at < n) { continue }
+        }
+        page.push(e.clone())
+    }
+    json_reply(200u16, Logs { logs: page })
 }
 
 priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
@@ -352,11 +600,7 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
     let post = r.method == "POST"
     if seg.len() == 1 {
         if post { return announce(mut c)? }
-        if get {
-            let all: Vec<Shown> = []
-            for n in template_names() { all.push(shown(n, false)) }
-            return json_reply(200u16, all)
-        }
+        if get { return template_list(r)? }
         fail missing("there is no such address")
     }
     if seg.len() == 2 && seg[1] == "tags" {
@@ -392,32 +636,34 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
         fail missing("there is no such address")
     }
     let name = bare_name(unescaped(seg[1]))
-    // Another team's template is as if it were not there.
-    if seg[1] != "aliases" && template_names_all().contains(name) && !(if get { may_use(name) } else { may_change(name) }) { fail missing("template '$name' not found") }
+    // Another team's template is as if it were not there, until it is public:
+    // then it is known, and still not looked after by others.
+    let building_one = seg.len() >= 3 && seg[2] == "builds"
+    if seg[1] != "aliases" && !building_one && template_names_all().contains(name) && !may_change(name) {
+        if !may_use(name) { fail missing("template '$name' not found") }
+        fail Wrong { status: 403u16, why: "you don't have access to template '$name'" }
+    }
+    if building_one && template_names_all().contains(name) && !may_change(name) { fail Wrong { status: 403u16, why: "you don't have access to template '$name'" } }
     if seg.len() == 3 && seg[1] == "aliases" { return alias_reply(unescaped(seg[2]))? }
     if seg.len() == 4 && seg[2] == "files" && get {
         let hash = seg[3].clone()
-        if !good_hash(hash) { fail wrong("a hash has letters and digits") }
+        if !good_hash(hash) { fail wrong("Invalid files hash") }
+        if !template_names_all().contains(name) { fail missing("template '$name' not found") }
         // One that is halfway to being thrown away is asked for again, so that it
         // is not gone before the build that wants it.
         let at = upload_path(hash)
         let found: Option<std.sys.Stat> = try std.sys.Fs.stat(at)
-        if found is .Some(st) && std.sys.Clock.wall().ns - st.modified.ns <= kept_for() / 2i64 { return json_reply(201u16, Upload { present: true }) }
-        return json_reply(201u16, Upload { present: false, url: "${scheme(s, r.header("host"))}://${r.header("host")}/uploads/${token_for(s, "upload:$hash")}/$hash" })
+        let fresh = found is .Some(st) && std.sys.Clock.wall().ns - st.modified.ns <= kept_for() / 2i64
+        return json_reply(201u16, Upload { present: fresh, url: upload_url(s, r, hash) })
     }
     if seg.len() >= 4 && seg[2] == "builds" {
         let id = seg[3].clone()
         if seg.len() == 4 && post { return begin_build(s, mut c, name, id)? }
-        let b = built(id)?
-        if b.templateID != name { fail missing("$name has no build $id") }
+        if !template_names_all().contains(name) { fail missing("template '$name' not found") }
+        let b = build_under(name, id)?
         let what = seg.get(4u64) ?? ""
-        if get && what == "status" {
-            let all = entries(id, number_param(r, "logsOffset", 0u64), log_page(r)?)?
-            let lines: Vec<str> = []
-            for e in all { lines.push(e.message.clone()) }
-            return json_reply(200u16, Status { templateID: name.clone(), buildID: id.clone(), status: b.status.clone(), logs: lines, logEntries: all, reason: if b.reason.is_empty() { .None } else { .Some(Reason { message: b.reason.clone() }) } })
-        }
-        if get && what == "logs" { return json_reply(200u16, Logs { logs: entries(id, number_param(r, "cursor", 0u64), log_page(r)?)? }) }
+        if get && what == "status" { return build_status(r, b)? }
+        if get && what == "logs" { return build_logs_reply(r, b)? }
         fail missing("there is no such address")
     }
     if !template_names().contains(name) { fail missing("template '$name' not found") }
@@ -434,7 +680,7 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
         return json_reply(200u16, all)
     }
     if seg.len() != 2 { fail missing("there is no such address") }
-    if get { return json_reply(200u16, shown(name, true)) }
+    if get { return template_detail(r, name)? }
     if r.method == "DELETE" { remove_template(name)?; return empty_reply(204u16) }
     if r.method == "PATCH" {
         let ask: Publish = read_json(mut c)?
@@ -442,8 +688,10 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
         defer { release_shared(held) }
         let t = template_in(held.text)
         if ask.isPublic is .Some(p) { t.isPublic = p }
+        let full = full_name(t.clone(), name)
         note_template(held, t)?
-        return json_reply(200u16, Names { names: [name.clone()] })
+        if !r.path.starts_with("/v2/") { return empty_reply(200u16) }
+        return json_reply(200u16, Names { names: [full] })
     }
     fail missing("there is no such address")
 }
@@ -462,11 +710,4 @@ priv fn alias_reply(asked: str) -> Reply needs { Serving } fails { Wrong, Refuse
     for o in t.tags { if o.tag == p.after { tagged = true } }
     if !tagged { fail missing("tag does not exist for template '$asked'") }
     json_reply(200u16, Alias { templateID: alias.clone(), isPublic: t.isPublic })
-}
-
-/// How many lines of a build's log one answer may hold: vibemon's 100.
-priv fn log_page(r: Request) -> u64 fails { Wrong } {
-    let n = number_param(r, "limit", 100u64)
-    if n > 100u64 { fail wrong("limit must be between 0 and 100") }
-    n
 }
