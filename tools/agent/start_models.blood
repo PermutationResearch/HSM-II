@@ -1,0 +1,31 @@
+namespace agent
+
+// `modelProviderOrder` and `modelTags`.
+
+/// The first provider of `modelProviderOrder` whose `models` list the model: a
+/// name without a provider goes there, unless an address was given for it.
+pub fn start_first_provider(model: str, url: str) -> Option<str> needs { Machine } fails { Failed } {
+    if model.contains("/") || !url.is_empty() && url != "https://api.deepseek.com" { return .None }
+    let providers = own_part("providers")?
+    for name in scoped_list(own_part("modelProviderOrder")?) {
+        for x in parts_of(dig(providers, [name.clone(), "models"])) {
+            if (x.as_str() ?? text_at(x, "id")) == model { return .Some(name.clone()) }
+        }
+    }
+    .None
+}
+
+/// The roles a model has, to show beside it, each under the name `modelTags`
+/// gives it.
+pub fn start_tags(set: Settings, model: str) -> str needs { std.sys.Env } {
+    let roles = names_in(set.value("modelRoles", "modelRoles") ?? std.json.Value.Null)
+    let tags = set.value("modelTags", "modelTags") ?? std.json.Value.Null
+    for name in names_in(tags) { if !roles.contains(name) { roles.push(name.clone()) } }
+    let out: Vec<str> = []
+    for role in roles {
+        if set.role(role) != model { continue }
+        let called = text_at(dig(tags, [role.clone()]), "name")
+        out.push(if called.is_empty() { role.clone() } else { called })
+    }
+    if out.is_empty() { "" } else { "  [${std.text.join(out, ", ")}]" }
+}

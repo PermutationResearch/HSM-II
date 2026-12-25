@@ -1,0 +1,77 @@
+namespace agent
+
+// `mcp.namespaceThreshold`: a server past it is one name, `mcp-NAME` in bash and
+// `NAME` in eval cells. Where its tools share prefixes, they split into groups:
+// `mcp-NAME auth get_user`, `await NAME.auth.get_user()`.
+
+/// Prefixes that say what is done, not to what.
+priv const START_VERBS: [str; 14] = ["get", "list", "create", "update", "delete", "set", "add", "remove", "search", "read", "write", "find", "run", "is"]
+
+priv fn start_prefix(name: str) -> str {
+    let at = std.text.find(name, "_") ?? return ""
+    name[0..at].clone()
+}
+
+/// The groups of a server's tools: the prefixes of three or more, when there are
+/// two such and they cover half of the tools.
+pub fn start_mcp_groups(names: [str]) -> Vec<str> {
+    let found: Vec<str> = []
+    let covered: u64 = 0
+    for name in names {
+        let prefix = start_prefix(name)
+        if prefix.is_empty() || one_of(START_VERBS, prefix) || found.contains(prefix) { continue }
+        let n: u64 = 0
+        for other in names { if start_prefix(other) == prefix { n += 1 } }
+        if n >= 3 { found.push(prefix.clone()); covered += n }
+    }
+    if found.len() < 2 || covered * 2 < names.len() { return [] }
+    found
+}
+
+/// The names of one server's tools, as the server gives them.
+pub fn Outside.start_members(o: Outside, server: str) -> Vec<str> {
+    [r.real.clone() for r in o.reach if o.whose(r) == server]
+}
+
+/// A tool as it is named under its server: `group.rest`, or as it is.
+pub fn start_grouped(groups: [str], real: str) -> str {
+    let prefix = start_prefix(real)
+    for g in groups { if g == prefix { return "$prefix.${real[prefix.len() + 1..real.len()]}" } }
+    real.clone()
+}
+
+/// What `mcp-NAME --help` and `mcp-NAME GROUP --help` say.
+pub fn Outside.start_server_help(o: Outside, server: str, group: str) -> str {
+    let groups = start_mcp_groups(o.start_members(server))
+    let lines: Vec<str> = []
+    for r in o.reach {
+        if o.whose(r) != server { continue }
+        let as_word = std.text.replace(start_grouped(groups, r.real), ".", " ")
+        if !group.is_empty() && !as_word.starts_with("$group ") { continue }
+        let about = std.text.lines(r.about)
+        lines.push("mcp-$server $as_word  ${if about.is_empty() { "" } else { clip(about[0], 200) }}")
+    }
+    "${std.text.join(lines, "\n")}\n"
+}
+
+/// The tool that the words after `mcp-NAME` name, and how many words that took.
+pub fn Outside.start_server_tool(o: Outside, server: str, words: [str]) -> Option<(str, u64)> {
+    let members = o.start_members(server)
+    if words.len() > 1 && start_mcp_groups(members).contains(words[0]) {
+        let real = "${words[0]}_${words[1]}"
+        for r in o.reach { if o.whose(r) == server && r.real == real { return .Some((r.name.clone(), 2)) } }
+    }
+    if words.is_empty() { return .None }
+    for r in o.reach { if o.whose(r) == server && r.real == words[0] { return .Some((r.name.clone(), 1)) } }
+    .None
+}
+
+/// A member tool as the list of tools has one.
+pub fn Outside.start_server_schema(o: Outside, name: str) -> std.json.Value {
+    for r in o.reach {
+        if r.name != name { continue }
+        let one: str = "{\"name\":${std.json.encode(r.name)},\"description\":${std.json.encode(r.about)},\"inputSchema\":${r.schema}}"
+        return std.json.Value.parse(one) ?? std.json.Value.Null
+    }
+    std.json.Value.Null
+}

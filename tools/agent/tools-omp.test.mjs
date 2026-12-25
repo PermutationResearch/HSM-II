@@ -1159,3 +1159,36 @@ test("shellMinimizer.settingsPath: the person's own filters", async (t) => {
   );
   assert.match(said[0], /^keep\n\[2 lines left out by your filters\]\n\[raw output: .+\]/);
 });
+
+test("lsp.shared: the next chat finds the server warm; reload stops it", async (t) => {
+  const hover = { calls: [["lsp", { action: "capabilities", path: "a.zz" }]] };
+  const l = await lab(t, [
+    hover,
+    { say: "one" },
+    hover,
+    { say: "two" },
+    { calls: [["lsp", { action: "reload" }]] },
+    hover,
+    { say: "three" },
+  ]);
+  const server = join(l.src, "server.mjs");
+  const starts = join(l.src, "starts");
+  writeFileSync(
+    server,
+    SERVER.replace(
+      "\n",
+      `\nimport { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(starts)}, process.pid + "\\n");\n`,
+    ),
+    { mode: 0o755 },
+  );
+  put(l, "a.zz", "ok\n");
+  config(l, { lsp: { zz: { command: "node", args: [server], fileTypes: [".zz"] } } });
+  const started = () => readFileSync(starts, "utf8").trim().split("\n");
+  await l.pipe("go\n");
+  await l.pipe("again\n");
+  assert.equal(started().length, 1);
+  assert.match(answers(l).at(-1), /hoverProvider/);
+  await l.pipe("restart\n");
+  assert.equal(started().length, 2);
+  assert.match(answers(l).at(-1), /hoverProvider/);
+});

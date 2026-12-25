@@ -10,7 +10,7 @@ namespace agent
 
 pub fn memory_kind(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
     let set = settings(root, "") ?? return "plain"
-    let word: str = set.word("", "memory", "kind", match set.word("", "memory", "backend", "") { "local" => "digest", "mnemopi" => "bank", "hindsight" => "hindsight", "off" => "off", _ => "plain" })
+    let word: str = set.word("", "memory", "kind", match set.word("", "memory", "backend", "") { "local" => "digest", "mnemopi" => "bank", "hindsight" => "hindsight", "off" => "off", "sharpshooter" => "decisions", _ => "plain" })
     // omp's name for the decision files.
     if word == "sharpshooter" { return "decisions" }
     if one_of(["plain", "digest", "bank", "hindsight", "decisions", "off"], word) { word } else { "plain" }
@@ -206,7 +206,8 @@ pub fn heard_to(name: str) -> u64 needs { Machine } { std.num.parse_u64(std.text
 pub struct Worker { pub engine: Engine, pub model: str, pub url: str, pub me: str }
 
 pub fn worker_of(root: str, h: Helpers) -> Worker needs { Machine } {
-    let word = (settings(root, "") ?? return Worker { engine: h.engine, model: h.model.clone(), url: h.url.clone(), me: h.me.clone() }).word("", "memory", "worker", "")
+    let named = (settings(root, "") ?? return Worker { engine: h.engine, model: h.model.clone(), url: h.url.clone(), me: h.me.clone() }).word("", "memory", "worker", "")
+    let word = if named.is_empty() { named } else { kept_home(root, "", h.model, named) }
     if word.is_empty() { return Worker { engine: h.engine, model: if h.engine is .Claude { "haiku" } else { h.model.clone() }, url: h.url.clone(), me: h.me.clone() } }
     let first = std.text.split(word, ":")[0].clone()
     if one_of(["claude", "codex", "omp"], first) {

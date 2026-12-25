@@ -147,6 +147,26 @@ test("/v1/pi/models lists the models as specs, and a chat picks from them", asyn
   assert.match(listed, /^far\/up\/m$/mu);
 });
 
+test("/v1/pi/models offers the thinking levels for a maker's API and for no other", async (t) => {
+  const g = await far(t, [], {
+    own: {
+      providers: {
+        up: { url: "http://127.0.0.1:9/v1", key_env: "UPKEY" },
+        maker: { url: "http://127.0.0.1:9/v1", key_env: "UPKEY", api: "anthropic" },
+      },
+      models: { thinker: "maker/m", plain: "up/m" },
+    },
+  });
+  const { models } = (await g.ask("/v1/pi/models")).json;
+  const of = (name) => models.find((x) => x.provider === name);
+  assert.deepEqual(of("maker")?.thinking, {
+    efforts: ["minimal", "low", "medium", "high", "xhigh", "max"],
+    mode: "effort",
+  });
+  assert.equal(of("maker").reasoning, true);
+  assert.equal(of("up")?.thinking, undefined);
+});
+
 test("a chat over pi-native sends its requests through the delta tunnel", async (t) => {
   const g = await far(t, [
     { say: "I look.", calls: [["read", { path: "greet.txt" }]] },

@@ -7,16 +7,16 @@ namespace agent
 pub struct GuAsked { pub rev: str, pub dir: str }
 
 /// The words of `agent git [REVISION] [-C DIR]`. They are read here and not by
-/// the parser of the other commands, which is as large as the compiler reads.
+/// the parser of the other commands, which is as large as the compiler reads;
+/// `--help` is that parser's.
 pub fn git_asked(words: [str]) -> Option<GuAsked> fails { Failed } {
     if words.is_empty() || words[0] != "git" { return .None }
+    for w in words { if w == "--help" || w == "-h" { return .None } }
+    let (rest, got) = start_split("git", words)?
     let a = GuAsked { rev: "", dir: "." }
-    let k: u64 = 1
-    while k < words.len() {
-        let w = words[k].clone()
-        k += 1
-        if w == "-C" || w == "--dir" { if k >= words.len() { fail Failed { why: "$w takes a folder" } }; a.dir = words[k].clone(); k += 1 } else if w.starts_with("--dir=") { a.dir = w[6..w.len()].clone() } else if w == "--help" || w == "-h" { fail Failed { why: "it is `git [REVISION] [-C DIR]`" } } else if w.starts_with("-") || !a.rev.is_empty() { fail Failed { why: "it is `git [REVISION] [-C DIR]`" } } else { a.rev = w }
-    }
+    for g in got { a.dir = g.1.clone() }
+    if rest.len() > 2 || rest.len() == 2 && rest[1].starts_with("-") { fail Failed { why: "it is `git [REVISION] [-C DIR]`" } }
+    if rest.len() == 2 { a.rev = rest[1].clone() }
     .Some(a)
 }
 

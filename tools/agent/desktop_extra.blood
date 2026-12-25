@@ -166,7 +166,7 @@ priv fn Shop.desk_turns(s: Shop, mut child: std.sys.IoChild, mut out: std.bytes.
 priv fn only_watches(a: Move) -> bool {
     if a.action == "menu" { return a.text.is_empty() }
     if a.action == "control" { return a.op == "state" || a.op.is_empty() }
-    a.path.is_empty() && one_of(["screenshot", "zoom", "ocr", "tree", "tree_delta", "find", "displays", "windows", "focused_window", "capabilities", "features", "element_at", "focused", "apps", "wait", "clipboard_read", "canvases", "render_canvas", "canvas_basis", "viewer_screenshot", "capture_scoped", "observe"], a.action)
+    a.path.is_empty() && one_of(["screenshot", "zoom", "ocr", "tree", "tree_delta", "find", "displays", "windows", "focused_window", "capabilities", "features", "element_at", "focused", "apps", "wait", "clipboard_read", "canvases", "render_canvas", "canvas_basis", "viewer_screenshot", "capture_scoped", "observe", "expect"], a.action)
 }
 
 /// One action a script asks for.
@@ -388,6 +388,7 @@ priv fn Shop.stop_recording(s: Shop) -> str needs { Machine } fails { Failed } {
 pub fn Shop.extra_desktop(s: Shop, a: Move) -> Option<str> needs { Machine } fails { Failed } {
     match a.action {
         "run" => .Some(s.desk_script(a)?),
+        "act_on" | "expect" => .Some(s.judged_desktop(a)?),
         "menu" | "element_at" | "focused" => .Some(s.menu_or_point(a)?),
         "drag" => if a.points.is_empty() && a.keys.is_empty() { .None } else { .Some(s.drag_path(a)?) },
         "paste" => .Some(s.paste_in(a)?),

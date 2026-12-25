@@ -180,7 +180,8 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
     show.push("\r\x1b[2K\x1b[33m?\x1b[0m ${std.text.replace(plain(q.text), "\n", "\r\n  ")}\r\n")
     for k in 0..q.choices.len() { show.push("  ${k + 1}  ${plain(q.choices[k])}\r\n") }
     show.push(if q.kind == "allow" && q.strict { "\x1b[2m  Ctrl+Enter yes · Esc no\x1b[0m\r\n" } else if q.kind == "allow" { "\x1b[2m  y yes · a always this · n no, or say why not\x1b[0m\r\n" } else if q.choices.is_empty() { "" } else { "\x1b[2m  a number, or your own words\x1b[0m\r\n" })
-    if (try std.sys.Stdio.write_out("$show\x07\x1b[?2004h")) is .Err(_) { return .None }
+    if (try std.sys.Stdio.write_out("$show\x07\x1b[?2004h${waiting_marks(q.text, true)}")) is .Err(_) { return .None }
+    defer { let _ = try std.sys.Stdio.write_out(waiting_marks(q.text, false)) }
     let open = std.path.join(at, "asked.json")
     let far = std.path.join(at, "asked.answer")
     let shared = !at.is_empty() && (std.sys.Fs.exists(std.path.join(at, "feed.jsonl")) ?? false)

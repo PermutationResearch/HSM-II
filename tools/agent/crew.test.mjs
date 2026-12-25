@@ -394,6 +394,24 @@ test("task takes steps, one prompt after another", async (t) => {
   assert.equal(given[1], "then this");
 });
 
+test("modelRoles.task: a helper with no model of its own runs on it", async (t) => {
+  const l = await crew(
+    t,
+    (who, body) => {
+      if (who !== "main") return "ok";
+      const n = rounds(body);
+      if (n === 0) return [["task", { context: "We count.", tasks: [{ steps: ["first part"] }] }]];
+      return n === 1 ? [["wait", {}]] : "Done.";
+    },
+    { modelRoles: { task: "task-one" } },
+  );
+  await l.chat("go\n");
+  assert.deepEqual(
+    [...new Set(l.asked.filter((a) => a.who !== "main").map((a) => a.body.model))],
+    ["task-one"],
+  );
+});
+
 test("eval: workpool() gives items to a few helpers, or a fresh one to each", async (t) => {
   for (const [fresh, cell] of [
     [false, "p = workpool(context='ctx'); print(p.push('a', 'b', 'c', 'd'))"],
@@ -426,6 +444,45 @@ test("eval: workpool() gives items to a few helpers, or a fresh one to each", as
       given.some((x) => x === (fresh ? "ctx\n\nd" : "d")),
       given.join(" | "),
     );
+  }
+});
+test("display.pinnedAgents lists helpers at work, with their last call if asked", async (t) => {
+  for (const [subagentLivePreview, preview] of [
+    [true, /└ read .*greet\.txt/],
+    [false, null],
+  ]) {
+    const l = await crew(
+      t,
+      async (who, body) => {
+        if (who === "main")
+          return rounds(body)
+            ? "It is under way."
+            : [["crew", { tasks: [{ what: "look", name: "eye" }], background: true }]];
+        if (!rounds(body)) return [["read", { path: "greet.txt" }]];
+        await new Promise((r) => setTimeout(r, 30_000).unref());
+        return "done";
+      },
+      { display: { pinnedAgents: "collapsed", subagentLivePreview } },
+    );
+    const r = await l.screen([
+      ["› ", "go\r"],
+      ["under way", "/jobs\r", 3],
+      ["◆ eye at work", "\x04", 1],
+      ["", "\x04", 0.5],
+    ]);
+    assert.match(r.out, /◆ eye at work/);
+    if (preview)
+      assert.match(
+        r.out,
+        preview,
+        JSON.stringify([
+          l.asked.map((x) => [x.who, x.body.messages.at(-1).content]),
+          execFileSync("sh", ["-c", `cat ${l.root}/state/*/crew/eye/log.jsonl`], {
+            encoding: "utf8",
+          }),
+        ]),
+      );
+    else assert.doesNotMatch(r.out, /└ read/);
   }
 });
 
@@ -485,43 +542,3 @@ test(
     );
   },
 );
-
-test("display.pinnedAgents lists helpers at work, with their last call if asked", async (t) => {
-  for (const [subagentLivePreview, preview] of [
-    [true, /└ read .*greet\.txt/],
-    [false, null],
-  ]) {
-    const l = await crew(
-      t,
-      async (who, body) => {
-        if (who === "main")
-          return rounds(body)
-            ? "It is under way."
-            : [["crew", { tasks: [{ what: "look", name: "eye" }], background: true }]];
-        if (!rounds(body)) return [["read", { path: "greet.txt" }]];
-        await new Promise((r) => setTimeout(r, 30_000).unref());
-        return "done";
-      },
-      { display: { pinnedAgents: "collapsed", subagentLivePreview } },
-    );
-    const r = await l.screen([
-      ["› ", "go\r"],
-      ["under way", "/jobs\r", 3],
-      ["◆ eye at work", "\x04", 1],
-      ["", "\x04", 0.5],
-    ]);
-    assert.match(r.out, /◆ eye at work/);
-    if (preview)
-      assert.match(
-        r.out,
-        preview,
-        JSON.stringify([
-          l.asked.map((x) => [x.who, x.body.messages.at(-1).content]),
-          execFileSync("sh", ["-c", `cat ${l.root}/state/*/crew/eye/log.jsonl`], {
-            encoding: "utf8",
-          }),
-        ]),
-      );
-    else assert.doesNotMatch(r.out, /└ read/);
-  }
-});

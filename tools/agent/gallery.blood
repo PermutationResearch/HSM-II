@@ -48,6 +48,8 @@ priv fn gallery_state(name: str) -> str fails { Failed } {
 /// The words of `agent gallery`.
 pub fn gallery_asked(words: [str]) -> Option<GalleryAsked> fails { Failed } {
     if words.is_empty() || words[0] != "gallery" { return .None }
+    // Its help is the parser's.
+    for w in words { if w == "--help" || w == "-h" { return .None } }
     let a = GalleryAsked {}
     let k: u64 = 1
     while k < words.len() {

@@ -241,7 +241,7 @@ pub fn start_alias(args: [str]) -> Option<Vec<str>> {
         "share" => return .Some(start_share_words(rest)),
         "play" => ["sessions", "play"],
         // The same numbers under omp's names.
-        "bench" => return .Some(start_renamed(args, [("--runs", "--times"), ("--prefill-bytes", "--bytes"), ("--cache-prefix-file", "--prefix"), ("--cache-prefix-bytes", "--bytes")])),
+        "bench" => return .Some(start_respelled("bench", args)),
         _ => return .None,
     }
     // omp takes the latest session when none is named.
@@ -264,15 +264,6 @@ priv fn start_anonymize_words(rest: [str]) -> Vec<str> {
     out
 }
 
-priv fn start_renamed(args: [str], names: [(str, str)]) -> Vec<str> {
-    let out: Vec<str> = []
-    for a in args {
-        let w = a.clone()
-        for n in names { if w == n.0 { w = n.1.clone() } else if w.starts_with("${n.0}=") { w = "${n.1}${w[n.0.len()..w.len()]}" } }
-        out.push(w)
-    }
-    out
-}
 
 /// `agent bash`, `sh` and `zsh`: the shell of this computer, with the person's
 /// own rights, as omp's built-in engine has.
@@ -286,7 +277,7 @@ pub fn start_shim(program: str, args: [str]) -> u8 needs { Machine, std.sys.Stdi
 /// We ask no Spotlight, print no progress, and judge with our own model.
 priv fn start_find_words(rest: [str]) -> Vec<str> {
     let out: Vec<str> = ["seek"]
-    for r in rest { if r != "-q" && r != "--quiet" && r != "--no-spotlight" && r != "--offline" { out.push(r.clone()) } }
+    for r in start_respelled("seek", rest) { out.push(r.clone()) }
     out
 }
 
@@ -294,7 +285,7 @@ priv fn start_find_words(rest: [str]) -> Vec<str> {
 priv fn start_render_words(rest: [str]) -> Vec<str> {
     let out: Vec<str> = ["sessions", "show"]
     if rest.is_empty() || rest[0].starts_with("-") { out.push("last") }
-    for r in rest { if r != "--plain" { out.push(r.clone()) } }
+    for r in start_respelled("sessions", rest) { out.push(r.clone()) }
     out
 }
 
@@ -319,6 +310,6 @@ priv fn start_git(source: str, words: [str]) -> str needs { Machine } fails { Fa
 
 priv fn start_share_words(rest: [str]) -> Vec<str> {
     let out: Vec<str> = ["sessions", "share"]
-    for r in rest { if r != "--gist" { out.push(r.clone()) } }
+    for r in start_respelled("sessions", rest) { out.push(r.clone()) }
     out
 }

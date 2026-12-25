@@ -20,6 +20,8 @@ pub struct ToksAsked { words: Vec<str> = [], json: bool = false, fetch: str = ""
 /// The words of `agent toks`.
 pub fn toks_asked(words: [str]) -> Option<ToksAsked> fails { Failed } {
     if words.is_empty() || words[0] != "toks" { return .None }
+    // Its help is the parser's.
+    for w in words { if w == "--help" || w == "-h" { return .None } }
     let a = ToksAsked {}
     let k: u64 = 1
     while k < words.len() {

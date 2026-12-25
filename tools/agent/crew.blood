@@ -222,9 +222,13 @@ priv fn Shop.post_to(s: Shop, name: str, texts: [str]) needs { Machine } fails {
 }
 
 /// Which engine and model a word such as `fast` or `codex:o9` means.
-priv fn Shop.mind_named(s: Shop, word: str) -> (Engine, str) fails { Failed } {
+priv fn Shop.mind_named(s: Shop, word: str) -> (Engine, str) needs { Machine } fails { Failed } {
     let h = s.helpers
-    if word.is_empty() { return (h.engine, h.model.clone()) }
+    if word.is_empty() {
+        // `modelRoles.task`: what helpers run on, where nothing else names it.
+        let task: str = if h.engine is .Local { settings(s.root, "")?.role("task") } else { "" }
+        return (h.engine, if task.is_empty() { h.model.clone() } else { task })
+    }
     let first = std.text.split(word, ":")[0].clone()
     if one_of(["claude", "codex", "omp"], first) { return second_of(word)? }
     if h.engine is .Claude && !word.contains("/") && one_of(["opus", "sonnet", "haiku", "fable"], word) { return (.Claude, word.clone()) }
@@ -243,8 +247,8 @@ priv fn Shop.hire(s: Shop, t: Task, share: f64) -> str needs { Machine } fails {
     }
     let write = t.write ?? kind.write
     if write && s.looking { fail Failed { why: "this is plan mode: nothing may be changed" } }
-    let name = t.name.clone()
-    let base = if t.kind.is_empty() { "helper" } else { t.kind.clone() }
+    let name = session_named(t.name)
+    let base = session_named(if t.kind.is_empty() { "helper" } else { t.kind })
     let n: u64 = 1
     while name.is_empty() || t.name.is_empty() && (std.sys.Fs.exists(std.path.join(s.crew_folder(), name)) ?? false) { name = "$base-$n"; n += 1 }
     if !plain_name(name) { fail Failed { why: "a name has only letters, digits, - and _" } }
