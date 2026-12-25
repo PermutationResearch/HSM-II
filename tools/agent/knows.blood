@@ -56,10 +56,13 @@ priv fn guide(path: str, within: str, title: str, deep: u64, mut seen: Vec<str>,
 }
 
 /// All instructions that hold here: the person's own, then the project's.
-pub fn Knows.guides(k: Knows) -> str needs { std.sys.Fs, std.sys.Env } {
-    if !run_allows(k.root, "contextFiles", "enabled") { return "" }
+pub fn Knows.guides(k: Knows) -> str needs { std.sys.Fs, std.sys.Env } { k.guided().0 }
+
+/// The same, and the files they were read from.
+pub fn Knows.guided(k: Knows) -> (str, Vec<str>) needs { std.sys.Fs, std.sys.Env } {
     let out: str = ""
     let seen: Vec<str> = []
+    if !run_allows(k.root, "contextFiles", "enabled") { return (out, seen) }
     guide(std.path.join(k.ours, "AGENTS.md"), k.ours, "The person's own rules", 0, mut seen, mut out)
     if seen.is_empty() { guide(std.path.join(k.home, ".claude/CLAUDE.md"), std.path.join(k.home, ".claude"), "The person's own rules", 0, mut seen, mut out) }
     // A folder inside a project also follows what stands above it.
@@ -81,7 +84,7 @@ pub fn Knows.guides(k: Knows) -> str needs { std.sys.Fs, std.sys.Env } {
     let deeper = k.deeper(k.root, 0)
     if !deeper.is_empty() { out.push("\n\nThese folders have rules of their own. Read the file before you change anything beside or below it:\n") }
     for d in deeper { out.push("\n- ${d[k.root.len() + 1..d.len()]}") }
-    out
+    (out, seen)
 }
 
 /// The rules of a pack: one that always holds is given whole; the others are
@@ -334,6 +337,8 @@ priv fn sayings_in(folder: str, before: str, mut out: Vec<Saying>) needs { std.s
         out.push(Saying { name, about: one_line(head_value(text, "description"), 100), text: body_of(text), side: head_value(text, "side") == "true" })
     }
 }
+
+pub fn Saying.body(s: Saying) -> str { s.text.clone() }
 
 /// The question with the words the person gave put in.
 pub fn Saying.with(s: Saying, given: str) -> str {

@@ -223,7 +223,8 @@ test("gc takes its phases and ages from the gc settings", (t) => {
     mkdirSync(join(l.root, "config", name), { recursive: true });
     utimesSync(join(l.root, "config", name), tenDays, tenDays);
   }
-  const stale = (more) => gc({ ...off, staleRetainDays: 5, staleRetainNewest: 0, ...more });
+  const stale = (more) =>
+    gc({ ...off, stale: true, staleRetainDays: 5, staleRetainNewest: 0, ...more });
   assert.match(stale({}), /\.try-1[^]*\.try-2/);
   assert.doesNotMatch(stale({ staleRetainNewest: 1 }), /\.try-2/);
   assert.doesNotMatch(stale({ staleRetainDays: 20 }), /\.try-/);

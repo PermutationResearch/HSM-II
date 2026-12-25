@@ -31,6 +31,7 @@ pub struct Rpc {
     live_ticket: str = ""
     live_voice: str = ""
     live_muted: bool = false
+    live_mic: bool = false
     /// The chat's own flags, without the chat to go on with.
     args: Vec<str>
     ui: str
@@ -538,6 +539,7 @@ fn Rpc.replied(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } f
             r.tell("\"say\":\"/goal resume\"", "slash", "prompt", "")
         },
         "commands" => r.done(a.ticket, a.command, "{\"commands\":${commands_of(data)}}")?,
+        "found" => if ok { r.done(a.ticket, a.command, data.encode())? } else { r.wrong(a.ticket, a.command, why)? },
         "messages" => if ok { r.history = converted(data); r.messages_answer(a, r.history)? } else { r.tell("\"get\":\"talk\"", "talk", a.command, a.ticket, a.arg) },
         "talk" => { r.history = rpc_spoken(data); r.messages_answer(a, r.history)? },
         "switch" => {

@@ -31,6 +31,8 @@ pub struct Kept {
     pub web: bool = false
     /// Pinned chats come first in the list, and are not cleaned up.
     pub pinned: bool = false
+    /// Where this chat went (`session moved`): going on with it starts a copy.
+    pub moved: str = ""
 }
 
 /// What was asked and the last thing that was said to it.

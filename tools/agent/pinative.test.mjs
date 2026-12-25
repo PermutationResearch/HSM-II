@@ -1,5 +1,6 @@
 // The pi-native transport and the delta tunnel: our gateway on one side, our
 // chat on the other, and a stand-in model server behind.
+import { createServer } from "node:http";
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { promisify } from "node:util";
@@ -174,6 +175,56 @@ test("/v1/pi/models offers the thinking levels for a maker's API and for no othe
   // A model not known to think, and one behind another's API, are offered none.
   assert.equal(of("maker", "claude-3-5-haiku")?.thinking, undefined);
   assert.equal(of("up", "claude-sonnet-5-5")?.thinking, undefined);
+});
+
+test("/v1/pi/models takes each model's levels from its provider's own list", async (t) => {
+  const yes = { supported: true };
+  const no = { supported: false };
+  const lists = {
+    maker: [
+      {
+        id: "claude-new",
+        capabilities: {
+          effort: { supported: true, low: yes, medium: no, high: yes, max: no },
+          thinking: yes,
+        },
+      },
+      { id: "claude-opus-5-5", capabilities: { effort: no, thinking: no } },
+    ],
+    router: [
+      { id: "a", reasoning: { supported_efforts: ["high", "low", "none"] } },
+      { id: "b", supported_reasoning_levels: [{ effort: "medium" }] },
+      { id: "gpt-5", reasoning: false },
+      { id: "c" },
+    ],
+  };
+  const server = createServer((req, res) => {
+    const data = lists[req.url.split("/")[1]];
+    res.end(JSON.stringify({ data }));
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const g = await far(t, [], {
+    own: {
+      providers: {
+        maker: { url: `${url}/maker`, key_env: "UPKEY", api: "anthropic" },
+        router: { url: `${url}/router`, key_env: "UPKEY" },
+      },
+    },
+  });
+  const { models } = (await g.ask("/v1/pi/models")).json;
+  const efforts = (provider, id) => {
+    const m = models.find((x) => x.provider === provider && x.id === id);
+    assert.ok(m, `${provider}/${id}`);
+    return m.thinking?.efforts;
+  };
+  assert.deepEqual(efforts("maker", "claude-new"), ["low", "high"]);
+  assert.equal(efforts("maker", "claude-opus-5-5"), undefined);
+  assert.deepEqual(efforts("router", "a"), ["low", "high"]);
+  assert.deepEqual(efforts("router", "b"), ["medium"]);
+  assert.equal(efforts("router", "gpt-5"), undefined);
+  assert.equal(efforts("router", "c"), undefined);
 });
 
 test("a chat over pi-native sends its requests through the delta tunnel", async (t) => {
