@@ -342,6 +342,7 @@ priv fn start_anonymize_words(rest: [str]) -> Vec<str> {
 /// passed over for a newer one if there is one.
 pub fn start_shim(program: str, args: [str]) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let newer = if program == "zsh" { "" } else { start_new_bash()? }
+    if newer.is_empty() && program == "bash" { start_offer_bash()?; newer = start_new_bash()? }
     let cmd = std.sys.command(if newer.is_empty() { program.clone() } else { newer.clone() })
     if program == "sh" && !newer.is_empty() { std.sys.arg(mut cmd, "--posix") }
     for a in args { std.sys.arg(mut cmd, a) }
@@ -355,6 +356,7 @@ priv fn start_new_bash() -> str needs { Machine } fails { Failed, std.sys.IoErro
     let places: Vec<str> = [std.path.join(f, "bash") for f in std.text.split(folders, ":") if !f.is_empty()]
     places.push("/opt/homebrew/bin/bash")
     places.push("/usr/local/bin/bash")
+    places.push(start_built_bash())
     for p in places {
         if !(std.sys.Fs.exists(p) ?? false) { continue }
         let cmd = std.sys.command(p.clone())
