@@ -571,6 +571,14 @@ test("agent say speaks as tts.localVoice and tts.localSpeed say, the speed kept 
   const r = await run(l, ["say", "hi"]);
   assert.equal(r.code, 0, r.err);
   assert.equal(readFileSync(l.played, "utf8"), "nora 1.30\n");
+  // omp's `speech.speed` stands for it, within the same bounds.
+  writeFileSync(
+    file,
+    JSON.stringify({ ...set, voice: { ...set.voice, voice: "nora", speed: 0.1 } }),
+  );
+  const low = await run(l, ["say", "hi"]);
+  assert.equal(low.code, 0, low.err);
+  assert.equal(readFileSync(l.played, "utf8"), "nora 1.30\nnora 0.80\n");
 });
 
 test("speech.voice and speech.speed read the answers", async (t) => {

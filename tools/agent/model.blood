@@ -142,7 +142,8 @@ pub fn Mind.claude_command(m: Mind, s: Shop, prompt: str, talk: str, budget: f64
     for a in ["ENABLE_TOOL_SEARCH=false", "MCP_TOOL_TIMEOUT=900000", program, "--print", "--tools", "", "--strict-mcp-config", "--mcp-config", servers, "--allowedTools", "mcp__agent", "--permission-mode", "dontAsk", "--setting-sources", "", "--disable-slash-commands", "--system-prompt", m.rules.clone(), "--max-budget-usd", std.text.fmt_f64_fixed(std.num.max(budget, 0.0001), 4)] { std.sys.arg(mut cmd, a) }
     for a in how { std.sys.arg(mut cmd, a) }
     if !m.model.is_empty() { std.sys.arg(mut cmd, "--model"); std.sys.arg(mut cmd, m.model) }
-    if !m.think.is_empty() { std.sys.arg(mut cmd, "--effort"); std.sys.arg(mut cmd, m.think) }
+    let effort = sent_effort(m.think)
+    if !effort.is_empty() && effort != "none" { std.sys.arg(mut cmd, "--effort"); std.sys.arg(mut cmd, effort) }
     if !talk.is_empty() { std.sys.arg(mut cmd, "--resume"); std.sys.arg(mut cmd, talk) }
     std.sys.arg(mut cmd, "--")
     std.sys.arg(mut cmd, prompt)
@@ -185,7 +186,7 @@ priv fn Mind.codex(m: Mind, s: Shop, prompt: str, talk: str, seconds: u64) -> Tu
     for a in ["--json", "--ignore-user-config", "--skip-git-repo-check"] { std.sys.arg(mut cmd, a) }
     for a in m.codex_limits(s)? { std.sys.arg(mut cmd, a) }
     if !m.model.is_empty() { std.sys.arg(mut cmd, "--model"); std.sys.arg(mut cmd, m.model) }
-    if !m.think.is_empty() { std.sys.arg(mut cmd, "-c"); std.sys.arg(mut cmd, "model_reasoning_effort=${std.json.encode(m.think)}") }
+    if !m.think.is_empty() { std.sys.arg(mut cmd, "-c"); std.sys.arg(mut cmd, "model_reasoning_effort=${std.json.encode(sent_effort(m.think))}") }
     std.sys.arg(mut cmd, "--")
     if !talk.is_empty() { std.sys.arg(mut cmd, talk) }
     std.sys.arg(mut cmd, prompt)
@@ -235,7 +236,8 @@ pub fn Mind.omp_command(m: Mind, s: Shop, prompt: str, talk: str, budget: f64) -
     for a in ["--print", "--mode", "json", "--tools=", "--only-mcp", "agent", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--no-title", "--auto-approve",
         "--session-dir", std.path.join(home, "sessions"), "--system-prompt", m.rules.clone(), "--max-cost", std.text.fmt_f64_fixed(std.num.max(budget, 0.0001), 4)] { std.sys.arg(mut cmd, a) }
     if !m.model.is_empty() { std.sys.arg(mut cmd, "--model"); std.sys.arg(mut cmd, m.model) }
-    if !m.think.is_empty() { std.sys.arg(mut cmd, "--thinking"); std.sys.arg(mut cmd, m.think) }
+    let effort = sent_effort(m.think)
+    if !effort.is_empty() { std.sys.arg(mut cmd, "--thinking"); std.sys.arg(mut cmd, if effort == "none" { "off" } else { effort }) }
     if !talk.is_empty() { std.sys.arg(mut cmd, "--continue") }
     std.sys.arg(mut cmd, prompt)
     std.sys.in_dir(mut cmd, home)

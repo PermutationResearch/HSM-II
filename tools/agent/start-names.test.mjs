@@ -70,7 +70,11 @@ function asked() {
       for (const m of source.matchAll(call)) {
         const a = args(source, m.index + m[0].length).slice(skip);
         const k = a.findIndex((x, n) => x !== null && a[n + 1]);
-        if (k >= 0) names.add(a[k] && a[k] !== a[k + 1] ? `${a[k]}.${a[k + 1]}` : a[k + 1]);
+        if (k < 0) continue;
+        // `shellPath.shellPath` names a setting of its own; `voice.voice` is a
+        // key of its group.
+        const own = !a[k] || (a[k] === a[k + 1] && a[k] !== "voice");
+        names.add(own ? a[k + 1] : `${a[k]}.${a[k + 1]}`);
       }
     for (const [name, [group, n]] of Object.entries(KEYS))
       for (const m of source.matchAll(new RegExp(`(?<!fn )(?<![\\w.])${name}\\(`, "gu"))) {

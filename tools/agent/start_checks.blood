@@ -730,7 +730,7 @@ priv const START_CHECKS: [(str, str, str, str); 721] = [
 
 // The names that are ours alone. start-names.test.mjs holds that every name a
 // reader asks for is here or above.
-priv const START_OURS: [str; 125] = [
+priv const START_OURS: [str; 126] = [
     "acp.env",
     "acp.keep",
     "advisor.model",
@@ -852,6 +852,7 @@ priv const START_OURS: [str; 125] = [
     "voice.speed",
     "voice.submit",
     "voice.transcribe",
+    "voice.voice",
     "web.exclude",
     "web.model",
     "web.provider",

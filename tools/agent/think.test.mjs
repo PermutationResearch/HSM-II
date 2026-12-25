@@ -279,6 +279,9 @@ test("tier, verbosity and thinking budgets reach the servers that take them", as
   // omp's `off` is our `none`.
   await l.pipe("a\n", "--model", "openai/o1", "--think", "off");
   assert.equal(asked[5].reasoning.effort, "none");
+  // And `persistent`, which only some Codex models take, is not sent.
+  await l.pipe("a\n", "--model", "openai/o1", "--think", "persistent");
+  assert.equal(asked[6].reasoning.effort, "high");
 });
 
 test("the advisor reads each turn and a concern sends the agent on", async (t) => {
@@ -858,6 +861,21 @@ test("a helper is stopped when its time is up", async (t) => {
     /time/i,
     JSON.stringify(l.asked.map((a) => a.body.messages.slice(1))),
   );
+});
+
+test("a helper's time is 30 minutes unset, and without limit at omp's 0", async (t) => {
+  for (const [task, seconds] of [
+    [{}, 1800],
+    [{ max_runtime_ms: 0 }, 31_536_000],
+  ]) {
+    const l = await set(t, { task }, [
+      { calls: [["crew", { action: "start", tasks: [{ what: "look" }] }]] },
+      { say: "DONE" },
+    ]);
+    await l.pipe("a\n", "--helpers", "1", "--approve", "never");
+    const hand = readdirSync(l.root, { recursive: true }).find((f) => f.endsWith("hand.json"));
+    assert.equal(JSON.parse(readFileSync(join(l.root, hand), "utf8")).seconds, seconds);
+  }
 });
 
 test("a handoff is kept on disk when asked, and a summary can come from a server of one's own", async (t) => {
@@ -2388,7 +2406,6 @@ test("a smart stop check asks whether an answer in words stopped short", async (
     ["smart", "yes", 3],
     ["smart", "no", 2],
     ["on", "yes", 1],
-    ["mechanical", "yes", 1],
   ]) {
     const l = await set(t, { features: { unexpected_stop_detection } }, [
       { say: "I will now edit the file." },
@@ -2398,6 +2415,13 @@ test("a smart stop check asks whether an answer in words stopped short", async (
     await l.pipe("a\n");
     assert.equal(l.asked.length, asks, `${unexpected_stop_detection} ${verdict}`);
   }
+  // omp's `mechanical` goes on after an answer with nothing to read.
+  const l = await set(t, { features: { unexpected_stop_detection: "mechanical" } }, [
+    { say: "" },
+    { say: "DONE" },
+  ]);
+  await l.pipe("a\n");
+  assert.equal(l.asked.length, 2);
 });
 
 test("a chain may be named by the model's role", async (t) => {
