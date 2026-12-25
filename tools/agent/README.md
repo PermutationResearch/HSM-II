@@ -852,7 +852,7 @@ is written down on this computer by `whisper-cli`, and read by `say` or
 | `voice`, `speed`, `language`          | Whose voice, how fast (1 is usual), and the language spoken, `auto` if not set                                                                 |
 | `hold`                                | On: holding the space bar dictates. Off if not set                                                                                             |
 | `submit`                              | When a dictation is sent: `never` (default), `release`, `release-complete` if it ends as a sentence, `say-submit` if its last word is "submit" |
-| `aloud`                               | On: every answer is read aloud                                                                                                                 |
+| `aloud`                               | On: every answer is read aloud, a sentence at a time as it arrives (at its end for `speech.mode: yield` and `speech.enhanced`)                 |
 | `live`, `live_voice`, `live_listener` | The model of `/live`, `openai/gpt-realtime` if not set, its voice, and what writes down your words                                             |
 | `live_minutes`, `live_rules`          | It ends after 10 minutes without a word, 0 for never; more it should know                                                                      |
 | `headphones`                          | On: you can speak over the voice. Without them it does not listen while it talks, as it would hear itself                                      |

@@ -102,6 +102,9 @@ pub struct View {
     /// Every message of the turn, for `speech.mode`; its thoughts too.
     pub all_said: str = ""
     pub reads_thoughts: bool = false
+    /// Where the answer is handed, as it arrives, to the keeper that reads it
+    /// aloud; empty when it is read at its end, or not at all.
+    pub aloud: str = ""
     /// Seconds without a word before the working line says who is waited for.
     pub status_delay: i64 = 60
     /// The full screen as the person has it, during a turn.
@@ -176,6 +179,7 @@ pub fn View.begin(mut v: View) needs { std.sys.Clock, std.sys.Tty } {
     v.pieces = 0
     v.first_piece = 0
     v.all_said = ""
+    v.aloud = ""
 }
 
 priv const FRAMES: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
@@ -264,7 +268,7 @@ priv fn View.prose_of(mut v: View, piece: str) -> str {
 pub fn View.think(mut v: View, piece: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
     let text = if v.prose { v.prose_of(piece) } else { piece.clone() }
     if !text.is_empty() { v.counted_piece() }
-    if v.reads_thoughts { v.all_said.push(text) }
+    if v.reads_thoughts { v.all_said.push(text); v.voiced(text) }
     if !text.is_empty() { v.tells(Fed { kind: "thought", text: text.clone() }) }
     if !(v.wire is .None) { if !v.hush { v.event("thought", text, "")? }; return }
     if v.thoughts && !v.hush && !v.spoke && !text.is_empty() {
@@ -291,8 +295,20 @@ pub fn View.speak(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs, std
     v.spoke = true
     v.last.push(text)
     v.all_said.push(text)
+    v.voiced(text)
     let painted = v.paint.feed(text)
     v.land(painted)?
+}
+
+/// Adds to what the keeper reads. A file that was taken away stays away: the
+/// person wanted quiet.
+priv fn View.voiced(v: View, text: str) needs { std.sys.Fs } {
+    if v.aloud.is_empty() || !(std.sys.Fs.exists(v.aloud) ?? false) { return }
+    try {
+        let fd = std.sys.Fs.open(v.aloud, .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, text)?
+    } catch { std.sys.IoError { .. } => {} }
 }
 
 priv fn View.land(v: View, painted: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
@@ -318,7 +334,7 @@ pub fn View.rest(mut v: View) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock }
     if !(v.wire is .None) { v.spoke = false; return }
     v.wipe()?
     // Messages of a turn are read as separate lines.
-    if v.spoke { v.all_said.push("\n") }
+    if v.spoke { v.all_said.push("\n"); v.voiced("\n") }
     if v.spoke { v.spoke = false; v.land("${v.paint.end()}\n")? }
     // A hidden thought ends its line before what follows.
     if !v.thought.is_empty() { v.note_down("$MUSE\n$MARK_END") }

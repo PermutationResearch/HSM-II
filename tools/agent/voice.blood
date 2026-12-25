@@ -462,9 +462,31 @@ pub fn to_read_out(text: str) -> str {
     std.text.trim(std.text.join(out, "\n"))
 }
 
+/// The first line of a file that is still being written to.
+priv const STREAMED: str = "\u{1}"
+/// What ends such a file.
+priv const SAID_ALL: str = "\u{4}"
+
+priv fn Talk.aloud_wanted(t: Talk) -> bool { t.said_on ?? t.set.yes("voice", "aloud") }
+
+/// Before a turn: the answer is read as it streams. `yield` wants the last
+/// message alone, and `speech.enhanced` rewrites the whole, so both wait.
+pub fn Talk.read_along(t: Talk, mut v: View) needs { Machine } {
+    v.aloud = ""
+    if !v.screen || !t.aloud_wanted() || t.set.word("", "speech", "mode", "assistant") == "yield" || t.set.yes("speech", "enhanced") { return }
+    let at = std.path.join(t.mind.desk, "aloud")
+    if (try std.sys.Fs.write_atomic(at, "$STREAMED${std.sys.Clock.wall().ns}\n")) is .Err(_) { return }
+    v.aloud = at
+    memory_begin(t.mind.me, ["aloud", t.name.clone(), "${Posix.pid()}"])
+}
+
 /// Reads the answer aloud beside the chat, if the person wants that.
 pub fn Talk.read_out(t: Talk, v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } {
-    if !(t.said_on ?? t.set.yes("voice", "aloud")) { return }
+    if !v.aloud.is_empty() {
+        if (file_text(v.aloud) ?? "").starts_with(STREAMED) { let _ = try append(v.aloud, SAID_ALL) }
+        return
+    }
+    if !t.aloud_wanted() { return }
     // `speech.mode`: `yield` is the last message of the turn alone, `assistant`
     // all of them, and `all` its thoughts as well.
     let plainly = to_read_out(if t.set.word("", "speech", "mode", "assistant") == "yield" { v.last } else { v.all_said })
@@ -491,16 +513,57 @@ pub fn aloud_keep(name: str, root: str, owner: i32) -> u8 needs { Machine } fail
     let from = std.path.join(desk, "aloud")
     let words = file_text(from) ?? return 0
     let base = std.path.join(desk, "aloud-${Posix.pid()}")
-    std.sys.Fs.write_atomic("$base.txt", words)?
     defer { for f in ["$base.txt", "$base.wav"] { let _ = try std.sys.Fs.remove(f) } }
+    if !words.starts_with(STREAMED) {
+        if played(set, base, words, from, words, owner)? { hush(desk) }
+        return 0
+    }
+    // Piece by piece, up to the last sentence that is whole, while the file
+    // is this answer's.
+    let head = words[0..(std.text.find(words, "\n") ?? return 0) + 1].clone()
+    let said: str = ""
+    while Posix.alive(owner) {
+        let now = file_text(from) ?? break
+        if !now.starts_with(head) { break }
+        let body = now[head.len()..now.len()]
+        let whole = body.ends_with(SAID_ALL)
+        let so_far = to_read_out(body[0..if whole { body.len() - 1 } else { sentences_end(body) }])
+        if so_far.len() > said.len() {
+            let piece = std.text.trim(so_far[said.len()..so_far.len()])
+            said = so_far.clone()
+            if !piece.is_empty() && !played(set, base, piece, from, head, owner)? { break }
+            continue
+        }
+        if whole { hush(desk); break }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    0
+}
+
+/// Where the last whole sentence or line of `text` ends; 0 if none has.
+priv fn sentences_end(text: str) -> u64 {
+    let k = text.len()
+    while k > 0 {
+        if text.byte(k - 1) == 10 || k < text.len() && text.byte(k) == 32 && (text.byte(k - 1) == 46 || text.byte(k - 1) == 33 || text.byte(k - 1) == 63) { return k }
+        k -= 1
+    }
+    0
+}
+
+/// Reads `words` out; false if it was cut short, the file `from` no longer
+/// starting with `mine` or the chat being gone.
+priv fn played(set: Settings, base: str, words: str, from: str, mine: str, owner: i32) -> bool needs { Machine } fails { Failed, std.sys.IoError } {
+    std.sys.Fs.write_atomic("$base.txt", words)?
+    // The last piece's sound is not this one's.
+    let _ = try std.sys.Fs.remove("$base.wav")
     read_into(set, "$base.txt", "$base.wav", "", set.number(-1.0, "voice", "speed", 1.0))?
     let child = std.sys.spawn_io(wave_player(set, "$base.wav")?, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })?
-    // Until it is taken away, or another answer came.
-    while (file_text(from) ?? "") == words && Posix.alive(owner) {
-        if (try child.wait_within(50_000_000)) is .Ok(.Some(_)) { if (file_text(from) ?? "") == words { hush(desk) }; break }
+    let ended = false
+    while !ended && (file_text(from) ?? "").starts_with(mine) && Posix.alive(owner) {
+        if (try child.wait_within(50_000_000)) is .Ok(.Some(_)) { ended = true }
     }
     child.abort()
-    0
+    ended && (file_text(from) ?? "").starts_with(mine)
 }
 
 // ---- agent voice ----
