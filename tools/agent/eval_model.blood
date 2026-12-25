@@ -24,7 +24,7 @@ pub fn Shop.cell_completion(s: Shop, args: std.json.Value) -> str needs { Machin
 pub fn Shop.cell_judge(s: Shop, args: std.json.Value) -> str needs { Machine } fails { Failed } {
     let a = given<CellAsked>("judge", args.encode())?
     if a.state is .Null || !a.questions.is_object() { fail Failed { why: "judge needs a state and questions by id" } }
-    let role = if knob_word(s.root, "models", "judge", "").is_empty() { "default" } else { "judge" }
+    let role = if settings(s.root, "")?.role("judge").is_empty() { "default" } else { "judge" }
     cell_json(s.cell_asked(role, CELL_JUDGE, "Questions: ${a.questions.encode()}\n\nState: ${a.state.encode()}")?)?
 }
 
