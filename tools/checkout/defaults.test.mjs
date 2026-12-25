@@ -1,6 +1,7 @@
 // What a checkout gets without being told, as ovnfs's configuration.md says.
 //   blood build -o checkout && node --test defaults.test.mjs
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, truncateSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
@@ -70,3 +71,31 @@ test("explain says what each gets", (t) => {
   assert.equal(says(".venv/"), "hidden");
   assert.equal(says(".DS_Store"), "hidden");
 });
+
+for (const how of ["--copy", "--lazy"]) {
+  test(`the folder's own Git settings come, without passwords (${how})`, (t) => {
+    const l = lab(t, { a: "a\n" });
+    l.git("config", "user.name", "Local Name");
+    l.git("config", "user.email", "local@example.com");
+    l.git("config", "alias.last", "log -1 --format=%an");
+    l.git("config", "merge.conflictStyle", "zdiff3");
+    l.git("remote", "add", "origin", "https://me:token123@example.com/r.git");
+    l.git("remote", "add", "near", "../beside");
+    l.git("config", "http.https://example.com/.extraheader", "Authorization: basic c2VjcmV0");
+    const made = l.run("new", ".", "--name", "c", how);
+    if (how === "--lazy" && made.status !== 0) return t.skip("nothing can be mounted here");
+    assert.equal(made.status, 0, made.stderr);
+    // Nobody's settings but the repository's say who commits.
+    const env = { ...l.env, GIT_CONFIG_NOSYSTEM: "1" };
+    const git = (...a) => execFileSync("git", a, { cwd: l.work, encoding: "utf8", env }).trim();
+    l.edit("a", "b\n");
+    git("commit", "-qam", "two");
+    assert.equal(git("last"), "Local Name");
+    assert.equal(git("config", "merge.conflictStyle"), "zdiff3");
+    assert.equal(git("remote", "get-url", "origin"), "https://example.com/r.git");
+    assert.equal(join(git("remote", "get-url", "near")), join(l.root, "beside"));
+    const config = git("config", "--list");
+    assert.doesNotMatch(config, /token123|c2VjcmV0/);
+    assert.equal(git("config", "core.hooksPath"), "/dev/null");
+  });
+}

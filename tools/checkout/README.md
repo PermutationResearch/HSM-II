@@ -40,6 +40,9 @@ what we use `ovnfs` for.
   the folder until it writes them; a copied one (`--copy`, a folder without Git,
   or where nothing can be mounted) copies them all, which takes their space
   again unless the file system clones files, as APFS does.
+- **The repository's own settings come**, copied as the checkout opens: who
+  commits, remotes, aliases and the rest. Passwords in URLs and `http.*`
+  headers stay behind, which `ovnfs` copies; hooks stay off unless `git_hooks`.
 - **Left out** unless a rule says otherwise: Python environments (`.venv`,
   `.tox`, `.nox`, or a folder with a `pyvenv.cfg`), which would run the folder's
   interpreter, and `.DS_Store`, `._*`, `Thumbs.db` and `desktop.ini`. `ovnfs`

@@ -373,6 +373,8 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
     for store in [ours.store.clone(), theirs.clone()] {
         if ask(record.path, ["init", "-q", "--bare", "--template=", store.clone()])? is .None { fail Refused { why: "git init failed in $store" } }
         prepare(store, objects, ignored)?
+        // The checkout's repository has the folder's settings; ours only our own.
+        if tracked && store == theirs { carry_config(record.source, std.path.join(store, "config"))? }
         // A store that came from a snapshot has one already.
         if !index.is_empty() && kind_of(std.path.join(store, "index")) is .None { clone(index, std.path.join(store, "index"))? }
         if !w.commits_from.is_empty() {
