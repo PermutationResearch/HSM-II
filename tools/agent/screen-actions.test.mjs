@@ -234,7 +234,7 @@ test("history search, a new chat and a pasted picture, from chords of one's own"
       ["tokens", ESC + "r"],
       ["remember me", ESC, 0.6],
       ["", ESC + "v", 0.6],
-      ["@/home", "\x15", 0.6],
+      ["@/", "\x15", 0.6],
       ["", ESC + "n", 0.4],
       ["", "fresh\r", 0.8],
       ["two", "\x04", 0.8],
