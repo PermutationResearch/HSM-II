@@ -6,6 +6,8 @@
 # are used if this Mac has them; MV_DOWNLOAD=1 lets it get them otherwise: the
 # pinned guest kernel, and for the base image debian:bookworm-slim from Docker Hub
 # and a few apt packages.
+# With MV_DOWNLOAD=1 mac.mjs also builds a template through the API from
+# debian:bookworm-slim (about 28 MB) with vibemon's apt packages (about 45 MB).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 top=$PWD

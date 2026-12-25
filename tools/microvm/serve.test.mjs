@@ -225,41 +225,25 @@ test(
 
     await s.want(202, "POST", `/v2/templates/${id}/builds/${buildID}`, {
       fromImage: "tiny",
-      steps: [
-        { type: "COPY", args: ["hello", "/hello"], filesHash: hash },
-        { type: "ENV", args: ["COLOUR", "deep $blue"] },
-      ],
+      steps: [{ type: "COPY", args: ["hello", "/hello"], filesHash: hash }],
     });
     await s.want(400, "POST", `/v2/templates/${id}/builds/${buildID}`, { fromImage: "tiny" });
-    const status = () => s.want(200, "GET", `/templates/${id}/builds/${buildID}/status`);
+    // `tiny` has no shell, which a build through the API needs, and it is said so.
+    // A build that goes well needs a real base: standin/mac.sh, with MV_DOWNLOAD=1.
     const done = await until(async () => {
-      const got = await status();
+      const got = await s.want(200, "GET", `/templates/${id}/builds/${buildID}/status`);
       return got.status !== "building" && got;
     }, 180_000);
-    assert.equal(done.status, "ready", JSON.stringify(done));
-    const box1 = await s.want(201, "POST", "/sandboxes", { templateID: "mine:v1", timeout: 120 });
-    assert.equal(b.ok("exec", box1.sandboxID, "--", "/probe", "read", "/hello"), "sent\n");
-    assert.equal(
-      b.ok("exec", box1.sandboxID, "--", "/probe", "env", "COLOUR").split("\n")[0],
-      // vibemon fills $NAME in from what was set before, and nothing sets blue.
-      "deep ",
-    );
-    await s.want(204, "DELETE", `/sandboxes/${box1.sandboxID}`);
+    assert.equal(done.status, "error", JSON.stringify(done));
+    assert.match(done.reason.message, /^the base image could not be made ready \(exit code \d+\)/);
 
     const shown = await s.want(200, "GET", `/templates/${id}`);
     assert.deepEqual(
       [shown.cpuCount, shown.memoryMB, shown.buildCount, shown.spawnCount],
-      [1, 192, 1, 1],
+      [1, 192, 1, 0],
     );
     assert.ok((await s.want(200, "GET", "/templates")).some((x) => x.templateID === id));
     await s.want(200, "GET", `/templates/aliases/mine`);
-    await s.want(201, "POST", "/templates/tags", { target: "mine", tags: ["old"] });
-    assert.deepEqual((await s.want(200, "GET", `/templates/mine/tags`)).map((x) => x.tag).sort(), [
-      "default",
-      "old",
-      "v1",
-    ]);
-    await s.want(204, "DELETE", "/templates/tags", { name: "mine", tags: ["old"] });
     await s.want(200, "PATCH", "/v2/templates/mine", { public: true });
 
     // What cannot be done is told as a failed build, with what was said.

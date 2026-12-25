@@ -1765,7 +1765,9 @@ await step("an image from a registry is made ready before its steps", async () =
   const at = await build("ready-made", [], { fromImage: "pulled" });
   const end = await ends(at);
   assert.equal(end.status, "error");
-  assert.match(end.reason.message, /line 2 failed with 127: RUN --user=root .*apt_install/);
+  // Said plainly, and not with the whole script that failed.
+  assert.match(end.reason.message, /^the base image could not be made ready \(exit code 127\)/);
+  assert.ok(end.reason.message.length < 200, end.reason.message);
 });
 
 await step("build steps through the API run as vibemon runs them", async () => {

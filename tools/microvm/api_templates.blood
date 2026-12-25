@@ -433,10 +433,10 @@ priv fn recipe_of(ask: Start, context: str, old_sdk: bool) -> (str, Vec<str>) ne
     // SDK older than 2.3.0 has its steps run as root, and gets the user after.
     if !ask.fromImage.is_empty() && from_registry(from) {
         let install: Vec<str> = ["/bin/sh", "-c", PROVISION]
-        out = "${out}RUN --user=root ${std.json.encode(install)}\n"
+        out = "${out}RUN --user=root --base ${std.json.encode(install)}\n"
     }
     let user: Vec<str> = ["/bin/sh", "-c", AS_USER, "sh", "user", "true"]
-    let as_user = "RUN --user=root ${std.json.encode(user)}\nUSER user\n"
+    let as_user = "RUN --user=root --base ${std.json.encode(user)}\nUSER user\n"
     if !old_sdk { out = "$out$as_user" }
     // The step that each line of the recipe is from; what comes before the
     // first is the base's.
