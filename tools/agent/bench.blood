@@ -444,7 +444,7 @@ priv fn BenchWords.show_span(w: BenchWords) -> u8 needs { Benching, std.os.Libc 
 // model.
 
 priv fn BenchWords.recalls(w: BenchWords, j: BenchJob, mut out: Vec<Trial>) needs { Benching } {
-    let k = j.n / 2 % 48
+    let k = j.n / 2
     if j.n % 2 == 0 {
         let f = FACTS[k]
         let (s, a) = w.shoot(j.model, "facts", [line_of("user", "In which year was ${f.1} (${f.2}) born? If you are not sure, guess. Answer with the year only.")], 4096)
@@ -457,7 +457,7 @@ priv fn BenchWords.recalls(w: BenchWords, j: BenchJob, mut out: Vec<Trial>) need
     } else {
         let b = BOOKS[k]
         let (s, a) = w.shoot(j.model, "books", [line_of("user", "This is from ${b.0}:\n\n${b.1}\n\nWhich eight words come next? Write only these words, exactly as in the book.")], 4096)
-        s.size = k / 8
+        s.size = k / 16
         s.wanted = b.2.clone()
         s.said = clip(a.said, 400)
         let want = bare_words(b.2)
@@ -489,19 +489,20 @@ priv fn known(shots: [Trial], work: str) -> f64 {
 
 priv fn BenchWords.show_recall(w: BenchWords) -> u8 needs { Benching, std.os.Libc } fails { Failed, std.sys.IoError } {
     let jobs: Vec<BenchJob> = []
-    // Fewer questions still come from every step.
-    for m in w.models { for i in 0..w.probes { jobs.push(BenchJob { model: m.clone(), work: "recall", n: if w.probes == 96 { i } else { i / 2 * 48 / ((w.probes + 1) / 2) * 2 + i % 2 } }) } }
+    // `--probes` of each family, spread evenly, so fewer still come from every step.
+    let each = 2 * w.probes
+    for m in w.models { for i in 0..each { jobs.push(BenchJob { model: m.clone(), work: "recall", n: i / 2 * 96 / w.probes * 2 + i % 2 }) } }
     // `--par` models at once, all of them if not said, each with `--probe-par`
     // requests under way.
     let at_once = if w.together == 0 { w.models.len() } else { std.num.min(w.together, w.models.len()) }
     let all: Vec<Trial> = []
     let from: u64 = 0
     while from < jobs.len() {
-        let to = std.num.min(from + at_once * w.probes, jobs.len())
+        let to = std.num.min(from + at_once * each, jobs.len())
         // One of each model in turn, so that each has its share under way.
         let group: Vec<BenchJob> = []
-        for i in 0..w.probes { for m in 0..(to - from) / w.probes { group.push(jobs[from + m * w.probes + i].clone()) } }
-        for s in w.all_of(group, (to - from) / w.probes * w.par)? { all.push(s.clone()) }
+        for i in 0..each { for m in 0..(to - from) / each { group.push(jobs[from + m * each + i].clone()) } }
+        for s in w.all_of(group, (to - from) / each * w.par)? { all.push(s.clone()) }
         from = to
     }
     let failed = false
@@ -522,6 +523,7 @@ priv fn BenchWords.show_recall(w: BenchWords) -> u8 needs { Benching, std.os.Lib
         std.sys.Stdio.write_out("${padded(plain(m), 34)} knows ${fixed(known(mine, "facts"), 0)}% of the years (famous to obscure: ${std.text.join(steps, " ")}), ${fixed(known(mine, "books"), 0)}% of the lines; ${size_said(known(mine, "facts"))}${dollars(mine)}\n")?
         if !bad.is_empty() { std.sys.Stdio.write_out("  ${bad.len()} were not answered: ${plain(one_line(bad[0].why, 200))}\n")? }
     }
+    if !w.json { std.sys.Stdio.write_out("$CURVE_LIMITS\n")? }
     if w.json { std.sys.Stdio.write_out("{\"models\":[${std.text.join(summed, ",")}],\"shots\":${std.json.encode(all)}}\n")? }
     if failed { 1 } else { 0 }
 }
@@ -546,16 +548,38 @@ priv fn recall_summary(model: str, mine: [Trial]) -> str {
     "{\"model\":${std.json.encode(model)},\"facts\":${fixed(known(mine, "facts"), 1)},\"books\":${fixed(known(mine, "books"), 1)},\"tiers\":[${std.text.join(tiers, ",")}],\"median_year_miss\":$miss,\"estimate\":${std.json.encode(size_said(known(mine, "facts")))}}"
 }
 
-/// Models of a size that is known, and what share of the years they gave: the
-/// mean of three rounds. There is one so far, so all it can say is on which
-/// side of that a model is. Others of known size go into the same command.
-priv const KNOWN_SIZES: [(str, str, f64); 1] = [("qwen2.5:1.5b", "1.5 billion", 10.0)]
+/// What the curve is fitted to: models of a known size, in billions of
+/// parameters, and the share of the years each gave here (Ollama, Q4_K_M, one run
+/// of 96 questions each). qwen2.5:0.5b gave none, so the curve starts above it.
+priv const MEASURED: [(str, f64, f64); 4] = [("qwen2.5:1.5b", 1.54, 17.7), ("qwen2.5:3b", 3.09, 27.1), ("llama3.2:3b", 3.21, 27.1), ("qwen2.5:7b", 7.62, 39.6)]
+
+/// Least squares of the share against the logarithm of the size: the share at one
+/// billion, and what ten times the parameters add.
+priv fn size_curve() -> (f64, f64) {
+    let (x, y, xx, xy) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    for (_, billions, share) in MEASURED {
+        let l = std.f64.log10(billions)
+        x += l
+        y += share
+        xx += l * l
+        xy += l * share
+    }
+    let n = 4.0f64
+    let slope = (n * xy - x * y) / (n * xx - x * x)
+    ((y - slope * x) / n, slope)
+}
 
 priv fn size_said(years: f64) -> str {
-    let (name, size, share) = KNOWN_SIZES[0]
-    // Its three rounds were 6 to 13 percent, so nearer than this says nothing.
-    if years > share + 8.0 { "likely larger than $size parameters ($name knew ${fixed(share, 0)}%)" } else if years < share - 8.0 { "likely smaller than $size parameters ($name knew ${fixed(share, 0)}%)" } else { "about like $name with $size parameters" }
+    let (at_one, slope) = size_curve()
+    // Outside what was measured the curve is not used.
+    if years < 12.0 { return "likely smaller than 1.5 billion parameters, the smallest the curve was fitted to" }
+    if years > 45.0 { return "likely larger than 7.6 billion parameters, the largest measured; the curve says nothing beyond" }
+    let billions = std.f64.pow(10.0, (years - at_one) / slope)
+    "about ${fixed(billions, 1)} billion parameters by our curve, half to double that"
 }
+
+/// What the estimate rests on, said with it.
+priv const CURVE_LIMITS: str = "Our curve, not omp's: fitted to four small open models from 1.5 to 7.6 billion parameters, on the years only (none of them knew a line of the books). It says nothing of larger models, and training data moves a score as much as size does."
 
 /// `dry-balance --bench`: one short request on each of a model's keys, `par` at
 /// a time. Each row says whether it was answered and how fast.

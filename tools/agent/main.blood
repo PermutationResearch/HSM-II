@@ -759,7 +759,7 @@ priv enum Command {
     SizeBench {
         @cli.Command(positional: true)
         models: Vec<str>,
-        @cli.Arg(help: "Questions in all: 6 to 96, half on facts, half on books")
+        @cli.Arg(help: "Questions of each kind, facts and books: 6 to 96")
         probes: u64 = 96,
         @cli.Arg(help: "Models at once; 0 all")
         par: u64 = 0,
