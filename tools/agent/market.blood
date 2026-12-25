@@ -470,6 +470,14 @@ pub fn on_offer(words: str) -> Vec<(str, str)> needs { std.sys.Fs, std.sys.Env }
 /// `agent pack`: skills, commands, tools, hooks and servers in one folder.
 pub fn pack(w: PackWords) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     if !one_of(["", "user", "project"], w.scope) { fail Failed { why: "--scope is user or project" } }
+    // `add --json` says what is there afterwards.
+    if w.what == "add" && w.json {
+        let plain_words = w.clone()
+        plain_words.json = false
+        let code = pack(plain_words)?
+        if code == 0 && !w.dry { start_pack_json(w.root)? }
+        return code
+    }
     let folder = packs_folder(if w.scope == "project" { w.root } else { "" })
     let words: Vec<str> = [w.from.clone()]
     for m in w.more { words.push(m.clone()) }
