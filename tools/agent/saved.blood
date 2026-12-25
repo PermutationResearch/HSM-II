@@ -367,7 +367,9 @@ pub fn Talk.name_it(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, st
     let mind = t.mind.clone()
     if how != "true" { mind.model = how } else if !smol.is_empty() { mind.model = smol }
     let last = all.len() - 1
-    let emoji: str = if t.set.word("", "title", "icons", "").ends_with("emoji") { " Begin it with one fitting emoji." } else { "" }
+    // `title.icons`: a card of an icon and a short code heads the title.
+    let icons = t.set.word("", "title", "icons", "boring")
+    let emoji: str = if icons.ends_with("emoji") { " Head it with one fitting emoji, a space, a short code of two to four capitals for the kind of work and a colon, as in `🐛 FIX: `." } else if icons == "nf" { " Head it with the Nerd Font glyph , a space, a short code of two to four capitals for the kind of work and a colon." } else { "" }
     let was: str = if again { "\nIt is called: ${t.kept.title}. Keep that if it still fits." } else { "" }
     let ask: str = "Give this talk a title of at most six words.$emoji Answer with the title only.$was\n\n${clip(all[last].asked, 2_000)}\n\n${clip(all[last].said, 2_000)}"
     let got = try mind.aside_answer([], ask, mut v)

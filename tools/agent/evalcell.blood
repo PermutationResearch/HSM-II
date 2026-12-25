@@ -25,6 +25,7 @@ def env(key=None,value=None):
     if value is not None: os.environ[key]=value
     return os.environ.get(key)
 def agent(prompt,**kw): return _host('task',{'tasks':[dict(kw,task=prompt)],'wait':True})
+async def judge(state,questions): return json.loads(_host('judge',{'state':state,'questions':questions}))
 _POOL={'most':1,'fresh':False,'made':0}
 class _Pool:
     def __init__(self,agent,name,context,model,fresh):
@@ -55,7 +56,7 @@ class _Pool:
 def workpool(agent=None,name=None,context=None,model=None,fresh_agents=None): return _Pool(agent,name,context,model,fresh_agents)
 def log(*a): print(*a)
 def phase(title): print('== '+title)
-g={'__name__':'__main__','tool':_Tool(),'read':read,'write':write,'env':env,'agent':agent,'workpool':workpool,'log':log,'phase':phase}
+g={'__name__':'__main__','tool':_Tool(),'read':read,'write':write,'env':env,'agent':agent,'judge':judge,'workpool':workpool,'log':log,'phase':phase}
 loop=asyncio.new_event_loop()
 while True:
     line=sys.stdin.readline()
@@ -102,7 +103,7 @@ const tool=new Proxy({},{get:(_,n)=>args=>host(n,args||{})});
 const read=(p,offset=1,limit)=>{const l=fs.readFileSync(p,'utf8').split(/(?<=\n)/);return l.slice(offset-1,limit===undefined?undefined:offset-1+limit).join('')};
 const g=vm.createContext(Object.assign(Object.create(null),{require,console,process,Buffer,URL,fetch,setTimeout,clearTimeout,setInterval,clearInterval,tool,read,
 write:(path,content)=>host('write',{path,content}),env:(k,v)=>k===undefined?{...process.env}:(v!==undefined&&(process.env[k]=v),process.env[k]),
-agent:(prompt,more={})=>host('task',{tasks:[{...more,task:prompt}],wait:true}),log:(...a)=>console.log(...a),phase:t=>console.log('== '+t),workpool}));
+agent:(prompt,more={})=>host('task',{tasks:[{...more,task:prompt}],wait:true}),judge:async(state,questions)=>JSON.parse(await host('judge',{state,questions})),log:(...a)=>console.log(...a),phase:t=>console.log('== '+t),workpool}));
 // Code with `await` runs as a function, which gives back its last expression.
 const awaited=code=>{const all=code.replace(/[;\s]+$/,'');for(let k=all.length-1;k>=-1;k--){if(k>=0&&all[k]!=='\n'&&all[k]!==';')continue;const tail=all.slice(k+1);if(/^\s*(const|let|var|function|class|return|if|for|while|throw|try)\b/.test(tail))continue;const made='(async()=>{'+all.slice(0,k+1)+'\nreturn ('+tail+'\n)})()';try{new vm.Script(made);return made}catch{}}return '(async()=>{'+code+'\n})()'};
 let q=Promise.resolve();require('readline').createInterface({input:process.stdin}).on('line',l=>{const c=JSON.parse(l);if('ok' in c){waits.shift()(c);return}q=q.then(async()=>{END=c.end;POOL={most:c.most,fresh:c.fresh};for(const s of c.servers||[])g[s]=new Proxy({},{get:(_,n)=>args=>host(s+'__'+n,args||{})});let ok='ok';try{const filename=c.file||'cell';g.require=c.file?createRequire(path.resolve(c.file)):require;let v;try{v=vm.runInContext(c.code,g,{filename})}catch(e){if(e.name!=='SyntaxError'||!/await/.test(c.code))throw e;v=vm.runInContext(awaited(c.code),g,{filename})}v=await v;if(v!==undefined)console.log(typeof v==='string'?v:util.inspect(v))}catch(e){console.log(e&&e.stack||e);ok='failed'}console.log('\n'+c.end+' '+ok)})});"#
@@ -222,11 +223,11 @@ pub fn Shop.tool_eval(s: Shop, input: str, mut far: Outside) -> str needs { Mach
         if !waiting.is_empty() {
             let started = std.sys.Clock.wall().ns
             let call = std.json.decode<ToolCellAsks>(waiting) ?? ToolCellAsks { name: "", args: .Null }
-            let got: Result<str, Failed> = if one_of(["eval", "checkpoint", "rewind"], call.name) { .Err(Failed { why: "${call.name} is called directly, not from a cell" }) } else { try s.act("eval-$done", call.name.clone(), call.args.encode(), mut far) }
+            let got: Result<str, Failed> = if one_of(["eval", "checkpoint", "rewind"], call.name) { .Err(Failed { why: "${call.name} is called directly, not from a cell" }) } else if call.name == "judge" { try s.cell_judge(call.args) } else { try s.act("eval-$done", call.name.clone(), call.args.encode(), mut far) }
             let (ok, words) = match got { .Ok(t) => (true, t.clone()), .Err(e) => (false, e.why.clone()) }
             s.tool_cell_send(name, "{\"ok\":$ok,\"text\":${std.json.encode(words)}}")?
             // Waiting for a helper is not the cell's own time.
-            if call.name == "task" || call.name == "crew" { until += std.sys.Clock.wall().ns - started }
+            if one_of(["task", "crew", "judge"], call.name) { until += std.sys.Clock.wall().ns - started }
             continue
         }
         let all = std.text.join(said, "\n")

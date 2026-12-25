@@ -22,6 +22,10 @@ pub struct View {
     priv began: i64 = 0
     priv drawn: i64 = 0
     priv thought: str = ""
+    /// `chat.prose_only_thinking`: code blocks of thoughts are left out.
+    pub prose: bool = false
+    priv coded: bool = false
+    priv ticks: u64 = 0
     /// The last thing that was said in this answer.
     pub last: str = ""
     /// Shows only that it works, not what is said.
@@ -156,6 +160,8 @@ pub fn View.begin(mut v: View) needs { std.sys.Clock, std.sys.Tty } {
     v.paint = Paint { look: v.look.clone(), cols: if v.screen { std.num.min(columns(), 100) } else { 1_000_000 }, links: v.screen && v.links, urls: v.urls, claimed: v.claimed.clone() }
     v.began = std.sys.Clock.wall().ns
     v.thought = ""
+    v.coded = false
+    v.ticks = 0
     v.last = ""
     v.pieces = 0
     v.first_piece = 0
@@ -216,10 +222,33 @@ pub fn View.note_down(v: View, text: str) needs { std.sys.Fs } {
 
 priv fn View.wipe(mut v: View) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
     if v.status { v.status = false; v.say("\r\u{1b}[2K")? }
-    if v.musing { v.musing = false; v.say("$OFF\n")? }
+    // Marks that were not the start of a code block after all.
+    if v.musing { if !v.coded { for _ in 0..v.ticks { v.say("`")? } }; v.ticks = 0; v.musing = false; v.say("$OFF\n")? }
 }
 
-pub fn View.think(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
+/// What is left of a piece of thought without its code blocks, which `…`
+/// stands for. The marks may come in several pieces.
+priv fn View.prose_of(mut v: View, piece: str) -> str {
+    let out: str = ""
+    let from: u64 = 0
+    for k in 0..piece.len() {
+        if piece.byte(k) == 96 {
+            if v.ticks == 0 && !v.coded { out.push(piece[from..k]) }
+            v.ticks += 1
+            if v.ticks == 3 { v.ticks = 0; v.coded = !v.coded; if v.coded { out.push("…") } }
+            from = k + 1
+        } else if v.ticks > 0 {
+            if !v.coded { for _ in 0..v.ticks { out.push("`") } }
+            v.ticks = 0
+            from = k
+        }
+    }
+    if !v.coded && v.ticks == 0 { out.push(piece[from..piece.len()]) }
+    out
+}
+
+pub fn View.think(mut v: View, piece: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
+    let text = if v.prose { v.prose_of(piece) } else { piece.clone() }
     if !text.is_empty() { v.counted_piece() }
     if v.reads_thoughts { v.all_said.push(text) }
     if !text.is_empty() { v.tells(Fed { kind: "thought", text: text.clone() }) }

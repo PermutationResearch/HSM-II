@@ -59,10 +59,13 @@ pub fn Mind.stay_on(m: Mind, model: str) needs { std.sys.Fs } {
 /// The models that may stand in for `named`, which is `whole` as
 /// PROVIDER/MODEL: from the chain of that name, else of the provider, else of
 /// `default`.
-pub fn stand_ins(chains: std.json.Value, named: str, whole: str) -> Vec<str> {
+pub fn stand_ins(chains: std.json.Value, named: str, whole: str, roles: [str]) -> Vec<str> {
     let provider = whole[0..std.text.find(whole, "/") ?? 0].clone()
     let model = whole[std.num.min(provider.len() + 1, whole.len())..whole.len()].clone()
-    for key in [named.clone(), whole.clone(), "$provider/*", "default"] {
+    let keys: Vec<str> = [named.clone(), whole.clone()]
+    for r in roles { keys.push(r.clone()) }
+    for k in ["$provider/*", "default"] { keys.push(k.clone()) }
+    for key in keys {
         let list = dig(chains, [key.clone()])
         if list is .Null { continue }
         let out: Vec<str> = []

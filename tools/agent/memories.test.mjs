@@ -732,3 +732,232 @@ test("memory can be off", async (t) => {
   assert.ok(!offered(l).includes("memory"));
   assert.match(r.out, /keeps only what it hears/);
 });
+
+test("a digest's limits: at once, how long to wait, when to try again, how much to put together", async (t) => {
+  const run = async (digest, reader, chats = 2) => {
+    const l = await mind(t, { memory: { kind: "digest" }, digest }, (system, question) => {
+      if (system.startsWith("You read a finished talk")) return reader(question);
+      if (system.startsWith("You keep the long memory"))
+        return JSON.stringify({ memory: "# All", summary: "Oak." });
+      return undefined;
+    });
+    for (let k = 1; k <= chats; k += 1) await l.pipe(`door ${k}\n`);
+    for (const n of l.state()) age(l, n, 13);
+    const asked = (what) =>
+      l.asked.filter((a) => String(a.body.messages[0].content).startsWith(what));
+    l.reads = () => asked("You read a finished talk");
+    l.writes = () => asked("You keep the long memory");
+    return l;
+  };
+  for (const [at_once, most] of [
+    [1, 1],
+    [3, 3],
+  ]) {
+    let open = 0;
+    let seen = 0;
+    const slow = () => ({
+      say: "Doors\n\n- Oak.",
+      meanwhile: async () => {
+        seen = Math.max(seen, (open += 1));
+        await new Promise((r) => setTimeout(r, 700));
+        open -= 1;
+      },
+    });
+    const l = await run({ at_once }, slow, 3);
+    await l.pipe("/memory sync\n");
+    assert.equal(seen, most, `at_once ${at_once}`);
+  }
+  const late = await run({ lease_seconds: 1 }, () => ({
+    say: "Doors\n\n- Oak.",
+    meanwhile: () => new Promise((r) => setTimeout(r, 4000)),
+  }));
+  assert.match((await late.pipe("/memory sync\n")).out, /0 chats read/);
+  for (const [retry_seconds, reads] of [
+    [600, 1],
+    [0, 2],
+  ]) {
+    const l = await run({ retry_seconds, write_retry_seconds: 600 }, () => ({ status: 400 }), 1);
+    for (let k = 1; k <= 2; k += 1) {
+      await l.pipe("hello\n");
+      await until(() => l.reads().length >= Math.min(k, reads), "the read");
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    assert.equal(l.reads().length, reads, `retry_seconds ${retry_seconds}`);
+  }
+  const few = await run({ all_tokens: 10 }, () => "Doors\n\n- Oak.");
+  await few.pipe("/memory sync\n");
+  assert.equal(few.writes()[0].body.messages[1].content.match(/^## /gmu).length, 1);
+});
+
+test("a bank is asked about the last turns, cut short, and tells as much as fits", async (t) => {
+  const e = await far(t, ({ body }) => ({
+    data: (body.input ?? []).map((text, index) => ({
+      index,
+      embedding: /window/u.test(text) ? [0, 1, 0] : [1, 0, 0],
+    })),
+  }));
+  const config = (bank) => ({
+    memory: { kind: "bank" },
+    bank: { embed: "ollama/m", auto_retain: false, ...bank },
+    providers: { ollama: { url: e.url } },
+  });
+  const l = await mind(t, config({ turns: 2, longest: 30 }));
+  await l.pipe("/memory add Green doors open inward\n/memory add Green doors have brass knobs\n");
+  const before = e.asked.length;
+  await l.pipe(`green doors ${"long ".repeat(50)}end\n`);
+  const query = e.asked.slice(before).find((a) => a.body.input[0].includes("long"));
+  assert.ok(query.body.input[0].length <= 100, query.body.input[0]);
+  assert.equal(l.first(0).match(/Green doors/gu).length >= 2, true, l.first(0));
+  l.set(config({ tokens: 20 }));
+  await l.pipe("green doors?\n");
+  assert.equal(l.first(1).match(/brass|inward/gu).length, 1, l.first(1));
+  for (const [min_match, found] of [
+    [0.5, true],
+    [1.5, false],
+  ]) {
+    l.set(config({ min_match }));
+    await l.pipe("an entirely unrelated matter\n");
+    assert.equal(/Green doors/u.test(l.chats().at(-1).body.messages.at(-1).content), found);
+  }
+});
+
+test("llm_mode none asks no model about what is kept, and sharpshooter names the decisions", async (t) => {
+  const asks = (l) =>
+    l.asked.filter((a) => /You draw lasting facts/u.test(a.body.messages[0].content));
+  for (const [llm_mode, drawn] of [
+    ["online", 1],
+    ["none", 0],
+  ]) {
+    const l = await mind(t, { memory: { kind: "bank" }, bank: { every: 1, llm_mode } });
+    await l.pipe("use the blue engine\n");
+    await until(
+      () => banks(l).length && rows(l, "SELECT 1 FROM memo WHERE kind='talk'").length,
+      "the talk",
+    );
+    await new Promise((r) => setTimeout(r, 1000));
+    assert.equal(asks(l).length, drawn, llm_mode);
+    const sync = await l.pipe("/memory sync\n");
+    assert.match(sync.out, drawn ? /put together/ : /llm_mode is none/);
+  }
+  const l = await mind(t, { memory: { backend: "sharpshooter" }, decisions: { minutes: 0 } });
+  await l.pipe("we will use Postgres for all of it\n");
+  await until(
+    () => l.asked.some((a) => /You read one message/u.test(a.body.messages[0].content)),
+    "the hearing",
+  );
+});
+
+test("Hindsight is not waited for longer than each request is given", async (t) => {
+  const waited = {};
+  const h = createServer((req, res) => {
+    req.resume();
+    const said = () => res.writeHead(200, { "content-type": "application/json" }).end("{}");
+    const slow = /\/(recall|reflect|stats)$|POST .*\/memories$/u.exec(`${req.method} ${req.url}`);
+    if (!slow) return said();
+    const from = Date.now();
+    const timer = setTimeout(said, 8000);
+    res.on("close", () => {
+      clearTimeout(timer);
+      waited[req.url.split("/").at(-1)] ??= Math.round((Date.now() - from) / 1000);
+    });
+  }).listen(0, "127.0.0.1");
+  await once(h, "listening");
+  t.after(() => {
+    h.closeAllConnections();
+    h.close();
+  });
+  const hindsight = {
+    server: `http://127.0.0.1:${h.address().port}`,
+    every: 1,
+    recall_ms: 1000,
+    request_ms: 2000,
+    retain_ms: 3000,
+    reflect_ms: 4000,
+  };
+  const l = await mind(t, { memory: { kind: "hindsight" }, hindsight }, calling([]));
+  const r = await l.pipe("which door?\n/memory about doors\n/memory stats\n");
+  assert.match(r.out, /nothing remembered/, r.out);
+  await until(() => Object.keys(waited).length === 4, "the four");
+  assert.deepEqual(waited, { recall: 1, stats: 2, memories: 3, reflect: 4 });
+  const seeded = await far(t, () => ({ items: [] }));
+  l.set({ memory: { kind: "hindsight" }, hindsight: { server: seeded.url, model_tokens: 999 } });
+  await l.pipe("/memory models seed\n");
+  const made = seeded.asked.filter((x) => x.method === "POST" && x.path.endsWith("/mental-models"));
+  assert.ok(made.length > 0);
+  assert.equal(made[0].body.max_tokens, 999);
+});
+
+test("after summing up, what is searched for takes as many turns as set", async (t) => {
+  const h = await far(t, ({ path, body }) => {
+    if (path.endsWith("/embeddings"))
+      return { data: body.input.map((_, index) => ({ index, embedding: [1, 0, 0] })) };
+    return {};
+  });
+  const compaction = { keep_recent_tokens: 1, method_order: ["soft"] };
+  for (const kind of ["hindsight", "bank"]) {
+    for (const turns of [0, 2]) {
+      const l = await mind(t, {
+        compaction,
+        memory: { kind },
+        hindsight: { server: h.url, turns, auto_retain: false },
+        bank: { turns, embed: "ollama/m", auto_retain: false },
+        providers: { ollama: { url: h.url } },
+      });
+      if (kind === "bank") await l.pipe("/memory add doors\n");
+      const before = h.asked.length;
+      await l.pipe("alpha door\nbeta door\n/compact\ngamma door\n");
+      const asked = h.asked
+        .slice(before)
+        .map((a) => a.body?.query ?? a.body?.input?.[0])
+        .filter((q) => q?.includes("gamma"));
+      assert.equal(asked[0]?.includes("beta door"), turns === 2, `${kind} ${turns} ${asked}`);
+    }
+  }
+});
+
+test("a server of one's own with a key does the memory's words and its meanings", async (t) => {
+  const e = await far(t, ({ path, body }) => {
+    if (path.endsWith("/embeddings"))
+      return { data: body.input.map((_, index) => ({ index, embedding: [1, 0, 0] })) };
+    return { choices: [{ message: { role: "assistant", content: "- Oak was chosen." } }] };
+  });
+  const l = await mind(t, {
+    memory: { kind: "bank", worker: "own/words" },
+    bank: { every: 1, embed: "own/meanings" },
+    providers: { own: { url: e.url, key_env: "AGENT_API_KEY" } },
+  });
+  await l.pipe("use oak\n");
+  await until(
+    () => banks(l).length && rows(l, "SELECT 1 FROM memo WHERE store='fact'").length,
+    "a fact",
+  );
+  const models = e.asked.map((a) => a.body.model);
+  assert.ok(models.includes("words") && models.includes("meanings"), models.join());
+  assert.ok(e.asked.every((a) => /^Bearer .+/u.test(a.auth)));
+});
+
+test("a memory that could not be written is left for write_retry_seconds", async (t) => {
+  for (const [write_retry_seconds, writes] of [
+    [600, 1],
+    [0, 2],
+  ]) {
+    const l = await mind(
+      t,
+      { memory: { kind: "digest" }, digest: { write_retry_seconds } },
+      (s) => {
+        if (s.startsWith("You read a finished talk")) return "Doors\n\n- Oak.";
+        return s.startsWith("You keep the long memory") ? "sorry" : undefined;
+      },
+    );
+    await l.pipe("a door\n");
+    age(l, l.state()[0], 13);
+    const asked = () =>
+      l.asked.filter((a) => /You keep the long memory/u.test(a.body.messages[0].content));
+    for (let k = 1; k <= 2; k += 1) {
+      await l.pipe("hello\n");
+      await until(() => asked().length >= Math.min(k, writes), "the write");
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+    assert.equal(asked().length, writes, `write_retry_seconds ${write_retry_seconds}`);
+  }
+});

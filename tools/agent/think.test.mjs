@@ -2024,6 +2024,448 @@ test("snapcompact.tool_results and system_prompt draw what they name", async (t)
   assert.match(second.messages.find((m) => m.role === "tool").content, /drawn in the picture/);
   assert.ok(pictured(second).length >= 2);
 });
+
+test("/loop goes on while or until its command says, and ends when it hangs", async (t) => {
+  const count = "n=$(cat c 2>/dev/null || echo 0); echo $((n+1)) > c; [ $n -lt 2 ]";
+  const l = await set(t, {}, [{ say: "one" }, { say: "two" }]);
+  const r = await l.pipe(`/loop --while '${count}' more\n`);
+  assert.equal(l.asked.length, 2, r.out);
+  assert.match(r.out, /\/loop ends: the condition is met/);
+  const u = await set(t, {}, [{ say: "one" }]);
+  await u.pipe("/loop 3 --until 'test -e c && true || { touch c; false; }' more\n");
+  assert.equal(u.asked.length, 1);
+  const hung = await set(t, { loop: { condition_timeout_ms: 500 } }, []);
+  const h = await hung.pipe("/loop --while 'sleep 20' more\n");
+  assert.equal(hung.asked.length, 0, h.out);
+  assert.match(h.out, /the condition did not end/);
+});
+
+test("a model takes the prompt template that names it, and tools told in the prompt", async (t) => {
+  const l = await set(t, { systemPromptTemplates: { nope: "no.md", gpt: "t.md" } }, []);
+  writeFileSync(join(l.src, "t.md"), "TEMPLATE-WORDS {root}");
+  await l.pipe("a\n", "--model", "gpt-x");
+  assert.match(l.asked[0].body.messages[0].content, /^TEMPLATE-WORDS \//);
+  for (const [word, model, inline] of [
+    ["on", "m", true],
+    ["auto", "gemini-x", true],
+    ["auto", "m", false],
+    ["off", "gemini-x", false],
+  ]) {
+    const i = await set(t, { chat: { inline_tool_descriptors: word } }, []);
+    await i.pipe("a\n", "--model", model);
+    const { messages, tools } = i.asked[0].body;
+    const read = tools.find((x) => x.function.name === "read").function;
+    assert.equal(!read.description, inline, `${word} ${model}`);
+    assert.equal(/## read\n/u.test(messages[0].content), inline);
+  }
+});
+
+test("code blocks are left out of thoughts, and an outside pad replaces reasoning", async (t) => {
+  for (const [prose_only_thinking, kept] of [
+    [false, true],
+    [true, false],
+  ]) {
+    const l = await set(t, { chat: { prose_only_thinking } }, [
+      { think: "BEFORE ```\nSECRET-CODE\n``` AFTER `x`", say: "done" },
+    ]);
+    const r = await l.pipe("a\n");
+    assert.match(r.out, /BEFORE[^]*AFTER `x`/);
+    assert.equal(r.out.includes("SECRET-CODE"), kept, r.out);
+  }
+  const call = { calls: [["scratchpad", { thoughts: "PRIVATE" }]] };
+  const l = await set(t, { chat: { external_thinking: true, think: "high" } }, [
+    call,
+    { say: "done" },
+  ]);
+  const r = await l.pipe("a\n");
+  const [first, second] = l.asked.map((a) => a.body);
+  assert.equal(first.reasoning_effort, "none");
+  assert.ok(first.tools.some((x) => x.function.name === "scratchpad"));
+  assert.equal(second.messages.at(-1).content, "noted");
+  assert.ok(!r.out.includes("PRIVATE"), r.out);
+});
+
+test("rules that ship with the program, and rules a judge is asked", async (t) => {
+  const shipped = await set(t, { ttsr: { builtin_rules: true } }, [
+    { say: "It is not implemented yet." },
+    { say: "done" },
+  ]);
+  await shipped.pipe("a\n");
+  assert.match(content(shipped.asked[1].body), /no stubs/);
+  const rules = { watch: [{ question: "Does it give up?", say: "DO-NOT-GIVE-UP" }] };
+  for (const [ttsr, judged] of [
+    [{ judge: "on" }, true],
+    [{ judge: "off" }, false],
+    [{}, false],
+  ]) {
+    const steps = judged ? [{ say: "I give up" }, { say: "yes" }, { say: "ok" }] : [];
+    const l = await set(t, { ttsr }, steps);
+    put(l.src, { ".agent/config.json": JSON.stringify(rules) });
+    await l.pipe("a\n");
+    assert.equal(l.asked.length, judged ? 3 : 1);
+    if (judged) {
+      assert.match(content(l.asked[1].body), /Does it give up\?\nAnswer yes or no/);
+      assert.match(content(l.asked[2].body), /DO-NOT-GIVE-UP/);
+    }
+  }
+});
+
+test("steering_target aside answers what is typed at once, and steers only requests", async (t) => {
+  const l = await set(t, { chat: { steering_target: "aside" } }, [
+    { calls: [["bash", { command: "sleep 2; echo BUSY" }]] },
+    { say: "Green it is. <inject>Paint it green.</inject>" },
+    { say: "done" },
+  ]);
+  const r = await l.type(
+    [
+      ["› ", "go\r"],
+      ["sleep 2", "make it green\r"],
+      ["done", ""],
+    ],
+    "--approve",
+    "never",
+  );
+  assert.match(content(l.asked[1].body), /typed while you were at it[^]*Now: make it green/);
+  const last = l.asked[2].body.messages.at(-1);
+  assert.deepEqual([last.role, last.content], ["user", "Paint it green."], r.out);
+});
+
+test("a goal shows its tokens, and goes on only in the modes named", async (t) => {
+  for (const [goal, shown] of [
+    [{ continuation_modes: [] }, true],
+    [{ continuation_modes: [], status_in_footer: false }, false],
+  ]) {
+    const l = await set(t, { goal }, [{ say: "ONE-ANSWER" }]);
+    const r = await l.type([
+      ["› ", "/goal paint\r"],
+      ["ONE-ANSWER", ""],
+      ["› ", ""],
+    ]);
+    assert.equal(l.asked.length, 1, r.out);
+    assert.equal(/goal [0-9]+ tokens/u.test(r.out), shown, r.out);
+  }
+});
+
+test("offline keeps the advisor at the chat's provider, and a judge has its time", async (t) => {
+  for (const [offline, model] of [
+    [false, "far/watcher"],
+    [true, "near/m"],
+  ]) {
+    const l = await set(
+      t,
+      { models: { offline }, advisor: { enabled: true, model: "far/watcher" } },
+      [{ say: "done" }, { say: '{"notes":[]}' }],
+    );
+    await l.pipe("a\n", "--model", "near/m");
+    assert.equal(l.asked[1].body.model, model);
+  }
+  const slow = { say: '{"1":0.9}', meanwhile: () => new Promise((r) => setTimeout(r, 2500)) };
+  const l = await set(t, { find: { enabled: "on" }, judgment: { attempt_timeout_ms: 1000 } }, [
+    { calls: [["find", { query: "where the retry delay grows" }]] },
+    slow,
+    slow,
+    slow,
+    slow,
+  ]);
+  put(l.src, { "net.js": "function backoff(n) {\n  return 2 ** n; // retry delay grows\n}\n" });
+  await l.pipe("go\n");
+  assert.match(content(l.asked.at(-1).body), /judge requests failed/);
+});
+
+test("thinking titles and progress updates are asked of Claude models that write them", async (t) => {
+  const asked = [];
+  const server = createServer(async (req, res) => {
+    const text = (await req.setEncoding("utf8").toArray()).join("");
+    if (req.method !== "GET")
+      asked.push({ beta: req.headers["anthropic-beta"], body: JSON.parse(text) });
+    res.writeHead(400).end("no");
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${server.address().port}/v1`;
+  for (const [chat, model, display] of [
+    [{ thinking_titles: true }, "claude-opus-4-6", "titles"],
+    [{ thinking_progress_updates: true }, "claude-opus-5-5", "updates"],
+    [{ thinking_progress_updates: true }, "claude-opus-4-6", "summarized"],
+    [{ thinking_titles: true, omit_thinking: true }, "claude-opus-5-5", "omitted"],
+    [{}, "claude-opus-5-5", "summarized"],
+  ]) {
+    const providers = { anthropic: { url, api: "anthropic", key_env: "AGENT_API_KEY" } };
+    const l = await set(t, { chat, providers }, []);
+    asked.length = 0;
+    await l.pipe("a\n", "--model", `anthropic/${model}`);
+    assert.equal(asked[0].body.thinking?.display ?? "summarized", display, model);
+    const wanted = display === "titles" || display === "updates";
+    assert.equal(/thinking-display/u.test(asked[0].beta ?? ""), wanted, asked[0].beta);
+  }
+});
+
+/** A lab whose answers go by who asks: the advisor or the chat. */
+async function watched(t, advisor, main, watcher) {
+  const count = { main: 0, watcher: 0 };
+  let l;
+  const steps = new Proxy(
+    {},
+    {
+      get: (_, k) => {
+        const system = String(l.asked[Number(k)].body.messages[0].content);
+        const who = system.startsWith("You watch a coding agent") ? "watcher" : "main";
+        return (who === "main" ? main : watcher)(count[who]++);
+      },
+    },
+  );
+  l = await set(
+    t,
+    { models: { advisor: "watcher" }, advisor: { enabled: true, ...advisor } },
+    steps,
+  );
+  l.watching = () =>
+    l.asked.filter((a) => String(a.body.messages[0].content).startsWith("You watch a coding"));
+  return l;
+}
+const noted = (...list) => ({
+  say: JSON.stringify({ notes: list.map((note) => ({ severity: "concern", note })) }),
+});
+const later = (step, ms) => ({ ...step, meanwhile: () => new Promise((r) => setTimeout(r, ms)) });
+
+test("the advisor may look at files, and results of older reviews are dropped", async (t) => {
+  for (const [evict_stale_results, first] of [
+    [true, "[an older result, dropped]"],
+    [false, "FILE-WORDS"],
+  ]) {
+    const look = { calls: [["read", { path: "seen.txt" }]] };
+    const l = await watched(
+      t,
+      { evict_stale_results },
+      () => ({ say: "ok" }),
+      (n) => (n % 2 === 0 ? look : noted()),
+    );
+    writeFileSync(join(l.src, "seen.txt"), "FILE-WORDS\n");
+    await l.pipe("a\nb\nc\n");
+    const asks = l.watching();
+    assert.equal(asks.length, 6);
+    const offered = asks[0].body.tools.map((x) => x.function.name).sort();
+    assert.deepEqual(offered, ["code_grep", "code_search", "read"]);
+    const told = asks[4].body.messages.filter((m) => m.role === "tool").map((m) => m.content);
+    assert.equal(told.length, 2);
+    assert.ok(told[0].includes(first), told[0]);
+    assert.match(told[1], /FILE-WORDS/);
+  }
+});
+
+test("sync_backlog: the chat waits for reviews that are behind, or never", async (t) => {
+  const main = (n) => ({ say: `answer-${n}` });
+  const waits = await watched(t, { sync_backlog: "1" }, main, (n) =>
+    n ? noted() : later(noted("LOOK-AGAIN"), 1500),
+  );
+  await waits.pipe("a\n");
+  const second = waits.asked.filter((a) => !waits.watching().includes(a));
+  assert.equal(second.length, 2, "the note woke the chat");
+  assert.match(content(second[1].body), /LOOK-AGAIN/);
+  const never = await watched(t, { sync_backlog: "off" }, main, (n) =>
+    n ? noted() : later(noted("LOOK-AGAIN"), 1500),
+  );
+  const r = await never.type([
+    ["› ", "a\r"],
+    ["answer-0", ""],
+    ["› ", "b\r", 3],
+    ["answer-1", "\x04"],
+  ]);
+  const chat = never.asked.filter((a) => !never.watching().includes(a));
+  assert.match(content(chat[1].body), /LOOK-AGAIN[^]*/, r.out);
+});
+
+test("finished thoughts are folded unless expand_thinking", async (t) => {
+  for (const expand_thinking of [true, false]) {
+    const l = await set(t, { tui: { screen: "fullscreen" }, chat: { expand_thinking } }, [
+      { think: "quiet-musing", say: "the answer" },
+    ]);
+    const r = await l.type([
+      ["› ", "go\r"],
+      ["tokens", "\x04"],
+    ]);
+    const left = r.out.slice(r.out.lastIndexOf("\u001b[?1049l"));
+    assert.match(left, /the answer/);
+    assert.equal(left.includes("quiet-musing"), expand_thinking, JSON.stringify(left));
+  }
+});
+
+test("bank.debug writes every failure down; no_judge keeps the judge at home", async (t) => {
+  const bank = await set(
+    t,
+    { memory: { kind: "bank" }, bank: { debug: true, embed: "nowhere/none" } },
+    [],
+  );
+  await bank.pipe("/memory add one thing\n/memory add another thing\n");
+  const log = readFileSync(join(bank.root, "state", "shared", "memory", "bank.log"), "utf8");
+  assert.ok(log.trim().split("\n").length >= 2, log);
+  for (const [no_judge, model] of [
+    [false, "far/judge"],
+    [true, "near/m"],
+  ]) {
+    const l = await set(t, { find: { verifyModel: "far/judge" }, models: { no_judge } }, [
+      { calls: [["find", { query: "where the retry delay grows" }]] },
+      { say: "{}" },
+    ]);
+    put(l.src, { "net.js": "function backoff(n) {\n  return n; // retry delay grows\n}\n" });
+    await l.pipe("go\n", "--model", "near/m");
+    assert.equal(l.asked[1].body.model, model);
+  }
+});
+
+test("follow_up_mode asks what was typed during an answer one at a time, or as one", async (t) => {
+  for (const [follow_up_mode, asked] of [
+    ["one-at-a-time", ["b", "c"]],
+    ["all", ["b\nc"]],
+  ]) {
+    const slow = { say: "ONE", meanwhile: () => new Promise((r) => setTimeout(r, 2500)) };
+    const l = await set(t, { chat: { follow_up_mode } }, [slow, { say: "TWO" }, { say: "THREE" }]);
+    const r = await l.type([
+      ["› ", "a\r"],
+      ["a", "b\rc\r", 1],
+      [asked.length > 1 ? "THREE" : "TWO", "\u0004", 1],
+    ]);
+    const sent = l.asked.slice(1).map((a) => a.body.messages.at(-1).content);
+    assert.deepEqual(sent, asked, r.out);
+  }
+});
+
+test("interrupt_mode immediate leaves the calls not yet begun for the message", async (t) => {
+  for (const [interrupt_mode, second] of [
+    ["wait", /LATER/],
+    ["immediate", /sent a message meanwhile/],
+  ]) {
+    const l = await set(t, { chat: { interrupt_mode } }, [
+      {
+        calls: [
+          ["bash", { command: "sleep 1; echo SLEPT" }],
+          ["bash", { command: "echo LATER" }],
+        ],
+      },
+      { say: "DONE" },
+    ]);
+    const r = await l.type([
+      ["› ", "a\r"],
+      ["sleep 1", "stop that\r"],
+      ["DONE", "\u0004", 1],
+    ]);
+    const results = l.asked[1].body.messages.filter((m) => m.role === "tool");
+    assert.match(results[1].content, second, r.out);
+    assert.equal(l.asked[1].body.messages.at(-1).content, "stop that");
+  }
+});
+
+test("a smart stop check asks whether an answer in words stopped short", async (t) => {
+  for (const [unexpected_stop_detection, verdict, asks] of [
+    ["smart", "yes", 3],
+    ["smart", "no", 2],
+    ["on", "yes", 1],
+  ]) {
+    const l = await set(t, { features: { unexpected_stop_detection } }, [
+      { say: "I will now edit the file." },
+      { say: verdict },
+      { say: "DONE" },
+    ]);
+    await l.pipe("a\n");
+    assert.equal(l.asked.length, asks, `${unexpected_stop_detection} ${verdict}`);
+  }
+});
+
+test("a chain may be named by the model's role", async (t) => {
+  const config = { modelRoles: { slow: "m" }, retry: { fallbackChains: { slow: ["spare"] } } };
+  const l = await set(t, config, [{ status: 500 }, { say: "ONE" }]);
+  await l.pipe("a\n");
+  assert.equal(l.asked[1].body.model, "spare");
+});
+
+test("watch rules may stop only for words, or only for a call", async (t) => {
+  const rules = { "src/.agent/config.json": '{"watch":[{"when":"FORBIDDEN","say":"STOP-IT"}]}' };
+  const words = { say: "a FORBIDDEN word" };
+  const call = { calls: [["bash", { command: "echo FORBIDDEN" }]] };
+  for (const [interrupt_mode, bad, stops] of [
+    ["always", words, true],
+    ["always", call, true],
+    ["prose-only", words, true],
+    ["prose-only", call, false],
+    ["tool-only", words, false],
+    ["tool-only", call, true],
+  ]) {
+    const l = await set(t, { ttsr: { interrupt_mode } }, [bad, { say: "fine" }]);
+    put(l.root, rules);
+    await l.pipe("a\n");
+    const messages = l.asked[1].body.messages;
+    const stopped = messages.some((m) => String(m.content).includes("[stopped]"));
+    assert.equal(stopped, stops, `${interrupt_mode} ${JSON.stringify(bad).slice(0, 20)}`);
+  }
+});
+
+test("every thinking budget reaches a Claude model that takes one", async (t) => {
+  const asked = [];
+  const server = createServer(async (req, res) => {
+    const text = (await req.setEncoding("utf8").toArray()).join("");
+    if (req.method !== "GET") asked.push(JSON.parse(text));
+    res.writeHead(400).end("no");
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${server.address().port}/v1`;
+  const budgets = { minimal: 1111, xhigh: 2222, max: 3333 };
+  const l = await set(
+    t,
+    {
+      providers: { anthropic: { url, api: "anthropic", key_env: "AGENT_API_KEY" } },
+      chat: { thinking_budgets: budgets },
+    },
+    [],
+  );
+  for (const [level, tokens] of Object.entries(budgets)) {
+    await l.pipe("a\n", "--model", "anthropic/claude-3-7", "--think", level);
+    assert.equal(asked.at(-1).thinking.budget_tokens, tokens, level);
+  }
+});
+
+test("a .hex font draws what the built-in letters cannot", async (t) => {
+  const compaction = { keep_recent_tokens: 1, method_order: ["snapcompact", "soft"] };
+  const row = (code, wide) => `${code}:${(wide ? "FFFF" : "7E").repeat(16)}`;
+  const letters = [];
+  for (let c = 32; c < 127; c += 1) letters.push(row(c.toString(16).padStart(4, "0"), false));
+  letters.push(row("6F22", true), row("5B57", true));
+  const distinct = Array.from({ length: 2000 }, (_, k) =>
+    [...String(k)].map((d) => "abcdefghij"[d]).join(""),
+  ).join(" lorem ");
+  const long = `漢字 ${distinct}`;
+  const l = await set(t, { compaction }, [{ say: long }, { say: "b" }, { say: "c" }]);
+  const font = join(l.root, "face.hex");
+  writeFileSync(font, `${letters.join("\n")}\n`);
+  const at = join(l.root, "config", "config.json");
+  const config = JSON.parse(readFileSync(at, "utf8"));
+  writeFileSync(at, JSON.stringify({ ...config, snapcompact: { font } }));
+  const r = await l.pipe("one\ntwo\n/compact\nthree\n");
+  assert.match(r.out, /summed up by snapcompact/, r.out);
+  // Cells of 16 dots, 68 to a row.
+  const [picture] = pictured(l.asked[2].body);
+  assert.ok(picture, r.out.slice(-600));
+  assert.equal(picture.size[0], 1088);
+});
+
+test("an eval cell has judge(), answered by the judge role", async (t) => {
+  const code = `print((await judge({"title": "crash"}, {"real": {"type": "bool", "instructions": "a bug?"}}))["real"]["bool"] + 1)`;
+  const l = await set(t, { modelRoles: { judge: "weigher" } }, [
+    { calls: [["eval", { language: "py", code }]] },
+    { say: 'Sure: {"real": {"bool": 0.5}}' },
+    { say: "DONE" },
+  ]);
+  await l.pipe("a\n", "--approve", "never");
+  assert.equal(l.asked[1].body.model, "weigher");
+  assert.match(l.asked[2].body.messages.at(-1).content, /1\.5/, content(l.asked[2].body));
+});
+
 test("chat.think auto: the judge says how hard, capped by autoThinkingMaxEffort", async (t) => {
   for (const [cap, sent] of [
     [undefined, "xhigh"],
