@@ -11,25 +11,26 @@ pub fn files_of(dir: str, store: str) -> Vec<str> needs { Disk } fails { Refused
     out
 }
 
-priv fn walk(root: str, under: str, mut out: Vec<str>) needs { Disk } fails { Refused } {
+pub fn walk(root: str, under: str, mut out: Vec<str>) needs { Disk } fails { Refused } {
     let listed = try std.sys.Fs.list(if under.is_empty() { root.clone() } else { std.path.join(root, under) })
     if listed is .Ok(entries) {
         for e in entries {
             if e.name == ".git" { continue }
             let path = if under.is_empty() { e.name.clone() } else { "$under/${e.name}" }
-            if e.kind is .Dir { walk(root, path, mut out)? } else { out.push(path) }
+            // Reading a pipe would wait for someone to write to it.
+            if e.kind is .Dir { walk(root, path, mut out)? } else if !(e.kind is .Other) { out.push(path) }
         }
     } else { fail Refused { why: "cannot read $root/$under" } }
 }
 
-priv fn modified(path: str) -> Option<i64> needs { Disk } {
+pub fn modified(path: str) -> Option<i64> needs { Disk } {
     let s = try std.sys.Fs.lstat(path)
     if s is .Ok(found) { .Some(found.modified.ns) } else { .None }
 }
 
 /// When a checkout was last worked in: the newest of its files and folders.
 /// Ignored files, such as build output, do not count.
-priv fn Places.touched(p: Places, r: Record) -> i64 needs { Disk } fails { Refused } {
+pub fn Places.touched(p: Places, r: Record) -> i64 needs { Disk } fails { Refused } {
     let last: i64 = 0
     let made = try std.time.parse_rfc3339(r.created)
     if made is .Ok(t) { last = t.ns }
@@ -104,24 +105,23 @@ pub fn Places.unsaved(p: Places, r: Record) -> u64 needs { Disk } fails { Refuse
     left
 }
 
-priv fn Places.prune_one(p: Places, r: Record, dry: bool, force: bool) needs { Disk } fails { Refused, std.sys.IoError } {
+priv fn Places.prune_one(p: Places, r: Record, dry: bool, force: bool, how: Removal) needs { Disk } fails { Refused, std.sys.IoError } {
     let lock = hold(std.path.join(p.state, "${r.name}/lock"))?
     defer std.sys.Fs.close_quiet(move lock)
-    let left = p.unsaved(r)?
-    if !force && left > 0 { fail Refused { why: "$left changed file(s) that were not applied" } }
-    if !dry { p.retire(p.record(r.name)?)? }
+    if !force && p.guard_loss(r, how.commits)? is .Some(why) { fail Refused { why } }
+    if !dry { p.discard_checkout(p.record(r.name)?, how)? }
 }
 
 @derive(std.Json)
 priv struct Pruned { removed: Vec<str>, kept: Vec<str>, dry_run: bool }
 
 /// Removes every checkout the filter picks, except those with work to lose.
-pub fn Places.prune(p: Places, f: Filter, dry: bool, force: bool, json: bool) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+pub fn Places.prune(p: Places, f: Filter, dry: bool, force: bool, how: Removal, json: bool) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     if f.source.is_empty() && f.idle.is_none() && !f.no_diff { fail Refused { why: "say which: a folder, --idle DUR or --no-diff" } }
     let done = Pruned { removed: [], kept: [], dry_run: dry }
     for r in p.matching(f)? {
         try {
-            p.prune_one(r, dry, force)?
+            p.prune_one(r, dry, force, how)?
             done.removed.push(r.name.clone())
         } catch {
             Refused { why, .. } => {
@@ -138,146 +138,14 @@ pub fn Places.prune(p: Places, f: Filter, dry: bool, force: bool, json: bool) ne
 }
 
 /// The lazy checkout `given` names, which is searched in Git, not on its mount.
-priv fn Places.lazy_one(p: Places, given: str) -> Option<Record> needs { Disk } fails { Refused } {
+pub fn Places.lazy_one(p: Places, given: str) -> Option<Record> needs { Disk } fails { Refused } {
     if !is_name(given) || kind_of(std.path.join(p.state, "$given/record.json")) is .None { return .None }
     let r = p.record(given)?
     if r.lazy { .Some(r.clone()) } else { .None }
 }
 
 /// A folder to search, and the store of its own if it is a checkout.
-priv fn Places.target(p: Places, given: str) -> (str, str) needs { Disk } fails { Refused, std.sys.IoError } {
+pub fn Places.target(p: Places, given: str) -> (str, str) needs { Disk } fails { Refused, std.sys.IoError } {
     if is_name(given) && kind_of(std.path.join(p.state, "$given/record.json")) is .Some(_) { return (p.find(given)?.path.clone(), p.store(given)) }
     (std.sys.Fs.resolve(given)?, "")
-}
-
-pub struct Search {
-    pub pattern: str
-    pub glob: Option<str>
-    pub fixed: bool
-    pub ignore_case: bool
-    pub context: Option<u64>
-    pub max_count: Option<u64>
-}
-
-@derive(std.Json)
-priv struct Hit { path: str, line: u64, text: str }
-
-/// `git grep`, which reads only what is not ignored. Gives 1 if nothing matched.
-pub fn Places.grep(p: Places, given: str, s: Search, json: bool) -> u8 needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
-    // A lazy checkout is searched as a tree, so that no file is read from it.
-    let tree: str = ""
-    let at: (str, str) = ("", "")
-    match p.lazy_one(given)? {
-        .Some(r) => {
-            tree = p.snapshot(r)?
-            at = (p.upper(r.name), p.store(r.name))
-        },
-        .None => at = p.target(given)?,
-    }
-    let args: Vec<str> = ["-C", at.0.clone()]
-    if !at.1.is_empty() { for a in ["--git-dir=${at.1}", "--work-tree=${at.0}"] { args.push(a.clone()) } }
-    args.push("grep")
-    for a in ["--no-color", "-I", "-n"] { args.push(a.clone()) }
-    if tree.is_empty() { args.push(if !at.1.is_empty() || ask(at.0, ["rev-parse", "--git-dir"])? is .Some(_) { "--untracked" } else { "--no-index" }) }
-    args.push(if s.fixed { "-F" } else { "-E" })
-    if s.ignore_case { args.push("-i") }
-    if json { args.push("-z") }
-    if s.context is .Some(n) { args.push("-C"); args.push("$n") }
-    if s.max_count is .Some(n) { args.push("--max-count"); args.push("$n") }
-    args.push("-e")
-    args.push(s.pattern.clone())
-    if !tree.is_empty() { args.push(tree.clone()) }
-    args.push("--")
-    if s.glob is .Some(g) { args.push(if g.contains("/") { ":(glob)$g" } else { ":(glob)**/$g" }) }
-    // A checkout has no secrets; a folder has, and they are not to be printed.
-    if at.1.is_empty() {
-        for secret in SECRETS {
-            args.push(":(exclude,glob)**/$secret")
-            args.push(":(exclude,glob)**/$secret/**")
-        }
-    }
-    let done = call(args, "", "", !json && tree.is_empty())?
-    // Git names the tree before each path.
-    let found = done.1.clone()
-    if !tree.is_empty() {
-        found = std.text.join([if line.starts_with(tree) && line.len() > tree.len() { line[tree.len() + 1..line.len()].clone() } else { line.clone() } for line in std.text.split(done.1, "\n")], "\n")
-        if !json && !found.is_empty() { say(found)? }
-    }
-    if done.0 > 1 { fail Refused { why: "git grep: ${std.text.trim(done.2)}" } }
-    if json {
-        let hits: Vec<Hit> = []
-        for row in std.text.lines(found) {
-            let f = std.text.split(row, "\0")
-            if f.len() < 3 { continue }
-            let line: Option<u64> = try std.num.parse_u64(f[1])
-            hits.push(Hit { path: f[0].clone(), line: line ?? 0, text: f[2].clone() })
-        }
-        say("{\"matches\":${std.json.encode(hits)}}")?
-    }
-    if done.0 == 0 { 0 } else { 1 }
-}
-
-priv struct Entry { pub path: str, pub at: i64 }
-
-/// Lists the files, links and folders a pattern names.
-pub fn Places.glob(p: Places, pattern: str, given: str, kind: Option<str>, limit: Option<u64>, newest: bool, json: bool) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
-    let want = match kind { .Some(k) => k.clone(), .None => "" }
-    if !want.is_empty() && want != "file" && want != "dir" && want != "symlink" { fail Refused { why: "--type is file, dir or symlink, not $want" } }
-    if p.lazy_one(given)? is .Some(r) {
-        let found = p.glob_tree(r, pattern, want)?
-        show_paths(mut found, newest, limit, json)?
-        return
-    }
-    let at = p.target(given)?
-    let seen: Map<str, bool> = Map.new()
-    let candidates: Vec<str> = []
-    for path in files_of(at.0, at.1)? {
-        let part = path.clone()
-        while !part.is_empty() && !seen.contains(part) {
-            seen.insert(part.clone(), true)
-            candidates.push(part.clone())
-            part = std.path.parent(part) ?? ""
-        }
-    }
-    candidates.sort()
-    let found: Vec<Entry> = []
-    for path in candidates {
-        if at.1.is_empty() && is_secret(path) { continue }
-        let s = try std.sys.Fs.lstat(std.path.join(at.0, path))
-        if s is .Ok(st) {
-            let is = match st.kind { .File => "file", .Dir => "dir", .Symlink => "symlink", .Other => "other" }
-            if !want.is_empty() && want != is { continue }
-            if matches(pattern, path, is == "dir") { found.push(Entry { path: path.clone(), at: st.modified.ns }) }
-        }
-    }
-    show_paths(mut found, newest, limit, json)?
-}
-
-/// The same from the tree of a lazy checkout. What was not written there has
-/// the time the checkout was opened.
-priv fn Places.glob_tree(p: Places, r: Record, pattern: str, want: str) -> Vec<Entry> needs { Disk } fails { Refused } {
-    let opened: i64 = 0
-    let made = try std.time.parse_rfc3339(r.created)
-    if made is .Ok(t) { opened = t.ns }
-    let found: Vec<Entry> = []
-    let tree = p.snapshot(r)?
-    for row in items(Repo { store: p.store(r.name), tree: p.upper(r.name) }.git(["ls-tree", "-r", "-t", "-z", "--full-tree", tree])?) {
-        // `100644 blob <id>\tpath`
-        let halves = std.text.split(row, "\t")
-        if halves.len() < 2 { continue }
-        let path = row[halves[0].len() + 1..row.len()].clone()
-        let is = if halves[0].starts_with("120000") { "symlink" } else if halves[0].starts_with("100") { "file" } else { "dir" }
-        if !want.is_empty() && want != is { continue }
-        if matches(pattern, path, is == "dir") { found.push(Entry { path: path.clone(), at: modified(std.path.join(p.upper(r.name), path)) ?? opened }) }
-    }
-    found.sort_by({ a: Entry, b: Entry => if a.path < b.path { .Less } else if a.path > b.path { .Greater } else { .Equal } })
-    found
-}
-
-priv fn show_paths(mut found: Vec<Entry>, newest: bool, limit: Option<u64>, json: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    if newest { found.sort_by({ a: Entry, b: Entry => if a.at > b.at { .Less } else if a.at < b.at { .Greater } else { .Equal } }) }
-    let paths = [e.path.clone() for e in found]
-    let n = match limit { .Some(max) => std.num.min(max, paths.len()), .None => paths.len() }
-    let shown = [paths[i].clone() for i in 0..n]
-    if json { say("{\"paths\":${std.json.encode(shown)}}")? } else { for path in shown { say(path.clone())? } }
 }

@@ -152,20 +152,23 @@ forbidden, never what is allowed.
 
 Parts of `config.json`, with what is done when they are unset.
 
-| Part                            | What it sets                                                                                                                                   |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `retry`                         | 10 tries with backoff and `Retry-After`; `fallback_chains` from a model or `provider/*` to stand-ins; `wait_for_usage_reset`                   |
-| `loop_guard`, `tool_loop_guard` | An answer that repeats itself is stopped; the same call 5 times is pointed out                                                                 |
-| `compaction`                    | Thresholds, per model too; `method_order` of `shake`, `soft`, `handoff` and `remote` (`remote_endpoint`); superseded reads are dropped         |
-| `sampling`, `tier`              | `temperature`, `top_p`, `top_k`, `min_p`, penalties, `text_verbosity`, `openrouter_variant`, service tiers                                     |
-| `advisor`                       | With `enabled` and a `model` (or `advisor` of `models`), a second model reads each turn and can send the agent on                              |
-| `prewalk`                       | With `enabled`, plan with the chat's model and hand to `into` (or `smol` of `models`) at the first change; `/prewalk`                          |
-| `task`                          | `max_concurrency`, `disabled_agents`, `agent_model_overrides`, `soft_request_budget` (by kind too), `max_runtime_ms`                           |
-| `keywords`                      | `ultrathink`, `chillax`, `orchestrate`, `workflowz` and `jevify` as words of their own                                                         |
-| `chat`                          | `personality`, `model_in_prompt`, `workspace_tree`, `skillful`, `thinking_budgets`, `omit_thinking`; thoughts are shown unless `hide_thinking` |
-| `todo`, `plan`, `goal`, `ttsr`  | `enabled: false` turns each off; `plan.default_on_startup` begins in plan mode                                                                 |
+| Part                            | What it sets                                                                                                                                          |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `retry`                         | 10 tries with backoff and `Retry-After`; `fallback_chains` from a model or `provider/*` to stand-ins; `wait_for_usage_reset`                          |
+| `loop_guard`, `tool_loop_guard` | An answer that repeats itself is stopped; the same call 5 times is pointed out                                                                        |
+| `compaction`                    | Thresholds, per model too; `method_order` of `shake`, `soft`, `handoff`, `remote` (`remote_endpoint`) and `snapcompact`; superseded reads are dropped |
+| `sampling`, `tier`              | `temperature`, `top_p`, `top_k`, `min_p`, penalties, `text_verbosity`, `openrouter_variant`, service tiers                                            |
+| `advisor`                       | With `enabled` and a `model` (or `advisor` of `models`), a second model reads each turn and can send the agent on                                     |
+| `prewalk`                       | With `enabled`, plan with the chat's model and hand to `into` (or `smol` of `models`) at the first change; `/prewalk`                                 |
+| `task`                          | `max_concurrency`, `disabled_agents`, `agent_model_overrides`, `soft_request_budget` (by kind too), `max_runtime_ms`                                  |
+| `keywords`                      | `ultrathink`, `chillax`, `orchestrate`, `workflowz` and `jevify` as words of their own                                                                |
+| `chat`                          | `personality`, `model_in_prompt`, `workspace_tree`, `skillful`, `thinking_budgets`, `omit_thinking`; thoughts are shown unless `hide_thinking`        |
+| `todo`, `plan`, `goal`, `ttsr`  | `enabled: false` turns each off; `plan.default_on_startup` begins in plan mode                                                                        |
 
 ### Where the defaults differ from omp's
+
+Summing up does not draw pictures (`snapcompact`) unless `method_order` names it
+or `defaults.set` is `omp`.
 
 Ours are kept where omp's would spend money or remove a limit unasked, and where
 they keep work apart or remembered, as our tools did before.
@@ -233,6 +236,7 @@ can use them.
 | `async_enabled`                   | The maker's summary is asked for at 80% of the threshold, and may go unused; a paid request (off)                                                               |
 | `auto_continue`                   | After an answer that outgrew the room, sums up and tells the model to go on; paid requests (off)                                                                |
 | `experimental_context_management` | No summary: a new window keeps the notes, the latest request and the last steps; `new_context` asks for one, and `history://current/full` has all that was said |
+| `method_order: snapcompact`       | No model is asked: the older talk is drawn onto pictures (ASCII only). `/compact snapcompact`; `snapcompact.shape`, `tool_results`, `system_prompt`             |
 
 What the model or the maker takes to sum up counts in the chat's cost and
 against `--budget`. `retry.first_event_seconds` also bounds the maker's summary,
@@ -313,6 +317,31 @@ tried against stand-ins for `gh` and `glab`, not against a real forge.
 Keys of well-known services, private keys, and the values of your variables that
 are named as secrets are taken out of what a tool answers. That is a net, not a
 wall: a key it does not recognise goes to the model.
+
+`secrets.enabled` is omp's: `auto` (the default), `on` or `off`. A secret goes to
+the model as a placeholder such as `$$DBPASS_3P8W5JH1TK2Q:M$$`, and is put back
+in a tool call before it runs. Unlike omp, the saved chat, the record and a share
+keep the placeholder, and so does your screen.
+
+Saved secrets are those of `agent secrets` and those named at a paste, in the
+keychain (or, on Linux, in files only you can read). The person who is asked,
+your hooks, extensions and the log see placeholders too. `/commit` leaves out a
+file whose change holds a secret.
+
+- `auto`: a pasted key waits for you. Enter locks it for this chat, a name and
+  Enter saves it as `@s:NAME`, Esc pastes it as text. Your `secrets.yml` counts too, where omp
+  waits for `on`.
+- `on`: also the variables named as secrets, the passwords of `user:password@`
+  addresses, and keys of the known shapes and `Bearer` tokens in what is said.
+  One of these found in the talk is put back only in the run that found it, as it
+  is written nowhere.
+- `off`: none of this. The keys above are still taken out of what a tool answers.
+
+`secrets.yml` is in the settings folder, or `.omp/` or `.agent/` of the project,
+with omp's fields: `type` (`plain` or `regex`), `content`, `mode` (`obfuscate` or
+`replace`), `replacement`, `flags` and `friendlyName`. The tools that hand their
+words to another model or keep them (`task`, `memory` and the like) are given the
+placeholder. A secret of fewer than 8 characters is taken out only by `replace`.
 
 `write` also changes a database: `data.db:people` with a JSON object adds a row,
 `data.db:people:3` changes row 3, or deletes it if the text is empty.
@@ -580,8 +609,10 @@ Else it is translated: text, pictures, tools and thinking go across, but
 whatever runs on one server only (its web search, say) is refused with 400.
 `/v1/embeddings`, `/v1/images/generations`, `/v1/images/edits`,
 `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/rerank` and `/v1/videos` go
-to the server of their model. `/v1/models`, `/v1/usage` and
-`/v1/credentials/check` tell what there is.
+to the server of their model, and `/v1/systemone` (also `/alpha/decisions`) to
+`/systemone` on it. `/v1/models`, `/v1/usage` and `/v1/credentials/check` tell
+what there is. A role or a model with `fallback_chains` moves on to its chain
+when a server refuses.
 
 `/v1/pi/stream` and `/v1/pi/models` speak pi-native, omp's own words for a
 talk. A chat on another computer uses them with a provider of this kind:
@@ -633,7 +664,10 @@ There, set `"broker": {"url": "https://…"}` and put the token in
 is not https is refused, except on this computer or with
 `"private_network": true` for one inside a tunnel. What the broker told last is
 kept for an hour, encrypted with the token, so that a short outage stops nobody.
-A key that is used up is blocked for all who borrow it. `"pool"` (or
+A key that is used up is blocked for all who borrow it. `serve`, when stopped,
+first lets a sign-in being renewed be kept. A client that cannot reach it at its
+start tries for 30 seconds, and says once when the broker's version differs.
+`"pool"` (or
 `$AGENT_BROKER_POOL_FILE`) hides accounts:
 `{"*": false, "openai": ["work"], "anthropic": true}`. It steers, and does not
 protect: whoever has the token can ask for everything. To give a program less,
@@ -674,6 +708,9 @@ is kept. Known secrets are taken out first, but not every secret can be known.
 - `bank.scope` is `project`, `all` or `both`; `bank.embed` is a model such as
   `ollama/nomic-embed-text`. `bank.ties`, `bank.voices`, `bank.judge` and `bank.cache`
   turn on more ways to search.
+- `hindsight.bank_prefix`, `retain_context` and `retain_mission` shape the bank and
+  what is told it; `auto_seed` makes missing mental models as a chat opens,
+  `model_chars` bounds what they add, and `debug` writes each request down.
 - `hindsight.scope` is the same; with `both` each memory has the project's tag. What
   cannot be sent waits on the disk for a week. `HINDSIGHT_API_URL` and the other
   variables of Hindsight go before the settings.
@@ -975,6 +1012,10 @@ await a.command("/model other");
 await a.lend({ stock: { description: "How many are left", run: () => 7 } });
 ```
 
+Both also have omp's `RpcClient` names (`setModel` or `set_model`, `getState`,
+`compact`, `switchSession` and so on). The wire beneath is our own, not omp's
+RPC protocol, so omp's clients do not drive it.
+
 Beneath them is `agent chat --json`. It takes `{"say": "..."}` a line and prints
 events: `text`, `thought`, `tool`, `result`, `note`, `question`, `done`. While it
 works, `{"steer": "..."}` and `{"stop": true}` count, and `{"id": ID, "answer":
@@ -1098,14 +1139,16 @@ reaches everything. Only `http`, `https`, `data:` and `about:blank` are opened.
 | `browser.screenshotDir`   | Where every picture of a page is also kept                                         |
 | `browser.apps`            | Paths of programs, such as Electron apps, to start                                 |
 | `browser.appArgs`         | More words for those                                                               |
-| `browser.app_arguments`   | `true`: the model may add switches of its own to them                              |
+| `browser.app_arguments`   | `true`: the model may add switches of looks and sound to them; `any`: every switch |
 
 An `open` that names no `app` takes the first of these that the settings ask for:
 the relay, `cdpUrl`, Blood Terminal, cmux, WebKit, our own Chrome. All but the
 last two need the network `all`, since our rule does not hold them; without it the tab is
 ours and the answer says so. `AGENT_BROWSER_RELAY` (0, 1, `only`),
 `AGENT_BROWSER_CMUX`, `AGENT_BROWSER_WEBKIT` and `AGENT_BROWSER_WEBKIT_PATH`
-override the settings. `persist` tabs are neither closed nor frozen.
+override the settings. `persist` tabs are neither closed nor frozen. omp takes the
+same order with cmux and its WebKit on by default; `browser.cmux: true` and
+`browser.webkit: true` give it.
 
 Inside Blood Terminal (`app: "tern"`, and by itself unless `browser.tern` is
 `false` or `AGENT_BROWSER_TERN=0`) a tab is a browser pane, driven through `bterm
@@ -1147,7 +1190,8 @@ settings say `browser.app_arguments: true` (a project cannot), and then it takes
 only switches that change looks and sound, such as `--window-size=800,600`,
 `--user-agent=NAME` or `--disable-gpu`: nothing that runs or loads a program,
 writes a file or opens the app up. You see them before you say yes. Put anything
-else in `browser.appArgs`. `react_tree`, `react_inspect`, `react_suspense` and
+else in `browser.appArgs`, or set `browser.app_arguments: any`, which takes every
+switch, as omp does. `react_tree`, `react_inspect`, `react_suspense` and
 `react_renders` read a React page, and `webmcp_*` the tools a page offers.
 
 Your own Chrome, without a debugging port: `agent browser-relay install` writes
@@ -1639,11 +1683,8 @@ rights. Of omp's start flags, `-p`, `--goal`, `--allow-home`, `--plugin-dir`,
 `--provider-session-id` and `--from-claude` are taken too; a chat started in your
 home folder goes to an empty one unless `--allow-home` is given.
 
-`agent secrets add NAME` keeps a value (`--stdin` for a pipe) that the model
-sees only as `$$NAME$$`: say `@s:NAME` in a chat, and a tool gets the value
-itself. Text a tool returns is hidden again. Unlike omp, pasted text is not
-looked through for things that resemble a secret; `list`, `rm` and `rename`
-manage them, and `secrets.enabled: "off"` turns the placeholders off.
+`agent secrets add NAME` keeps a value (`--stdin` for a pipe) for chats to use as
+`@s:NAME`; `list`, `rm` and `rename` manage them. See `secrets.enabled` above.
 
 `agent cleanse` runs the checkers it finds in `package.json`, `Cargo.toml`,
 `go.mod` and Python projects, inside the usual limits and with no network, and

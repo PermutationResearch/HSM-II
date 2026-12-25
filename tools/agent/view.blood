@@ -30,6 +30,10 @@ pub struct View {
     pub thoughts: bool = false
     /// Nanoseconds between frames of the working line; 0 holds it still.
     pub pace: i64 = 80_000_000
+    /// Says nothing at all, for a run whose only output is its answer.
+    pub mute: bool = false
+    /// The clock time after which waiting is given up; 0 waits.
+    pub until: i64 = 0
     /// Part of a thought is on the screen.
     priv musing: bool = false
     /// Shows what was read (`read.toolResultPreview`).
@@ -91,6 +95,7 @@ pub fn View.tells(v: View, f: Fed) needs { std.sys.Fs } {
 pub fn View.hushed(v: View) -> View { View { hush: true, ..v.clone() } }
 
 pub fn View.say(v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    if v.mute { return }
     if !(v.wire is .None) { let note = std.text.trim(bare(text)); if !note.is_empty() { v.event("note", note, "")? }; return }
     let themed: str = if v.theme.is_empty() { text.clone() } else { in_theme(text, v.theme) }
     // The working line is written over, and is no part of the talk.
@@ -151,6 +156,7 @@ priv fn View.counted_piece(mut v: View) needs { std.sys.Clock } {
 
 /// Shows that something is going on. Call it often.
 pub fn View.tick(mut v: View) needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Fs } fails { Failed } {
+    if v.until > 0 && std.sys.Clock.wall().ns > v.until { fail Failed { why: "no answer within the minutes given" } }
     // Once the answer is on its way, the line stays under it only to tell the
     // rate, and not in a window that writes the talk down.
     if !v.screen || v.musing || v.spoke && (!v.rate_shown || !v.log.is_empty()) { return }

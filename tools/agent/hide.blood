@@ -1,7 +1,7 @@
 namespace agent
 
 /// How keys of well-known services begin, and how long they are at least.
-priv const KEYS: [(str, u64); 17] = [("sk-", 24), ("sk_live_", 20), ("rk_live_", 20), ("ghp_", 30), ("gho_", 30), ("ghs_", 30), ("github_pat_", 40), ("glpat-", 20), ("xoxb-", 20), ("xoxp-", 20), ("xapp-", 20), ("AKIA", 20), ("ASIA", 20), ("AIza", 35), ("hf_", 30), ("npm_", 30), ("eyJhbGciOi", 60)]
+priv const KEYS: [(str, u64); 19] = [("whsec_", 20), ("SG.", 50), ("sk-", 24), ("sk_live_", 20), ("rk_live_", 20), ("ghp_", 30), ("gho_", 30), ("ghs_", 30), ("github_pat_", 40), ("glpat-", 20), ("xoxb-", 20), ("xoxp-", 20), ("xapp-", 20), ("AKIA", 20), ("ASIA", 20), ("AIza", 35), ("hf_", 30), ("npm_", 30), ("eyJhbGciOi", 60)]
 
 priv fn in_key(b: u8) -> bool { b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 45 || b == 95 || b == 46 }
 
@@ -16,32 +16,72 @@ pub fn hidden(text: str) -> str needs { std.sys.Env } {
         for w in ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL"] { if name.ends_with(w) || name.contains("${w}_") { secret = true } }
         if secret && pair.1.len() >= 12 && !pair.1.starts_with("/") && out.contains(pair.1) { out = std.text.replace(out, pair.1, "[hidden: ${pair.0}]") }
     }
-    for k in KEYS {
-        if !out.contains(k.0) { continue }
-        let new: str = ""
-        let from: u64 = 0
+    let spans = key_spans(out, false)
+    if spans.is_empty() { return out }
+    let new: str = ""
+    let from: u64 = 0
+    for k in spans {
+        new.push("${out[from..k.lo]}[hidden: ${if k.private { "a private key" } else { "a key" }}]")
+        from = k.hi
+    }
+    new.push(out[from..out.len()])
+    new
+}
+
+/// Where a key stands in a text.
+pub struct KeySpan { pub lo: u64, pub hi: u64, pub private: bool }
+
+/// The keys of well-known services and the private keys in a text, in order and
+/// apart; with `bearer`, also what follows `Bearer`.
+pub fn key_spans(text: str, bearer: bool) -> Vec<KeySpan> {
+    let found: Vec<KeySpan> = []
+    for n in 0..KEYS.len() {
+        let k = KEYS[n]
         let look: u64 = 0
-        while place(out, k.0, look) is .Some(at) {
+        while place(text, k.0, look) is .Some(at) {
             let to = at
-            while to < out.len() && in_key(out.byte(to)) { to += 1 }
+            while to < text.len() && in_key(text.byte(to)) { to += 1 }
             look = std.num.max(to, at + 1)
-            while look < out.len() && !std.text.is_char_boundary(out, look) { look += 1 }
+            while look < text.len() && !std.text.is_char_boundary(text, look) { look += 1 }
             // A part of a longer word, such as `task-`, is none.
-            if to - at < k.1 || at > 0 && in_key(out.byte(at - 1)) { continue }
-            new.push("${out[from..at]}[hidden: a key]")
-            from = to
+            if to - at < k.1 || at > 0 && in_key(text.byte(at - 1)) { continue }
+            found.push(KeySpan { lo: at, hi: to, private: false })
         }
-        new.push(out[from..out.len()])
-        out = new
     }
     let from: u64 = 0
-    while place(out, "-----BEGIN ", from) is .Some(at) {
-        let line = place(out, "\n", at) ?? break
-        if !out[at..line].contains("PRIVATE KEY") { from = line; continue }
-        let end = place(out, "-----END ", line) ?? out.len()
-        let to = place(out, "\n", end) ?? out.len()
-        out = "${out[0..at]}[hidden: a private key]${out[to..out.len()]}"
-        from = at + 1
+    while bearer && place(text, "Bearer ", from) is .Some(at) {
+        let lo = at + 7
+        let to = lo
+        while to < text.len() && (in_key(text.byte(to)) || text.byte(to) == 43 || text.byte(to) == 47 || text.byte(to) == 61 || text.byte(to) == 126) { to += 1 }
+        if to - lo >= 20 { found.push(KeySpan { lo, hi: to, private: false }) }
+        from = std.num.max(to, at + 7)
+        while from < text.len() && !std.text.is_char_boundary(text, from) { from += 1 }
+    }
+    from = 0
+    while place(text, "-----BEGIN ", from) is .Some(at) {
+        let line = place(text, "\n", at) ?? break
+        if !text[at..line].contains("PRIVATE KEY") { from = line; continue }
+        let end = place(text, "-----END ", line) ?? text.len()
+        let to = place(text, "\n", end) ?? text.len()
+        found.push(KeySpan { lo: at, hi: to, private: true })
+        from = std.num.max(to, at + 1)
+    }
+    for a in 1..found.len() {
+        let b = a
+        while b > 0 && found[b - 1].lo > found[b].lo {
+            let x = KeySpan { lo: found[b - 1].lo, hi: found[b - 1].hi, private: found[b - 1].private }
+            let y = KeySpan { lo: found[b].lo, hi: found[b].hi, private: found[b].private }
+            found[b - 1] = y
+            found[b] = x
+            b -= 1
+        }
+    }
+    let out: Vec<KeySpan> = []
+    for k in found {
+        if out.len() > 0 && k.lo < out[out.len() - 1].hi {
+            let n = out.len() - 1
+            out[n].hi = std.num.max(out[n].hi, k.hi)
+        } else { out.push(KeySpan { lo: k.lo, hi: k.hi, private: k.private }) }
     }
     out
 }

@@ -248,7 +248,7 @@ test("NFSv4.0 compounds read, write and refuse as ovnfs does", async (t) => {
   const none = all(u32(0), u32(0));
   await good(client, [PUTFH(fh), [6, u32(2), opaque("dir"), none]]);
   await good(client, [PUTFH(fh), [6, u32(5), opaque("new"), opaque("ln"), none]]);
-  await refused([PUTFH(fh), [6, u32(6), opaque("s"), none]], 10004, "sockets");
+  await refused([PUTFH(fh), [6, u32(3), u32(1), u32(3), opaque("s"), none]], 10004, "devices");
   await good(client, [PUTFH(fh), [32], LOOKUP("dir"), [29, opaque("new"), opaque("moved")]]);
   assert.equal(readFileSync(join(l.work, "dir", "moved"), "utf8"), "over v4\n");
   await good(client, [PUTFH(fh), LOOKUP("dir"), [28, opaque("moved")]]);
@@ -475,4 +475,44 @@ test("Linux mounts NFSv4.0 and works in it like a folder", { skip: !asRoot }, as
   assert.equal(under("open"), "before after\n");
   sudo("/bin/umount", at);
   assert.ok(!mounted().includes(` ${at} nfs4 `));
+});
+
+test("one NFSv4 mount of @all holds every checkout", { skip: !asRoot }, async (t) => {
+  const l = lab(t, { a: "one\n" });
+  // Only root may mount by NFS here: `mount` and `umount` that ask for it.
+  const bin = join(l.root, "bin");
+  mkdirSync(bin);
+  for (const name of ["mount", "umount"]) {
+    writeFileSync(join(bin, name), `#!/bin/sh\nexec sudo -n /usr/bin/${name} "$@"\n`);
+    chmodSync(join(bin, name), 0o755);
+  }
+  l.env.PATH = `${bin}:${process.env.PATH}`;
+  l.ok("new", ".", "--name", "first");
+  l.ok("new", ".", "--name", "second");
+  const at = join(l.root, "all");
+  const mounted = () => readFileSync("/proc/self/mounts", "utf8");
+  const until = async (ok, what) => {
+    for (let k = 0; k < 200; k++) {
+      if (ok()) return;
+      await new Promise((done) => setTimeout(done, 50));
+    }
+    assert.fail(what);
+  };
+  l.ok("mount", "@all", at);
+  t.after(() => spawnSync("sudo", ["-n", "/usr/bin/umount", "-f", "-l", at]));
+  assert.match(mounted(), new RegExp(` ${at} nfs4 `));
+  assert.deepEqual(readdirSync(at).sort(), ["first", "second"]);
+  assert.equal(readFileSync(join(at, "first", "a"), "utf8"), "one\n");
+  writeFileSync(join(at, "second", "a"), "two\n");
+  assert.equal(l.ok("diff", "second"), "M\ta");
+  assert.equal(l.ok("diff", "first"), "");
+  // A checkout made later is there too.
+  l.ok("new", ".", "--name", "third");
+  await until(() => readdirSync(at).includes("third"), "the new checkout is listed");
+  assert.equal(readFileSync(join(at, "third", "a"), "utf8"), "one\n");
+  l.ok("serve", "restart");
+  assert.equal(readFileSync(join(at, "first", "a"), "utf8"), "one\n");
+  l.ok("unmount", at);
+  assert.ok(!mounted().includes(` ${at} nfs4 `));
+  assert.match(l.run("mount", "@all", at, "--proto", "fuse").stderr, /one NFSv4 mount/);
 });

@@ -266,6 +266,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             t.turn(rest, mut v)?
             if t.broke { return .Stay }
             t.lock(false)?
+            t.start_plan_into(mut v)?
             t.turn("Go ahead with the plan.", mut v)?
             t.follow(mut v)?
         },

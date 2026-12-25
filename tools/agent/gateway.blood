@@ -72,11 +72,37 @@ priv fn Client.keys(k: Client, p: Provider) -> Vec<str> needs { Machine } fails 
 
 /// The models a word stands for, best first: a comma between several, `@` before
 /// a name from the settings. A name alone is looked for where it is made.
+/// The models a word of the `model` field stands for: a role as `@smol` is its
+/// model and then its fallback chain, and a model may have a chain of its own.
+priv fn with_fallbacks(word: str) -> Vec<str> needs { Machine } {
+    let set = try settings(".", "")
+    let .Ok(s) = set else { return [word.clone()] }
+    let chains = match s.value("retry", "fallback_chains") { .Some(v) => v.clone(), .None => std.json.Value.Null }
+    let role = if word.starts_with("@") { word[1..word.len()].clone() } else { "" }
+    let first = if role.is_empty() { word.clone() } else {
+        let set_to = s.role(role)
+        let usual: str = if set_to.is_empty() && !names_in(own_part("models") ?? std.json.Value.Null).contains(role) { s.word("", "chat", "model", "") } else { set_to }
+        if usual.is_empty() { role.clone() } else { usual }
+    }
+    let whole = match (try choose(first, "")) { .Ok(c) => "${c.place.name}/${c.model}", .Err(_) => first.clone() }
+    let next = stand_ins(chains, first, whole)
+    let provider = whole[0..std.text.find(whole, "/") ?? 0].clone()
+    let keyed = !(dig(chains, [first.clone()]) is .Null) || !(dig(chains, [whole.clone()]) is .Null) || !(dig(chains, ["$provider/*"]) is .Null)
+    if !keyed {
+        if role.is_empty() { next = [] } else if !(dig(chains, [role.clone()]) is .Null) { next = [ x.as_str() ?? "" for x in parts_of(dig(chains, [role.clone()])) ] }
+    }
+    let out = [first.clone()]
+    for x in next { out.push(x.clone()) }
+    out
+}
+
 priv fn Client.choices(k: Client, word: str) -> Vec<Choice> needs { Machine } fails { Wrong } {
     let out: Vec<Choice> = []
     let known = places() ?? []
-    for w in std.text.split(word, ",") {
-        let name = std.text.trim(w)
+    let words: Vec<str> = []
+    for w in std.text.split(word, ",") { for x in with_fallbacks(std.text.trim(w)) { words.push(x.clone()) } }
+    for w in words {
+        let name = w.clone()
         if name.starts_with("@") { name = name[1..name.len()].clone() }
         for p in [("claude", "anthropic"), ("gpt-", "openai"), ("gemini", "google")] {
             if name.starts_with(p.0) && !name.contains("/") && !(names_in(own_part("models") ?? std.json.Value.Null).contains(name)) { name = "${p.1}/$name" }
@@ -338,7 +364,10 @@ priv fn Gate.talk_with(g: Gate, mut c: Caller, k: Client, t: Tongue, v: std.json
                 .Err(w) => { last = w; if final { fail last }; continue },
                 .Ok(f) => {
                     if f.status == 429 || f.status == 402 { tell_used_up(keys[j], "error: ${f.status}") }
-                    if !final && worth_another(f.status) { f.end(); continue }
+                    // Another model is tried for any refusal; another key only where
+                    // the key may be why.
+                    let fallback = j + 1 == keys.len() && f.status > 400 && f.status != 499
+                    if !final && (worth_another(f.status) || fallback) { f.end(); continue }
                     if as_is { c.pass(move f, pick, from, true) } else if pi { c.translate_pi(move f, pick, live, from) } else { c.translate(move f, pick, t, live, "gw_${std.sys.Clock.wall().ns}", from) }
                     return
                 },
@@ -442,6 +471,15 @@ priv fn Gate.film(g: Gate, mut c: Caller, k: Client) needs { Serving } fails { W
 
 /// What can be asked for. Asking everyone takes a while, so it is kept for a
 /// quarter of an hour.
+/// A row of `/v1/models`, with what is known of the model.
+priv fn model_row(name: str) -> str needs { Machine } {
+    let row = "{\"id\":${std.json.encode(name)},\"object\":\"model\""
+    let got = try choose(name, "")
+    let .Ok(c) = got else { return "$row}" }
+    let api = match c.place.tongue { .Claude => "anthropic-messages", .Replies => "openai-responses", .Gemini => "google-generative-ai", .Chat => "openai-completions" }
+    "$row,\"api\":\"$api\",\"display_name\":${std.json.encode(c.model)},\"input_modalities\":${if c.place.pictures { "[\"text\",\"image\"]" } else { "[\"text\"]" }}${if c.room > 0 { ",\"context_length\":${c.room}" } else { "" }}${if c.bare { ",\"supports_tools\":false" } else { "" }}}"
+}
+
 priv fn all_models() -> Vec<str> needs { Machine } {
     let file = std.path.join(std.path.parent(desk_of("x")) ?? ".", "gateway-models.json")
     let now = std.sys.Clock.wall().ns
@@ -523,12 +561,17 @@ pub fn Gate.route(g: Gate, mut c: Caller) needs { Serving } fails { Wrong } {
     if c.path == "/healthz" { c.answer(200, "{\"ok\":true,\"version\":\"0.1.0\"}"); return }
     if c.method == "OPTIONS" { c.begin(204, "text/plain", ["Access-Control-Allow-Methods: GET, POST", "Access-Control-Allow-Headers: *, Authorization"]); return }
     let k = g.who(c)?
-    if c.line is .Some(_) && k.whole && !g.open && c.query.contains(g.token) { fail Wrong { status: 400, why: "a token does not belong in an address" } }
+    // The caller's token stays out of what is logged or passed on.
+    let mine = c.bearer()
+    if c.line is .Some(_) && !g.open && !mine.is_empty() {
+        if c.query.contains(mine) { fail Wrong { status: 400, why: "a token does not belong in an address" } }
+        for name in ["x-forwarded-for", "x-real-ip", "x-agent-version"] { if c.header(name).contains(mine) { fail Wrong { status: 400, why: "a token does not belong in the header $name" } } }
+    }
     if c.method == "GET" {
         match c.path {
             "/v1/models" => {
                 let rows: Vec<str> = []
-                for m in all_models() { if k.whole || (try k.choices(m)) is .Ok(_) { rows.push("{\"id\":${std.json.encode(m)},\"object\":\"model\"}") } }
+                for m in all_models() { if k.whole || (try k.choices(m)) is .Ok(_) { rows.push(model_row(m)) } }
                 c.answer(200, "{\"object\":\"list\",\"data\":[${std.text.join(rows, ",")}]}")
             },
             "/v1/usage" | "/v1/credentials/check" => {
@@ -552,6 +595,8 @@ pub fn Gate.route(g: Gate, mut c: Caller) needs { Serving } fails { Wrong } {
         "/v1/responses" => g.talk(mut c, k, .Replies)?,
         "/v1/pi/stream" => g.talk(mut c, k, .Chat, true)?,
         "/v1/images" => g.through(mut c, k, "/images/generations")?,
+        // To whatever address the owner gave the model's provider.
+        "/v1/systemone" | "/alpha/decisions" => g.through(mut c, k, "/systemone")?,
         "/v1/embeddings" | "/v1/images/generations" | "/v1/images/edits" | "/v1/audio/speech" | "/v1/audio/transcriptions" | "/v1/rerank" | "/v1/videos" => g.through(mut c, k, c.path[3..c.path.len()])?,
         _ => fail Wrong { status: 404, why: "there is nothing at ${plain(c.path)}" },
     }

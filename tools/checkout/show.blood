@@ -1,0 +1,121 @@
+namespace checkout
+
+// What is printed for a person: colours, and the list of changes.
+
+/// Whether to colour, as `--color` says it: `always`, `never`, or `auto`, which
+/// colours a terminal unless `NO_COLOR` is set.
+pub fn colored(mode: str) -> bool needs { Disk, std.sys.Stdio } fails { Refused } {
+    match mode {
+        "always" => true,
+        "never" => false,
+        "auto" => {
+            if std.sys.Env.var("NO_COLOR") is .Some(v) && !v.is_empty() { return false }
+            if std.sys.Env.var("CLICOLOR_FORCE") is .Some(v) && !v.is_empty() && v != "0" { return true }
+            std.sys.Stdio.is_tty(1)
+        },
+        _ => fail Refused { why: "--color is auto, always or never", exit: 2 },
+    }
+}
+
+/// `text` in the colour with that ANSI number, where colour is wanted.
+pub fn paint(on: bool, code: str, text: str) -> str {
+    if !on || text.is_empty() { return text.clone() }
+    "\x1b[${code}m$text\x1b[0m"
+}
+
+/// Added is green, removed red, anything else yellow.
+pub fn mark(on: bool, kind: str) -> str { paint(on, match kind { "A" => "32", "D" => "31", _ => "33" }, kind) }
+
+/// The help of the program, with its headings and option names set off.
+pub fn color_help(text: str) -> str {
+    let out: Vec<str> = []
+    for line in std.text.split(text, "\n") {
+        if !line.starts_with(" ") && line.ends_with(":") { out.push(paint(true, "1", line)) }
+        else if line.starts_with("Usage:") { out.push(paint(true, "1", line)) }
+        else if line.starts_with("  ") && !line.starts_with("          ") {
+            let rest = std.text.trim_start(line)
+            let name = std.text.split(rest, "  ")[0].clone()
+            out.push("  ${paint(true, "36", name)}${rest[name.len()..rest.len()]}")
+        } else { out.push(line.clone()) }
+    }
+    std.text.join(out, "\n")
+}
+
+@derive(std.Json)
+pub struct Counted { pub added: u64, pub deleted: u64, pub binary: bool }
+
+priv fn is_under(path: str, wanted: Vec<str>) -> bool {
+    for w in wanted { if w == "." || path == w || path.starts_with("$w/") { return true } }
+    false
+}
+
+/// The changes at or below one of `paths`, all of them if none is given.
+pub fn under(changes: Vec<Change>, paths: Vec<str>) -> Vec<Change> {
+    if paths.is_empty() { return changes.clone() }
+    let wanted = [std.text.trim_matches(p, "/") for p in paths]
+    [c.clone() for c in changes if is_under(c.path, wanted)]
+}
+
+/// The lines each change adds and deletes, in the order of the changes.
+pub fn Places.counted(p: Places, r: Record, now: str, changes: Vec<Change>) -> Vec<Counted> needs { Disk } fails { Refused } {
+    let found: Map<str, Counted> = Map.new()
+    if !changes.is_empty() {
+        let args: Vec<str> = ["diff-tree", "-r", "-z", "--numstat", "--no-renames", "--no-textconv", "--no-ext-diff", r.base.clone(), now.clone(), "--"]
+        for c in changes { args.push(c.path.clone()) }
+        for row in items(p.repo(r).git(args)?) {
+            let f = std.text.split(row, "\t")
+            if f.len() < 3 { continue }
+            let added: Option<u64> = try std.num.parse_u64(f[0])
+            let deleted: Option<u64> = try std.num.parse_u64(f[1])
+            found.insert(f[2].clone(), Counted { added: added ?? 0, deleted: deleted ?? 0, binary: f[0] == "-" })
+        }
+    }
+    let out: Vec<Counted> = []
+    for c in changes {
+        let got = try found.get(c.path)
+        out.push(match got { .Ok(n) => Counted { added: n.added, deleted: n.deleted, binary: n.binary }, .Err(_) => Counted { added: 0, deleted: 0, binary: false } })
+    }
+    out
+}
+
+pub struct DiffAsked {
+    pub patch: bool
+    pub binary: bool
+    pub stat: bool
+    pub name_only: bool
+    pub paths: Vec<str>
+}
+
+@derive(std.Json)
+priv struct DiffReply { changes: Vec<Named>, stat: Vec<Counted>, kept_in_checkout: u64 }
+
+/// `checkout diff`.
+pub fn Places.diff(p: Places, r: Record, a: DiffAsked, json: bool, color: bool) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    if a.name_only && (a.patch || a.binary || a.stat || json) { fail Refused { why: "--name-only cannot be combined with --patch, --binary, --stat or --json", exit: 2 } }
+    let done = p.work_done(r)?
+    let changes = under(done.1.clone(), a.paths)
+    if !a.paths.is_empty() && changes.is_empty() && !done.1.is_empty() {
+        // Paths count from the checkout's root, not from where this is run.
+        std.sys.Stdio.eprintln("no change under ${std.text.join(a.paths, ", ")}, counted from the root of ${r.name}; ${done.1.len()} changed elsewhere")
+    }
+    let patch = a.patch || a.binary
+    let counted: Vec<Counted> = if a.stat { p.counted(r, done.0, changes)? } else { [] }
+    if json && !patch {
+        say(std.json.encode(DiffReply { changes: named(changes), stat: counted, kept_in_checkout: done.2 }))?
+        return
+    }
+    if a.name_only { for c in changes { say(c.path.clone())? } }
+    else if a.stat {
+        let added: u64 = 0
+        let deleted: u64 = 0
+        for k in 0..changes.len() {
+            let n = if counted[k].binary { "binary" } else { "${paint(color, "32", "+${counted[k].added}")} ${paint(color, "31", "-${counted[k].deleted}")}" }
+            say("${mark(color, changes[k].kind)}\t${changes[k].path}\t$n")?
+            added += counted[k].added
+            deleted += counted[k].deleted
+        }
+        std.sys.Stdio.eprintln("${changes.len()} path(s) changed, +$added -$deleted")
+    } else if !patch { for c in changes { say("${mark(color, c.kind)}\t${c.path}")? } }
+    if patch && !changes.is_empty() { p.patch(r, done.0, changes, a.binary, color)? }
+    if done.2 > 0 { std.sys.Stdio.eprintln("${done.2} changed in .beads, which stay in the checkout") }
+}

@@ -150,10 +150,14 @@ pub fn Talk.ext_stop(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, s
 pub fn Talk.ext_input(t: Talk, text: str, v: View) -> Option<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     if !ext_hears(t.mind.desk, "input") { return .Some(text.clone()) }
     t.ext_note(v.screen, false)
-    let r = ext_emit(t.mind.desk, "input", "{\"text\":${std.json.encode(text)},\"source\":\"${if v.screen { "interactive" } else { "rpc" }}\"}")?
+    // They see saved secrets as the model does; what they leave as it is, is run
+    // as it was typed.
+    let shown = veil_of(t.kept.root).hide(text)
+    let r = ext_emit(t.mind.desk, "input", "{\"text\":${std.json.encode(shown)},\"source\":\"${if v.screen { "interactive" } else { "rpc" }}\"}")?
     t.ext_show(v)?
     if dig(r, ["handled"]).as_bool() ?? false { return .None }
-    .Some(dig(r, ["text"]).as_str() ?? text.clone())
+    let back = dig(r, ["text"]).as_str() ?? shown.clone()
+    .Some(if back == shown { text.clone() } else { back.clone() })
 }
 
 /// The last chat of this program ends.

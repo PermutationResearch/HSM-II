@@ -343,6 +343,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
             let due: i64 = scheduled
             for x in [idle_at, warm, recap_at] { if x > 0 && (due == 0 || x < due) { due = x } }
             let got = if v.screen { type_line(mut line, typed, t.kept.root, t.mind.desk, commands, due, foot, t.mind.me, t.writing())? } else { match next_line(mut input)? { .Some(l) => Typed.Text { text: l.clone() }, .None => Typed.End } }
+            if !line.secrets_named.is_empty() { secrets_named_now(line.secrets_named)?; line.secrets_named = [] }
             match got {
                 .Text { text: said } => text = said.clone(),
                 .End => if v.screen && t.ext_stays(v)? { continue } else if !v.screen && t.shop.job_owed() { text = "A background job has ended or has something to report." } else { break },
@@ -458,7 +459,7 @@ pub fn Talk.settle(t: Talk) needs { Machine } fails { Failed } {
 pub fn Talk.by_hand(t: Talk, command: str, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
     Halt.rearm()
     if ext_hears(t.mind.desk, "user_bash") {
-        let r = ext_emit(t.mind.desk, "user_bash", "{\"command\":${std.json.encode(command)},\"excludeFromContext\":true,\"cwd\":${std.json.encode(t.kept.root)}}")?
+        let r = ext_emit(t.mind.desk, "user_bash", "{\"command\":${std.json.encode(veil_of(t.kept.root).hide(command))},\"excludeFromContext\":true,\"cwd\":${std.json.encode(t.kept.root)}}")?
         t.ext_show(v)?
         if !(dig(r, ["result"]) is .Null) {
             v.say(plain(clip(text_at(dig(r, ["result"]), "output"), 20_000)))?
@@ -525,6 +526,12 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     Halt.rearm()
     v.begin()
     t.mind.within()?
+    let veil = veil_of(t.kept.root)
+    if Addons.noted("secrets-warned").is_empty() {
+        Addons.note("secrets-warned", "yes")
+        for w in veil.warnings { v.say("$DIM${plain(w)}$OFF\n")? }
+    }
+    let text = veil.hide(text)
     let awake = start_awake(t.set)
     defer start_asleep(awake)
     Addons.note("warm", if start_warms(t.set) { "on" } else if start_keeps_alive(t.set) { "claude" } else { "" })
@@ -563,8 +570,8 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     t.ext_show(v)?
     let listed = std.json.encode(t.shop.steps())
     if t.kept.engine is .Local && t.mind.before_task(t.set, prompt, mut v)? is .Some(note) { prompt.push("\n\n$note") }
-    // A saved secret leaves as its placeholder, however it got into the words.
-    prompt = start_veiled(t.kept.root, prompt)
+    // Attached files and notes of extensions have their say in the prompt too.
+    prompt = veil.hide(prompt)
     if v.screen && at == 1 { prompt.push(picture_invitations(t.set)) }
     let went: Result<str, Failed> = if t.kept.engine is .Local { try t.mind.converse(t.shop, prompt, mut t.messages, mut v) } else { try t.elsewhere(prompt, mut v) }
     t.mind = mind
@@ -698,5 +705,5 @@ pub fn Talk.elsewhere(mut t: Talk, prompt: str, mut v: View) -> str needs { Mach
 /// Help with writing is there unless it was turned off; correcting is not.
 priv fn Talk.writing(t: Talk) -> Help {
     let spells = memory_yes(t.set, "chat", "spelling")
-    Help { on: spells || t.set.word("", "chat", "words", "auto") != "off", corrects: spells && t.set.yes("chat", "autocorrect"), emoji: memory_yes(t.set, "chat", "emoji"), holds: t.set.yes("voice", "hold"), submit: t.set.word("", "voice", "submit", "never"), shape: t.set.word("", "composer", "shape", ""), menu_from: t.set.number(-1.0, "paste", "largeMenuThreshold", 100.0).to_u64(), spill_over: t.set.number(-1.0, "paste", "autoFileThreshold", 2000.0).to_u64(), starts_normal: t.set.word("", "tui", "vimStartMode", "insert") == "normal", mode_shown: t.set.word("", "tui", "vimModeDisplay", "text"), shows_command: !(t.set.value("tui", "vimShowCommand") is .Some(x) && x.as_bool() == .Some(false)) }
+    Help { veils: secrets_mode(t.set) != "off", on: spells || t.set.word("", "chat", "words", "auto") != "off", corrects: spells && t.set.yes("chat", "autocorrect"), emoji: memory_yes(t.set, "chat", "emoji"), holds: t.set.yes("voice", "hold"), submit: t.set.word("", "voice", "submit", "never"), shape: t.set.word("", "composer", "shape", ""), menu_from: t.set.number(-1.0, "paste", "largeMenuThreshold", 100.0).to_u64(), spill_over: t.set.number(-1.0, "paste", "autoFileThreshold", 2000.0).to_u64(), starts_normal: t.set.word("", "tui", "vimStartMode", "insert") == "normal", mode_shown: t.set.word("", "tui", "vimModeDisplay", "text"), shows_command: !(t.set.value("tui", "vimShowCommand") is .Some(x) && x.as_bool() == .Some(false)) }
 }

@@ -7,7 +7,7 @@ namespace agent
 /// The same flag under our name.
 priv const RENAMED: [(str, str); 6] = [("--thinking", "--think"), ("--add-dir", "--add"), ("--max-cost", "--budget"), ("--warn-cost", "--warn"), ("--resume", "--resume"), ("--session", "--resume")]
 /// Flags that say something should be so: the part, the key and the value.
-priv const SWITCHES: [(str, str, str, str); 15] = [("--prewalk", "prewalk", "enabled", "true"), ("--no-prewalk", "prewalk", "enabled", "false"), ("--no-prewalk", "prewalk", "auto", "false"), ("--no-pty", "bash", "pty", "false"), ("--no-skills", "skills", "enabled", "false"), ("--no-context-files", "contextFiles", "enabled", "false"), ("--no-rules", "rules", "enabled", "false"), ("--no-lsp", "lsp", "enabled", "false"), ("--no-title", "chat", "titles", "\"false\""), ("--print-thoughts", "chat", "thoughts", "true"), ("--print-thoughts", "chat", "hide_thinking", "false"), ("--hide-thinking", "chat", "thoughts", "false"), ("--hide-thinking", "chat", "hide_thinking", "true"), ("--no-memory", "chat", "memory", "false"), ("--offline", "chat", "web", "false")]
+priv const SWITCHES: [(str, str, str, str); 16] = [("--wait-async", "async", "printWake", "true"), ("--prewalk", "prewalk", "enabled", "true"), ("--no-prewalk", "prewalk", "enabled", "false"), ("--no-prewalk", "prewalk", "auto", "false"), ("--no-pty", "bash", "pty", "false"), ("--no-skills", "skills", "enabled", "false"), ("--no-context-files", "contextFiles", "enabled", "false"), ("--no-rules", "rules", "enabled", "false"), ("--no-lsp", "lsp", "enabled", "false"), ("--no-title", "chat", "titles", "\"false\""), ("--print-thoughts", "chat", "thoughts", "true"), ("--print-thoughts", "chat", "hide_thinking", "false"), ("--hide-thinking", "chat", "thoughts", "false"), ("--hide-thinking", "chat", "hide_thinking", "true"), ("--no-memory", "chat", "memory", "false"), ("--offline", "chat", "web", "false")]
 /// Flags whose value becomes a setting: the part, the key, and whether it is a list.
 priv const VALUED: [(str, str, str, bool); 11] = [("--prewalk-into", "prewalk", "into", false), ("--skills", "skills", "includeSkills", true), ("--skill", "skills", "extra", true), ("--only-mcp", "mcp", "only", true), ("--models", "chat", "cycle", true), ("--append-system-prompt", "prompt", "append", true), ("--system-prompt-template", "prompt", "template", false), ("--smol", "modelRoles", "smol", false), ("--slow", "modelRoles", "slow", false), ("--plan", "modelRoles", "plan", false), ("--preset", "modelPreset", "modelPreset", false)]
 
@@ -92,6 +92,7 @@ priv fn file_settings(path: str, mut out: Vec<Turned9>) needs { std.sys.Fs } fai
 
 /// omp's flags, taken apart. Words we do not know stay where they are.
 pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Failed } {
+    if start_shortcut_words(args) is .Some(words) { return Start { words: words.clone() } }
     if start_alias(args) is .Some(words) {
         // The person asked for `find` itself, so it is offered.
         let env: Vec<(str, str)> = if args[0] == "find" && (std.sys.Env.var("AGENT_OVERLAY") ?? "").is_empty() { [("AGENT_OVERLAY", "{\"find\":{\"enabled\":\"on\"}}")] } else { [] }
@@ -109,6 +110,8 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.
     let key: str = ""
     let no_tools = false
     let printing = false
+    let planning = false
+    let from_omp_schema = false
     let home = false
     let offline = false
     let plugins: Vec<str> = []
@@ -130,6 +133,7 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.
         if name == "--no-judge" || name == "--no-spotlight" { continue }
         if name == "-p" || name == "--print" { printing = true; continue }
         if name == "--allow-home" { home = true; continue }
+        if name == "--plan-yolo" { planning = true; continue }
         if switched {
             if name == "--offline" { offline = true; turned.push(Turned9 { part: "update", key: "notify", json: "\"off\"", list: false }) }
             continue
@@ -142,7 +146,7 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.
         if name == "--no-session" { words.push("--fleeting"); continue }
         if name == "--continue" || word == "-c" { words.push("--resume=last"); continue }
         if name == "--auto-approve" || name == "--yolo" { words.push("--approve=never"); continue }
-        let takes = one_of(["--config", "--provider", "--model", "--session-id", "--session-dir", "--api-key", "--cwd", "--max-time", "--approval-mode", "--mode", "--tools", "--output-schema", "--system-prompt", "--service-tier", "--prompt-cache-key", "--profile", "--export", "--goal", "--provider-session-id", "--plugin-dir", "--agent-name"], name)
+        let takes = one_of(["--config", "--provider", "--model", "--session-id", "--session-dir", "--api-key", "--cwd", "--max-time", "--approval-mode", "--mode", "--tools", "--output-schema", "--output-schema-mode", "--plan-yolo-into", "--system-prompt", "--service-tier", "--prompt-cache-key", "--profile", "--export", "--goal", "--provider-session-id", "--plugin-dir", "--agent-name"], name)
         let renamed: str = ""
         for r in RENAMED { if r.0 == name || word == "-r" && r.0 == "--resume" { renamed = r.1.clone() } }
         let valued = false
@@ -181,7 +185,9 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.
             },
             "--mode" => match value { "text" => {}, "json" | "rpc" => words.push("--json"), "acp" => words.push("--acp"), _ => fail Failed { why: "--mode is text, json, rpc or acp" } },
             "--tools" => tools = value,
-            "--output-schema" => words.push("--schema=$value"),
+            "--output-schema" => { words.push("--schema=$value"); from_omp_schema = true },
+            "--output-schema-mode" => words.push("--schema-mode=$value"),
+            "--plan-yolo-into" => env.push(("AGENT_PLAN_INTO", value.clone())),
             "--system-prompt" => words.push("--system=$value"),
             "--service-tier" => if value != "none" { turned.push(Turned9 { part: "chat", key: "request", json: "{\"service_tier\":${std.json.encode(value)}}", list: false }) },
             "--prompt-cache-key" => turned.push(Turned9 { part: "chat", key: "request", json: "{\"prompt_cache_key\":${std.json.encode(value)}}", list: false }),
@@ -205,6 +211,21 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.
     if printing {
         let .Some(at) = last_bare(words) else { fail Failed { why: "--print takes what to ask, as `chat -p \"why does it fail?\"`" } }
         words[at] = "--say=${words[at]}"
+    }
+    // omp's schema flag means strict unless a mode is named.
+    let moded = false
+    for w in words { if w.starts_with("--schema-mode=") { moded = true } }
+    if from_omp_schema && !moded { words.push("--schema-mode=strict") }
+    // omp plans with the files locked, takes the plan, and hands it to another model.
+    if planning {
+        let asked: u64 = 0
+        for k in 0..words.len() {
+            if words[k].starts_with("--say=") { words[k] = "--say=/plan-go ${words[k][6..words[k].len()]}"; asked += 1 }
+        }
+        if asked == 0 { fail Failed { why: "--plan-yolo takes a task, as `chat -p \"add the flag\" --plan-yolo`" } }
+        let named = false
+        for v in env { if v.0 == "AGENT_PLAN_INTO" { named = true } }
+        if !named { env.push(("AGENT_PLAN_INTO", "")) }
     }
     if chat && !home && !printing && last_bare(words) is .None { if away_from_home(words) is .Some(folder) { words.push(folder.clone()) } }
     // Offline wins over `--web`.

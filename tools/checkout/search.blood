@@ -1,0 +1,443 @@
+namespace checkout
+
+// `grep` and `glob`, with the options of ovnfs's. Git finds the matching
+// lines; which paths count and what is shown of them is decided here.
+
+/// Which paths of a folder both look at.
+pub struct Walked {
+    /// Only what is below this path from the root; empty for all of it.
+    pub under: str
+    pub hidden: bool
+    pub no_ignore: bool
+    pub node_modules: bool
+    /// The root's own entries are at depth 1; 0 is no limit.
+    pub max_depth: u64
+    pub anchored: bool
+    pub workers: u64
+}
+
+pub struct Search {
+    pub pattern: str
+    pub glob: Option<str>
+    pub fixed: bool
+    pub ignore_case: bool
+    pub multiline: bool
+    pub exclude: Vec<str>
+    pub kind: Option<str>
+    /// `content`, `filesWithMatches` or `count`.
+    pub mode: str
+    pub before: u64
+    pub after: u64
+    pub max_columns: u64
+    pub offset: u64
+    pub max_count: u64
+    pub per_file: u64
+    pub max_file_size: u64
+    pub walk: Walked
+}
+
+/// Each file is searched over its first 4 MiB unless told otherwise.
+priv const SEARCHED: u64 = 4194304
+
+priv struct Found { pub path: str, pub line: u64, pub text: str }
+
+@derive(std.Json)
+priv struct Line { line: u64, text: str }
+
+priv struct Match { path: str, line: u64, text: str, column: u64, before: Vec<Line>, after: Vec<Line>, count: u64 }
+
+/// One match, with only the fields there is something to say in.
+priv fn as_json(m: Match) -> str {
+    let out = "{\"path\":${std.json.encode(m.path)}"
+    if m.line > 0 { out.push(",\"line\":${m.line},\"text\":${std.json.encode(m.text)}") }
+    if m.column > 0 { out.push(",\"column\":${m.column}") }
+    if !m.before.is_empty() { out.push(",\"before\":${std.json.encode(m.before)}") }
+    if !m.after.is_empty() { out.push(",\"after\":${std.json.encode(m.after)}") }
+    if m.count > 0 { out.push(",\"count\":${m.count}") }
+    "$out}"
+}
+
+/// The names a `--type` stands for; any other word is taken as an extension.
+priv fn extensions(kind: str) -> Vec<str> {
+    let list = match kind {
+        "rust" => "rs", "ts" => "ts tsx mts cts", "js" => "js jsx mjs cjs", "py" => "py pyi", "go" => "go",
+        "c" => "c h", "cpp" => "cpp cc cxx hpp hh hxx h", "md" => "md markdown", "yaml" => "yaml yml",
+        "sh" => "sh bash zsh", "html" => "html htm", "java" => "java", "ruby" => "rb", "kotlin" => "kt kts",
+        _ => kind,
+    }
+    [e.clone() for e in std.text.split(list, " ")]
+}
+
+/// `{src,test}/*.ts` as the two patterns it stands for.
+priv fn braces(pattern: str) -> Vec<str> {
+    let open: Option<u64> = try std.text.find(pattern, "{")
+    let at = match open { .Some(n) => n, .None => return [pattern.clone()] }
+    let depth: u64 = 0
+    let from = at + 1
+    let parts: Vec<str> = []
+    let b: [u8] = pattern
+    for k in at..b.len() {
+        if b[k] == '{' { depth += 1 }
+        else if b[k] == ',' && depth == 1 { parts.push(pattern[from..k].clone()); from = k + 1 }
+        else if b[k] == '}' {
+            depth -= 1
+            if depth == 0 {
+                parts.push(pattern[from..k].clone())
+                let out: Vec<str> = []
+                for part in parts { for whole in braces("${pattern[0..at]}$part${pattern[k + 1..pattern.len()]}") { out.push(whole.clone()) } }
+                return out
+            }
+        }
+    }
+    // One left open is closed at the end.
+    braces("$pattern}")
+}
+
+/// Whether `pattern` names the path, or one of the folders it is in.
+priv fn names_it(pattern: str, path: str, dir: bool, anchored: bool) -> bool {
+    let parts = std.text.split(path, "/")
+    for one in braces(pattern) {
+        let p = if anchored && !one.contains("/") { "/$one" } else { one.clone() }
+        let upto: str = ""
+        for k in 0..parts.len() {
+            if k > 0 { upto.push("/") }
+            upto.push(parts[k])
+            if matches(p, upto, dir || k + 1 < parts.len()) { return true }
+        }
+    }
+    false
+}
+
+/// Whether a walk gets to this path at all.
+pub fn Walked.reaches(w: Walked, path: str, named: str) -> bool {
+    let rest = path.clone()
+    if !w.under.is_empty() {
+        if path != w.under && !path.starts_with("${w.under}/") { return false }
+    }
+    let parts = std.text.split(rest, "/")
+    if w.max_depth > 0 && parts.len() > w.max_depth { return false }
+    for k in 0..parts.len() {
+        if parts[k] == ".git" { return false }
+        if !w.hidden && parts[k].starts_with(".") { return false }
+        // A pattern that names `node_modules` looks there.
+        if !w.node_modules && parts[k] == "node_modules" && !named.contains("node_modules") { return false }
+    }
+    true
+}
+
+priv fn Search.takes(s: Search, path: str) -> bool {
+    let named = match s.glob { .Some(g) => g.clone(), .None => "" }
+    if !s.walk.reaches(path, named) { return false }
+    for x in s.exclude { if names_it(x, path, false, s.walk.anchored) { return false } }
+    if s.glob is .Some(g) && !names_it(g, path, false, s.walk.anchored) { return false }
+    if s.kind is .Some(k) {
+        let name = std.path.file_name(path) ?? path.clone()
+        let ends = false
+        for e in extensions(k) { if name.ends_with(".$e") { ends = true } }
+        if !ends { return false }
+    }
+    true
+}
+
+/// The lines Git finds, in `tree` of a mounted checkout or in the folder.
+priv fn line_matches(s: Search, root: str, store: str, tree: str) -> Vec<Found> needs { Disk } fails { Refused } {
+    let args: Vec<str> = ["-C", root.clone()]
+    if !store.is_empty() { args.push("--git-dir=$store"); args.push("--work-tree=$root") }
+    args.push("grep")
+    for a in ["--no-color", "--full-name", "-I", "-n", "-z"] { args.push(a.clone()) }
+    if s.walk.workers > 0 { args.push("--threads"); args.push("${s.walk.workers}") }
+    if tree.is_empty() {
+        let repo = !store.is_empty() || ask(root, ["rev-parse", "--git-dir"])? is .Some(_)
+        args.push(if repo { "--untracked" } else { "--no-index" })
+        if s.walk.no_ignore { args.push("--no-exclude-standard") }
+    }
+    args.push(if s.fixed { "-F" } else { "-E" })
+    if s.ignore_case { args.push("-i") }
+    args.push("-e")
+    args.push(s.pattern.clone())
+    if !tree.is_empty() { args.push(tree.clone()) }
+    args.push("--")
+    // A checkout has no secrets; a folder has, and they are not to be printed.
+    if store.is_empty() {
+        for secret in SECRETS {
+            args.push(":(exclude,glob)**/$secret")
+            args.push(":(exclude,glob)**/$secret/**")
+        }
+    }
+    let done = call(args, "", "", false)?
+    if done.0 > 1 { fail Refused { why: "git grep: ${std.text.trim(done.2)}" } }
+    let out: Vec<Found> = []
+    for row in std.text.split(done.1, "\n") {
+        let f = std.text.split(row, "\0")
+        if f.len() < 3 { continue }
+        // Git names the tree before each path.
+        let path = if !tree.is_empty() && f[0].starts_with("$tree:") { f[0][tree.len() + 1..f[0].len()].clone() } else { f[0].clone() }
+        let line: Option<u64> = try std.num.parse_u64(f[1])
+        out.push(Found { path, line: line ?? 0, text: f[2].clone() })
+    }
+    out
+}
+
+/// Matches that may span lines, which Git cannot find: Perl reads each file
+/// whole. Prints `path NUL line NUL text NUL` for each.
+priv const SPANNING: str = "my ($$p, $$fixed, $$nocase, $$names) = @ARGV; open(my $$list, '<', $$names) or die; local $$/ = \"\\0\"; $$p = quotemeta($$p) if $$fixed; my $$re = $$nocase ? qr/$$p/mi : qr/$$p/m; while (my $$name = <$$list>) { chomp $$name; open(my $$f, '<', $$name) or next; local $$/; my $$all = <$$f>; next unless defined $$all; next if index(substr($$all, 0, 8000), \"\\0\") >= 0; while ($$all =~ /$$re/g) { my ($$from, $$to) = ($$-[0], $$+[0]); my $$start = rindex($$all, \"\\n\", $$from > 0 ? $$from - 1 : 0); $$start = $$from == 0 ? 0 : $$start + 1; my $$end = index($$all, \"\\n\", $$to > $$from ? $$to - 1 : $$to); $$end = length($$all) if $$end < 0; my $$line = (substr($$all, 0, $$start) =~ tr/\\n//) + 1; print join(\"\\0\", $$name, $$line, substr($$all, $$start, $$end - $$start)), \"\\0\"; pos($$all) = $$to + 1 if $$to == $$from; last if $$to >= length($$all); } }"
+
+priv fn spanning_matches(s: Search, root: str, store: str, spare: str) -> Vec<Found> needs { Disk } fails { Refused } {
+    let files = [f.clone() for f in walked_files(root, store, s.walk.no_ignore)? if s.takes(f) && !(store.is_empty() && is_secret(f))]
+    let out: Vec<Found> = []
+    if files.is_empty() { return out }
+    // Too many names for a command line, in a large folder.
+    write(spare, "${std.text.join(files, "\0")}\0")?
+    defer { let _ = try std.sys.Fs.remove(spare) }
+    let cmd = std.sys.command("perl")
+    for a in ["-e", SPANNING, s.pattern.clone(), if s.fixed { "1" } else { "" }, if s.ignore_case { "1" } else { "" }, spare.clone()] { std.sys.arg(mut cmd, a.clone()) }
+    std.sys.in_dir(mut cmd, root)
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    let done = try std.sys.Process.run_status(cmd)
+    let said: str = match done {
+        .Ok(out) => {
+            if !(out.status is .Code(code) && code == 0) { fail Refused { why: "perl: ${std.text.trim(out.stderr)}" } }
+            out.stdout.clone()
+        },
+        .Err(e) => fail Refused { why: "--multiline needs perl: ${e.kind.message()}" },
+    }
+    let parts = std.text.split(said, "\0")
+    let k: u64 = 0
+    while k + 2 < parts.len() {
+        let line: Option<u64> = try std.num.parse_u64(parts[k + 1])
+        out.push(Found { path: parts[k].clone(), line: line ?? 0, text: parts[k + 2].clone() })
+        k += 3
+    }
+    out
+}
+
+/// The files of a folder or checkout: those Git does not ignore, or all.
+priv fn walked_files(root: str, store: str, all: bool) -> Vec<str> needs { Disk } fails { Refused } {
+    if !all { return files_of(root, store)? }
+    let out: Vec<str> = []
+    walk(root, "", mut out)?
+    out
+}
+
+priv fn char_slice(text: str, from: u64, most: u64) -> str {
+    let out: str = ""
+    let k: u64 = 0
+    for c in text.chars() {
+        if k >= from + most { break }
+        if k >= from { std.text.push_char(mut out, c) }
+        k += 1
+    }
+    out
+}
+
+/// A line too long to show, and the column its match starts in: a matching one
+/// is cut around the match, a line of context at its start.
+priv fn cut(s: Search, text: str, matching: bool) -> (str, u64) {
+    if s.max_columns == 0 || text.len() <= s.max_columns { return (text.clone(), 0) }
+    let found: Option<u64> = if matching && s.fixed { try std.text.find(text, s.pattern) } else { .None }
+    let column: u64 = 0
+    if found is .Some(at) { for _ in text[0..at].chars() { column += 1 } }
+    let from = if column > s.max_columns / 4 { column - s.max_columns / 4 } else { 0 }
+    (char_slice(text, from, s.max_columns), if found is .Some(_) { column + 1 } else { 0 })
+}
+
+/// The lines of a file, from the tree of a mounted checkout or the folder.
+priv fn file_text(root: str, store: str, tree: str, path: str) -> str needs { Disk } fails { Refused } {
+    if tree.is_empty() {
+        // Git found lines in it, so it is text enough to show.
+        let got = try read(std.path.join(root, path))
+        return match got { .Ok(t) => t, .Err(_) => "" }
+    }
+    Repo { store: store.clone(), tree: root.clone() }.git(["cat-file", "blob", "$tree:$path"])?
+}
+
+/// How far into its file a line starts, in bytes.
+priv fn starts_at(lines: Vec<str>, line: u64) -> u64 {
+    let at: u64 = 0
+    for k in 0..std.num.min(line - 1, lines.len()) { at += lines[k].len() + 1 }
+    at
+}
+
+priv fn matches_of(s: Search, found: Vec<Found>, root: str, store: str, tree: str) -> Vec<Match> needs { Disk } fails { Refused } {
+    let most = if s.max_file_size == 0 { SEARCHED } else { s.max_file_size }
+    let out: Vec<Match> = []
+    let held: str = ""
+    let lines: Vec<str> = []
+    let in_file: u64 = 0
+    let limit = if s.per_file == 0 || s.mode != "content" { 0 } else { s.per_file }
+    for m in found {
+        if !s.takes(m.path) { continue }
+        if m.path != held {
+            held = m.path.clone()
+            in_file = 0
+            // Read only where context or a long file asks for it.
+            let big = if tree.is_empty() { size_at(std.path.join(root, m.path)) > most } else { false }
+            lines = if big || ((s.before > 0 || s.after > 0) && s.mode == "content") { [l.clone() for l in std.text.split(file_text(root, store, tree, m.path)?, "\n")] } else { [] }
+            if !lines.is_empty() && lines[lines.len() - 1].is_empty() { let _ = try lines.pop() }
+        }
+        if !lines.is_empty() && starts_at(lines, m.line) >= most { continue }
+        in_file += 1
+        if s.mode != "content" {
+            if in_file == 1 { out.push(Match { path: m.path.clone(), line: 0, text: "", column: 0, before: [], after: [], count: 1 }) }
+            else { out[out.len() - 1] = Match { path: m.path.clone(), line: 0, text: "", column: 0, before: [], after: [], count: in_file } }
+            continue
+        }
+        if limit > 0 && in_file > limit { continue }
+        let span = std.text.split(m.text, "\n").len()
+        let before: Vec<Line> = []
+        let after: Vec<Line> = []
+        if !lines.is_empty() {
+            let from = if m.line > s.before { m.line - s.before } else { 1 }
+            for n in from..m.line { before.push(Line { line: n, text: cut(s, lines[n - 1], false).0 }) }
+            for n in m.line + span..std.num.min(m.line + span + s.after, lines.len() + 1) { after.push(Line { line: n, text: cut(s, lines[n - 1], false).0 }) }
+        }
+        let shown = cut(s, m.text, true)
+        out.push(Match { path: m.path.clone(), line: m.line, text: shown.0.clone(), column: shown.1, before, after, count: 0 })
+    }
+    out
+}
+
+priv fn size_at(path: str) -> u64 needs { Disk } {
+    let s = try std.sys.Fs.lstat(path)
+    if s is .Ok(found) { found.len } else { 0 }
+}
+
+/// Searches file contents. Gives 1 if nothing matched.
+pub fn Places.grep(p: Places, given: str, s: Search, json: bool, color: bool) -> u8 needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    if s.mode != "content" && s.mode != "filesWithMatches" && s.mode != "count" { fail Refused { why: "--mode is content, filesWithMatches or count", exit: 2 } }
+    // A lazy checkout is searched as a tree, so that no file is read from it.
+    let tree: str = ""
+    let at: (str, str) = ("", "")
+    match p.lazy_one(given)? {
+        .Some(r) if !s.multiline && !s.walk.no_ignore => {
+            tree = p.snapshot(r)?
+            at = (p.upper(r.name), p.store(r.name))
+        },
+        _ => at = p.target(given)?,
+    }
+    let found = if s.multiline { spanning_matches(s, at.0, at.1, std.path.join(p.state, ".names-${std.sys.Clock.wall().ns}"))? } else { line_matches(s, at.0, at.1, tree)? }
+    let all = matches_of(s, found, at.0, at.1, tree)?
+    let shown: Vec<Match> = []
+    for k in s.offset..all.len() {
+        if s.max_count > 0 && shown.len() >= s.max_count { break }
+        shown.push(all[k].clone())
+    }
+    if json { say("{\"matches\":[${std.text.join([as_json(m) for m in shown], ",")}]}")? } else {
+        for m in shown {
+            let path = paint(color, "35", m.path)
+            if s.mode == "filesWithMatches" { say(path)?; continue }
+            if s.mode == "count" { say("$path:${m.count}")?; continue }
+            for l in m.before { say("$path-${l.line}-${l.text}")? }
+            let n = m.line
+            for line in std.text.split(m.text, "\n") {
+                let text = if color && s.fixed && !s.ignore_case { std.text.replace(line, s.pattern, paint(color, "1;31", s.pattern)) } else { line.clone() }
+                std.sys.Stdio.write_out("$path:${paint(color, "32", "$n")}:$text\n")?
+                n += 1
+            }
+            for l in m.after { say("$path-${l.line}-${l.text}")? }
+        }
+    }
+    if shown.is_empty() { 1 } else { 0 }
+}
+
+priv struct Entry { pub path: str, pub at: i64, pub dir: bool }
+
+pub struct Globbing {
+    pub pattern: str
+    pub kind: Option<str>
+    pub limit: Option<u64>
+    pub newest: bool
+    /// List `.git` entries too, without looking inside them.
+    pub git_markers: bool
+    pub walk: Walked
+}
+
+/// Lists the files, links and folders a pattern names.
+pub fn Places.glob(p: Places, g: Globbing, given: str, json: bool) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let want = match g.kind { .Some(k) => k.clone(), .None => "" }
+    if !want.is_empty() && want != "file" && want != "dir" && want != "symlink" { fail Refused { why: "--type is file, dir or symlink, not $want" } }
+    if p.lazy_one(given)? is .Some(r) && !g.walk.no_ignore && !g.git_markers {
+        let found = p.glob_tree(r, g, want)?
+        show_paths(mut found, g, json)?
+        return
+    }
+    let at = p.target(given)?
+    let seen: Map<str, bool> = Map.new()
+    let candidates: Vec<str> = []
+    for path in walked_files(at.0, at.1, g.walk.no_ignore)? {
+        let part = path.clone()
+        while !part.is_empty() && !seen.contains(part) {
+            seen.insert(part.clone(), true)
+            candidates.push(part.clone())
+            part = std.path.parent(part) ?? ""
+        }
+    }
+    candidates = [c.clone() for c in candidates if g.walk.reaches(c, g.pattern)]
+    if g.git_markers {
+        if !g.walk.hidden { fail Refused { why: "--git-markers goes with --hidden" } }
+        markers(at.0, "", g.walk, mut candidates)?
+    }
+    candidates.sort()
+    let found: Vec<Entry> = []
+    for path in candidates {
+        if at.1.is_empty() && is_secret(path) { continue }
+        let s = try std.sys.Fs.lstat(std.path.join(at.0, path))
+        if s is .Ok(st) {
+            let is = match st.kind { .File => "file", .Dir => "dir", .Symlink => "symlink", .Other => "other" }
+            if !want.is_empty() && want != is { continue }
+            if globbed(g, path, is == "dir") { found.push(Entry { path: path.clone(), at: st.modified.ns, dir: is == "dir" }) }
+        }
+    }
+    show_paths(mut found, g, json)?
+}
+
+priv fn globbed(g: Globbing, path: str, dir: bool) -> bool {
+    if g.git_markers && (std.path.file_name(path) ?? "") == ".git" { return true }
+    for one in braces(g.pattern) {
+        let p = if g.walk.anchored && !one.contains("/") { "/$one" } else { one.clone() }
+        if matches(p, path, dir) { return true }
+    }
+    false
+}
+
+/// Every `.git` below the root: a repository of its own is marked by one.
+priv fn markers(root: str, under: str, w: Walked, mut out: Vec<str>) needs { Disk } fails { Refused } {
+    let listed = try std.sys.Fs.list(if under.is_empty() { root.clone() } else { std.path.join(root, under) })
+    if listed is .Ok(entries) {
+        for e in entries {
+            let path = if under.is_empty() { e.name.clone() } else { "$under/${e.name}" }
+            if e.name == ".git" { out.push(path) }
+            else if e.kind is .Dir && (w.node_modules || e.name != "node_modules") { markers(root, path, w, mut out)? }
+        }
+    }
+}
+
+/// The same from the tree of a lazy checkout. What was not written there has
+/// the time the checkout was opened.
+priv fn Places.glob_tree(p: Places, r: Record, g: Globbing, want: str) -> Vec<Entry> needs { Disk } fails { Refused } {
+    let opened: i64 = 0
+    let made = try std.time.parse_rfc3339(r.created)
+    if made is .Ok(t) { opened = t.ns }
+    let found: Vec<Entry> = []
+    let tree = p.snapshot(r)?
+    for row in items(Repo { store: p.store(r.name), tree: p.upper(r.name) }.git(["ls-tree", "-r", "-t", "-z", "--full-tree", tree])?) {
+        // `100644 blob <id>\tpath`
+        let halves = std.text.split(row, "\t")
+        if halves.len() < 2 { continue }
+        let path = row[halves[0].len() + 1..row.len()].clone()
+        let is = if halves[0].starts_with("120000") { "symlink" } else if halves[0].starts_with("100") { "file" } else { "dir" }
+        if !want.is_empty() && want != is { continue }
+        if g.walk.reaches(path, g.pattern) && globbed(g, path, is == "dir") { found.push(Entry { path: path.clone(), at: modified(std.path.join(p.upper(r.name), path)) ?? opened, dir: is == "dir" }) }
+    }
+    found.sort_by({ a: Entry, b: Entry => if a.path < b.path { .Less } else if a.path > b.path { .Greater } else { .Equal } })
+    found
+}
+
+/// A folder is marked by a slash after its name.
+priv fn show_paths(mut found: Vec<Entry>, g: Globbing, json: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if g.newest { found.sort_by({ a: Entry, b: Entry => if a.at > b.at { .Less } else if a.at < b.at { .Greater } else { .Equal } }) }
+    let n = match g.limit { .Some(max) if max > 0 => std.num.min(max, found.len()), _ => found.len() }
+    let shown = [if found[i].dir { "${found[i].path}/" } else { found[i].path.clone() } for i in 0..n]
+    if json { say("{\"paths\":${std.json.encode(shown)}}")? } else { for path in shown { say(path.clone())? } }
+}

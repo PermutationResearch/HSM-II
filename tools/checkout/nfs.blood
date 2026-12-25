@@ -16,6 +16,8 @@ pub struct Share {
     pub uid: u32
     pub gid: u32
     pub cache: Cache
+    /// Whether what a client wants safe is made to reach the disk.
+    pub fsync: bool
     /// Where one-time mount tickets are left.
     pub tickets: str
     pub state: str
@@ -48,10 +50,10 @@ priv fn put_time(mut out: std.bytes.Bytes, ns: i64) {
     put_u32(mut out, (at % 1_000_000_000).to_u32())
 }
 
-priv fn put_attr(mut out: std.bytes.Bytes, s: Share, e: u32, id: u64, n: Node) {
+priv fn put_attr(mut out: std.bytes.Bytes, s: Share, e: u32, id: u64, n: Node, links: u32) {
     put_u32(mut out, n.kind)
     put_u32(mut out, n.mode)
-    put_u32(mut out, if n.kind == DIR { 2 } else { 1 })
+    put_u32(mut out, if n.kind == DIR { 2 } else { links })
     put_u32(mut out, s.uid)
     put_u32(mut out, s.gid)
     put_u64(mut out, n.size)
@@ -64,10 +66,15 @@ priv fn put_attr(mut out: std.bytes.Bytes, s: Share, e: u32, id: u64, n: Node) {
     put_time(mut out, n.ctime)
 }
 
+priv fn put_named(mut out: std.bytes.Bytes, s: Share, e: u32, mut x: Export, path: str, n: Node) {
+    let id = x.node_id(path)
+    put_attr(mut out, s, e, id, n, x.links(id))
+}
+
 /// `post_op_attr`: the node's attributes, if there is one.
 priv fn put_post(mut out: std.bytes.Bytes, s: Share, mut x: Export, e: u32, path: str) needs { Disk } {
     match x.find(path) {
-        .Some(n) => { put_bool(mut out, true); put_attr(mut out, s, e, x.node_id(path), n) },
+        .Some(n) => { put_bool(mut out, true); put_named(mut out, s, e, mut x, path, n) },
         .None => put_bool(mut out, false),
     }
 }
@@ -144,7 +151,32 @@ pub fn apply_sattr(x: Export, path: str, a: Sattr, mut cache: Cache) needs { Dis
     }
 }
 
-/// Makes a file, folder or link in `dir`.
+/// Makes a named pipe or a socket. What goes through either stays with
+/// whoever mounted; here it is only a name.
+priv fn make_special(full: str, kind: u32, mode: u32) needs { Disk } fails { std.sys.IoError, std.os.Errno } {
+    try { provide { std.mem.Arena } {
+        let at = std.ffi.CStr.from_str(full)?
+        if kind == FIFO {
+            let _ = Mac.mkfifo(at, mode)?
+            return
+        }
+        let _ = Mac.mknod(at, 49152 + mode, 0)?
+    } } catch {
+        std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL },
+        // A Mac lets only root `mknod` a socket, but anyone listen on one,
+        // under a short path.
+        std.os.Errno { code } => {
+            if kind != SOCK || code != std.os.EPERM { fail std.os.Errno { code } }
+            let short = "/tmp/checkout-${std.sys.Clock.wall().ns}"
+            let made = std.sys.Unix.listen(short, 1)?
+            std.sys.Net.close_quiet(move made)
+            std.sys.Fs.rename(short, full)?
+            set_mode(full, mode)?
+        },
+    }
+}
+
+/// Makes a file, folder, link, pipe or socket in `dir`.
 pub fn make(mut x: Export, dir: str, name: str, kind: u32, mode: u32, target: str, exclusive: bool) -> str needs { Disk } fails { std.sys.IoError, std.os.Errno } {
     if !plain(name) { fail std.os.Errno { code: std.os.EINVAL } }
     let path = join(dir, name)
@@ -160,6 +192,8 @@ pub fn make(mut x: Export, dir: str, name: str, kind: u32, mode: u32, target: st
         if x.kids.contains(path) { x.remember_gone(path)? }
     } else if kind == LINK {
         std.sys.Fs.symlink(target, full)?
+    } else if kind == FIFO || kind == SOCK {
+        make_special(full, kind, mode)?
     } else {
         let fd = std.sys.Fs.open(full, .CreateNew)?
         std.sys.Fs.close_quiet(move fd)
@@ -244,7 +278,7 @@ priv fn Share.run_call(mut s: Share, mut x: Export, e: u32, proc: u32, path: str
         1 => {
             let n = x.find(path) ?? return STALE
             put_u32(mut out, 0)
-            put_attr(mut out, s, e, x.node_id(path), n)
+            put_named(mut out, s, e, mut x, path, n)
         },
         2 => {
             let attr = read_sattr(mut a)?
@@ -302,6 +336,7 @@ priv fn Share.run_call(mut s: Share, mut x: Export, e: u32, proc: u32, path: str
             if !held {
                 s.cache.held.flush(n.disk)
                 write_file(n, at, data.view_of(), .None)?
+                if now && s.fsync { sync_disk(n.disk)? }
             }
             put_u32(mut out, 0)
             put_bool(mut out, false)
@@ -310,7 +345,7 @@ priv fn Share.run_call(mut s: Share, mut x: Export, e: u32, proc: u32, path: str
             let after = x.find(path) ?? return STALE
             let reached: u64 = match s.cache.held.ends.get_view(n.disk) { .Some(end) => end.to_owned(), .None => 0 }
             after.size = std.num.max(after.size, reached)
-            put_attr(mut out, s, e, x.node_id(path), after)
+            put_named(mut out, s, e, mut x, path, after)
             put_u32(mut out, data.len().to_u32())
             // Held, the client keeps it too until it asks to commit; else done.
             put_u32(mut out, if held { 0 } else { 2 })
@@ -343,6 +378,32 @@ priv fn Share.run_call(mut s: Share, mut x: Export, e: u32, proc: u32, path: str
             put_handle(mut out, s, e, x.node_id(made))
             put_post(mut out, s, mut x, e, made)
             put_wcc(mut out, s, mut x, e, path)
+        },
+        11 => {
+            let name = a.text()?
+            let kind = a.u32()?
+            // Devices are refused.
+            if kind != SOCK && kind != FIFO { return NOTSUPP }
+            let attr = read_sattr(mut a)?
+            let made = make(mut x, path, name, kind, attr.mode ?? 420, "", true)?
+            put_u32(mut out, 0)
+            put_bool(mut out, true)
+            put_handle(mut out, s, e, x.node_id(made))
+            put_post(mut out, s, mut x, e, made)
+            put_wcc(mut out, s, mut x, e, path)
+        },
+        15 => {
+            // The handle is of the file; where the new name goes follows it.
+            let other = read_handle(s, mut a)? ?? return STALE
+            let name = a.text()?
+            if other.0 != e || other.1 == 0 || other.1 > x.paths.len() { return STALE }
+            if !plain(name) { return 22 }
+            let to_dir = x.paths[other.1 - 1].clone()
+            s.cache.held.flush_all()
+            x.link(path, join(to_dir, name), mut s.cache)?
+            put_u32(mut out, 0)
+            put_post(mut out, s, mut x, e, path)
+            put_wcc(mut out, s, mut x, e, to_dir)
         },
         12 | 13 => {
             let name = a.text()?
@@ -423,6 +484,8 @@ priv fn Share.run_call(mut s: Share, mut x: Export, e: u32, proc: u32, path: str
             put_bool(mut out, true)
         },
         21 => {
+            // What was held is written out already, before this was called.
+            if s.fsync && x.find(path) is .Some(n) && n.kind == FILE && !n.disk.is_empty() { sync_disk(n.disk)? }
             put_u32(mut out, 0)
             put_wcc(mut out, s, mut x, e, path)
             put_u64(mut out, s.verifier)

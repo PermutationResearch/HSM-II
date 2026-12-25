@@ -770,4 +770,13 @@ test("Ghidra and Java are fetched after a yes, and only as their checksums say",
   wrong = false;
   const good = await s.call("dsm", { action: "decompile", path: "prog", target: "gate" });
   assert.match(good.text, /fetched, JAVA_HOME=jdk-9/, good.text);
+  // Where the Java kit cannot be had, the answer says what to do instead.
+  const none = server(t, ["--network", "all", "--answering"], {
+    settings: { ghidra: { download: true }, disassembler: { backend: "binutils" } },
+    env: { AGENT_JDK_RELEASES: "http://127.0.0.1:1/jdk", JAVA_HOME: undefined },
+  });
+  built(none);
+  const call = none.call("dsm", { action: "decompile", path: "prog", target: "gate" });
+  await none.answer("y");
+  assert.match((await call).text, /Install JDK 25 yourself and set JAVA_HOME/);
 });

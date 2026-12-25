@@ -77,3 +77,11 @@ pub fn start_worktrees_of(root: str) -> Vec<str> needs { Machine } {
     }
     out
 }
+
+/// `agent update` with omp's channel and plugin flags.
+pub fn start_update_as(from: str, check: bool, stable: bool, canary: bool, plugins: bool, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if stable && canary { fail Failed { why: "--stable or --canary, not both" } }
+    if plugins { return pack(PackWords { what: "upgrade", from: "", more: [], root: std.sys.Fs.resolve(".")?, dry: check })? }
+    if stable || canary { let _ = start_config("set", "update.channel", if stable { "stable" } else { "canary" }, false, false, "")? }
+    update(from, check, me)?
+}
