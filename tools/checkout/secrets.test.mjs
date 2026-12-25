@@ -113,10 +113,10 @@ test("a mount by the ticket for another machine shows no secret", (t) => {
   const [, ticket] = l.ok("ticket", "c").match(/:\/c\/(\S+) FOLDER/);
   const at = join(l.root, "far");
   mkdirSync(at);
-  const options = `vers=3,tcp,port=${port},mountport=${port},nolock,soft,actimeo=0`;
+  const options = `vers=3,tcp,port=${port},mountport=${port},soft`;
   const nfs = existsSync("/sbin/mount_nfs")
-    ? ["/sbin/mount_nfs", ["-o", options]]
-    : ["mount", ["-t", "nfs", "-o", options]];
+    ? ["/sbin/mount_nfs", ["-o", `${options},noresvport,locallocks,retrycnt=0`]]
+    : ["mount", ["-t", "nfs", "-o", `${options},nolock,actimeo=0`]];
   execFileSync(nfs[0], [...nfs[1], `127.0.0.1:/c/${ticket}`, at], { timeout: 30_000 });
   l.cleanup.push(() => spawnSync("umount", ["-f", at]));
   assert.ok(existsSync(join(l.work, ".env.ci")), "this machine's mount has it");
