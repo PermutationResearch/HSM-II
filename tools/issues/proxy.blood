@@ -71,7 +71,7 @@ priv fn call(c: Call) -> Answer needs { Own, std.sys.Random } fails { Refused } 
     let url = proxy_url()?
     let body = std.json.encode(c)
     let at = "${now()}"
-    let file = std.path.join(home(), "shim/.call-${std.enc.hex_str(std.sys.Random.bytes(8) ?? fail Refused { why: "no random numbers" })}")
+    let file = std.path.join(home(), ".call-${std.enc.hex_str(std.sys.Random.bytes(8) ?? fail Refused { why: "no random numbers" })}")
     put(file, body)?
     let went = bare(["curl", "-sS", "--noproxy", "*", "--max-time", "900", "-X", "POST", "-H", "Content-Type: application/json", "-H", "X-Issues-Timestamp: $at", "-H", "X-Issues-Signature: ${signature(proxy_key()?, "/call", at, std.bytes.of_str(body))}", "--data-binary", "@$file", "$url/call"], "", 930)?
     let _ = try std.sys.Fs.remove(file)
