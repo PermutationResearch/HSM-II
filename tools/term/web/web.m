@@ -4,6 +4,7 @@
 // Blood's shell passes the mouse and keys on to views that lie above its own.
 #import <AppKit/AppKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <Carbon/Carbon.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <WebKit/WebKit.h>
 
@@ -779,6 +780,91 @@ void hsm_web_place(uint64_t view, uint64_t host, uint64_t wake, double x, double
     }
 }
 
+// The system, apart from any page -----------------------------------------------
+
+static BOOL wants_secure;
+static NSStatusItem *item;
+
+/// Only while this app is in front, as Terminal does: other apps keep theirs.
+static void secure_now(void) {
+    static BOOL on;
+    BOOL want = wants_secure && NSApp.isActive;
+    if (want == on) return;
+    on = want;
+    if (want) EnableSecureEventInput(); else DisableSecureEventInput();
+}
+
+static void secure(BOOL want) {
+    static BOOL watching;
+    if (!watching) {
+        watching = YES;
+        for (NSNotificationName name in @[ NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification ])
+            [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; secure_now(); }];
+    }
+    wants_secure = want;
+    secure_now();
+}
+
+/// The menu bar's item: its title, or none when empty. A click brings the app forward.
+static void status(NSString *title) {
+    if (!title.length) {
+        if (item) [NSStatusBar.systemStatusBar removeStatusItem:item];
+        item = nil;
+        return;
+    }
+    if (!item) {
+        item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+        item.button.target = NSApp;
+        item.button.action = @selector(unhide:);
+    }
+    item.button.title = title;
+}
+
+/// What of the above holds now, a line each.
+uint64_t hsm_web_state(char *into, uint64_t room) {
+    NSString *s = [NSString stringWithFormat:@"secure %@\nmenu bar %@\n",
+        !wants_secure ? @"off" : IsSecureEventInputEnabled() && NSApp.isActive ? @"on" : @"wanted",
+        item ? item.button.title : @"-"];
+    NSData *d = [s dataUsingEncoding:NSUTF8StringEncoding];
+    if (d.length <= room) memcpy(into, d.bytes, d.length);
+    return d.length;
+}
+
+// Files, folders and links the system asks this app to open -----------------------
+
+@interface HsmOpens : NSObject
+@end
+@implementation HsmOpens
+- (void)report:(NSString *)what {
+    if (what.length) [waiting() addObject:[NSString stringWithFormat:@"0\topen\t%@", flat(what)]];
+}
+- (void)files:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply {
+    (void)reply;
+    NSAppleEventDescriptor *list = [[event paramDescriptorForKeyword:keyDirectObject] coerceToDescriptorType:typeAEList];
+    for (NSInteger i = 1; i <= list.numberOfItems; i++) [self report:[list descriptorAtIndex:i].fileURLValue.path];
+}
+/// `bterm://open?path=/a/folder`. Only a path is taken from it: nothing is run.
+- (void)link:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply {
+    (void)reply;
+    NSURLComponents *u = [NSURLComponents componentsWithString:[event paramDescriptorForKeyword:keyDirectObject].stringValue ?: @""];
+    if (![u.scheme isEqual:@"bterm"] || ![u.host isEqual:@"open"]) return;
+    for (NSURLQueryItem *q in u.queryItems)
+        if ([q.name isEqual:@"path"] && [q.value hasPrefix:@"/"]) [self report:q.value];
+}
+@end
+
+/// Asked for before the app has finished starting, so that what it was started with is heard.
+__attribute__((constructor)) static void hsm_web_listen(void) {
+    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillFinishLaunchingNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+        (void)n;
+        static HsmOpens *opens;
+        opens = [HsmOpens new];
+        NSAppleEventManager *events = NSAppleEventManager.sharedAppleEventManager;
+        [events setEventHandler:opens andSelector:@selector(files:reply:) forEventClass:kCoreEventClass andEventID:kAEOpenDocuments];
+        [events setEventHandler:opens andSelector:@selector(link:reply:) forEventClass:kInternetEventClass andEventID:kAEGetURL];
+    }];
+}
+
 /// One thing to do: words with a tab between each, escaped as `flat` does.
 void hsm_web_do(uint64_t view, const char *bytes, uint64_t len) {
     NSString *line = [[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding];
@@ -798,6 +884,8 @@ void hsm_web_do(uint64_t view, const char *bytes, uint64_t len) {
     NSString *verb = w.firstObject;
     while (w.count < 3) [w addObject:@""];
     if ([verb isEqual:@"downloads"]) { downloads = w[1]; return; }
+    if ([verb isEqual:@"secure"]) { secure([w[1] isEqual:@"1"]); return; }
+    if ([verb isEqual:@"status"]) { status(w[1]); return; }
     if ([verb isEqual:@"allow"] || [verb isEqual:@"deny"]) {
         grants()[[NSString stringWithFormat:@"%@ %@", w[1], w[2]]] = @([verb isEqual:@"allow"]);
         return;
@@ -838,6 +926,12 @@ void hsm_web_do(uint64_t view, const char *bytes, uint64_t len) {
         [p goForward];
     } else if ([verb isEqual:@"reload"]) {
         [p again];
+    } else if ([verb isEqual:@"inspect"]) {
+        // WebKit's own inspector, which it offers no public call for.
+        id inspector = [p.page respondsToSelector:NSSelectorFromString(@"_inspector")] ? [p.page valueForKey:@"_inspector"] : nil;
+        BOOL can = [inspector respondsToSelector:NSSelectorFromString(@"show")];
+        if (can) [inspector performSelector:NSSelectorFromString(@"show")];
+        [p result:w[1] ok:can text:can ? @"" : @"this macOS offers no inspector"];
     } else if ([verb isEqual:@"find"]) {
         [p find:w[1] backwards:NO];
     } else if ([verb isEqual:@"eval"]) {

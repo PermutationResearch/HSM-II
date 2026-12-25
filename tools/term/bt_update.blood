@@ -42,16 +42,21 @@ priv fn bt_update_install(folder: str) -> bool needs { std.sys.Process, std.sys.
     bt_update_run(agent, ["blood", "build", "-o", "agent"]) && bt_update_run(agent, ["mkdir", "-p", bin.clone()]) && bt_update_run(agent, ["cp", "agent", std.path.join(bin, "code-agent")])
 }
 
+/// Asks at the terminal; anything but the word is a no.
+priv fn bt_typed_yes(said: str) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("$said Type yes:")
+    let into: std.bytes.Bytes = std.bytes.Bytes.new()
+    let read = try std.sys.Stdio.read_in(mut into)
+    read is .Ok(_) && std.text.trim(std.text.from_utf8_lossy(into.view_of())) == "yes"
+}
+
 /// An update runs what was fetched as the person, so it takes their yes.
 priv fn bt_update_yes(said: str) -> bool needs { std.sys.Stdio } {
     if !std.sys.Stdio.is_tty(0i32) {
         std.sys.Stdio.eprintln("bterm: an update runs as you, so it takes a person at a terminal")
         return false
     }
-    std.sys.Stdio.eprintln("$said Type yes:")
-    let into: std.bytes.Bytes = std.bytes.Bytes.new()
-    let read = try std.sys.Stdio.read_in(mut into)
-    read is .Ok(_) && std.text.trim(std.text.from_utf8_lossy(into.view_of())) == "yes"
+    bt_typed_yes(said)
 }
 
 /// `bterm ctl update [from FOLDER|off] | [apply|back]`.

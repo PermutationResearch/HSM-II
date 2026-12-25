@@ -16,6 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { inflateSync } from "node:zlib";
 import { test } from "node:test";
 import { webCall } from "../keep/webcall.mjs";
 
@@ -1609,6 +1610,26 @@ function webView(m) {
 }
 const onLinux = { skip: skip || process.platform !== "linux" };
 
+test("a video plays in a web pane beside the terminal", onLinux, async (t) => {
+  const m = machine(t);
+  const view = webView(m);
+  writeFileSync(path.join(m.root, "clip.mp4"), "");
+  m.env.HSM_BTERM = BTERM;
+  await m.start();
+  await shows(m, "1.1", "$");
+  await run(
+    m,
+    "1.1",
+    `cd '${m.root}' && '${path.join(path.dirname(BTERM), "look")}' clip.mp4`,
+    "space plays",
+  );
+  m.ok("type", "1.1", " ");
+  await until(
+    () => view.told().includes(`\tfile://${path.join(m.root, "clip.mp4")}\n`),
+    "the pane",
+  );
+});
+
 test("browser panes have tabs, profiles and permissions", onLinux, async (t) => {
   const m = machine(t);
   const view = webView(m);
@@ -1623,6 +1644,8 @@ test("browser panes have tabs, profiles and permissions", onLinux, async (t) => 
   assert.notEqual(two, one);
   assert.equal(m.panes().length, 3);
   assert.match(view.told(), /\tprofile\tsession:main\n/);
+  m.ok("browser", "inspect", one);
+  assert.match(view.told(), /\tinspect\t\d+/);
 
   m.ok("browser", "tab", one, "docs.example.com");
   await until(
@@ -2102,6 +2125,268 @@ test(
   },
 );
 
+/** A picture of the window: `at(x, y)` in points gives the colour there. */
+function picture(m, name = "window.png") {
+  const file = path.join(m.root, name);
+  m.ok("picture", file);
+  const png = readFileSync(file);
+  let width, height;
+  const data = [];
+  for (let k = 8; k < png.length; k += 12 + png.readUInt32BE(k)) {
+    const [type, body] = [
+      png.toString("latin1", k + 4, k + 8),
+      png.subarray(k + 8, k + 8 + png.readUInt32BE(k)),
+    ];
+    if (type === "IHDR") [width, height] = [body.readUInt32BE(0), body.readUInt32BE(4)];
+    if (type === "IDAT") data.push(body);
+  }
+  const raw = inflateSync(Buffer.concat(data));
+  const size = (raw.length / height - 1) / width;
+  const stride = width * size;
+  const pixels = Buffer.alloc(height * stride);
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)];
+    for (let x = 0; x < stride; x++) {
+      const a = x < size ? 0 : pixels[y * stride + x - size];
+      const b = y ? pixels[(y - 1) * stride + x] : 0;
+      const c = y && x >= size ? pixels[(y - 1) * stride + x - size] : 0;
+      const p = a + b - c;
+      const [pa, pb, pc] = [Math.abs(p - a), Math.abs(p - b), Math.abs(p - c)];
+      const paeth = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+      pixels[y * stride + x] =
+        raw[y * (stride + 1) + 1 + x] + [0, a, b, (a + b) >> 1, paeth][filter];
+    }
+  }
+  const [, , w, h] = m.ok("bounds").split(/\s+/).map(Number);
+  const scale = Math.round(width / w);
+  return {
+    width,
+    height,
+    scale,
+    at: (x, y) => {
+      const k = Math.round(y * scale) * stride + Math.round(x * scale) * size;
+      return [...pixels.subarray(k, k + size)];
+    },
+  };
+}
+
+test(
+  "headers, dimming and the agent's bar are drawn in the window's picture",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    m.ok("split", "right");
+    await shows(m, "1.2", "$");
+    const [x, y, w, h] = m.ok("bounds").split(/\s+/).map(Number);
+    // Above the first line of text, by the right edge of the left pane.
+    const corner = () => [x + w / 2 - 20, y + 6];
+    const before = picture(m);
+    const plain = before.at(...corner());
+    m.ok("set", "pane_headers", "true");
+    await sleep(500);
+    assert.notDeepEqual(picture(m).at(...corner()), plain, "a header has its own ground");
+    m.ok("set", "pane_headers", "false");
+    // The pane without the keyboard is dimmed: its empty ground differs, or its text does.
+    const foot = y + h - 40;
+    const split = x + w / 2;
+    await run(m, "1.1", "printf '\\033[41m%60s\\033[0m\\n' ''", "$");
+    await run(m, "1.2", "printf '\\033[41m%60s\\033[0m\\n' ''", "$");
+    const red = (shot, from) => {
+      for (let py = y; py < foot; py++) {
+        const [r, g, b] = shot.at(from + 12, py);
+        if (r > 80 && r > 2 * g && r > 2 * b) return r;
+      }
+      return 0;
+    };
+    m.ok("focus", "1.1");
+    await sleep(300);
+    const shot = picture(m);
+    assert.ok(
+      red(shot, x) > red(shot, split) && red(shot, split) > 0,
+      `${red(shot, x)} over ${red(shot, split)}`,
+    );
+  },
+);
+
+/** Pictures need a GPU to draw with: the Linux machines that run these tests have none. */
+const drawn = { skip: skip || process.platform !== "darwin" };
+
+/** A plugin put in place as `install` leaves it. */
+function installed(m, name, manifest, files = {}) {
+  const dir = path.join(m.root, ".config/bterm/plugins", name);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "plugin.json"), JSON.stringify(manifest));
+  for (const [file, text] of Object.entries(files)) writeFileSync(path.join(dir, file), text);
+  return dir;
+}
+
+test("plugins add keys, overrides, titles, widgets, buttons and a theme", { skip }, async (t) => {
+  const m = machine(t);
+  const ran = path.join(m.root, "ran");
+  const mark = (word) => ["sh", "-c", `echo ${word} >> '${ran}'`];
+  installed(
+    m,
+    "own",
+    {
+      commands: [
+        { name: "a", title: "A", run: mark("keys"), place: "quiet" },
+        { name: "b", title: "B", run: mark("instead"), place: "quiet" },
+        { name: "c", title: "C", run: mark("button"), place: "quiet" },
+      ],
+      keys: [{ keys: "ctrl+shift+y", command: "a" }],
+      overrides: [{ action: "new_tab", command: "b" }],
+      buttons: [{ title: "Do It", command: "c" }],
+      widgets: [["echo", "from the plugin"]],
+      on_title: ["sh", "-c", 'echo "<$1>"', "sh"],
+      theme: "look.theme",
+    },
+    { "look.theme": "background = #203040\nforeground = #e0e0e0\n" },
+  );
+  await m.start();
+  await shows(m, "1.1", "$");
+  const said = () => (existsSync(ran) ? readFileSync(ran, "utf8") : "");
+  m.ok("press", "ctrl+shift+y");
+  await until(() => said() === "keys\n", "the plugin's key");
+  m.ok("do", "new_tab");
+  await until(() => said() === "keys\ninstead\n", "the override");
+  assert.equal(m.panes().length, 1, "no tab was made");
+  await run(m, "1.1", "printf '\\033]0;na''me\\007'", "$");
+  await until(() => m.ok("ls", "--json").includes("<name>") || m.ok("ls", "--json"), "the title");
+  m.ok("set", "widget_bar", "true");
+  await until(
+    () => m.ok("widgets").includes("from the plugin") || m.ok("widgets"),
+    "widgets",
+    30_000,
+  );
+  const lines = m.ok("widgets").split("\n");
+  for (const want of [/ cpu \d+%$/, / mem [\d.]+G$/, / \d\d:\d\d$/])
+    assert.ok(
+      lines.some((l) => want.test(l)),
+      `${want} in ${lines}`,
+    );
+  const [bx, by] = lines.find((l) => l.endsWith("Do It")).split(" ");
+  m.ok("click", bx, by);
+  await until(() => said().endsWith("button\n"), "the button");
+  m.ok("set", "theme", "plugin.own");
+  await until(() => /^background 32 48 64\n/.test(m.ok("theme", "colors")), "the plugin's colours");
+});
+
+test("follows the agent's theme, and keeps a log", { skip }, async (t) => {
+  const m = machine(t);
+  const agent = path.join(m.root, "config/agent");
+  mkdirSync(path.join(agent, "themes"), { recursive: true });
+  writeFileSync(path.join(agent, "config.json"), JSON.stringify({ theme: { dark: "mine" } }));
+  writeFileSync(
+    path.join(agent, "themes/mine.json"),
+    JSON.stringify({
+      vars: { sea: "#103050" },
+      colors: { text: "#d0d0d0" },
+      export: { pageBg: "sea" },
+    }),
+  );
+  await m.start();
+  await shows(m, "1.1", "$");
+  m.ok("set", "theme", "agent");
+  await until(
+    () => m.ok("theme", "colors") === "background 16 48 80\nforeground 208 208 208",
+    "its colours",
+  );
+  m.ok("record", "new_tab");
+  m.ok("press", "escape");
+  await until(() => m.ok("diagnostics").includes("Nothing recorded"), "the log", 20_000);
+  assert.match(
+    readFileSync(path.join(m.root, "state/bterm.log"), "utf8"),
+    /^\d+ Nothing recorded$/m,
+  );
+});
+
+test("a background that shows through is drawn so", drawn, async (t) => {
+  const m = machine(t);
+  await m.start();
+  await shows(m, "1.1", "$");
+  const [x, y, w, h] = m.ok("bounds").split(/\s+/).map(Number);
+  const ground = () => picture(m).at(x + w - 30, y + h - 30);
+  assert.equal(ground()[3], 255);
+  m.ok("set", "background_opacity", "0.5");
+  await until(() => ground()[3] < 200 || `alpha ${ground()[3]}`, "the glass");
+});
+
+test("asks for secure keyboard entry and keeps a menu bar item", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  await shows(m, "1.1", "$");
+  assert.equal(m.ok("system"), "secure off\nmenu bar -");
+  m.ok("set", "secure_keyboard_entry", "true");
+  m.ok("set", "menu_bar", "true");
+  // On a Mac it holds only while the app is in front; here it is only asked for.
+  await until(() => /^secure (on|wanted)\nmenu bar .*❯/.test(m.ok("system")), "both");
+  await until(() => m.ok("widgets").includes("🔒") || m.ok("widgets"), "the lock");
+  await run(m, "1.1", "printf '\\033]7501;state=blocked:id=a\\033\\\\'", "$");
+  await until(() => m.ok("system").includes("needs you") || m.ok("system"), "who needs you");
+  m.ok("set", "menu_bar", "false");
+  m.ok("set", "secure_keyboard_entry", "false");
+  await until(() => m.ok("system") === "secure off\nmenu bar -", "both gone");
+});
+
+test(
+  "opens what the system hands it: a folder in a tab, a file in the editor",
+  onLinux,
+  async (t) => {
+    const m = machine(t);
+    webView(m);
+    const folder = path.join(m.root, "some folder");
+    mkdirSync(folder);
+    writeFileSync(path.join(folder, "note.txt"), "a line\n");
+    m.env.EDITOR = "tail -f";
+    await m.start();
+    await shows(m, "1.1", "$");
+    const ask = (what) => {
+      writeFileSync(`${m.env.BTERM_WEB_EVENTS}.new`, `0\topen\t${what}\n`);
+      renameSync(`${m.env.BTERM_WEB_EVENTS}.new`, m.env.BTERM_WEB_EVENTS);
+    };
+    ask(folder);
+    await until(() => m.panes().length === 2, "a tab");
+    ask(path.join(folder, "note.txt"));
+    await until(() => m.panes().length === 3, "the editor's tab");
+    const last = m.panes().at(-1);
+    await shows(m, `${last.window}.${last.pane}`, "a line");
+    ask("/not/there");
+    await until(() => m.ok("toast").includes("/not/there is not there"), "a word about it");
+    assert.equal(m.ctl("register").status, 1, "not in an application bundle");
+  },
+);
+
+test("plugins give the assistant context and tools", { skip }, async (t) => {
+  const m = machine(t);
+  installed(m, "own", {
+    assistant: {
+      context: ["echo", "The build is run with make."],
+      tools: [{ name: "say", description: "Says it back", run: ["echo", "said"] }],
+    },
+  });
+  const ask = (id, method, params) => JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n";
+  const r = spawnSync(path.join(path.dirname(BTERM), "look"), ["mcp"], {
+    env: m.env,
+    encoding: "utf8",
+    timeout: 20_000,
+    input:
+      ask(1, "initialize", {}) +
+      ask(2, "tools/list", {}) +
+      ask(3, "tools/call", { name: "own_say", arguments: { words: ["this"] } }),
+  });
+  const [hello, list, said] = r.stdout
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l).result);
+  assert.match(hello.instructions, /run with make/);
+  assert.deepEqual(
+    list.tools.map((x) => x.name),
+    ["terminal", "own_say"],
+  );
+  assert.equal(said.content[0].text.trim(), "said this");
+});
+
 test("web links open in a pane, and hidden ones are asked about or ignored", onLinux, async (t) => {
   const m = machine(t);
   webView(m);
@@ -2132,6 +2417,14 @@ test("web links open in a pane, and hidden ones are asked about or ignored", onL
   assert.equal(open(), "");
   click();
   await until(() => open().includes("/hidden"), "the asked link");
+  // Alt picks the other place: with links set to the system, a pane.
+  m.ok("set", "hidden_links", "open");
+  m.ok("set", "web_links", "system");
+  await run(m, "1.1", link("http://127.0.0.1:1/other", "another-page"), "another-page\n");
+  const [x, y] = m.ok("bounds").split(" ").map(Number);
+  m.ok("pointer", String(x + 30), String(y + 14));
+  m.ok("click", String(x + 30), String(y + 14), "--follow", "--alt");
+  await until(() => open().includes("/other"), "the other place");
 });
 
 test("has a manual, gathers what a fault report needs, and measures itself", onLinux, async (t) => {

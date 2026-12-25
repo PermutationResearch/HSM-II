@@ -7,6 +7,9 @@ uint32_t hsm_drop_watch(uint64_t host, uint64_t wake);
 uint64_t hsm_drop_take(uint64_t host, char *into, uint64_t room);
 void hsm_web_place(uint64_t view, uint64_t host, uint64_t wake, double x, double y, double w, double h, uint32_t shown, uint32_t dark);
 uint32_t hsm_web_left(uint64_t host);
+uint64_t hsm_web_take(char *into, uint64_t room);
+uint64_t hsm_web_state(char *into, uint64_t room);
+void hsm_web_do(uint64_t view, const char *bytes, uint64_t len);
 
 static uint64_t woken;
 uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
@@ -51,6 +54,31 @@ static BOOL until(BOOL (^met)(void)) {
     return met();
 }
 
+static void tell(NSString *line) {
+    NSData *d = [line dataUsingEncoding:NSUTF8StringEncoding];
+    hsm_web_do(0, d.bytes, d.length);
+}
+
+static NSString *holds(void) {
+    char out[512];
+    uint64_t n = hsm_web_state(out, sizeof out);
+    return [[NSString alloc] initWithBytes:out length:n encoding:NSUTF8StringEncoding];
+}
+
+/// Hands an event to whoever asked for its kind, as the system would.
+static void send(AEEventClass kind, AEEventID id, NSAppleEventDescriptor *what) {
+    NSAppleEventDescriptor *e = [NSAppleEventDescriptor appleEventWithEventClass:kind eventID:id targetDescriptor:[NSAppleEventDescriptor currentProcessDescriptor] returnID:kAutoGenerateReturnID transactionID:kAnyTransactionID];
+    [e setParamDescriptor:what forKeyword:keyDirectObject];
+    AppleEvent reply = {typeNull, NULL};
+    [NSAppleEventManager.sharedAppleEventManager dispatchRawAppleEvent:e.aeDesc withRawReply:&reply handlerRefCon:0];
+}
+
+static NSString *taken(void) {
+    char out[4096];
+    uint64_t n = hsm_web_take(out, sizeof out);
+    return [[NSString alloc] initWithBytes:out length:n encoding:NSUTF8StringEncoding];
+}
+
 static NSString *typed(NSString *t) { return hsm_web_address(t).absoluteString; }
 
 int main(int argc, char **argv) {
@@ -68,6 +96,24 @@ int main(int argc, char **argv) {
         CHECK([typed(@"localhost.example.com") isEqual:@"https://localhost.example.com"]);
         CHECK([typed(@"http://example.com") isEqual:@"http://example.com"]);
         for (NSString *no in @[ @"", @"two words", @"word", @"file:///etc/passwd", @"javascript://x/%0aalert(1)", @"javascript:alert(1)", @"ssh://a.b" ]) CHECK(!hsm_web_address(no));
+
+        // What the system asks the app to open.
+        [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationWillFinishLaunchingNotification object:NSApp];
+        send(kCoreEventClass, kAEOpenDocuments, [NSAppleEventDescriptor descriptorWithFileURL:[NSURL fileURLWithPath:@"/tmp"]]);
+        CHECK([taken() isEqual:@"0\topen\t/tmp"]);
+        send(kInternetEventClass, kAEGetURL, [NSAppleEventDescriptor descriptorWithString:@"bterm://open?path=/tmp/a%20b"]);
+        CHECK([taken() isEqual:@"0\topen\t/tmp/a b"]);
+        send(kInternetEventClass, kAEGetURL, [NSAppleEventDescriptor descriptorWithString:@"bterm://run?path=/bin/sh"]);
+        CHECK([taken() isEqual:@""]);
+
+        // Secure keyboard entry is only asked for while this app is not in front.
+        tell(@"secure\t1");
+        CHECK([holds() hasPrefix:@"secure wanted\n"]);
+        tell(@"secure\t0");
+        tell(@"status\t❯ 2 working");
+        CHECK([holds() isEqual:@"secure off\nmenu bar ❯ 2 working\n"]);
+        tell(@"status\t");
+        CHECK([holds() isEqual:@"secure off\nmenu bar -\n"]);
 
         only = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 800, 600) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:YES];
         Terminal *term = [[Terminal alloc] initWithFrame:only.contentView.bounds];

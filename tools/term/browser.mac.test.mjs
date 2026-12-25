@@ -242,6 +242,24 @@ test("browser panes with the real view", { skip, timeout: 400_000 }, async (t) =
     assert.equal(ok("browser", "found"), "no");
   });
 
+  await t.test("sound plays in the pane, and the inspector opens", async () => {
+    await afresh();
+    const sound = path.join(root, "said.m4a");
+    execFileSync("say", ["-o", sound, "one two three"]);
+    ok("browser", "tab", pane, `file://${sound}`);
+    await until(
+      () =>
+        ok(
+          "browser",
+          "eval",
+          pane,
+          "String(document.querySelector('video,audio')?.duration > 0)",
+        ).includes("true") || "no",
+      "a player",
+    );
+    ok("browser", "inspect", pane);
+  });
+
   await t.test("a capture is a PNG of the page", async () => {
     await afresh();
     const shot = path.join(root, "shot.png");

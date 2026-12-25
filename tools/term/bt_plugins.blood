@@ -12,6 +12,13 @@ priv struct BtPMatch { pattern: str = "", run: Vec<str> = [] }
 @derive(std.Json)
 priv struct BtPLayout { name: str = "", steps: Vec<Vec<str>> = [] }
 
+/// `keys` or an `action` of ours that runs the plugin's `command`.
+@derive(std.Json)
+priv struct BtPBind { keys: str = "", action: str = "", command: str = "" }
+
+@derive(std.Json)
+priv struct BtPButton { title: str = "", command: str = "" }
+
 @derive(std.Json)
 priv struct BtPlugin {
     commands: Vec<BtPCommand> = [],
@@ -20,6 +27,16 @@ priv struct BtPlugin {
     layouts: Vec<BtPLayout> = [],
     on_command: Vec<str> = [],
     on_spawn: Vec<str> = [],
+    keys: Vec<BtPBind> = [],
+    overrides: Vec<BtPBind> = [],
+    /// Programs whose first line is a widget.
+    widgets: Vec<Vec<str>> = [],
+    /// Given a pane's title, prints the one to show.
+    on_title: Vec<str> = [],
+    /// Buttons of the widget bar.
+    buttons: Vec<BtPButton> = [],
+    /// A theme file, chosen as `theme = "plugin.NAME"`.
+    theme: str = "",
 }
 
 priv fn bt_plugin_home() -> str needs { std.sys.Env } {
@@ -129,6 +146,68 @@ priv fn bt_plugin_manage(verb: str, what: str, cwd: str) -> Result<str, str> nee
     }
 }
 
+/// Each plugin that reads, with its name and folder.
+priv fn bt_plugins() -> Vec<(str, str, BtPlugin)> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<(str, str, BtPlugin)> = []
+    for name in bt_plugin_names() {
+        let dir: str = std.path.join(bt_plugin_home(), name)
+        let read: Result<BtPlugin, str> = bt_plugin_read(dir)
+        if read is .Ok(p) { out.push((name.clone(), dir, p.clone())) }
+    }
+    out
+}
+
+/// The command, as `NAME.ENTRY`, that a plugin bound to these keys.
+priv fn bt_plugin_for_keys(chord: BtChord, platform: ui.terminal.HostPlatform) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    for (name, _, p) in bt_plugins() {
+        for b in p.keys {
+            if km_parse_chord(b.keys, platform) is .Some(c) && bt_chord_word(c) == bt_chord_word(chord) { return .Some("$name.${b.command}") }
+        }
+    }
+    .None
+}
+
+/// The command a plugin runs in the place of `action`.
+priv fn bt_plugin_for_action(action: BtAction) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    for (name, _, p) in bt_plugins() {
+        for b in p.overrides {
+            let words: Vec<str> = []
+            if km_parse_action(b.action, mut words) == .Some(action) { return .Some("$name.${b.command}") }
+        }
+    }
+    .None
+}
+
+priv fn bt_plugin_widgets() -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let out: Vec<str> = []
+    for (_, dir, p) in bt_plugins() {
+        for run in p.widgets {
+            let said: Result<str, str> = bt_plugin_ran(bt_plugin_line(dir, run.view_of(), []))
+            if said is .Ok(s) && !s.trim().is_empty() { out.push(std.text.lines(s.trim())[0u64].clone()) }
+        }
+    }
+    out
+}
+
+priv fn bt_plugin_buttons() -> Vec<(str, str)> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    for (name, _, p) in bt_plugins() {
+        for b in p.buttons { out.push(("$name.${b.command}", b.title.clone())) }
+    }
+    out
+}
+
+/// A pane's title after every plugin that asked has had its say.
+priv fn bt_plugin_title(title: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let out: str = title.clone()
+    for (_, dir, p) in bt_plugins() {
+        if p.on_title.is_empty() { continue }
+        let said: Result<str, str> = bt_plugin_ran(bt_plugin_line(dir, p.on_title.view_of(), [out.clone()]))
+        if said is .Ok(s) && !s.trim().is_empty() { out = s.trim().clone() }
+    }
+    out
+}
+
 /// The plugin and the entry that `NAME.ENTRY` names.
 priv fn bt_plugin_part(which: str) -> Result<(str, str, BtPlugin), str> needs { std.sys.Env, std.sys.Fs } {
     let at: u64 = std.text.find(which, ".") ?? return .Err("say NAME.ENTRY")
@@ -195,6 +274,17 @@ priv fn bt_plugin_spawn(cmd: str) -> str needs { std.sys.Env, std.sys.Fs, std.sy
 priv fn bt_plugin_tick(mut app: BtApp, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let names: Vec<str> = bt_plugin_names()
     if names.is_empty() { return }
+    for wi in 0u64..app.wins.len() {
+        for pi in 0u64..app.wins[wi].model.panes.len() {
+            let key: str = "${app.wins[wi].model.win_id}.${ly_pane_raw(app.wins[wi].model.panes[pi].id)}"
+            let title: str = app.wins[wi].model.panes[pi].title.clone()
+            if app.extra.titled.contains("$key $title") { continue }
+            let given: str = bt_plugin_title(title)
+            for k in 0u64..app.extra.titled.len() { if app.extra.titled[k].starts_with("$key ") { let _ = app.extra.titled.try_remove(k); break } }
+            app.extra.titled.push("$key $given")
+            if given != title { app.wins[wi].model.panes[pi].title = given; app.wins[wi].model.dirty = true }
+        }
+    }
     let ended: Vec<(u64, u64, str, str, i32)> = []
     for wi in 0u64..app.wins.len() {
         for pi in 0u64..app.wins[wi].model.panes.len() {

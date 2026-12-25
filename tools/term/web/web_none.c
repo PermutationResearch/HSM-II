@@ -34,6 +34,16 @@ static void listen_to_test(void) {
     remove(taken);
 }
 
+static int secure_wanted;
+static char menu_title[256];
+
+uint64_t hsm_web_state(char *into, uint64_t room) {
+    char out[512];
+    int n = snprintf(out, sizeof out, "secure %s\nmenu bar %s\n", secure_wanted ? "wanted" : "off", menu_title[0] ? menu_title : "-");
+    if ((uint64_t)n <= room) memcpy(into, out, n);
+    return n;
+}
+
 void hsm_web_do(uint64_t view, const char *bytes, uint64_t len) {
     char *line = strndup(bytes, len);
     const char *log = getenv("BTERM_WEB_LOG");
@@ -50,6 +60,8 @@ void hsm_web_do(uint64_t view, const char *bytes, uint64_t len) {
     char *two = save;
     static char out[131072];
     unsigned long long v = view;
+    if (!strcmp(verb, "secure")) secure_wanted = one && !strcmp(one, "1");
+    if (!strcmp(verb, "status")) snprintf(menu_title, sizeof menu_title, "%s", one ? one : "");
     /* A page arrives at once, except one a test wants to keep waiting. */
     if ((!strcmp(verb, "tab") && two && *two && !strstr(two, "never-loads")) || !strcmp(verb, "back") || !strcmp(verb, "forward") || !strcmp(verb, "reload")) {
         snprintf(out, sizeof out, "%llu\tload\t0", v);
@@ -78,7 +90,7 @@ void hsm_web_do(uint64_t view, const char *bytes, uint64_t len) {
         }
         snprintf(out, sizeof out, "%llu\tresult\t%s\t%s\t%s", v, one, f ? "ok" : "err", two);
         report(out);
-    } else if ((!strcmp(verb, "key") || !strcmp(verb, "mouse") || !strcmp(verb, "dialog") || !strcmp(verb, "unrecord")) && one) {
+    } else if ((!strcmp(verb, "key") || !strcmp(verb, "mouse") || !strcmp(verb, "dialog") || !strcmp(verb, "unrecord") || !strcmp(verb, "inspect")) && one) {
         snprintf(out, sizeof out, "%llu\tresult\t%s\tok\t", v, one);
         report(out);
     } else if (!strcmp(verb, "ext") && one && two) {

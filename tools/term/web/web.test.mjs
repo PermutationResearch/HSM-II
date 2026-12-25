@@ -30,6 +30,8 @@ test("the browser view", { skip: process.platform !== "darwin" }, async (t) => {
     "CoreVideo",
     "-framework",
     "CoreGraphics",
+    "-framework",
+    "Carbon",
     "-o",
     bin,
     path.join(at, "web.m"),
