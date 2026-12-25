@@ -11,6 +11,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -2094,5 +2095,22 @@ else echo "$*" >> "${calls}"; fi`,
   w.type("y");
   w.see("Closed kept-1");
   assert.equal(readFileSync(calls, "utf8"), "ctl close-parked kept-1\n");
+  w.type("q");
+});
+
+test("sorts by when files were made, not by when they changed", () => {
+  const dir = path.join(base, "made-when");
+  mkdirSync(dir);
+  for (const f of ["b.txt", "a.txt", "c.txt"]) {
+    writeFileSync(path.join(dir, f), f);
+    spawnSync("sleep", ["1.1"]);
+  }
+  // The first made is the last changed.
+  utimesSync(path.join(dir, "b.txt"), new Date(), new Date(Date.now() + 60_000));
+  const w = open("made-when", dir);
+  w.see("c.txt");
+  w.type("oooo");
+  w.see("last created first");
+  assert.match(w.screen(), /c\.txt[\s\S]*a\.txt[\s\S]*b\.txt/);
   w.type("q");
 });
