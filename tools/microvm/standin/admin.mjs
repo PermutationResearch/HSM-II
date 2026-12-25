@@ -1981,6 +1981,12 @@ await step(
     assert.equal(text("vols/local/cloud-data/e/f"), undefined);
     await assert.rejects(holder.commands.run("ln -s /etc/hostname /data/link"));
     await assert.rejects(Volume.destroy(volume.volumeId), /has the volume/);
+    // As envd: a network mount is watched only when that is asked for.
+    await assert.rejects(
+      holder.files.watchDir("/data", () => {}),
+      /network mount; set allowNetworkMounts/,
+    );
+    await (await holder.files.watchDir("/data", () => {}, { allowNetworkMounts: true })).stop();
     // /init mounts a volume in a sandbox that runs already.
     const late = await Sandbox.create("base", { timeoutMs: 60_000 });
     const inside = { ...to(late, 49983), "X-Access-Token": late.envdAccessToken, ...user };

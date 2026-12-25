@@ -275,8 +275,9 @@ TCP connections to the same process and has their names looked up on the Mac.
   (addresses and blocks);
 - names in `allowOut` need `denyOut` to hold `0.0.0.0/0`, and what is written
   badly is refused in E2B's words;
-- `egressProxy` sends everything on through a SOCKS5 proxy, reached without TLS:
-  `egressProxy.tls.enabled` is refused;
+- `egressProxy` sends everything on through a SOCKS5 proxy, over TLS where
+  `tls.enabled` says so: `serverName` is what its certificate must have (else the
+  host of the address) and `caCert` stands for the system's authorities;
 - a change (`PUT /sandboxes/ID/network`) holds from the next connection on.
 
 What this enforces: root in a sandbox cannot get round it, as there is no other
@@ -333,7 +334,8 @@ Served, under `/`, `/v2` or `/v3` as E2B has them:
 - `/teams`, and `/teams/ID/metrics` with `/max?metric=concurrent_sandboxes` or
   `sandbox_start_rate`: what ran and started over time (`start`, `end` in Unix
   seconds), from the events that are kept
-- inside a sandbox (envd): `/files`, the filesystem service with watching, and
+- inside a sandbox (envd): `/files`, the filesystem service with watching (a shared
+  folder or a volume only with `allowNetworkMounts`, as E2B has it), and
   processes with input, signals and terminals, in Connect with JSON; `/envs`,
   `/init` (variables, user, folder, access token, time of day, a certificate for
   the trust store, the address of `events.e2b.local`, the two ids; `cpuCount`,

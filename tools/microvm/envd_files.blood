@@ -85,6 +85,7 @@ priv struct FileAsk {
     watcherId: str = ""
     recursive: bool = false
     includeEntry: bool = false
+    allowNetworkMounts: bool = false
 }
 
 @derive(std.Json)

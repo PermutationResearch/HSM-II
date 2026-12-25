@@ -12,6 +12,7 @@ The first two answer on a socket in the machine's folder, which only the owner
 can open, and end when the machine does.
 """
 
+import base64
 import ctypes
 import ctypes.util
 import hashlib
@@ -645,6 +646,28 @@ def one(two, to):
         inside.close()
 
 
+def to_proxy(conn):
+    """Reaches an egress proxy over TLS. The first line says which: its address,
+    port, the name its certificate must have, and in base64 the authorities that
+    stand for the system's, or "-". "1" says that it is reached."""
+    line = b""
+    while not line.endswith(b"\n"):
+        one = conn.recv(1)
+        if not one or len(line) > 16384:
+            return
+        line += one
+    ip, port, name, authorities = line.decode().split()
+    own = None if authorities == "-" else base64.b64decode(authorities).decode()
+    context = ssl.create_default_context(cadata=own)
+    with socket.create_connection((ip, int(port)), timeout=30) as plain:
+        with context.wrap_socket(plain, server_hostname=name) as outside:
+            outside.settimeout(None)
+            conn.settimeout(None)
+            conn.sendall(b"1")
+            threading.Thread(target=pipe, args=(conn, outside), daemon=True).start()
+            pipe(outside, conn)
+
+
 def serve(door, work, alive):
     """Gives every connection a thread, for as long as `alive` says so."""
     door.settimeout(1)
@@ -702,8 +725,10 @@ def main():
 
         return serve(door, through, lambda: os.getppid() == server)
 
-    me, name = sys.argv[3], sys.argv[4]
-    at = os.path.join(folder, "tls.sock" if mode == "mitm" else f"tls-{sys.argv[5]}.sock")
+    # "proxy" reaches an egress proxy over TLS and takes the folder alone.
+    me, name = ("", "") if mode == "proxy" else (sys.argv[3], sys.argv[4])
+    socket_name = {"mitm": "tls.sock", "proxy": "proxy.sock"}.get(mode)
+    at = os.path.join(folder, socket_name or f"tls-{sys.argv[5]}.sock")
     if mode == "mitm":
         trust(folder, me, name)
     if os.path.exists(at):
@@ -721,7 +746,9 @@ def main():
         except OSError:
             return False
 
-    if mode == "mitm":
+    if mode == "proxy":
+        serve(door, to_proxy, alive)
+    elif mode == "mitm":
         serve(door, lambda c: answer_as(c, folder, me, name), alive)
     else:
         serve(door, lambda c: join(c, me, name, sys.argv[5]), alive)

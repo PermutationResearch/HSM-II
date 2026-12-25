@@ -1,5 +1,8 @@
 // The official e2b package against the server over the stand-in (try.sh).
 import assert from "node:assert/strict";
+import { execSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import tls from "node:tls";
 import net from "node:net";
 import { Sandbox, Secret, Volume } from "e2b";
 import { done, step } from "./steps.mjs";
@@ -506,9 +509,8 @@ await step("network rules, a change of them, and a secret added on the way out",
   assert.ok(await Secret.destroy("api-token"));
 });
 await step("an egress proxy that speaks SOCKS5", async () => {
-  // A small one, which notes where it was asked to go.
   const went = [];
-  const socks = net.createServer((from) => {
+  const asked = (from) => {
     from.once("data", () => {
       from.write(Uint8Array.of(5, 0));
       from.once("data", (ask) => {
@@ -523,7 +525,9 @@ await step("an egress proxy that speaks SOCKS5", async () => {
       });
     });
     from.on("error", () => {});
-  });
+  };
+  // A small one, which notes where it was asked to go.
+  const socks = net.createServer(asked);
   await new Promise((done) => socks.listen(1080, "127.0.0.1", done));
   const via = await Sandbox.create("base", {
     timeoutMs: 300_000,
@@ -536,6 +540,35 @@ await step("an egress proxy that speaks SOCKS5", async () => {
   } finally {
     await via.kill();
     socks.close();
+  }
+  // And one that is reached over TLS, with an authority of its own.
+  const made = `openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=proxy.test -addext subjectAltName=DNS:proxy.test`;
+  execSync(`${made} -keyout /tmp/proxy.key -out /tmp/proxy.pem 2>/dev/null`);
+  const caCert = readFileSync("/tmp/proxy.pem", "utf8");
+  const sealed = tls.createServer({ key: readFileSync("/tmp/proxy.key"), cert: caCert }, asked);
+  await new Promise((done) => sealed.listen(1081, "127.0.0.1", done));
+  const through = (serverName) =>
+    Sandbox.create("base", {
+      timeoutMs: 300_000,
+      network: {
+        egressProxy: {
+          address: "127.0.0.1:1081",
+          tls: { serverName, caCert },
+        },
+      },
+    });
+  const right = await through("proxy.test");
+  const wrong = await through("other.test");
+  try {
+    went.length = 0;
+    assert.equal(await status(right, "https://example.com"), "200 200");
+    assert.deepEqual(went, [443]);
+    // A proxy whose certificate has another name is told nothing.
+    assert.notEqual(await status(wrong, "https://example.com"), "200 200");
+    assert.deepEqual(went, [443]);
+  } finally {
+    await Promise.all([right.kill(), wrong.kill()]);
+    sealed.close();
   }
 });
 await step("put files together, freeze and thaw, and what is gone", async () => {

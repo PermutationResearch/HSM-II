@@ -1240,6 +1240,15 @@ static void add_watch(int in, const char *top, const char *below, int recursive)
 }
 
 // A line of JSON for each change, until it is stopped.
+// As envd: NFS, SMB, CIFS and FUSE, which virtio-fs is too. What changes such a
+// folder from outside is not seen, so it is watched only when asked for.
+extern int statfs(const char *, void *);
+static int network_mount(const char *path) {
+  long seen[32] = {0};
+  if (statfs(path, seen)) return 0;
+  return seen[0] == 0x6969 || seen[0] == 0x517b || seen[0] == 0xff534d42L || seen[0] == 0xfe534d42L || seen[0] == 0x65735546;
+}
+
 static int watch(char **w) {
   static char top[4096], buffer[8192], name[1024];
   if (!w[0] || !full_path(w[0], top, sizeof top)) return 22;
@@ -1247,6 +1256,10 @@ static int watch(char **w) {
   if (!is_folder(top)) {
     if (plain_file(top) < 0) return no_file(top);
     say(2, "path "); say(2, top); say(2, " not a directory\n");
+    return 20;
+  }
+  if (!(w[1] && w[2] && w[2][0] == '1') && network_mount(top)) {
+    say(2, "path "); say(2, top); say(2, " is on a network mount; set allowNetworkMounts to watch it\n");
     return 20;
   }
   int in = inotify_init1(CLOEXEC);

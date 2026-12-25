@@ -176,9 +176,12 @@ priv fn proxy_trouble(u: Upstream) -> str {
     if u.tls is .Some(tls) {
         if !tls.enabled {
             if tls.serverName is .Some(_) || tls.caCert is .Some(_) { return "egressProxy.tls fields require tls.enabled=true" }
-        } else {
-            // Taking it and then speaking in the clear would give the password away.
-            return "egressProxy.tls is not done here: the proxy is reached without TLS"
+            return ""
+        }
+        if tls.serverName is .Some(name) && (name.is_empty() || name.len() > 253u64 || !(dns_name(name) || block_of(name) is .Some(_))) { return "egressProxy.tls.serverName must be 1..=253 bytes" }
+        if tls.caCert is .Some(pem) {
+            if pem.len() > 8192u64 { return "egressProxy.tls.caCert exceeds 8192 bytes" }
+            if !std.text.contains(pem, "-----BEGIN CERTIFICATE-----") || !std.text.contains(pem, "-----END CERTIFICATE-----") { return "invalid egressProxy.tls.caCert: no certificate in it" }
         }
     }
     ""
@@ -228,8 +231,10 @@ test "what is wrong with a policy, and how one is kept" {
     assert(policy_trouble(zero) == "invalid denied CIDR 0.0.0.0/8: only 0.0.0.0/0 may use an unspecified address")
     let odd = Policy { allowOut: ["10.0.0.0/40"] }
     assert(policy_trouble(odd) == "invalid allowed CIDR 10.0.0.0/40")
-    let secure = Policy { egressProxy: .Some(Upstream { address: "p.example.com:1080", tls: .Some(UpstreamTls { enabled: true }) }) }
-    assert(policy_trouble(secure) == "egressProxy.tls is not done here: the proxy is reached without TLS")
+    let secure = Policy { egressProxy: .Some(Upstream { address: "p.example.com:1080", tls: .Some(UpstreamTls { enabled: true, serverName: .Some("p.example.com") }) }) }
+    assert(policy_trouble(secure) == "")
+    let odd = Policy { egressProxy: .Some(Upstream { address: "p.example.com:1080", tls: .Some(UpstreamTls { enabled: true, caCert: .Some("nothing") }) }) }
+    assert(policy_trouble(odd) == "invalid egressProxy.tls.caCert: no certificate in it")
 }
 
 test "where a machine may go" {

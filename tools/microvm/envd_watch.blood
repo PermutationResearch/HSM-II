@@ -19,8 +19,8 @@ priv struct WatcherMade { watcherId: str }
 @derive(std.Json)
 priv struct Changes { events: Vec<Changed> }
 
-priv fn watch_order(user: str, path: str, recursive: bool) -> Order {
-    Order { words: ["\x01watch", path.clone(), if recursive { "1" } else { "0" }], user: user.clone() }
+priv fn watch_order(user: str, path: str, recursive: bool, network: bool) -> Order {
+    Order { words: ["\x01watch", path.clone(), if recursive { "1" } else { "0" }, if network { "1" } else { "0" }], user: user.clone() }
 }
 
 /// One line of the guest's: nothing for the `{}` that says it is watching.
@@ -51,7 +51,7 @@ priv fn whole_lines(mut held: Vec<u8>) -> Vec<str> {
 /// The watch runs as long as the caller listens: hanging up the line ends it.
 priv fn watch_stream(mut c: Conn, r: Request, id: str, user: str, ask: FileAsk, me: str) needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let path = needed(ask.path)?
-    let cmd = command_in(id, watch_order(user, path, ask.recursive), me)?
+    let cmd = command_in(id, watch_order(user, path, ask.recursive, ask.allowNetworkMounts), me)?
     defer { leave(cmd.line) }
     let _ = send(cmd.line, IN, [])
     let held: Vec<u8> = []
@@ -78,7 +78,12 @@ priv fn watch_stream(mut c: Conn, r: Request, id: str, user: str, ask: FileAsk, 
             }
         }
         if cmd.over {
-            if !started { fail guest_fault(cmd.code, std.text.from_utf8_lossy(errors.view_of())) }
+            if !started {
+                // In the stream, where the client reads why.
+                let no = guest_fault(cmd.code, std.text.from_utf8_lossy(errors.view_of()))
+                let _ = failed_stream(mut c, no.status, no.why)
+                return
+            }
             end_stream(mut c, 503u16, "the watch ended")
             return
         }
@@ -108,7 +113,7 @@ priv fn kept_watcher(id: str, watcher: str) -> Kept needs { Stay } fails { Wrong
 priv fn create_watcher(id: str, user: str, ask: FileAsk, me: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let path = needed(ask.path)?
     let nonce = random_hex(8u64)
-    let o = watch_order(user, path, ask.recursive)
+    let o = watch_order(user, path, ask.recursive, ask.allowNetworkMounts)
     o.detached = true
     o.framed = true
     let line = reach(id, me)?

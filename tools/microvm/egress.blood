@@ -112,12 +112,25 @@ priv fn through(fd: i32, u: Upstream, ip: u32, port: u16) -> bool needs { std.sy
 }
 
 /// A connection the rules allow, or why not.
-priv fn dial(p: Policy, host: str, port: u16) -> (i32, str) needs { std.sys.Net, std.sys.Dns, std.sys.Env, Machine } {
+priv fn dial(dir: str, p: Policy, host: str, port: u16) -> (i32, str) needs { Out } {
     let .Some(ip) = address_of(host) else { return (-1i32, "502 the name $host has no address") }
-    dial_at(p, host, ip, port)
+    dial_at(dir, p, host, ip, port)
 }
 
-priv fn dial_at(p: Policy, host: str, ip: u32, port: u16) -> (i32, str) needs { std.sys.Net, std.sys.Dns, std.sys.Env, Machine } {
+/// A way to an egress proxy that is reached over TLS, through the helper that
+/// speaks it. `serverName` is what its certificate must have, the host of its
+/// address where none is said, and `caCert` stands for the system's authorities.
+priv fn over_tls(dir: str, u: Upstream, tls: UpstreamTls, host: str, via: u32, port: u64) -> Option<i32> needs { Out } {
+    let made: Option<Option<i32>> = try tls_helper(dir, "proxy.sock", ["proxy", dir.clone()])
+    let fd = (made ?? return .None) ?? return .None
+    let name = tls.serverName ?? host.clone()
+    let authorities = match tls.caCert { .Some(pem) => std.enc.base64_str(std.bytes.of_str(pem), .Standard), .None => "-" }
+    let line = "${std.sys.Ipv4Addr.text(std.sys.Ipv4Addr.from_bits(via))} $port $name $authorities\n"
+    if !send_raw(fd, std.bytes.of_str(line)) || take(fd, 1u64) is .None { close_raw(fd); return .None }
+    .Some(fd)
+}
+
+priv fn dial_at(dir: str, p: Policy, host: str, ip: u32, port: u16) -> (i32, str) needs { Out } {
     if !may_go(p, host, ip) { return (-1i32, "403 the network rules do not allow $host") }
     if p.egressProxy is .Some(u) {
         // The proxy itself may be anywhere the operator put it; a team's may not
@@ -125,7 +138,10 @@ priv fn dial_at(p: Policy, host: str, ip: u32, port: u16) -> (i32, str) needs { 
         let at = std.text.split_once(u.address, ":") ?? std.text.Pair { before: u.address.clone(), after: "1080" }
         let .Some(via) = address_of(at.before) else { return (-1i32, "502 the egress proxy has no address") }
         if !current_team().is_empty() && private(via) && !named_for_teams(u.address) { return (-1i32, "403 a team's egress proxy is on the internet") }
-        let .Some(fd) = connect_to(via, (std.num.parse_u64(at.after) ?? 1080u64).to_u16()) else { return (-1i32, "502 the egress proxy does not answer") }
+        let proxy_port = std.num.parse_u64(at.after) ?? 1080u64
+        let secure = match u.tls { .Some(t) => t.enabled, .None => false }
+        let way: Option<i32> = if secure { over_tls(dir, u, u.tls ?? UpstreamTls {}, at.before, via, proxy_port) } else { connect_to(via, proxy_port.to_u16()) }
+        let .Some(fd) = way else { return (-1i32, "502 the egress proxy does not answer") }
         if !through(fd, u.clone(), ip, port) { close_raw(fd); return (-1i32, "502 the egress proxy refused") }
         return (fd, "")
     }
@@ -176,7 +192,7 @@ priv fn begin_way(dir: str, me: str, asked: [u8]) -> Began needs { Out } {
         let t = target_of(first[1], 443u16)
         // Only HTTPS to a host with header rules is opened and looked into.
         let ruled_host = t.port == 443u16 && !rule_name(p, t.host).is_empty()
-        let (fd, why) = if ruled_host { opened(dir, me, p, t.host) } else { dial(p, t.host, t.port) }
+        let (fd, why) = if ruled_host { opened(dir, me, p, t.host) } else { dial(dir, p, t.host, t.port) }
         if fd < 0i32 { return Began { back: refusal(why) } }
         let step = Began { on: fd }
         step.back.push_bytes(std.bytes.of_str("HTTP/1.1 200 Connection Established\r\n\r\n"))
@@ -193,7 +209,7 @@ priv fn begin_way(dir: str, me: str, asked: [u8]) -> Began needs { Out } {
         if body.len() < length { return Began { waiting: true } }
         return Began { back: ruled(p, name, t, first[0], lines, body) }
     }
-    let (fd, why) = dial(p, t.host, t.port)
+    let (fd, why) = dial(dir, p, t.host, t.port)
     if fd < 0i32 { return Began { back: refusal(why) } }
     sent_on(fd, first[0], t.path, lines, body)
 }
@@ -353,7 +369,7 @@ priv fn routed(dir: str, me: str, ip: u32, port: u16, names: std.Map<str, Vec<st
         host = n.clone()
         if port == 443u16 && !rule_name(p, n).is_empty() { return opened(dir, me, p, n) }
     }
-    dial_at(p, host, ip, port)
+    dial_at(dir, p, host, ip, port)
 }
 
 /// Runs beside a machine with network rules until the machine stops.

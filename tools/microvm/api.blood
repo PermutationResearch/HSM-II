@@ -1,7 +1,7 @@
 /// The sandboxes of the E2B API: each is a machine of this program.
 namespace microvm
 
-priv const ENVD_VERSION: str = "0.5.7"
+priv const ENVD_VERSION: str = "0.6.6"
 
 @derive(std.Json)
 priv struct Resume { enabled: std.json.Value = std.json.Value.Null }
