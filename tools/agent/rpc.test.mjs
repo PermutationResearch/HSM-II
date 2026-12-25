@@ -499,6 +499,12 @@ test("goals, handoff, the lease, sign-out and the rest", async (t) => {
 
 test("a goal has omp's token budget, and is paused and resumed", async (t) => {
   const l = await lab(t, [{ say: "a start" }, { say: "more" }, { say: "GOAL REACHED" }]);
+  // By itself a goal goes on only where a person sits, unless the settings say.
+  mkdirSync(l.env.AGENT_CONFIG, { recursive: true });
+  writeFileSync(
+    join(l.env.AGENT_CONFIG, "config.json"),
+    JSON.stringify({ goal: { continuation_modes: ["interactive", "rpc"] } }),
+  );
   const c = rpc(t, l);
   await c.wait((f) => f.type === "ready");
   await c.data("goal", { op: "create", objective: "tidy up", token_budget: 1 });

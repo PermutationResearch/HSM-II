@@ -691,7 +691,9 @@ what there is. A role or a model with `fallback_chains` moves on to its chain
 when a server refuses.
 
 `/v1/pi/stream` and `/v1/pi/models` speak pi-native, omp's own words for a
-talk. A chat on another computer uses them with a provider of this kind:
+talk. A model's thinking levels there are those its provider's list of models
+says; where it says nothing, a maker's model known to think by its name is
+offered all of them. A chat on another computer uses them with a provider of this kind:
 
 ```json
 {
@@ -1097,12 +1099,20 @@ written for omp uses `--mode rpc`, below.
 
 [client/sdk](client/sdk/index.ts) has the names of omp's SDK
 (`createAgentSession`, `session.subscribe` and `prompt`, `SessionManager`,
-`Settings`, `ModelRegistry`), so an example of omp's `sdk.md` runs with only the
-package's name changed. It runs our program as a child, one for each session
-(`AGENT_PROGRAM`, else `agent` from PATH), over `--mode rpc`, whose frames are
-its events. Objects are not shared with that program: tools of your own are
-lent to it, extensions are named by their files, and what would need leave is
-turned down.
+`Settings`, `ModelRegistry`, the `discover…` helpers, `createTools`,
+`BUILTIN_TOOLS`, `buildSystemPrompt`, and the `/sdk` entry), so the examples of
+omp's `sdk.md` run with only the package's name changed. It runs our program as
+a child, one for each session (`AGENT_PROGRAM`, else `agent` from PATH), over
+`--mode rpc`, whose frames are its events. Inline extension factories run in
+your process: events (a `tool_call` can be blocked), tools, commands, and what
+they ask of `pi` and `ctx.ui` go to and fro over a socket.
+
+What needs one process is not there: objects are not shared with the program;
+`pi` and `ctx` answer with promises where omp's answer at once; `signal` does not
+reach your tool; renderers and other functions cannot cross; there is no idle
+maintenance or `wakeSources`; and omp's tool classes, which its manual does not
+name, are not there. Extensions from files are named by path. Without a UI
+context (`setToolUIContext`), what would need leave is turned down.
 
 Beneath them is our own protocol, `agent chat --json` (or `--mode json`). It takes `{"say": "..."}` a line and prints
 events: `text`, `thought`, `tool`, `result`, `note`, `question`, `done`. While it
@@ -1138,13 +1148,14 @@ your login can read it:
 a server can be forked. Codex and omp show their
 answer only when it is finished.
 
-A host of the RPC protocol that carries sound on a WebRTC connection of its own
-can hold a live call: `live_connect` with an `sdpOffer` (and `voice`,
-`instructions`) is answered with the `sdpAnswer`, `live_phase`,
+A host of the RPC protocol holds a live call with `live_start`: the talk `/live`
+has, on this computer's microphone and speakers and by its settings, one at a
+time, and `live_mute` puts silence in place of what is recorded. A host that
+carries sound on a WebRTC connection of its own uses `live_connect` with an
+`sdpOffer` (and `voice`, `instructions`), answered with the `sdpAnswer`; its
+`live_mute` only changes the phase told. Either way `live_phase`,
 `live_transcript` and `live_end` frames follow, and what the voice asks to have
-done runs as a prompt of the session. `live_mute` only changes the phase told,
-since the sound is the host's; `live_start`, on this computer's microphone, is
-not served.
+done runs as a prompt of the session.
 
 ### omp's RPC protocol
 
@@ -1234,7 +1245,9 @@ for updates; not a firewall). `ask` and `run` take them where they have what
 they change.
 
 `agent token PROVIDER` prints the key that would be sent (`--list` only says how
-many, by their ends). `agent render-system` prints what a new chat here sends
+many, by their ends). With the name of an MCP server you have signed in to, it
+prints that token, and `--force-refresh` renews it first, as it does a sign-in
+a broker keeps; the model makers' own sign-ins we do not have. `agent render-system` prints what a new chat here sends
 first, with `--no-project`, `--no-skills`, `--no-rules`, `--tool NAME` or
 `--tool-prompts`. `agent auth export FILE` and `auth import FILE` carry the
 stored keys to another computer. The file holds the keys as they are and only

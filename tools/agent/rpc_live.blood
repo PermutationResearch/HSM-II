@@ -1,29 +1,31 @@
 namespace agent
 
-// omp's live voice sub-protocol for a host that carries the sound on a WebRTC
-// connection of its own (`live_connect`). The call is the one `ctx.startLive`
-// of an extension makes; what it tells goes into `live-events.jsonl` of the
-// chat, which we turn into omp's frames. What the voice asks to have done is
-// run here as a prompt of the host's session. `live_start`, which would use
-// this computer's microphone and speakers, is not served.
+// omp's live voice sub-protocol. `live_start` is the talk `/live` of the chat
+// has, on this computer's microphone and speakers and by its settings;
+// `live_connect` is for a host that carries the sound on a WebRTC connection of
+// its own, as `ctx.startLive` of an extension does. What a call tells goes into
+// `live-events.jsonl` of the chat, which we turn into omp's frames. What the
+// voice asks to have done is run here as a prompt of the host's session.
 
 priv fn Rpc.live_events(r: Rpc) -> str needs { std.sys.Env } { std.path.join(desk_of(r.chat), "live-events.jsonl") }
 
 pub fn Rpc.live_command(mut r: Rpc, id: str, kind: str, v: std.json.Value) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
     match kind {
-        "live_connect" => {
+        "live_connect" | "live_start" => {
+            let mic = kind == "live_start"
             if r.live != 0 { r.wrong(id, kind, "a live session is active already")?; return }
             let offer = text_at(v, "sdpOffer")
-            if offer.is_empty() { r.wrong(id, kind, "there is no sdpOffer")?; return }
+            if !mic && offer.is_empty() { r.wrong(id, kind, "there is no sdpOffer")?; return }
             let _ = try std.sys.Fs.remove(r.live_events())
             r.lives += 1
             r.live = r.lives
+            r.live_mic = mic
             r.live_ticket = id.clone()
             r.live_voice = text_at(v, "voice")
             r.live_seen = 0
             r.live_muted = false
             r.line("{\"type\":\"live_phase\",\"phase\":\"connecting\"}")?
-            let m = "{\"id\":${r.live},\"sdpOffer\":${std.json.encode(offer)},\"voice\":${std.json.encode(r.live_voice)},\"instructions\":${std.json.encode(text_at(v, "instructions"))}}"
+            let m = if mic { "{\"id\":${r.live},\"mic\":true}" } else { "{\"id\":${r.live},\"sdpOffer\":${std.json.encode(offer)},\"voice\":${std.json.encode(r.live_voice)},\"instructions\":${std.json.encode(text_at(v, "instructions"))}}" }
             live_start(desk_of(r.chat), r.chat.clone(), r.me.clone(), std.json.Value.parse(m) ?? std.json.Value.Null)
         },
         "live_stop" => {
@@ -33,10 +35,16 @@ pub fn Rpc.live_command(mut r: Rpc, id: str, kind: str, v: std.json.Value) needs
         "live_mute" => {
             if r.live == 0 { r.wrong(id, kind, "no live session is active")?; return }
             r.live_muted = dig(v, ["muted"]).as_bool() ?? !r.live_muted
+            // What this computer records is held back by the talk itself; a
+            // host that carries the sound holds back its own.
+            if r.live_mic {
+                let at = std.path.join(desk_of(r.chat), "live-mute")
+                if r.live_muted { std.sys.Fs.write_atomic(at, "")? } else { let _ = try std.sys.Fs.remove(at) }
+            }
             r.line("{\"type\":\"live_phase\",\"phase\":\"${if r.live_muted { "muted" } else { "listening" }}\"}")?
             r.done(id, kind, "{\"muted\":${r.live_muted}}")?
         },
-        _ => r.wrong(id, kind, "this computer's microphone is not served over RPC; use live_connect with a WebRTC offer")?,
+        _ => r.wrong(id, kind, "no such live command")?,
     }
 }
 
@@ -54,6 +62,11 @@ pub fn Rpc.live_look(mut r: Rpc) needs { Machine, std.sys.Stdio } fails { std.sy
             r.live_ticket = ""
         }
         let phase = text_at(v, "phase")
+        // A talk on this computer has begun when it listens.
+        if r.live_mic && phase == "listening" && !r.live_ticket.is_empty() {
+            r.done(r.live_ticket, "live_start", "")?
+            r.live_ticket = ""
+        }
         if !phase.is_empty() && !r.live_muted { r.line("{\"type\":\"live_phase\",\"phase\":${quote(phase)}}")? }
         if v.get_view("transcript") is .Some(t) {
             r.live_turn += 1
@@ -61,7 +74,7 @@ pub fn Rpc.live_look(mut r: Rpc) needs { Machine, std.sys.Stdio } fails { std.sy
         }
         if v.get_view("end") is .Some(_) {
             let why = text_at(v, "end")
-            if !r.live_ticket.is_empty() { r.wrong(r.live_ticket, "live_connect", if why.is_empty() { "the session ended" } else { why })? }
+            if !r.live_ticket.is_empty() { r.wrong(r.live_ticket, if r.live_mic { "live_start" } else { "live_connect" }, if why.is_empty() { "the session ended" } else { why })? }
             r.line("{\"type\":\"live_end\"${if why.is_empty() { "" } else { ",\"error\":${quote(why)}" }}}")?
             r.live_ticket = ""
             r.live = 0

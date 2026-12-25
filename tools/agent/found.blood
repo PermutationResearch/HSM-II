@@ -1,0 +1,20 @@
+namespace agent
+
+// What omp's SDK calls discovery: what a chat of this folder has found to go
+// by, for a host of the RPC protocol (`get_discovery`).
+
+priv fn file_listed(path: str) -> str needs { std.sys.Fs } {
+    "{\"path\":${std.json.encode(path)},\"content\":${std.json.encode(file_text(path) ?? "")}}"
+}
+
+pub fn Talk.found_json(t: Talk) -> str needs { Machine } fails { Failed } {
+    let k = knows_of(t.kept.root)
+    let files = [file_listed(f) for f in k.guided().1]
+    let skills = ["{\"name\":${std.json.encode(s.name)},\"description\":${std.json.encode(s.about)},\"filePath\":${std.json.encode(s.path)}}" for s in t.skills]
+    let prompts = ["{\"name\":${std.json.encode(s.name)},\"description\":${std.json.encode(s.about)},\"content\":${std.json.encode(s.body())}}" for s in k.sayings()]
+    let loaded = [x.encode() for x in ext_named(t.mind.desk, "loaded")]
+    let failed = [x.encode() for x in ext_named(t.mind.desk, "failed")]
+    let servers = names_in(dig(std.json.Value.parse(usual_servers(t.kept.root)?) ?? std.json.Value.Null, ["mcpServers"]))
+    let system = manners(t.set, k.clone(), "", t.skills, t.kept.model)
+    "{\"systemPrompt\":${std.json.encode(system)},\"contextFiles\":[${std.text.join(files, ",")}],\"skills\":[${std.text.join(skills, ",")}],\"prompts\":[${std.text.join(prompts, ",")}],\"extensions\":[${std.text.join(loaded, ",")}],\"failed\":[${std.text.join(failed, ",")}],\"mcpServers\":${json_list(servers)}}"
+}
