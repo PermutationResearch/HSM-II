@@ -140,7 +140,7 @@ pub fn Shop.tool_learn(s: Shop, input: str) -> str needs { Machine } fails { Fai
 
 /// The arguments of `wait`, which has none; `wait.idleTimeout` says how long it
 /// may block.
-priv fn Shop.tool_wait_limit(s: Shop, desk: str) -> u64 needs { Machine } {
+pub fn Shop.tool_wait_limit(s: Shop, desk: str) -> u64 needs { Machine } {
     let set = std.text.trim(knob_word(s.root, "wait", "idleTimeout", "ladder"))
     if set == "none" { return 86_400_000 }
     if set != "ladder" {
@@ -155,6 +155,9 @@ priv fn Shop.tool_wait_limit(s: Shop, desk: str) -> u64 needs { Machine } {
 }
 
 /// `wait`: blocks until a job or a helper of this chat ends, or a message comes.
+/// The batch a helper with `wake: all` is in, or "".
+priv fn Shop.wake_group(s: Shop, name: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(std.path.join(s.desk(), "crew/$name/group")) ?? "" }
+
 pub fn Shop.tool_wait(s: Shop) -> str needs { Machine } fails { Failed } {
     let own = s.jobs_folder()
     let jobs: Vec<(str, str)> = [(k.name.clone(), k.base.clone()) for k in known_jobs(s.root) if k.base.starts_with("$own/") && !(std.sys.Fs.exists("${k.base}.heard") ?? false)]
@@ -164,6 +167,8 @@ pub fn Shop.tool_wait(s: Shop) -> str needs { Machine } fails { Failed } {
     let desk = s.desk()
     let until = std.sys.Clock.wall().ns + s.tool_wait_limit(desk).to_i64() * 1_000_000
     let mark = std.path.join(desk, "waited_idle")
+    let counted: std.Map<str, u64> = std.Map.new()
+    let since: std.Map<str, i64> = std.Map.new()
     while true {
         for j in jobs {
             if !job_goes(j.1) {
@@ -172,10 +177,27 @@ pub fn Shop.tool_wait(s: Shop) -> str needs { Machine } fails { Failed } {
             }
         }
         for x in helpers {
-            if !s.crew_working(x) {
+            if s.crew_working(x) { continue }
+            let group = s.wake_group(x)
+            if group.is_empty() {
                 let _ = try std.sys.Fs.remove(mark)
                 return s.crew("{\"action\":\"wait\",\"name\":${std.json.encode(x)},\"seconds\":1}")?
             }
+            // `wake: all`: those that have ended are held a while for the others,
+            // a quarter of the time they ran, and each one that ends starts it again.
+            let ended: Vec<str> = []
+            let working = false
+            for y in helpers {
+                if s.wake_group(y) != group { continue }
+                if s.crew_working(y) { working = true } else { ended.push(y.clone()) }
+            }
+            let now = std.sys.Clock.wall().ns
+            if ended.len() != (counted.get_cloned(group) ?? 0u64) { let _ = counted.insert(group.clone(), ended.len()); let _ = since.insert(group.clone(), now) }
+            let ran = now - (std.num.parse_i64(group) ?? now)
+            let held = std.num.clamp(ran / 4, 5_000_000_000, 60_000_000_000)
+            if working && now - (since.get_cloned(group) ?? now) < held { continue }
+            let _ = try std.sys.Fs.remove(mark)
+            return s.crew_wait(ended, 1)?
         }
         if has_post(desk) || Person.waiting() { return "Wait interrupted by message." }
         if Halt.asked() || std.sys.Clock.wall().ns >= until { break }

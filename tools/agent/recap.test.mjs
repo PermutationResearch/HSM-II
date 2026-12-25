@@ -3,12 +3,14 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { lab } from "./chat-bench.mjs";
 
 const PROMPT = "› ";
+
+const chatOf = (r) => readdirSync(r.state).find((n) => n.startsWith("chat-"));
 
 async function waited(t, config, expected) {
   const l = await lab(t, [{ say: "one" }, { say: "the tests pass; next, the docs" }]);
@@ -27,9 +29,15 @@ test("after recap.idleSeconds a chat says where it stands, once", async (t) => {
   ]);
   assert.equal(r.asked.length, 2);
   assert.match(r.asked[1].body.messages.at(-1).content, /where this work stands/);
-  // Kept for `archive.recaps()`.
-  const [chat] = readdirSync(r.state).filter((n) => n.startsWith("chat-"));
-  assert.match(readFileSync(join(r.state, chat, "recaps.txt"), "utf8"), /the tests pass/);
+  assert.ok(!existsSync(join(r.state, chatOf(r), "recaps.txt")), "kept without archive.enabled");
+});
+
+test("with archive.enabled a recap is kept for its owner alone", async (t) => {
+  const settings = { recap: { enabled: true, idleSeconds: 1 }, archive: { enabled: true } };
+  const r = await waited(t, settings, ["recap: the tests pass", "\x04", 2]);
+  const file = join(r.state, chatOf(r), "recaps.txt");
+  assert.match(readFileSync(file, "utf8"), /the tests pass/);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
 });
 
 test("without it nothing more is asked", async (t) => {

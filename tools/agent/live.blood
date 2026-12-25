@@ -60,6 +60,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     me.others = [x.clone() for x in chain if kept_home(s.root, "", me.model, x) == x]
     let sampling = me.start_sampling(s.root)?
     defer me.start_sampling_end(move sampling)
+    if sampling.on() { v.stall_file = std.path.join(std.path.join(desk_of(""), "perf"), "longest-stall-ms") }
     let pruned_from: u64 = 0
     s.drop_launched()
     if s.may_launch_early() { me.early = .Some(s.clone()) }
@@ -276,7 +277,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         let named: Vec<str> = []
         let answers: Vec<str> = []
         let pictures: Vec<str> = []
-        let warming = me.start_warm_run(s.root)?
+        let warming = me.start_warm_run(s.root, messages[0..messages.len()], tools)?
         defer me.start_warm_end(move warming)
         // `chat.interrupt_mode: immediate`: a message typed meanwhile leaves
         // the calls that have not begun.
@@ -367,6 +368,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         for x in more { messages.push(x.clone()) }
         turning.turn(m, asked, more[answered..more.len()], mut messages)?
         if Halt.asked() || !Addons.noted("abort").is_empty() { fail Failed { why: "stopped" } }
+        if me.start_bridge_take(mut messages, mut v)? { turning.mark = 0; advice.seen = messages.len() }
         if me.how.room.prune_saves(mut messages) { me.save_talk(messages)? }
         if advice.between(me, s.root, messages, mut v)? is .Some(note) {
             let more = "{\"role\":\"user\",\"content\":${std.json.encode(note)}}"
@@ -403,6 +405,7 @@ priv fn next_by(mut child: std.sys.IoChild, mut got: std.bytes.Bytes, mut v: Vie
         if Halt.asked() { return .None }
         if by > 0 && got.len() == 0 && std.sys.Clock.wall().ns > by { fail Failed { why: "the model server: timed out waiting for the first event" } }
         Person.attend()
+        v.start_beat()
         v.tick()?
         v.scrolls()?
         let n = try child.read_stdout_within(mut got, 80_000_000)
@@ -538,6 +541,7 @@ priv fn Mind.stream_seeing(m: Mind, messages: [str], tools: str, walk: bool, loo
 
 priv fn Mind.stream_once(m: Mind, c: Choice, body: str, key: str, look: Option<Shop>, mut v: View) -> Answer needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     if start_over_socket(c) && m.start_socket_once(c, body, key, look.clone(), mut v)? is .Some(a) { return a }
+    v.beat_at = 0
     let data = std.path.join(m.desk, "request.json")
     try { std.sys.Fs.write_atomic(data, body)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $data: ${kind.message()}" } }
     let cmd = std.sys.command("/usr/bin/curl")

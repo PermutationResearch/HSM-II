@@ -90,6 +90,22 @@ priv fn meet(set: Settings, desk: str, url: str, model: str, key: str, port: str
     Peered { answer: got.0.clone(), call: got.1.clone() }
 }
 
+/// Has the page send silence in place of the microphone, or the sound again.
+pub fn live_peer_mute(desk: str, muted: bool) needs { Machine } fails { Failed } {
+    let lines = std.text.lines(file_text(std.path.join(desk, "live-browser/DevToolsActivePort")) ?? "")
+    if lines.len() < 2 { fail Failed { why: "the browser of the call is gone" } }
+    let c = cdp_open("ws://127.0.0.1:${lines[0]}${lines[1]}")?
+    let tabs = dig(c.ask("Target.getTargets", "{}")?, ["targetInfos"])
+    for x in parts_of(tabs) {
+        if !text_at(x, "url").ends_with("/peer.html") { continue }
+        c.attach(text_at(x, "targetId"))?
+        let _ = page_says(mut c, "window.pc.getSenders().forEach((s) => s.track && (s.track.enabled = ${!muted})) ?? 'set'")?
+        c.close()
+        return
+    }
+    fail Failed { why: "the page of the call is gone" }
+}
+
 /// The string an expression of the page comes to.
 priv fn page_says(mut c: Cdp, expression: str) -> str needs { Machine } fails { Failed } {
     let r = c.ask("Runtime.evaluate", "{\"expression\":${std.json.encode(expression)},\"awaitPromise\":true,\"returnByValue\":true}", 15)?

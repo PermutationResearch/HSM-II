@@ -150,8 +150,9 @@ priv fn Shop.searxng(s: Shop, a: WebAsk, mut f: WebReply) needs { Machine } fail
 }
 
 priv fn Shop.perplexity(s: Shop, a: WebAsk, key: str, mut f: WebReply) needs { Machine } fails { Failed } {
-    let model = env_key(["PI_PERPLEXITY_API_MODEL"])
-    let model = if model.is_empty() { "sonar-pro" } else { model }
+    let model = start_search_model("perplexity")?.1
+    if model.is_empty() { model = env_key(["PI_PERPLEXITY_API_MODEL"]) }
+    if model.is_empty() { model = "sonar-pro" }
     let responses = env_key(["PI_PERPLEXITY_RESPONSES"]) == "1"
     let (base, near) = a.at("perplexity", "https://api.perplexity.ai")
     let url = if responses { "$base/v1/responses" } else { "$base/chat/completions" }
@@ -172,7 +173,8 @@ priv fn Shop.perplexity(s: Shop, a: WebAsk, key: str, mut f: WebReply) needs { M
 
 priv fn Shop.claude_search(s: Shop, a: WebAsk, key: str, mut f: WebReply) needs { Machine } fails { Failed } {
     let (base, near) = a.at("anthropic", "https://api.anthropic.com/v1")
-    let model = a.set.word("", "web", "model", "claude-haiku-5-5")
+    let model = start_search_model("anthropic")?.1
+    if model.is_empty() { model = a.set.word("", "web", "model", "claude-haiku-5-5") }
     let body = "{\"model\":${std.json.encode(model)},\"messages\":[{\"role\":\"user\",\"content\":${std.json.encode(a.query)}}],\"tools\":[{\"type\":\"web_search_20250305\",\"name\":\"web_search\",\"max_uses\":3}]${tool_web_sampling(a.tune, "max_tokens", 4096)}}"
     let (_, text) = s.fetch("$base/messages", "$AS_JSON${head("x-api-key", key)?}header = \"anthropic-version: 2023-06-01\"\n", body, near, a.seconds)?
     let v = std.json.Value.parse(text) ?? std.json.Value.Null
@@ -372,7 +374,8 @@ pub fn search_cli(query: str, limit: u64, provider: str, dir: str, compact: bool
     defer { let _ = try std.sys.Fs.remove_tree(folder) }
     let s = Shop { root: std.sys.Fs.resolve(dir)?, scratch: std.sys.Fs.resolve(folder)?, network: .None, log: std.path.join(folder, "log"), looking: true, web: true }
     if !one_of(["", "day", "week", "month", "year"], recency) { fail Failed { why: "--recency is day, week, month or year" } }
-    let found = s.search_with(query, limit, provider, WebTune { recency: recency.clone() })?
+    let (who, _) = start_search_model(provider)?
+    let found = s.search_with(query, limit, who, WebTune { recency: recency.clone() })?
     for line in std.text.lines(found) {
         // What a page says of itself is the indented line without an address.
         if compact && line.starts_with("   ") && !line.starts_with("   http") { continue }

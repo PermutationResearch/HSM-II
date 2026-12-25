@@ -41,7 +41,11 @@ pub fn Shop.make_speech(s: Shop, input: str) -> str needs { Machine } fails { Fa
     if s.looking { fail Failed { why: "this is plan mode: nothing may be changed" } }
     let base = std.path.join(s.scratch, ".speech-${std.sys.Clock.wall().ns}")
     try { std.sys.Fs.write_atomic("$base.txt", a.text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
-    let ran = s.converter(speaker("$base.txt", "$base.m4a", a.voice), 300)?
+    // `tts.localVoice` and `tts.localSpeed`, as `agent say`.
+    let set = settings(s.root, "")?
+    let voice: str = if a.voice.is_empty() { set.word("", "tts", "localVoice", "") } else { a.voice.clone() }
+    let rate = "${(175.0 * spoken_pace(set.number(-1.0, "tts", "localSpeed", 1.0))).to_u64()}"
+    let ran = s.converter(speaker("$base.txt", "$base.m4a", voice, rate), 300)?
     if ran.code != 0 { fail Failed { why: "cannot read it aloud: ${clip(std.text.trim(ran.text), 400)}" } }
     let put = s.run(["/bin/bash", "-c", "mkdir -p -- \"$$(dirname -- \"$$2\")\" && cat < \"$$1\" > \"$$2\"", "put", "$base.m4a", a.path.clone()], 60)?
     for f in ["$base.txt", "$base.m4a"] { let _ = try std.sys.Fs.remove(f) }

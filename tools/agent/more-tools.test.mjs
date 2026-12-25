@@ -306,6 +306,12 @@ test("signing in to an MCP server, and a token that runs out", async (t) => {
   assert.match(after.out, /locked__add/);
   assert.equal(far.seen.tokens[1].grant_type, "refresh_token");
   assert.equal(far.seen.calls.at(-1).headers.authorization, "Bearer t2");
+  // omp's `token --force-refresh`, for the sign-ins we have that are renewed.
+  const forced = await run("token", "locked", "--force-refresh");
+  assert.equal(forced.code, 0, forced.out);
+  assert.equal(forced.out.trim(), "t3");
+  assert.equal(far.seen.tokens[2].grant_type, "refresh_token");
+  assert.match((await run("token", "nobody")).out, /there is no provider nobody/u);
 });
 
 test("on Linux a sign-in is kept in a file only its owner reads", async (t) => {

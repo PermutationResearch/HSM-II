@@ -15,6 +15,10 @@ pub struct View {
     pub working: Working = Working {}
     pub gallery: Gallery = Gallery {}
     pub drawn_pictures: u64 = 0
+    /// `dev.perfSampling`: where the longest stall of the keyboard is kept.
+    pub stall_file: str = ""
+    pub beat_at: i64 = 0
+    pub stalled: i64 = 0
     /// Part of an answer is on the screen.
     priv spoke: bool = false
     /// The last row is the one that says what is going on.
@@ -365,7 +369,7 @@ priv struct Reaction { emoji: str = "" }
 
 /// The part of a call a person wants to see.
 @derive(std.Json)
-priv struct Seen { command: str = "", path: str = "", query: str = "", pattern: str = "", summary: str = "", old: str = "", new: str = "", content: str = "" }
+struct Seen { command: str = "", path: str = "", query: str = "", pattern: str = "", summary: str = "", old: str = "", new: str = "", content: str = "" }
 
 pub fn View.call(mut v: View, name: str, input: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
     v.tells(Fed { kind: "tool", text: input.clone(), tool: name.clone() })

@@ -147,7 +147,7 @@ pub fn Talk.label(t: Talk, rest: str) needs { Machine } fails { Failed } {
 priv const TREE_SHOWS: [str; 4] = ["all", "you", "labels", "branches"]
 /// The keys of the tree beside those of every list: labels, the filters of
 /// `app.tree.*` and Alt-Up and Alt-Down.
-priv const TREE_KEYS: str = "+L\u{f}\u{1b}[111;6u\u{1b}d\u{1b}t\u{1b}u\u{1b}l\u{1b}a\u{1b}b\u{1b}[1;3A\u{1b}[1;3B@prevBranch@nextBranch"
+priv const TREE_KEYS: str = "+L\u{f}\u{1b}[111;6u\u{1b}d\u{1b}t\u{1b}u\u{1b}l\u{1b}a\u{1b}b\u{1b}[1;3A\u{1b}[1;3B@prevBranch@nextBranch\u{1b}[13;2u\u{1b}[27;2;13~"
 
 /// `/tree [all|you|labels|branches]`: every place of this chat and of those it
 /// shares a beginning with; `/tree N [sum [ABOUT]]` goes to one.
@@ -225,6 +225,8 @@ pub fn Talk.tree(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, st
                 put_label(l, Person.ask(Ask { kind: "ask", text: "A label for it; none takes it away" }) ?? continue)?
                 continue
             }
+            // Shift+Enter takes a summary along without asking.
+            if got.key == "\u{1b}[13;2u" || got.key == "\u{1b}[27;2;13~" { sum = .Some("") }
             to = .Some(l)
             break
         }
@@ -235,7 +237,7 @@ pub fn Talk.tree(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, st
     if ends && alike(own, exchanges(t.name)) == own.len() && exchanges(t.name).len() == own.len() { fail Failed { why: "you are there" } }
     // What is left behind: only what the other place does not have.
     let left = exchanges(t.name).len() > std.num.min(alike(own, exchanges(t.name)), if l.yours { l.n - 1 } else { l.n })
-    if v.screen && left && t.set.on_or("branch_summary", "enabled", true) {
+    if v.screen && left && sum is .None && t.set.on_or("branch_summary", "enabled", true) {
         let how = choose_one("And what you leave ·", ["Take nothing along", "Take a summary along", "Take a summary along, about ..."], "", 0) ?? return Way {}
         if how.at == 1 { sum = .Some("") }
         if how.at == 2 { sum = .Some(Person.ask(Ask { kind: "ask", text: "What should it be about?" }) ?? return Way {}) }

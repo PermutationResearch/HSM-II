@@ -504,6 +504,7 @@ fn Rpc.command(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } f
             other => r.wrong(id, kind, "a goal is created, read, paused, resumed or dropped, not ${other}")?,
         },
         "set_ask_dialog" => r.done(id, kind, "{\"enabled\":${dig(v, ["enabled"]).as_bool() ?? false}}")?,
+        "get_discovery" => r.tell("\"get\":\"found\"", "found", kind, id),
         "get_available_commands" => if r.busy { r.done(id, kind, "{\"commands\":[]}")? } else { r.tell("\"get\":\"commands\"", "commands", kind, id) },
         "get_entries" => r.read(id, kind, text_at(v, "since"))?,
         "get_messages_page" => {
