@@ -515,7 +515,9 @@ microvm serve --cluster-listen 10.0.0.4:7100 --cluster-secret-file secret --role
   address must be one the others reach, at the IP it advertises.
 - `--cluster-advertise` takes several addresses. The one that a member was last
   heard from is used; while there is none, they are tried in turn. Every member
-  tells every other that it lives, which is meant for tens of hosts.
+  tells every other that it lives, and whom it has itself heard in the last
+  second, so that one broken link does not make a member dead. This is meant for
+  tens of hosts.
 - Drivers keep a key-value store with Raft: a leader, a log on disk, a write
   acknowledged once a majority has it. Without a majority it refuses reads and
   writes. A value has at most 16 KiB, and a listing must fit a datagram, about a
@@ -566,6 +568,13 @@ microvm serve --cluster-listen 10.0.0.4:7100 --cluster-secret-file secret --role
   the list, and `microvm list --everywhere` (the sandboxes of every server, as
   the server on this computer tells them, at `MICROVM_API_URL`) on its error
   output.
+- vibemon's published node API is at `/node/v1` under its own paths and shapes
+  (its `ARCHITECTURE.md` 8.5), so that a driver written for it can work with
+  these nodes. It takes the cluster secret as a bearer token, which then crosses
+  the network as it is. Gossip and Raft here are our own: vibemon's servers and
+  these cannot be in one cluster. No GPUs, no zstd, and the digests of a
+  manifest write offsets and sizes as eight bytes, low first, which was not
+  checked against a vibemon program.
 - A node has no list of teams and no keys. A member that checked a caller's key
   says for which team it asks, under its proof; a node asked directly with a
   key passes the request to a member that has them.

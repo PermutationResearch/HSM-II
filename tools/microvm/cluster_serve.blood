@@ -698,6 +698,9 @@ pub fn cluster_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>, envd: st
         fail Wrong { status: 503u16, why: "no server that knows the keys is heard from" }
     }
     if seg.len() >= 2 && seg[0] == "node" && seg[1] == "v1" {
+        let rest: Vec<str> = []
+        for i in 2..seg.len() { rest.push(seg[i].clone()) }
+        if node_route_of(r.method, rest) is .Some(route) { return .Some(node_published(s, mut c, r, route, rest)?) }
         if !from_peer(s, r)? { fail Wrong { status: 401u16, why: "this is for members of the cluster" } }
         return .Some(node_api(s, mut c, r, seg)?)
     }

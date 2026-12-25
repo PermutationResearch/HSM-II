@@ -338,6 +338,12 @@ priv fn upload_path(hash: str) -> str needs { std.sys.Env } { std.path.join(std.
 priv fn take_upload(s: Server, mut c: Conn, token: str, hash: str, until: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let late = (std.num.parse_i64(until) ?? 0i64) < std.sys.Clock.wall().ns / 1_000_000_000i64
     if late || !same(token, upload_token(s, hash, until)) { fail Wrong { status: 403u16, why: "invalid or expired upload signature" } }
+    store_upload(mut c, hash)?
+    empty_reply(200u16)
+}
+
+/// Keeps the request's body as the files that `hash` names.
+priv fn store_upload(mut c: Conn, hash: str) needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     if !good_hash(hash) { fail wrong("Invalid files hash") }
     let dir = std.path.join(home(), "uploads")
     if !there(dir) { std.sys.Fs.make_dir_all(home())?; std.sys.Fs.create_dir_mode(dir, 448)? }
@@ -354,7 +360,6 @@ priv fn take_upload(s: Server, mut c: Conn, token: str, hash: str, until: str) -
     if !fine { std.sys.Fs.remove(part)?; fail wrong("the upload broke off or is too large") }
     if !archive(part) { std.sys.Fs.remove(part)?; fail wrong("upload must be a tar or gzip-compressed tar archive") }
     std.sys.Fs.rename(part, upload_path(hash))?
-    empty_reply(200u16)
 }
 
 /// A value as a recipe takes it literally, or with `$NAME` filled in.
@@ -562,6 +567,13 @@ priv fn begin_build(s: Server, mut c: Conn, name: str, id: str) -> Reply needs {
         enter(here)
         if going >= s.max_builds { fail Wrong { status: 429u16, why: "this server runs ${s.max_builds} builds at once" } }
     }
+    run_build(s, ask, name, id)?
+    empty_reply(202u16)
+}
+
+/// Writes the recipe of a build that was announced, and starts it.
+priv fn run_build(s: Server, ask: Start, name: str, id: str) needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let b = built(id)?
     let dir = std.path.join(std.path.join(home(), "builds"), id)
     let context = std.path.join(dir, "context")
     if !there(context) { std.sys.Fs.create_dir_mode(context, 448)? }
@@ -578,7 +590,6 @@ priv fn begin_build(s: Server, mut c: Conn, name: str, id: str) -> Reply needs {
     b.status = "building"
     note_build(b)?
     start_build(id, s.me)?
-    empty_reply(202u16)
 }
 
 priv fn build_under(name: str, id: str) -> Built needs { Stay } fails { Wrong } {

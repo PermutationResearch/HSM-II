@@ -625,11 +625,12 @@ static int take(const char *to, const char *name, const char *owner, int content
 }
 
 // Joins the channel to a port of the guest.
-static int join_port(int port) {
+static int join_port(int port, int tell) {
   static char piece[65536];
   byte to[16] = {2, 0, port >> 8, port, 127, 0, 0, 1};
   int s = socket(2, 1 | CLOEXEC, 0);
   if (connect(s, to, 16)) { say(2, "microvm: nothing listens on that port\n"); return 1; }
+  if (tell) say(2, "microvm: joined\n");
   struct { int fd; short events, revents; } w[2] = {{0, IN, 0}, {s, IN, 0}};
   while (w[1].fd >= 0) {
     if (poll(w, 2, -1) <= 0) continue;
@@ -1798,7 +1799,7 @@ static int ourselves(char **w) {
   if (!strcmp(w[0], "\1unpack") && w[1]) return unpack(w[1]);
   if (!strcmp(w[0], "\1folder") && w[1]) { folders_to(w[1]); return !is_folder(w[1]); }
   if (!strcmp(w[0], "\1sync")) { sync(); return 0; }
-  if (!strcmp(w[0], "\1join") && w[1]) return join_port(atoi(w[1]));
+  if (!strcmp(w[0], "\1join") && w[1]) return join_port(atoi(w[1]), w[2] != 0);
   if (!strcmp(w[0], "\1egress")) return egress();
   if (!strcmp(w[0], "\1volume") && w[1] && w[2] && w[3]) return given_volume(w[1], w[2], atoi(w[3]));
   if (!strcmp(w[0], "\1mount") && w[1] && w[2] && w[3]) return mounted_bucket(w[1], atoi(w[2]), atoi(w[3]));

@@ -170,6 +170,9 @@ priv struct Other {
     seq: u64 = 0u64
     /// When another member first told of it.
     told: u64 = 0u64
+    /// When another member last said that it hears it: one broken link does
+    /// not make a member dead.
+    vouched: u64 = 0u64
     /// It said that it was stopping.
     left: bool = false
     // What the leader knows of its log.
@@ -284,7 +287,7 @@ priv fn send_member(mut c: Core, to: str, move m: Msg) needs { std.sys.Net, std.
 
 priv fn state_of(p: Other, now: u64, members: u64) -> str {
     if p.left { return "left" }
-    let quiet = now - std.num.min(now, p.heard)
+    let quiet = now - std.num.min(now, std.num.max(p.heard, p.vouched))
     if quiet < SUSPECT_MS { "alive" } else if quiet < SUSPECT_MS + SUSPICION_MS * "$members".len() { "suspect" } else { "dead" }
 }
 
@@ -318,7 +321,7 @@ priv fn beat(mut c: Core) needs { std.sys.Net, std.sys.Clock } {
     let now = now_ms()
     let known: Vec<Member> = []
     // One that is gone is not passed on, or it would never be forgotten.
-    for m in members_of(c, now) { if m.state == "alive" || m.state == "suspect" { known.push(Member { id: m.id.clone(), addrs: m.addrs.clone(), role: m.role.clone() }) } }
+    for m in members_of(c, now) { if m.state == "alive" || m.state == "suspect" { known.push(Member { id: m.id.clone(), addrs: m.addrs.clone(), role: m.role.clone(), quiet_s: m.quiet_s }) } }
     let heard_from: std.Map<str, bool> = std.Map.new()
     let ids: Vec<str> = []
     for k in c.peers.keys_view() { ids.push(k.clone()) }
@@ -727,8 +730,12 @@ priv fn met(mut c: Core, m: Msg) needs { std.sys.Clock } {
     p.left = false
     c.peers.insert(m.from.clone(), p)
     for k in m.known {
-        if k.id == c.me.id || k.id.is_empty() || c.peers.contains(k.id) { continue }
-        c.peers.insert(k.id.clone(), Other { info: k.clone(), told: now })
+        if k.id == c.me.id || k.id.is_empty() { continue }
+        // Only what the sender has heard itself, within the last second, is
+        // passed on as heard, so that word of a member that is gone runs out.
+        let other = c.peers.get_cloned(k.id) ?? Other { info: k.clone(), told: now }
+        if k.quiet_s == 0u64 { other.vouched = now }
+        c.peers.insert(k.id.clone(), other)
     }
 }
 
@@ -1187,7 +1194,7 @@ priv fn forget_gone(mut c: Core, after_ms: u64) needs { std.sys.Clock } {
     for k in c.peers.keys_view() {
         let p = c.peers.get_cloned(k) ?? continue
         // One that was only told of counts from when it was.
-        let last = std.num.max(p.heard, p.told)
+        let last = std.num.max(std.num.max(p.heard, p.vouched), p.told)
         if last > 0u64 && now - std.num.min(now, last) > after_ms && !voters.contains(k) { gone.push(k.clone()) }
     }
     for id in gone { let _ = c.peers.remove(id) }
