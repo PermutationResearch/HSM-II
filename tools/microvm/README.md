@@ -410,6 +410,9 @@ operator's own builds, webhooks and proxies are not held.
 
 Deleting a template also removes its builds. Kept steps of builds, and files sent
 for `COPY`, are thrown away after 7 days (`MICROVM_STEP_DAYS`), and all at once by `microvm images --prune`.
+No more than 48 steps are kept, and no more than `MICROVM_STEP_CACHE_MB` of the
+disk, by default a tenth of it; those used last stay. A step's disk is a clone of
+the one before and is counted whole, so what is really taken is less.
 
 `microvm serve` takes `--listen`, `--port` and `--domain`, or `MICROVM_LISTEN`,
 `MICROVM_PORT` and `MICROVM_DOMAIN`; `MICROVM_ADMIN_TOKEN` gives the operator's

@@ -276,7 +276,28 @@ pub fn kept_for() -> i64 needs { std.sys.Env } {
 /// The most steps of builds that are kept, as vibemon keeps them.
 priv const MOST_STEPS: u64 = 48u64
 
-priv struct StepKept { at: i64, path: str }
+priv struct StepKept { at: i64, path: str, bytes: u64 }
+
+/// What a file takes of the disk. A clone is counted whole, though it shares what
+/// it has not changed with what it was made from, so the sum is at most too high.
+priv fn taken(path: str) -> u64 needs { std.os.Libc } {
+    let st = std.sys.CStat { words: [0i64; 18] }
+    if std.os.lstat_code(path, mut st) != 0i32 { 0u64 } else { std.sys.stat_blocks(st).to_u64() * 512u64 }
+}
+
+/// How much the kept steps may take: MICROVM_STEP_CACHE_MB, or else a tenth of
+/// the disk they are on, as in vibemon.
+priv fn most_step_bytes() -> u64 needs { Stay } fails { std.sys.IoError } {
+    let said = std.num.parse_u64(env_of("STEP_CACHE_MB") ?? "") ?? 0u64
+    if said > 0u64 { return said * 1_048_576u64 }
+    let cmd = std.sys.command("/bin/df")
+    for a in ["-Pk", main_home()] { std.sys.arg(mut cmd, a) }
+    let ran = with_input(cmd, "")?
+    // The second line: name, size in KiB, used, free.
+    let words: Vec<str> = []
+    for w in std.text.split(std.text.lines(ran.stdout).get(1u64) ?? "", " ") { if !w.is_empty() { words.push(w.clone()) } }
+    (std.num.parse_u64(words.get(1u64) ?? "") ?? 0u64) * 1024u64 / 10u64
+}
 
 /// Throws away what builds left that is older than that, and of the kept steps
 /// all but those used last. A step that is gone is done again, and a file that
@@ -296,10 +317,18 @@ priv fn trim_steps() needs { Stay } fails { std.sys.IoError } {
     for e in std.sys.Fs.list(steps()) ?? [] {
         let path = std.path.join(steps(), e.name)
         let found: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
-        if found is .Some(s) { kept.push(StepKept { at: s.modified.ns, path: path.clone() }) }
+        if found is .Some(s) { kept.push(StepKept { at: s.modified.ns, path: path.clone(), bytes: taken(std.path.join(path, "disk")) }) }
     }
     kept.sort_by { a, b => std.Ord.cmp(b.at, a.at) }
-    for i in MOST_STEPS..std.num.max(kept.len(), MOST_STEPS) { std.sys.Fs.remove_tree(kept[i].path)? }
+    let bytes: u64 = 0
+    for k in kept { bytes += k.bytes }
+    let most = most_step_bytes()?
+    let left = kept.len()
+    while left > 0u64 && (left > MOST_STEPS || bytes > most) {
+        left -= 1u64
+        bytes -= kept[left].bytes
+        std.sys.Fs.remove_tree(kept[left].path)?
+    }
 }
 
 // Builds through the server ------------------------------------------------------

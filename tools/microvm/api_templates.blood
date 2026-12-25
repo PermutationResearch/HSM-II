@@ -416,6 +416,13 @@ priv fn recipe_of(ask: Start, context: str) -> str needs { Stay } fails { Wrong,
     let from = if !ask.fromImage.is_empty() { ask.fromImage.clone() } else { parent_of(ask.fromTemplate)? }
     if std.text.contains(from, " ") { fail wrong("fromImage is not an image") }
     let out = "FROM ${one_line(from)?}\n"
+    // An image from a registry is made ready as vibemon makes it: its packages,
+    // its folders, and the user `user`, who is then the one of the template.
+    if !ask.fromImage.is_empty() && from_registry(from) {
+        let install: Vec<str> = ["/bin/sh", "-c", PROVISION]
+        let user: Vec<str> = ["/bin/sh", "-c", AS_USER, "sh", "user", "true"]
+        out = "${out}RUN --user=root ${std.json.encode(install)}\nRUN --user=root ${std.json.encode(user)}\nUSER user\n"
+    }
     let steps = lowered(ask.steps.clone())?
     // Without a WORKDIR, a command starts in the home of its user.
     let moved = false

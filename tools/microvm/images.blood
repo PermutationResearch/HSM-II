@@ -326,6 +326,13 @@ priv fn after_answer(mut parts: Vec<Part>, i: u64, code: u64, went: u64) needs {
 /// How much of a file is here.
 priv fn size_of(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } { if there(path) { std.sys.Fs.stat(path)?.len } else { 0u64 } }
 
+/// Whether `FROM text` is an image of a registry, and not one made here.
+pub fn from_registry(text: str) -> bool needs { Stay } {
+    let own = keyed(text)
+    if !good_name(own) { return true }
+    match image_in(std.path.join(images(), own)) { .Some(i) => i.of == text, .None => true }
+}
+
 /// Makes sure that an image is here, and says its name.
 pub fn image_named(text: str, size: u64, me: str, auth: str) -> str needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
     // What a login fetches is asked for again each time, so that no one gets it

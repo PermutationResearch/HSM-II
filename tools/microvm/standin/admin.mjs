@@ -1557,6 +1557,19 @@ const ends = async (at) => {
   }
 };
 
+await step("an image from a registry is made ready before its steps", async () => {
+  // As one that was pulled before, so that no registry is needed. Without a PATH
+  // the script stops at its first program, and leaves this machine as it is.
+  const dir = `${process.env.MICROVM_HOME}/images/pulled`;
+  const about = { of: "pulled", key: "p", env: ["PATH=/nowhere"] };
+  execSync(`sudo mkdir -p ${dir} && sudo cp ${process.env.MICROVM_HOME}/images/base/disk ${dir}/`);
+  execSync(`sudo tee ${dir}/about.json >/dev/null`, { input: JSON.stringify(about) });
+  const at = await build("ready-made", [], { fromImage: "pulled" });
+  const end = await ends(at);
+  assert.equal(end.status, "error");
+  assert.match(end.reason.message, /line 2 failed with 127: RUN --user=root .*apt_install/);
+});
+
 await step("build steps through the API run as vibemon runs them", async () => {
   const run = (command, as = "") => ({ type: "RUN", args: as ? [command, as] : [command] });
   const hash = "cd".repeat(32);
@@ -1735,6 +1748,12 @@ await step("a deleted template leaves nothing, and old steps go", async () => {
   assert.equal(left("steps"), "48");
   // The step that was done before and used again is no longer stale.
   assert.ok(Number(stale()) < 48, `${stale()} of ${all} are stale`);
+  // And no more of the disk than allowed: the one that alone takes more goes first.
+  execSync(`sudo sh -c 'mkdir ${steps}/big && head -c 3000000 /dev/urandom >${steps}/big/disk'`);
+  execSync(`sudo touch -d "1 day ago" ${steps}/big`);
+  await restart("MICROVM_STEP_CACHE_MB=2");
+  await build_();
+  assert.equal(execSync(`sudo ls ${steps} | grep -c '^big$' || true`, { encoding: "utf8" }), "0\n");
   await restart("MICROVM_STEP_DAYS=0");
   assert.equal((await file()).json.present, false);
   await build_();
