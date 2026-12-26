@@ -719,20 +719,298 @@ async function* messages(stream) {
 
 const toBase64 = (text) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
 const fromBase64 = (data) => Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
-/** A terminal's colours and movements are left out: this shows plain text. */
-const plain = (text) =>
-  text.replace(/\u001b(\][^\u0007]*\u0007|\[[0-?]*[ -/]*[@-~]|.)/g, "").replace(/\r(?!\n)/g, "");
-// Takes back what a backspace takes back. (A bare \b would be a word boundary.)
-const rubbedOut = (text) => {
-  let left = text;
-  while (/[^\n\x08]\x08/.test(left)) left = left.replace(/[^\n\x08]\x08/, "");
-  return left.replace(/[\x08\x07]/g, "");
-};
+// A PTY can split an escape sequence between two replies. Keep its parser and
+// grid with the shell. Only characters and palette colours reach the DOM.
+const ANSI = [
+  "#15171a",
+  "#ef6c71",
+  "#61ce8c",
+  "#efbd65",
+  "#73a7ff",
+  "#ce88ea",
+  "#54cace",
+  "#d8dce2",
+  "#707781",
+  "#ff9397",
+  "#93efac",
+  "#ffda89",
+  "#a4c9ff",
+  "#e2aaff",
+  "#8fe9eb",
+  "#ffffff",
+];
+
+function palette(n) {
+  if (n < 16) return ANSI[n];
+  if (n >= 232) return `rgb(${Array(3).fill(8 + 10 * (n - 232))})`;
+  const part = (div) => [0, 95, 135, 175, 215, 255][Math.floor((n - 16) / div) % 6];
+  return `rgb(${[36, 6, 1].map(part)})`;
+}
+
+class TerminalScreen {
+  constructor({ rows, cols }) {
+    this.rows = rows;
+    this.cols = cols;
+    this.grid = Array.from({ length: rows }, () => []);
+    this.history = [];
+    this.x = this.y = this.top = 0;
+    this.bottom = rows - 1;
+    this.cursor = true;
+    this.pen = {};
+    this.mode = "";
+    this.params = "";
+  }
+
+  resize({ rows, cols }) {
+    // Keep the prompt on screen when the window gets shorter.
+    const lost = Math.max(0, this.y - rows + 1);
+    const dropped = this.grid.splice(0, lost);
+    if (!this.primary) this.history = this.history.concat(dropped).slice(-1000);
+    this.y -= lost;
+    this.rows = rows;
+    this.cols = cols;
+    this.x = Math.min(this.x, cols - 1);
+    this.top = 0;
+    this.bottom = rows - 1;
+    this.grid.length = Math.min(rows, this.grid.length);
+    while (this.grid.length < rows) this.grid.push([]);
+    for (const line of this.grid) if (line.length > cols) line.length = cols;
+  }
+
+  scroll() {
+    const [line] = this.grid.splice(this.top, 1);
+    this.grid.splice(this.bottom, 0, []);
+    if (!this.primary && !this.top && this.bottom === this.rows - 1) {
+      this.history.push(line);
+      if (this.history.length > 1000) this.history.shift();
+    }
+  }
+
+  down() {
+    if (this.y === this.bottom) this.scroll();
+    else this.y = Math.min(this.y + 1, this.rows - 1);
+  }
+
+  write(data) {
+    for (const ch of data) {
+      // Titles, links, clipboard controls and other strings are never acted on.
+      if (this.mode === "string") {
+        if (ch === "\x07" || (this.esc && ch === "\\")) this.mode = "";
+        this.esc = ch === "\x1b";
+      } else if (ch === "\x1b") {
+        this.mode = "esc";
+      } else if (this.mode === "esc") {
+        this.mode = "";
+        if (ch === "[") {
+          this.mode = "csi";
+          this.params = "";
+        } else if ("]P_^X".includes(ch)) {
+          this.mode = "string";
+          this.esc = false;
+        } else if ("()".includes(ch)) this.mode = "charset";
+        else if (ch === "7" || ch === "8") this.control(ch === "7" ? "s" : "u", "");
+        else if (ch === "M") {
+          if (this.y === this.top) this.control("T", "");
+          else this.y = Math.max(0, this.y - 1);
+        } else if (ch === "D") this.down();
+      } else if (this.mode === "charset") {
+        this.mode = "";
+      } else if (this.mode === "csi") {
+        if (ch >= "@" && ch <= "~") {
+          this.mode = "";
+          this.control(ch, this.params);
+        } else if (this.params.length < 128) this.params += ch;
+      } else if (ch === "\r") this.x = 0;
+      else if (ch === "\n") this.down();
+      else if (ch === "\b") this.x = Math.max(0, this.x - 1);
+      else if (ch === "\t") this.x = Math.min(this.cols - 1, (1 + Math.floor(this.x / 8)) * 8);
+      else if (ch >= " " && ch !== "\x7f") {
+        if (this.x >= this.cols) {
+          this.x = 0;
+          this.down();
+        }
+        this.grid[this.y][this.x++] = { ch, pen: this.pen };
+      }
+    }
+  }
+
+  control(final, raw) {
+    const settings = raw.startsWith("?");
+    const values = (settings ? raw.slice(1) : raw).split(";").map(Number);
+    if (!values.every((v) => Number.isInteger(v) && v >= 0 && v <= 65535)) return;
+    const [first, second] = values;
+    const n = first || 1;
+    if (settings) {
+      if (final !== "h" && final !== "l") return;
+      const on = final === "h";
+      for (const code of values) {
+        if (code === 25) this.cursor = on;
+        if (code === 2004) this.bracketed = on;
+        if (code === 1) this.application = on;
+        if ([47, 1047, 1049].includes(code)) {
+          if (on && !this.primary) {
+            this.primary = { grid: this.grid, x: this.x, y: this.y, pen: this.pen };
+            this.grid = Array.from({ length: this.rows }, () => []);
+            this.x = this.y = 0;
+            this.pen = {};
+          } else if (!on && this.primary) {
+            Object.assign(this, this.primary);
+            this.primary = null;
+            this.resize(this);
+          }
+        }
+      }
+      return;
+    }
+    const line = this.grid[this.y];
+    switch (final) {
+      case "A":
+        this.y -= n;
+        break;
+      case "B":
+        this.y += n;
+        break;
+      case "C":
+        this.x += n;
+        break;
+      case "D":
+        this.x -= n;
+        break;
+      case "G":
+        this.x = n - 1;
+        break;
+      case "d":
+        this.y = n - 1;
+        break;
+      case "H":
+      case "f":
+        this.y = n - 1;
+        this.x = (second || 1) - 1;
+        break;
+      case "s":
+        this.saved = [this.x, this.y];
+        break;
+      case "u":
+        [this.x, this.y] = this.saved || [0, 0];
+        break;
+      case "r":
+        if (n <= (second || this.rows) && (second || this.rows) <= this.rows) {
+          this.top = n - 1;
+          this.bottom = (second || this.rows) - 1;
+          this.x = this.y = 0;
+        }
+        break;
+      case "J":
+        if (first === 3) {
+          this.history = [];
+          return;
+        }
+        for (let i = 0; i < this.rows; i++) {
+          if (first === 2 || (first === 1 ? i < this.y : i > this.y)) this.grid[i] = [];
+        }
+        if (first !== 2) this.control("K", raw);
+        return;
+      case "K":
+        if (first === 1) line.fill(null, 0, this.x + 1);
+        else line.length = first === 2 ? 0 : Math.min(this.x, line.length);
+        return;
+      case "P":
+        line.splice(this.x, n);
+        return;
+      case "X":
+        line.fill(null, this.x, this.x + n);
+        return;
+      case "@":
+        line.splice(this.x, 0, ...Array(Math.min(n, this.cols)).fill(null));
+        line.length = Math.min(line.length, this.cols);
+        return;
+      case "S":
+        for (let i = 0; i < Math.min(n, this.rows); i++) this.scroll();
+        return;
+      case "T":
+        for (let i = 0; i < Math.min(n, this.rows); i++) {
+          this.grid.splice(this.bottom, 1);
+          this.grid.splice(this.top, 0, []);
+        }
+        return;
+      case "m":
+        this.colours(values);
+        return;
+      default:
+        return;
+    }
+    this.x = Math.max(0, Math.min(this.cols - 1, this.x));
+    this.y = Math.max(0, Math.min(this.rows - 1, this.y));
+  }
+
+  colours(values) {
+    let pen = { ...this.pen };
+    for (let i = 0; i < values.length; i++) {
+      const n = values[i];
+      if (!n) pen = {};
+      else if (n === 1 || n === 22) pen.bold = n === 1;
+      else if (n === 4 || n === 24) pen.underline = n === 4;
+      else if (n === 7 || n === 27) pen.inverse = n === 7;
+      else if (n === 39 || n === 49) delete pen[n === 39 ? "fg" : "bg"];
+      else if (n === 38 || n === 48) {
+        const key = n === 38 ? "fg" : "bg";
+        const mode = values[++i];
+        if (mode === 5 && values[i + 1] <= 255) pen[key] = palette(values[++i]);
+        if (mode === 2 && i + 3 < values.length) {
+          pen[key] = `rgb(${values.slice(i + 1, i + 4).map((v) => Math.min(v, 255))})`;
+          i += 3;
+        }
+      } else if ((n >= 30 && n <= 37) || (n >= 90 && n <= 97))
+        pen.fg = ANSI[(n % 10) + (n >= 90 ? 8 : 0)];
+      else if ((n >= 40 && n <= 47) || (n >= 100 && n <= 107))
+        pen.bg = ANSI[(n % 10) + (n >= 100 ? 8 : 0)];
+    }
+    this.pen = pen;
+  }
+
+  render(screen) {
+    const fragment = document.createDocumentFragment();
+    const draw = (line, cursor = -1) => {
+      let start = 0;
+      while (start < Math.max(line.length, cursor + 1)) {
+        const pen = line[start]?.pen;
+        let end = start + 1;
+        while (end < line.length && start !== cursor && end !== cursor && line[end]?.pen === pen)
+          end++;
+        let text = "";
+        for (let i = start; i < end; i++) text += line[i]?.ch ?? " ";
+        const span = h("span", {}, text);
+        if (pen) {
+          span.style.color = pen.inverse ? pen.bg || "#15171a" : pen.fg || "";
+          span.style.backgroundColor = pen.inverse ? pen.fg || "#d8dce2" : pen.bg || "";
+          if (pen.bold) span.style.fontWeight = "bold";
+          if (pen.underline) span.style.textDecoration = "underline";
+        }
+        if (start === cursor) span.className = "caret";
+        fragment.append(span);
+        start = end;
+      }
+      fragment.append("\n");
+    };
+    if (!this.primary) for (const line of this.history) draw(line);
+    this.grid.forEach((line, i) =>
+      draw(line, this.cursor && i === this.y ? Math.min(this.cols - 1, this.x) : -1),
+    );
+    screen.replaceChildren(fragment);
+    screen.scrollTop = screen.scrollHeight;
+  }
+}
 
 const KEYS = {
   Enter: "\r",
   Backspace: "\u007f",
   Tab: "\t",
+  Home: "\x1b[H",
+  End: "\x1b[F",
+  Delete: "\x1b[3~",
+  Insert: "\x1b[2~",
+  PageUp: "\x1b[5~",
+  PageDown: "\x1b[6~",
   Escape: "\u001b",
   ArrowUp: "\u001b[A",
   ArrowDown: "\u001b[B",
@@ -774,15 +1052,41 @@ function terminalPanel({ envd }) {
       call("SendInput", { process: { pid }, input: { pty: toBase64(input) } }, as),
     );
   }
-  const size = () => ({
-    cols: Math.max(20, Math.floor(screen.clientWidth / 8) - 2),
-    rows: Math.max(5, Math.floor(screen.clientHeight / 18)),
-  });
-  const resized = () => {
-    if (shell?.pid)
-      call("Update", { process: { pid: shell.pid }, pty: { size: size() } }, headers());
+  const size = () => {
+    const style = getComputedStyle(screen);
+    const measure = document.createElement("canvas").getContext("2d");
+    measure.font = `${style.fontSize} ${style.fontFamily}`;
+    return {
+      cols: Math.max(
+        20,
+        Math.floor(
+          (screen.clientWidth - 2 * parseFloat(style.paddingLeft)) / measure.measureText("M").width,
+        ),
+      ),
+      rows: Math.max(
+        5,
+        Math.floor(
+          (screen.clientHeight - 2 * parseFloat(style.paddingTop)) / parseFloat(style.lineHeight),
+        ),
+      ),
+    };
   };
-  addEventListener("resize", resized);
+  const paint = (session) => {
+    if (session.frame) return;
+    session.frame = requestAnimationFrame(() => {
+      session.frame = 0;
+      if (shell === session) session.display.render(screen);
+    });
+  };
+  const observer = new ResizeObserver(() => {
+    if (!shell?.pid) return;
+    const next = size();
+    if (next.rows === shell.display.rows && next.cols === shell.display.cols) return;
+    shell.display.resize(next);
+    paint(shell);
+    call("Update", { process: { pid: shell.pid }, pty: { size: next } }, headers());
+  });
+  observer.observe(screen);
 
   function close() {
     if (!shell) return;
@@ -790,13 +1094,20 @@ function terminalPanel({ envd }) {
     if (shell.pid) {
       call("SendSignal", { process: { pid: shell.pid }, signal: "SIGNAL_SIGKILL" }, headers());
     }
+    cancelAnimationFrame(shell.frame);
     shell.stop.abort();
     shell = null;
   }
 
   async function open() {
     close();
-    const mine = { stop: new AbortController(), pid: 0, user: user.value };
+    const dimensions = size();
+    const mine = {
+      stop: new AbortController(),
+      pid: 0,
+      user: user.value,
+      display: new TerminalScreen(dimensions),
+    };
     shell = mine;
     screen.textContent = "";
     status.textContent = "Connecting…";
@@ -805,8 +1116,8 @@ function terminalPanel({ envd }) {
       method: "POST",
       headers: { ...headers(), "Content-Type": "application/connect+json" },
       body: envelope({
-        process: { cmd: "/bin/sh", args: ["-c", SHELL], envs: { TERM: "dumb" } },
-        pty: { size: size() },
+        process: { cmd: "/bin/sh", args: ["-c", SHELL], envs: { TERM: "xterm-256color" } },
+        pty: { size: dimensions },
       }),
       signal: mine.stop.signal,
     });
@@ -817,6 +1128,7 @@ function terminalPanel({ envd }) {
     const text = new TextDecoder();
     (async () => {
       for await (const m of messages(r.body)) {
+        if (shell !== mine) return;
         if (m.error) $("trouble").textContent = m.error.message;
         const event = m.event || {};
         if (event.start) {
@@ -826,13 +1138,14 @@ function terminalPanel({ envd }) {
           screen.focus();
         }
         if (event.data) {
-          const more = plain(text.decode(fromBase64(event.data.pty), { stream: true }));
-          screen.textContent = rubbedOut(screen.textContent + more);
-          screen.scrollTop = screen.scrollHeight;
+          mine.display.write(text.decode(fromBase64(event.data.pty), { stream: true }));
+          paint(mine);
         }
         if (event.end) {
           mine.pid = 0;
-          screen.textContent += `\n[${event.end.status}]\n`;
+          mine.display.cursor = false;
+          mine.display.write(`\r\n[${event.end.status}]\r\n`);
+          paint(mine);
           status.textContent = "Exited";
           again.textContent = "Reconnect";
         }
@@ -845,6 +1158,7 @@ function terminalPanel({ envd }) {
   screen.addEventListener("keydown", (e) => {
     if (e.metaKey) return;
     let input = KEYS[e.key];
+    if (shell?.display.application && e.key.startsWith("Arrow")) input = input.replace("[", "O");
     if (e.ctrlKey && /^[a-z]$/.test(e.key)) input = String.fromCharCode(e.key.charCodeAt(0) - 96);
     else if (!input && e.key.length === 1 && !e.ctrlKey) input = e.key;
     if (!input) return;
@@ -853,7 +1167,8 @@ function terminalPanel({ envd }) {
   });
   screen.addEventListener("paste", (e) => {
     e.preventDefault();
-    type(e.clipboardData.getData("text"));
+    const text = e.clipboardData.getData("text");
+    type(shell?.display.bracketed ? `\x1b[200~${text}\x1b[201~` : text);
   });
   const node = h("div", {}, h("p", {}, status, " ", labelled("Run as", user), " ", again), screen);
   // It opens once it is on the page, where it has a size.
@@ -861,7 +1176,7 @@ function terminalPanel({ envd }) {
   return {
     node,
     leave: () => {
-      removeEventListener("resize", resized);
+      observer.disconnect();
       close();
     },
   };

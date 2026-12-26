@@ -31,7 +31,25 @@ pre {
   white-space: pre-wrap;
 }
 #screen {
-  min-height: 12rem;
+  height: clamp(15rem, 52vh, 36rem);
+  max-height: none;
+  white-space: pre;
+  font:
+    14px/19px ui-monospace,
+    Menlo,
+    Consolas,
+    monospace;
+  font-variant-ligatures: none;
+  background: #15171a;
+  color: #d8dce2;
+  scrollbar-gutter: stable;
+}
+#screen .caret {
+  outline: 1px solid #efbd65;
+}
+#screen:focus .caret {
+  color: #15171a !important;
+  background: #efbd65 !important;
 }
 #trouble,
 #missing {

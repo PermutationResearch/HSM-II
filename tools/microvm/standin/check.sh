@@ -57,7 +57,10 @@ for part; do
         [[ $part == clients || $part == "$client" ]] || continue
         case $client in
           cli) run standin/try.sh sdk.py cli.mjs ;;
-          page) run standin/try.sh page.mjs ;;
+          page)
+            run node --test terminal.test.mjs
+            run standin/try.sh page.mjs
+            ;;
           s3real) run env MICROVM_S3_COPY_BYTES=5242880 MICROVM_S3_MOUNTS_ALLOW_PRIVATE=1 standin/try.sh s3real.mjs ;;
         esac
         [[ $part != clients || $client == s3real ]] || fresh || exit 2

@@ -292,7 +292,7 @@ elsewhere gets no answer: the Host and Origin of a request are checked.
 
 Open `http://127.0.0.1:3999/` and type a key. The operator's (`microvm key
 --admin`) shows what vibemon's console shows: an overview of the servers, every
-team's sandboxes (found by text, state or team), each with its facts, a plain
+team's sandboxes (found by text, state or team), each with its facts, a
 terminal, its files, its CPU, memory and disk, and its log; the servers, which
 can be drained; and the teams, whose sandboxes can all be ended. A team's key
 shows that team's sandboxes alone, and what it started in the last 24 hours.
@@ -300,7 +300,9 @@ shows that team's sandboxes alone, and what it started in the last 24 hours.
 The page is three files and no library. The key is kept for the browser tab
 only, never in an address or on the device (vibemon can keep it on the device;
 this does not). What a person or a sandbox wrote is shown as text, never as
-HTML. Its terminal shows plain text, so full-screen programs do not draw in it.
+HTML. The terminal tracks a PTY grid, resizes with the panel, and keeps the
+last 1,000 scrolled lines. It supports ANSI colours, cursor movement, clearing,
+alternate screens and bracketed paste. It ignores title and clipboard escapes.
 
 Each machine's keeper writes down what it uses every 5 seconds, at most 4 MiB of
 that, more than a day; `GET /sandboxes/ID/metrics?start=&end=` gives it, also of

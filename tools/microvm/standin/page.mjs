@@ -213,6 +213,23 @@ await step("a terminal, and as root", async () => {
   await page.locator("#screen").pressSequentially(".");
   await page.keyboard.press("Enter");
   await seen("#screen", "uid=0.");
+  await page.locator("#screen").pressSequentially("printf '\\033[31mCOLOUR%s\\033[0m\\n' ED");
+  await page.keyboard.press("Enter");
+  const red = page.locator("#screen span", { hasText: /^COLOURED$/ }).first();
+  await red.waitFor({ timeout: 15_000 });
+  assert.equal(await red.evaluate((span) => span.style.color), "rgb(239, 108, 113)");
+  const viewport = page.viewportSize();
+  const resized = page.waitForResponse((r) => r.url().endsWith("/process.Process/Update"), {
+    timeout: 15_000,
+  });
+  await page.setViewportSize({ width: 800, height: 560 });
+  const response = await resized;
+  assert.equal(response.status(), 200);
+  const { rows, cols } = response.request().postDataJSON().pty.size;
+  await page.locator("#screen").pressSequentially("echo size=$(stty size)");
+  await page.keyboard.press("Enter");
+  await seen("#screen", `size=${rows} ${cols}`);
+  await page.setViewportSize(viewport);
 });
 await step("files: a folder, a file of markup, preview, rename, download, delete", async () => {
   await go(`#/sandboxes/${sandbox}/files`, "#files-form");
