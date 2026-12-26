@@ -217,6 +217,29 @@ mpv's [Kitty or true-color terminal output](https://mpv.io/manual/stable/#video-
 for video. Without a supported player it uses a browser pane in Blood Terminal
 or the system player elsewhere. Set `LOOK_PLAYER` to choose another player.
 
+## Workplane
+
+Run `look workplane [AGENT]` to arrange independent ACP chats on a single
+canvas. The agent defaults to `code`. The same named commands and MCP settings
+as native chat apply to every sheet. To use omp here, configure an ACP adapter
+in `~/.config/look/agents`. The standalone omp CLI requires `look chat omp`.
+
+- Press `N` to draft a sheet beside the selected one, or double-click empty
+  space to pick its position. Enter with a nonempty prompt starts a new
+  agent in the current directory. Esc discards the draft.
+- Pan with the arrow keys, scroll wheel, or a drag on empty space. Zoom with
+  `+` and `-` or Ctrl-scroll. Press `0` to fit the sheets or `1` for 100%.
+- Drag a title to move a sheet. Drag its right edge, bottom edge or lower
+  right corner to resize. Double-click a title to center it.
+- Tab cycles sheets. Each one shows the current turn's elapsed time, recent
+  output, tool count and status. Open the selected chat with Enter or click
+  its body. Answer a permission request with its number, inspect diffs, send
+  follow-ups or cancel a turn with Ctrl-C. Esc returns to the canvas.
+  Other chats keep running. The terminal stays blocked while any sheet
+  needs a decision.
+- `X` then `y` stops the selected agent and removes its sheet. `Q` then
+  `y` stops all remaining agents and exits. Layouts are in memory only.
+
 ## Native chat
 
 `look chat [AGENT]` talks to an agent over the Agent Client Protocol: `code`

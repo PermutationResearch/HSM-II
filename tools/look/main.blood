@@ -21,6 +21,7 @@ Usage:
                           to Downloads, p puts one there
   look screen [--view-only] [HOST]
                           watch a local or SSH display, Ctrl-G toggles input
+  look workplane [AGENT]  pan and zoom a board of independent agent chats
   look chat [AGENT] [--load ID]
                           chat with an agent over the Agent Client Protocol: code (ours),
                           claude, codex, copilot, agy, vibe or one of your own
@@ -682,6 +683,10 @@ priv fn start(all: [str]) -> u8 needs { All } fails { Failed, std.sys.IoError } 
     if all.len() > 0 && (all[0] == "--help" || all[0] == "-h") { std.sys.Stdio.write_out(HELP)?; return 0u8 }
     // A picture, PDF, video or sound is shown, not read.
     if all.len() == 1 && !media_kind(all[0]).is_empty() && !is_folder(all[0]) { return preview(all[0])? }
+    if all.len() > 0 && all[0] == "workplane" {
+        if all.len() > 2 { fail Failed { why: "usage: look workplane [AGENT]" } }
+        return workplane(if all.len() > 1 { all[1].clone() } else { "code" })?
+    }
     if all.len() > 0 && all[0] == "chat-link" {
         if all.len() == 3 {
             let url = chat_url(all[1], all[2])

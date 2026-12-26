@@ -1557,6 +1557,75 @@ test("chat links focus a moving pane and resume closed omp sessions by ID only",
   assert.equal(existsSync(path.join(d.dir, "state/look/live/omp-" + session)), false);
 });
 
+test("Workplane pans, zooms and arranges independent live ACP sheets", () => {
+  const d = desk("plane", {});
+  actor(d);
+  const w = openWith("plane", d.own, "workplane", "fake");
+  w.see("Press N");
+  w.type("n");
+  w.see("Start fake");
+  w.type("abandoned");
+  w.press("esc");
+  w.see("N new");
+  w.type("\x1b[<0;3;3M\x1b[<0;3;3m\x1b[<0;3;3M\x1b[<0;3;3m");
+  w.see("Start fake");
+  w.type("first sheet");
+  w.see("first sheet");
+  assert.equal(existsSync(path.join(d.dir, "heard")), false);
+  w.press("enter");
+  w.see("needs you");
+  w.see("Hello bold world");
+  w.see("2,1  40x12");
+  w.type("\x1b[<0;5;3M\x1b[<32;8;4M\x1b[<0;8;4m");
+  w.see("5,2  40x12");
+  w.type("\x1b[<0;45;15M\x1b[<32;47;16M\x1b[<0;47;16m");
+  w.see("5,2  42x13");
+  w.press("right");
+  w.see("pan 6,0");
+  w.press("left");
+  w.see("pan 0,0");
+  w.type("=");
+  w.see("Workplane  125%");
+  w.type("1");
+  w.see("Workplane  100%");
+  w.type("nsecond sheet");
+  w.press("enter");
+  w.see("2/2");
+  until(() => w.screen().match(/needs you/g)?.length === 2);
+  assert.doesNotMatch(d.read("heard"), /"outcome"/);
+  w.press("tab");
+  w.see("1/2");
+  w.press("enter");
+  w.see("ESC  Workplane");
+  w.see("write src/a.txt");
+  w.type("1");
+  w.see("Changed in this run");
+  w.press("esc");
+  w.see("idle");
+  w.see("2 tools");
+  w.see("needs you");
+  assert.equal(keep("wait", "plane", "--state", "blocked", "--timeout", "5").status, 0);
+  const events = d
+    .read("heard")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.deepEqual(
+    events.filter((m) => m.method === "session/prompt").map((m) => m.params.prompt[0].text),
+    ["first sheet", "second sheet"],
+  );
+  assert.equal(events.filter((m) => m.id === "p1").length, 1);
+  w.type("x");
+  w.see("Stop this agent");
+  w.type("y");
+  w.see("1/1");
+  w.see("second sheet");
+  w.type("q");
+  w.see("Stop all");
+  w.type("y");
+  until(() => !keep("list").stdout.includes("plane"));
+});
+
 test("chats with an agent over ACP: blocks, permission, diffs, subagents, files", async () => {
   const d = desk("acp", {});
   actor(d);

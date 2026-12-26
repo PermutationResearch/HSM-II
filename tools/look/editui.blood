@@ -5,6 +5,7 @@ namespace look
 priv enum Press {
     Up, Down, Left, Right, Home, End, PgUp, PgDn, Del, Enter, Rub, Tab, Esc,
     Ctrl(u8), Alt(str), Text(str), F2, F12, NextChange, PrevChange, Other,
+    Pointer { button: u64, x: i64, y: i64, up: bool },
 }
 
 /// Splits what the terminal sent into keys; text between them stays whole.
@@ -19,6 +20,20 @@ priv fn presses(bytes: [u8]) -> Vec<Press> {
         if !run.is_empty() { out.push(.Text(run.clone())); run = "" }
         if b == 27 {
             let rest = text[i + 1..text.len()].clone()
+            if rest.starts_with("[<") {
+                let end: u64 = 2
+                while end < rest.len() && rest.byte(end) != 'M' && rest.byte(end) != 'm' { end += 1 }
+                if end >= rest.len() { break }
+                let parts = std.text.split(rest[2..end].clone(), ";")
+                if parts.len() == 3 {
+                    let button = std.num.parse_u64(parts[0]) ?? 255
+                    let x = std.num.parse_i32(parts[1]) ?? 0
+                    let y = std.num.parse_i32(parts[2]) ?? 0
+                    if x > 0 && y > 0 { out.push(.Pointer { button, x: x.to_i64(), y: y.to_i64(), up: rest.byte(end) == 'm' }) }
+                }
+                i += end + 2
+                continue
+            }
             let hit: Option<(u64, Press)> = .None
             for (seq, key) in [
                 ("[A", Press.Up), ("[B", Press.Down), ("[C", Press.Right), ("[D", Press.Left), ("[H", Press.Home), ("[F", Press.End),

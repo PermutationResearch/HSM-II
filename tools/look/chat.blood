@@ -21,6 +21,9 @@ pub struct Talk {
     priv name: str
     priv session: str
     priv next: u64
+    /// A Workplane starts sheets asynchronously while other chats continue.
+    priv initial_prompt: str = ""
+    priv in_plane: bool = false
     /// The request that the running turn answers to; 0 when none runs.
     priv turn: u64
     priv input: str
@@ -268,6 +271,24 @@ priv fn Talk.publish(mut t: Talk) needs { Disk } {
 
 // What the agent sends ----------------------------------------------------------
 
+priv fn Talk.open_sheet(mut t: Talk, reply: std.json.Value) needs { All } {
+    if reply.get_view("error") is .Some(e) {
+        t.note("Agent startup failed: ${text_in(e, "message")}")
+        t.gone = true
+        return
+    }
+    if t.next == 1 {
+        let here = std.sys.Fs.resolve(".") ?? "."
+        let _ = t.request("session/new", "{\"cwd\":${quoted_json(here)},\"mcpServers\":${mcp_servers(false)}}")
+        return
+    }
+    if reply.get_view("result") is .Some(r) { t.session = text_in(r, "sessionId") }
+    if t.session.is_empty() { t.note("No agent session"); t.gone = true; return }
+    t.input = t.initial_prompt.clone()
+    t.initial_prompt = ""
+    let _ = t.on_key(.Enter)
+}
+
 priv fn Talk.hear(mut t: Talk, line: str) needs { All } {
     let read = try std.json.Value.parse(line)
     let .Ok(m) = read else { return }
@@ -290,7 +311,7 @@ priv fn Talk.hear(mut t: Talk, line: str) needs { All } {
         let how: Vec<str> = []
         for i in 0..t.choices.len() { how.push("${i + 1} ${t.choices[i].1}") }
         t.blocks.push(Block { kind: "ask", title: title.clone(), text: std.text.join(how, "   ") })
-        report("blocked", title)
+        if !t.in_plane { report("blocked", title) }
         return
     }
     if !method.is_empty() {
@@ -298,15 +319,19 @@ priv fn Talk.hear(mut t: Talk, line: str) needs { All } {
         if !id.is_empty() { t.send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"not offered\"}}") }
         return
     }
+    if !t.initial_prompt.is_empty() && id == "${t.next}" {
+        t.open_sheet(m)
+        return
+    }
     if id != "${t.turn}" { return }
     t.turn = 0
     if m.get_view("error") is .Some(e) { t.note("The agent said: ${text_in(e, "message")}") }
     t.sum_up()
-    report("done", "")
+    if !t.in_plane { report("done", "") }
 }
 
 /// Takes in what has arrived, a line at a time.
-priv fn Talk.listen(mut t: Talk, wait_ns: u64) needs { All } {
+pub fn Talk.listen(mut t: Talk, wait_ns: u64) needs { All } {
     let read = try t.child.read_stdout_within(mut t.got, wait_ns)
     if read is .Ok(n) && n == 0 && !t.gone { t.gone = true; t.note("The agent has ended") }
     loop {
@@ -434,7 +459,7 @@ priv fn Talk.lines(t: Talk, width: u64) -> Vec<(u64, str)> {
     out
 }
 
-priv fn Talk.picture(t: Talk, width: u64, height: u64) -> str {
+pub fn Talk.picture(t: Talk, width: u64, height: u64) -> str {
     let lines = t.lines(width)
     let room: u64 = if height > 4 { height - 3 } else { 1 }
     let last: u64 = if lines.len() > room { lines.len() - room } else { 0 }
@@ -450,7 +475,7 @@ priv fn Talk.picture(t: Talk, width: u64, height: u64) -> str {
     for k in 0..room {
         row_out(mut out, k + 2, if top + k < lines.len() { lines[top + k].1 } else { "" })
     }
-    let state = if !t.asked.is_empty() { "a number answers" } else if t.turn != 0 { "working… ^C stops it" } else { "↩ send   ↑↓ choose a block, space folds it   alt-l link   alt-w fold work   alt-t thoughts   ^Q quit" }
+    let state = if !t.asked.is_empty() { "a number answers" } else if t.turn != 0 { "working… ^C stops it" } else if t.in_plane { "↩ send   ↑↓ choose   space fold   alt-w work   alt-t thoughts   esc plane" } else { "↩ send   ↑↓ choose a block, space folds it   alt-l link   alt-w fold work   alt-t thoughts   ^Q quit" }
     row_out(mut out, height - 1, "\u{1b}[1;34m›\u{1b}[0m ${plain(t.input)}▏")
     row_out(mut out, height, "\u{1b}[2m${cut(state, width)}")
     out.push("\u{1b}[?2026l")
@@ -459,13 +484,13 @@ priv fn Talk.picture(t: Talk, width: u64, height: u64) -> str {
 
 // The loop ---------------------------------------------------------------------
 
-priv fn Talk.on_key(mut t: Talk, key: Press) -> bool needs { All } {
+pub fn Talk.on_key(mut t: Talk, key: Press) -> bool needs { All } {
     if !t.asked.is_empty() {
         if key is .Text(s) && (std.num.parse_u64(s) ?? 0) >= 1 && (std.num.parse_u64(s) ?? 0) <= t.choices.len() {
             let choice = t.choices[(std.num.parse_u64(s) ?? 1) - 1].0.clone()
             t.send("{\"jsonrpc\":\"2.0\",\"id\":${t.asked},\"result\":{\"outcome\":{\"outcome\":\"selected\",\"optionId\":${quoted_json(choice)}}}}")
             t.asked = ""
-            report("working", "")
+            if !t.in_plane { report("working", "") }
             return true
         }
         if !(key is .Ctrl(_)) { return true }
@@ -509,7 +534,7 @@ priv fn Talk.on_key(mut t: Talk, key: Press) -> bool needs { All } {
             t.blocks.push(Block { kind: "you", text: words.clone() })
             t.first_of_turn = t.blocks.len()
             t.turn = t.request("session/prompt", "{\"sessionId\":${quoted_json(t.session)},\"prompt\":[{\"type\":\"text\",\"text\":${quoted_json(words)}}]}")
-            report("working", words)
+            if !t.in_plane { report("working", words) }
         },
         .Ctrl(b) => {
             if b == 17 { return false }
@@ -627,17 +652,28 @@ pub fn chat(name: str, load: str, assistant: bool) -> u8 needs { All } fails { F
     0u8
 }
 
-/// Starts the agent, talks until the person leaves, and ends it.
-priv fn converse(command: str, name: str, load: str, assistant: bool, tty: std.os.Fd) needs { All } fails { std.sys.IoError } {
+/// Both a chat pane and a Workplane sheet use the configured ACP command.
+priv fn new_talk(command: str, name: str, prompt: str) -> Talk needs { All } fails { std.sys.IoError } {
     let cmd = std.sys.command("/bin/sh")
     for a in ["-c", "exec $command"] { std.sys.arg(mut cmd, a) }
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true })?
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: !prompt.is_empty(), reset_sigpipe: true })?
     let t = Talk {
         child, got: std.bytes.Bytes.with_capacity(65536), blocks: [], name: name.clone(), session: "", next: 0, turn: 0,
         input: "", at: .None, scroll: 0, asked: "", choices: [], first_of_turn: 0, gone: false,
     }
     t.fold_work = kept("chat-fold-work")
     t.full_thoughts = kept("chat-full-thoughts")
+    if !prompt.is_empty() {
+        t.in_plane = true
+        t.initial_prompt = prompt.clone()
+        let _ = t.request("initialize", "{\"protocolVersion\":1,\"clientCapabilities\":{}}")
+    }
+    move t
+}
+
+/// Starts the agent, talks until the person leaves, and ends it.
+priv fn converse(command: str, name: str, load: str, assistant: bool, tty: std.os.Fd) needs { All } fails { std.sys.IoError } {
+    let t = new_talk(command, name, "")?
     let went: Result<(), std.sys.IoError> = try talk_loop(mut t, load, assistant, tty)
     let _ = try std.sys.Fs.remove(t.live_file())
     let Talk { child, .. } = t
