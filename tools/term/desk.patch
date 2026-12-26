@@ -1059,7 +1059,7 @@ index 440d44325..f07909c29 100644
      match cli_lookup_action_idx(canonical) {
          .Some(i) => .Some(BT_CLI_ACTIONS[i].1.clone()),
 diff --git a/cli_cmds_tests.blood b/cli_cmds_tests.blood
-index 85d539ba3..0dca9065e 100644
+index 85d539ba3..415dd36ad 100644
 --- a/cli_cmds_tests.blood
 +++ b/cli_cmds_tests.blood
 @@ -73,11 +73,13 @@ priv fn clit_check_default_keybinds(platform: ui.terminal.HostPlatform) {
@@ -1080,12 +1080,13 @@ index 85d539ba3..0dca9065e 100644
          }
          i += 1u64
      }
-@@ -352,7 +354,9 @@ test "bt_fmt_cli_show_config diffs defaults, lists all fields, clamps, and forma
+@@ -352,7 +354,10 @@ test "bt_fmt_cli_show_config diffs defaults, lists all fields, clamps, and forma
 
      let full: str = bt_fmt_cli_show_config(cfg_default(), true, defs)
      let full_lines: Vec<str> = std.text.lines(full)
 -    assert full_lines.len() == 21u64
-+    assert full_lines.len() == 62u64
++    assert full_lines.len() == 63u64
++    assert full.contains("native_completion = false\n")
 +    assert full.contains("keep_lines = 3000\n")
 +    assert full.contains("pane_gap = 8.0\n")
      assert full.contains("theme = \"Blood Dark\"\n")
