@@ -227,14 +227,15 @@ test("Tern shards distribute individual player cases once and fail on incomplete
   }
   for (const id of ["", "duplicate"]) {
     repo.add({
-      [`${dir}/test_library.py`]:
-        makeTests(["one", "two"]) + `    def id(self): return "${id}"\n`,
+      [`${dir}/test_library.py`]: makeTests(["one", "two"]) + `    def id(self): return "${id}"\n`,
     });
     const result = run("2/3");
     assert.equal(result.status, 1);
     assert.match(result.stderr, /missing or duplicate Python test ID/);
   }
-  repo.add({ [`${dir}/test_player.py`]: "import unittest\nraise ImportError('missing fixture')\n" });
+  repo.add({
+    [`${dir}/test_player.py`]: "import unittest\nraise ImportError('missing fixture')\n",
+  });
   assert.match(run("2/3").stderr, /missing fixture/);
 });
 
