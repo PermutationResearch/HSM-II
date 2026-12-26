@@ -20,6 +20,21 @@ jobs:
   inventory:
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 1
+    env:
+      # Inventory uses the full Git index plus test sources and dependency manifests.
+      INVENTORY_CHECKOUT: &inventory_checkout |-
+        /scripts/ci-*
+        /scripts/console-orphan-tests.mjs
+        /.bun-version
+        *.test.*
+        *.spec.*
+        test_*.py
+        package.json
+        package-lock.json
+        npm-shrinkwrap.json
+        bun.lock*
+        .npmrc
+        bunfig.toml
     outputs:
       suites: ${{ steps.inventory.outputs.suites }}
     steps:
@@ -27,6 +42,8 @@ jobs:
         with:
           filter: blob:none
           fetch-depth: 0
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ env.INVENTORY_CHECKOUT }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24.22.1"
@@ -109,20 +126,7 @@ jobs:
           --health-timeout 1s
           --health-retries 10
     env:
-      # Inventory uses the full Git index plus test sources and dependency manifests.
-      INVENTORY_CHECKOUT: |-
-        /scripts/ci-*
-        /scripts/console-orphan-tests.mjs
-        /.bun-version
-        *.test.*
-        *.spec.*
-        test_*.py
-        package.json
-        package-lock.json
-        npm-shrinkwrap.json
-        bun.lock*
-        .npmrc
-        bunfig.toml
+      INVENTORY_CHECKOUT: *inventory_checkout
       ANATOMY_CHECKOUT: |-
         /skills/anatomy/
         /web/company-console/

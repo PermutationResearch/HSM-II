@@ -528,6 +528,30 @@ test("cache restore consumes the suite digest and never uploads an empty depende
   assert.equal(evaluate(save.if, { github, steps }), false);
 });
 
+test("inventory checkout discovers the same suites without unrelated assets", (t) => {
+  const checkout = inventory.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+  assert.equal(checkout["sparse-checkout-cone-mode"], false);
+  const paths = template(checkout["sparse-checkout"], { env: inventory.env });
+  const result = shell(
+    `
+   git init -q
+   mkdir -p scripts web/company-console tests
+   cp "$SCRIPTS"/{ci-suite-inventory,console-orphan-tests}.mjs scripts/
+   echo '{"scripts":{"test":"node --test"},"dependencies":{"lib":"1"}}' > web/company-console/package.json
+   touch web/company-console/{package-lock.json,unit.test.ts} tests/test_example.py logo.png
+   git add -f -- scripts web tests logo.png
+   git -c user.name=Fixture -c user.email=fixture@example.org commit -qm initial
+   node scripts/ci-suite-inventory.mjs list > before.json
+   printf '%s' "$PATTERNS" | git sparse-checkout set --no-cone --stdin
+   test ! -f logo.png
+   node scripts/ci-suite-inventory.mjs list | cmp before.json -
+ `,
+    fixture(t),
+    { PATTERNS: paths, SCRIPTS: new URL("./", import.meta.url).pathname },
+  );
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test("matrix checkout avoids ad audio while retaining tracked tests and all history", (t) => {
   const root = fixture(t);
   const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
