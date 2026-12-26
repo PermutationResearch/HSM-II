@@ -46,8 +46,19 @@ pub fn env_of(name: str) -> Option<str> needs { std.sys.Env } {
 }
 
 /// vibemon's settings that mean nothing on a Mac are refused with the reason,
-/// so that none is ignored without a word.
-pub fn refuse_foreign() needs { std.sys.Env } fails { Refused } {
+/// so that none is ignored without a word. A Linux host takes TAP, huge pages,
+/// a VMM user and a GPU driver; missing hardware is reported when a machine starts.
+pub fn refuse_foreign() needs { std.sys.Env, Host } fails { Refused } {
+    if host_is_linux() {
+        let net = env_of("NET") ?? ""
+        if !(net.is_empty() || net == "auto" || net == "user" || net == "tap") {
+            fail Refused { why: "NET=$net: say auto, user or tap" }
+        }
+        let pages = env_of("HUGEPAGE_POOL_MB") ?? ""
+        if !pages.is_empty() { let _ = count(pages, "HUGEPAGE_POOL_MB")? }
+        if env_of("NET_POOL") is .Some(pool) && !pool.is_empty() { let _ = tap_pool_address(pool, 0u64)? }
+        return
+    }
     let net = env_of("NET") ?? ""
     if !(net.is_empty() || net == "auto" || net == "user") { fail Refused { why: "NET=$net: tap is a Linux host's network; here macOS's user-mode NAT is used, so say auto or user" } }
     let pages = env_of("HUGEPAGE_POOL_MB") ?? ""

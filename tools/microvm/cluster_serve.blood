@@ -1199,22 +1199,33 @@ priv fn held_here(dir: str) -> str needs { Stay } {
     let k = kind_in(dir) ?? return "it has no record"
     if !k.own_disk { return "it has no disk of its own" }
     if disk_is_lazy(dir) && !there(std.path.join(dir, "cold")) { return "pause the machine to its disk before moving it" }
-    if !k.shares.is_empty() || !k.granted.is_empty() { return "a folder of this host is shared with it" }
-    if !life_in(dir).mounts.is_empty() { return "it has a volume of this host" }
+    if (!k.shares.is_empty() || !k.granted.is_empty()) && !host_is_linux() { return "a folder of this host is shared with it" }
+    if !life_in(dir).mounts.is_empty() && !(env_of("SHARED_VOLUMES") == .Some("true") || env_of("SHARED_VOLUMES") == .Some("1")) {
+        return "it has a volume of this host"
+    }
     ""
 }
 
-/// Puts a machine away with its disk only, ready to be taken: its memory cannot
-/// move to another host.
+/// Puts a machine away ready to be taken. On Linux the portable RAM file moves
+/// with the disk; on a Mac the memory stays and the machine cold-boots.
 priv fn put_away(s: Server, id: str) -> Folder needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let dir = folder_for("machines", id)?
     let why = held_here(dir)
     if !why.is_empty() { fail Wrong { status: 409u16, why: "$id cannot move: $why" } }
     hydrate_paused_disk(dir)?
     let running = doing(id) is .Some(_)
-    // One paused with its memory goes on once, to write its disk out.
-    if !running && there(std.path.join(dir, "state")) { go_on(id, s.me)? }
-    if doing(id) is .Some(_) { pause_disk(id, s.me)? }
+    if host_is_linux() {
+        if running { pause(id)? }
+        let ram = std.path.join(dir, "state")
+        if there(ram) {
+            let packed = ram_pack(std.sys.Fs.read(ram)?, 4096u64)
+            std.sys.Fs.write_atomic(std.path.join(dir, "ram.portable"), packed)?
+        }
+    } else {
+        // One paused with its memory goes on once, to write its disk out.
+        if !running && there(std.path.join(dir, "state")) { go_on(id, s.me)? }
+        if doing(id) is .Some(_) { pause_disk(id, s.me)? }
+    }
     std.sys.Fs.write_atomic(std.path.join(dir, "moving"), std.bytes.of_str(if running { "running" } else { "paused" }))?
     Folder { names: files_of(dir), running, home: main_home(), team: current_team() }
 }

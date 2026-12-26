@@ -432,7 +432,7 @@ priv fn node_rules(n: NodeNetwork) -> Network {
 priv fn node_create(s: Server, mut c: Conn) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let ask: NodeCreate = read_json(mut c)?
     if !good_name(ask.sandboxId) { fail wrong("Invalid sandbox ID") }
-    if ask.gpus > 0u32 { fail Wrong { status: 400u16, why: "this node has no GPUs to give", code: "unsupported" } }
+    if ask.gpus > gpu_count() { fail Wrong { status: 400u16, why: "this node has no GPUs to give", code: "unsupported" } }
     if enter_holder(ask.sandboxId) { fail Wrong { status: 409u16, why: "${ask.sandboxId} is here already" } }
     require_ready_node()?
     node_team(ask.teamId)
@@ -475,7 +475,7 @@ priv fn node_create(s: Server, mut c: Conn) -> Reply needs { Serving } fails { W
 
 priv fn node_resume(s: Server, mut c: Conn, id: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let ask: NodeResume = read_json(mut c)?
-    if ask.gpus > 0u32 { fail Wrong { status: 400u16, why: "this node has no GPUs to give", code: "unsupported" } }
+    if ask.gpus > gpu_count() { fail Wrong { status: 400u16, why: "this node has no GPUs to give", code: "unsupported" } }
     if found(id)?.state == "running" { fail Wrong { status: 409u16, why: "$id is already running" } }
     let _ = wake_sandbox(id, node_seconds(ask.endAtMs), !ask.coldBoot, s.me)?
     let note = node_note(id)

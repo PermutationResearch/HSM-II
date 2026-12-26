@@ -12,6 +12,7 @@
 #include <vmnet/vmnet.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <string.h>
 #include "guest.inc"
 #include "jail_limits.h"
 
@@ -366,4 +367,44 @@ bool mv_alive(void) { return dispatch_semaphore_wait(watch.over, DISPATCH_TIME_N
 
 void mv_end(void) {
   @autoreleasepool { ask(^(void (^done)(NSError *)) { if (vm.canStop) [vm stopWithCompletionHandler:done]; else done(nil); }); }
+}
+
+// Linux host calls are absent on a Mac. The Blood wrappers treat these as
+// unavailable rather than as a successful virtualization backend.
+bool mv_linux_here(void) { return false; }
+size_t mv_host_probe(uint8_t *out, size_t cap) {
+  const char *text = "{\"os\":\"macos\",\"kvm\":false,\"tap\":false,\"ksm\":0,\"hugepages\":0,\"vfio\":false,\"userfaultfd\":false,\"landlock\":false,\"conntrack\":false,\"nvidia\":false,\"windows\":false}";
+  size_t n = strlen(text);
+  if (n > cap) n = cap;
+  memcpy(out, text, n);
+  return n;
+}
+int mv_ksm_set(int on) { (void)on; return -1; }
+int mv_ksm_run(void) { return -1; }
+int mv_hugepage_reserve(uint64_t mb) { (void)mb; return -1; }
+int mv_hugepage_touch(uint64_t bytes) { (void)bytes; return -1; }
+int mv_pageout_file(const uint8_t *path, size_t n) { (void)path; (void)n; return -1; }
+int mv_cow_check(const uint8_t *path, size_t n) { (void)path; (void)n; return -1; }
+int mv_uffd_fill(const uint8_t *path, size_t n) { (void)path; (void)n; return -1; }
+int mv_tap_open(const uint8_t *name, size_t n) { (void)name; (void)n; return -1; }
+int mv_tap_close(int fd) { (void)fd; return 0; }
+size_t mv_conntrack(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }
+size_t mv_vfio_list(uint8_t *out, size_t cap) {
+  const char *none = "none";
+  if (cap < 4) return 0;
+  memcpy(out, none, 4);
+  return 4;
+}
+int mv_vfio_open(void) { return -1; }
+int mv_kvm_probe(void) { return -1; }
+int mv_kvm_vm_smoke(void) { return -1; }
+int mv_linux_jail(const uint8_t *kept, size_t n, uint32_t uid, uint32_t gid) { (void)kept; (void)n; (void)uid; (void)gid; return -1; }
+int mv_cgroup_limit(const uint8_t *name, size_t n, uint64_t memory_max) { (void)name; (void)n; (void)memory_max; return -1; }
+int mv_whp_probe(void) { return -1; }
+size_t mv_whp_describe(uint8_t *out, size_t cap) {
+  const char *text = "windows-host: not this process";
+  size_t n = strlen(text);
+  if (n > cap) n = cap;
+  memcpy(out, text, n);
+  return n;
 }

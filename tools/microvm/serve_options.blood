@@ -182,6 +182,7 @@ priv fn serve_command(o: ServeOptions, me: str) needs { Serving } fails { Refuse
         fail Refused { why: "--cluster-secret requires --cluster-listen" }
     }
     refuse_foreign()?
+    apply_linux_host()
     // An agent that cannot be used stops the server now, not the first machine.
     let _ = guest_program()?
     serve(listen, port, told, cluster, me)?
