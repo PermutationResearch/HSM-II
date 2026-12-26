@@ -180,6 +180,41 @@ test("Python groups use their import directory and reject zero-test modules", (t
   assert.match(empty.stderr, /selected zero tests/);
 });
 
+test("Tern distributes every case once and fails on either worker's skip or error", (t) => {
+  const rootPath = "integrations/tern-spotifast";
+  const module = rootPath + "/test_player.py";
+  const id = "python:integrations/tern-spotifast:unittest";
+  const source = `import unittest, os
+class Player(unittest.TestCase):
+    def record(self):
+        with open(self.id(), "x") as out:
+            out.write(str(os.getpid()))
+    def test_a(self): self.record()
+    def test_b(self): self.record()
+    def test_c(self): self.record()
+`;
+  const { root } = fixture(t, { [module]: source });
+  const runHeadless = (cwd) =>
+    spawnSync(process.execPath, [cli, "run", "--suite", id, "--root", cwd], {
+      env: { ...env, TERN_TEST_HEADLESS: "1" },
+      encoding: "utf8",
+    });
+  const result = runHeadless(root);
+  assert.equal(result.status, 0, result.stderr);
+  const pids = ["a", "b", "c"].map((name) =>
+    readFileSync(join(root, rootPath, "test_player.Player.test_" + name), "utf8"),
+  );
+  assert.equal(new Set(pids).size, 2);
+  for (const failure of ['self.skipTest("missing setup")', 'self.fail("broken")']) {
+    const broken = fixture(t, {
+      [module]: source.replace("def test_b(self): self.record()", "def test_b(self): " + failure),
+    });
+    const child = runHeadless(broken.root);
+    assert.notEqual(child.status, 0);
+    assert.match(child.stderr, /missing setup|broken/);
+  }
+});
+
 test("skipped Python tests fail full-suite execution instead of reporting success", (t) => {
   const repo = fixture(t, {
     "tests/test_skipped.py":

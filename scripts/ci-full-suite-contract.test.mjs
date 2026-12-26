@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 
@@ -40,7 +40,8 @@ function evaluate(expression, context = {}) {
     .replace(/\.([A-Za-z_][\w-]*)/g, (original, key) =>
       key.includes("-") ? `[${JSON.stringify(key)}]` : original,
     );
-  return Function(...Object.keys(context), `return (${body});`)(...Object.values(context));
+  const helpers = { startsWith: (value, prefix) => value.startsWith(prefix), ...context };
+  return Function(...Object.keys(helpers), `return (${body});`)(...Object.values(helpers));
 }
 
 function template(value, context) {
@@ -733,6 +734,12 @@ test("only workspace PRs borrow the read-only cognitive dependency cache", (t) =
     });
   assert.equal(cache.with["shared-key"], "${{ env.CI_RUST_CACHE_KEY }}");
   assert.equal(key("rust:workspace", "pull_request"), "cognitive-default");
+  // rust-cache fingerprints RUST* and CARGO* even for sparse-checkout strings.
+  // A checkout-only variable produced a different key with the same lockfiles.
+  assert.deepEqual(
+    Object.keys(suites.env).filter((k) => /^(RUST|CARGO)/.test(k)),
+    [],
+  );
   assert.equal(key("rust:workspace", "push"), "full-rust:workspace");
   for (const id of ["node:scripts:desktop-binding", "package:crates/hsm-agent-bindings"]) {
     assert.equal(key(id, "pull_request"), "full-" + id);
@@ -807,6 +814,49 @@ globalThis.fetch = async (url, options) => {
   ]) {
     assert.notEqual(execute(change).status, 0, JSON.stringify(change));
   }
+});
+
+test("Console browser checks require both real desktop documents from this build", (t) => {
+  const index = suiteSteps.findIndex((step) => step.id === "native_openui");
+  const clock = suiteSteps.findIndex((step) => step.run?.includes("CI_RUNNING_STARTED="));
+  assert.ok(clock >= 0 && index > clock && index < runIndex);
+  const step = suiteSteps[index];
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:console-orphans" } } }), true);
+  assert.match(step.run, /cargo test --locked --lib --manifest-path/);
+  const root = fixture(t);
+  for (const file of [
+    "external/company-os-desktop/crates/ui/src/openui_visualization.rs",
+    "integrations/company-os-openui/dist/renderer.js",
+    "web/company-console/public/vendor/openui/renderer.js",
+  ]) {
+    mkdirSync(dirname(join(root, file)), { recursive: true });
+    writeFileSync(join(root, file), "fixture");
+  }
+  const bin = join(root, "bin");
+  const docs = join(root, ".github/actions/desktop-source/openui/target/documents");
+  mkdirSync(bin);
+  mkdirSync(docs, { recursive: true });
+  const file = join(root, "env");
+  const build = join(bin, "cargo");
+  writeFileSync(build, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const run = () =>
+    shell(step.run, root, {
+      PATH: `${bin}:${env.PATH}`,
+      GITHUB_WORKSPACE: root,
+      GITHUB_ENV: file,
+    });
+  for (const name of ["revenue.html", "compiled.html"]) {
+    assert.notEqual(run().status, 0);
+    writeFileSync(join(docs, name), "proof");
+  }
+  assert.equal(run().status, 0);
+  assert.deepEqual(readFileSync(file, "utf8").trim().split("\n"), [
+    `COMPANY_OS_OPENUI_NATIVE_DOCUMENT=${docs}/revenue.html`,
+    `COMPANY_OS_OPENUI_COMPILED_DOCUMENT=${docs}/compiled.html`,
+    `COMPANY_OS_OPENUI_INTERACTIVE_NATIVE_DOCUMENT=${docs}/compiled.html`,
+  ]);
+  writeFileSync(build, "#!/bin/sh\nexit 42\n");
+  assert.equal(run().status, 42);
 });
 
 test("Anatomy verifies the native browser on Linux before publishing its path", (t) => {
@@ -1047,6 +1097,14 @@ test("scripts shards keep the slowest files apart wherever their names sort", (t
 test("focused setup checkouts retain inventory, runtime dependencies and cross-package fixtures", (t) => {
   const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
   for (const [id, files] of [
+    [
+      "node:web/research/sources/espn",
+      "web/research/sources/espn/espn.mjs web/research/sources/espn/manifest.json",
+    ],
+    [
+      "node:web/research/sources/london-strategic-edge",
+      "web/research/sources/london-strategic-edge/london-strategic-edge.mjs",
+    ],
     [
       "rust:workspace",
       "Cargo.toml Cargo.lock .cargo/config.toml src/lib.rs crates/a/src/lib.rs tests/workspace.rs claudedocs/runtime-baseline.json",

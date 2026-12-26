@@ -60,6 +60,29 @@ if result.skipped:
     print("ci-suite-inventory: skipped Python tests are not full-suite evidence", file=sys.stderr)
 sys.exit(0 if result.wasSuccessful() and not result.skipped else 1)`;
 
+// Each offscreen Tern process has its own temporary config, socket and
+// playback fixture. Partition cases inside the same job and deadline.
+// Both children use the normal unittest runner, including its skip guard.
+const ternRunner = `import concurrent.futures, subprocess, sys, unittest
+def names(suite):
+    for case in suite:
+        if isinstance(case, unittest.TestSuite):
+            yield from names(case)
+        else:
+            yield case.id()
+
+runner, *modules = sys.argv[1:]
+suite = unittest.defaultTestLoader.loadTestsFromNames(modules)
+cases = list(names(suite))
+if not cases or len(cases) != suite.countTestCases() or len(set(cases)) != len(cases):
+    sys.exit("Tern needs a nonempty inventory of unique test cases")
+def run(group):
+    return subprocess.run([sys.executable, "-c", runner, *group]).returncode
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+    results = list(pool.map(run, [group for group in (cases[::2], cases[1::2]) if group]))
+sys.exit(1 if any(results) else 0)`;
+
 function git(root, args) {
   const result = spawnSync("git", args, { cwd: root, env: cleanEnv, encoding: "utf8" });
   if (result.error) throw result.error;
@@ -589,6 +612,12 @@ function main(argv) {
   const temporary = reported ? mkdtempSync(join(tmpdir(), "hsm-ci-test-report-")) : null;
   try {
     let args = [...suite.args];
+    if (
+      process.env.TERN_TEST_HEADLESS === "1" &&
+      suite.id === "python:integrations/tern-spotifast:unittest"
+    ) {
+      args.splice(1, 0, ternRunner);
+    }
     // Only the outer runner owns the shard. Nested test commands must run in full.
     if (
       /^node:tasks\/session-integration-recovery-01a134ae\/human-inventory\/(fixture|recognition-red)\/scripts$/.test(

@@ -22,6 +22,7 @@ const required = [
   "crates/engine/src/company_workflow_story.rs",
   "crates/ui/src/workflow_story.rs",
   "crates/ui/src/openui_visualization.rs",
+  "crates/ui/assets/openui/renderer.js",
   "apps/zeron/src/main.rs",
   "scripts/fetch-rtk.sh",
   "scripts/package-linux.sh",
