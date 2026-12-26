@@ -46,13 +46,19 @@ fi
 [ -x "$HOME/luau/luau" ] && export LUAU_DIR=$HOME/luau
 
 # Debian keeps some kernel headers behind links, which Blood refuses.
-for l in $(find /usr/include -type l); do
-  t=$(readlink -f "$l")
-  case $t in /usr/include/*) ;; *) sudo rm "$l" && sudo cp -rL "$t" "$l" ;; esac
-done
+while IFS= read -r -d '' link; do
+  target=$(readlink -e "$link") || continue
+  case $target in /usr/include/*) continue ;; esac
+  sudo rm "$link" && sudo cp -rL "$target" "$link" || exit 1
+done < <(find /usr/include -type l -print0)
 
-# Assemble the same workspace as macOS without building or signing a Mac app.
-bash "$here/build.sh" --prepare || exit 1
+# Custom commands control their own builds. The full suite exercises the
+# Linux installer in the disposable workspace, away from the user's PATH.
+if [ -n "${1:-}" ]; then
+  bash "$here/build.sh" --prepare || exit 1
+else
+  INSTALL_DIR="$HSM_TERM_WORK/app" bash "$here/build.sh" --install || exit 1
+fi
 cd "$HSM_TERM_WORK" || exit 1
 
 # The program as a Mac would compile it, as far as that goes without one.
@@ -63,8 +69,9 @@ done
 
 if [ -n "${1:-}" ]; then eval "$1"; exit; fi
 for p in bterm keep look; do blood test "$p" 2>&1 | tail -15 || failed=1; done
-blood build bterm.main -o bterm && blood build keep.main -o keep/keep && blood build look.main -o look/look || exit 1
-mkdir -p app && cp bterm keep/keep look/look app/
+for p in bterm keep look; do
+  test -x "app/$p" || { echo "missing installed binary: app/$p"; exit 1; }
+done
 # One file at a time: look and ctl both drive keep, and a file of ctl tests
 # takes more than three minutes on this machine.
 BTERM=$PWD/app/bterm KEEP_BIN=$PWD/app/keep LOOK_BIN=$PWD/app/look node --test --test-concurrency=1 --test-timeout=600000 "$here"/../look/*.test.mjs || failed=1

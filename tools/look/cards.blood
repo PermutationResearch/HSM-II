@@ -51,10 +51,11 @@ pub fn cards(kind: str) -> Vec<Row> needs { Disk } fails { Failed } {
     } else {
         let listed = try std.json.decode<Vec<Shown>>(bterm_says(["ls", "--json"])?)
         let .Ok(panes) = listed else { fail Failed { why: "The panes could not be read" } }
+        let own = std.sys.Env.var("KEEP_NAME") ?? ""
         for p in panes {
             if kind == "waiting" && (p.state.is_empty() || p.state == "idle") { continue }
-            // The pane with the keyboard is the one that shows the cards.
-            if p.focused { continue }
+            // Each window has a focused pane. Omit only this card list.
+            if !own.is_empty() && p.kept == own { continue }
             let id = "${p.window}.${p.pane}"
             let how = if p.state.is_empty() { "" } else { "  [${p.state}${if p.said.is_empty() { "" } else { ": ${p.said}" }}]" }
             out.push(Row { text: plain("$id  tab ${p.tab} ${p.tab_name}  ${p.cwd}$how"), tone: if p.state == "blocked" || p.state == "error" { .Bad } else { .Plain }, place: .Card { kind: kind.clone(), pane: id.clone() } })

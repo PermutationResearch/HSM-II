@@ -224,6 +224,25 @@ class PlayerTest(unittest.TestCase):
             self.ctl("zoom")
             self.ctl("key", "d")
             self.wait_text("Midnight & Montréal")
+            if HEADLESS:
+                self.wait_for_queue_layout()
+
+    def wait_for_queue_layout(self):
+        # The title is ready before the queue arrives and zoom finishes. Tern
+        # clicks the center of a selector, so wait for both controls to stay
+        # in place across a renderer tick before sending any pointer input.
+        selector = 'button[data-role="choose_playlist"], button[data-role="queue_play=2"]'
+        previous = None
+        deadline = time.monotonic() + 10
+        while True:
+            nodes = self.ctl("tree", selector)["nodes"]
+            rects = [node["rect"] for node in nodes]
+            if len(rects) == 2 and all(w > 0 and h > 0 for _, _, w, h in rects) and rects == previous:
+                return
+            if time.monotonic() > deadline:
+                self.fail(f"Player controls did not settle after zoom: {rects!r}")
+            previous = rects
+            self.poll()
 
     def tearDown(self):
         self.ctl("close")

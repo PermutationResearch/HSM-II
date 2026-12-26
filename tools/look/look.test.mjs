@@ -106,6 +106,37 @@ test("walks folders, reads a file, finds words and goes back up", () => {
   assert.equal(keep("list").stdout, "");
 });
 
+test("the file list follows the focused pane of its own window", () => {
+  const dir = path.join(base, "follow");
+  mkdirSync(dir);
+  writeFileSync(path.join(dir, "same-window.txt"), "");
+  const panes = [
+    { window: 1, kept: "other", focused: true, cwd: base },
+    { window: 2, kept: "follow-owner", focused: false, cwd: base },
+    { window: 2, kept: "shell", focused: true, cwd: dir },
+  ];
+  const bterm = path.join(dir, "bterm");
+  writeFileSync(bterm, `#!/bin/sh\necho '${JSON.stringify(panes)}'\n`, { mode: 0o755 });
+  const w = openWith("follow-owner", { HSM_BTERM: bterm });
+  w.see("same-window.txt");
+  w.type("q");
+});
+
+test("waiting cards include the focused pane of another window and skip themselves", () => {
+  const panes = [
+    { window: 1, pane: 1, kept: "other", focused: true, state: "blocked", said: "job-1" },
+    { window: 2, pane: 1, kept: "cards-owner", focused: false, state: "working", said: "myself" },
+    { window: 2, pane: 2, kept: "local", focused: true, state: "blocked", said: "job-2" },
+  ];
+  const bterm = path.join(base, "cards-bterm");
+  writeFileSync(bterm, `#!/bin/sh\necho '${JSON.stringify(panes)}'\n`, { mode: 0o755 });
+  const w = openWith("cards-owner", { HSM_BTERM: bterm }, "cards", "waiting");
+  w.see("job-1");
+  w.see("job-2");
+  assert.doesNotMatch(w.screen(), /myself/);
+  w.type("q");
+});
+
 test("narrows a folder's list to the names typed", () => {
   const dir = repo("narrow");
   writeFileSync(path.join(dir, "keepme.txt"), "x\n");

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build "Blood Terminal", Blood's own terminal with the Company OS panel in it.
+# Build Blood Terminal for Linux or macOS, including the Company OS panel.
 # Usage: tools/term/build.sh [--test] [--install] | --prepare
 set -euo pipefail
 
@@ -7,6 +7,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 source_repo=${BLOOD_SRC:-$HOME/hsm-stack/blood-src}
 commit=2d107f137191b2c89b36998034017627a48fbf34
 work=${HSM_TERM_WORK:-$here/build}
+bin=${INSTALL_DIR:-$HOME/.local/bin}
+case $work in /*) ;; *) work="$PWD/$work" ;; esac
+case $bin in /*) ;; *) bin="$PWD/$bin" ;; esac
 blood=$(command -v blood || echo "$HOME/.blood/bin/blood")
 app="$work/Blood Terminal.app"
 prepare=no
@@ -84,6 +87,21 @@ rm -f "$work/bterm" "$work/keep/keep" "$work/look/look"
 "$blood" build bterm.main -o "$work/bterm"
 "$blood" build keep.main -o "$work/keep/keep"
 "$blood" build look.main -o "$work/look/look"
+
+if [ "$(uname -s)" = Linux ]; then
+  # The terminal looks up both helpers next to its own executable.
+  if [ "$install" = no ]; then bin="$work/app"; fi
+  mkdir -p "$bin"
+  for program in keep/keep look/look bterm; do
+    name=${program##*/}
+    # Rename a complete file so upgrades leave running shells alone.
+    tmp=$(mktemp "$bin/.$name.XXXXXX")
+    install -m 755 "$program" "$tmp"
+    mv -fT "$tmp" "$bin/$name"
+  done
+  echo "Built Blood Terminal in $bin"
+  exit 0
+fi
 
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$work/bterm" "$app/Contents/MacOS/bterm"

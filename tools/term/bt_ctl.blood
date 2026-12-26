@@ -35,6 +35,7 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl break-pane [PANE] | join-pane N      to a tab of its own, or into tab N
   bterm ctl move-tab-window [N] [--window W]     into window W, or a new one
   bterm ctl new-window | close-window [W]
+  bterm ctl quick                                toggle the quick terminal
   bterm ctl open FILE[:LINE] [--down|--tab] [--wait]   in your editor
   bterm ctl new-block [-- PROGRAM ARGS]          a pane where there is most room
   bterm ctl restart [PANE] | keep-open [PANE]    a new shell; keep it when it ends
@@ -55,6 +56,7 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl move BLOCK window W [--whole-tab]    | keep-open BLOCK on|off
   bterm ctl restart-app | quit --end-programs    start over; end everything
   bterm ctl agent [WORDS]                       a pane with the agent: chat, ps, usage
+  bterm ctl ask TEXT                             ask the agent in a new pane
   bterm ctl to-agent TEXT                        into the agent's prompt, not sent
   bterm ctl look [changes|find|processes|board FILE|db FILE|PATH]
   bterm ctl browser open URL [--down|--tab] [--no-focus] [--profile P]   a browser pane, store agents
@@ -133,8 +135,9 @@ priv fn bt_number(text: str) -> Option<u64> {
 priv fn bt_pane_numbered(wins: [BtWin], text: str) -> Option<(u64, PaneId)> {
     // Every window counts from 1, so a pane of another window is written W.P.
     let parts: Vec<str> = std.text.split(text, ".")
+    if parts.len() > 2u64 { return .None }
     let pane: u64 = bt_number(parts[parts.len() - 1u64]) ?? return .None
-    let want: Option<u64> = if parts.len() == 2u64 { bt_number(parts[0u64]) } else { .None }
+    let want: Option<u64> = if parts.len() == 2u64 { .Some(bt_number(parts[0u64]) ?? return .None) } else { .None }
     for i in 0u64..wins.len() {
         if want is .Some(w) && wins[i].model.win_id != w { continue }
         for j in 0u64..wins[i].model.panes.len() {
@@ -443,6 +446,13 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
         "ls" => if bt_flag(mut words, "--json") { bt_done("${std.json.encode(bt_listed(app))}\n") } else { bt_done(bt_listed_text(bt_listed(app).view_of(), false)) },
         "backdrop" => bt_done(bt_backdrop_said(app.extra.backdrop)),
         "lens" => bt_done(bt_lens_told(app.wins[wi].model)),
+        "quick" => {
+            if !words.is_empty() || !program.is_empty() { return bt_refuse("quick takes no arguments") }
+            bt_toggle_quick_terminal(mut app, mux, now_ns)
+            let id = bt_find_quick_win_id(app.wins.view_of()) ?? return bt_refuse("could not open the quick terminal")
+            let at = bt_find_win_idx(app.wins.view_of(), id) ?? return bt_refuse("the quick terminal closed")
+            bt_done(if app.wins[at].visible { "shown\n" } else { "hidden\n" })
+        },
         "agents" => bt_done(bt_listed_text(bt_listed(app).view_of(), true)),
         // The agents that run in a terminal, from what they report, a line of
         // JSON each as the inspector reads a chat.
@@ -914,6 +924,12 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
             if !program.is_empty() { return bt_refuse("agent WORDS") }
             if words.is_empty() { bt_agent_open(mut app, win_id, ["chat"], false, mux, now_ns) }
             else { bt_agent_open(mut app, win_id, words.view_of(), words[0u64] != "chat", mux, now_ns) }
+            bt_done(bt_focused_text(app, win_id))
+        },
+        "ask" => {
+            let question = std.text.join(words, " ")
+            if question.trim().is_empty() || !program.is_empty() { return bt_refuse("ask TEXT") }
+            bt_agent_open(mut app, win_id, ["ask", question], true, mux, now_ns)
             bt_done(bt_focused_text(app, win_id))
         },
         "to-agent" => {

@@ -53,8 +53,13 @@ priv fn Site.signed_in(s: Site) -> str needs { Desk } {
     "${s.console}/workspace/start"
 }
 
-/// A new tab in Tern when it is installed, else a window of Terminal.
+/// Try the running Blood Terminal first. Its tab launcher supplies the login shell.
 pub fn Site.terminal(s: Site, words: [str]) needs { Desk } fails { Failed } {
+    if !s.bterm.is_empty() {
+        let tab = joined([s.bterm.clone(), "ctl", "new", "tab", "--cwd", s.repo.clone(), "--keep-open", "--"], words)
+        let out = s.ask(tab, 10)?
+        if out.status is .Code { code: 0 } { return }
+    }
     if !s.tern.is_empty() {
         // The words stay separate, so no title is ever read by a shell.
         let tab: Vec<str> = [s.tern.clone(), "new", "tab", "--cwd", s.repo.clone(), "--keep-open", "--", "/bin/zsh", "-l", "-c", "exec \"$$0\" \"$$@\""]

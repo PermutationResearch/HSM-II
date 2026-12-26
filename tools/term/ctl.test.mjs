@@ -771,8 +771,11 @@ test("a pane goes to another session, and inspect shows it there", { skip }, asy
   const two = m.ok("split", "right");
   await run(m, two, "echo traveller", "traveller");
   const kept = m.pane(two).kept;
+  const handle = `@kept:${kept}`;
+  await run(m, two, 'printf "%s / %s\\n" "$BTERM_PANE" "$TERN_PANE"', `${handle} / ${handle}`);
   m.ok("send-pane", two, "session", "away");
   assert.equal(m.panes().length, 1);
+  assert.notEqual(m.ctl("capture", handle).status, 0);
   const seen = JSON.parse(m.ok("inspect", "--json"));
   assert.equal(seen.stored.find((s) => s.session === "away").tabs[0].nodes[0].kept, kept);
   assert.match(m.ok("inspect"), new RegExp(`away.*not shown: ${kept}`));
@@ -787,7 +790,28 @@ test("a pane goes to another session, and inspect shows it there", { skip }, asy
     () => m.panes().some((p) => p.kept === kept && String(p.window) === window),
     "the pane in the other window",
   );
+  await until(() => m.ok("capture", handle).includes("traveller"), "capture by stable handle");
+  const moved = m.panes().find((p) => p.kept === kept);
+  assert.equal(JSON.parse(m.ok("focus", handle, "--json")).pane, `${window}.${moved.pane}`);
 });
+
+test(
+  "numeric targets stay in the named session and prefer the requested window",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    const window = m.ok("new-window");
+    const id = `${window}.1`;
+    await shows(m, id, "$");
+    assert.equal(JSON.parse(m.ok("focus", "1", "--window", window, "--json")).pane, id);
+    m.ok("session", "rename", "other", "--window", window);
+    assert.equal(JSON.parse(m.ok("focus", "other/1", "--json")).pane, id);
+    for (const target of ["unknown/1.1", "other/1.1", "bad.1", "1.2.1"]) {
+      assert.match(m.ctl("capture", target).stderr, /there is no pane/, target);
+    }
+  },
+);
 
 test(
   "the keyboard goes round the panes and a new block takes the most room",
@@ -1202,6 +1226,18 @@ test("panes show the agent's chat, jobs and answers", { skip }, async (t) => {
   await says(asked, "answer-why");
 });
 
+test("ask sends one literal question and keeps the answer in its own pane", { skip }, async (t) => {
+  const m = machine(t);
+  agent(m);
+  await m.start();
+  for (const empty of [[], ["   "]]) assert.match(m.ctl("ask", ...empty).stderr, /ask TEXT/);
+  assert.equal(m.panes().length, 1);
+  const pane = m.ok("ask", "why", "$(touch unexpected)?");
+  await until(() => m.ok("text", pane).includes("answer-why $(touch unexpected)?"), "the answer");
+  assert.equal(existsSync(path.join(m.root, "unexpected")), false);
+  assert.equal(m.panes().length, 2);
+});
+
 test("text and the last command are handed to the agent's prompt", { skip }, async (t) => {
   const m = machine(t);
   agent(m);
@@ -1472,6 +1508,10 @@ test("a chosen closed tab comes back, and the quick terminal opens", { skip }, a
   m.ok("set", "shell", shell);
   m.ok("do", "toggle_quick_terminal");
   await until(() => existsSync(mark), "the quick terminal's shell");
+  assert.match(m.ctl("quick", "extra").stderr, /quick/);
+  assert.equal(m.ok("quick"), "hidden");
+  assert.equal(JSON.parse(m.ok("quick", "--json")).text, "shown");
+  assert.equal(m.ok("quick"), "hidden");
 });
 
 test("a clicked path opens in the editor at its line and column", { skip }, async (t) => {

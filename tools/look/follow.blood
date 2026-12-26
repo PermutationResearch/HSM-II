@@ -4,7 +4,7 @@ namespace look
 
 /// What `bterm ctl ls --json` tells of a pane that is wanted here.
 @derive(std.Json)
-priv struct Worked { focused: bool, kept: str, cwd: str }
+priv struct Worked { focused: bool, kept: str, cwd: str, window: u64 = 0 }
 
 /// The folder of the focused pane, unless that pane is this one.
 priv fn worked_in() -> Option<str> needs { Disk } {
@@ -13,7 +13,14 @@ priv fn worked_in() -> Option<str> needs { Disk } {
     let listed = try std.json.decode<Vec<Worked>>(printed)
     let .Ok(panes) = listed else { return .None }
     let own = std.sys.Env.var("KEEP_NAME") ?? ""
-    for p in panes { if p.focused && p.kept != own && !p.cwd.is_empty() { return .Some(p.cwd.clone()) } }
+    // Every window has a focused pane. Resolve ours afresh after a move.
+    let window: Option<u64> = .None
+    for p in panes { if !own.is_empty() && p.kept == own { window = .Some(p.window); break } }
+    if !own.is_empty() && window is .None { return .None }
+    for p in panes {
+        if window is .Some(w) && p.window != w { continue }
+        if p.focused && p.kept != own && !p.cwd.is_empty() { return .Some(p.cwd.clone()) }
+    }
     .None
 }
 

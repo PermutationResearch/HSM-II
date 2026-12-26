@@ -9,6 +9,11 @@ nothing; the next start brings the programs back as tabs.
     keep list [--json]              what is kept
     keep end NAME                   end it
 
+New programs receive their name as `KEEP_NAME`. In Blood Terminal they also
+receive `BTERM_PANE` and `TERN_PANE`, both set to `@kept:NAME`. A script can
+pass this handle to `bterm ctl focus` even after a pane moves between windows.
+Reattaching to a running program preserves its original environment.
+
 A script or an agent can use the same programs, whether or not a window shows them:
 
     keep start NAME [--size 120x40] -- PROGRAM ARGS    start it with no window

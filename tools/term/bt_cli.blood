@@ -46,7 +46,6 @@ priv fn bt_words_of(line: str) -> Vec<str> {
 /// The block `text` names: a number or W.P, `@focused`, a title or a program,
 /// as SESSION/BLOCK to look in one session. The window asked about comes first.
 priv fn bt_block_named(app: BtApp, win_id: u64, text: str) -> Option<(u64, PaneId)> needs { std.sys.Process } {
-    if bt_pane_numbered(app.wins.view_of(), text) is .Some(found) { return .Some(found) }
     let session: str = ""
     let name: str = text.clone()
     for w in app.wins {
@@ -65,7 +64,23 @@ priv fn bt_block_named(app: BtApp, win_id: u64, text: str) -> Option<(u64, PaneI
         for i in order { if ly_active_pane(app.wins[i].model.ws) is .Some(p) { return .Some((i, p)) } }
         return .None
     }
-    if !session.is_empty() && bt_pane_numbered(app.wins.view_of(), name) is .Some(found) { return .Some(found) }
+    // A pane number is local to its window. Resolve it after applying the
+    // session filter, just as for a title, even for a fully qualified W.P.
+    for i in order {
+        if bt_pane_numbered(app.wins[i..i + 1u64], name) is .Some(found) {
+            let (_, pane) = found
+            return .Some((i, pane))
+        }
+    }
+    // A kept shell's environment cannot change when it moves to another window.
+    if name.starts_with("@kept:") {
+        for i in order {
+            for p in app.wins[i].model.panes {
+                if !p.kept.is_empty() && name == "@kept:${p.kept}" { return .Some((i, p.id)) }
+            }
+        }
+        return .None
+    }
     for i in order {
         for p in app.wins[i].model.panes { if p.title == name { return .Some((i, p.id)) } }
     }

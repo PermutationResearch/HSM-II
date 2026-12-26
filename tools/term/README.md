@@ -1,12 +1,18 @@
 # term
 
-Blood Terminal with the Company OS cockpit beside its panes, in one Mac app. It
-is `bterm`, the terminal that comes with Blood (MIT), plus the changes in
+Blood Terminal puts the Company OS cockpit beside its panes. It builds on
+`bterm`, the terminal that comes with Blood (MIT), with the changes in
 `desk.patch` and the panel of [`tools/desk`](../desk/README.md).
 
-    tools/term/build.sh             # build "Blood Terminal.app" in tools/term/build
-    tools/term/build.sh --test      # and run bterm's and our tests
-    tools/term/build.sh --install   # and put it in ~/Applications
+    tools/term/build.sh             # Linux binaries or a macOS app in tools/term/build
+    tools/term/build.sh --test      # run Blood tests before building
+    tools/term/build.sh --install   # ~/.local/bin on Linux or ~/Applications on macOS
+
+On Linux, the default build puts `bterm`, `look` and `keep` together in
+`tools/term/build/app`. Keep them together when moving the binaries.
+`INSTALL_DIR="$HOME/bin" tools/term/build.sh --install` chooses another
+installation directory. Installation replaces those three names. Add that
+directory to your PATH to run `bterm`. The embedded WebKit panes require macOS.
 
 It takes `bterm` from a clone of github.com/anomalyco/blood in
 `~/hsm-stack/blood-src` (or `BLOOD_SRC`), at the commit named in the script.
@@ -35,7 +41,8 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
   notification. The reader is `status.blood` in [`tools/keep`](../keep/README.md).
 - Programs outlive the window: [`keep`](../keep/README.md) runs them. Closing a
   pane or tab ends its program; closing the window or quitting does not. The
-  quick terminal still ends its program.
+  quick terminal still ends its program. With Blood Terminal running,
+  `bterm ctl quick` toggles it and reports `shown` or `hidden`.
 - The next start shows the same windows, tabs and splits, with their names and
   sizes, and each pane shows the program it showed. A program that ended, say
   because the Mac restarted, gives a new shell in the same folder.
@@ -119,6 +126,7 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
   app again, and `quit --end-programs` ends every program on the way out.
 - "New Agent Chat", "Agent Jobs", "Agent Chats So Far", "Agent Usage Limits"
   and "Ask the Agent…" open `code-agent` (or `CODE_AGENT_BIN`) in a new pane.
+  `bterm ctl ask "What changed?"` opens a pane and leaves the answer there.
   "Send Selection to Agent" (or the last command and its output) puts the text
   in the agent's prompt, unsent; `bterm ctl to-agent TEXT` does the same.
 - An agent in another tab that starts waiting comes to the middle of the window,
@@ -220,9 +228,9 @@ Run these separately from the keep and look suites.
 
 For a disposable Linux machine, use `bash tools/term/linux-test.sh`. It installs
 packages and replaces system header symlinks. The runner shares the macOS
-source preparation step (`tools/term/build.sh --prepare`), then builds and
-tests the Linux programs. On ARM64, supply a native `$HOME/luau/luau` for the
-optional Luau cases. The bundled download targets x86-64.
+build script and tests the Linux binaries installed in its workspace. On ARM64,
+supply a native `$HOME/luau/luau` for the optional Luau cases. The bundled
+download targets x86-64.
 
 The remote pane test starts a loopback `sshd` as the test user. This server
 must be able to allocate a pseudo-terminal for that user. If the remote
@@ -248,7 +256,13 @@ them for that commit.
 
 - A pane is named by its number (`1.2`), `@focused`, its title or the name of a
   program it runs, as `SESSION/NAME` to look in one session. `--window W` says
-  which window a command is about, and `--json` makes it answer in JSON.
+  which window to check first for a bare number. A session prefix also
+  applies to numbers, so `other/1` means pane 1 in the session named other.
+  `--json` makes the command answer in JSON.
+- In a new kept shell, `bterm ctl capture "$BTERM_PANE"` reads that pane even
+  after a move. Both `BTERM_PANE` and `TERN_PANE` hold `@kept:NAME`. Commands
+  that accept pane titles can use this handle while the session is shown.
+  `bterm ctl whoami` gives its current numeric address.
 - `new session NAME`, `new tab [SESSION]` and `split PANE right|down` take
   `--cwd DIR`, `--keep-open`, `--end-on-success` and `-- PROGRAM`. Their pane
   closes when the program succeeds, unless kept open; `new-tab -- PROGRAM` and

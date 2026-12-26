@@ -87,7 +87,13 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) -> bool needs { Keep, pt
             _ => { leave(guest); guest = -1i32 },
         }
     }
-    let opts = pty.SpawnOptions { env: .Overlay([("KEEP_NAME", name.clone())]), size }
+    let env: Vec<(str, str)> = [("KEEP_NAME", name.clone())]
+    if (std.sys.Env.var("TERM_PROGRAM") ?? "") == "BloodTerminal" {
+        // Pane numbers change on moves and restores. The keeper's name does not.
+        env.push(("BTERM_PANE", "@kept:$name"))
+        env.push(("TERN_PANE", "@kept:$name"))
+    }
+    let opts = pty.SpawnOptions { env: .Overlay(move env), size }
     let p = pty.Pty.spawn(words[0], words[1..words.len()], opts)?
     if !never_wait(p.wait_handle().as_raw_fd() ?? -1i32) {
         let _ = p.kill_and_close()

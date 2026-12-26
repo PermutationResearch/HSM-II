@@ -30,8 +30,8 @@ last of these changes and `U` makes it again, for as long as `look` stays open.
 
 `look FILE:LINE` opens the file at that line.
 
-Opened by Blood Terminal with no folder, the first list follows the folder of the
-pane you work in; `P` pins it.
+Opened by Blood Terminal with no folder, the first list follows the focused
+pane in its own window. Press `P` to pin the list to a folder.
 
 In a folder, files that Git sees as changed say so. `N` makes a folder, `r`
 renames or moves, `o` sorts by name, newest or largest, `f` finds a file by
@@ -80,9 +80,11 @@ On records, `t` lists the key paths and `w` changes a record with a `jq`
 expression. On a table, `w` sets one cell (`ROWID column=value`) and `p` plots
 the last column as bars.
 
-`look cards waiting|all|parked|agents` shows panes of Blood Terminal as cards:
-Enter answers a waiting one, brings a parked one back or goes to it. Parked ones
-stand under what they need, and Backspace closes one after asking.
+`look cards waiting|all|parked|agents` shows panes of Blood Terminal as cards.
+The waiting list and overview include focused panes across windows and omit
+the pane showing the cards. Enter answers a waiting one, brings a parked one
+back or goes to it. Parked ones stand under what they need, and Backspace
+closes one after asking.
 
 The viewer highlights source files and reads up to 8 MB. What a file or
 its name holds cannot steer the terminal, and showing a change starts no program

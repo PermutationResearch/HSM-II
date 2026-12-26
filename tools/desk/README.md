@@ -22,8 +22,11 @@ reads again, `W` opens the Console signed in. A first click chooses a row and a
 second opens it. It reads again every five minutes. On the Agent page letters and
 digits go to its text fields; arrows, Enter and F5 still work.
 
-Opening an issue starts a governed chat about it in a new Tern tab (Terminal if
-Tern is missing). A task for an agent opens one too: it works on a private copy,
+Opening an issue starts a governed chat in a new tab of the running Blood
+Terminal. Set `HSM_BTERM` to choose its executable. Desk also checks the user
+and system Applications folders and `~/.local/bin`. If Blood Terminal is
+unavailable, Desk tries Tern, then Terminal. Setting `HSM_TERN_BIN` explicitly
+selects Tern. A task for an agent opens a tab too. It works on a private copy,
 may spend $2 at most, and ends with a diff to review. The app never approves,
 claims or changes anything itself.
 
