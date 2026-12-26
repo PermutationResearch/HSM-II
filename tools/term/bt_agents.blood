@@ -51,13 +51,20 @@ __bt_ask() {
   fi
 }
 if [[ -n "$ZSH_VERSION" ]]; then alias '?'='noglob __bt_ask'; else alias '?'=__bt_ask; fi
-# What a lens reads must not wait in a pager. A git of your own is left alone.
-if ! typeset -f git >/dev/null; then
-  git() {
-    case "$1 $*" in
-      status\ *|log\ *--oneline*) if [ -s "$__bt_lenses" ]; then GIT_PAGER=cat command git "$@"; return; fi ;;
-    esac
-    command git "$@"
+# Respect shell functions and aliases. Keep the normal SSH path unless the
+# user explicitly asks to transfer a terminal description to a host.
+if ! typeset -f ssh >/dev/null && ! alias ssh >/dev/null 2>&1; then
+  function ssh {
+    if [[ ${1:-} == --install-terminfo ]]; then "$__bt_term" ssh "$@"; else command ssh "$@"; fi
+  }
+fi
+if ! typeset -f git >/dev/null && ! alias git >/dev/null 2>&1; then
+  function git {
+    if [[ -t 1 && -s "$__bt_lenses" ]] && "$__bt_term" __git-lens "$@"; then
+      GIT_PAGER=cat command git "$@"
+    else
+      command git "$@"
+    fi
   }
 fi
 "##
@@ -84,9 +91,18 @@ function '?'
 end
 # Unquoted `?` is a wildcard in fish, so the command is reached as `"?"`.
 abbr -a --position command -- '?' '"?"'
+if not functions -q ssh
+  function ssh
+    if test "$argv[1]" = --install-terminfo
+      "$__bt_term" ssh $argv
+    else
+      command ssh $argv
+    end
+  end
+end
 if not functions -q git
   function git
-    if test -s "$__bt_lenses"; and string match -qr '^(status|log .*--oneline)' -- "$argv"
+    if isatty stdout; and test -s "$__bt_lenses"; and "$__bt_term" __git-lens $argv
       GIT_PAGER=cat command git $argv
     else
       command git $argv
@@ -130,12 +146,20 @@ priv fn bt_console_ask(words: [str]) -> u8 needs { std.sys.Env, std.sys.Process,
 
 /// The shell additions, with where `look` is.
 priv fn bt_shell_extras() -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs } { "__bt_lenses=${desk.quoted(bt_lens_flag())}\n__bt_look=${desk.quoted(bt_beside_me("look"))}\n__bt_term=${desk.quoted(bt_myself())}\nif [ -x ${desk.quoted(bt_omp_bin())}/omp ]; then export PATH=${desk.quoted(bt_omp_bin())}:\"$$PATH\"; fi\n$BT_ASK_LINE" }
-priv fn bt_fish_extras() -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs } { "set -g __bt_lenses ${desk.quoted(bt_lens_flag())}\nset -g __bt_look ${desk.quoted(bt_beside_me("look"))}\nif test -x ${desk.quoted(bt_omp_bin())}/omp; set -gx PATH ${desk.quoted(bt_omp_bin())} $$PATH; end\n$BT_ASK_FISH" }
+priv fn bt_fish_extras() -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs } { "set -g __bt_term ${desk.quoted(bt_myself())}\nset -g __bt_lenses ${desk.quoted(bt_lens_flag())}\nset -g __bt_look ${desk.quoted(bt_beside_me("look"))}\nif test -x ${desk.quoted(bt_omp_bin())}/omp; set -gx PATH ${desk.quoted(bt_omp_bin())} $$PATH; end\n$BT_ASK_FISH" }
 
 /// Runs a script in the owner's own shell, as a login shell, so that their
 /// startup files have said where programs are. A shell that reads other words
 /// than these uses the first available shell that can run the script.
-priv const BT_LOGIN: str = r##"case ${SHELL##*/} in zsh|bash) HSM_LOGIN_SHELL=$SHELL ;; *) HSM_LOGIN_SHELL=/bin/zsh ;; esac
+priv const BT_LOGIN: str = r##"case ${SHELL##*/} in
+  fish)
+    # Fish exports the prompt environment. The fixed POSIX launcher and
+    # each argument travel as separate words, including empty arguments.
+    export HSM_LOGIN_SHELL="$SHELL"
+    exec "$SHELL" -l -i -c 'exec /bin/sh -c $argv' "$0" "$@" ;;
+  zsh|bash) HSM_LOGIN_SHELL=$SHELL ;;
+  *) HSM_LOGIN_SHELL=/bin/zsh ;;
+esac
 [ -x "$HSM_LOGIN_SHELL" ] || HSM_LOGIN_SHELL=/bin/bash
 [ -x "$HSM_LOGIN_SHELL" ] || HSM_LOGIN_SHELL=/bin/sh
 export HSM_LOGIN_SHELL

@@ -56,15 +56,56 @@ priv fn bt_table_for(line: str) -> str {
         return ""
     }
     if program == "git" && first == "status" {
-        for w in rest { if w == "-s" || w == "--short" || w == "--porcelain" { return "" } }
+        for w in rest { if w == "-s" || w == "--short" || w.starts_with("--porcelain") || w == "-z" || w == "--null" { return "" } }
         return "git.status"
     }
     if program == "git" && first == "log" {
-        for w in rest { if w == "--oneline" { return "git.log" } }
+        let one = false
+        for w in rest {
+            if w == "--oneline" { one = true }
+            if w == "-p" || w == "--patch" || w == "--stat" || w == "--name-only" || w == "--name-status" || w == "--graph" || w.starts_with("--format") || w.starts_with("--pretty") { return "" }
+        }
+        if one { return "git.log" }
         return ""
     }
     if program == "docker" && (first == "ps" || (first == "container" && rest.len() > 1u64 && rest[1u64] == "ls")) { return "docker.ps" }
     ""
+}
+
+/// Resolve a plain git alias in the pane's working tree. Shell aliases
+/// (starting with "!") can produce arbitrary output, so never run one here.
+priv fn bt_git_lens(line: str, cwd: str) -> str needs { std.sys.Process } {
+    let words = std.text.split_whitespace(line)
+    if words.len() < 2u64 || words[0u64] != "git" { return "" }
+    let name = words[1u64].clone()
+    if name == "status" || name == "log" || name.starts_with("-") { return "" }
+    for i in 0u64..name.len() {
+        let ch = name.byte(i)
+        if !std.text.is_ascii_alnum(ch) && ch != '-' && ch != '_' { return "" }
+    }
+    let cmd = std.sys.command("git")
+    cmd.cwd = cwd.clone()
+    cmd.args = ["config", "--get", "alias.$name"]
+    cmd.timeout_ns = 250_000_000u64
+    let found: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let .Some(alias) = found else { return "" }
+    let expansion = alias.stdout.trim().clone()
+    if expansion.starts_with("!") || expansion.is_empty() { return "" }
+    let tail = std.text.join(bt_owned(words[2u64..words.len()]), " ")
+    bt_table_for("git $expansion $tail")
+}
+
+/// Exit zero only when this exact command has an enabled table. Both shell
+/// hooks consult the current settings file, so toggles affect existing tabs.
+priv fn bt_git_pager(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let enabled = std.sys.Fs.read_text(bt_lens_flag()) ?? return 1u8
+    if enabled.is_empty() || args.is_empty() { return 1u8 }
+    let line = "git ${std.text.join(bt_owned(args), " ")}"
+    let lens = bt_table_for(line)
+    if lens.is_empty() { lens = bt_git_lens(line, "") }
+    if lens.is_empty() { return 1u8 }
+    for off in std.text.split_whitespace(enabled.replace(",", " ")) { if off == lens { return 1u8 } }
+    0u8
 }
 
 /// `12K` as bytes, for the order of sizes.
@@ -257,7 +298,7 @@ priv fn bt_table_rows(lens: str, lines: [str]) -> Vec<BtTableRow> {
 
 /// Reads what the commands that have just ended printed. `off` lists the lenses
 /// turned off.
-priv fn bt_table_read(mut p: BtPaneEntry, ended: [vt.RowId], off: str) {
+priv fn bt_table_read(mut p: BtPaneEntry, ended: [vt.RowId], off: str) needs { std.sys.Process } {
     if ended.is_empty() || p.state.term.is_alt_screen() { return }
     let cols: u64 = p.state.term.size().cols
     let turned_off: Vec<str> = std.text.split_whitespace(std.text.replace(off, ",", " "))
@@ -265,7 +306,9 @@ priv fn bt_table_read(mut p: BtPaneEntry, ended: [vt.RowId], off: str) {
         let new: bool = false
         for id in ended { if c.id == id { new = true } }
         if !new { continue }
-        let lens: str = bt_table_for(bt_command_text(mut p.state.term, c))
+        let line = bt_command_text(mut p.state.term, c)
+        let lens: str = bt_table_for(line)
+        if lens.is_empty() && line.starts_with("git ") { lens = bt_git_lens(line, p.cwd) }
         if lens.is_empty() { continue }
         let is_off: bool = false
         for name in turned_off { if name == lens { is_off = true } }

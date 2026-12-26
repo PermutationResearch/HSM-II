@@ -1220,6 +1220,7 @@ priv fn bt_ctl_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, st
         return bt_scenarios(words)
     }
     if words[0u64] == "events" { return bt_ctl_events(words) }
+    if words[0u64] == "feedback" { return bt_feedback(words[1u64..words.len()]) }
     if words[0u64] == "remote" { return bt_ctl_remote(words) }
     if words[0u64] == "omp" { return bt_ctl_omp(words) }
     if words[0u64] == "share" { return bt_ctl_share(words) }

@@ -13,6 +13,11 @@ On Linux, the default build puts `bterm`, `look` and `keep` together in
 `INSTALL_DIR="$HOME/bin" tools/term/build.sh --install` chooses another
 installation directory. Installation replaces those three names. Add that
 directory to your PATH to run `bterm`. The embedded WebKit panes require macOS.
+Linux screenshots and movies require a build with the Wayland, XCB, XKB,
+FreeType, HarfBuzz, Fontconfig and wgpu-native v29 headers and libraries,
+plus a Vulkan driver at runtime. Mesa's software driver works without a GPU.
+Panel commands start in an interactive login environment for Bash, zsh and
+fish, so agents and their Git subprocesses inherit the shell's PATH.
 
 The build uses Blood 0.0.23. It takes `bterm` from a clone of github.com/anomalyco/blood in
 `~/hsm-stack/blood-src` (or `BLOOD_SRC`), at the commit named in the script.
@@ -250,6 +255,10 @@ The build uses Blood 0.0.23. It takes `bterm` from a clone of github.com/anomaly
   redirect is left alone. `command_lenses = false` turns all of them off,
   `lenses_disabled = "du git.log"` some. With shell integration, the two git
   commands run without a pager (`GIT_PAGER=cat`) so that there is output to draw.
+  Bash, zsh and fish also recognize plain Git aliases such as `git config alias.lg
+  'log --oneline'`. Shell aliases beginning with `!`, short status formats,
+  logs with patches or statistics, and individually disabled lenses keep their
+  usual pager. The override lasts for one command.
 - "Tidy Tab Title" takes a name from the agent. "New Block…" lists the kinds of
   block; bind `new_block_chooser` to a tab or split key to be asked every time.
 - "Start at Login: On or Off" (`bterm ctl login-item`) writes a LaunchAgent.
@@ -270,6 +279,29 @@ that records into "$1" until it is ended (`arecord`, or `ffmpeg` on a Mac, when
 empty); `voice_transcribe` is a command that prints what is said in "$1". Two
 words or more are sent when you let go.
 
+## Report an issue
+
+`bterm report issue --message "Tabs disappeared" --capture-window --json`
+saves a draft with a picture of Blood Terminal's own window. Use
+`--screenshot PATH` instead to attach an existing image. Omit both flags
+to save just the text. For a feature request or performance problem, use
+`feature` or `performance` in place of `issue`. Without `--message`, pipe
+up to 16 KiB of UTF-8 text into the command.
+
+The command prints a local ID, wrapped in a JSON object with `--json`.
+Read `report.md` and the optional `window.png` under
+`~/.local/state/blood-terminal/reports/ID`, or `$HSM_TERM_DIR/reports/ID`.
+The draft includes build and system details and the last 40 log lines when
+available. Use `--no-log` to omit them. Repeat `--redact X,Y,W,H` to black
+out rectangles in the copy, measured in pixels from the top left. An invalid
+rectangle cancels the draft. Your source image stays untouched.
+
+To file the reviewed Markdown as a GitHub issue, run
+`bterm report submit ID --repo OWNER/REPO` and confirm at the terminal.
+This uses your signed-in `gh` account. Images stay local. Remove the
+relative image link from the draft or attach the redacted image yourself.
+The original interactive `bterm ctl report WHAT` remains available.
+
 ## Testing the app
 
 After `tools/term/build.sh --test`, run the shell controls and WebKit tests
@@ -279,7 +311,8 @@ Run these separately from the keep and look suites.
     node --test --test-concurrency=1 tools/term/*.test.mjs
 
 For a disposable Linux machine, use `bash tools/term/linux-test.sh`. It installs
-packages and replaces system header symlinks. The runner shares the macOS
+packages, installs checksum-verified wgpu-native under `/usr/local` and
+replaces system header symlinks. The runner shares the macOS
 build script and tests the Linux binaries installed in its workspace. On ARM64,
 supply a native `$HOME/luau/luau` for the optional Luau cases. The bundled
 download targets x86-64.
@@ -396,6 +429,16 @@ unpacked extensions, on macOS 15.4 or later.
 `bterm ctl browser canvas FILE` is a whiteboard in such a pane.
 
 ## Other machines
+
+`bterm ssh [OPTIONS] HOST [COMMAND...]` runs the system SSH client with its
+usual options, host-key checks and input. For a host that lacks the current
+`TERM` entry, explicitly run `bterm ssh --install-terminfo HOST`. This sends
+the local `infocmp -x` description through a separate SSH connection. If the
+host lacks the entry, `tic` compiles it into that user's `~/.terminfo`.
+Only after the check succeeds does the interactive login start. For custom
+ports, identities or jump hosts, use an SSH config alias. In an integrated
+Bash, zsh or fish pane the shorter `ssh --install-terminfo HOST` also works
+when the shell has no existing SSH alias or function.
 
 `bterm ctl remote add NAME user@host` reaches a machine over ssh and keeps
 programs there with `keep`; `remote open NAME` is a pane on one, which comes back

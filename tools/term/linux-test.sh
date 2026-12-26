@@ -18,9 +18,35 @@ fi
 for p in patch zsh fish tmux sqlite3 jq perl lsof pdftoppm:poppler-utils ffmpeg yacc:bison /usr/sbin/sshd:openssh-server zbarimg:zbar-tools; do
   command -v "${p%:*}" >/dev/null || missing+=("${p#*:}")
 done
+missing+=(libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libxkbcommon-dev libxcb1-dev mesa-vulkan-drivers libvulkan1 fonts-dejavu-core curl unzip)
 if (( ${#missing[@]} )); then
   sudo apt-get update >/dev/null && sudo apt-get install -y "${missing[@]}" >/dev/null || exit 1
 fi
+
+# Blood's no-header Linux host can drive a PTY, but cannot render a PNG.
+# Install the same v29 ABI on both Linux architectures. Mesa supplies a
+# CPU Vulkan driver when the disposable machine has no GPU.
+arch=$(uname -m)
+case "$arch" in
+  x86_64) digest=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a ;;
+  aarch64) digest=015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a ;;
+  *) echo "No tested wgpu-native package for $arch" >&2; exit 1 ;;
+esac
+set -e
+(
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  cd "$work"
+  curl -fsSL "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-$arch-release.zip" -o wgpu.zip
+  echo "$digest  wgpu.zip" | sha256sum -c -
+  unzip -q wgpu.zip 'include/webgpu/*.h' lib/libwgpu_native.so
+  sudo install -d /usr/local/include/webgpu
+  sudo install -m 644 include/webgpu/*.h /usr/local/include/webgpu/
+  sudo install -m 755 lib/libwgpu_native.so /usr/local/lib/
+  sudo ldconfig
+)
+set +e
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-$(mktemp -d)}
 
 # macOS's own shell is bash 3.2, so the tests run its hooks in one too.
 if [ ! -x "$HOME/bash32/bin/bash" ]; then
@@ -80,5 +106,5 @@ done
 # One file at a time: look and ctl both drive keep, and a file of ctl tests
 # takes more than three minutes on this machine.
 BTERM=$PWD/app/bterm KEEP_BIN=$PWD/app/keep LOOK_BIN=$PWD/app/look node --test --test-concurrency=1 --test-timeout=600000 "$here"/../look/*.test.mjs || failed=1
-BTERM=$PWD/app/bterm KEEP_BIN=$PWD/app/keep LOOK_BIN=$PWD/app/look node --test --test-concurrency=1 --test-timeout=600000 "$here"/ctl.test.mjs "$here"/omp.test.mjs || failed=1
+BTERM=$PWD/app/bterm KEEP_BIN=$PWD/app/keep LOOK_BIN=$PWD/app/look node --test --test-concurrency=1 --test-timeout=600000 "$here"/ctl.test.mjs "$here"/omp.test.mjs "$here"/report.test.mjs || failed=1
 exit $failed

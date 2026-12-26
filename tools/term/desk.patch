@@ -21,7 +21,7 @@ index 70fc8f3d6..2660eea3d 100644
 
  priv fn dm_help_text() -> str {
 -    "usage: bterm [OPTIONS]\n\n  --demo                Show static ANSI/Unicode/vector showcase\n  --ws <url>            Attach to a remote /api/pty WebSocket URL\n  --auth-env <var>      Read the HTTP Authorization header value from env var <var> (for --ws)\n  --allow-insecure      Allow cleartext ws:// (and http:// resize) with --ws\n  --allow-private-ips   Allow loopback/private IP addresses with --ws\n  --cmd <command>       Run a shell command instead of the login shell\n  --dir <path>          Start the shell in the given working directory\n  --config <path>       Load and save TOML configuration at <path> (interactive and --demo;\n                        --ws and non-demo --screenshot read only clipboard_write)\n  --light               Override the configured theme with Blood Light\n  --dark                Override the configured theme with Blood Dark\n  --cols <n>            Target column count (window resizes after font measurement; default 100)\n  --rows <n>            Target row count (window resizes after font measurement; default 30)\n  --screenshot <path>   Render one headless 2x PNG and exit (immediate for --demo; polls up to\n                        500 ms (2 s on Windows) until visible output settles for 80 ms or exits)\n  --headless-mode <m>   Initial view for --demo --screenshot: terminal, settings, palette, or splits\n  -V, --version         Print version and exit\n  -h, --help            Print this help text\n"
-+    "usage: bterm [OPTIONS] [FOLDER]\n       bterm shot | film | serve --help\n       bterm ctl --help | whoami [--json] | quick [keep] | reopen [KEY...] [--json] | ask TEXT\n       bterm restart [--headless] | daemon stop\n\n  --demo                Show static ANSI/Unicode/vector showcase\n  --ws <url>            Attach to a remote /api/pty WebSocket URL\n  --auth-env <var>      Read the HTTP Authorization header value from env var <var> (for --ws)\n  --allow-insecure      Allow cleartext ws:// (and http:// resize) with --ws\n  --allow-private-ips   Allow loopback/private IP addresses with --ws\n  -e, --cmd <command>   Run a shell command instead of the login shell\n  --dir <path>          Start the shell in the given working directory\n  --config <path>       Load and save TOML configuration at <path> (interactive and --demo;\n                        --ws and non-demo --screenshot read only clipboard_write)\n  --light               Override the configured theme with Blood Light\n  --dark                Override the configured theme with Blood Dark\n  --cols <n>            Target column count (window resizes after font measurement; default 100)\n  --rows <n>            Target row count (window resizes after font measurement; default 30)\n  --headless            Run with no window on any screen; `bterm ctl` drives it\n  --screenshot <path>   Render one headless 2x PNG and exit (immediate for --demo; polls up to\n                        500 ms (2 s on Windows) until visible output settles for 80 ms or exits)\n  --headless-mode <m>   Initial view for --demo --screenshot: terminal, settings, palette, splits, or desk\n  -V, --version         Print version and exit\n  -h, --help            Print this help text\n"
++    "usage: bterm [OPTIONS] [FOLDER]\n       bterm shot | film | serve | ssh --help\n       bterm ctl --help | whoami [--json] | quick [keep] | reopen [KEY...] [--json] | ask TEXT\n       bterm restart [--headless] | daemon stop\n\n  --demo                Show static ANSI/Unicode/vector showcase\n  --ws <url>            Attach to a remote /api/pty WebSocket URL\n  --auth-env <var>      Read the HTTP Authorization header value from env var <var> (for --ws)\n  --allow-insecure      Allow cleartext ws:// (and http:// resize) with --ws\n  --allow-private-ips   Allow loopback/private IP addresses with --ws\n  -e, --cmd <command>   Run a shell command instead of the login shell\n  --dir <path>          Start the shell in the given working directory\n  --config <path>       Load and save TOML configuration at <path> (interactive and --demo;\n                        --ws and non-demo --screenshot read only clipboard_write)\n  --light               Override the configured theme with Blood Light\n  --dark                Override the configured theme with Blood Dark\n  --cols <n>            Target column count (window resizes after font measurement; default 100)\n  --rows <n>            Target row count (window resizes after font measurement; default 30)\n  --headless            Run with no window on any screen; `bterm ctl` drives it\n  --screenshot <path>   Render one headless 2x PNG and exit (immediate for --demo; polls up to\n                        500 ms (2 s on Windows) until visible output settles for 80 ms or exits)\n  --headless-mode <m>   Initial view for --demo --screenshot: terminal, settings, palette, splits, or desk\n  -V, --version         Print version and exit\n  -h, --help            Print this help text\n"
  }
 
  priv fn dm_parse_headless_mode(raw: str) -> Option<DmHeadlessMode> {
@@ -3425,7 +3425,7 @@ index dc0518cc5..1b5d601ff 100644
      mux: view BtMux,
      now_ns: u64,
 -) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, ui.terminal.KittyTransferSys, std.os.Libc, std.Log } {
-+) needs { std.sys.Fs, ui.WindowHost, ui.desktop.Host, pty.PtySys, ui.terminal.KittyTransferSys, std.os.Libc, std.Log } {
++) needs { std.sys.Process, std.sys.Fs, ui.WindowHost, ui.desktop.Host, pty.PtySys, ui.terminal.KittyTransferSys, std.os.Libc, std.Log } {
      if events.len() == 0u64 {
          return
      }
@@ -3703,11 +3703,17 @@ index dc0518cc5..1b5d601ff 100644
  {
      if parsed.error is .Some(msg) {
          dm_write_stderr(std.text.concat("bterm: ", std.text.concat(msg, "\n")))
-@@ -6310,6 +7021,12 @@ priv fn dm_run(parsed: DmArgs) -> u8
+@@ -6310,6 +7021,18 @@ priv fn dm_run(parsed: DmArgs) -> u8
 
  /// Executable entry point (`blood build --dev bterm.main -o /tmp/bterm`).
  pub fn main() -> u8 {
 +    let argv: Vec<str> = provide { std.sys.SystemEnv } { std.os.args() }
++    if !argv.is_empty() && (argv[0u64] == "ssh" || argv[0u64] == "__git-lens") {
++        return provide { std.sys.Host, std.os.Libc } {
++            let args = argv[1u64..argv.len()]
++            if argv[0u64] == "ssh" { bt_ssh(args) } else { bt_git_pager(args) }
++        }
++    }
 +    if bt_direct_command(argv.view_of()) is .Some(words) {
 +        return provide { std.sys.Host, std.os.Libc } {
 +            if argv[0u64] == "ask" { bt_console_ask(words.view_of()) } else if argv[0u64] == "shot" || argv[0u64] == "film" || argv[0u64] == "serve" { bt_scenarios(words.view_of()) } else { bt_ctl_client(words.view_of()) }
@@ -3716,7 +3722,7 @@ index dc0518cc5..1b5d601ff 100644
      provide {
          std.sys.SystemEnv,
          std.sys.FsSys,
-@@ -6318,6 +7035,7 @@ pub fn main() -> u8 {
+@@ -6318,6 +7041,7 @@ pub fn main() -> u8 {
          std.sys.SystemProcess,
          std.sys.Clock.Live,
          std.sys.Net.Live,
@@ -3724,7 +3730,7 @@ index dc0518cc5..1b5d601ff 100644
          std.sys.Poll.Live,
          std.sys.Random.Live,
          std.sys.TlsRoots.Live,
-@@ -6327,6 +7045,7 @@ pub fn main() -> u8 {
+@@ -6327,6 +7051,7 @@ pub fn main() -> u8 {
          ui.terminal.KittyTransferSys,
          ui.WindowHost,
          ui.desktop.DesktopSys,

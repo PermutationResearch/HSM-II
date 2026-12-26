@@ -1,0 +1,75 @@
+/// Pass ordinary invocations straight through. Only the explicit install form
+/// makes a separate non-PTY connection with a terminfo source on stdin.
+namespace bterm
+
+priv const BT_SSH_HELP: str = "bterm ssh [SSH OPTIONS] HOST [COMMAND...]
+bterm ssh --install-terminfo HOST
+  Copy the local TERM entry to the remote user's ~/.terminfo only when
+  missing, then open a normal SSH login. Use an SSH config alias for options.
+"
+
+priv fn bt_term_name(term: str) -> bool {
+    if term.is_empty() || term.starts_with("-") || term.starts_with(".") { return false }
+    for i in 0u64..term.len() {
+        let c = term.byte(i)
+        if std.text.is_ascii_alnum(c) { continue }
+        if c != '-' && c != '_' && c != '+' && c != '.' { return false }
+    }
+    true
+}
+
+/// The remote login shell may be fish. Run the POSIX commands under sh,
+/// without interpolating any terminal description or hostname into code.
+priv const BT_TIC: str = r##"set -e
+if infocmp "$1" >/dev/null 2>&1; then cat >/dev/null; exit 0; fi
+umask 077
+mkdir -p "$HOME/.terminfo"
+entry=$(mktemp "$HOME/.terminfo/bterm.XXXXXXXX")
+trap 'rm -f "$entry"' EXIT
+cat >"$entry"
+tic -x -o "$HOME/.terminfo" "$entry"
+"##
+
+priv fn bt_ssh_run(args: [str], source: str) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    let cmd = std.sys.command("ssh")
+    cmd.args = bt_owned(args)
+    let opts = std.sys.SpawnOptions { stdin: if source.is_empty() { .Inherit } else { .Pipe }, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let spawned = try std.sys.spawn_io(cmd, opts)
+    let .Ok(child) = move spawned else { std.sys.Stdio.eprintln("bterm: cannot start ssh"); return 1u8 }
+    let sent = true
+    if !source.is_empty() {
+        sent = (try child.write_all(std.bytes.of_str(source).view_of())) is .Ok(_)
+        child.close_stdin()
+    }
+    let .Ok(.Code { code }) = try child.wait() else { return 1u8 }
+    if !sent && code == 0u8 { return 1u8 }
+    code
+}
+
+priv fn bt_ssh(args: [str]) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    if args.is_empty() || args[0u64] == "--help" {
+        let _ = try std.sys.Stdio.write_out(BT_SSH_HELP)
+        return if args.is_empty() { 2u8 } else { 0u8 }
+    }
+    if args[0u64] != "--install-terminfo" { return bt_ssh_run(args, "") }
+    if args.len() != 2u64 || args[1u64].is_empty() || args[1u64].starts_with("-") {
+        std.sys.Stdio.eprintln("bterm: use ssh --install-terminfo HOST")
+        return 2u8
+    }
+    let host = args[1u64].clone()
+    let term = std.sys.Env.var("TERM") ?? ""
+    if !bt_term_name(term) { std.sys.Stdio.eprintln("bterm: TERM must name a local terminal entry"); return 2u8 }
+    let read = std.sys.command("infocmp")
+    read.args = ["-x", term.clone()]
+    let local: Option<std.sys.Output> = try std.sys.Process.run(read)
+    let .Some(entry) = local else { std.sys.Stdio.eprintln("bterm: infocmp cannot read $term"); return 1u8 }
+    // Leave off infocmp's comment with the local file path.
+    let source = ""
+    for line in std.text.lines(entry.stdout) {
+        if !line.starts_with("#") { source.push(line); source.push("\n") }
+    }
+    if source.trim().is_empty() { std.sys.Stdio.eprintln("bterm: empty terminfo entry"); return 1u8 }
+    let status = bt_ssh_run(["-T", "--", host.clone(), "sh -c ${desk.quoted(BT_TIC)} sh $term"], source)
+    if status != 0u8 { std.sys.Stdio.eprintln("bterm: terminfo transfer failed"); return status }
+    bt_ssh_run(["--", host], "")
+}

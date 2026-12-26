@@ -1,0 +1,182 @@
+/// Feedback is a private local draft. Only a separate, confirmed submission
+/// can send its reviewed text to a repository selected by the person.
+namespace bterm
+
+priv const BT_REPORT_HELP: str = "bterm report issue|feature|performance [--message TEXT] [--screenshot PATH | --capture-window] [--redact X,Y,W,H] [--no-log] [--json]
+bterm report submit ID --repo OWNER/REPO
+
+Read up to 16 KiB of UTF-8 from standard input when --message is absent.
+Save report.md and an optional window.png in the state directory under reports/ID.
+Print the local ID, or its JSON object. Submission sends only the reviewed text.
+"
+
+priv bundle BtReporting = { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.os.Libc }
+
+priv struct BtFeedback {
+    kind: str,
+    message: Option<str> = .None,
+    screenshot: str = "",
+    capture: bool = false,
+    masks: Vec<str> = [],
+    log: bool = true,
+    json: bool = false,
+}
+
+priv fn bt_report_options(words: [str]) -> Result<BtFeedback, str> {
+    if words.is_empty() || (words[0] != "issue" && words[0] != "feature" && words[0] != "performance") { return .Err(BT_REPORT_HELP) }
+    let opts = BtFeedback { kind: words[0].clone() }
+    let i = 1u64
+    while i < words.len() {
+        let key = words[i].clone()
+        i += 1
+        match key {
+            "--json" => opts.json = true,
+            "--no-log" => opts.log = false,
+            "--capture-window" => opts.capture = true,
+            "--message" | "--screenshot" | "--redact" => {
+                if i == words.len() || words[i].is_empty() { return .Err("$key requires a value") }
+                if key == "--redact" { opts.masks.push(words[i].clone()) }
+                else if key == "--screenshot" { opts.screenshot = words[i].clone() }
+                else { opts.message = .Some(words[i].clone()) }
+                i += 1
+            },
+            _ => return .Err(BT_REPORT_HELP),
+        }
+    }
+    if opts.capture && !opts.screenshot.is_empty() { return .Err("choose --capture-window or --screenshot") }
+    if !opts.masks.is_empty() && !opts.capture && opts.screenshot.is_empty() { return .Err("--redact needs a screenshot") }
+    .Ok(opts)
+}
+
+priv fn bt_report_message(opts: BtFeedback) -> Result<str, str> needs { std.sys.Stdio } {
+    let text = ""
+    if opts.message is .Some(s) { text = s.clone() } else {
+        let input = std.bytes.Bytes.new()
+        while input.len() <= 16384 {
+            let n = std.sys.Stdio.read_in(mut input) ?? return bt_refuse("cannot read the report")
+            if n == 0 { break }
+        }
+        if input.len() > 16384 { return bt_refuse("the message exceeds 16 KiB") }
+        let bytes: Vec<u8> = []
+        bytes.push_bytes(input.view_of())
+        text = std.text.from_utf8(bytes) ?? return bt_refuse("expected a UTF-8 message")
+    }
+    if text.len() > 16384 { return bt_refuse("the message exceeds 16 KiB") }
+    if text.trim().is_empty() { return bt_refuse("the message is empty") }
+    bt_done(text.trim())
+}
+
+/// Validate and rewrite the pixel data, dropping metadata and non-visible
+/// frames. A rectangle outside the image is an error, never silently clipped.
+priv fn bt_report_png(bytes: [u8], masks: Vec<str>) -> Result<Vec<u8>, str> {
+    let img = image.decode(bytes, image.Caps { max_pixels: BT_PICTURE_PIXELS, max_chunks: image.DEFAULT_MAX_CHUNKS }) ?? return .Err("cannot decode the screenshot")
+    let w = img.w.to_u64()
+    let h = img.h.to_u64()
+    for mask in masks {
+        let parts = std.text.split(mask, ",")
+        if parts.len() != 4 { return .Err("--redact takes X,Y,W,H in pixels") }
+        let nums: Vec<u64> = []
+        for value in parts { nums.push(bt_number(value) ?? return .Err("expected a rectangle in pixels")) }
+        let (x, y, width, height) = (nums[0], nums[1], nums[2], nums[3])
+        if x >= w || y >= h || width == 0 || height == 0 || width > w - x || height > h - y { return .Err("redaction outside the screenshot") }
+        for row in y..y + height {
+            for col in x..x + width {
+                let i = (row * w + col) * 4
+                img.pixels[i] = 0
+                img.pixels[i + 1] = 0
+                img.pixels[i + 2] = 0
+                img.pixels[i + 3] = 255
+            }
+        }
+    }
+    let png = image.png_encode(img) ?? return .Err("cannot encode the screenshot")
+    .Ok(png)
+}
+
+priv fn bt_report_picture(dir: str, opts: BtFeedback) -> Result<str, str> needs { BtReporting } {
+    if !opts.capture && opts.screenshot.is_empty() { return bt_done("") }
+    let source = if opts.capture { std.path.join(dir, ".capture.png") } else { opts.screenshot.clone() }
+    if opts.capture { let _ = bt_script_ask(bt_ctl_socket(), ["picture", source.clone()])? }
+    let bytes = std.sys.Fs.read_regular_bounded(source, 67108864) ?? return bt_refuse("cannot read screenshot (64 MiB maximum)")
+    if opts.capture && (try std.sys.Fs.remove(source)) is .Err(_) { return bt_refuse("cannot remove temporary screenshot") }
+    let png = bt_report_png(bytes.view_of(), opts.masks)?
+    if (try std.sys.Fs.write(std.path.join(dir, "window.png"), png)) is .Err(_) { return bt_refuse("cannot save screenshot") }
+    bt_done("\n\n![Screenshot](window.png)")
+}
+
+/// Keep the report independent of the person's configuration and pane text.
+priv fn bt_report_body(kind: str, message: str, picture: str, log: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let out = "# Blood Terminal $kind\n\n$message$picture\n\n## Build\n\nBlood 0.0.23\n"
+    let cmd = std.sys.command("/usr/bin/uname")
+    std.sys.arg(mut cmd, "-srm")
+    if (try std.sys.Process.run_status(cmd)) is .Ok(ran) { out.push("${ran.stdout.trim()}\n") }
+    if log {
+        let lines = std.text.lines(std.sys.Fs.read_text(bt_log_file()) ?? "")
+        if !lines.is_empty() {
+            out.push("\n## Recent log\n\n")
+            let from = if lines.len() > 40 { lines.len() - 40 } else { 0 }
+            for i in from..lines.len() { out.push("    ${lines[i]}\n") }
+        }
+    }
+    out
+}
+
+priv fn bt_save_report(opts: BtFeedback) -> Result<str, str> needs { BtReporting } {
+    let message = bt_report_message(opts)?
+    let id = "${std.sys.Clock.wall().ns}"
+    let reports = std.path.join(bt_state_dir(), "reports")
+    if !bt_make_state_dir(bt_state_dir()) || (try std.sys.Fs.make_dir_all(reports)) is .Err(_) { return bt_refuse("cannot create reports folder") }
+    let dir = std.path.join(reports, id)
+    if (try std.sys.Fs.create_dir_mode(dir, 448u32)) is .Err(_) { return bt_refuse("cannot create report directory") }
+    let saved = false
+    defer { if !saved { let _ = try std.sys.Fs.remove_tree(dir) } }
+    let picture = bt_report_picture(dir, opts)?
+    let body = bt_report_body(opts.kind, message, picture, opts.log)
+    if (try std.sys.Fs.write(std.path.join(dir, "report.md"), std.bytes.of_str(body))) is .Err(_) { return bt_refuse("cannot save report") }
+    saved = true
+    bt_done(if opts.json { "{\"id\":\"$id\"}\n" } else { "$id\n" })
+}
+
+/// Filing is a separate action so the local copy can be reviewed and edited.
+/// The image is never uploaded by the CLI.
+priv fn bt_submit_report(words: [str]) -> u8 needs { BtReporting } {
+    if words.len() != 4 || bt_number(words[1]) is .None || words[2] != "--repo" {
+        std.sys.Stdio.eprintln("bterm: report submit ID --repo OWNER/REPO")
+        return 2u8
+    }
+    let repo = words[3].clone()
+    let parts = std.text.split(repo, "/")
+    if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() || repo.starts_with("-") || repo.contains(":") || repo.contains(" ") || repo.contains("\n") {
+        std.sys.Stdio.eprintln("bterm: expected OWNER/REPO")
+        return 2u8
+    }
+    let path = std.path.join(bt_state_dir(), "reports/${words[1]}/report.md")
+    if !(std.sys.Fs.exists(path) ?? false) { std.sys.Stdio.eprintln("bterm: no report with that ID"); return 1u8 }
+    if !std.sys.Stdio.is_tty(0i32) || !bt_typed_yes("Publish the reviewed text of $path including any logs as a GitHub issue in $repo? The screenshot stays local.") {
+        std.sys.Stdio.eprintln("bterm: report kept locally")
+        return 1u8
+    }
+    let cmd = std.sys.command("gh")
+    cmd.args = ["issue", "create", "--repo", repo, "--title", "Blood Terminal feedback ${words[1]}", "--body-file", path]
+    let sent = try std.sys.Process.run_status(cmd)
+    if sent is .Ok(ran) && ran.status is .Code { code } && code == 0 && !ran.stdout.trim().is_empty() {
+        let _ = try std.sys.Stdio.write_out(ran.stdout)
+        return 0u8
+    }
+    std.sys.Stdio.eprintln("bterm: no issue receipt from gh. Check the repository before retrying.")
+    1u8
+}
+
+priv fn bt_feedback(words: [str]) -> u8 needs { BtReporting } {
+    if words.len() == 1 && (words[0] == "--help" || words[0] == "-h") {
+        let _ = try std.sys.Stdio.write_out(BT_REPORT_HELP)
+        return 0u8
+    }
+    if !words.is_empty() && words[0] == "submit" { return bt_submit_report(words) }
+    let parsed = bt_report_options(words)
+    let .Ok(opts) = parsed else { if parsed is .Err(why) { std.sys.Stdio.eprintln("bterm: $why") }; return 2u8 }
+    match bt_save_report(opts) {
+        .Ok(said) => { let _ = try std.sys.Stdio.write_out(said); 0u8 },
+        .Err(why) => { std.sys.Stdio.eprintln("bterm: $why"); 1u8 },
+    }
+}

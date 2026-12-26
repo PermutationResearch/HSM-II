@@ -10,6 +10,7 @@ priv fn bt_direct_command(argv: [str]) -> Option<Vec<str>> {
     let words: Vec<str> = []
     match argv[0u64] {
         "ctl" => {},
+        "report" => words.push("feedback"),
         "shot" | "serve" | "film" | "whoami" | "quick" | "ask" => words.push(argv[0u64].clone()),
         "reopen" => words.push("reopen-window"),
         "restart" => {

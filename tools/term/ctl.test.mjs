@@ -1849,6 +1849,27 @@ test("panel programs start through your own shell and its startup files", { skip
   await shows(m, m.ok("agent"), "found-by-bash");
 });
 
+for (const fish of SHELLS.filter((shell) => shell.endsWith("/fish"))) {
+  test(`fish login exports the prompt PATH to agents and git (${fish})`, { skip }, async (t) => {
+    const m = machine(t);
+    const config = path.join(m.env.XDG_CONFIG_HOME, "fish");
+    const bin = path.join(m.root, "fish tools");
+    mkdirSync(config, { recursive: true });
+    mkdirSync(bin);
+    writeFileSync(
+      path.join(config, "config.fish"),
+      'if status is-interactive; and status is-login\n  set -gx PATH "$HOME/fish tools" $PATH\nend\n',
+    );
+    writeFileSync(path.join(bin, "code-agent"), "#!/bin/sh\ngit --version\nsleep 60\n", {
+      mode: 0o755,
+    });
+    writeFileSync(path.join(bin, "git"), "#!/bin/sh\necho git-from-fish-login\n", { mode: 0o755 });
+    m.env.SHELL = fish;
+    await m.start();
+    await shows(m, m.ok("agent"), "git-from-fish-login");
+  });
+}
+
 test("every setting has a page, and one chosen there applies", { skip }, async (t) => {
   const m = machine(t);
   await m.start();
@@ -4485,6 +4506,104 @@ test("a plain click opens a file, or with link_click = cmd only Cmd does", { ski
   click();
   await shows(m, await focused(m), "three");
 });
+
+test(
+  "ssh keeps ordinary stdin and options, and copies terminfo only on explicit request",
+  { skip },
+  (t) => {
+    const m = machine(t);
+    // A local stand-in receives SSH's argv and pipes. Run only the transfer
+    // script under a separate temporary HOME with a missing terminfo database.
+    const fake = path.join(m.root, "ssh");
+    const there = path.join(m.root, "remote");
+    mkdirSync(there);
+    writeFileSync(path.join(there, "infocmp"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    writeFileSync(
+      fake,
+      [
+        "#!/bin/sh",
+        'if [ "$1" = -T ]; then',
+        '  test "$2" = -- && test "$3" = test-host && test "$#" = 4 || exit 81',
+        '  cat > "$HOME/transfer"',
+        '  test -z "$FAIL_TRANSFER" || exit 83',
+        '  PATH="$HOME/remote:$PATH" HOME="$HOME/remote" /bin/sh -c "$4" < "$HOME/transfer"',
+        "  exit $?",
+        "fi",
+        'printf "%s\\n" "$@" > "$HOME/session"',
+        "cat",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const env = { ...m.env, PATH: m.root + ":" + m.env.PATH, TERM: "xterm-256color" };
+    const ssh = (...args) =>
+      spawnSync(BTERM, ["ssh", ...args], {
+        cwd: m.root,
+        env,
+        input: "interactive input",
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+    const transfer = path.join(m.root, "transfer");
+    const session = path.join(m.root, "session");
+    const argv = ["-p", "2222", "-o", "StrictHostKeyChecking=yes", "test-host", "echo a b"];
+    const plain = ssh(...argv);
+    assert.equal(plain.status, 0, plain.stderr);
+    assert.equal(plain.stdout, "interactive input");
+    assert.equal(readFileSync(session, "utf8"), argv.join("\n") + "\n");
+    assert.equal(existsSync(transfer), false);
+    rmSync(session);
+    assert.equal(ssh("--install-terminfo", "-o").status, 2);
+    assert.equal(existsSync(transfer), false);
+    env.FAIL_TRANSFER = "yes";
+    assert.equal(ssh("--install-terminfo", "test-host").status, 83);
+    assert.equal(existsSync(session), false, "the failed transfer must not launch a session");
+    delete env.FAIL_TRANSFER;
+    const installed = ssh("--install-terminfo", "test-host");
+    assert.equal(installed.status, 0, installed.stderr);
+    assert.equal(installed.stdout, "interactive input");
+    assert.equal(readFileSync(session, "utf8"), "--\ntest-host\n");
+    assert.match(readFileSync(transfer, "utf8"), /^xterm-256color[|,]/);
+    assert.match(
+      execFileSync("infocmp", ["-A", path.join(there, ".terminfo"), env.TERM], {
+        encoding: "utf8",
+      }),
+      /colors#/,
+    );
+  },
+);
+
+test(
+  "git aliases use the matching table and respect individual pager preferences",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    m.ok("set", "shell", "/bin/bash");
+    const tab = m.ok("new-tab");
+    const sh = (line) => m.ok("type", tab, line, "--enter");
+    await sleep(1000);
+    sh(
+      "git init -q $HOME/repo && cd $HOME/repo && git config alias.shortlogtest 'log --oneline' && git config core.pager 'sed s/^/PAGED:/'",
+    );
+    sh("git -c user.name=t -c user.email=t@t commit -q --allow-empty -m alias-commit");
+    sh("git shortlogtest");
+    await until(() => /alias-commit/.test(m.ok("tables")), "the alias log table");
+    assert.doesNotMatch(m.ok("output", tab), /PAGED:/);
+    m.ok("set", "lenses_disabled", "git.log");
+    sh("git shortlogtest");
+    await until(
+      () => /PAGED:.*alias-commit/.test(m.ok("output", tab)),
+      "the alias respects disabled lenses",
+    );
+    m.ok("set", "lenses_disabled", "");
+    sh("git -c user.name=t -c user.email=t@t commit -q --allow-empty -m stat-commit");
+    sh("git log --oneline --stat");
+    await until(
+      () => /PAGED:.*stat-commit/.test(m.ok("output", tab)),
+      "non-table options retain the pager",
+    );
+  },
+);
 
 test("git's short lists skip the pager while they are drawn", { skip }, async (t) => {
   const bash = SHELLS.find((s) => s.endsWith("bash"));
