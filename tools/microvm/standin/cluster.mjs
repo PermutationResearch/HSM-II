@@ -1464,7 +1464,7 @@ const bytes = async (one, path, headers = {}) => {
 };
 const eight = (n) => {
   const b = Buffer.alloc(8);
-  b.writeBigUInt64LE(BigInt(n));
+  b.writeBigUInt64BE(BigInt(n));
   return b;
 };
 // A file of a manifest is its extents, and its digest is over them.
@@ -1610,7 +1610,16 @@ await step("a sandbox is made, used, paused and moved by the published node rout
   const paused = await expect(200, n1, "POST", "/sandboxes/idriven/pause", { memory: true });
   assert(paused.state === "paused", JSON.stringify(paused));
   await expect(409, n1, "POST", "/sandboxes/idriven/processes", { cmd: "/bin/true" });
+  // One 64 KiB hole followed by "ab". Pin the reference ExtentHasher
+  // digest independently of the generic JS manifest checker below.
+  const vector = `${n1.home}/machines/idriven/sparse-vector`;
+  writeFileSync(vector, Buffer.concat([Buffer.alloc(65536), Buffer.from("ab")]));
   const handover = await expect(200, n1, "GET", "/sandboxes/idriven/handover");
+  const sparse = handover.files.find((f) => f.path === "paused/sparse-vector");
+  assert(
+    sparse?.sha256 === "dd0213fa6c915a3f5617318d9b6a253c6fbffa972633acd32c6c8adb7167f9ff",
+    `unexpected sparse extent digest: ${JSON.stringify(sparse)}`,
+  );
   assert(
     handover.files.some((f) => f.path.startsWith("paused/")),
     JSON.stringify(handover),
@@ -1620,6 +1629,7 @@ await step("a sandbox is made, used, paused and moved by the published node rout
     assert(got.status === 200, `${file.path}: ${got.status}`);
     checkFile(file, got.body);
   }
+  rmSync(vector);
   assert((await bytes(n1, "/sandboxes/idriven/handover/paused/no-such")).status === 404, "served");
   const woken = await expect(200, n1, "POST", "/sandboxes/idriven/resume", {
     endAtMs: ends,
