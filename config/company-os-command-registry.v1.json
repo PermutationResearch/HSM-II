@@ -568,17 +568,18 @@
       "authority": "local-workspace-write",
       "approval_class": "none",
       "timeout": {
-        "mode": "delegated"
+        "mode": "fixed",
+        "seconds": 1800
       },
       "retry_policy": {
-        "strategy": "implementation-managed",
+        "strategy": "none",
         "max_attempts": 1
       },
       "idempotency": {
         "mode": "non-idempotent",
         "key_source": null
       },
-      "receipt_schema": "none",
+      "receipt_schema": "company_os.asupersync_runtime_compile_check.v1",
       "test_tier": "not-applicable",
       "deprecation": {
         "status": "active",
@@ -930,21 +931,22 @@
       "owner": "hsm-agent-tools",
       "inputs": ["command-line arguments and declared environment"],
       "outputs": ["stdout, stderr, and exit status"],
-      "side_effects": ["none"],
-      "authority": "read-only",
+      "side_effects": ["filesystem", "process"],
+      "authority": "local-workspace-write",
       "approval_class": "none",
       "timeout": {
-        "mode": "delegated"
+        "mode": "fixed",
+        "seconds": 120
       },
       "retry_policy": {
-        "strategy": "implementation-managed",
+        "strategy": "none",
         "max_attempts": 1
       },
       "idempotency": {
-        "mode": "inherent",
+        "mode": "non-idempotent",
         "key_source": null
       },
-      "receipt_schema": "none",
+      "receipt_schema": "company_os.cass_memory_check.v1",
       "test_tier": "not-applicable",
       "deprecation": {
         "status": "active",
@@ -1076,8 +1078,8 @@
       "owner": "hsm-eval",
       "inputs": ["compiled test binaries and command-line options"],
       "outputs": ["redacted evidence, stdout, stderr, and exit status"],
-      "side_effects": ["delegated", "filesystem", "process"],
-      "authority": "delegated",
+      "side_effects": ["filesystem", "process", "database", "network"],
+      "authority": "privileged-runtime",
       "approval_class": "delegated",
       "timeout": {
         "mode": "delegated"
@@ -1087,10 +1089,10 @@
         "max_attempts": 1
       },
       "idempotency": {
-        "mode": "delegated",
+        "mode": "non-idempotent",
         "key_source": null
       },
-      "receipt_schema": "none",
+      "receipt_schema": "company.tool_compression_live_checks.v1",
       "test_tier": "not-applicable",
       "deprecation": {
         "status": "active",
@@ -1297,8 +1299,8 @@
       "owner": "hsm-eval",
       "inputs": ["DYLAN library, benchmark vectors, and command-line options"],
       "outputs": ["report, stdout, stderr, and exit status"],
-      "side_effects": ["delegated", "filesystem", "process"],
-      "authority": "delegated",
+      "side_effects": ["filesystem", "process", "database"],
+      "authority": "privileged-runtime",
       "approval_class": "delegated",
       "timeout": {
         "mode": "delegated"
@@ -1308,7 +1310,7 @@
         "max_attempts": 1
       },
       "idempotency": {
-        "mode": "delegated",
+        "mode": "non-idempotent",
         "key_source": null
       },
       "receipt_schema": "none",
@@ -2066,8 +2068,8 @@
       "owner": "company-os-core",
       "inputs": ["declared test fixtures and environment"],
       "outputs": ["exit status and diagnostic output"],
-      "side_effects": ["process"],
-      "authority": "delegated",
+      "side_effects": ["filesystem", "process"],
+      "authority": "read-only",
       "approval_class": "not-applicable",
       "timeout": {
         "mode": "fixed",
@@ -2078,7 +2080,7 @@
         "max_attempts": 1
       },
       "idempotency": {
-        "mode": "delegated",
+        "mode": "inherent",
         "key_source": null
       },
       "receipt_schema": "none",
@@ -3822,7 +3824,7 @@
         "mode": "inherent",
         "key_source": null
       },
-      "receipt_schema": "none",
+      "receipt_schema": "hsm.company_os.run_admission_audit.v1",
       "test_tier": "not-applicable",
       "deprecation": {
         "status": "active",
@@ -4841,31 +4843,32 @@
       "classification": "public-command",
       "owner": "hsm-eval",
       "inputs": ["command-line arguments and declared environment"],
-      "outputs": ["stdout, stderr, and exit status"],
-      "side_effects": ["process"],
+      "outputs": ["local artifact or report, redacted harness outcome, exit status"],
+      "side_effects": ["filesystem"],
       "authority": "privileged-runtime",
-      "approval_class": "delegated",
+      "approval_class": "none",
       "timeout": {
-        "mode": "delegated"
+        "mode": "fixed",
+        "seconds": 300
       },
       "retry_policy": {
-        "strategy": "implementation-managed",
+        "strategy": "none",
         "max_attempts": 1
       },
       "idempotency": {
-        "mode": "delegated",
+        "mode": "non-idempotent",
         "key_source": null
       },
-      "receipt_schema": "none",
+      "receipt_schema": "hsm.company_os.harness_artifact_receipt.v1",
       "test_tier": "not-applicable",
       "deprecation": {
         "status": "active",
         "replacement": null
       },
       "migration": {
-        "status": "script-owned",
-        "typed_target": null,
-        "parity_test": null,
+        "status": "typed-implementation",
+        "typed_target": "scripts/meta-harness/harness_artifacts/prm_score.py",
+        "parity_test": "scripts/meta-harness/test_harness_artifacts.py",
         "usage_evidence": null
       }
     },
@@ -4880,7 +4883,7 @@
       "outputs": ["stdout, stderr, and exit status"],
       "side_effects": ["process"],
       "authority": "privileged-runtime",
-      "approval_class": "delegated",
+      "approval_class": "on-mutation",
       "timeout": {
         "mode": "delegated"
       },
@@ -5057,31 +5060,32 @@
       "classification": "public-command",
       "owner": "hsm-eval",
       "inputs": ["command-line arguments and declared environment"],
-      "outputs": ["stdout, stderr, and exit status"],
-      "side_effects": ["process"],
+      "outputs": ["local artifact or report, redacted harness outcome, exit status"],
+      "side_effects": ["filesystem"],
       "authority": "privileged-runtime",
-      "approval_class": "delegated",
+      "approval_class": "none",
       "timeout": {
-        "mode": "delegated"
+        "mode": "fixed",
+        "seconds": 300
       },
       "retry_policy": {
-        "strategy": "implementation-managed",
+        "strategy": "none",
         "max_attempts": 1
       },
       "idempotency": {
-        "mode": "delegated",
+        "mode": "non-idempotent",
         "key_source": null
       },
-      "receipt_schema": "none",
+      "receipt_schema": "hsm.company_os.harness_artifact_receipt.v1",
       "test_tier": "not-applicable",
       "deprecation": {
         "status": "active",
         "replacement": null
       },
       "migration": {
-        "status": "script-owned",
-        "typed_target": null,
-        "parity_test": null,
+        "status": "typed-implementation",
+        "typed_target": "scripts/meta-harness/harness_artifacts/training_dry_run.py",
+        "parity_test": "scripts/meta-harness/test_harness_artifacts.py",
         "usage_evidence": null
       }
     },
@@ -5093,31 +5097,32 @@
       "classification": "public-command",
       "owner": "hsm-eval",
       "inputs": ["command-line arguments and declared environment"],
-      "outputs": ["stdout, stderr, and exit status"],
-      "side_effects": ["process"],
+      "outputs": ["local artifact or report, redacted harness outcome, exit status"],
+      "side_effects": ["filesystem"],
       "authority": "privileged-runtime",
-      "approval_class": "delegated",
+      "approval_class": "none",
       "timeout": {
-        "mode": "delegated"
+        "mode": "fixed",
+        "seconds": 300
       },
       "retry_policy": {
-        "strategy": "implementation-managed",
+        "strategy": "none",
         "max_attempts": 1
       },
       "idempotency": {
-        "mode": "delegated",
+        "mode": "non-idempotent",
         "key_source": null
       },
-      "receipt_schema": "none",
+      "receipt_schema": "hsm.company_os.harness_artifact_receipt.v1",
       "test_tier": "not-applicable",
       "deprecation": {
         "status": "active",
         "replacement": null
       },
       "migration": {
-        "status": "script-owned",
-        "typed_target": null,
-        "parity_test": null,
+        "status": "typed-implementation",
+        "typed_target": "scripts/meta-harness/harness_artifacts/training_export.py",
+        "parity_test": "scripts/meta-harness/test_harness_artifacts.py",
         "usage_evidence": null
       }
     },
@@ -5476,7 +5481,7 @@
         "mode": "non-idempotent",
         "key_source": null
       },
-      "receipt_schema": "none",
+      "receipt_schema": "hsm.company_os.maturity_report.v1",
       "test_tier": "not-applicable",
       "deprecation": {
         "status": "active",
@@ -6666,7 +6671,7 @@
         "mode": "inherent",
         "key_source": null
       },
-      "receipt_schema": "none",
+      "receipt_schema": "company_os.native_execution_doctor.v1",
       "test_tier": "not-applicable",
       "deprecation": {
         "status": "active",
@@ -6834,8 +6839,8 @@
       "owner": "hsm-eval",
       "inputs": ["benchmark manifest, workload root, output paths, and command-line metadata"],
       "outputs": ["benchmark JSON and Markdown reports, stdout, stderr, and exit status"],
-      "side_effects": ["delegated", "filesystem", "process"],
-      "authority": "delegated",
+      "side_effects": ["process", "filesystem", "delegated"],
+      "authority": "privileged-runtime",
       "approval_class": "delegated",
       "timeout": {
         "mode": "delegated"
@@ -6845,10 +6850,10 @@
         "max_attempts": 1
       },
       "idempotency": {
-        "mode": "delegated",
+        "mode": "non-idempotent",
         "key_source": null
       },
-      "receipt_schema": "none",
+      "receipt_schema": "hsm.company_benchmark_result.v1",
       "test_tier": "not-applicable",
       "deprecation": {
         "status": "active",
@@ -7175,8 +7180,8 @@
       "owner": "company-os-core",
       "inputs": ["declared test fixtures and environment"],
       "outputs": ["exit status and diagnostic output"],
-      "side_effects": ["process", "network"],
-      "authority": "delegated",
+      "side_effects": ["filesystem", "process", "database", "git", "network"],
+      "authority": "privileged-runtime",
       "approval_class": "not-applicable",
       "timeout": {
         "mode": "fixed",
@@ -7187,10 +7192,10 @@
         "max_attempts": 1
       },
       "idempotency": {
-        "mode": "delegated",
+        "mode": "non-idempotent",
         "key_source": null
       },
-      "receipt_schema": "none",
+      "receipt_schema": "hsm.governed_analytics.http_acceptance.v1",
       "test_tier": "e2e",
       "deprecation": {
         "status": "active",
@@ -7324,8 +7329,8 @@
       "inputs": ["sourced shell arguments and environment"],
       "outputs": ["exported environment and return status"],
       "side_effects": ["process"],
-      "authority": "delegated",
-      "approval_class": "delegated",
+      "authority": "local-workspace-write",
+      "approval_class": "not-applicable",
       "timeout": {
         "mode": "delegated"
       },
@@ -7334,7 +7339,7 @@
         "max_attempts": 1
       },
       "idempotency": {
-        "mode": "delegated",
+        "mode": "non-idempotent",
         "key_source": null
       },
       "receipt_schema": "none",
@@ -9360,31 +9365,32 @@
       "classification": "public-command",
       "owner": "hsm-eval",
       "inputs": ["command-line arguments and declared environment"],
-      "outputs": ["stdout, stderr, and exit status"],
+      "outputs": ["local artifact or report, redacted harness outcome, exit status"],
       "side_effects": ["filesystem"],
       "authority": "local-workspace-write",
       "approval_class": "none",
       "timeout": {
-        "mode": "delegated"
+        "mode": "fixed",
+        "seconds": 300
       },
       "retry_policy": {
-        "strategy": "implementation-managed",
+        "strategy": "none",
         "max_attempts": 1
       },
       "idempotency": {
-        "mode": "delegated",
+        "mode": "non-idempotent",
         "key_source": null
       },
-      "receipt_schema": "none",
+      "receipt_schema": "hsm.company_os.harness_artifact_receipt.v1",
       "test_tier": "not-applicable",
       "deprecation": {
         "status": "active",
         "replacement": null
       },
       "migration": {
-        "status": "script-owned",
-        "typed_target": null,
-        "parity_test": null,
+        "status": "typed-implementation",
+        "typed_target": "scripts/meta-harness/harness_artifacts/eval_pack_to_voice_scenarios.py",
+        "parity_test": "scripts/meta-harness/test_harness_artifacts.py",
         "usage_evidence": null
       }
     },
@@ -9396,31 +9402,32 @@
       "classification": "public-command",
       "owner": "hsm-eval",
       "inputs": ["command-line arguments and declared environment"],
-      "outputs": ["stdout, stderr, and exit status"],
+      "outputs": ["local artifact or report, redacted harness outcome, exit status"],
       "side_effects": ["filesystem"],
       "authority": "local-workspace-write",
       "approval_class": "none",
       "timeout": {
-        "mode": "delegated"
+        "mode": "fixed",
+        "seconds": 300
       },
       "retry_policy": {
-        "strategy": "implementation-managed",
+        "strategy": "none",
         "max_attempts": 1
       },
       "idempotency": {
-        "mode": "delegated",
+        "mode": "non-idempotent",
         "key_source": null
       },
-      "receipt_schema": "none",
+      "receipt_schema": "hsm.company_os.harness_artifact_receipt.v1",
       "test_tier": "not-applicable",
       "deprecation": {
         "status": "active",
         "replacement": null
       },
       "migration": {
-        "status": "script-owned",
-        "typed_target": null,
-        "parity_test": null,
+        "status": "typed-implementation",
+        "typed_target": "scripts/meta-harness/harness_artifacts/harness_candidate_policy.py",
+        "parity_test": "scripts/meta-harness/test_harness_artifacts.py",
         "usage_evidence": null
       }
     },
