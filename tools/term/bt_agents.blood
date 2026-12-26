@@ -134,8 +134,10 @@ priv fn bt_fish_extras() -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs } {
 
 /// Runs a script in the owner's own shell, as a login shell, so that their
 /// startup files have said where programs are. A shell that reads other words
-/// than these is passed over for zsh.
+/// than these uses the first available shell that can run the script.
 priv const BT_LOGIN: str = r##"case ${SHELL##*/} in zsh|bash) HSM_LOGIN_SHELL=$SHELL ;; *) HSM_LOGIN_SHELL=/bin/zsh ;; esac
+[ -x "$HSM_LOGIN_SHELL" ] || HSM_LOGIN_SHELL=/bin/bash
+[ -x "$HSM_LOGIN_SHELL" ] || HSM_LOGIN_SHELL=/bin/sh
 export HSM_LOGIN_SHELL
 exec "$HSM_LOGIN_SHELL" -l -i -c "$0" "$@""##
 
