@@ -359,6 +359,7 @@ priv fn show(move first: Page, mut here: Here, by_name: bool) needs { All } fail
 priv fn run(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, mut searches: Vec<Search>, tty: std.os.Fd, before: std.sys.TtyMode) needs { All } fails { std.sys.IoError } {
     let shown = ""
     let sources = grammar_sources()
+    let g = Grammars {}
     let read_at = std.sys.Clock.wall().ns
     // Seconds between fetches, when the person asked for them.
     let glimpse: bool = std.sys.Env.var("LOOK_GLIMPSE") is .Some(_)
@@ -367,6 +368,9 @@ priv fn run(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, mut searches
     let told = ""
     while true {
         search_tick(mut s, mut searches, here.root)
+        let last = s.pages.len() - 1
+        let room = s.room()
+        let coloring = color_page(mut s.pages[last], room, mut g, sources)
         let now = draw(s)
         if now != shown { std.sys.Stdio.write_out(now)?; shown = now }
         if fetch_every > 0 && !here.root.is_empty() && std.sys.Clock.wall().ns - fetched_at > fetch_every * 1_000_000_000 {
@@ -377,8 +381,9 @@ priv fn run(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, mut searches
             fetched_at = std.sys.Clock.wall().ns
             again(mut s, here)
         }
-        if !typed(if searches.is_empty() { 500i32 } else { 1i32 }) {
-            if searches.is_empty() { refresh_colors(mut s, mut sources) }
+        let idle = searches.is_empty() && !coloring
+        if !typed(if idle { 500i32 } else { 1i32 }) {
+            if idle { refresh_colors(mut s, mut sources, mut g) }
             if measure(mut s, tty) { s.move_by(0) }
             if std.sys.Clock.wall().ns - read_at > 2_000_000_000 { follow(mut s, mut here); again(mut s, here); read_at = std.sys.Clock.wall().ns }
             continue

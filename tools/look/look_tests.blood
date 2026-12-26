@@ -151,3 +151,43 @@ contexts:
     assert syntax_from(child, []).invalid
     assert syntax_from(child, [("base.sublime-syntax", child.clone())]).invalid
 }
+
+test "multiple syntax parents share a base and apply in declaration order" {
+    let sources: Vec<(str, str)> = [
+        ("base.sublime-syntax", "name: Base\nvariables:\n  term: default\ncontexts:\n  main:\n    - match: '{{term}}'\n      scope: keyword\n"),
+        ("a.sublime-syntax", "extends: base.sublime-syntax\nvariables:\n  term: left\ncontexts:\n  main:\n    - meta_append: true\n    - match: shared\n      scope: comment\n"),
+        ("b.sublime-syntax", "extends: base.sublime-syntax\nvariables:\n  term: right\ncontexts:\n  main:\n    - meta_append: true\n    - match: shared\n      scope: string\n    - match: extra\n      scope: variable\n"),
+        ("other.sublime-syntax", "name: Unrelated\n"),
+    ]
+    let g = syntax_from("name: Dialect\nextends:\n  - a.sublime-syntax\n  - b.sublime-syntax\n", sources)
+    assert !g.invalid
+    let stack: Vec<u64> = []
+    assert highlight(g, "right shared extra left", mut stack) == [
+        Ink { lo: 0, hi: 5, scope: "keyword" },
+        Ink { lo: 6, hi: 12, scope: "comment" },
+        Ink { lo: 13, hi: 18, scope: "variable" },
+    ]
+    stack.clear()
+    let reverse = syntax_from("name: Reverse\nextends: [b.sublime-syntax, a.sublime-syntax]\n", sources)
+    assert highlight(reverse, "left shared", mut stack) == [
+        Ink { lo: 0, hi: 4, scope: "keyword" },
+        Ink { lo: 5, hi: 11, scope: "string" },
+    ]
+    assert syntax_from("extends: [a.sublime-syntax, other.sublime-syntax]", sources).invalid
+}
+
+test "coloring a deep page is bounded per tick and keeps context and cached rows" {
+    let g = Grammars { all: [syntax_from("name: Test\nfile_extensions: [zz]\ncontexts:\n  main:\n    - match: open\n      push: quote\n  quote:\n    - meta_scope: string\n")] }
+    let p = Page { place: .File("f.zz"), title: "f.zz" }
+    for i in 1..3021 { p.rows.push(Row { text: "$i  x" }) }
+    p.rows[2943].text = "2944  open"
+    assert !g.advance(mut p, "f.zz", 20)
+    assert p.colors.inks.len() == 20
+    assert g.advance(mut p, "f.zz", 3020)
+    assert p.colors.inks.len() == 148
+    let ticks: u64 = 0
+    while g.advance(mut p, "f.zz", 3020) { ticks += 1; assert ticks < 24 }
+    assert p.colors.inks[3019] == [Ink { lo: 6, hi: 7, scope: "string" }]
+    assert !g.advance(mut p, "f.zz", 10)
+    assert p.colors.inks.len() == 3020
+}

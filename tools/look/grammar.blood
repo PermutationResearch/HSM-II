@@ -169,62 +169,81 @@ priv fn shifted(inks: Vec<Ink>, by: u64) -> Vec<Ink> {
     out
 }
 
-/// Repaint the rows in memory, preserving the file snapshot, notes and marks.
-pub fn Grammars.source_rows(g: Grammars, path: str, mut rows: Vec<Row>) {
-    let kind = g.file_type(path)
-    let colors = Colors {}
-    for i in 0..std.num.min(rows.len(), COLORED_ROWS) {
-        let text = rows[i].text.clone()
-        let prefix = "${i + 1}".len()
-        let start = leading(text) + prefix + 2
-        if start <= text.len() { rows[i].inks = shifted(g.line(kind, text[start..text.len()], mut colors), start) }
-    }
+/// Keep parsing state beside each page. Reloading a diff compares the raw
+/// rows independently of how far the person has scrolled through the patch.
+pub struct PageColors {
+    pub inks: Vec<Vec<Ink>> = []
+    old: Option<u64> = .None
+    new: Option<u64> = .None
+    before: Colors = Colors {}
+    after: Colors = Colors {}
+    hunk: bool = false
 }
 
 /// Context lines advance both stacks. A deletion must not change how the
 /// following addition is parsed, for example when a comment was removed.
-pub fn Grammars.patch_rows(g: Grammars, mut rows: Vec<Row>) {
-    let old: Option<u64> = .None
-    let new: Option<u64> = .None
-    let before = Colors {}
-    let after = Colors {}
-    let hunk = false
-    for i in 0..std.num.min(rows.len(), COLORED_ROWS) {
-        let t = rows[i].text.clone()
-        if t.starts_with("diff --git ") {
-            old = .None
-            new = .None
-            hunk = false
-        } else if t.starts_with("@@") {
-            before = Colors {}
-            after = Colors {}
-            hunk = true
-        } else if !hunk {
-            if t.starts_with("--- a/") { old = g.file_type(t[6..t.len()].trim()) }
-            if t.starts_with("+++ b/") { new = g.file_type(t[6..t.len()].trim()) }
-        } else if t.starts_with("+") || t.starts_with("-") || t.starts_with(" ") {
-            let body = t[1..t.len()].clone()
-            let inks: Vec<Ink> = []
-            if !t.starts_with("+") { inks = g.line(old, body, mut before) }
-            if !t.starts_with("-") { inks = g.line(new, body, mut after) }
-            rows[i].inks = shifted(inks, 1)
-        }
+priv fn patch_line(g: Grammars, t: str, mut c: PageColors) -> Vec<Ink> {
+    if t.starts_with("diff --git ") {
+        c.old = .None
+        c.new = .None
+        c.hunk = false
+    } else if t.starts_with("@@") {
+        c.before = Colors {}
+        c.after = Colors {}
+        c.hunk = true
+    } else if !c.hunk {
+        if t.starts_with("--- a/") { c.old = g.file_type(t[6..t.len()].trim()) }
+        if t.starts_with("+++ b/") { c.new = g.file_type(t[6..t.len()].trim()) }
+    } else if t.starts_with("+") || t.starts_with("-") || t.starts_with(" ") {
+        let body = t[1..t.len()].clone()
+        let inks: Vec<Ink> = []
+        if !t.starts_with("+") { inks = g.line(c.old, body, mut c.before) }
+        if !t.starts_with("-") { inks = g.line(c.new, body, mut c.after) }
+        return shifted(inks, 1)
     }
+    []
 }
 
-priv fn refresh_colors(mut s: State, mut previous: Vec<(str, str)>) needs { Disk } {
+/// Advance only to the visible rows. A large jump gives control back to the
+/// keyboard every 128 lines or 32 KiB. Once caught up a draw costs no parsing.
+priv fn color_page(mut p: Page, room: u64, mut g: Grammars, sources: Vec<(str, str)>) -> bool needs { Disk } {
+    let limit = std.num.min(p.rows.len(), p.top + room)
+    if p.colors.inks.len() >= limit { return false }
+    let path = match p.place {
+        .File(path) => path.clone(),
+        .Diff { path, part: .New } => path.clone(),
+        .PrDiff(_) | .Commit(_) | .Range { .. } | .Diff { .. } => "",
+        _ => return false,
+    }
+    if g.all.is_empty() { g = grammars(sources) }
+    g.advance(mut p, path, limit)
+}
+
+pub fn Grammars.advance(g: Grammars, mut p: Page, path: str, limit: u64) -> bool {
+    if p.colors.inks.len() >= limit { return false }
+    let kind = g.file_type(path)
+    let from = p.colors.inks.len()
+    let bytes: u64 = 0
+    for i in from..std.num.min(limit, from + 128) {
+        if bytes >= 32768 { break }
+        let text = p.rows[i].text.clone()
+        bytes += text.len()
+        let inks: Vec<Ink> = []
+        if path.is_empty() {
+            inks = patch_line(g, text, mut p.colors)
+        } else {
+            let start = leading(text) + "${i + 1}".len() + 2
+            if start <= text.len() { inks = shifted(g.line(kind, text[start..text.len()], mut p.colors.after), start) }
+        }
+        p.colors.inks.push(inks)
+    }
+    p.colors.inks.len() < limit
+}
+
+priv fn refresh_colors(mut s: State, mut previous: Vec<(str, str)>, mut g: Grammars) needs { Disk } {
     let sources = grammar_sources()
     if sources == previous { return }
-    let g = grammars(sources)
     previous = sources
-    for i in 0..s.pages.len() {
-        let place = s.pages[i].place.clone()
-        if place is .File(path) {
-            g.source_rows(path, mut s.pages[i].rows)
-        } else if place is .Diff { path, part: .New } {
-            g.source_rows(path, mut s.pages[i].rows)
-        } else if place is .PrDiff(_) || place is .Commit(_) || place is .Range { .. } || place is .Diff { .. } {
-            g.patch_rows(mut s.pages[i].rows)
-        }
-    }
+    g = Grammars {}
+    for i in 0..s.pages.len() { s.pages[i].colors = PageColors {} }
 }

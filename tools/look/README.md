@@ -173,14 +173,19 @@ folders by filename. Later definitions win, with your own folder last.
 Open pages and the editor pick up changes on a half-second idle check. Failed
 patterns and grammars without a name or main context are skipped and listed in
 `~/.local/state/look/syntaxes.log` (under `XDG_STATE_HOME` when set).
-`look highlight FILE` prints a file colored. The reader and diff views color the
-first 3,000 rows. Look reads `variables`, `contexts`, `match`, `scope`, `captures`,
+`look highlight FILE` prints a file colored. The reader and diff views keep
+syntax state as you scroll. A jump through a long file processes up to 128
+lines at a time, yielding sooner once a line takes the batch to 32 KiB.
+Redrawing the same rows reuses their colors. Look reads `variables`, `contexts`, `match`, `scope`, `captures`,
 `push`, `set`, `pop`, `include` and `meta_scope`. Use `extends: Packages/Base/Base.sublime-syntax`
 to inherit a grammar by filename from the registered files or built-ins.
 Child variables override inherited patterns. Matching contexts replace the
 parent context unless they use `meta_prepend: true` or `meta_append: true`.
 A missing parent or chain deeper than 16 levels invalidates the child.
-Multiple parents, `embed` and `branch_point` remain unsupported.
+For multiple parents, give `extends` a list of grammar paths. Look processes
+them in order, loads the shared base once and lets the last definition of a
+variable win. Unrelated bases and conflicting syntax versions are rejected.
+`embed` and `branch_point` remain unsupported.
 
 The language server for a file name ending is set in `~/.config/look/languages`,
 one `ending = command` per line; without it rust-analyzer, pylsp, gopls,

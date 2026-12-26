@@ -243,38 +243,60 @@ priv fn parent_syntax(reference: str, sources: Vec<(str, str)>) -> Option<str> {
     }
 }
 
-/// Child variables must be visible when compiling parent patterns. Apply the
-/// parent contexts first so the child's rules can replace or extend them.
-priv fn Syntax.layer(mut s: Syntax, text: str, sources: Vec<(str, str)>, depth: u64) {
-    if depth > 16 { s.invalid = true; return }
+/// Order parents before children, visiting a shared base only once.
+priv struct Lineage {
+    active: Vec<str> = []
+    loaded: Vec<str> = []
+    layers: Vec<Vec<YLine>> = []
+    base: str = ""
+    version: str = ""
+}
+
+priv fn Lineage.add(mut tree: Lineage, file: str, text: str, sources: Vec<(str, str)>) -> bool {
+    if tree.loaded.contains(file) { return true }
+    if tree.active.len() > 16 || tree.active.contains(file) { return false }
+    tree.active.push(file.clone())
     let y = yaml(text)
-    let parent = ""
+    let parents: Vec<str> = []
     for i in 0..y.len() {
         if y[i].ind != 0 { continue }
+        if y[i].key == "version" {
+            if !tree.version.is_empty() && tree.version != y[i].value { return false }
+            tree.version = y[i].value.clone()
+        }
         if y[i].key == "extends" {
-            parent = y[i].value.clone()
-            if parent.is_empty() { s.invalid = true; return }
-        }
-        if y[i].key == "variables" {
-            let k = i + 1
-            while k < y.len() && y[k].ind > 0 {
-                s.vars.push((y[k].key.clone(), y[k].value.clone()))
-                k += 1
+            parents = name_list(y[i].value)
+            let j = i + 1
+            while j < y.len() && y[j].dash {
+                parents.push(y[j].value.clone())
+                j += 1
             }
+            if parents.is_empty() { return false }
         }
     }
-    if !parent.is_empty() {
-        let .Some(base) = parent_syntax(parent, sources) else { s.invalid = true; return }
-        s.layer(base, sources, depth + 1)
-        if s.invalid { return }
+    if parents.is_empty() {
+        if !tree.base.is_empty() && tree.base != file { return false }
+        tree.base = file.clone()
     }
+    for reference in parents {
+        let name = std.path.file_name(reference) ?? return false
+        let .Some(parent) = parent_syntax(reference, sources) else { return false }
+        if !tree.add(name, parent, sources) { return false }
+    }
+    let _ = try tree.active.pop()
+    tree.loaded.push(file.clone())
+    tree.layers.push(y)
+    true
+}
+
+priv fn Syntax.layer(mut s: Syntax, y: Vec<YLine>, child: bool) {
     let i: u64 = 0
     while i < y.len() {
         let end = i + 1
         while end < y.len() && (y[end].ind > 0 || y[end].dash) { end += 1 }
         let key = y[i].key.clone()
-        if depth == 0 && key == "name" { s.name = y[i].value.clone() }
-        if depth == 0 && key == "file_extensions" {
+        if child && key == "name" { s.name = y[i].value.clone() }
+        if child && key == "file_extensions" {
             if !y[i].value.is_empty() { s.ext = name_list(y[i].value) } else { for k in i + 1..end { s.ext.push(y[k].value.clone()) } }
         }
         if key == "contexts" {
@@ -293,7 +315,24 @@ priv fn Syntax.layer(mut s: Syntax, text: str, sources: Vec<(str, str)>, depth: 
 /// A failed pattern invalidates the grammar so it cannot mask a working syntax.
 pub fn syntax_from(text: str, sources: Vec<(str, str)> = []) -> Syntax {
     let s = Syntax {}
-    s.layer(text, sources, 0)
+    let tree = Lineage {}
+    if !tree.add("", text, sources) { s.invalid = true; return s }
+    // Resolve variables before compiling any inherited pattern. The last
+    // definition has priority, including overrides from a later parent.
+    let n = tree.layers.len()
+    while n > 0 {
+        n -= 1
+        let y = tree.layers[n].clone()
+        for i in 0..y.len() {
+            if y[i].ind != 0 || y[i].key != "variables" { continue }
+            let k = i + 1
+            while k < y.len() && y[k].ind > 0 {
+                s.vars.push((y[k].key.clone(), y[k].value.clone()))
+                k += 1
+            }
+        }
+    }
+    for i in 0..tree.layers.len() { s.layer(tree.layers[i], i + 1 == tree.layers.len()) }
     s
 }
 

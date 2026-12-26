@@ -1253,6 +1253,33 @@ test("the reader and the editor show colors and reload a changed syntax", async 
   await both(/\u001b\[32mwidget[\s\S]*\u001b\[90m[^\n]*# hello/);
 });
 
+test("a jump past row 3000 colors the reader and patch and reloads a custom grammar", async () => {
+  const dir = repo("syntax-deep");
+  const d = desk("syntax-deep", {
+    ".config/look/syntaxes/mine.sublime-syntax": grammar("Mine", "txt", "keyword"),
+    "a.txt": "one\ntwo\n" + "x\n".repeat(3200) + "widget\nend here\n",
+  });
+  const reader = recorded(d, "deep-read", path.join(dir, "a.txt"));
+  reader.see("one");
+  reader.press("end");
+  reader.see("end here");
+  await reader.colored(/\u001b\[34mwidget/);
+  const diff = recorded(d, "deep-patch", "changes", dir);
+  diff.see("a.txt");
+  diff.press("enter");
+  diff.see("+x");
+  diff.press("end");
+  diff.see("+end here");
+  await diff.colored(/\u001b\[34mwidget/);
+  writeFileSync(
+    path.join(dir, ".config/look/syntaxes/mine.sublime-syntax"),
+    grammar("Mine", "txt", "string"),
+  );
+  await Promise.all([reader.colored(/\u001b\[32mwidget/), diff.colored(/\u001b\[32mwidget/)]);
+  reader.type("q");
+  diff.type("q");
+});
+
 test("custom syntax colors both sides of a diff without changing the patch", async () => {
   const dir = repo("syntax-diff");
   const d = desk("syntax-diff", {

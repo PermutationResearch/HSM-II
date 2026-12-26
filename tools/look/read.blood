@@ -8,7 +8,6 @@ pub bundle Disk = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process }
 /// A larger file is not for reading here.
 priv const MOST_BYTES: u64 = 8_388_608
 priv const MOST_ROWS: u64 = 200_000
-priv const COLORED_ROWS: u64 = 3000
 priv const COMMITS: str = "200"
 
 /// The outcome of git in `dir`. Locks are left alone, since others may work in
@@ -63,8 +62,6 @@ pub fn file(path: str) -> Vec<Row> needs { Disk } fails { Failed } {
         let shown = plain(lines[i])
         out.push(Row { text: "$n  $shown" })
     }
-    let g = grammars(grammar_sources())
-    g.source_rows(path, mut out)
     out
 }
 
@@ -139,8 +136,6 @@ pub fn colored(diff: str) -> Vec<Row> needs { Disk } {
         let tone: Tone = if l.starts_with("+++") || l.starts_with("---") || l.starts_with("diff ") || l.starts_with("index ") { .Quiet } else if l.starts_with("+") { .Good } else if l.starts_with("-") { .Bad } else if l.starts_with("@@") { .Blue } else { .Plain }
         out.push(Row { text: plain(l), tone })
     }
-    let g = grammars(grammar_sources())
-    g.patch_rows(mut out)
     out
 }
 
