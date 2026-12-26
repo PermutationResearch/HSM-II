@@ -224,6 +224,12 @@ source preparation step (`tools/term/build.sh --prepare`), then builds and
 tests the Linux programs. On ARM64, supply a native `$HOME/luau/luau` for the
 optional Luau cases. The bundled download targets x86-64.
 
+The remote pane test starts a loopback `sshd` as the test user. This server
+must be able to allocate a pseudo-terminal for that user. If the remote
+check succeeds but the prompt never appears, check the server log for
+`chown(/dev/pts/...)` or login record errors. A noninteractive SSH command
+can succeed on a host that refuses interactive sessions.
+
 See [the Tern checklist](../parity/tern.md) for remaining differences.
 
 ## Changing it

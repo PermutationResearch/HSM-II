@@ -186,12 +186,29 @@ priv fn bt_tmux_drop_window(mut app: BtApp, wi: u64, g: u64, window: u64) {
     }
 }
 
+priv fn bt_tmux_title(mut app: BtApp, wi: u64, g: u64, window: u64, name: str) {
+    for p in app.extra.tmux[g].panes {
+        if p.window != window { continue }
+        for t in 0u64..app.wins[wi].model.ws.tabs.len() {
+            if ly_find_pane_in_tab(app.wins[wi].model.ws.tabs[t], p.pane) is .Some(_) {
+                app.wins[wi].model.ws.tabs[t].title = .Some(name.clone())
+                app.wins[wi].model.dirty = true
+                return
+            }
+        }
+    }
+}
+
 /// Makes the tab of one tmux window match what tmux says of it.
 priv fn bt_tmux_show(mut app: BtApp, wi: u64, g: u64, window: u64, layout: str, name: str, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.Log } {
     let known: bool = false
     for k in 0u64..app.extra.tmux[g].windows.len() {
         if app.extra.tmux[g].windows[k].id != window { continue }
-        if app.extra.tmux[g].windows[k].layout == layout { return }
+        if app.extra.tmux[g].windows[k].layout == layout {
+            // A layout change can arrive before list-windows supplies the title.
+            if !name.is_empty() { bt_tmux_title(mut app, wi, g, window, name) }
+            return
+        }
         app.extra.tmux[g].windows[k].layout = layout.clone()
         known = true
     }
@@ -361,14 +378,7 @@ priv fn bt_tmux_event(mut app: BtApp, win_id: u64, pane: PaneId, event: vt.TmuxC
             bt_tmux_drop_window(mut app, wi, g, id)
             bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
         },
-        .WindowRenamed { window_id, name } => for p in app.extra.tmux[g].panes {
-            if p.window != window_id { continue }
-            for t in 0u64..app.wins[wi].model.ws.tabs.len() {
-                if ly_find_pane_in_tab(app.wins[wi].model.ws.tabs[t], p.pane) is .Some(_) { app.wins[wi].model.ws.tabs[t].title = .Some(name.clone()) }
-            }
-            app.wins[wi].model.dirty = true
-            break
-        },
+        .WindowRenamed { window_id, name } => bt_tmux_title(mut app, wi, g, window_id, name),
         .Exit(_) => bt_tmux_end(mut app, wi, g, mux, now_ns),
         _ => {},
     }

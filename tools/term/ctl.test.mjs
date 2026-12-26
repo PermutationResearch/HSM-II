@@ -2610,7 +2610,7 @@ async function otherMachine(t, m) {
     sshd.kill();
   });
   await until(() => said.includes("listening"), `sshd ${said}`);
-  return { there, port, at: `${process.env.USER ?? "user"}@127.0.0.1` };
+  return { there, port, at: `${process.env.USER ?? "user"}@127.0.0.1`, serverLog: () => said };
 }
 
 test("another machine over ssh: add, doctor, sessions, a pane, files", onLinux, async (t) => {
@@ -2627,7 +2627,9 @@ test("another machine over ssh: add, doctor, sessions, a pane, files", onLinux, 
   );
 
   const pane = m.ok("remote", "open", "box", "work");
-  await until(() => /\$\s*$/m.test(m.ctl("view", pane).stdout), "the far prompt");
+  await until(() => /\$\s*$/m.test(m.ctl("view", pane).stdout), "the far prompt").catch((e) =>
+    assert.fail(`${e.message}\nsshd: ${far.serverLog()}`),
+  );
   m.ok("type", pane, "echo there-$((6*7)) $HOME", "--enter");
   await until(
     () => m.ctl("view", pane).stdout.includes(`there-42 ${far.there}/home`),
