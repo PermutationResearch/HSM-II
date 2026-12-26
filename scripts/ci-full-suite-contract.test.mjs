@@ -593,6 +593,31 @@ test("matrix checkout avoids ad audio while retaining tracked tests and all hist
   assert.equal(result.status, 0, result.stderr);
 });
 
+test("Yahoo Chart checks out its implementation and the suite inventory without unrelated sources", (t) => {
+  const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+  const paths = template(checkout["sparse-checkout"], {
+    matrix: { suite: { id: "node:web/research/sources/yahoo-chart" } },
+    env: suites.env,
+  });
+  const result = shell(
+    `
+    git init -q
+    mkdir -p web/research/sources/yahoo-chart scripts src
+    touch web/research/sources/yahoo-chart/{yahoo-chart.mjs,contract.test.mjs,manifest.json}
+    touch scripts/{ci-suite-inventory.mjs,other.test.mjs} src/unrelated.rs
+    git add -- web scripts src
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qm initial
+    printf '%s' "$PATTERNS" | git sparse-checkout set --no-cone --stdin
+    git ls-files --error-unmatch src/unrelated.rs
+    test ! -f src/unrelated.rs
+    for file in $(git ls-files web scripts); do test -f "$file"; done
+    `,
+    fixture(t),
+    { PATTERNS: paths },
+  );
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test("native checkout retains inventory inputs and executor code without unrelated binaries", (t) => {
   const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
   const paths = template(checkout["sparse-checkout"], {
