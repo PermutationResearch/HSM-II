@@ -153,7 +153,7 @@ priv fn reread(mut s: State, here: Here) needs { Disk } {
     let last = s.pages.len() - 1
     let got = try page_of(s.pages[last].place, here)
     match got {
-        .Ok(p) => { s.pages[last].title = p.title.clone(); s.refill(p.rows.clone()) },
+        .Ok(p) => { s.pages[last].title = p.title.clone(); s.pages[last].search = p.search; s.refill(p.rows.clone()) },
         .Err(e) => s.said = e.why.clone(),
     }
 }
@@ -201,6 +201,7 @@ priv fn answered(mut s: State, here: Here) needs { All } {
         "name" => go(mut s, .Names(words), here),
         "search" => go(mut s, .Matches(words), here),
         "replace" => if place is .Matches(asked) {
+            if s.pages[last].search != .Done { s.said = "Wait for search to finish before replacing"; return }
             let pattern = std.text.splitn(asked, " -- ", 2)[0].clone()
             let got = try replace_in(s.pages[last].rows.view_of(), pattern, words)
             match got {

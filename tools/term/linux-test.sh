@@ -10,6 +10,11 @@ export HSM_TERM_WORK=${HSM_TERM_WORK:-$HOME/tw}
 # The terminal starts commands through zsh, as on a Mac.
 # `look` reads databases and records with these, as a Mac has them already.
 missing=()
+# Building Bash 3.2 needs a working C compiler, libc development files and make.
+if ! command -v gcc >/dev/null || ! command -v make >/dev/null ||
+  ! printf 'int main(void) { return 0; }\n' | gcc -x c - -o /dev/null 2>/dev/null; then
+  missing+=(build-essential)
+fi
 for p in patch zsh fish tmux sqlite3 jq perl lsof pdftoppm:poppler-utils ffmpeg yacc:bison /usr/sbin/sshd:openssh-server zbarimg:zbar-tools; do
   command -v "${p%:*}" >/dev/null || missing+=("${p#*:}")
 done

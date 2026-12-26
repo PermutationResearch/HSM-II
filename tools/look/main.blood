@@ -83,7 +83,7 @@ priv fn built(place: Place, here: Here) -> Page needs { Disk } fails { Failed } 
         } else { Page { place: place.clone(), title: path.clone(), rows: file(path)?, text: true } },
         .At { path, line } => Page { place: .File(path.clone()), title: path.clone(), rows: file(path)?, text: true, top: if line > 0 { line - 1 } else { 0 } },
         .Names(query) => Page { place: place.clone(), title: "${here.root} · “$query”", rows: named_like(here.root, query) },
-        .Matches(asked) => Page { place: place.clone(), title: "${here.root} · $asked", rows: matching(here.root, asked)? },
+        .Matches(asked) => Page { place: place.clone(), title: "${here.root} · $asked", search: .Waiting },
         .Review(base) => Page { place: place.clone(), title: "${standing(here.root)} · against ${base_name(base)}", rows: reviewing(here.root, base)? },
         .Range { base, path } => Page { place: place.clone(), title: "$path · since the branch left", rows: since(here.root, base, path)?, text: true },
         .Hub(kind) => Page { place: place.clone(), title: "${std.path.file_name(here.root) ?? here.root} · GitHub $kind", rows: hub(here.root, kind)? },
@@ -224,7 +224,7 @@ priv fn retrace(mut s: State, here: Here, redo: bool) needs { Disk } {
         .Ok(back) => { if redo { s.done.push(back.clone()) } else { s.undone.push(back.clone()) }; s.said = if redo { "Made again" } else { "Taken back" } },
         .Err(e) => s.said = e.why.clone(),
     }
-    again(mut s, here)
+    if s.pages[s.pages.len() - 1].place is .Matches(_) { reread(mut s, here) } else { again(mut s, here) }
 }
 
 /// The patch of the marked lines of the diff that is shown, or of the hunk under
@@ -331,14 +331,16 @@ priv fn show(move first: Page, mut here: Here, by_name: bool) needs { All } fail
     if by_name { ask(mut s, "Open by name", "name", "") }
     // The running kernel of a notebook, if one was asked for.
     let kernels: Vec<Kernel> = []
-    let went = try run(mut s, mut here, mut kernels, tty, before)
+    let searches: Vec<Search> = []
+    let went = try run(mut s, mut here, mut kernels, mut searches, tty, before)
+    for search in move searches { close_search(move search) }
     for k in move kernels { stop_one(move k) }
     std.sys.Stdio.write_out(CLOSE)?
     std.sys.Tty.restore(tty, before)?
     went?
 }
 
-priv fn run(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, tty: std.os.Fd, before: std.sys.TtyMode) needs { All } fails { std.sys.IoError } {
+priv fn run(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, mut searches: Vec<Search>, tty: std.os.Fd, before: std.sys.TtyMode) needs { All } fails { std.sys.IoError } {
     let shown = ""
     let read_at = std.sys.Clock.wall().ns
     // Seconds between fetches, when the person asked for them.
@@ -347,6 +349,7 @@ priv fn run(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, tty: std.os.
     let fetched_at: i64 = 0
     let told = ""
     while true {
+        search_tick(mut s, mut searches, here.root)
         let now = draw(s)
         if now != shown { std.sys.Stdio.write_out(now)?; shown = now }
         if fetch_every > 0 && !here.root.is_empty() && std.sys.Clock.wall().ns - fetched_at > fetch_every * 1_000_000_000 {
@@ -357,7 +360,7 @@ priv fn run(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, tty: std.os.
             fetched_at = std.sys.Clock.wall().ns
             again(mut s, here)
         }
-        if !typed(500i32) {
+        if !typed(if searches.is_empty() { 500i32 } else { 1i32 }) {
             if measure(mut s, tty) { s.move_by(0) }
             if std.sys.Clock.wall().ns - read_at > 2_000_000_000 { follow(mut s, mut here); again(mut s, here); read_at = std.sys.Clock.wall().ns }
             continue

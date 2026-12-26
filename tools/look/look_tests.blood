@@ -88,3 +88,18 @@ test "a patch of chosen lines leaves the others as they are on the side it is ap
     assert patch_of(TWO_HUNKS, [11u64], false) == .Some("diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -9,2 +9,3 @@\n i\n+more\n\\ No newline at end of file\n")
     assert patch_of(TWO_HUNKS, [4u64], false) is .None
 }
+
+test "project search preserves split characters and separators in file names" {
+    let rows: Vec<Row> = []
+    let printed = std.bytes.of_str("./a:b\nfile\u{0}12:one:é\n./next\u{0}2:last\n")
+    let pending = std.bytes.Bytes.new()
+    for b in printed.view_of() {
+        pending.push_bytes([b])
+        pending = take_hits("/tmp", pending.view_of(), mut rows)
+    }
+    assert pending.len() == 0
+    assert rows.len() == 2
+    assert rows[0].place == .At { path: "/tmp/a:b\nfile", line: 12 }
+    assert rows[0].text.ends_with("  one:é")
+    assert rows[1].text == "next:2  last"
+}

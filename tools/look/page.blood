@@ -40,10 +40,14 @@ pub struct Row { pub text: str, pub tone: Tone = .Plain, pub place: Place = .Now
     /// A review comment on this line.
     pub note: str = "" }
 
+@derive(Eq, Show, Copy)
+pub enum SearchPhase { Waiting, Reading, Done }
+
 pub struct Page {
     pub place: Place
     pub title: str
     pub rows: Vec<Row> = []
+    pub search: SearchPhase = .Done
     /// Text is read; in a list, one row is chosen.
     pub text: bool = false
     pub at: u64 = 0
@@ -250,6 +254,7 @@ priv fn help(p: Page) -> str {
         .Folder(_) => "↩ open   ← up   z expand/collapse   Z fold all   P pin   e edit   N folder   r rename   o sort   t only   f by name   F search   g changes",
         .File(_) if !p.text => "space mark   a to agent   ← back",
         .File(_) | .Diff { .. } | .Range { .. } => "↑↓ scroll   space mark lines   a to agent   e edit   L line ends   E UTF-8   ← back",
+        .Matches(_) if p.search != .Done => "Searching…   ↩ show   ← cancel",
         .Matches(_) => "↩ show   R replace in these files   ← back   q quit",
         .Review(_) => "↩ show   v mark as read   ← back   q quit",
         .Log => "↩ show   z take the last commit back   ← back   q quit",

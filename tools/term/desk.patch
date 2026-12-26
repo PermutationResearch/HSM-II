@@ -862,7 +862,7 @@ index 5e60141f8..4c4f5c5a7 100644
          bt_draw_toasts(m, pal, bar_h, mut v)
          match m.overlay {
 diff --git a/chrome_tests.blood b/chrome_tests.blood
-index 918b2c370..a6200d5de 100644
+index 918b2c370..baf43deab 100644
 --- a/chrome_tests.blood
 +++ b/chrome_tests.blood
 @@ -4,6 +4,7 @@ namespace bterm
@@ -920,7 +920,23 @@ index 918b2c370..a6200d5de 100644
 
      assert ly_select_tab(mut m.ws, 0)
      scene.invalidate()
-@@ -776,7 +777,7 @@ test "command palette button shows once in a wide bar and hides below the compac
+@@ -759,11 +760,12 @@ test "command palette button shows once in a wide bar and hides below the compac
+         let shell = ui.Window.headless(.Dark)
+         let _ = scene.step_with(m, mut shell, ui.OutlineText {}, bt_draw_window)
+         assert count_buttons(scene, "New Tab") == 1
+-        assert count_buttons(scene, "Command Palette") == (if wide { 1u64 } else { 0u64 })
+-        assert count_buttons(scene, "Open Settings") == (if wide { 1u64 } else { 0u64 })
++        for label in ["Command Palette", "Browser", "Company OS", "Open Settings"] {
++            assert count_buttons(scene, label) == (if wide { 1u64 } else { 0u64 })
++        }
+
+         let .Some(actions) = scene.rect_of(actions_id) else { assert false; return }
+-        assert actions.w == (if wide { 96.0 } else { 36.0 })
++        assert actions.w == (if wide { 156.0 } else { 36.0 })
+         assert actions.x + actions.w == m.win_w - CH_BAR_PAD_PT
+         let button = scene.rect_of(actions_id.child("command_palette"))
+         if !wide {
+@@ -776,7 +778,7 @@ test "command palette button shows once in a wide bar and hides below the compac
          scene.input_with(mut m, .Down { x, y }, bt_draw_window, bt_on_msg)
          scene.input_with(mut m, .Up { x, y }, bt_draw_window, bt_on_msg)
          assert m.pending_msgs.len() == 1
@@ -929,7 +945,7 @@ index 918b2c370..a6200d5de 100644
      }
  }
 
-@@ -938,6 +939,7 @@ test "palette footer stays on screen at the minimum window height for empty, sin
+@@ -938,6 +940,7 @@ test "palette footer stays on screen at the minimum window height for empty, sin
  test "translucent windows paint the ground once in the bar and workspace and never on the root" {
      let m = cht_model()
      m.top_inset = BT_TABBAR_H_PT
@@ -937,7 +953,7 @@ index 918b2c370..a6200d5de 100644
      let root = ui.Rect.new(0.0, 0.0, m.win_w, m.win_h)
      let bar = ui.Rect.new(0.0, 0.0, m.win_w, BT_TABBAR_H_PT)
      let workspace = ui.Rect.new(0.0, BT_TABBAR_H_PT, m.win_w, m.win_h - BT_TABBAR_H_PT)
-@@ -958,9 +960,9 @@ test "translucent windows paint the ground once in the bar and workspace and nev
+@@ -958,9 +961,9 @@ test "translucent windows paint the ground once in the bar and workspace and nev
      assert fill_alpha_at(shell, bar) == 0.5
      assert fill_alpha_at(shell, workspace) == 0.5
 
@@ -949,7 +965,7 @@ index 918b2c370..a6200d5de 100644
      m.panes.push(move pane)
      scene.invalidate()
      let _ = scene.step_with(m, mut shell, ui.OutlineText {}, bt_draw_window)
-@@ -974,12 +976,13 @@ test "translucent windows paint the ground once in the bar and workspace and nev
+@@ -974,12 +977,13 @@ test "translucent windows paint the ground once in the bar and workspace and nev
 
  test "a translucent split paints the ground on both sides when both of its nodes are missing" {
      let m = cht_model()
@@ -965,7 +981,7 @@ index 918b2c370..a6200d5de 100644
      let scene = ui.Scene.open<BtMsg>(128u64, m.win_w, m.win_h)
      defer scene.close()
      scene.prefer(.Instant)
-@@ -987,8 +990,8 @@ test "a translucent split paints the ground on both sides when both of its nodes
+@@ -987,8 +991,8 @@ test "a translucent split paints the ground on both sides when both of its nodes
      let _ = scene.step_with(m, mut shell, ui.OutlineText {}, bt_draw_window)
      let .Some(first) = scene.rect_of(split_id.child("missing_first")) else { assert false; return }
      let .Some(second) = scene.rect_of(split_id.child("missing_second")) else { assert false; return }

@@ -145,28 +145,6 @@ priv fn in_order(text: str, letters: str) -> bool {
     at == letters.len()
 }
 
-/// Lines under `dir` that match a pattern. `PATTERN -- *.txt` keeps to names
-/// that the last part fits.
-pub fn matching(dir: str, asked: str) -> Vec<Row> needs { Disk } fails { Failed } {
-    let parts = std.text.splitn(asked, " -- ", 2)
-    let args: Vec<str> = ["-rnIE", "--exclude-dir=.git", "--exclude-dir=node_modules", "--exclude-dir=target"]
-    if parts.len() == 2 { args.push("--include=${parts[1]}") }
-    args.push("-e")
-    args.push(parts[0].clone())
-    args.push(".")
-    let out: Vec<Row> = []
-    for l in std.text.lines(said_by(dir, "grep", args, 1)?) {
-        if out.len() >= MOST_FOUND { out.push(Row { text: "… and more", tone: .Quiet }); break }
-        let p = std.text.splitn(l, ":", 3)
-        if p.len() != 3 { continue }
-        let rel = if p[0].starts_with("./") { p[0][2..p[0].len()].clone() } else { p[0].clone() }
-        let line = std.num.parse_u64(p[1]) ?? 0
-        out.push(Row { text: plain("$rel:$line  ${p[2]}"), place: .At { path: std.path.join(dir, rel), line } })
-    }
-    if out.is_empty() { out.push(Row { text: "No line matches", tone: .Quiet }) }
-    out
-}
-
 /// Puts `with`, as it is written, where the pattern matches, in every file that
 /// the page of matches names.
 pub fn replace_in(rows: [Row], pattern: str, with: str) -> Step needs { Disk } fails { Failed } {

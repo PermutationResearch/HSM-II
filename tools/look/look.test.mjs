@@ -2227,3 +2227,69 @@ test("sorts by when files were made, not by when they changed", () => {
   assert.match(w.screen(), /c\.txt[\s\S]*a\.txt[\s\S]*b\.txt/);
   w.type("q");
 });
+
+test("streams project matches, navigates before completion and cancels on back", () => {
+  const dir = repo("stream");
+  const gate = path.join(base, "release-search");
+  const pid = path.join(base, "search-pid");
+  const bin = stubs("stream-bin", {
+    grep: `echo $$ > "${pid}"
+printf './a.txt\\0001:one\\n'
+while ! test -f "${gate}"; do sleep 0.05; done
+printf './sub/b.txt\\0001:deep\\n'`,
+  });
+  const w = openWith("stream", { PATH: `${bin}:${env.PATH}` }, dir);
+  w.see("a.txt");
+  w.type("Fone|deep");
+  w.press("enter");
+  w.see("a.txt:1  one");
+  w.see("Searching");
+  assert.doesNotMatch(w.screen(), /b\.txt/);
+  w.press("enter");
+  w.see("1  one");
+  w.press("left");
+  w.type("Rchanged");
+  w.press("enter");
+  w.see("Wait for search to finish");
+  assert.equal(readFileSync(path.join(dir, "a.txt"), "utf8"), "one\ntwo\n");
+  writeFileSync(gate, "");
+  w.see("sub/b.txt:1  deep");
+  w.press("home");
+  w.see("R replace");
+  w.press("left");
+  rmSync(gate);
+  w.type("Fone");
+  w.press("enter");
+  w.see("a.txt:1  one");
+  const search = Number(readFileSync(pid, "utf8"));
+  w.press("left");
+  w.see("sub/");
+  until(() => {
+    try {
+      process.kill(search, 0);
+      return false;
+    } catch (error) {
+      return error.code === "ESRCH";
+    }
+  });
+  w.type("q");
+});
+
+test("searches and replaces in paths with a colon and reports empty results", () => {
+  const dir = repo("colon");
+  const file = path.join(dir, "a:b.txt");
+  writeFileSync(file, "élan: court\n");
+  const w = open("colon", dir);
+  w.see("a:b.txt");
+  w.type("Félan -- *.txt");
+  w.press("enter");
+  w.see("a:b.txt:1  élan: court");
+  w.see("R replace");
+  w.type("Rtexte");
+  w.press("enter");
+  w.see("No line matches");
+  assert.equal(readFileSync(file, "utf8"), "texte: court\n");
+  w.type("u");
+  w.see("a:b.txt:1  élan: court");
+  w.type("q");
+});

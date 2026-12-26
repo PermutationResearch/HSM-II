@@ -41,10 +41,15 @@ still opens the selected file or folder on its own page. In manual order,
 
 In a folder, files that Git sees as changed say so. `N` makes a folder, `r`
 renames or moves, `o` sorts by name, newest or largest, `f` finds a file by
-letters of its path, and `F` searches the lines under the folder (`PATTERN --
-*.js` keeps to such names); `R` then replaces in the files found, writing the
-new text as it is. `L` changes line endings and `E` turns UTF-16 or Latin-1 into
+letters of its path. `L` changes line endings and `E` turns UTF-16 or Latin-1 into
 UTF-8. `u` takes each of these back.
+
+Press `F` to search under the folder with a regular expression. Add a glob
+such as `apple -- *.js` to limit the search to matching names. Results appear
+as they arrive. Enter opens a match while the search continues. Go back from
+the results to cancel. Look displays up to 500 matches and stops after a
+minute. When the search finishes, press `R` to replace matches in the files
+shown. Use `$1` through `$9` for capture groups and `u` to undo the change.
 
 `space` marks lines of a file or a change and `a` hands them, with their path,
 line numbers and your note, to the agent's prompt (inside Blood Terminal). On a

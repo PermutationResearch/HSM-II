@@ -23,9 +23,11 @@ index 22c950f8a..bace6f9d2 100644
  @inline(always)
  priv fn op_on_scroll_evict(mut s: Screen, evicted: u64) {
      s.evicted_rows = wrap_add_u64(s.evicted_rows, evicted)
-@@ -1164,4 +1178,5 @@ priv fn op_erase_display(mut s: Screen, mode: u64, kind: EraseKind) {
+@@ -1164,6 +1178,7 @@ priv fn op_erase_display(mut s: Screen, mode: u64, kind: EraseKind) {
          }
          r += 1u64
      }
 +    if mode == 2u64 && (kind is .All) { op_drop_marks_from(mut s, s.live_abs_row(0u64)) }
  }
+
+ /// Erase scrollback (`CSI 3 J`), leaving the live screen alone.

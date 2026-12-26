@@ -14,7 +14,7 @@ On Linux, the default build puts `bterm`, `look` and `keep` together in
 installation directory. Installation replaces those three names. Add that
 directory to your PATH to run `bterm`. The embedded WebKit panes require macOS.
 
-It takes `bterm` from a clone of github.com/anomalyco/blood in
+The build uses Blood 0.0.23. It takes `bterm` from a clone of github.com/anomalyco/blood in
 `~/hsm-stack/blood-src` (or `BLOOD_SRC`), at the commit named in the script.
 `HSM_TERM_WORK` puts the build elsewhere, such as on another disk.
 
@@ -33,7 +33,8 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
 - ⌘⇧F opens the files of the terminal's folder in a pane beside it, and ⌘⇧G its
   Git changes, to read, stage and commit: [`look`](../look/README.md).
 - The look: panes are rounded with space around them, the one with the keyboard
-  has a blue edge, and tabs are as wide as their names.
+  has a blue edge, and the tab strip keeps the active tab in view. Use the
+  arrows at either end to reach tabs that don’t fit.
 - A tab shows how its programs are doing, when they say so in the
   [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status)
   (OSC 7501), as omp and `code-agent` do: blue works, amber needs you, green is
