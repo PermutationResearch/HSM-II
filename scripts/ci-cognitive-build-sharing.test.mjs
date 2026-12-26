@@ -62,6 +62,24 @@ test("the Ollama fallback must generate a reply before either live lane can pass
   }
 });
 
+test("Ollama smoke uses the model that passed the probe and preserves an external selection", () => {
+  const bootstrap = readFileSync(new URL("ci-local-ollama.sh", import.meta.url), "utf8");
+  const tag = bootstrap.match(/ollama create ([\w.:-]+) /)?.[1];
+  assert.ok(tag);
+  assert.ok(bootstrap.includes(`"model":"${tag}"`));
+  assert.ok(bootstrap.includes(`'OLLAMA_MODEL=${tag}' >>"\${GITHUB_ENV:?}"`));
+  const step = stepNamed(jobs["smoke-provider-matrix"], "Provider smoke (${{ matrix.provider }})");
+  const script = step.run.replaceAll("${{ matrix.provider }}", "ollama");
+  for (const model of [tag, "team-model:latest"]) {
+    const result = shell(
+      'node() { printf "%s %s %s" "$SMOKE_PROVIDER" "$OLLAMA_MODEL" "$SMOKE_RUN_LLM"; }\n' + script,
+      { OLLAMA_MODEL: model, OLLAMA_URL: "http://127.0.0.1:11434" },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, `ollama ${model} 1`);
+  }
+});
+
 test("the local Ollama bootstrap refuses a remote URL before downloading anything", (t) => {
   const script = fileURLToPath(new URL("ci-local-ollama.sh", import.meta.url));
   const result = spawnSync("bash", [script, "probe"], {
