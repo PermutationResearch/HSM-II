@@ -18,7 +18,7 @@
   "scripts": {
     "doctor": "node doctor.mjs",
     "build-sources": "node build-source-index.mjs",
-    "test": "node --test --test-concurrency=4 '../tests/!(series-catalog-live).test.mjs'",
+    "test": "node --test ../tests/agent-latency.test.mjs && node --test --test-concurrency=4 '../tests/!(series-catalog-live|agent-latency).test.mjs'",
     "test:live": "RESEARCH_LIVE_SERIES=1 node --test ../tests/series-catalog-live.test.mjs"
   },
   "dependencies": {

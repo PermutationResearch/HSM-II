@@ -97,7 +97,8 @@ export function workerGroups(selected) {
     next.names.push(name);
     next.calls += validatorCalls(name);
   }
-  return workers.map((worker) => worker.names);
+  // The first worker also owns the historical negative control on red shard one.
+  return workers.sort((a, b) => a.calls - b.calls).map((worker) => worker.names);
 }
 
 export async function execute(file, names, red = false) {
@@ -151,7 +152,6 @@ export async function replayHuman(inputs) {
   const shard = value ?? "1/1";
   const selected = partition(names, shard);
   const red = file === join(inventory, "recognition-red", tests);
-  if (red && shard.startsWith("1/")) await execute(resolve(file), [boundary], true);
 
   // The historical validator must reject the protected seam. All positive
   // assertions run on their own snapshot with the recovered validator.
@@ -162,7 +162,14 @@ export async function replayHuman(inputs) {
       copyFileSync(join(inventory, "fixture", validator), join(overlay, validator));
     }
     const target = overlay ? join(overlay, tests) : resolve(file);
-    const jobs = workerGroups(selected).map((group) => execute(target, group));
+    // Run the control against the untouched archive in its own process.
+    // The other workers can validate the recovered overlay at the same time.
+    const jobs = workerGroups(selected).map(async (group, index) => {
+      if (red && shard.startsWith("1/") && index === 0) {
+        await execute(resolve(file), [boundary], true);
+      }
+      await execute(target, group);
+    });
     const results = await Promise.allSettled(jobs);
     for (const result of results) if (result.status === "rejected") throw result.reason;
   } finally {

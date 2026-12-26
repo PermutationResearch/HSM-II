@@ -91,7 +91,7 @@ test("both frozen snapshots assign every generated test to exactly one worker", 
       assert.deepEqual(workers.flat().sort(), [...shard].sort());
       // Independent counts from the pinned file's registration order.
       // The original fourth shard paired cases 20 and 68 (five invocations).
-      for (const worker of workers) {
+      for (const [i, worker] of workers.entries()) {
         assert.ok(worker.length);
         const calls = worker.reduce((total, name) => {
           const number = names.indexOf(name) + 1;
@@ -99,7 +99,10 @@ test("both frozen snapshots assign every generated test to exactly one worker", 
           if ([25, 45, 68, 75].includes(number)) return total + 3;
           return total + 2;
         }, 0);
-        assert.ok(calls <= 4, `shard ${index} assigned ${calls} calls to one worker`);
+        // Recognition-red runs the original validator on the first worker as well.
+        const control = directory === "recognition-red" && index === 1 && i === 0;
+        const load = calls + Number(control);
+        assert.ok(load <= 4, `shard ${index} assigned ${load} calls to one worker`);
         selected.push(...worker);
       }
     }

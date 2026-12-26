@@ -425,11 +425,13 @@ test("live Research series remain inventoried separately from offline Research t
 test("Research package runs each offline file once and leaves live sources to the scenario", (t) => {
   const manifest = "web/research/core/package.json";
   const offline = "web/research/tests/series-catalog.test.mjs";
+  const timed = "web/research/tests/agent-latency.test.mjs";
   const other = "web/research/tests/another-live.test.mjs";
   const live = "web/research/tests/series-catalog-live.test.mjs";
   const repo = fixture(t, {
     [manifest]: readFileSync(new URL("../web/research/core/package.json", import.meta.url)),
     [offline]: pass.replace("fixture", "offline catalog"),
+    [timed]: pass.replace("fixture", "timed source reads"),
     [other]: pass.replace("fixture", "another offline test"),
     [live]: `import test from "node:test";
       test("live catalog", () => {
@@ -438,11 +440,17 @@ test("Research package runs each offline file once and leaves live sources to th
   });
   const offlineRun = invoke(repo.root, "run", "--suite", "package:web/research/core");
   assert.equal(offlineRun.status, 0, offlineRun.stdout + offlineRun.stderr);
+  // Keep the latency file on its own, under the same outer suite timer.
+  assert.equal(offlineRun.stdout.match(/timed source reads/g)?.length, 1);
+  const batches = offlineRun.stdout.split(/(?:ℹ|#) tests \d+/);
+  assert.equal(batches.length, 3, offlineRun.stdout);
+  assert.match(batches[0], /timed source reads/);
+  assert.match(batches[1], /offline catalog/);
   assert.match(offlineRun.stdout, /offline catalog/);
   assert.match(offlineRun.stdout, /another offline test/);
   assert.doesNotMatch(offlineRun.stdout, /live catalog/);
   const { suites } = listing(repo.root);
-  for (const path of [offline, other, live]) {
+  for (const path of [offline, timed, other, live]) {
     const owners = suites.filter((suite) => suite.inputs.includes(path));
     assert.deepEqual(
       owners.map(({ id, profile }) => [id, profile]),
