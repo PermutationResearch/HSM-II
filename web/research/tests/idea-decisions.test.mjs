@@ -70,3 +70,31 @@ test('a decision with no asset is graded by hand', async t => {
   clock.t = T0 + 25 * H;
   assert.equal((await tool('decay_check')({ id: idea.id })).verdict, 'ungradeable at review');
 });
+
+test('confidence uses the grade just stored, even when a second price would reverse it', async t => {
+  let calls = 0;
+  const { clock, tool } = desk(t, { live: at => at === T0 ? 100 : ++calls === 1 ? 110 : 90 });
+  await tool('idea_card')(card());
+  clock.t += 24 * H;
+  const [listed] = (await tool('list_ideas')({})).ideas;
+  assert.deepEqual([listed.grade.status, listed.confidence.hits], ['hit', 1]);
+  const [saved] = (await tool('list_ideas')({})).ideas;
+  assert.deepEqual(saved.grade, listed.grade);
+  assert.equal(calls, 1);
+});
+
+test('a transient failure is retried, then decay reads history just once for a completed grade', async t => {
+  let available = false, historyReads = 0;
+  const { clock, tool } = desk(t, {
+    live: at => at === T0 ? 100 : null,
+    history: at => { historyReads++; return available ? (at === T0 ? 100 : 110) : null; },
+  });
+  const { idea } = await tool('idea_card')(card());
+  clock.t += 24 * H;
+  assert.equal((await tool('list_ideas')({})).ideas[0].grade.status, 'waiting');
+  available = true;
+  historyReads = 0;
+  const check = await tool('decay_check')({ id: idea.id });
+  assert.equal(check.confidence.hits, 1);
+  assert.equal(historyReads, 2);
+});
