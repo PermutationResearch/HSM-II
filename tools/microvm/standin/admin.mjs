@@ -455,19 +455,25 @@ await step("teams and people, from the command line", async () => {
       steps: [{ type: "RUN", args: ["sleep 20"] }],
     });
   assert.equal((await go(first, "slow1")).status, 202);
+  await waitForSleep(`/templates/slow1/builds/${first.json.buildID}`, key);
   const full = await go(second, "slow2");
   assert.equal(full.status, 429);
   assert.match(full.json.message, /maximum number of concurrent template builds \(1\)/);
-  await api("POST", `/admin/teams/${id}/builds/cancel`, admin);
+  const cancelled = await api("POST", `/admin/teams/${id}/builds/cancel`, admin);
+  assert.equal(cancelled.json.cancelledCount, 1, cancelled.text);
   // A template that is deleted takes its running build with it.
   assert.equal((await go(second, "slow2")).status, 202);
-  const where = execSync(`sudo find /tmp/mv -path '*builds/${second.json.buildID}/pid'`);
-  const group = execSync(`sudo cat ${String(where).trim()}`)
-    .toString()
-    .trim();
+  await waitForSleep(`/templates/slow2/builds/${second.json.buildID}`, key);
+  const where = execFileSync(
+    "sudo",
+    ["find", "/tmp/mv", "-path", `*builds/${second.json.buildID}/pid`],
+    { encoding: "utf8" },
+  ).trim();
+  const group = execFileSync("sudo", ["cat", where], { encoding: "utf8" }).trim();
+  assert.match(group, /^[1-9]\d+$/);
   const going = () => {
     try {
-      execSync(`sudo kill -0 -- -${group} 2>/dev/null`);
+      execFileSync("sudo", ["kill", "-0", "--", `-${group}`], { stdio: "ignore" });
       return true;
     } catch {
       return false;
@@ -1064,13 +1070,34 @@ const build = async (name, steps, more = {}) => {
   assert.equal(r.status, 202, r.text);
   return at;
 };
-const ends = async (at) => {
-  for (;;) {
-    const { json } = await api("GET", `${at}/status`);
-    if (json.status === "ready" || json.status === "error") return json;
-    await pause(200);
+// A stand-in shares /etc with the other guests. Cancelling during account
+// setup can leave passwd locked for all subsequent builds. Wait for RUN.
+async function waitForBuild(at, key, ready, timeout) {
+  const signal = AbortSignal.timeout(timeout);
+  while (!signal.aborted) {
+    const { status, json, text } = await api("GET", `${at}/status`, key, undefined, signal);
+    assert.equal(status, 200, text);
+    if (ready(json)) return json;
+    await pause(100);
   }
-};
+  assert.fail(`Timed out waiting for ${at}`);
+}
+
+function waitForSleep(at, key) {
+  return waitForBuild(
+    at,
+    key,
+    (state) => {
+      assert.equal(state.status, "building", JSON.stringify(state.reason));
+      return state.logEntries.some(({ message }) => /RUN .*sleep \d+/.test(message));
+    },
+    10_000,
+  );
+}
+
+function ends(at, key = user, timeout = 25_000) {
+  return waitForBuild(at, key, ({ status }) => status === "ready" || status === "error", timeout);
+}
 
 await step("TLS with a wildcard certificate in front of the server", async () => {
   execSync(
@@ -2017,18 +2044,26 @@ await step("each try at a webhook is a delivery, listed and counted as vibemon d
 });
 
 await step("two builds at once, their log, and cancelling", async () => {
+  // Both stand-ins see the same account database. Exercise concurrent setup
+  // of the same new account, including its group and sudoers entry.
+  const setup = { type: "USER", args: ["builderpair", "true"] };
+  const check = { type: "RUN", args: ['test "$(id -un)" = builderpair && sudo -n true'] };
   const [a, b] = await Promise.all([
-    build("one", [{ type: "RUN", args: ["echo made-here"] }]),
-    build("two", [{ type: "ENV", args: ["B", "2"] }]),
+    build("one", [setup, check, { type: "RUN", args: ["echo made-here"] }]),
+    build("two", [{ type: "ENV", args: ["B", "2"] }, setup, check]),
   ]);
   for (const at of [a, b]) {
     const end = await ends(at);
-    assert.equal(end.status, "ready", JSON.stringify(end));
+    assert.equal(
+      end.status,
+      "ready",
+      JSON.stringify({ reason: end.reason?.message, tail: end.logEntries.slice(-2) }),
+    );
   }
   const log = await api("GET", `${a}/logs`);
   assert.match(JSON.stringify(log.json.logs), /RUN .*echo made-here/);
   const slow = await build("slow", [{ type: "RUN", args: ["sleep 30"] }]);
-  await pause(1500);
+  await waitForSleep(slow, user);
   const cancelled = await api("POST", "/admin/teams/local/builds/cancel", admin);
   assert.equal(cancelled.json.cancelledCount, 1, cancelled.text);
   const ended = await ends(slow);
@@ -2083,7 +2118,7 @@ await step(
   "a build that runs too long is ended",
   async () => {
     const at = await build("endless", [{ type: "RUN", args: ["sleep 300"] }]);
-    const end = await ends(at);
+    const end = await ends(at, user, 90_000);
     assert.deepEqual(
       [end.status, end.reason.message],
       ["error", "build status polling timed out. Maximum build time is 1h0m0s."],
@@ -2430,11 +2465,7 @@ await step(
       const path = `/templates/${name}/builds/${made.json.buildID}`;
       const body = { fromImage, fromImageRegistry, steps: [] };
       assert.equal((await api("POST", `/v2${path}`, team, body)).status, 202);
-      for (;;) {
-        const { json } = await api("GET", `${path}/status`, team);
-        if (json.status === "ready" || json.status === "error") return json.reason?.message ?? "";
-        await pause(200);
-      }
+      return (await ends(path, team)).reason?.message ?? "";
     };
     const shut = /not on the internet/;
     const port = inside.address().port;

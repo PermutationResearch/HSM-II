@@ -298,7 +298,7 @@ priv enum Command {
         @cli.Command(help: "linux, or uefi: make the image one that a firmware starts", long: "boot-mode", default: "linux")
         boot_mode: str,
     },
-    /// Build one of the known templates: base, code-interpreter-v1, desktop, ubuntu-systemd, mcp-gateway, debian-uefi or alpine-uefi.
+    /// Build one of the known templates: base, code-interpreter-v1, cuda, desktop, ubuntu-systemd, mcp-gateway, debian-uefi or alpine-uefi.
     Template {
         @cli.Command(positional: true)
         name: str,

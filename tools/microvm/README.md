@@ -543,11 +543,12 @@ program sets up the network and the folders first and goes on beside it, and
 takes commands once the init does, waiting at most 10 seconds. Other images have
 the guest program as their first process.
 
-Builds need the image in `FROM` and can use `RUN` only if it has a shell. Five
-templates are known, each with what vibemon's has and its sizes:
+Builds need the image in `FROM` and can use `RUN` only if it has a shell. The
+following templates have built-in recipes.
 
     microvm template base                  e2bdev/base, with a user who has sudo
     microvm template code-interpreter-v1   Jupyter for Python, JavaScript, R, Bash and Java
+    microvm template cuda                  CUDA runtime, Python and vmon-gpu-check
     microvm template desktop               XFCE, LibreOffice, Firefox, Chrome, VS Code, noVNC
     microvm template ubuntu-systemd        Ubuntu 24.04 that boots systemd
     microvm template mcp-gateway           Docker and an MCP gateway on port 50005
@@ -561,13 +562,19 @@ desktop package, as with vibemon; nothing listens on it before. It does not
 have vibemon's wallpaper and icons. `ubuntu-systemd` has vibemon's probe unit
 and heartbeat start command, under vibemon's names.
 
+The `cuda` recipe installs the CUDA 13.0 runtime and a `vmon-gpu-check`
+command. It defaults to 2 CPUs, 4 GiB of RAM and a 16 GiB disk. Run the
+probe on a host that exposes the NVIDIA driver and GPU devices. Apple
+Virtualization cannot pass through an NVIDIA GPU, so the probe reports
+a missing driver or device there.
+
 `mcp-gateway` is what E2B's `Sandbox.create(mcp={...})` uses; the SDK starts the
 gateway with `mcp-gateway --config`. It needs a kernel of `kernel/build.sh`,
 which has what Docker asks for, and 2 CPUs and 2 GiB, which the template is
 given. The gateway is vibemon's (`template/mcp-gateway`, MIT).
 `kernel/try-template.sh` builds `ubuntu-systemd` or `mcp-gateway` for arm64 with
 Docker on a Linux machine and boots it in QEMU. `standin/templates.sh` builds
-the five with Docker on an x86_64 Linux machine and tries what each holds in a
+the requested recipes with Docker on an x86_64 Linux machine and tries what each holds in a
 container. No template has been built or started by this program on a Mac here.
 
 All fetch from Docker Hub, the package servers and, for two, GitHub.

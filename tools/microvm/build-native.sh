@@ -15,7 +15,7 @@ for part in "$here"/page/page.* "$here"/template/*.py "$here"/template/*.sh "$he
     # The sources of the template mcp-gateway, packed, as text.
     packed=$(mktemp -d)
     tar -czf - --exclude=__pycache__ -C "$here/template" mcp-gateway | base64 >"$packed/mcp_gateway_b64"
-    { (cd "$packed" && xxd -i mcp_gateway_b64) && (cd "$here/page" && xxd -i page.html && xxd -i page.js && xxd -i page.css) && (cd "$here/template" && xxd -i code-interpreter.Dockerfile && xxd -i tls.py && xxd -i uefi.sh && xxd -i desktop.Dockerfile); } >"$page.new"
+    { (cd "$packed" && xxd -i mcp_gateway_b64) && (cd "$here/page" && xxd -i page.html && xxd -i page.js && xxd -i page.css) && (cd "$here/template" && xxd -i code-interpreter.Dockerfile && xxd -i tls.py && xxd -i uefi.sh && xxd -i desktop.Dockerfile && xxd -i cuda.Dockerfile && xxd -i gpu-check.py); } >"$page.new"
     rm -r "$packed"
     mv "$page.new" "$page"
     break

@@ -35,8 +35,9 @@ export const admin = { "X-Admin-Token": process.env.ADMIN_KEY };
 export const pause = (ms) => new Promise((go) => setTimeout(go, ms));
 
 /** One request, and what came of it. */
-export async function api(method, path, headers = user, body) {
+export async function api(method, path, headers = user, body, signal) {
   const r = await fetch(url + path, {
+    signal,
     method,
     headers,
     body: body === undefined || typeof body === "string" ? body : JSON.stringify(body),

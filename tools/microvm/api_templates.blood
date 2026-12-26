@@ -411,7 +411,10 @@ priv fn one_line(text: str) -> str fails { Wrong } {
 
 /// Makes the user `$$1` where there is none; with "true" in `$$2`, gives it
 /// sudo without a password, as vibemon does.
-priv const AS_USER: str = "set -eu; u=$$1; if ! id -u \"$$u\" >/dev/null 2>&1; then s=/bin/sh; [ -x /bin/bash ] && s=/bin/bash; if command -v useradd >/dev/null 2>&1; then useradd --create-home --shell \"$$s\" \"$$u\"; else adduser -D -s \"$$s\" \"$$u\"; fi; fi; [ \"$$2\" = true ] || exit 0; if command -v usermod >/dev/null 2>&1; then for g in sudo wheel; do grep -q \"^$$g:\" /etc/group && { usermod -aG $$g \"$$u\"; break; }; done; else addgroup \"$$u\" wheel 2>/dev/null || true; fi; passwd -d \"$$u\" >/dev/null 2>&1 || true; mkdir -p /etc/sudoers.d; echo \"$$u ALL=(ALL:ALL) NOPASSWD: ALL\" >/etc/sudoers.d/$$u; chmod 440 /etc/sudoers.d/$$u"
+/// Linux stand-ins have separate PID namespaces but share /etc. Keep the
+/// existence check and all account edits under one lock, including sudoers.
+/// The lock follows the shell descriptor and closes even on cancellation.
+priv const AS_USER: str = "set -eu; if command -v flock >/dev/null 2>&1; then exec 9</etc; flock -x 9; fi; u=$$1; if ! id -u \"$$u\" >/dev/null 2>&1; then s=/bin/sh; [ -x /bin/bash ] && s=/bin/bash; if command -v useradd >/dev/null 2>&1; then useradd --create-home --shell \"$$s\" \"$$u\"; else adduser -D -s \"$$s\" \"$$u\"; fi; fi; [ \"$$2\" = true ] || exit 0; if command -v usermod >/dev/null 2>&1; then for g in sudo wheel; do grep -q \"^$$g:\" /etc/group && { usermod -aG $$g \"$$u\"; break; }; done; else addgroup \"$$u\" wheel 2>/dev/null || true; fi; passwd -d \"$$u\" >/dev/null 2>&1 || true; mkdir -p /etc/sudoers.d; echo \"$$u ALL=(ALL:ALL) NOPASSWD: ALL\" >/etc/sudoers.d/$$u; chmod 440 /etc/sudoers.d/$$u"
 
 priv const AT_HOME: str = "[ \"$$PWD\" != / ] || cd \"$$HOME\" 2>/dev/null; "
 

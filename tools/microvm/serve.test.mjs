@@ -610,6 +610,12 @@ test(
 
 test("the known templates have recipes", (t) => {
   const b = box(t);
+  const cuda = b.ok("template", "cuda", "--print");
+  assert.match(cuda, /^FROM nvidia\/cuda:13\.0\.3-runtime-ubuntu24\.04/m);
+  assert.match(cuda, /ENV VMON_GPUS=1/);
+  assert.match(cuda, /COPY gpu-check\.py \/usr\/local\/bin\/vmon-gpu-check/);
+  assert.match(cuda, /USER user\nWORKDIR \/home\/user/);
+  assert.match(b.ok("built-in", "9"), /cudaMemcpy/);
   assert.match(b.ok("template", "base", "--print"), /^FROM e2bdev\/base\n/);
   assert.match(b.ok("template", "code-interpreter-v1", "--print"), /bash_kernel[^]*ijava/i);
   assert.match(

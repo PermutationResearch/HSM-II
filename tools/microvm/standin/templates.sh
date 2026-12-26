@@ -4,7 +4,7 @@
 # For a Linux machine that is thrown away; it installs Docker there. The
 # program is that of `standin/build.sh`.
 #
-#   standin/templates.sh base|ubuntu-systemd|mcp-gateway|code-interpreter-v1|desktop...
+#   standin/templates.sh base|cuda|ubuntu-systemd|mcp-gateway|code-interpreter-v1|desktop...
 set -euo pipefail
 cd "$(dirname "$0")/.."
 command -v docker >/dev/null || { sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker.io >/dev/null; }
@@ -15,6 +15,7 @@ build() { # NAME
   mkdir -p "$work/$1"
   ./microvm template "$1" --print >"$work/$1/Dockerfile"
   ./microvm built-in 5 >"$work/$1/mcp-gateway.b64"
+  if [ "$1" = cuda ]; then ./microvm built-in 9 >"$work/$1/gpu-check.py"; fi
   # The last lines of a build that fails say why.
   sudo DOCKER_BUILDKIT=0 docker build -t "try-$1" "$work/$1" >"$work/$1.log" 2>&1 || { tail -30 "$work/$1.log"; return 1; }
 }
@@ -44,6 +45,12 @@ try_base() {
   idle base
   said "it starts as user, at home" "user /home/user" 'echo "$(whoami) $PWD"'
   said "what e2bdev/base has" Python 'python3 --version && node --version && git --version && curl --version'
+}
+try_cuda() {
+  idle cuda
+  said "CUDA defaults" "user /home/user 1" 'echo "$(whoami) $PWD $VMON_GPUS"'
+  said "CUDA runtime" loaded "python3 -c 'import ctypes; ctypes.CDLL(\"libcudart.so.13\"); print(\"loaded\")'"
+  said "GPU check installed" available 'test -x /usr/local/bin/vmon-gpu-check && echo available'
 }
 try_ubuntu_systemd() {
   booted ubuntu-systemd
