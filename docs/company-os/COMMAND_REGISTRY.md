@@ -19,32 +19,9 @@ Registry v1 recursively discovers files under `scripts/` whose **basename** begi
 - `company_os`
 - `companyos`
 
-The registry currently checks in all 231 matching files (`inventory.expected_count` in `config/company-os-command-registry.v1.json`). It intentionally does not guess semantic relatedness from arbitrary path substrings. A new file matching the rule must be registered in the same change.
-
-The current classification is:
-
-| Classification | Count |
-| --- | ---: |
-| Public command | 75 |
-| Compatibility wrapper | 10 |
-| Reusable library | 9 |
-| Side-effect adapter | 14 |
-| Contract/verifier test | 97 |
-| Integration/e2e test | 24 |
-| One-off migration tool | 2 |
-
-The smoke/e2e programs (16 in the original 115-file inventory) were part of the earlier “operational/helper” count. Registry v1 classifies them by their actual process, network, or database boundary, so the semantic test total is larger than the old filename-only total of 42.
-
-Every entry belongs to exactly one capability:
-
-| Capability | Count |
-| --- | ---: |
-| Runtime/lifecycle | 45 |
-| Governance/admission | 36 |
-| Ledger/evidence/receipts | 34 |
-| Evaluation/meta-harness | 45 |
-| Integrations/adapters | 25 |
-| Distribution/operations | 46 |
+The checked-in inventory records the expected count. A new matching file
+must be registered in the same change. See the [generated architecture
+report](COMMAND_ARCHITECTURE.generated.md) for current ownership and coverage.
 
 ## Required command contract
 
@@ -57,6 +34,28 @@ paths. Unit through e2e describe resource scope; replay and parity are separate
 recovery and compatibility proofs.
 
 `delegated` is an explicit transitional state: the script or the implementation it launches still owns that decision. `none` is an explicit statement that no receipt schema currently exists. Neither value is proof that the concern has been migrated. They expose migration debt without inventing authority or evidence.
+
+## Offline artifact evidence
+
+The training exporter, PRM scorer, training dry run, voice scenario converter
+and review-only policy builder retain their existing CLI names. Their typed
+Python implementations live in `scripts/meta-harness/harness_artifacts/`. Each
+runs once with a 300-second deadline on macOS and Linux. Outcomes are written
+to `runs/harness-receipts/` or `HSM_HARNESS_RECEIPT_DIR`. The [receipt
+schema](../../schemas/harness_artifact_receipt.v1.json) records the command
+name, invocation ID, start time, duration and exit result. It excludes file
+paths, arguments, inputs and output. Each run produces a distinct receipt,
+including failures. A receipt write failure also fails the invocation.
+
+These local file transforms do not activate policy or expose a dispatch
+operation. Promotion remains a separate governed mutation. The promotion
+tool rejects self-approval and direct activation. The OpenCode environment
+helper only configures the sourcing shell and checks the binary version.
+
+The diagnostic, benchmark and isolated acceptance entries use their existing
+versioned reports as evidence. Check each report's outcome before using it.
+Only the execution ledger can authorize or attest a dispatched operation.
+Local reports and artifact outcomes are kept separate from that ledger.
 
 ## Typed execution operations
 
@@ -132,21 +131,21 @@ Every surface reaches the same runner through one seam. `Dispatcher` (in
 `company-os-command-runner`) owns registry loading, validation, and resolution;
 no surface re-implements any of it.
 
-| Surface | Entry | Notes |
-| --- | --- | --- |
-| CLI | `company-os-command-runner dispatch` | Owns its tokio runtime; falls back to the file ledger when the database lanes are unset. |
+| Surface  | Entry                                                        | Notes                                                                                                                        |
+| -------- | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| CLI      | `company-os-command-runner dispatch`                         | Owns its tokio runtime; falls back to the file ledger when the database lanes are unset.                                     |
 | HTTP API | `POST /api/company/companies/{company_id}/commands/dispatch` | Handler-owned admission under `company_os:tools`, then dispatch with the pool released, then a governed attribution receipt. |
-| MCP | `company_os_dispatch_command` | Calls the HTTP route. Mutating, so it is not in the remote read-only set. |
-| SDK | `dispatchCommand` / `dispatch_command` | TypeScript and Python clients; covered by the SDK contract check. |
-| ACP | `company_os_dispatch_command` via the broker allowlist | ACP executes tools through its MCP broker, so the tool name in `DEFAULT_COMPANY_OS_MCP_TOOLS` is the wiring. |
-| Worker | `company_os_command` tool | A sandboxed worker never runs `scripts/company-os*`; it asks the host to dispatch and receives the receipt. |
+| MCP      | `company_os_dispatch_command`                                | Calls the HTTP route. Mutating, so it is not in the remote read-only set.                                                    |
+| SDK      | `dispatchCommand` / `dispatch_command`                       | TypeScript and Python clients; covered by the SDK contract check.                                                            |
+| ACP      | `company_os_dispatch_command` via the broker allowlist       | ACP executes tools through its MCP broker, so the tool name in `DEFAULT_COMPANY_OS_MCP_TOOLS` is the wiring.                 |
+| Worker   | `company_os_command` tool                                    | A sandboxed worker never runs `scripts/company-os*`; it asks the host to dispatch and receives the receipt.                  |
 
 The `surface` field is a provenance label recorded on the receipt. It is drawn
 from a closed set and never grants authority: the admitted principal and the
 ledger decide what runs, identically on every surface. The worker tool fixes its
 own label so a caller cannot relabel itself.
 
-Identity flows one way. A surface passes *references* (`company_id`, an
+Identity flows one way. A surface passes _references_ (`company_id`, an
 approval id, an idempotency key, task and run ids); the Company OS ledger
 decides whether the approval is live, bound to this exact command input, and
 decided by someone other than the actor. No surface can mint authority by
@@ -180,11 +179,11 @@ only inspects keys present in the baselines.
 
 ## Migrated commands
 
-| Command | Typed target | Operations |
-| --- | --- | --- |
-| `scripts/company-os-pack` | `crates/company-os-pack-cli` | 6 pack operations |
-| `scripts/company_os_backup.sh` | `crates/company-os-db-cli` | `company_os.database.backup` |
-| `scripts/company_os_restore.sh` | `crates/company-os-db-cli` | `company_os.database.restore` |
+| Command                         | Typed target                 | Operations                    |
+| ------------------------------- | ---------------------------- | ----------------------------- |
+| `scripts/company-os-pack`       | `crates/company-os-pack-cli` | 6 pack operations             |
+| `scripts/company_os_backup.sh`  | `crates/company-os-db-cli`   | `company_os.database.backup`  |
+| `scripts/company_os_restore.sh` | `crates/company-os-db-cli`   | `company_os.database.restore` |
 
 The database family was migrated as one unit because backup and restore shared
 one invariant. Both carried a verbatim copy of the canonical cluster role graph
