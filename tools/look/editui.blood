@@ -156,9 +156,9 @@ priv fn Ed.picture(mut e: Ed, g: Grammars) -> str {
     while screen < room {
         if i >= shown.len() { row_out(mut out, screen + 2, ""); screen += 1; continue }
         let r = shown[i]
-        while done < r { let _ = g.line(kind, e.lines[done], mut colors); done += 1 }
+        while done < r { let _ = g.line(kind, e.lines[done], mut colors, e.lines, done); done += 1 }
         let inside = !colors.fence.is_empty()
-        let inks = g.line(kind, e.lines[r], mut colors)
+        let inks = g.line(kind, e.lines[r], mut colors, e.lines, r)
         done = r + 1
         let marks: Vec<u64> = []
         for c in e.curs { if c.row == r { marks.push(c.col) } }

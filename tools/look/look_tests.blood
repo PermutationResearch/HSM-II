@@ -142,12 +142,12 @@ contexts:
     let sources: Vec<(str, str)> = [("/grammars/base.sublime-syntax", parent.clone())]
     let grammar = syntax_from(child, sources)
     assert !grammar.invalid && grammar.ext == ["child"]
-    let stack: Vec<u64> = []
-    let colors = highlight(grammar, "same special normal", mut stack)
+    let stack: Vec<SyntaxFrame> = []
+    let colors = highlight(Grammars { all: [move grammar] }, 0, "same special normal", mut stack)
     assert colors == [Ink { lo: 0, hi: 4, scope: "comment" }, Ink { lo: 5, hi: 12, scope: "keyword" }]
     let append = syntax_from(child.replace("meta_prepend", "meta_append"), sources)
     stack.clear()
-    assert highlight(append, "same", mut stack) == [Ink { lo: 0, hi: 4, scope: "string" }]
+    assert highlight(Grammars { all: [move append] }, 0, "same", mut stack) == [Ink { lo: 0, hi: 4, scope: "string" }]
     assert syntax_from(child, []).invalid
     assert syntax_from(child, [("base.sublime-syntax", child.clone())]).invalid
 }
@@ -161,15 +161,15 @@ test "multiple syntax parents share a base and apply in declaration order" {
     ]
     let g = syntax_from("name: Dialect\nextends:\n  - a.sublime-syntax\n  - b.sublime-syntax\n", sources)
     assert !g.invalid
-    let stack: Vec<u64> = []
-    assert highlight(g, "right shared extra left", mut stack) == [
+    let stack: Vec<SyntaxFrame> = []
+    assert highlight(Grammars { all: [move g] }, 0, "right shared extra left", mut stack) == [
         Ink { lo: 0, hi: 5, scope: "keyword" },
         Ink { lo: 6, hi: 12, scope: "comment" },
         Ink { lo: 13, hi: 18, scope: "variable" },
     ]
     stack.clear()
     let reverse = syntax_from("name: Reverse\nextends: [b.sublime-syntax, a.sublime-syntax]\n", sources)
-    assert highlight(reverse, "left shared", mut stack) == [
+    assert highlight(Grammars { all: [move reverse] }, 0, "left shared", mut stack) == [
         Ink { lo: 0, hi: 4, scope: "keyword" },
         Ink { lo: 5, hi: 11, scope: "string" },
     ]
@@ -190,4 +190,106 @@ test "coloring a deep page is bounded per tick and keeps context and cached rows
     assert p.colors.inks[3019] == [Ink { lo: 6, hi: 7, scope: "string" }]
     assert !g.advance(mut p, "f.zz", 10)
     assert p.colors.inks.len() == 3020
+}
+
+test "embed exits a nested string and applies escape captures before resuming the host" {
+    let host = syntax_from(r##"
+name: Outer
+contexts:
+  main:
+    - match: '<'
+      scope: punctuation
+      embed: scope:source.guest
+      embed_scope: comment
+      escape: '(>)'
+      escape_captures:
+        1: keyword
+    - match: 'done'
+      scope: variable
+"##)
+    let guest = syntax_from(r##"
+name: Inner
+scope: source.guest
+contexts:
+  main:
+    - match: 'let'
+      scope: storage.type
+    - match: '"'
+      push: quote
+  quote:
+    - meta_scope: string
+    - match: '"'
+      pop: true
+"##)
+    let g = Grammars { all: [move host, move guest] }
+    let state = Colors {}
+    let opened = g.line(.Some(0), "<let x", mut state)
+    assert opened == [Ink { lo: 0, hi: 1, scope: "punctuation" }, Ink { lo: 1, hi: 4, scope: "storage.type" }, Ink { lo: 4, hi: 6, scope: "comment" }]
+    let _ = g.line(.Some(0), "\"unfinished", mut state)
+    assert g.line(.Some(0), "text>done", mut state) == [
+        Ink { lo: 0, hi: 4, scope: "string" },
+        Ink { lo: 4, hi: 5, scope: "keyword" },
+        Ink { lo: 5, hi: 9, scope: "variable" },
+    ]
+}
+
+test "embedded context escapes refer to literal opening captures" {
+    let host = syntax_from(r##"
+name: Outer
+contexts:
+  main:
+    - match: '<<(.+)'
+      embed: inner
+      escape: '^\1$'
+      escape_captures:
+        0: punctuation
+  inner:
+    - meta_scope: string
+"##)
+    let g = Grammars { all: [move host] }
+    let state = Colors {}
+    let _ = g.line(.Some(0), "<<a.b", mut state)
+    assert g.line(.Some(0), "axb", mut state) == [Ink { lo: 0, hi: 3, scope: "string" }]
+    assert g.line(.Some(0), "a.b", mut state) == [Ink { lo: 0, hi: 3, scope: "punctuation" }]
+    assert g.line(.Some(0), "after", mut state).is_empty()
+}
+
+test "branch failure rewinds prior lines and respects the rollback limit" {
+    let s = syntax_from(r##"
+name: Expr
+contexts:
+  main:
+    - match: '(?=word)'
+      branch_point: expression
+      branch:
+        - ordinary
+        - arrow
+  ordinary:
+    - match: 'word'
+      scope: variable
+    - match: '=>'
+      fail: expression
+    - match: ';'
+      pop: true
+  arrow:
+    - match: 'word'
+      scope: entity.name
+    - match: '=>'
+      scope: keyword
+      pop: true
+"##)
+    let g = Grammars { all: [move s] }
+    let state = Colors {}
+    let arg = Ink { lo: 0, hi: 4, scope: "entity.name" }
+    let normal = Ink { lo: 0, hi: 4, scope: "variable" }
+    let op = Ink { lo: 4, hi: 6, scope: "keyword" }
+    assert g.line(.Some(0), "word=>", mut state) == [arg.clone(), op]
+    assert g.line(.Some(0), "word;", mut state) == [normal.clone()]
+    let lines: Vec<str> = ["word", "=>"]
+    assert g.line(.Some(0), "word", mut state, lines, 0) == [arg]
+    assert g.line(.Some(0), "=>", mut state) == [Ink { lo: 0, hi: 2, scope: "keyword" }]
+    let long: Vec<str> = ["word"]
+    for _ in 0..128 { long.push("") }
+    long.push("=>")
+    assert g.line(.Some(0), "word", mut state, long, 0) == [normal]
 }

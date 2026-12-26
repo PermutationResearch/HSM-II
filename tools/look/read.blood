@@ -72,9 +72,10 @@ pub fn highlighted(path: str) -> str needs { Disk } fails { Failed } {
     let kind = g.file_type(path)
     let colors = Colors {}
     let out: str = ""
-    for l in std.text.lines(text) {
-        let shown = plain(l)
-        let inks = g.line(kind, shown, mut colors)
+    let lines = std.text.lines(text)
+    for i in 0..lines.len() {
+        let shown = plain(lines[i])
+        let inks = g.line(kind, shown, mut colors, lines, i)
         out.push(painted(shown, inks, [], shown.len()))
         out.push("\n")
     }

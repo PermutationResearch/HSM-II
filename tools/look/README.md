@@ -185,7 +185,16 @@ A missing parent or chain deeper than 16 levels invalidates the child.
 For multiple parents, give `extends` a list of grammar paths. Look processes
 them in order, loads the shared base once and lets the last definition of a
 variable win. Unrelated bases and conflicting syntax versions are rejected.
-`embed` and `branch_point` remain unsupported.
+An `embed` can name a local context, a registered grammar file or a
+`scope:source.language` target. The host's `escape` ends the guest even
+inside a nested context. `embed_scope` supplies its default color and
+`escape_captures` colors the closing delimiter. Escape patterns can refer
+to opening captures with `\1` through `\9`.
+
+Use `branch_point` and an ordered `branch` list to try alternative contexts.
+A matching `fail` discards that trial's stack and colors and retries the
+next alternative. Look checks up to 128 following lines and eight nested
+trials. The old and new sides of a diff are evaluated independently.
 
 The language server for a file name ending is set in `~/.config/look/languages`,
 one `ending = command` per line; without it rust-analyzer, pylsp, gopls,

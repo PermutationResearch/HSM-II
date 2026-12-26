@@ -83,6 +83,7 @@ priv fn grammars(sources: Vec<(str, str)>) -> Grammars needs { Disk } {
     let errors = ""
     for (path, text) in sources {
         let syntax = syntax_from(text, sources)
+        syntax.file = std.path.file_name(path) ?? ""
         if syntax.invalid || syntax.name.is_empty() || syntax.named("main") is .None {
             errors.push("Cannot load syntax ${plain(path)}\n")
         } else { g.all.push(syntax) }
@@ -128,14 +129,14 @@ pub fn Grammars.file_type(g: Grammars, path: str) -> Option<u64> {
 /// A fenced block has its own context stack. A closing fence works even
 /// inside an unterminated string in the guest language.
 pub struct Colors {
-    stack: Vec<u64> = []
+    stack: Vec<SyntaxFrame> = []
     fence: str = ""
     guest: Option<u64> = .None
 }
 
-pub fn Grammars.line(g: Grammars, kind: Option<u64>, line: str, mut colors: Colors) -> Vec<Ink> {
+pub fn Grammars.line(g: Grammars, kind: Option<u64>, line: str, mut colors: Colors, lines: Vec<str> = [], index: u64 = 0, rows: Vec<Row> = [], side: str = "") -> Vec<Ink> {
     let .Some(i) = kind else { return [] }
-    if std.text.lower(g.all[i].name) != "markdown" { return highlight(g.all[i], line, mut colors.stack) }
+    if std.text.lower(g.all[i].name) != "markdown" { return highlight(g, i, line, mut colors.stack, lines, index, rows, side) }
     let t = line.trim()
     let raw: Vec<Ink> = [Ink { lo: 0, hi: line.len(), scope: "markup.raw" }]
     if !colors.fence.is_empty() {
@@ -143,7 +144,7 @@ pub fn Grammars.line(g: Grammars, kind: Option<u64>, line: str, mut colors: Colo
             colors = Colors {}
             return raw
         }
-        if colors.guest is .Some(j) { return highlight(g.all[j], line, mut colors.stack) }
+        if colors.guest is .Some(j) { return highlight(g, j, line, mut colors.stack, lines, index, rows, side) }
         return raw
     }
     if t.starts_with("```") || t.starts_with("~~~") {
@@ -160,7 +161,7 @@ pub fn Grammars.line(g: Grammars, kind: Option<u64>, line: str, mut colors: Colo
         }
         return raw
     }
-    highlight(g.all[i], line, mut colors.stack)
+    highlight(g, i, line, mut colors.stack, lines, index, rows, side)
 }
 
 priv fn shifted(inks: Vec<Ink>, by: u64) -> Vec<Ink> {
@@ -182,7 +183,7 @@ pub struct PageColors {
 
 /// Context lines advance both stacks. A deletion must not change how the
 /// following addition is parsed, for example when a comment was removed.
-priv fn patch_line(g: Grammars, t: str, mut c: PageColors) -> Vec<Ink> {
+priv fn patch_line(g: Grammars, t: str, mut c: PageColors, rows: Vec<Row>, i: u64) -> Vec<Ink> {
     if t.starts_with("diff --git ") {
         c.old = .None
         c.new = .None
@@ -197,8 +198,8 @@ priv fn patch_line(g: Grammars, t: str, mut c: PageColors) -> Vec<Ink> {
     } else if t.starts_with("+") || t.starts_with("-") || t.starts_with(" ") {
         let body = t[1..t.len()].clone()
         let inks: Vec<Ink> = []
-        if !t.starts_with("+") { inks = g.line(c.old, body, mut c.before) }
-        if !t.starts_with("-") { inks = g.line(c.new, body, mut c.after) }
+        if !t.starts_with("+") { inks = g.line(c.old, body, mut c.before, [], i, rows, "-") }
+        if !t.starts_with("-") { inks = g.line(c.new, body, mut c.after, [], i, rows, "+") }
         return shifted(inks, 1)
     }
     []
@@ -230,10 +231,10 @@ pub fn Grammars.advance(g: Grammars, mut p: Page, path: str, limit: u64) -> bool
         bytes += text.len()
         let inks: Vec<Ink> = []
         if path.is_empty() {
-            inks = patch_line(g, text, mut p.colors)
+            inks = patch_line(g, text, mut p.colors, p.rows, i)
         } else {
             let start = leading(text) + "${i + 1}".len() + 2
-            if start <= text.len() { inks = shifted(g.line(kind, text[start..text.len()], mut p.colors.after), start) }
+            if start <= text.len() { inks = shifted(g.line(kind, text[start..text.len()], mut p.colors.after, [], i, p.rows), start) }
         }
         p.colors.inks.push(inks)
     }

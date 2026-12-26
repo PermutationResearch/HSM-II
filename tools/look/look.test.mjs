@@ -1192,6 +1192,43 @@ test("custom syntax names, compound extensions and Markdown fence languages", ()
   assert.match(log, /bad\.sublime-syntax/);
 });
 
+test("custom grammars embed a guest and retry ambiguous syntax on a later line", () => {
+  const d = desk("syntax-branches", {
+    ".config/look/syntaxes/guest.sublime-syntax": grammar("Guest", "gst", "keyword"),
+    ".config/look/syntaxes/host.sublime-syntax": [
+      "name: Host",
+      "file_extensions: [host]",
+      "contexts:",
+      "  main:",
+      "    - match: '<'",
+      "      embed: Packages/Demo/guest.sublime-syntax",
+      "      escape: '>'",
+      "      escape_captures:",
+      "        0: punctuation",
+      "    - match: '(?=word)'",
+      "      branch_point: expression",
+      "      branch: [simple, arrow]",
+      "  simple:",
+      "    - match: 'word'",
+      "      scope: string",
+      "    - match: '=>'",
+      "      fail: expression",
+      "    - match: ';'",
+      "      pop: true",
+      "  arrow:",
+      "    - match: 'word'",
+      "      scope: entity.name",
+      "    - match: '=>'",
+      "      pop: true",
+    ].join("\n"),
+    "sample.host": "<widget>word\n=>\nword;\n",
+  });
+  const shown = highlight(d, "sample.host");
+  assert.match(shown, /\u001b\[34mwidget/);
+  assert.match(shown, /\u001b\[36m>/);
+  assert.match(shown, /\u001b\[33mword[\s\S]*\u001b\[32mword/);
+});
+
 test("plugin syntax folders follow manifest id order and stay inside the package", () => {
   const plugins = ".config/bterm/plugins";
   const d = desk("syntax-packages", {

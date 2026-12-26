@@ -1,6 +1,6 @@
 /// Colors for source text from Sublime's `.sublime-syntax` files: the built-in
 /// ones and those in ~/.config/look/syntaxes. Read are variables, contexts,
-/// match, scope, captures, push, set, pop, include and meta_scope.
+/// match, scope, captures, push, set, pop, include, meta_scope, embed and branch.
 namespace look
 
 /// One line of the YAML such a file is written in.
@@ -8,6 +8,8 @@ priv struct YLine { ind: u64 = 0, dash: bool = false, key: str = "", value: str 
 
 priv struct Rule {
     pat: u64 = 0, scope: str = "", caps: Vec<(u64, str)> = [],
+    point: str = "", branches: Vec<str> = [], reject: str = "",
+    embed: str = "", inside: str = "", escape: str = "", end: u64 = 0, end_caps: Vec<(u64, str)> = [],
     push: Vec<str> = [], pops: u64 = 0, swap: bool = false, include: str = "",
 }
 
@@ -16,6 +18,8 @@ priv struct Context { name: str = "", meta: str = "", rules: Vec<Rule> = [], alo
 pub struct Syntax {
     pub name: str = ""
     pub ext: Vec<str> = []
+    pub scope: str = ""
+    pub file: str = ""
     priv invalid: bool = false
     priv pats: Vec<regex.PcreMatcher> = []
     priv contexts: Vec<Context> = []
@@ -162,6 +166,7 @@ priv fn Syntax.context(mut s: Syntax, y: Vec<YLine>, from: u64, to: u64, ind: u6
         while end < to && !(y[end].dash && y[end].ind == ind) && y[end].ind >= ind { end += 1 }
         let rule = Rule {}
         let pattern: str = ""
+        let matched = false
         let j = i
         while j < end {
             if y[j].ind != ind { j += 1; continue }
@@ -171,7 +176,21 @@ priv fn Syntax.context(mut s: Syntax, y: Vec<YLine>, from: u64, to: u64, ind: u6
             while deeper < end && y[deeper].ind > ind { deeper += 1 }
             if key == "meta_prepend" { prepend = value == "true" }
             if key == "meta_append" { append = value == "true" }
-            if key == "match" { pattern = value.clone() }
+            if key == "match" { matched = true; pattern = value.clone() }
+            if key == "embed" { rule.embed = value.clone() }
+            if key == "escape" { rule.escape = packed(s.filled(value)) }
+            if key == "embed_scope" { rule.inside = value.clone() }
+            if key == "escape_captures" {
+                for k in j + 1..deeper {
+                    let n = std.num.parse_u64(y[k].key) ?? 999; if n < 999 { rule.end_caps.push((n, y[k].value.clone())) }
+                }
+            }
+            if key == "branch_point" { rule.point = value.clone() }
+            if key == "fail" { rule.reject = value.clone() }
+            if key == "branch" {
+                rule.branches = name_list(value)
+                for k in j + 1..deeper { rule.branches.push(y[k].value.clone()) }
+            }
             if key == "scope" { rule.scope = value.clone() }
             if key == "include" { rule.include = value.clone() }
             if key == "meta_scope" || key == "meta_content_scope" { c.meta = value.clone() }
@@ -196,7 +215,17 @@ priv fn Syntax.context(mut s: Syntax, y: Vec<YLine>, from: u64, to: u64, ind: u6
             }
             j = deeper
         }
-        if !pattern.is_empty() {
+        if !rule.embed.is_empty() {
+            if rule.escape.is_empty() { s.invalid = true }
+            if !has_backref(rule.escape) {
+                let made = try regex.compile_pcre(rule.escape)
+                if made is .Ok(m) {
+                    rule.end = s.pats.len()
+                    s.pats.push(m)
+                } else { s.invalid = true }
+            }
+        }
+        if matched {
             let made = try regex.compile_pcre(packed(s.filled(pattern)))
             if made is .Ok(m) {
                 rule.pat = s.pats.len()
@@ -295,6 +324,7 @@ priv fn Syntax.layer(mut s: Syntax, y: Vec<YLine>, child: bool) {
         let end = i + 1
         while end < y.len() && (y[end].ind > 0 || y[end].dash) { end += 1 }
         let key = y[i].key.clone()
+        if child && key == "scope" { s.scope = y[i].value.clone() }
         if child && key == "name" { s.name = y[i].value.clone() }
         if child && key == "file_extensions" {
             if !y[i].value.is_empty() { s.ext = name_list(y[i].value) } else { for k in i + 1..end { s.ext.push(y[k].value.clone()) } }
@@ -342,68 +372,12 @@ pub fn Syntax.named(s: Syntax, name: str) -> Option<u64> {
 }
 
 /// The rules that apply in a context, with what it includes in their place.
-priv fn Syntax.gather(s: Syntax, at: u64, depth: u64, mut out: Vec<(u64, u64)>) {
+pub fn Syntax.gather(s: Syntax, at: u64, depth: u64, mut out: Vec<(u64, u64)>) {
     if depth > 8 { return }
     for r in 0..s.contexts[at].rules.len() {
         let inc = s.contexts[at].rules[r].include.clone()
         if inc.is_empty() { out.push((at, r)) } else if s.named(inc) is .Some(there) { s.gather(there, depth + 1, mut out) }
     }
-}
-
-/// Colors one line. `stack` says which contexts the line starts in, and is left
-/// as the next line starts; empty is the start of a file.
-pub fn highlight(s: Syntax, line: str, mut stack: Vec<u64>) -> Vec<Ink> {
-    let out: Vec<Ink> = []
-    if stack.is_empty() {
-        let .Some(main) = s.named("main") else { return out }
-        stack.push(main)
-    }
-    let text = "$line\n"
-    let bytes = std.bytes.of_str(text)
-    let at: u64 = 0
-    let turns: u64 = 0
-    while at < text.len() && turns < text.len() * 2 + 32 {
-        turns += 1
-        let top = stack[stack.len() - 1]
-        let rules: Vec<(u64, u64)> = []
-        if !s.contexts[top].alone && s.named("prototype") is .Some(p) && p != top { s.gather(p, 0, mut rules) }
-        s.gather(top, 0, mut rules)
-        let meta = s.contexts[top].meta.clone()
-        let best: Option<regex.Span> = .None
-        let chosen: (u64, u64) = (0, 0)
-        for (c, r) in rules {
-            if s.pats[s.contexts[c].rules[r].pat].find_at(bytes.view_of(), at) is .Some(m) {
-                let better = match best { .Some(b) => m.lo < b.lo, .None => true }
-                if better { best = .Some(m); chosen = (c, r) }
-            }
-        }
-        let .Some(found) = best else {
-            if !meta.is_empty() && at < line.len() { out.push(Ink { lo: at, hi: line.len(), scope: meta }) }
-            break
-        }
-        let (c, r) = chosen
-        if !meta.is_empty() && found.lo > at { out.push(Ink { lo: at, hi: found.lo, scope: meta.clone() }) }
-        let scope = s.contexts[c].rules[r].scope.clone()
-        // A context's own scope covers the match that opens it too.
-        if scope.is_empty() {
-            for name in s.contexts[c].rules[r].push { if s.named(name) is .Some(there) { scope = s.contexts[there].meta.clone() } }
-        }
-        let color = if scope.is_empty() { meta.clone() } else { scope }
-        if !color.is_empty() && found.hi > found.lo { out.push(Ink { lo: found.lo, hi: std.num.min(found.hi, line.len()), scope: color }) }
-        if !s.contexts[c].rules[r].caps.is_empty() && s.pats[s.contexts[c].rules[r].pat].captures_at(bytes.view_of(), found.lo) is .Some(groups) {
-            for (n, name) in s.contexts[c].rules[r].caps {
-                if n < groups.len() && groups[n] is .Some(g) && g.hi > g.lo { out.push(Ink { lo: g.lo, hi: std.num.min(g.hi, line.len()), scope: name.clone() }) }
-            }
-        }
-        let depth = stack.len()
-        let pops = s.contexts[c].rules[r].pops
-        for _ in 0..pops { if stack.len() > 1 { let _ = try stack.pop() } }
-        if s.contexts[c].rules[r].swap && stack.len() > 1 { let _ = try stack.pop() }
-        for name in s.contexts[c].rules[r].push { if s.named(name) is .Some(there) && stack.len() < 64 { stack.push(there) } }
-        // A match of nothing that changes nothing would be found again.
-        if found.hi == at && stack.len() == depth { at = after(text, at) } else { at = std.num.max(found.hi, at) }
-    }
-    out
 }
 
 /// The terminal's color for a scope.
