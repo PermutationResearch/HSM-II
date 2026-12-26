@@ -18,6 +18,8 @@ pub struct About {
     pub quiet_ms: i64 = 0
     /// The process it started.
     pub pid: u64 = 0
+    /// Wire protocol of this keeper. Older keepers omit it and count as 1.
+    pub protocol: u64 = 2
 }
 
 /// Runs one program and stays until it ends, whoever comes and goes. It starts
@@ -183,7 +185,7 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) -> bool needs { Keep, pt
                     over = true
                 },
                 .Some(f) if f.kind == ASK => {
-                    let about = About { name: name.clone(), attached: guest >= 0i32, started, cwd: seen.cwd.clone(), words: seen_words(words), title: seen.title.clone(), quiet_ms: (std.sys.Clock.wall().ns - printed) / 1_000_000, pid: p.process_id().raw().to_u64() }
+                    let about = About { name: name.clone(), attached: guest >= 0i32, started, cwd: seen.cwd.clone(), words: seen_words(words), title: seen.title.clone(), quiet_ms: (std.sys.Clock.wall().ns - printed) / 1_000_000, pid: p.process_id().raw().to_u64(), protocol: protocol_version() }
                     if most_urgent(seen.reports) is .Some(r) { about.state = mood_word(r.mood); about.said = r.said.clone() }
                     let _ = send(who, ABOUT, std.bytes.of_str(std.json.encode(about)).view_of())
                     leave(who)

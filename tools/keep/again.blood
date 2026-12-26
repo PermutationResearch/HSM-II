@@ -21,6 +21,9 @@ pub fn again(name: str, on: bool) needs { Keep, std.sys.Stdio } fails { Failed, 
 
 /// Starts, with no window, what asked for it and does not run.
 pub fn resume(me: str) needs { Keep, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    // Keep a copy of live screens first. Keepers that still answer are left
+    // alone, so their in-memory terminal survives login and upgrades.
+    let _: Option<SnapFile> = try snapshot_save()
     for e in std.sys.Fs.list(home()) ?? [] {
         if !e.name.ends_with(".again") { continue }
         let text = std.sys.Fs.read_text(std.path.join(home(), e.name)) ?? ""

@@ -1,0 +1,91 @@
+/// A session snapshot of every kept program: names, folders, words and the
+/// screen each keeper last wrote. Login and resume reattach to a keeper that
+/// still runs, so its in-memory terminal stays. After a restart the snapshot
+/// and the `.lines` files put the last screens back above the new programs.
+namespace keep
+
+@derive(std.Json)
+priv struct SnapOne {
+    name: str = "",
+    cwd: str = "",
+    words: Vec<str> = [],
+    screen: str = "",
+    attached: bool = false,
+}
+
+@derive(std.Json)
+priv struct SnapFile {
+    saved_ns: i64 = 0,
+    programs: Vec<SnapOne> = [],
+}
+
+priv fn snap_path() -> str needs { std.sys.Env } { std.path.join(home(), "session.snap") }
+
+priv fn snap_safe_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 80u64 { return false }
+    for b in std.bytes.of_str(name).view_of() {
+        if (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 45u8 || b == 95u8 || b == 46u8 { continue }
+        return false
+    }
+    true
+}
+
+/// Writes the current keepers and their last screens. Empty when nothing is kept.
+pub fn snapshot_save() -> SnapFile needs { Keep } fails { Failed, std.sys.IoError } {
+    let file = SnapFile { saved_ns: std.sys.Clock.wall().ns }
+    for a in all() {
+        if !snap_safe_name(a.name) { continue }
+        let screen = match try ask_one(a.name, SHOW, [1u8], SCREEN) { .Ok(body) => utf8(body.view_of()) ?? "", .Err(_) => "" }
+        file.programs.push(SnapOne { name: a.name.clone(), cwd: a.cwd.clone(), words: a.words.clone(), screen, attached: a.attached })
+    }
+    write_private(snap_path(), std.bytes.of_str("${std.json.encode(file)}\n"))?
+    file
+}
+
+pub fn snapshot_load() -> SnapFile needs { std.sys.Env, std.sys.Fs } {
+    let text = std.sys.Fs.read_text(snap_path()) ?? return SnapFile {}
+    let read = try std.json.decode<SnapFile>(text)
+    match read { .Ok(file) => file, .Err(_) => SnapFile {} }
+}
+
+/// True when a keeper still answers, so resume must not start the program again.
+priv fn keeper_alive(name: str) -> bool needs { Visit } {
+    let path = socket_of(name) catch { Failed { .. } => return false }
+    match call(path) {
+        .Ok(fd) => { leave(fd); true },
+        .Err(_) => false,
+    }
+}
+
+/// Reattach report used by login: live keepers keep their memory; others restart.
+pub fn snapshot_resume_plan() -> Vec<(str, str)> needs { Keep } {
+    let out: Vec<(str, str)> = []
+    let saved = snapshot_load()
+    for a in all() {
+        out.push((a.name.clone(), if keeper_alive(a.name) { "live" } else { "gone" }))
+    }
+    for one in saved.programs {
+        let seen = false
+        for (name, _) in out { if name == one.name { seen = true } }
+        if !seen { out.push((one.name.clone(), "restore")) }
+    }
+    out
+}
+
+pub fn snapshot_command(how: str) -> u8 needs { Keep, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if how == "save" || how.is_empty() {
+        let file = snapshot_save()?
+        std.sys.Stdio.write_out("saved ${file.programs.len()} programs\n")?
+        return 0u8
+    }
+    if how == "show" {
+        let file = snapshot_load()
+        std.sys.Stdio.write_out("${std.json.encode(file)}\n")?
+        return 0u8
+    }
+    if how == "plan" {
+        for (name, how) in snapshot_resume_plan() { std.sys.Stdio.write_out("$name $how\n")? }
+        return 0u8
+    }
+    fail Failed { why: "keep snapshot save|show|plan" }
+}
