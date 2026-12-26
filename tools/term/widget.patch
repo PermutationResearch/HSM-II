@@ -1,5 +1,5 @@
 diff --git a/render.blood b/render.blood
-index c868da8..5d1d1bd 100644
+index 76e117617..d9abdb5b6 100644
 --- a/render.blood
 +++ b/render.blood
 @@ -144,13 +144,21 @@ priv fn rn_underline_style(u: vt.Underline) -> UnderlineStyle {
@@ -42,7 +42,7 @@ index c868da8..5d1d1bd 100644
      let bot_abs: u64 = top_abs + rows
      let sr: u64 = start_abs
      let er: u64 = end_abs
-@@ -1266,7 +1275,7 @@ priv fn rn_emit_row<Msg>(
+@@ -1593,7 +1602,7 @@ priv fn rn_emit_row<Msg>(
      mut fallback_budget: u64,
  ) {
      let row_w: f32 = cols.to_f32() * cw
@@ -51,7 +51,7 @@ index c868da8..5d1d1bd 100644
      let row: vt.RowSnapshot = state.snap.rows[row_idx]
      let line_size: vt.LineSize = row.line_size
      let is_dw: bool = !(line_size is vt.LineSize.Single)
-@@ -1593,7 +1602,7 @@ priv fn rn_pane_palette_and_lines(state: PaneState) -> (Srgb, Srgb, Srgb, Srgb,
+@@ -1889,7 +1898,7 @@ priv fn rn_pane_palette_and_lines(state: PaneState) -> (Srgb, Srgb, Srgb, Srgb,
              .Some(sel) => {
                  if sel.kind is vt.SelectionKind.Line {
                      let (sa, ea) = sel.ordered()
@@ -60,7 +60,7 @@ index c868da8..5d1d1bd 100644
                  } else {
                      (0u64, 0u64)
                  }
-@@ -1628,7 +1637,7 @@ fn rn_collect_want_glyphs(state: PaneState, mut out: Vec<WantGlyphTex>) {
+@@ -1924,7 +1933,7 @@ fn rn_collect_want_glyphs(state: PaneState, mut out: Vec<WantGlyphTex>) {
          let is_dw: bool = !(line_size is vt.LineSize.Single)
          let step_cw: f32 = if is_dw { cw * 2.0 } else { cw }
          let vis_cols: u64 = vt.line_size_effective_cols(cols, line_size)
@@ -69,7 +69,27 @@ index c868da8..5d1d1bd 100644
          let sel_span: Option<(u64, u64)> = match state.selection_fg_override {
              .Some(_) => match state.selection {
                  .Some(sel) => rn_selection_span(state, sel, row_idx, abs_row, cols, line_sr, line_er),
-@@ -1810,7 +1819,7 @@ pub fn view_pane<Msg>(state: PaneState, mut v: ui.View<Msg>) {
+@@ -2224,8 +2233,8 @@ priv fn emit_prompt_gutter_marks<Msg>(
+     {
+         return
+     }
+-    let top_abs = rn_viewport_abs_row(state.snap, 0)
+-    let end_abs = top_abs.saturating_add(rows)
++    let top_abs = state.abs_row_at(0)
++    let end_abs = state.abs_row_at(if state.snap_abs.is_empty() { rows - 1 } else { state.snap_abs.len() - 1 }).saturating_add(1)
+     let prompts = state.snap_prompts.view_of()
+     let start = std.slice.partition_point(prompts, { entry: PromptEntry => entry.abs_row < top_abs })
+     if start >= prompts.len() || prompts[start].abs_row >= end_abs {
+@@ -2247,7 +2256,7 @@ priv fn emit_prompt_gutter_marks<Msg>(
+         let i = start
+         while i < prompts.len() && prompts[i].abs_row < end_abs {
+             let entry = prompts[i]
+-            let row = entry.abs_row - top_abs
++            let .Some(row) = state.view_row_of(entry.abs_row) else { i += 1; continue }
+             let mark_y = padding_y + row.to_f32() * cell_height + y_inset
+             if std.f32.is_finite(mark_y) && std.f32.is_finite(mark_y + mark_height) {
+                 let _ = v.paint_rect(ui.PaintRect {
+@@ -2911,7 +2920,7 @@ pub fn view_pane<Msg>(state: PaneState, mut v: ui.View<Msg>) {
      let rows: u64 = state.snap.rows.len()
      let cols: u64 = state.snap.size.cols
  
@@ -78,7 +98,7 @@ index c868da8..5d1d1bd 100644
      let match_cursor: u64 = match state.overlay {
          .Find(fb) => {
              if cols > 0u64 && rows > 0u64 && fb.matches.len() > 0u64 {
-@@ -1835,7 +1844,8 @@ pub fn view_pane<Msg>(state: PaneState, mut v: ui.View<Msg>) {
+@@ -2936,7 +2945,8 @@ pub fn view_pane<Msg>(state: PaneState, mut v: ui.View<Msg>) {
  
          let grid_w: f32 = cols.to_f32() * cw
          let grid_h: f32 = rows.to_f32() * ch
@@ -89,10 +109,10 @@ index c868da8..5d1d1bd 100644
              rn_emit_kitty_layer(mut v, state, "term_kitty_bg", false, false, pad_x, pad_y, grid_w, grid_h)
          }
 diff --git a/session.blood b/session.blood
-index 0b17bea..5794e7f 100644
+index df53d286f..edd3ecdc4 100644
 --- a/session.blood
 +++ b/session.blood
-@@ -165,6 +165,10 @@ pub struct PaneState {
+@@ -188,6 +188,10 @@ pub struct PaneState {
      blink_epoch_ns: u64,
      cursor_blink_on: bool,
      priv compress_pending: bool,
@@ -103,7 +123,7 @@ index 0b17bea..5794e7f 100644
      priv compressed_since_trim: bool,
      priv last_compress_ns: Option<u64>,
      priv last_tick_compressed: u64,
-@@ -185,6 +189,11 @@ pub struct PaneState {
+@@ -208,6 +212,11 @@ pub struct PaneState {
      pub dim_alpha: f32 = 0.0,
      pub cursor_blink_enabled: bool = true,
      pub copy_on_select: bool = false,
@@ -112,10 +132,10 @@ index 0b17bea..5794e7f 100644
 +    /// A file named under the pointer, which the program found on its disk.
 +    pub bare: Option<BareFile> = .None,
 +    priv link_press: Option<(u64, u64)> = .None,
-     media: MediaSnapshot,
-     media_cache: MediaCache,
-     priv kitty_anim: KittyAnimTracker,
-@@ -641,7 +650,7 @@ priv fn se_sync_sel_line_range(mut state: PaneState, from_snap: bool) {
+     /// When `true`, rows with RTL or Arabic-Indic scalars reorder visually via `vt.bidi_reorder_line`
+     /// with `L4` bracket mirroring during rendering and pointer-column mapping (disabled by default
+     /// so multi-pane TUIs and apps performing their own visual reordering remain untouched until
+@@ -868,7 +877,7 @@ priv fn se_sync_sel_line_range(mut state: PaneState, from_snap: bool) {
              if sel.kind is vt.SelectionKind.Line {
                  if from_snap {
                      let (sa, ea) = sel.ordered()
@@ -124,7 +144,7 @@ index 0b17bea..5794e7f 100644
                  } else {
                      .Some(se_compute_line_range_term(state.term, sel))
                  }
-@@ -886,14 +895,9 @@ priv fn se_strip_trailing_newlines(text: str) -> str {
+@@ -1113,14 +1122,9 @@ priv fn se_strip_trailing_newlines(text: str) -> str {
      text[0u64..end].clone()
  }
  
@@ -142,7 +162,7 @@ index 0b17bea..5794e7f 100644
  }
  
  priv fn se_screen_has_scrollback(term: vt.Terminal) -> bool {
-@@ -978,6 +982,8 @@ priv fn se_remap_held_selection(
+@@ -1205,6 +1209,8 @@ priv fn se_remap_held_selection(
  
  priv fn se_refresh_snapshot(mut state: PaneState) {
      let prev_screen: vt.ActiveScreen = state.snap.screen
@@ -151,7 +171,7 @@ index 0b17bea..5794e7f 100644
      if state.selection_from_hold {
          match state.selection {
              .Some(sel) => {
-@@ -1011,6 +1017,7 @@ priv fn se_refresh_snapshot(mut state: PaneState) {
+@@ -1238,6 +1244,7 @@ priv fn se_refresh_snapshot(mut state: PaneState) {
      state.held_sel_row_ids = .None
      state.held_anchor_row_id = .None
      state.term.snapshot_into(mut state.snap)
@@ -159,7 +179,7 @@ index 0b17bea..5794e7f 100644
      state.term.clear_dirty()
      let sel_fg_changed: bool = state.selection_fg_override != state.live_selection_fg_override
      state.selection_bg_override = state.live_selection_bg_override
-@@ -1328,7 +1335,163 @@ priv fn se_term_row_line_size(term: vt.Terminal, row: u64) -> vt.LineSize {
+@@ -1615,7 +1622,163 @@ priv fn se_term_row_line_size(term: vt.Terminal, row: u64) -> vt.LineSize {
      }
  }
  
@@ -323,7 +343,7 @@ index 0b17bea..5794e7f 100644
      let total: u64 = state.term.total_rows()
      let rows: u64 = state.term.rows()
      let base: u64 = if total > rows { total - rows } else { 0u64 }
-@@ -1365,9 +1528,13 @@ priv fn se_scroll_to_top_abs_row(mut state: PaneState, target_abs_row: u64) {
+@@ -1652,9 +1815,13 @@ priv fn se_scroll_to_top_abs_row(mut state: PaneState, target_abs_row: u64) {
  }
  
  priv fn se_ensure_abs_row_visible(mut state: PaneState, target_abs_row: u64) {
@@ -338,7 +358,7 @@ index 0b17bea..5794e7f 100644
          return
      }
      let margin: u64 = rows / 3u64
-@@ -1656,6 +1823,15 @@ pub fn snap_row_text_and_cols(
+@@ -1945,6 +2112,15 @@ pub fn snap_row_text_and_cols(
      }
  }
  
@@ -354,7 +374,7 @@ index 0b17bea..5794e7f 100644
  priv fn se_detect_link_at_cell(state: PaneState, row: u64, col: u64) -> Option<HoverLink> {
      if row >= state.snap.rows.len() {
          return .None
-@@ -1728,7 +1904,7 @@ priv fn se_detect_link_at_cell(state: PaneState, row: u64, col: u64) -> Option<H
+@@ -2017,7 +2193,7 @@ priv fn se_detect_link_at_cell(state: PaneState, row: u64, col: u64) -> Option<H
      }
  
      let .Some(hit_byte) = target_byte else { return .None }
@@ -363,7 +383,7 @@ index 0b17bea..5794e7f 100644
      if !se_link_target_safe(found.target) {
          return .None
      }
-@@ -1771,13 +1947,13 @@ priv fn se_extract_snapshot_selection(state: PaneState, sel: vt.Selection) -> st
+@@ -2060,13 +2236,13 @@ priv fn se_extract_snapshot_selection(state: PaneState, sel: vt.Selection) -> st
      let (line_sr, line_er) = if is_line {
          match state.sel_line_range {
              .Some(rng) => rng,
@@ -379,7 +399,7 @@ index 0b17bea..5794e7f 100644
      let method: ui.tokens.WidthMethod = state.snap_width_method
      let unmerged: [u64] = state.snap_unmerged_ri.view_of()
      let out: std.bytes.Bytes = std.bytes.Bytes.new()
-@@ -2204,7 +2380,7 @@ priv fn se_term_visual_changed(state: PaneState) -> bool {
+@@ -2568,7 +2744,7 @@ priv fn se_term_visual_changed(state: PaneState) -> bool {
          || se_screen_evicted_rows(state.term) != state.snap_evicted_rows
          || state.selection_bg_override != state.live_selection_bg_override
          || state.selection_fg_override != state.live_selection_fg_override
@@ -388,14 +408,15 @@ index 0b17bea..5794e7f 100644
          || state.selection != state.term.selection()
          || state.term.sink.title_str != state.snap_title
          || state.term.sink.cwd_str != state.snap_cwd
-@@ -2799,13 +2975,14 @@ pub fn PaneState.handle_input(
+@@ -3166,6 +3342,7 @@ pub fn PaneState.handle_input(
                  }
                  return
              }
 +            state.link_press = if state.click_opens && button is vt.MouseButton.Left && (clicks is ClickKind.Single) && !mods.shift && !mods.alt { .Some((col, row)) } else { .None }
              if button is vt.MouseButton.Left {
-                 let held: bool = state.sync_hold_since_ns is .Some(_)
-                 let (abs_row, anchor_row_id, screen) = if held {
+                 let plain_click = !mods.shift && !mods.ctrl && !mods.alt && !mods.super_key
+                 let scrollbar_visible = !(state.scrollbar is .Hidden) || (state.overlay is .Find(_))
+@@ -3188,7 +3365,7 @@ pub fn PaneState.handle_input(
                      let rows: u64 = state.snap.rows.len()
                      if rows == 0u64 { return }
                      let cr: u64 = if row >= rows { rows - 1u64 } else { row }
@@ -404,7 +425,7 @@ index 0b17bea..5794e7f 100644
                  } else {
                      let rows: u64 = state.term.rows()
                      let cr: u64 = if rows == 0u64 { 0u64 } else if row >= rows { rows - 1u64 } else { row }
-@@ -2827,7 +3004,7 @@ pub fn PaneState.handle_input(
+@@ -3210,7 +3387,7 @@ pub fn PaneState.handle_input(
                                  .Some((aid, _)) => .Some(aid),
                                  .None => match state.held_anchor_row_id {
                                      .Some(aid) => .Some(aid),
@@ -413,7 +434,7 @@ index 0b17bea..5794e7f 100644
                                  },
                              }
                          } else {
-@@ -2928,7 +3105,7 @@ pub fn PaneState.handle_input(
+@@ -3312,7 +3489,7 @@ pub fn PaneState.handle_input(
                          let rows: u64 = state.snap.rows.len()
                          if rows == 0u64 { return }
                          let cr: u64 = if row >= rows { rows - 1u64 } else { row }
@@ -422,7 +443,7 @@ index 0b17bea..5794e7f 100644
                      } else {
                          (se_viewport_abs_row(state, row), anchor_row_id)
                      }
-@@ -3002,6 +3179,11 @@ pub fn PaneState.handle_input(
+@@ -3407,6 +3584,11 @@ pub fn PaneState.handle_input(
                      if button is vt.MouseButton.Left {
                          state.drag = DragState.None
                          state.last_edge_scroll_ns = .None

@@ -15,6 +15,18 @@ priv fn bt_css_base(source: str) -> str {
     ""
 }
 
+priv fn bt_parse_hex_color(raw: str) -> Option<ui.terminal.Srgb> {
+    let start: u64 = if raw.starts_with("#") { 1 } else { 0 }
+    if raw.len() != start + 6 { return .None }
+    let rgb: u32 = 0
+    for i in start..raw.len() {
+        let digit = std.enc.HEX_VALUES[raw.byte(i).to_u64()]
+        if digit >= 16 { return .None }
+        rgb = (rgb << 4) | digit.to_u32()
+    }
+    .Some(bt_hex(rgb))
+}
+
 /// `#rrggbb`, `0xrrggbb` or `rrggbb`, quoted or not.
 priv fn bt_theme_color(raw: str) -> Option<ui.terminal.Srgb> {
     let t: str = raw.trim()

@@ -1,8 +1,8 @@
 diff --git a/ops.blood b/ops.blood
-index 2b600aa..cadef11 100644
+index 22c950f8a..bace6f9d2 100644
 --- a/ops.blood
 +++ b/ops.blood
-@@ -391,6 +391,20 @@ priv fn op_shift_pinned_marks_down(mut s: Screen, from_abs: u64, n: u64) {
+@@ -387,6 +387,20 @@ priv fn op_shift_pinned_marks_down(mut s: Screen, from_abs: u64, n: u64) {
      mk_shift_suffix_down(mut s.marks, from_abs, n, s.pages)
  }
  
@@ -23,11 +23,9 @@ index 2b600aa..cadef11 100644
  @inline(always)
  priv fn op_on_scroll_evict(mut s: Screen, evicted: u64) {
      s.evicted_rows = wrap_add_u64(s.evicted_rows, evicted)
-@@ -2985,6 +2999,7 @@ priv fn screen_dispatch_csi(mut s: Screen, mut modes: Modes, csi: CsiParams, mut
-                     screen_erase_row_reset_size(mut s, r, left, end_col)
-                     r += 1u64
-                 }
-+                if left == 0u64 && end_col == s.cols { op_drop_marks_from(mut s, s.live_abs_row(0u64)) }
-             } else if mode == 3u64 && s.has_scrollback {
-                 let sb_before: u64 = s.scrollback_len()
-                 s.pages.drop_oldest(s.rows)
+@@ -1164,4 +1178,5 @@ priv fn op_erase_display(mut s: Screen, mode: u64, kind: EraseKind) {
+         }
+         r += 1u64
+     }
++    if mode == 2u64 && (kind is .All) { op_drop_marks_from(mut s, s.live_abs_row(0u64)) }
+ }

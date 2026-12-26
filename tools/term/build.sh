@@ -5,7 +5,7 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 source_repo=${BLOOD_SRC:-$HOME/hsm-stack/blood-src}
-commit=2d107f137191b2c89b36998034017627a48fbf34
+commit=f3fc22cb0beab5bef698feaf274a7d472deb61af
 work=${HSM_TERM_WORK:-$here/build}
 bin=${INSTALL_DIR:-$HOME/.local/bin}
 case $work in /*) ;; *) work="$PWD/$work" ;; esac
@@ -40,7 +40,7 @@ for p in term desk keep look web widget vt; do rm -rf "${work:?}/$p"; mkdir "$wo
 git -C "$source_repo" archive "$commit" apps/bterm LICENSE | tar -x -C "$work/term"
 mv "$work/term/apps/bterm"/* "$work/term/"
 rm -r "$work/term/apps"
-(cd "$work/term" && patch -s -p1 < "$here/desk.patch")
+(cd "$work/term" && patch -s -F0 -p1 < "$here/desk.patch")
 # `look` colors text with Blood's regular expressions, without that package's tests.
 rm -rf "${work:?}/regex"
 git -C "$source_repo" archive "$commit" pkg/regex | tar -x -C "$work"

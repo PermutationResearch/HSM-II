@@ -3781,6 +3781,7 @@ test("the patches of the toolkit's parts take its files as they are, and no othe
   const here = import.meta.dirname;
   const commit = /^commit=(\w+)/m.exec(readFileSync(path.join(here, "build.sh"), "utf8"))[1];
   for (const [own, dir] of [
+    ["desk.patch", "apps/bterm"],
     ["widget.patch", "pkg/ui/terminal"],
     ["vt.patch", "pkg/vt"],
   ]) {

@@ -82,6 +82,7 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
 - The shortcuts are Tern's unless you say otherwise: ⌘K the command list, ⇧⌘K
   clear, ⌥⌘W close the tab, ⌃⌘B type in all panes, ⌃⌘= even out, and the rest as
   Tern's settings guide lists them (`BT_TERN_KEYS` in `bt_keys.blood`).
+  On macOS, ⌥⇧⌘← and ⌥⇧⌘→ move tabs. Use ⌃⇧⌘ with an arrow to move a pane.
   `key_preset = "ghostty"` keeps the earlier keys, which also stay for a settings
   file with `[keys]` of its own and no preset named. `"tmux"`, `"kitty"` and
   `"cmux"` lay that terminal's usual keys over those. Your own `[keys]` win. If you used

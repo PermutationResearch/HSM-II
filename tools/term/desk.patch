@@ -1,5 +1,5 @@
 diff --git a/args.blood b/args.blood
-index 3966558..0601eea 100644
+index 70fc8f3d6..30069f9fc 100644
 --- a/args.blood
 +++ b/args.blood
 @@ -26,10 +26,13 @@ priv enum DmHeadlessMode {
@@ -9,7 +9,7 @@ index 3966558..0601eea 100644
 +    Desk,
      Splits,
  }
- 
+
  priv struct DmArgs {
 +    /// Run as ever, with no window on any screen: for tests, with `bterm ctl`.
 +    headless: bool = false,
@@ -18,12 +18,12 @@ index 3966558..0601eea 100644
      theme_override: bool = false,
 @@ -45,7 +48,7 @@ priv struct DmArgs {
  }
- 
+
  priv fn dm_help_text() -> str {
--    "usage: bterm [OPTIONS]\n\n  --demo                Show static ANSI/Unicode/vector showcase\n  --ws <url>            Attach to a remote /api/pty WebSocket URL\n  --auth-env <var>      Read the HTTP Authorization header value from env var <var> (for --ws)\n  --allow-insecure      Allow cleartext ws:// (and http:// resize) with --ws\n  --allow-private-ips   Allow loopback/private IP addresses with --ws\n  --cmd <command>       Run a shell command instead of the login shell\n  --dir <path>          Start the shell in the given working directory\n  --config <path>       Load and save TOML configuration at <path> (interactive and --demo;\n                        ignored by --ws and non-demo --screenshot)\n  --light               Override the configured theme with Blood Light\n  --dark                Override the configured theme with Blood Dark\n  --cols <n>            Target column count (window resizes after font measurement; default 100)\n  --rows <n>            Target row count (window resizes after font measurement; default 30)\n  --screenshot <path>   Render one headless 2x PNG and exit (immediate for --demo; polls up to\n                        500 ms (2 s on Windows) until visible output settles for 80 ms or exits)\n  --headless-mode <m>   Initial view for --demo --screenshot: terminal, settings, palette, or splits\n  -V, --version         Print version and exit\n  -h, --help            Print this help text\n"
-+    "usage: bterm [OPTIONS] [FOLDER]\n\n  --demo                Show static ANSI/Unicode/vector showcase\n  --ws <url>            Attach to a remote /api/pty WebSocket URL\n  --auth-env <var>      Read the HTTP Authorization header value from env var <var> (for --ws)\n  --allow-insecure      Allow cleartext ws:// (and http:// resize) with --ws\n  --allow-private-ips   Allow loopback/private IP addresses with --ws\n  -e, --cmd <command>   Run a shell command instead of the login shell\n  --dir <path>          Start the shell in the given working directory\n  --config <path>       Load and save TOML configuration at <path> (interactive and --demo;\n                        ignored by --ws and non-demo --screenshot)\n  --light               Override the configured theme with Blood Light\n  --dark                Override the configured theme with Blood Dark\n  --cols <n>            Target column count (window resizes after font measurement; default 100)\n  --rows <n>            Target row count (window resizes after font measurement; default 30)\n  --headless            Run with no window on any screen; `bterm ctl` drives it\n  --screenshot <path>   Render one headless 2x PNG and exit (immediate for --demo; polls up to\n                        500 ms (2 s on Windows) until visible output settles for 80 ms or exits)\n  --headless-mode <m>   Initial view for --demo --screenshot: terminal, settings, palette, splits, or desk\n  -V, --version         Print version and exit\n  -h, --help            Print this help text\n"
+-    "usage: bterm [OPTIONS]\n\n  --demo                Show static ANSI/Unicode/vector showcase\n  --ws <url>            Attach to a remote /api/pty WebSocket URL\n  --auth-env <var>      Read the HTTP Authorization header value from env var <var> (for --ws)\n  --allow-insecure      Allow cleartext ws:// (and http:// resize) with --ws\n  --allow-private-ips   Allow loopback/private IP addresses with --ws\n  --cmd <command>       Run a shell command instead of the login shell\n  --dir <path>          Start the shell in the given working directory\n  --config <path>       Load and save TOML configuration at <path> (interactive and --demo;\n                        --ws and non-demo --screenshot read only clipboard_write)\n  --light               Override the configured theme with Blood Light\n  --dark                Override the configured theme with Blood Dark\n  --cols <n>            Target column count (window resizes after font measurement; default 100)\n  --rows <n>            Target row count (window resizes after font measurement; default 30)\n  --screenshot <path>   Render one headless 2x PNG and exit (immediate for --demo; polls up to\n                        500 ms (2 s on Windows) until visible output settles for 80 ms or exits)\n  --headless-mode <m>   Initial view for --demo --screenshot: terminal, settings, palette, or splits\n  -V, --version         Print version and exit\n  -h, --help            Print this help text\n"
++    "usage: bterm [OPTIONS] [FOLDER]\n\n  --demo                Show static ANSI/Unicode/vector showcase\n  --ws <url>            Attach to a remote /api/pty WebSocket URL\n  --auth-env <var>      Read the HTTP Authorization header value from env var <var> (for --ws)\n  --allow-insecure      Allow cleartext ws:// (and http:// resize) with --ws\n  --allow-private-ips   Allow loopback/private IP addresses with --ws\n  -e, --cmd <command>   Run a shell command instead of the login shell\n  --dir <path>          Start the shell in the given working directory\n  --config <path>       Load and save TOML configuration at <path> (interactive and --demo;\n                        --ws and non-demo --screenshot read only clipboard_write)\n  --light               Override the configured theme with Blood Light\n  --dark                Override the configured theme with Blood Dark\n  --cols <n>            Target column count (window resizes after font measurement; default 100)\n  --rows <n>            Target row count (window resizes after font measurement; default 30)\n  --headless            Run with no window on any screen; `bterm ctl` drives it\n  --screenshot <path>   Render one headless 2x PNG and exit (immediate for --demo; polls up to\n                        500 ms (2 s on Windows) until visible output settles for 80 ms or exits)\n  --headless-mode <m>   Initial view for --demo --screenshot: terminal, settings, palette, splits, or desk\n  -V, --version         Print version and exit\n  -h, --help            Print this help text\n"
  }
- 
+
  priv fn dm_parse_headless_mode(raw: str) -> Option<DmHeadlessMode> {
 @@ -53,6 +56,8 @@ priv fn dm_parse_headless_mode(raw: str) -> Option<DmHeadlessMode> {
          .Some(.Terminal)
@@ -50,8 +50,8 @@ index 3966558..0601eea 100644
 +        } else if arg == "--cmd" || arg == "-e" {
              if i + 1u64 >= n {
                  error = .Some("missing value for --cmd")
-             } else {
-@@ -208,10 +214,17 @@ priv fn dm_parse_args(words: Vec<str>) -> DmArgs {
+             } else if words[i + 1u64].is_empty() {
+@@ -210,10 +216,17 @@ priv fn dm_parse_args(words: Vec<str>) -> DmArgs {
                  headless_mode = m
                  i += 2u64
              } else {
@@ -70,7 +70,7 @@ index 3966558..0601eea 100644
          } else {
              error = .Some(std.text.concat("unknown option: ", arg))
          }
-@@ -244,6 +257,7 @@ priv fn dm_parse_args(words: Vec<str>) -> DmArgs {
+@@ -246,6 +259,7 @@ priv fn dm_parse_args(words: Vec<str>) -> DmArgs {
          cwd,
          screenshot,
          headless_mode,
@@ -79,39 +79,38 @@ index 3966558..0601eea 100644
          show_version,
          error,
 diff --git a/chrome.blood b/chrome.blood
-index ea4e3b7..13a3c70 100644
+index 5e60141f8..0e961d222 100644
 --- a/chrome.blood
 +++ b/chrome.blood
-@@ -4,8 +4,9 @@
- namespace bterm
- 
- priv const BT_TABBAR_H_PT: f32 = 38.0
--priv const BT_DIVIDER_PT: f32 = 1.0
+@@ -5,7 +5,8 @@ namespace bterm
+
+ priv const BT_TABBAR_H_PT: f32 = 52.0
+ priv const BT_DIVIDER_PT: f32 = 1.0
 -priv const BT_DIVIDER_HIT_SLOP_PT: f32 = 3.0
-+/// The empty space around panes and between them.
 +priv const BT_PANE_RADIUS_PT: f32 = 10.0
 +priv const BT_DIVIDER_HIT_SLOP_PT: f32 = 1.0
- 
+
  priv const BT_FONT_PRESETS: [str; 6] = [
      "",
-@@ -47,9 +48,12 @@ priv const CH_TAB_MAX_W_PT: f32 = 220.0
- priv const CH_TAB_H_PT: f32 = 26.0
- priv const CH_ICON_BTN_PT: f32 = 24.0
- priv const CH_BAR_PAD_PT: f32 = 10.0
--priv const CH_BAR_ACTIONS_W_PT: f32 = 50.0
-+priv const CH_BAR_ACTIONS_W_PT: f32 = 102.0
- priv const CH_ACCENT: ui.terminal.Srgb = ui.terminal.Srgb { r: 232u8, g: 58u8, b: 68u8 }
- priv const CH_AMBER: ui.terminal.Srgb = ui.terminal.Srgb { r: 232u8, g: 168u8, b: 56u8 }
+@@ -61,6 +62,14 @@ priv const SHEET_RADIUS_PT: f32 = 24.0
+ priv const UNBLURRED_FILL_ALPHA: f32 = 0.98
+ priv const CH_TAB_LABEL_CHARS: u64 = 64u64
+
++priv const CH_ACCENT: ui.terminal.Srgb = ui.terminal.Srgb { r: 232u8, g: 58u8, b: 68u8 }
++priv const CH_AMBER: ui.terminal.Srgb = ui.terminal.Srgb { r: 232u8, g: 168u8, b: 56u8 }
 +/// What has the keyboard, and what is new.
 +priv const CH_FOCUS: ui.terminal.Srgb = ui.terminal.Srgb { r: 86u8, g: 156u8, b: 214u8 }
 +priv const CH_RED: ui.terminal.Srgb = ui.terminal.Srgb { r: 226u8, g: 92u8, b: 84u8 }
- priv const CH_GREEN: ui.terminal.Srgb = ui.terminal.Srgb { r: 76u8, g: 195u8, b: 118u8 }
- 
++priv const CH_GREEN: ui.terminal.Srgb = ui.terminal.Srgb { r: 76u8, g: 195u8, b: 118u8 }
++priv const BT_DESK_W_PT: f32 = 380.0
++
  priv const CH_SETTINGS_TABS: [BtSettingsTab; 5] = [
-@@ -87,15 +91,27 @@ priv enum BtOverlay {
+     BtSettingsTab.Appearance,
+     BtSettingsTab.Typography,
+@@ -96,15 +105,27 @@ priv enum BtOverlay {
      Confirm { kind: BtConfirmKind, running_count: u64, title: str },
  }
- 
+
 -@derive(Copy, Eq, Show)
  priv enum BtMsg {
      Noop,
@@ -137,12 +136,9 @@ index ea4e3b7..13a3c70 100644
      SettingsTab(BtSettingsTab),
      PickTheme(u64),
      StepFontSize(i32),
-@@ -125,10 +141,20 @@ priv enum BtMsg {
-     ConfirmCancel,
+@@ -142,9 +163,17 @@ priv struct PaneProgress {
  }
- 
-+priv const BT_DESK_W_PT: f32 = 380.0
-+
+
  priv struct BtPaneEntry {
 +    /// What `keep` knows its program as. Empty when the program ends with the pane.
 +    kept: str = "",
@@ -158,17 +154,17 @@ index ea4e3b7..13a3c70 100644
      title: str,
      cwd: str,
      running: bool,
-@@ -137,6 +163,9 @@ priv struct BtPaneEntry {
+@@ -153,6 +182,9 @@ priv struct BtPaneEntry {
      is_remote: bool,
      notif_buf: Vec<DmNotifPending>,
      a11y_tracker: DmA11yTracker,
 +    reports: keep.Reports = keep.Reports {},
 +    times: BtTimes = BtTimes {},
 +    tmux: BtTmuxStatus = BtTmuxStatus {},
+     priv progress: Option<PaneProgress> = .None,
+     priv pointer_cursor: Option<ui.PointerCursor> = .None,
  }
- 
- priv struct BtWinModel {
-@@ -157,6 +186,14 @@ priv struct BtWinModel {
+@@ -175,6 +207,14 @@ priv struct BtWinModel {
      palette_entries: Vec<BtPaletteEntry>,
      palette_filtered: Vec<u64>,
      config_error: str,
@@ -183,7 +179,7 @@ index ea4e3b7..13a3c70 100644
      config_warn_count: u64,
      config_path: str,
      has_ghostty: bool,
-@@ -166,6 +203,49 @@ priv struct BtWinModel {
+@@ -184,6 +224,38 @@ priv struct BtWinModel {
      dirty: bool,
      pending_msgs: Vec<BtMsg>,
      config_is_default: bool = true,
@@ -219,24 +215,14 @@ index ea4e3b7..13a3c70 100644
 +    backdrop: ui.ImageId = ui.ImageId { raw: 0u32 },
 +    backdrop_w: f32 = 0.0,
 +    backdrop_h: f32 = 0.0,
-+}
-+
-+/// How much of the window's right side the desk panel or the browser takes.
-+priv fn bt_desk_w(m: BtWinModel) -> f32 {
-+    if !(m.desk_open || m.web_open) || !std.f32.is_finite(m.win_w) { return 0.0 }
-+    if m.web_open || m.win_w * 0.5 < BT_DESK_W_PT { m.win_w * 0.5 } else { BT_DESK_W_PT }
-+}
-+
-+priv fn bt_over_desk(m: BtWinModel, px: f32, py: f32) -> bool {
-+    let w: f32 = bt_desk_w(m)
-+    m.desk_open && w > 0.0 && px >= m.win_w - w && py >= bt_chrome_bar_height(m)
  }
- 
- /// Compact 8-byte theme snapshot carried across chrome draw helpers.
-@@ -175,6 +255,14 @@ priv struct ChPalette {
+
+ /// Compact theme snapshot carried across chrome draw helpers.
+@@ -193,10 +265,111 @@ priv struct ChPalette {
      fg: ui.terminal.Srgb,
      is_dark: bool,
      focused: bool,
+-    /// The desktop shows through the window, so bar surfaces drop part of their fill.
 +    /// The interface's own colours, which a CSS theme may change.
 +    accent: ui.terminal.Srgb = CH_ACCENT,
 +    focus: ui.terminal.Srgb = CH_FOCUS,
@@ -245,35 +231,26 @@ index ea4e3b7..13a3c70 100644
 +    bad: ui.terminal.Srgb = CH_RED,
 +    /// Tabs and widgets as a sheet shapes them.
 +    look: BtLook = BtLook {},
+     priv translucent: bool = false,
  }
- 
- /// Returns the index of `id` in `panes`, or `.None` when absent.
-@@ -194,7 +282,7 @@ priv fn bt_find_pane_idx(panes: [BtPaneEntry], id: PaneId) -> Option<u64> {
- priv fn bt_chrome_bar_height(m: BtWinModel) -> f32 {
-     if m.is_quick {
-         if m.ws.tabs.len() > 1u64 { CH_QUICK_TABBAR_H_PT } else { 0.0 }
--    } else if m.top_inset > 0.0 || m.ws.tabs.len() > 1u64 {
-+    } else if m.top_inset > 0.0 || (m.ws.tabs.len() > 1u64 && m.cfg.tabs != "side") {
-         BT_TABBAR_H_PT
-     } else {
-         0.0
-@@ -208,6 +296,12 @@ priv fn bt_effective_bg_alpha(cfg: BtConfig) -> f32 {
-     ch_clamp_f32(base, 0.1, 1.0)
- }
- 
-+/// The panes' own alpha: over a picture they let some of it through.
+
++priv fn bt_desk_w(m: BtWinModel) -> f32 {
++    if !(m.desk_open || m.web_open) || !std.f32.is_finite(m.win_w) { return 0.0 }
++    if m.web_open || m.win_w * 0.5 < BT_DESK_W_PT { m.win_w * 0.5 } else { BT_DESK_W_PT }
++}
++
++priv fn bt_over_desk(m: BtWinModel, px: f32, py: f32) -> bool {
++    let w: f32 = bt_desk_w(m)
++    m.desk_open && w > 0.0 && px >= m.win_w - w && py >= bt_chrome_bar_height(m)
++}
++
++/// Compact 8-byte theme snapshot carried across chrome draw helpers.
 +priv fn bt_pane_alpha(m: BtWinModel) -> f32 {
 +    let plain: f32 = bt_effective_bg_alpha(m.cfg)
 +    if m.backdrop.is_none() { plain } else { std.num.min(plain, 1.0f32 - m.cfg.background_image_opacity) }
 +}
 +
- /// Resolves the display label for `tab` at index `idx`.
- priv fn bt_tab_label(m: BtWinModel, tab: LyTab, idx: u64) -> str {
-     if tab.title is .Some(t) {
-@@ -235,6 +329,82 @@ priv fn bt_tab_label(m: BtWinModel, tab: LyTab, idx: u64) -> str {
-     out
- }
- 
++/// Resolves the display label for `tab` at index `idx`.
 +/// The report that matters most among a tab's panes.
 +priv fn bt_tab_report(m: BtWinModel, tab: LyTab) -> Option<keep.Report> {
 +    let every = keep.Reports {}
@@ -350,16 +327,29 @@ index ea4e3b7..13a3c70 100644
 +priv const BT_ANSWERING: str = "Answer: "
 +priv const BT_RECORDING: str = "Record a shortcut for the action: "
 +
- /// Enqueues an emitted UI message for the window host loop to drain.
- priv fn bt_on_msg(mut m: BtWinModel, move msg: BtMsg, move cmds: ui.Cmds<BtMsg>) -> ui.Cmds<BtMsg> {
-     m.pending_msgs.push(msg)
-@@ -267,8 +437,30 @@ priv fn ch_fg(pal: ChPalette, a: f32) -> ui.Color {
-     ui.terminal.srgb_to_ui(pal.fg, a)
++
+ /// Returns the index of `id` in `panes`, or `.None` when absent.
+ priv fn bt_find_pane_idx(panes: [BtPaneEntry], id: PaneId) -> Option<u64> {
+     for i in 0..panes.len() {
+@@ -211,7 +384,7 @@ priv fn bt_find_pane_idx(panes: [BtPaneEntry], id: PaneId) -> Option<u64> {
+ priv fn bt_chrome_bar_height(m: BtWinModel) -> f32 {
+     if m.is_quick {
+         if m.ws.tabs.len() > 1u64 { CH_QUICK_TABBAR_H_PT } else { 0.0 }
+-    } else if m.top_inset > 0.0 || m.ws.tabs.len() > 1u64 {
++    } else if m.top_inset > 0.0 || (m.ws.tabs.len() > 1u64 && m.cfg.tabs != "side") {
+         BT_TABBAR_H_PT
+     } else {
+         0.0
+@@ -471,10 +644,47 @@ priv fn ch_bg(pal: ChPalette, a: f32) -> ui.Color {
  }
- 
--priv fn ch_accent(a: f32) -> ui.Color {
--    ui.terminal.srgb_to_ui(CH_ACCENT, a)
-+priv fn ch_accent(pal: ChPalette, a: f32) -> ui.Color {
+
+ /// Signal red for carets, unread dots, the focus tick and the selected navigation icon.
++priv fn ch_fg(pal: ChPalette, a: f32) -> ui.Color {
++    ui.terminal.srgb_to_ui(pal.fg, a)
++}
++
+ priv fn ch_accent(pal: ChPalette, a: f32) -> ui.Color {
+-    ch_tone(pal, 0xF0525F, 0xC41E3A).with_alpha(a)
 +    ui.terminal.srgb_to_ui(pal.accent, a)
 +}
 +
@@ -383,260 +373,230 @@ index ea4e3b7..13a3c70 100644
 +priv fn bt_pane_has_keys(m: BtWinModel, pane: PaneId) -> bool {
 +    if !m.is_focused || m.desk_focused || m.ws.active >= m.ws.tabs.len() { return false }
 +    ly_active_pane(m.ws) == .Some(pane) || m.together == .Some(m.ws.tabs[m.ws.active].id)
- }
- 
- priv fn ch_surface(pal: ChPalette, lift: f32, a: f32) -> ui.Color {
-@@ -414,87 +606,48 @@ priv fn ch_hairline_h(mut v: ui.View<BtMsg>, key: str, pal: ChPalette, alpha: f3
-     v.spacer_styled(key, .Fill, .Fixed { pt: 1.0 }, st)
- }
- 
--priv fn ch_draw_bar_actions(mut v: ui.View<BtMsg>, pal: ChPalette) {
--    let btn_st: ui.StyleId = ch_icon_btn_style(mut v, pal, 15.0)
-+priv fn ch_bar_icon(mut v: ui.View<BtMsg>, pal: ChPalette, key: str, symbol: str, says: str, on: bool, move msg: BtMsg) {
-+    let st: ui.StyleId = v.style(ui.Style {
-+        bg: .Some(if on { ch_fg(pal, 0.045) } else { ui.Color.clear() }),
-+        hover_bg: .Some(ch_fg(pal, 0.12)),
-+        pressed_bg: .Some(ch_fg(pal, 0.16)),
-+        radius: 6.0,
-+    })
-+    v.col(key, ui.Box { style: st, w: .Fixed { pt: CH_ICON_BTN_PT }, h: .Fixed { pt: CH_ICON_BTN_PT }, align: .Center, justify: .Center }) { mut v =>
-+        v.on_click(move msg)
-+        v.describe(0u8, says)
-+        v.system_symbol("icon", symbol, 16.0, 12.5, ui.FACE_MEDIUM, .Color { color: ch_fg(pal, if on { 0.92 } else { 0.62 }) })
-+        v.decorative()
-+    }
 +}
 +
-+priv fn ch_draw_bar_actions(m: BtWinModel, mut v: ui.View<BtMsg>, pal: ChPalette) {
-     v.row("bt_bar_actions", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
--        v.button_box(
--            "new_tab",
--            "+",
--            .Fixed { pt: CH_ICON_BTN_PT },
--            .Fixed { pt: CH_ICON_BTN_PT },
--            btn_st,
--            BtMsg.NewTab,
--        )
--        v.describe(0u8, "New Tab")
--        v.button_box(
--            "open_settings",
--            "\u{2261}",
--            .Fixed { pt: CH_ICON_BTN_PT },
--            .Fixed { pt: CH_ICON_BTN_PT },
--            btn_st,
--            BtMsg.OpenSettings,
--        )
--        v.describe(0u8, "Open Settings")
-+        ch_bar_icon(mut v, pal, "new_tab", "plus", "New Tab", false, BtMsg.NewTab)
-+        ch_bar_icon(mut v, pal, "open_palette", "magnifyingglass", "Commands and Tabs", m.overlay is BtOverlay.Palette { .. }, BtMsg.OpenPalette)
-+        ch_bar_icon(mut v, pal, "toggle_web", "globe", "Browser", m.web_open, BtMsg.ToggleWeb)
-+        ch_bar_icon(mut v, pal, "toggle_desk", "sidebar.right", "Company OS", m.desk_open, BtMsg.ToggleDesk)
-+        ch_bar_icon(mut v, pal, "open_settings", "gearshape", "Open Settings", false, BtMsg.OpenSettings)
++priv fn ch_surface(pal: ChPalette, lift: f32, a: f32) -> ui.Color {
++    let base: ui.Color = ch_bg(pal, 1.0)
++    let tint: ui.Color = if pal.is_dark {
++        ch_fg(pal, 1.0)
++    } else {
++        ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
++    }
++    ui.Color.with_alpha(ui.Color.over_srgb(base, tint, lift), a)
+ }
+
++
+ priv fn ch_white(a: f32) -> ui.Color {
+     ui.Color.from_rgb(0xFFFFFF, a)
+ }
+@@ -753,9 +963,9 @@ priv fn ch_scrim_box(mut v: ui.View<BtMsg>, pal: ChPalette) -> ui.Box {
      }
  }
- 
- priv fn bt_draw_tab_bar(m: BtWinModel, pal: ChPalette, bar_h: f32, mut v: ui.View<BtMsg>) {
--    let tab_count: u64 = m.ws.tabs.len()
-     let left_pad: f32 = if m.top_inset > 0.0 && !m.is_quick {
-         dm_MAC_TRAFFIC_LIGHT_PAD_PT
-     } else {
-         CH_BAR_PAD_PT
-     }
-     let right_pad: f32 = CH_BAR_PAD_PT
--    let wrap_bg: ui.Color = if tab_count > 1u64 {
--        ch_fg(pal, if pal.is_dark { 0.025 } else { 0.02 })
--    } else {
--        ui.Color.clear()
--    }
--    let wrap_st: ui.StyleId = v.style(ui.Style { bg: .Some(wrap_bg), clip_children: true })
-+    let wrap_st: ui.StyleId = v.style(ui.Style { clip_children: true })
-     let bar_st: ui.StyleId = v.style(ui.Style {
-         pad: ui.Insets { left: left_pad, top: 0.0, right: right_pad, bottom: 0.0 },
-         clip_children: true,
-     })
-     v.col("bt_bar_wrap", ui.Box { style: wrap_st, w: .Fill, h: .Fixed { pt: bar_h } }) { mut v =>
-         v.row("bt_bar", ui.Box { style: bar_st, w: .Fill, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
--            if tab_count <= 1u64 {
--                let right_total: f32 = right_pad + CH_BAR_ACTIONS_W_PT
--                let wide: bool = !std.f32.is_finite(m.win_w) || m.win_w <= 0.0 || m.win_w >= 260.0
--                if wide && left_pad < right_total {
--                    v.spacer("bal_l", .Fixed { pt: right_total - left_pad }, .Fixed { pt: 1.0 })
--                }
--                let raw_label: str = if tab_count == 1u64 {
--                    bt_tab_label(m, m.ws.tabs[0u64], 0u64)
--                } else {
--                    dm_DEFAULT_TITLE.clone()
--                }
--                let shown: str = if m.win_w > 0.0 {
--                    dm_fit_titlebar_label(raw_label, m.win_w)
--                } else {
--                    raw_label
--                }
--                let title_alpha: f32 = if pal.focused { 0.68 } else { 0.42 }
--                let title_st: ui.StyleId = v.style(ui.Style {
--                    color: .Some(ch_fg(pal, title_alpha)),
--                    font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center),
--                    text_align: .Some(.Center),
--                    text_trim: .Cap,
--                })
--                if shown.len() > 0u64 {
--                    v.text_box("bt_title", shown, .Fill, .Hug, title_st)
--                } else {
--                    v.spacer("bt_title_gap", .Fill, .Fixed { pt: 1.0 })
--                }
--                if wide && left_pad > right_total {
--                    v.spacer("bal_r", .Fixed { pt: left_pad - right_total }, .Fixed { pt: 1.0 })
--                }
--            } else {
--                bt_draw_tab_strip(m, pal, left_pad, right_pad, mut v)
--            }
--            ch_draw_bar_actions(mut v, pal)
-+            if m.cfg.tabs == "side" { v.spacer("bt_bar_gap", .Fill, .Fill) } else { bt_draw_tab_strip(m, pal, left_pad, right_pad, mut v) }
-+            ch_draw_bar_actions(m, mut v, pal)
-         }
--        ch_hairline_h(mut v, "bt_bar_line", pal, 0.08)
-     }
+
+-priv fn ch_backdrop(mut v: ui.View<BtMsg>, msg: BtMsg) {
++priv fn ch_backdrop(mut v: ui.View<BtMsg>, move msg: BtMsg) {
+     v.rect("backdrop", ui.Box.fill())
+-    v.on_click(msg)
++    v.on_click(move msg)
+     v.decorative()
  }
- 
-@@ -506,37 +659,37 @@ priv fn bt_draw_tab_strip(
-     mut v: ui.View<BtMsg>,
+
+@@ -819,7 +1029,7 @@ priv fn ch_bar_button(
+     pal: ChPalette,
+     icon: str,
+     label: str,
+-    msg: BtMsg,
++    move msg: BtMsg,
+     size: f32,
+     symbol_pt: f32,
  ) {
-     let tab_count: u64 = m.ws.tabs.len()
--    let active_fill: f32 = if pal.is_dark { 0.10 } else { 0.08 }
--    let active_hover: f32 = if pal.is_dark { 0.12 } else { 0.10 }
+@@ -860,7 +1070,7 @@ priv fn width_known(m: BtWinModel) -> bool {
+ priv fn bar_metrics(m: BtWinModel) -> BarMetrics {
+     let pill_height: f32 = if m.is_quick { 24.0 } else { 30.0 }
+     let compact = width_known(m) && m.win_w < BAR_COMPACT_WIDTH_PT
+-    let buttons: f32 = if compact { 1.0 } else { 3.0 }
++    let buttons: f32 = if compact { 1.0 } else { 5.0 }
+     BarMetrics {
+         left_padding: if m.top_inset > 0.0 && !m.is_quick { TRAFFIC_LIGHT_PADDING_PT } else { CH_BAR_PAD_PT },
+         pill_height,
+@@ -898,6 +1108,8 @@ priv fn ch_draw_bar_actions(mut v: ui.View<BtMsg>, pal: ChPalette, bar: BarMetri
+         ch_bar_button(mut v, "new_tab", pal, "plus", "New Tab", .NewTab, bar.pill_height, 13.0)
+         if !bar.compact {
+             ch_bar_button(mut v, "command_palette", pal, "command", "Command Palette", .OpenPalette, bar.pill_height, 13.0)
++            ch_bar_button(mut v, "toggle_web", pal, "globe", "Browser", .ToggleWeb, bar.pill_height, 13.0)
++            ch_bar_button(mut v, "toggle_desk", pal, "sidebar.right", "Company OS", .ToggleDesk, bar.pill_height, 13.0)
+             ch_bar_button(mut v, "open_settings", pal, "gearshape", "Open Settings", .OpenSettings, bar.pill_height, 14.0)
+         }
+     }
+@@ -953,7 +1165,9 @@ priv fn bt_draw_tab_bar(m: BtWinModel, pal: ChPalette, bar_h: f32, mut v: ui.Vie
+     })
+     v.stack("bt_bar_wrap", ui.Box { style: wrap_st, w: .Fill, h: .Fixed { pt: bar_h } }) { mut v =>
+         v.row("bt_bar", ui.Box { style: bar_st, w: .Fill, h: .Fill, align: .Center }) { mut v =>
+-            if tab_count <= 1u64 {
++            if m.cfg.tabs == "side" {
++                v.spacer("bt_bar_gap", .Fill, .Fill)
++            } else if tab_count <= 1u64 {
+                 draw_bar_title(m, pal, bar, mut v)
+             } else {
+                 bt_draw_tab_strip(m, pal, bar, mut v)
+@@ -1117,17 +1331,36 @@ priv fn draw_tab_overflow_button(
+ priv fn bt_draw_tab_strip(m: BtWinModel, pal: ChPalette, bar: BarMetrics, mut v: ui.View<BtMsg>) {
+     let tab_count = m.ws.tabs.len()
+     let ground = bar_ground(pal, 0.72)
+-    let pill = convex_pill_style(pal, bar_ground(pal, if pal.is_dark { 0.78 } else { 0.90 }))
+-    let tab_active_st = v.style(ui.Style { clip_children: true, ..pill })
+-    let tab_idle_st = v.style(ui.Style {
+-        corners: .Capsule, clip_children: true,
+-        bg: .Some(ui.Color.clear()),
+-        hover_bg: .Some(tinted(pal, ground, 0.11, 0.10)), pressed_bg: .Some(tinted(pal, ground, 0.15, 0.14)),
 +    let active_fill: f32 = if pal.is_dark { 0.045 } else { 0.08 }
 +    let active_hover: f32 = if pal.is_dark { 0.06 } else { 0.10 }
-     let pill_pad: ui.Insets = ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 0.0 }
-     let tab_active_st: ui.StyleId = v.style(ui.Style {
--        bg: .Some(ch_fg(pal, active_fill)),
++    let tab_active_st: ui.StyleId = v.style(ui.Style {
 +        bg: .Some(match pal.look.on_bg { .Some(c) => ui.terminal.srgb_to_ui(c, 1.0), .None => ch_fg(pal, active_fill) }),
-         hover_bg: .Some(ch_fg(pal, active_hover)),
--        border: .Some(ch_fg(pal, 0.14)),
++        hover_bg: .Some(ch_fg(pal, active_hover)),
 +        border: .Some(ui.Color.clear()),
-         border_w: 1.0,
--        radius: 7.0,
++        border_w: 1.0,
 +        radius: pal.look.on_radius,
-         pad: pill_pad,
-         clip_children: true,
-     })
-     let tab_idle_st: ui.StyleId = v.style(ui.Style {
--        bg: .Some(ui.Color.clear()),
++        clip_children: true,
++    })
++    let tab_idle_st: ui.StyleId = v.style(ui.Style {
 +        bg: .Some(match pal.look.bg { .Some(c) => ui.terminal.srgb_to_ui(c, 1.0), .None => ui.Color.clear() }),
-         hover_bg: .Some(ch_fg(pal, 0.05)),
-         pressed_bg: .Some(ch_fg(pal, 0.08)),
-         border: .Some(ui.Color.clear()),
-         border_w: 1.0,
--        radius: 7.0,
++        hover_bg: .Some(ch_fg(pal, 0.05)),
++        pressed_bg: .Some(ch_fg(pal, 0.08)),
++        border: .Some(ui.Color.clear()),
++        border_w: 1.0,
 +        radius: pal.look.radius,
-         pad: pill_pad,
-         clip_children: true,
-     })
-     let lbl_active_st: ui.StyleId = v.style(ui.Style {
--        color: .Some(ch_fg(pal, 0.95)),
--        font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Left),
++        clip_children: true,
++    })
++    let lbl_active_st: ui.StyleId = v.style(ui.Style {
 +        color: .Some(match pal.look.on_color { .Some(c) => ui.terminal.srgb_to_ui(c, 1.0), .None => ch_fg(pal, 0.95) }),
 +        font: ui.Font.aligned(12.0, if pal.look.on_weight >= 600u64 { ui.FACE_SEMIBOLD } else if pal.look.on_weight >= 500u64 { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, .Left),
-         text_align: .Some(.Left),
-         text_trim: .Cap,
++        text_align: .Some(.Left),
++        text_trim: .Cap,
      })
-     let lbl_idle_st: ui.StyleId = v.style(ui.Style {
--        color: .Some(ch_fg(pal, 0.56)),
--        font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Left),
+-    let lbl_active_st = ch_text_style(mut v, ch_ink(pal), 12.5, ui.FACE_MEDIUM)
+-    let lbl_idle_st = v.style(ui.Style {
+-        color: .Some(ch_quiet(pal)), hover_color: .Some(ch_ink(pal)), inherit_hover: true,
+-        font: ui.Font.sized(12.5, ui.FACE_REGULAR), text_trim: .Cap,
++    let lbl_idle_st: ui.StyleId = v.style(ui.Style {
 +        color: .Some(match pal.look.color { .Some(c) => ui.terminal.srgb_to_ui(c, 1.0), .None => ch_fg(pal, 0.56) }),
 +        font: ui.Font.aligned(12.0, if pal.look.weight >= 600u64 { ui.FACE_SEMIBOLD } else if pal.look.weight >= 500u64 { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, .Left),
-         text_align: .Some(.Left),
-         text_trim: .Cap,
++        text_align: .Some(.Left),
++        text_trim: .Cap,
      })
-@@ -546,6 +699,9 @@ priv fn bt_draw_tab_strip(
-         pressed_bg: .Some(ch_fg(pal, 0.18)),
-         color: .Some(ch_fg(pal, 0.55)),
-         hover_color: .Some(ch_fg(pal, 0.95)),
-+        opacity: 0.0,
-+        hover_opacity: .Some(1.0),
-+        inherit_hover: true,
-         radius: 4.0,
-         pad: ui.Insets.zero(),
-         font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center),
-@@ -558,6 +714,9 @@ priv fn bt_draw_tab_strip(
-         pressed_bg: .Some(ch_fg(pal, 0.18)),
-         color: .Some(ch_fg(pal, 0.34)),
-         hover_color: .Some(ch_fg(pal, 0.90)),
-+        opacity: 0.0,
-+        hover_opacity: .Some(1.0),
-+        inherit_hover: true,
-         radius: 4.0,
-         pad: ui.Insets.zero(),
-         font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center),
-@@ -565,7 +724,7 @@ priv fn bt_draw_tab_strip(
-         text_trim: .Cap,
-     })
-     let dot_st: ui.StyleId = v.style(ui.Style {
--        bg: .Some(ch_accent(0.95)),
-+        bg: .Some(ch_fg(pal, 0.35)),
-         radius: 3.0,
-     })
-     let max_chars: u64 = if std.f32.is_finite(m.win_w) && m.win_w > 0.0 {
-@@ -587,21 +746,29 @@ priv fn bt_draw_tab_strip(
-             let pill_st: ui.StyleId = if is_active { tab_active_st } else { tab_idle_st }
-             let pill_box: ui.Box = ui.Box {
-                 style: pill_st,
--                w: .Fill,
-+                w: .Hug,
-                 h: .Fixed { pt: CH_TAB_H_PT },
-                 max_w: CH_TAB_MAX_W_PT,
-                 gap: 6.0,
-                 align: .Center,
+     let separator_visible_style = v.style(ui.Style { bg: .Some(ch_line(pal, 0.18)) })
+     let separator_hidden_style = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+@@ -1179,6 +1412,8 @@ priv fn bt_draw_tab_strip(m: BtWinModel, pal: ChPalette, bar: BarMetrics, mut v:
              }
+             previous_highlighted = highlighted
+             let unread = m.ws.tabs[i].unread && !is_active
 +            let mood: Option<keep.Report> = bt_tab_report(m, m.ws.tabs[i])
 +            let mark: Option<ui.terminal.Srgb> = match mood { .Some(r) => ch_mood_color(pal, r.mood), .None => .None }
-             v.row_ix(i, pill_box) { mut v =>
+             let label = bt_tab_label(m, m.ws.tabs[i], i)
+             let chars = if known_width {
+                 let chrome_width: f32 = (if unread { 11.0 } else { 0.0 }) + (if highlighted { 42.0 } else { 26.0 })
+@@ -1193,13 +1428,17 @@ priv fn bt_draw_tab_strip(m: BtWinModel, pal: ChPalette, bar: BarMetrics, mut v:
+                 w: .Fill, h: .Fixed { pt: bar.pill_height }, max_w: CH_TAB_MAX_W_PT,
+             }) { mut v =>
                  v.on_click(BtMsg.SelectTab(i))
--                v.describe(0u8, raw_label)
--                if unread {
+-                v.describe(ch_selection(is_active), label)
 +                // A tab that can be dragged gets no click of its own: a press let go in place is one.
 +                v.on_drag(|e: ui.DragEvent| if e.kind != ui.DragKind.End { .None } else if std.f32.abs(e.dx) > 4.0 { .Some(BtMsg.DropTab { from: i, dx: e.dx, w: e.rect.w }) } else { .Some(BtMsg.SelectTab(i)) })
-+                v.describe(0u8, match mood { .Some(r) => "$raw_label, ${ch_mood_words(r)}", .None => raw_label.clone() })
-+                if mark is .Some(c) {
-+                    v.rect("tab_mood", ui.Box { style: v.style(ui.Style { bg: .Some(ui.terminal.srgb_to_ui(c, 1.0)), radius: 3.5 }), w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
-+                    v.decorative()
-+                } else if unread {
-                     v.rect("tab_dot", ui.Box { style: dot_st, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
-                     v.decorative()
-                 }
-                 let lbl_st: ui.StyleId = if is_active { lbl_active_st } else { lbl_idle_st }
--                v.text_box("tab_lbl", shown_label, .Fill, .Hug, lbl_st)
-+                v.text_box("tab_lbl", shown_label, .Hug, .Hug, lbl_st)
-+                v.decorative()
-                 let cls_st: ui.StyleId = if is_active { close_active_st } else { close_idle_st }
-                 v.button_box(
-                     "tab_close",
-@@ -636,17 +803,15 @@ priv fn bt_draw_split_node(
-     let h_sz: ui.Sizing = if depth == 0u64 { .Fill } else { .Fixed { pt: h_pt } }
++                v.describe(ch_selection(is_active), match mood { .Some(r) => "$label, ${ch_mood_words(r)}", .None => label.clone() })
+                 v.row("tab_row", ui.Box {
+                     w: .Fill, h: .Fill,
+                     pad: ui.Insets { left: 13.0, top: 0.0, right: if highlighted { 6.0 } else { 13.0 }, bottom: 0.0 },
+                     gap: 5.0, align: .Center,
+                 }) { mut v =>
+-                    if unread {
++                    if mark is .Some(c) {
++                        ch_dot(mut v, "tab_mood", 7.0, ui.terminal.srgb_to_ui(c, 1.0))
++                    } else if unread {
+                         ch_dot(mut v, "tab_dot", 6.0, ch_accent(pal, 1.0))
+                     }
+                     v.text_box("tab_lbl", ch_truncate_utf8(label, chars), .Fill, .Hug,
+@@ -1251,54 +1490,50 @@ priv fn bt_draw_split_node(
+     pal: ChPalette,
+     nodes: [LyNode],
+     node_idx: u64,
+-    fallback_key: str,
+     w_pt: f32,
+     h_pt: f32,
+     depth: u64,
+     mut v: ui.View<BtMsg>,
+ ) {
+-    let w_sz: ui.Sizing = if depth == 0u64 { .Fill } else { .Fixed { pt: w_pt } }
+-    let h_sz: ui.Sizing = if depth == 0u64 { .Fill } else { .Fixed { pt: h_pt } }
+     if depth > CH_MAX_SPLIT_DEPTH || node_idx >= nodes.len() {
+-        v.rect(fallback_key, ui.Box { style: missing_pane_style(mut v, m, pal), w: w_sz, h: h_sz })
+-        v.decorative()
+         return
+     }
+     let clip_st: ui.StyleId = v.style(ui.Style { clip_children: true })
++    let w_sz: ui.Sizing = if depth == 0u64 { .Fill } else { .Fixed { pt: w_pt } }
++    let h_sz: ui.Sizing = if depth == 0u64 { .Fill } else { .Fixed { pt: h_pt } }
      match nodes[node_idx] {
          LyNode.Leaf { pane } => {
--            v.col_ix(ly_pane_raw(pane), ui.Box { style: clip_st, w: w_sz, h: h_sz }) { mut v =>
--                if bt_find_pane_idx(m.panes.view_of(), pane) is .Some(pi) {
+-            let found = bt_find_pane_idx(m.panes.view_of(), pane)
+-            let leaf_style = if found is .None { missing_pane_style(mut v, m, pal) } else { clip_st }
+-            v.stack_ix(ly_pane_raw(pane), ui.Box { style: leaf_style, w: w_sz, h: h_sz }) { mut v =>
+-                if found is .Some(pi) {
 -                    ui.terminal.view_pane(m.panes[pi].state, mut v)
 -                }
+-                if depth > 0u64 && m.is_focused && pane == m.ws.tabs[m.ws.active].focused {
+-                    draw_focus_tick(mut v, pal)
+-                }
 +            let pane_st: ui.StyleId = v.style(ch_pane_style(pal, bt_pane_has_keys(m, pane), bt_pane_alpha(m)))
-+            v.col_ix(ly_pane_raw(pane), ui.Box { style: pane_st, w: w_sz, h: h_sz }) { mut v =>
++            v.stack_ix(ly_pane_raw(pane), ui.Box { style: pane_st, w: w_sz, h: h_sz }) { mut v =>
 +                bt_draw_pane(m, pal, pane, w_pt, h_pt, mut v)
++                if depth > 0u64 && m.is_focused && bt_pane_has_keys(m, pane) { draw_focus_tick(mut v, pal) }
              }
          }
          LyNode.Split { id, dir, ratio, first, second } => {
              let split_key: u64 = ly_split_raw(id).wrapping_add(CH_SPLIT_KEY_OFFSET)
--            let div_alpha: f32 = if pal.is_dark { 0.18 } else { 0.16 }
--            let div_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_fg(pal, div_alpha)) })
+             let div_st: ui.StyleId = v.style(ui.Style { bg: .Some(divider_color(pal)) })
 -            let div_px: f32 = if BT_DIVIDER_PT > 0.0 { BT_DIVIDER_PT } else { 0.0 }
-+            let div_st: ui.StyleId = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
 +            let div_px: f32 = if bt_gap(m.cfg) > 0.0 { bt_gap(m.cfg) } else { 0.0 }
              match dir {
                  SplitDir.Horizontal => {
                      let sp: LySpanSplit = ly_split_span(w_pt, ratio, div_px)
-@@ -680,13 +845,22 @@ priv fn bt_draw_workspace(
+                     v.row_ix(split_key, ui.Box { style: clip_st, w: w_sz, h: h_sz }) { mut v =>
+-                        bt_draw_split_node(m, pal, nodes, first, "missing_first", sp.first_len, h_pt, depth + 1u64, mut v)
+-                        v.rect("div", ui.Box { w: .Fixed { pt: sp.div_len }, h: .Fill, style: div_st })
+-                        v.decorative()
+-                        bt_draw_split_node(m, pal, nodes, second, "missing_second", sp.second_len, h_pt, depth + 1u64, mut v)
++                        bt_draw_split_node(m, pal, nodes, first, sp.first_len, h_pt, depth + 1u64, mut v)
++                        v.col("div", ui.Box { w: .Fixed { pt: sp.div_len }, h: .Fill, align: .Center }) { mut v =>
++                            v.rect("line", ui.Box { w: .Fixed { pt: std.f32.min(sp.div_len, BT_DIVIDER_PT) }, h: .Fill, style: div_st })
++                            v.decorative()
++                        }
++                        bt_draw_split_node(m, pal, nodes, second, sp.second_len, h_pt, depth + 1u64, mut v)
+                     }
+                 }
+                 SplitDir.Vertical => {
+                     let sp: LySpanSplit = ly_split_span(h_pt, ratio, div_px)
+                     v.col_ix(split_key, ui.Box { style: clip_st, w: w_sz, h: h_sz }) { mut v =>
+-                        bt_draw_split_node(m, pal, nodes, first, "missing_first", w_pt, sp.first_len, depth + 1u64, mut v)
+-                        v.rect("div", ui.Box { w: .Fill, h: .Fixed { pt: sp.div_len }, style: div_st })
+-                        v.decorative()
+-                        bt_draw_split_node(m, pal, nodes, second, "missing_second", w_pt, sp.second_len, depth + 1u64, mut v)
++                        bt_draw_split_node(m, pal, nodes, first, w_pt, sp.first_len, depth + 1u64, mut v)
++                        v.row("div", ui.Box { w: .Fill, h: .Fixed { pt: sp.div_len }, align: .Center }) { mut v =>
++                            v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: std.f32.min(sp.div_len, BT_DIVIDER_PT) }, style: div_st })
++                            v.decorative()
++                        }
++                        bt_draw_split_node(m, pal, nodes, second, w_pt, sp.second_len, depth + 1u64, mut v)
+                     }
+                 }
+             }
+@@ -1315,33 +1550,53 @@ priv fn bt_draw_workspace(
+ ) {
+     let active: u64 = m.ws.active
      if m.ws.tabs.len() == 0u64 || active >= m.ws.tabs.len() {
-         return
-     }
+-        v.rect("bt_ws_ground", ui.Box { h: .Fill, style: missing_pane_style(mut v, m, pal) })
+-        v.decorative()
++        return
++    }
 +    if m.ws.front is .Some(p) {
 +        v.stack("bt_front_stack", ui.Box.fill()) { mut v =>
 +            v.col("behind", ui.Box.fill()) { mut v =>
@@ -645,227 +605,214 @@ index ea4e3b7..13a3c70 100644
 +            }
 +            bt_draw_front(m, pal, avail_w, avail_h, p, mut v)
 +        }
-+        return
-+    }
+         return
+     }
      if m.ws.tabs[active].zoomed is .Some(zp) {
          if ly_find_pane_in_tab(m.ws.tabs[active], zp) is .Some(_) {
              v.stack("bt_zoom_stack", ui.Box.fill()) { mut v =>
--                v.col_ix(ly_pane_raw(zp), ui.Box.fill()) { mut v =>
--                    if bt_find_pane_idx(m.panes.view_of(), zp) is .Some(pi) {
+-                let found = bt_find_pane_idx(m.panes.view_of(), zp)
+-                let pane_style = if found is .None { missing_pane_style(mut v, m, pal) } else { ui.StyleId.none() }
+-                v.col_ix(ly_pane_raw(zp), ui.Box { h: .Fill, style: pane_style }) { mut v =>
+-                    if found is .Some(pi) {
 -                        ui.terminal.view_pane(m.panes[pi].state, mut v)
 -                    }
 +                let pane_st: ui.StyleId = v.style(ch_pane_style(pal, bt_pane_has_keys(m, zp), bt_pane_alpha(m)))
 +                v.col_ix(ly_pane_raw(zp), ui.Box.fill().with_style(pane_st)) { mut v =>
 +                    bt_draw_pane(m, pal, zp, avail_w, avail_h, mut v)
                  }
-                 let wrap_st: ui.StyleId = v.style(ui.Style {
-                     pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 10.0 },
-@@ -700,10 +874,10 @@ priv fn bt_draw_workspace(
-                 }
-                 v.col("bt_zoom_wrap", wrap_box) { mut v =>
+-                v.col("bt_zoom_wrap", ui.Box {
+-                    h: .Fill, align: .End, justify: .End,
+-                    pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 12.0 },
+-                }) { mut v =>
++                let wrap_st: ui.StyleId = v.style(ui.Style {
++                    pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 10.0 },
++                })
++                let wrap_box: ui.Box = ui.Box {
++                    style: wrap_st,
++                    w: .Fill,
++                    h: .Fill,
++                    align: .End,
++                    justify: .End,
++                }
++                v.col("bt_zoom_wrap", wrap_box) { mut v =>
                      v.decorative()
--                    let pill_bg: ui.Color = ui.Color.over_srgb(ch_bg(pal, 0.90), ch_accent(1.0), 0.18)
+-                    let pill = convex_pill_style(pal, ch_bg(pal, 0.96))
+-                    v.row("bt_zoom_pill", ui.Box {
+-                        w: .Hug, h: .Fixed { pt: 24.0 }, gap: 5.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0),
+-                        style: v.style(ui.Style { overlay: true, blocks_input: false, ..pill }),
+-                    }) { mut v =>
 +                    let pill_bg: ui.Color = ui.Color.over_srgb(ch_bg(pal, 0.90), ch_accent(pal, 1.0), 0.18)
-                     let pill_st: ui.StyleId = v.style(ui.Style {
-                         bg: .Some(pill_bg),
--                        border: .Some(ch_accent(0.50)),
++                    let pill_st: ui.StyleId = v.style(ui.Style {
++                        bg: .Some(pill_bg),
 +                        border: .Some(ch_accent(pal, 0.50)),
-                         border_w: 1.0,
-                         radius: 6.0,
-                         pad: ui.Insets.xy(7.0, 3.0),
-@@ -711,7 +885,7 @@ priv fn bt_draw_workspace(
-                     v.row("bt_zoom_pill", ui.Box { style: pill_st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
++                        border_w: 1.0,
++                        radius: 6.0,
++                        pad: ui.Insets.xy(7.0, 3.0),
++                    })
++                    v.row("bt_zoom_pill", ui.Box { style: pill_st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
                          v.decorative()
-                         let txt_st: ui.StyleId = v.style(ui.Style {
--                            color: .Some(ch_accent(0.96)),
+-                        ch_symbol(mut v, "arrow.up.left.and.arrow.down.right", 12.0, 10.0, ch_quiet(pal))
+-                        v.text("lbl", "Zoomed", ch_text_style(mut v, ch_quiet(pal), 11.0, ui.FACE_MEDIUM))
++                        let txt_st: ui.StyleId = v.style(ui.Style {
 +                            color: .Some(ch_accent(pal, 0.96)),
-                             font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD),
-                             text_trim: .Cap,
-                         })
-@@ -733,9 +907,9 @@ priv fn ch_draw_toast_pill(
-     is_error: bool,
-     message: str,
- ) {
--    let border_col: ui.Color = if is_error { ch_accent(0.58) } else { ch_fg(pal, 0.16) }
-+    let border_col: ui.Color = if is_error { ch_accent(pal, 0.58) } else { ch_fg(pal, 0.16) }
-     let bg_col: ui.Color = if is_error {
--        ui.Color.with_alpha(ui.Color.over_srgb(ch_surface(pal, 0.05, 1.0), ch_accent(1.0), 0.14), 0.94)
-+        ui.Color.with_alpha(ui.Color.over_srgb(ch_surface(pal, 0.05, 1.0), ch_accent(pal, 1.0), 0.14), 0.94)
-     } else {
-         ch_surface(pal, 0.05, if pal.is_dark { 0.90 } else { 0.95 })
-     }
-@@ -763,7 +937,7 @@ priv fn ch_draw_toast_pill(
-     v.row(key, pill_box) { mut v =>
-         v.decorative()
-         if is_error {
--            let dot_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_accent(0.95)), radius: 3.5 })
-+            let dot_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_accent(pal, 0.95)), radius: 3.5 })
-             v.rect("dot", ui.Box { style: dot_st, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
-             v.decorative()
++                            font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD),
++                            text_trim: .Cap,
++                        })
++                        v.text("lbl", "ZOOM", txt_st)
+                     }
+                 }
+             }
+@@ -1349,7 +1604,7 @@ priv fn bt_draw_workspace(
          }
-@@ -776,7 +950,7 @@ priv fn ch_draw_toast_pill(
+     }
+     let nodes: [LyNode] = m.ws.tabs[active].nodes.view_of()
+-    bt_draw_split_node(m, pal, nodes, m.ws.tabs[active].root, "missing_root", avail_w, avail_h, 0u64, mut v)
++    bt_draw_split_node(m, pal, nodes, m.ws.tabs[active].root, avail_w, avail_h, 0u64, mut v)
  }
- 
+
+ priv fn ch_toast_tone(message: str) -> ChTone {
+@@ -1411,12 +1666,16 @@ priv fn ch_draw_toast_pill(
+
  priv fn bt_draw_toasts(m: BtWinModel, pal: ChPalette, bar_h: f32, mut v: ui.View<BtMsg>) {
--    if m.toast.len() == 0u64 && m.config_error.len() == 0u64 {
-+    if m.toast.len() == 0u64 && m.config_error.len() == 0u64 && m.keys_note.is_empty() && m.cards.is_empty() {
-         return
-     }
-     let wrap_st: ui.StyleId = v.style(ui.Style {
-@@ -792,6 +966,10 @@ priv fn bt_draw_toasts(m: BtWinModel, pal: ChPalette, bar_h: f32, mut v: ui.View
-     }
-     v.col("bt_toast_wrap", wrap_box) { mut v =>
-         v.decorative()
+     let show_error = !m.config_error.is_empty() && !(m.overlay is BtOverlay.Settings { .. })
+-    if m.toast.is_empty() && !show_error { return }
++    if m.toast.is_empty() && !show_error && m.keys_note.is_empty() && m.cards.is_empty() { return }
+     let width = ch_clamp_dim(m.win_w, 380.0)
+     v.col("bt_toast_wrap", ui.Box {
+         h: .Fill, align: .End, gap: 8.0,
+         pad: ui.Insets { left: 8.0, top: bar_h + 8.0, right: 8.0, bottom: 0.0 },
+     }) { mut v =>
 +        if !m.keys_note.is_empty() {
 +            ch_draw_keys_note(mut v, pal, m.keys_note)
 +        }
 +        bt_draw_cards(m, pal, mut v)
-         if m.config_error.len() > 0u64 {
-             ch_draw_toast_pill(mut v, "cfg_err", pal, true, m.config_error)
+         if show_error {
+             ch_draw_toast_pill(mut v, "cfg_err", pal, .Error, m.config_error, width)
          }
-@@ -921,13 +1099,13 @@ priv fn bt_draw_palette(
-                 }
-                 v.row("search", search_box) { mut v =>
-                     let glyph_st: ui.StyleId = v.style(ui.Style {
--                        color: .Some(ch_accent(0.95)),
-+                        color: .Some(ch_accent(pal, 0.95)),
-                         font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD),
-                         text_trim: .Cap,
-                     })
-                     v.text("glyph", ">", glyph_st)
-                     let caret_st: ui.StyleId = v.style(ui.Style {
--                        bg: .Some(ch_accent(0.95)),
-+                        bg: .Some(ch_accent(pal, 0.95)),
-                         radius: 1.0,
-                     })
-                     let qwrap_st: ui.StyleId = v.style(ui.Style { clip_children: true })
-@@ -941,7 +1119,7 @@ priv fn bt_draw_palette(
-                                 font: ui.Font.sized(14.0, ui.FACE_REGULAR),
-                                 text_trim: .Cap,
-                             })
--                            v.text("ph", "Type a command or theme...", ph_st)
-+                            v.text("ph", "Go to a tab, or do something", ph_st)
-                         } else {
-                             let q_st: ui.StyleId = v.style(ui.Style {
-                                 color: .Some(ch_fg(pal, 0.96)),
-@@ -964,8 +1142,8 @@ priv fn bt_draw_palette(
-                     pad: ui.Insets.all(6.0),
-                 }
-                 let row_sel_st: ui.StyleId = v.style(ui.Style {
--                    bg: .Some(ch_accent(0.18)),
--                    border: .Some(ch_accent(0.45)),
-+                    bg: .Some(ch_accent(pal, 0.18)),
-+                    border: .Some(ch_accent(pal, 0.45)),
-                     border_w: 1.0,
-                     radius: 8.0,
-                     pad: ui.Insets.xy(10.0, 0.0),
-@@ -1002,8 +1180,8 @@ priv fn bt_draw_palette(
-                     text_trim: .Cap,
-                 })
-                 let k_sel_st: ui.StyleId = v.style(ui.Style {
--                    bg: .Some(ch_accent(0.24)),
--                    border: .Some(ch_accent(0.40)),
-+                    bg: .Some(ch_accent(pal, 0.24)),
-+                    border: .Some(ch_accent(pal, 0.40)),
-                     border_w: 1.0,
-                     radius: 5.0,
-                     pad: ui.Insets { left: 6.0, top: 2.0, right: 6.0, bottom: 2.0 },
-@@ -1030,7 +1208,7 @@ priv fn bt_draw_palette(
-                             text_trim: .Cap,
-                         })
-                         v.row("empty", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center }) { mut v =>
--                            v.text("lbl", "No matching commands", empty_st)
-+                            v.text("lbl", if query.starts_with(BT_NAMING) { "Enter gives the tab this name; without one it names itself" } else { "No matching commands" }, empty_st)
-                         }
-                     } else {
-                         let i: u64 = win_start
-@@ -1167,9 +1345,9 @@ priv fn ch_settings_toggle(
-         ch_row_labels(mut v, pal, label, sub)
-         let track_st: ui.StyleId = if on {
-             v.style(ui.Style {
--                bg: .Some(ch_accent(0.94)),
--                hover_bg: .Some(ch_accent(1.0)),
--                border: .Some(ch_accent(1.0)),
-+                bg: .Some(ch_accent(pal, 0.94)),
-+                hover_bg: .Some(ch_accent(pal, 1.0)),
-+                border: .Some(ch_accent(pal, 1.0)),
-                 border_w: 1.0,
-                 radius: 11.0,
-                 pad: ui.Insets.all(2.0),
-@@ -1302,9 +1480,9 @@ priv fn ch_settings_cycle(
- priv fn ch_chip_style(mut v: ui.View<BtMsg>, pal: ChPalette, selected: bool) -> ui.StyleId {
-     if selected {
-         v.style(ui.Style {
--            bg: .Some(ch_accent(0.16)),
--            hover_bg: .Some(ch_accent(0.22)),
--            border: .Some(ch_accent(0.70)),
-+            bg: .Some(ch_accent(pal, 0.16)),
-+            hover_bg: .Some(ch_accent(pal, 0.22)),
-+            border: .Some(ch_accent(pal, 0.70)),
-             border_w: 1.0,
-             radius: 8.0,
-             pad: ui.Insets.xy(10.0, 0.0),
-@@ -1334,9 +1512,9 @@ priv fn ch_chip_style(mut v: ui.View<BtMsg>, pal: ChPalette, selected: bool) ->
- priv fn bt_settings_appearance(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
-     ch_section_label(mut v, "sec_theme", pal, "THEME")
-     let card_sel_st: ui.StyleId = v.style(ui.Style {
--        bg: .Some(ch_accent(0.12)),
--        hover_bg: .Some(ch_accent(0.16)),
--        border: .Some(ch_accent(0.85)),
-+        bg: .Some(ch_accent(pal, 0.12)),
-+        hover_bg: .Some(ch_accent(pal, 0.16)),
-+        border: .Some(ch_accent(pal, 0.85)),
-         border_w: 1.5,
-         radius: 9.0,
-         pad: ui.Insets.all(7.0),
-@@ -1791,13 +1969,13 @@ priv fn ch_draw_settings_status_pill(m: BtWinModel, pal: ChPalette, mut v: ui.Vi
-     let has_warn: bool = !has_err && m.config_warn_count > 0u64
-     let is_default: bool = !has_err && !has_warn && m.config_is_default
-     let tone: ui.terminal.Srgb = if has_err {
--        CH_ACCENT
-+        pal.accent
-     } else if has_warn {
--        CH_AMBER
-+        pal.warn
-     } else if is_default {
-         pal.fg
-     } else {
--        CH_GREEN
-+        pal.good
+@@ -1494,7 +1753,27 @@ priv fn ch_command_symbol(action: BtAction) -> str {
+         .OpenFind => "magnifyingglass",
+         .ClearScrollback => "trash",
+         .FontIncrease | .FontDecrease | .FontReset => "textformat.size",
+-        .Unbound | .OpenPalette | .SendText(_) => "command",
++        .ToggleWeb => "globe",
++        .ToggleDesk | .ToggleSidebar | .ToggleTabOrientation => "sidebar.right",
++        .ShowFiles => "folder",
++        .ShowChanges => "doc.text",
++        .BringBack | .ReopenClosed | .PreviousTab => "arrow.uturn.backward",
++        .NextWaiting | .AnswerWaiting => "bell",
++        .RenameTab | .RenameSession => "pencil",
++        .MovePaneLeft | .FocusPrev => "arrow.left",
++        .MovePaneRight | .FocusNext => "arrow.right",
++        .MovePaneUp | .ScrollPageUp | .ScrollTop => "arrow.up",
++        .MovePaneDown | .ScrollPageDown | .ScrollBottom => "arrow.down",
++        .BreakPane | .MoveTabToWindow => "macwindow.badge.plus",
++        .NewSession | .SwitchSession(_) | .OpenScrollback => "terminal",
++        .LockSession => "lock",
++        .GoFound(_) => "magnifyingglass",
++        .RecordShortcut | .TypeTogether => "keyboard",
++        .CopyCommand | .CopyOutput => "doc.on.doc",
++        .FoldOutput => "chevron.up",
++        .PasteSelection => "doc.on.clipboard",
++        .SizeThird | .SizeHalf | .SizeTwoThirds => "rectangle.split.2x1",
++        .Unbound | .OpenPalette | .SendText(_) | .Do(_) => "command",
      }
-     let label: str = if has_err {
-         "Error"
-@@ -1893,9 +2071,9 @@ priv fn bt_draw_settings(
-                     v.text("ver", std.text.concat("v", VERSION_TRIPLE), ver_st)
-                     v.spacer("brand_gap", .Fixed { pt: 1.0 }, .Fixed { pt: 12.0 })
-                     let nav_sel_st: ui.StyleId = v.style(ui.Style {
--                        bg: .Some(ch_accent(0.18)),
--                        hover_bg: .Some(ch_accent(0.22)),
--                        border: .Some(ch_accent(0.38)),
-+                        bg: .Some(ch_accent(pal, 0.18)),
-+                        hover_bg: .Some(ch_accent(pal, 0.22)),
-+                        border: .Some(ch_accent(pal, 0.38)),
-                         border_w: 1.0,
-                         radius: 7.0,
-                         pad: ui.Insets.xy(10.0, 0.0),
-@@ -2135,10 +2313,10 @@ priv fn bt_draw_confirm(
-                     text_trim: .Cap,
-                 })
-                 let accept_st: ui.StyleId = v.style(ui.Style {
--                    bg: .Some(ch_accent(0.92)),
--                    hover_bg: .Some(ch_accent(1.0)),
-+                    bg: .Some(ch_accent(pal, 0.92)),
-+                    hover_bg: .Some(ch_accent(pal, 1.0)),
-                     pressed_bg: .Some(ui.Color.srgb(198u8, 44u8, 54u8, 1.0)),
--                    border: .Some(ch_accent(1.0)),
-+                    border: .Some(ch_accent(pal, 1.0)),
-                     border_w: 1.0,
-                     radius: 7.0,
-                     pad: ui.Insets.xy(14.0, 0.0),
-@@ -2173,25 +2351,45 @@ priv fn bt_draw_window(m: BtWinModel, mut v: ui.View<BtMsg>) {
+ }
+
+@@ -1725,7 +2004,7 @@ priv fn ch_palette_footer(mut v: ui.View<BtMsg>, pal: ChPalette, count: str, act
+
+ priv fn palette_empty_label(query: str) -> str {
+     let clean = ui.tokens.fit(ch_sanitize_title_bounded(query, 512u64), 32u64, .Right)
+-    if clean.is_empty() { "No matching commands" } else { "No matches for “${clean}”" }
++    if clean.is_empty() { if query.starts_with(BT_NAMING) { "Enter gives the tab this name; without one it names itself" } else { "No matching commands" } } else { "No matches for “${clean}”" }
+ }
+
+ priv fn bt_draw_palette(
+@@ -1853,7 +2132,7 @@ priv fn ch_settings_toggle(
+     pal: ChPalette,
+     label: str,
+     on: bool,
+-    msg: BtMsg,
++    move msg: BtMsg,
+ ) {
+     v.stack(key, ui.Box { h: .Fixed { pt: 44.0 } }) { mut v =>
+         let owner = v.scope_id().child("action")
+@@ -1864,7 +2143,7 @@ priv fn ch_settings_toggle(
+             text_trim: .Cap,
+             pad: ui.Insets { left: SETTINGS_ROW_PADDING_PT, top: 0.0, right: 70.0, bottom: 0.0 },
+         })
+-        v.button_box("action", label, .Fill, .Fill, action, msg)
++        v.button_box("action", label, .Fill, .Fill, action, move msg)
+         v.describe_switch(on)
+         v.row("rail", ui.Box {
+             h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(SETTINGS_ROW_PADDING_PT, 0.0),
+@@ -1904,8 +2183,8 @@ priv fn ch_settings_stepper(
+     pal: ChPalette,
+     label: str,
+     value: str,
+-    down: BtMsg,
+-    up: BtMsg,
++    move down: BtMsg,
++    move up: BtMsg,
+     sub: str = "",
+ ) {
+     let pill = convex_pill_style(pal, ch_panel(pal))
+@@ -1925,10 +2204,10 @@ priv fn ch_settings_stepper(
+             w: .Fixed { pt: 124.0 }, h: .Fixed { pt: 28.0 }, align: .Center,
+             pad: ui.Insets.all(TRACK_PADDING_PT), style: v.style(concave_track_style(pal, sheet_well(pal))),
+         }) { mut v =>
+-            v.button_box("down", "−", .Fixed { pt: 22.0 }, .Fixed { pt: 22.0 }, button, down)
++            v.button_box("down", "−", .Fixed { pt: 22.0 }, .Fixed { pt: 22.0 }, button, move down)
+             v.describe(0u8, "Decrease ${label}")
+             v.text_box("value", value, .Fill, .Hug, readout)
+-            v.button_box("up", "+", .Fixed { pt: 22.0 }, .Fixed { pt: 22.0 }, button, up)
++            v.button_box("up", "+", .Fixed { pt: 22.0 }, .Fixed { pt: 22.0 }, button, move up)
+             v.describe(0u8, "Increase ${label}")
+         }
+     }
+@@ -1990,7 +2269,7 @@ priv fn ch_settings_cycle(
+     label: str,
+     current: str,
+     next: str,
+-    msg: BtMsg,
++    move msg: BtMsg,
+     sub: str = "",
+ ) {
+     v.row(key, ch_row_box(sub)) { mut v =>
+@@ -2005,7 +2284,7 @@ priv fn ch_settings_cycle(
+                 h: .Fill, align: .Center, justify: .Center, gap: 5.0,
+                 style: ch_segment_style(mut v, pal, .Idle),
+             }) { mut v =>
+-                v.on_click(msg)
++                v.on_click(move msg)
+                 v.describe(0u8, "${label}: ${current}. Change to ${next}")
+                 ch_symbol(mut v, "arrow.right", 12.0, 10.0, ch_quiet(pal))
+                 v.text("value", next, ch_text_style(mut v, ch_quiet(pal), 12.0, ui.FACE_MEDIUM))
+@@ -2402,7 +2681,7 @@ priv fn ch_config_action(
+     pal: ChPalette,
+     label: str,
+     symbol: str,
+-    msg: BtMsg,
++    move msg: BtMsg,
+     compact: bool,
+ ) {
+     v.row(label, ui.Box {
+@@ -2410,7 +2689,7 @@ priv fn ch_config_action(
+         gap: 9.0, justify: if compact { .Center } else { .Start },
+         style: v.style(nav_row_style(pal, .Idle)),
+     }) { mut v =>
+-        v.on_click(msg)
++        v.on_click(move msg)
+         v.describe(0u8, label)
+         ch_symbol(mut v, symbol, 20.0, 13.0, ch_quiet(pal), true, .Some(ch_ink(pal)))
+         if !compact {
+@@ -2715,40 +2994,70 @@ priv fn bt_draw_window(m: BtWinModel, mut v: ui.View<BtMsg>) {
+         fg: m.theme.fg,
          is_dark: m.is_dark,
          focused: m.is_focused,
-     }
+-        translucent: bt_effective_bg_alpha(m.cfg) < 1.0,
+-    }
++        translucent: bt_pane_alpha(m) < 1.0,
++    }
 +    let sheets: str = bt_css_of(m.cfg)
 +    pal.look = bt_css_look(sheets)
 +    let vars: Vec<(str, str)> = bt_css_vars(sheets)
@@ -878,14 +825,15 @@ index ea4e3b7..13a3c70 100644
      let bar_h: f32 = bt_chrome_bar_height(m)
 -    let avail_w: f32 = if std.f32.is_finite(m.win_w) && m.win_w > 0.0 { m.win_w } else { 0.0 }
 -    let avail_h: f32 = if std.f32.is_finite(m.win_h) && m.win_h > bar_h { m.win_h - bar_h } else { 0.0 }
--    let root_alpha: f32 = bt_effective_bg_alpha(m.cfg)
+-    // Translucent regions paint their own ground. Filling the root too would double its opacity.
+-    let root_background: Option<ui.Color> = if pal.translucent { .None } else { .Some(ch_bg(pal, 1.0)) }
+-    v.stack("bt_root", ui.Box { style: v.style(ui.Style { bg: root_background, clip_children: true }), w: .Fill, h: .Fill }) { mut v =>
 +    let root_alpha: f32 = bt_pane_alpha(m)
-     let root_st: ui.StyleId = v.style(ui.Style {
--        bg: .Some(ch_bg(pal, root_alpha)),
++    let root_st: ui.StyleId = v.style(ui.Style {
 +        bg: .Some(ch_ground(pal, root_alpha)),
-         clip_children: true,
-     })
-     v.stack("bt_root", ui.Box { style: root_st, w: .Fill, h: .Fill }) { mut v =>
++        clip_children: true,
++    })
++    v.stack("bt_root", ui.Box { style: root_st, w: .Fill, h: .Fill }) { mut v =>
 +        if !m.backdrop.is_none() && m.backdrop_w > 0.0 && m.backdrop_h > 0.0 {
 +            // Large enough to cover the window, at the picture's own shape.
 +            let scale: f32 = std.num.max(m.win_w / m.backdrop_w, m.win_h / m.backdrop_h)
@@ -907,16 +855,27 @@ index ea4e3b7..13a3c70 100644
 +            v.row("bt_body", ui.Box.fill().with_style(body_st)) { mut v =>
 +            v.stack("bt_ws_stack", ui.Box { w: .Fixed { pt: ws.w }, h: .Fill }) { mut v =>
 +                bt_draw_workspace(m, pal, ws.w, ws.h, mut v)
+                 if bar_h <= 0.0 && m.ws.tabs.len() == 1 {
+                     if tab_progress(m, m.ws.tabs[0]) is .Some(prog) {
+-                        draw_progress_bar(mut v, "bt_top_prog", progress_track(pal), progress_color(pal, prog.state), prog, avail_w)
++                        draw_progress_bar(mut v, "bt_top_prog", progress_track(pal), progress_color(pal, prog.state), prog, ws.w)
+                     }
+                 }
                  if m.bell_flash {
+-                    // Red light falls in from the edges and leaves the text underneath readable.
                      let bell_st: ui.StyleId = v.style(ui.Style {
--                        bg: .Some(ch_accent(0.08)),
--                        border: .Some(ch_accent(0.45)),
+-                        glass: .Surface,
+-                        bg: .Some(ui.Color.clear()),
+-                        border: .Some(ch_accent(pal, 0.35)),
+-                        glass_rim: .Some(ui.GlassRim {
+-                            width: 1.0, glow_spread: 30.0, glow: 0.16, prism: 0.0, sheen: 0.0, corner: 0.0, wash: 0.0,
+-                        }),
 +                        bg: .Some(ch_accent(pal, 0.08)),
 +                        border: .Some(ch_accent(pal, 0.45)),
-                         border_w: 2.0,
++                        border_w: 2.0,
                      })
                      v.col("bt_bell_flash", ui.Box { style: bell_st, w: .Fill, h: .Fill }) { mut v =>
-@@ -2199,6 +2397,17 @@ priv fn bt_draw_window(m: BtWinModel, mut v: ui.View<BtMsg>) {
+                         v.decorative()
                      }
                  }
              }
@@ -934,91 +893,224 @@ index ea4e3b7..13a3c70 100644
          }
          bt_draw_toasts(m, pal, bar_h, mut v)
          match m.overlay {
+diff --git a/chrome_tests.blood b/chrome_tests.blood
+index 918b2c370..7d0a04d13 100644
+--- a/chrome_tests.blood
++++ b/chrome_tests.blood
+@@ -4,6 +4,7 @@ namespace bterm
+ priv fn cht_model() -> BtWinModel {
+     let (ws, _) = ly_workspace_new()
+     BtWinModel {
++        desk: desk.State.inside(),
+         win_id: 1, is_quick: false, is_focused: true,
+         win_w: 860.0, win_h: 556.0, top_inset: 0.0,
+         ws: move ws, panes: Vec.new<BtPaneEntry>(), cfg: cfg_default(),
+@@ -203,8 +204,8 @@ test "chrome messages reach the host in order and preserve the caller's command
+     let next = bt_on_msg(mut m, .NewTab, move cmds)
+     let returned = bt_on_msg(mut m, .PalettePick(8), move next)
+     assert m.pending_msgs.len() == 2
+-    assert m.pending_msgs[0] == BtMsg.NewTab
+-    assert m.pending_msgs[1] == BtMsg.PalettePick(8)
++    assert m.pending_msgs[0] is .NewTab
++    assert m.pending_msgs[1] is .PalettePick(idx) && idx == 8
+     assert returned.len() == 1
+     assert returned.pop() is .Some(.Quit)
+ }
+@@ -565,8 +566,8 @@ test "OSC 9;4 progress and OSC 22 pointer shape helpers and tab progress renderi
+         scene.input_with(mut m, .Down { x: t1_x, y: t1_y }, bt_draw_window, bt_on_msg)
+         scene.input_with(mut m, .Up { x: t1_x, y: t1_y }, bt_draw_window, bt_on_msg)
+         assert m.pending_msgs.len() == 2
+-        assert m.pending_msgs[0] == .CloseTab(0)
+-        assert m.pending_msgs[1] == .SelectTab(1)
++        assert m.pending_msgs[0] is .CloseTab(idx) && idx == 0
++        assert m.pending_msgs[1] is .SelectTab(idx) && idx == 1
+     }
+
+     // Single-tab progress renders a 2 pt strip both without and with an integrated titlebar.
+@@ -713,8 +714,8 @@ test "tab strip overflow windows around the active tab with chevron buttons and
+     scene.input_with(mut m, .Down { x: next_x, y: next_y }, bt_draw_window, bt_on_msg)
+     scene.input_with(mut m, .Up { x: next_x, y: next_y }, bt_draw_window, bt_on_msg)
+     assert m.pending_msgs.len() == 2
+-    assert m.pending_msgs[0] == .SelectTab(1)
+-    assert m.pending_msgs[1] == .SelectTab(6)
++    assert m.pending_msgs[0] is .SelectTab(idx) && idx == 1
++    assert m.pending_msgs[1] is .SelectTab(idx) && idx == 6
+
+     assert ly_select_tab(mut m.ws, 0)
+     scene.invalidate()
+@@ -776,7 +777,7 @@ test "command palette button shows once in a wide bar and hides below the compac
+         scene.input_with(mut m, .Down { x, y }, bt_draw_window, bt_on_msg)
+         scene.input_with(mut m, .Up { x, y }, bt_draw_window, bt_on_msg)
+         assert m.pending_msgs.len() == 1
+-        assert m.pending_msgs[0] == .OpenPalette
++        assert m.pending_msgs[0] is .OpenPalette
+     }
+ }
+
+diff --git a/cli_cmds.blood b/cli_cmds.blood
+index 440d44325..f07909c29 100644
+--- a/cli_cmds.blood
++++ b/cli_cmds.blood
+@@ -191,54 +191,12 @@ priv fn cli_lookup_action_idx(target: BtAction) -> Option<u64> {
+     }
+ }
+
+-/// Returns the canonical Ghostty-compatible action name for `action` from `BT_CLI_ACTIONS`,
+-/// matching every `BtAction` variant exhaustively. Returns `.None` for `SelectTab` indices
+-/// `>= 9` (not accepted by `km_parse_action`) or any unmapped entry.
++/// Only fixed names can round-trip through configuration. Text actions
++/// share a template, while session and search indices belong to the open window.
+ priv fn bt_action_name(action: BtAction) -> Option<str> {
+     let canonical: BtAction = match action {
+-        .Unbound => BtAction.Unbound,
+-        .NewTab => BtAction.NewTab,
+-        .CloseTab => BtAction.CloseTab,
+-        .ClosePane => BtAction.ClosePane,
+-        .CloseWindow => BtAction.CloseWindow,
+-        .QuitApp => BtAction.QuitApp,
+-        .NextTab => BtAction.NextTab,
+-        .PrevTab => BtAction.PrevTab,
+-        .SelectTab(idx) => {
+-            if idx >= 9u64 {
+-                return .None
+-            }
+-            BtAction.SelectTab(idx)
+-        },
+-        .MoveTabLeft => BtAction.MoveTabLeft,
+-        .MoveTabRight => BtAction.MoveTabRight,
+-        .SplitRight => BtAction.SplitRight,
+-        .SplitDown => BtAction.SplitDown,
+-        .FocusLeft => BtAction.FocusLeft,
+-        .FocusRight => BtAction.FocusRight,
+-        .FocusUp => BtAction.FocusUp,
+-        .FocusDown => BtAction.FocusDown,
+-        .EqualizeSplits => BtAction.EqualizeSplits,
+-        .ToggleZoom => BtAction.ToggleZoom,
+-        .ResizeLeft => BtAction.ResizeLeft,
+-        .ResizeRight => BtAction.ResizeRight,
+-        .ResizeUp => BtAction.ResizeUp,
+-        .ResizeDown => BtAction.ResizeDown,
+-        .NewWindow => BtAction.NewWindow,
+-        .ToggleQuickTerminal => BtAction.ToggleQuickTerminal,
+-        .OpenSettings => BtAction.OpenSettings,
+-        .OpenPalette => BtAction.OpenPalette,
+-        .OpenFind => BtAction.OpenFind,
+-        .Copy => BtAction.Copy,
+-        .Paste => BtAction.Paste,
+-        .FontIncrease => BtAction.FontIncrease,
+-        .FontDecrease => BtAction.FontDecrease,
+-        .FontReset => BtAction.FontReset,
+-        .ReloadConfig => BtAction.ReloadConfig,
+-        .JumpPrevPrompt => BtAction.JumpPrevPrompt,
+-        .JumpNextPrompt => BtAction.JumpNextPrompt,
+-        .ClearScrollback => BtAction.ClearScrollback,
+         .SendText(_) => BtAction.SendText(0u64),
++        _ => action,
+     }
+     match cli_lookup_action_idx(canonical) {
+         .Some(i) => .Some(BT_CLI_ACTIONS[i].1.clone()),
+diff --git a/cli_cmds_tests.blood b/cli_cmds_tests.blood
+index 85d539ba3..a4a9ff9e0 100644
+--- a/cli_cmds_tests.blood
++++ b/cli_cmds_tests.blood
+@@ -352,7 +352,9 @@ test "bt_fmt_cli_show_config diffs defaults, lists all fields, clamps, and forma
+
+     let full: str = bt_fmt_cli_show_config(cfg_default(), true, defs)
+     let full_lines: Vec<str> = std.text.lines(full)
+-    assert full_lines.len() == 21u64
++    assert full_lines.len() == 62u64
++    assert full.contains("keep_lines = 3000\n")
++    assert full.contains("pane_gap = 8.0\n")
+     assert full.contains("theme = \"Blood Dark\"\n")
+     assert full.contains("font_family = \"\"\n")
+     assert full.contains("font_size = 13.0\n")
 diff --git a/config.blood b/config.blood
-index 6e8b578..8616aac 100644
+index 75ce86b68..2ba8d63b7 100644
 --- a/config.blood
 +++ b/config.blood
-@@ -41,9 +41,79 @@ priv struct BtConfig {
-     unfocused_split_opacity: f32 = 0.85,
-     option_as_alt: vt.OptionAsAlt = .None,
-     scrollback_lines: u64 = 10000u64,
-+    keep_lines: u64 = 3000u64,
+@@ -34,10 +34,80 @@ priv struct BtConfig {
+     priv glass: bool = false,
+     priv unfocused_split_opacity: f32 = 0.85,
+     priv option_as_alt: vt.OptionAsAlt = .None,
+-    priv scrollback_lines: u64 = 10000,
++    priv scrollback_lines: u64 = 10000u64,
++    priv keep_lines: u64 = 3000u64,
 +    /// A command that prints more lines than this is folded when it ends; 0 never.
-+    fold_output: u64 = 0u64,
++    priv fold_output: u64 = 0u64,
 +    /// What `du`, `ls -l`, `git status`, `git log --oneline` and `docker ps`
 +    /// print is drawn as a table or with badges. `lenses_disabled` names the
 +    /// ones turned off.
-+    command_lenses: bool = true,
-+    bring_waiting: bool = true,
-+    lenses_disabled: str = "",
-     shell_integration: bool = true,
-     confirm_close: bool = true,
-     copy_on_select: bool = false,
++    priv command_lenses: bool = true,
++    priv bring_waiting: bool = true,
++    priv lenses_disabled: str = "",
+     priv shell_integration: bool = true,
+     priv confirm_close: bool = true,
+     priv copy_on_select: bool = false,
 +    /// New tabs and splits start in the home folder, not the pane's.
-+    new_tabs_in_home: bool = false,
++    priv new_tabs_in_home: bool = false,
 +    /// Another terminal's shortcuts: `tmux`, `kitty`, `cmux` or `ghostty`.
-+    key_preset: str = "",
++    priv key_preset: str = "",
 +    /// Where the tabs are: `side`, or along the top.
-+    tabs: str = "",
-+    side_hidden: bool = false,
++    priv tabs: str = "",
++    priv side_hidden: bool = false,
 +    /// The side list is a strip until the pointer rests on it.
-+    side_auto_hide: bool = false,
++    priv side_auto_hide: bool = false,
 +    /// Side tabs are numbered through every session.
-+    side_numbers: bool = false,
++    priv side_numbers: bool = false,
 +    /// A URL pasted alone is quoted for the shell.
-+    quote_urls: bool = false,
++    priv quote_urls: bool = false,
 +    /// The changes view fetches now and then and moves the default branch up.
-+    auto_fetch: bool = false,
++    priv auto_fetch: bool = false,
 +    /// Lines under the side list: any of "dir branch clock load usage".
-+    widgets: str = "",
++    priv widgets: str = "",
 +    /// The shell new panes run; empty is the person's own (`$SHELL`).
-+    shell: str = "",
++    priv shell: str = "",
 +    /// Lines a turn of the wheel counts for, 1 to 10 times.
-+    scroll_speed: u64 = 1u64,
++    priv scroll_speed: u64 = 1u64,
 +    /// What a click on a file path does: "reveal" shows it in the file manager, "open" shows it in a pane, "editor" opens $EDITOR there.
-+    file_links: str = "open",
++    priv file_links: str = "open",
 +    /// What opens a link: a plain "click", or only "cmd" and a click.
-+    link_click: str = "click",
++    priv link_click: str = "click",
 +    /// Where a clicked web link opens: "system" browser or a browser "pane".
-+    web_links: str = "system",
-+    pane_headers: bool = false,
-+    widget_bar: bool = false,
-+    secure_keyboard_entry: bool = false,
++    priv web_links: str = "system",
++    priv pane_headers: bool = false,
++    priv widget_bar: bool = false,
++    priv secure_keyboard_entry: bool = false,
 +    /// A key that brings the app forward from anywhere (macOS).
-+    show_hotkey: str = "",
-+    menu_bar: bool = false,
++    priv show_hotkey: str = "",
++    priv menu_bar: bool = false,
 +    /// A picture or a folder of pictures behind the panes, how much of it shows
 +    /// through them, and the seconds each picture of a folder stays.
-+    background_image: str = "",
-+    voice_transcribe: str = "",
-+    voice_record: str = "",
-+    background_image_opacity: f32 = 0.2,
-+    background_slideshow: f32 = 15.0,
++    priv background_image: str = "",
++    priv voice_transcribe: str = "",
++    priv voice_record: str = "",
++    priv background_image_opacity: f32 = 0.2,
++    priv background_slideshow: f32 = 15.0,
 +    /// The layout last chosen, and the points between panes.
-+    interface_layout: str = "tiles",
-+    pane_gap: f32 = 8.0,
++    priv interface_layout: str = "tiles",
++    priv pane_gap: f32 = 8.0,
 +    /// Ask the remote every hour whether there is something newer; off unless said.
-+    update_check: bool = false,
-+    command_blocks: bool = false,
-+    tmux_status: bool = true,
-+    glimpse: bool = true,
-+    native_prompt: bool = false,
-+    prompt_style: str = "lean",
-+    prompt_segments: str = "dir,git,duration,status",
++    priv update_check: bool = false,
++    priv command_blocks: bool = false,
++    priv tmux_status: bool = true,
++    priv glimpse: bool = true,
++    priv native_prompt: bool = false,
++    priv prompt_style: str = "lean",
++    priv prompt_segments: str = "dir,git,duration,status",
 +    /// A link whose address is not on screen: "open" it, "ask" for a second click, or "ignore" it.
-+    hidden_links: str = "open",
++    priv hidden_links: str = "open",
 +    /// Side tabs say what an agent reports doing.
-+    agent_activity: bool = true,
++    priv agent_activity: bool = true,
 +    /// `block`, `bar` or `underline`; empty leaves it to programs.
-+    cursor_style: str = "",
++    priv cursor_style: str = "",
 +    /// The file of a theme of one's own, read beside the settings; not written.
-+    theme_colors: str = "",
++    priv theme_colors: str = "",
 +    /// The sheets of installed plugins.
-+    plugin_css: str = "",
-     clipboard_write: BtClipboardPolicy = .Allow,
-     bell_visual: bool = true,
-     bell_haptic: bool = true,
-@@ -274,12 +344,123 @@ priv fn cfg_apply_toml_entry(mut cfg: BtConfig, mut warnings: Vec<str>, key: str
++    priv plugin_css: str = "",
+     priv clipboard_write: BtClipboardPolicy = .Allow,
+     priv bell_visual: bool = true,
+     priv bell_haptic: bool = true,
+@@ -235,12 +305,123 @@ priv fn cfg_apply_toml_entry(mut cfg: BtConfig, mut warnings: Vec<str>, key: str
              },
              _ => warnings.push("invalid value for scrollback_lines: expected integer"),
          },
@@ -1142,7 +1234,7 @@ index 6e8b578..8616aac 100644
          "copy_on_select" => if cfg_parse_toml_bool(val, key, mut warnings) is .Some(v) {
              cfg.copy_on_select = v
          },
-@@ -299,6 +480,10 @@ priv fn cfg_apply_toml_entry(mut cfg: BtConfig, mut warnings: Vec<str>, key: str
+@@ -260,6 +441,10 @@ priv fn cfg_apply_toml_entry(mut cfg: BtConfig, mut warnings: Vec<str>, key: str
          "cursor_blink" => if cfg_parse_toml_bool(val, key, mut warnings) is .Some(v) {
              cfg.cursor_blink = v
          },
@@ -1153,67 +1245,154 @@ index 6e8b578..8616aac 100644
          "quick_terminal_hotkey" => match val {
              .Str(v) => cfg.quick_terminal_hotkey = v.clone(),
              _ => warnings.push("invalid value for quick_terminal_hotkey: expected string"),
-@@ -788,17 +973,58 @@ priv fn cfg_render_toml(cfg: BtConfig) -> str {
-     cfg_push_kv_f32(mut out, "unfocused_split_opacity", cfg.unfocused_split_opacity)
-     cfg_push_kv_str(mut out, "option_as_alt", cfg_option_as_alt_str(cfg.option_as_alt))
-     let sb_lines: u64 = if cfg.scrollback_lines > CFG_MAX_SCROLLBACK_LINES { CFG_MAX_SCROLLBACK_LINES } else { cfg.scrollback_lines }
-+    out.push_str("keep_lines = ${cfg.keep_lines}\n")
-+    out.push_str("fold_output = ${cfg.fold_output}\n")
-+    cfg_push_kv_bool(mut out, "command_lenses", cfg.command_lenses)
-+    cfg_push_kv_bool(mut out, "bring_waiting", cfg.bring_waiting)
-+    cfg_push_kv_str(mut out, "lenses_disabled", cfg.lenses_disabled)
-     out.push_str("scrollback_lines = ")
-     out.push_u64(sb_lines)
-     out.push_byte('\n')
-     cfg_push_kv_bool(mut out, "shell_integration", cfg.shell_integration)
-     cfg_push_kv_bool(mut out, "confirm_close", cfg.confirm_close)
-     cfg_push_kv_bool(mut out, "copy_on_select", cfg.copy_on_select)
-+    cfg_push_kv_bool(mut out, "new_tabs_in_home", cfg.new_tabs_in_home)
-+    cfg_push_kv_str(mut out, "key_preset", cfg.key_preset)
-+    cfg_push_kv_str(mut out, "tabs", cfg.tabs)
-+    cfg_push_kv_bool(mut out, "side_hidden", cfg.side_hidden)
-+    cfg_push_kv_bool(mut out, "side_auto_hide", cfg.side_auto_hide)
-+    cfg_push_kv_bool(mut out, "side_numbers", cfg.side_numbers)
-+    cfg_push_kv_bool(mut out, "quote_urls", cfg.quote_urls)
-+    cfg_push_kv_bool(mut out, "auto_fetch", cfg.auto_fetch)
-+    cfg_push_kv_str(mut out, "shell", cfg.shell)
-+    cfg_push_kv_str(mut out, "widgets", cfg.widgets)
-+    out.push_str("scroll_speed = ${cfg.scroll_speed}\n")
-+    cfg_push_kv_str(mut out, "file_links", cfg.file_links)
-+    cfg_push_kv_str(mut out, "link_click", cfg.link_click)
-+    cfg_push_kv_bool(mut out, "command_blocks", cfg.command_blocks)
-+    cfg_push_kv_bool(mut out, "tmux_status", cfg.tmux_status)
-+    cfg_push_kv_bool(mut out, "glimpse", cfg.glimpse)
-+    cfg_push_kv_bool(mut out, "native_prompt", cfg.native_prompt)
-+    cfg_push_kv_str(mut out, "prompt_style", cfg.prompt_style)
-+    cfg_push_kv_str(mut out, "prompt_segments", cfg.prompt_segments)
-+    cfg_push_kv_bool(mut out, "pane_headers", cfg.pane_headers)
-+    cfg_push_kv_bool(mut out, "widget_bar", cfg.widget_bar)
-+    cfg_push_kv_bool(mut out, "secure_keyboard_entry", cfg.secure_keyboard_entry)
-+    cfg_push_kv_bool(mut out, "menu_bar", cfg.menu_bar)
-+    cfg_push_kv_str(mut out, "background_image", cfg.background_image)
-+    cfg_push_kv_str(mut out, "voice_transcribe", cfg.voice_transcribe)
-+    cfg_push_kv_str(mut out, "voice_record", cfg.voice_record)
-+    cfg_push_kv_f32(mut out, "background_image_opacity", cfg.background_image_opacity)
-+    cfg_push_kv_f32(mut out, "background_slideshow", cfg.background_slideshow)
-+    cfg_push_kv_str(mut out, "interface_layout", cfg.interface_layout)
-+    cfg_push_kv_f32(mut out, "pane_gap", cfg.pane_gap)
-+    cfg_push_kv_bool(mut out, "update_check", cfg.update_check)
-+    cfg_push_kv_str(mut out, "web_links", cfg.web_links)
-+    cfg_push_kv_str(mut out, "hidden_links", cfg.hidden_links)
-+    cfg_push_kv_bool(mut out, "agent_activity", cfg.agent_activity)
-+    cfg_push_kv_str(mut out, "cursor_style", cfg.cursor_style)
-     cfg_push_kv_str(mut out, "clipboard_write", cfg_clipboard_policy_str(cfg.clipboard_write))
-     cfg_push_kv_bool(mut out, "bell_visual", cfg.bell_visual)
-     cfg_push_kv_bool(mut out, "bell_haptic", cfg.bell_haptic)
-     cfg_push_kv_bool(mut out, "cursor_blink", cfg.cursor_blink)
-     cfg_push_kv_str(mut out, "quick_terminal_hotkey", cfg.quick_terminal_hotkey)
-+    cfg_push_kv_str(mut out, "show_hotkey", cfg.show_hotkey)
-     if cfg.keys.len() > 0u64 {
-         out.push_str("\n[keys]\n")
-         let key_len: u64 = cfg.keys.len()
+@@ -866,6 +1051,7 @@ priv fn cfg_render_toml_filtered(cfg: BtConfig, include_defaults: bool, defaults
+         cursor_blink,
+         quick_terminal_hotkey,
+         keys,
++        ..
+     } = cfg
+     let BtConfig {
+         theme: d_theme,
+@@ -890,6 +1076,7 @@ priv fn cfg_render_toml_filtered(cfg: BtConfig, include_defaults: bool, defaults
+         cursor_blink: d_cursor_blink,
+         quick_terminal_hotkey: d_quick_terminal_hotkey,
+         keys: d_keys,
++        ..
+     } = defaults
+     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(if include_defaults { 512u64 } else { 128u64 })
+     if include_defaults || theme != d_theme {
+@@ -960,6 +1147,129 @@ priv fn cfg_render_toml_filtered(cfg: BtConfig, include_defaults: bool, defaults
+     if include_defaults || quick_terminal_hotkey != d_quick_terminal_hotkey {
+         cfg_push_kv_str(mut out, "quick_terminal_hotkey", quick_terminal_hotkey)
+     }
++    if include_defaults || cfg.keep_lines != defaults.keep_lines {
++        cfg_push_kv_u64(mut out, "keep_lines", cfg.keep_lines)
++    }
++    if include_defaults || cfg.fold_output != defaults.fold_output {
++        cfg_push_kv_u64(mut out, "fold_output", cfg.fold_output)
++    }
++    if include_defaults || cfg.command_lenses != defaults.command_lenses {
++        cfg_push_kv_bool(mut out, "command_lenses", cfg.command_lenses)
++    }
++    if include_defaults || cfg.bring_waiting != defaults.bring_waiting {
++        cfg_push_kv_bool(mut out, "bring_waiting", cfg.bring_waiting)
++    }
++    if include_defaults || cfg.lenses_disabled != defaults.lenses_disabled {
++        cfg_push_kv_str(mut out, "lenses_disabled", cfg.lenses_disabled)
++    }
++    if include_defaults || cfg.new_tabs_in_home != defaults.new_tabs_in_home {
++        cfg_push_kv_bool(mut out, "new_tabs_in_home", cfg.new_tabs_in_home)
++    }
++    if include_defaults || cfg.key_preset != defaults.key_preset {
++        cfg_push_kv_str(mut out, "key_preset", cfg.key_preset)
++    }
++    if include_defaults || cfg.tabs != defaults.tabs {
++        cfg_push_kv_str(mut out, "tabs", cfg.tabs)
++    }
++    if include_defaults || cfg.side_hidden != defaults.side_hidden {
++        cfg_push_kv_bool(mut out, "side_hidden", cfg.side_hidden)
++    }
++    if include_defaults || cfg.side_auto_hide != defaults.side_auto_hide {
++        cfg_push_kv_bool(mut out, "side_auto_hide", cfg.side_auto_hide)
++    }
++    if include_defaults || cfg.side_numbers != defaults.side_numbers {
++        cfg_push_kv_bool(mut out, "side_numbers", cfg.side_numbers)
++    }
++    if include_defaults || cfg.quote_urls != defaults.quote_urls {
++        cfg_push_kv_bool(mut out, "quote_urls", cfg.quote_urls)
++    }
++    if include_defaults || cfg.auto_fetch != defaults.auto_fetch {
++        cfg_push_kv_bool(mut out, "auto_fetch", cfg.auto_fetch)
++    }
++    if include_defaults || cfg.widgets != defaults.widgets {
++        cfg_push_kv_str(mut out, "widgets", cfg.widgets)
++    }
++    if include_defaults || cfg.shell != defaults.shell {
++        cfg_push_kv_str(mut out, "shell", cfg.shell)
++    }
++    if include_defaults || cfg.scroll_speed != defaults.scroll_speed {
++        cfg_push_kv_u64(mut out, "scroll_speed", cfg.scroll_speed)
++    }
++    if include_defaults || cfg.file_links != defaults.file_links {
++        cfg_push_kv_str(mut out, "file_links", cfg.file_links)
++    }
++    if include_defaults || cfg.link_click != defaults.link_click {
++        cfg_push_kv_str(mut out, "link_click", cfg.link_click)
++    }
++    if include_defaults || cfg.web_links != defaults.web_links {
++        cfg_push_kv_str(mut out, "web_links", cfg.web_links)
++    }
++    if include_defaults || cfg.pane_headers != defaults.pane_headers {
++        cfg_push_kv_bool(mut out, "pane_headers", cfg.pane_headers)
++    }
++    if include_defaults || cfg.widget_bar != defaults.widget_bar {
++        cfg_push_kv_bool(mut out, "widget_bar", cfg.widget_bar)
++    }
++    if include_defaults || cfg.secure_keyboard_entry != defaults.secure_keyboard_entry {
++        cfg_push_kv_bool(mut out, "secure_keyboard_entry", cfg.secure_keyboard_entry)
++    }
++    if include_defaults || cfg.show_hotkey != defaults.show_hotkey {
++        cfg_push_kv_str(mut out, "show_hotkey", cfg.show_hotkey)
++    }
++    if include_defaults || cfg.menu_bar != defaults.menu_bar {
++        cfg_push_kv_bool(mut out, "menu_bar", cfg.menu_bar)
++    }
++    if include_defaults || cfg.background_image != defaults.background_image {
++        cfg_push_kv_str(mut out, "background_image", cfg.background_image)
++    }
++    if include_defaults || cfg.voice_transcribe != defaults.voice_transcribe {
++        cfg_push_kv_str(mut out, "voice_transcribe", cfg.voice_transcribe)
++    }
++    if include_defaults || cfg.voice_record != defaults.voice_record {
++        cfg_push_kv_str(mut out, "voice_record", cfg.voice_record)
++    }
++    if include_defaults || !cfg_f32_eq(cfg.background_image_opacity, defaults.background_image_opacity) {
++        cfg_push_kv_f32(mut out, "background_image_opacity", cfg.background_image_opacity)
++    }
++    if include_defaults || !cfg_f32_eq(cfg.background_slideshow, defaults.background_slideshow) {
++        cfg_push_kv_f32(mut out, "background_slideshow", cfg.background_slideshow)
++    }
++    if include_defaults || cfg.interface_layout != defaults.interface_layout {
++        cfg_push_kv_str(mut out, "interface_layout", cfg.interface_layout)
++    }
++    if include_defaults || !cfg_f32_eq(cfg.pane_gap, defaults.pane_gap) {
++        cfg_push_kv_f32(mut out, "pane_gap", cfg.pane_gap)
++    }
++    if include_defaults || cfg.update_check != defaults.update_check {
++        cfg_push_kv_bool(mut out, "update_check", cfg.update_check)
++    }
++    if include_defaults || cfg.command_blocks != defaults.command_blocks {
++        cfg_push_kv_bool(mut out, "command_blocks", cfg.command_blocks)
++    }
++    if include_defaults || cfg.tmux_status != defaults.tmux_status {
++        cfg_push_kv_bool(mut out, "tmux_status", cfg.tmux_status)
++    }
++    if include_defaults || cfg.glimpse != defaults.glimpse {
++        cfg_push_kv_bool(mut out, "glimpse", cfg.glimpse)
++    }
++    if include_defaults || cfg.native_prompt != defaults.native_prompt {
++        cfg_push_kv_bool(mut out, "native_prompt", cfg.native_prompt)
++    }
++    if include_defaults || cfg.prompt_style != defaults.prompt_style {
++        cfg_push_kv_str(mut out, "prompt_style", cfg.prompt_style)
++    }
++    if include_defaults || cfg.prompt_segments != defaults.prompt_segments {
++        cfg_push_kv_str(mut out, "prompt_segments", cfg.prompt_segments)
++    }
++    if include_defaults || cfg.hidden_links != defaults.hidden_links {
++        cfg_push_kv_str(mut out, "hidden_links", cfg.hidden_links)
++    }
++    if include_defaults || cfg.agent_activity != defaults.agent_activity {
++        cfg_push_kv_bool(mut out, "agent_activity", cfg.agent_activity)
++    }
++    if include_defaults || cfg.cursor_style != defaults.cursor_style {
++        cfg_push_kv_str(mut out, "cursor_style", cfg.cursor_style)
++    }
+     if include_defaults {
+         if keys.len() > 0u64 {
+             cfg_push_keys_table(mut out, keys.view_of())
 diff --git a/config_io.blood b/config_io.blood
-index 8122146..6342e47 100644
+index 81221468c..6342e4794 100644
 --- a/config_io.blood
 +++ b/config_io.blood
 @@ -179,6 +179,11 @@ priv fn cfg_clone(cfg: BtConfig) -> BtConfig {
@@ -1273,8 +1452,21 @@ index 8122146..6342e47 100644
          quick_terminal_hotkey: cfg.quick_terminal_hotkey.clone(),
          keys,
      }
+diff --git a/config_tests.blood b/config_tests.blood
+index 4f9476de3..a14f5c000 100644
+--- a/config_tests.blood
++++ b/config_tests.blood
+@@ -335,7 +335,6 @@ test "cfg_import_ghostty splits keybind chords ending in equals without breaking
+     assert loaded.config.keys[6] == BtKeybind { chord: "super++", action: "increase_font_size" }
+
+     let keymap = km_build(.MacOs, loaded.config.keys.view_of())
+-    assert km_match_event(keymap, kmt_key_ev(KMT_MOD_CTRL_OTHER_SUPER, '='), .MacOs) == .Some(.SendText(0))
+-    assert keymap.send_texts[0] == "="
++    assert km_match_event(keymap, kmt_key_ev(KMT_MOD_CTRL_OTHER_SUPER, '='), .MacOs) is .Some(.SendText(idx)) && keymap.send_texts[idx] == "="
+     assert km_match_event(keymap, kmt_key_ev(KMT_MOD_PRIMARY | KMT_MOD_CTRL_OTHER_SUPER, '='), .MacOs) == .Some(.EqualizeSplits)
+ }
 diff --git a/keymap.blood b/keymap.blood
-index ce879a1..65161b5 100644
+index 60eac4b7f..9675d7950 100644
 --- a/keymap.blood
 +++ b/keymap.blood
 @@ -31,6 +31,48 @@ priv enum BtAction {
@@ -1332,70 +1524,79 @@ index ce879a1..65161b5 100644
      send_texts: Vec<str>,
 +    sequences: Vec<BtSequence> = [],
  }
- 
+
  /// One searchable entry displayed in the command palette (command or built-in theme selector).
-@@ -160,6 +203,7 @@ priv fn km_parse_key_name(lower: str) -> Option<i32> {
- /// Both `plus` and a standalone trailing `+` normalize to `'+'` (`43`) without injecting `shift`.
+@@ -108,7 +151,7 @@ priv fn km_has_ascii_prefix_ci(s: str, prefix: str) -> bool {
+
+ /// Single source of truth for canonical Ghostty-compatible action names, shared across
+ /// `km_parse_action`, `bt_action_name`, and `bt_fmt_cli_actions`.
+-priv const BT_CLI_ACTIONS: [(BtAction, str); 46] = [
++priv const BT_CLI_ACTIONS: [(BtAction, str); 83] = [
+     (BtAction.Unbound, "unbind"),
+     (BtAction.NewTab, "new_tab"),
+     (BtAction.CloseTab, "close_tab"),
+@@ -154,6 +197,43 @@ priv const BT_CLI_ACTIONS: [(BtAction, str); 46] = [
+     (BtAction.JumpPrevPrompt, "jump_to_prompt:-1"),
+     (BtAction.JumpNextPrompt, "jump_to_prompt:1"),
+     (BtAction.ClearScrollback, "clear_screen"),
++    (BtAction.ToggleDesk, "toggle_desk"),
++    (BtAction.ToggleWeb, "toggle_browser"),
++    (BtAction.ShowFiles, "show_files"),
++    (BtAction.ShowChanges, "show_changes"),
++    (BtAction.BringBack, "bring_back"),
++    (BtAction.NextWaiting, "next_waiting"),
++    (BtAction.RenameTab, "rename_tab"),
++    (BtAction.TypeTogether, "type_together"),
++    (BtAction.ReopenClosed, "reopen_closed"),
++    (BtAction.PreviousTab, "previous_used_tab"),
++    (BtAction.MovePaneLeft, "move_pane:left"),
++    (BtAction.MovePaneRight, "move_pane:right"),
++    (BtAction.MovePaneUp, "move_pane:up"),
++    (BtAction.MovePaneDown, "move_pane:down"),
++    (BtAction.BreakPane, "move_pane_to_new_tab"),
++    (BtAction.MoveTabToWindow, "move_tab_to_new_window"),
++    (BtAction.NewSession, "new_session"),
++    (BtAction.RenameSession, "rename_session"),
++    (BtAction.LockSession, "lock_session"),
++    (BtAction.AnswerWaiting, "answer_waiting"),
++    (BtAction.FocusNext, "goto_split:next"),
++    (BtAction.FocusPrev, "goto_split:previous"),
++    (BtAction.RecordShortcut, "record_shortcut"),
++    (BtAction.ToggleTabOrientation, "toggle_tab_orientation"),
++    (BtAction.ToggleSidebar, "toggle_sidebar"),
++    (BtAction.CopyCommand, "copy_command"),
++    (BtAction.CopyOutput, "copy_output"),
++    (BtAction.FoldOutput, "fold_output"),
++    (BtAction.PasteSelection, "paste_from_selection"),
++    (BtAction.ScrollPageUp, "scroll_page_up"),
++    (BtAction.ScrollPageDown, "scroll_page_down"),
++    (BtAction.ScrollTop, "scroll_to_top"),
++    (BtAction.ScrollBottom, "scroll_to_bottom"),
++    (BtAction.OpenScrollback, "write_scrollback_file"),
++    (BtAction.SizeThird, "size_pane:third"),
++    (BtAction.SizeHalf, "size_pane:half"),
++    (BtAction.SizeTwoThirds, "size_pane:two_thirds"),
+     (BtAction.SendText(0u64), "text:..."),
+ ]
+
+@@ -256,6 +336,7 @@ priv fn km_parse_key_name(lower: str) -> Option<i32> {
+ /// Both `plus` and a standalone trailing `+` normalize to `'+'` (`43`) without injecting `shift`, or fold to `'='` (`61`) when `shift` is present.
  priv fn km_parse_chord(raw: str, platform: ui.terminal.HostPlatform) -> Option<BtChord> {
      let trimmed: str = raw.trim()
 +    if bt_tap_key(trimmed) is .Some(key) { return .Some(BtChord { key, ctrl: false, alt: false, shift: false, super_key: false }) }
      let body: str = if km_has_ascii_prefix_ci(trimmed, "global:") {
          trimmed[7u64..trimmed.len()].trim()
      } else {
-@@ -271,6 +315,26 @@ priv fn km_parse_action(raw: str, mut send_texts: Vec<str>) -> Option<BtAction>
-         "resize_split:up" => .Some(BtAction.ResizeUp),
-         "resize_split:down" => .Some(BtAction.ResizeDown),
-         "new_window" => .Some(BtAction.NewWindow),
-+        "toggle_desk" => .Some(BtAction.ToggleDesk),
-+        "toggle_browser" => .Some(BtAction.ToggleWeb),
-+        "show_files" => .Some(BtAction.ShowFiles),
-+        "show_changes" => .Some(BtAction.ShowChanges),
-+        "bring_back" => .Some(BtAction.BringBack),
-+        "next_waiting" => .Some(BtAction.NextWaiting),
-+        "rename_tab" => .Some(BtAction.RenameTab),
-+        "type_together" => .Some(BtAction.TypeTogether),
-+        "reopen_closed" => .Some(BtAction.ReopenClosed),
-+        "previous_used_tab" => .Some(BtAction.PreviousTab),
-+        "move_pane:left" => .Some(BtAction.MovePaneLeft),
-+        "move_pane:right" => .Some(BtAction.MovePaneRight),
-+        "move_pane:up" => .Some(BtAction.MovePaneUp),
-+        "move_pane:down" => .Some(BtAction.MovePaneDown),
-+        "move_pane_to_new_tab" => .Some(BtAction.BreakPane),
-+        "move_tab_to_new_window" => .Some(BtAction.MoveTabToWindow),
-+        "new_session" => .Some(BtAction.NewSession),
-+        "rename_session" => .Some(BtAction.RenameSession),
-+        "lock_session" => .Some(BtAction.LockSession),
-+        "answer_waiting" => .Some(BtAction.AnswerWaiting),
-         "toggle_quick_terminal" => .Some(BtAction.ToggleQuickTerminal),
-         "open_config" | "open_settings" => .Some(BtAction.OpenSettings),
-         "toggle_command_palette" => .Some(BtAction.OpenPalette),
-@@ -284,7 +348,24 @@ priv fn km_parse_action(raw: str, mut send_texts: Vec<str>) -> Option<BtAction>
-         "jump_to_prompt:-1" => .Some(BtAction.JumpPrevPrompt),
-         "jump_to_prompt:1" | "jump_to_prompt:+1" => .Some(BtAction.JumpNextPrompt),
-         "clear_screen" => .Some(BtAction.ClearScrollback),
+@@ -351,7 +432,7 @@ priv fn km_parse_action(raw: str, mut send_texts: Vec<str>) -> Option<BtAction>
+         "move_tab:+1" => .Some(BtAction.MoveTabRight),
+         "open_settings" => .Some(BtAction.OpenSettings),
+         "jump_to_prompt:+1" => .Some(BtAction.JumpNextPrompt),
 -        _ => .None,
-+        "goto_split:next" => .Some(BtAction.FocusNext),
-+        "goto_split:previous" => .Some(BtAction.FocusPrev),
-+        "record_shortcut" => .Some(BtAction.RecordShortcut),
-+        "toggle_tab_orientation" => .Some(BtAction.ToggleTabOrientation),
-+        "toggle_sidebar" => .Some(BtAction.ToggleSidebar),
-+        "copy_command" => .Some(BtAction.CopyCommand),
-+        "copy_output" => .Some(BtAction.CopyOutput),
-+        "fold_output" => .Some(BtAction.FoldOutput),
-+        "paste_from_selection" => .Some(BtAction.PasteSelection),
-+        "scroll_page_up" => .Some(BtAction.ScrollPageUp),
-+        "scroll_page_down" => .Some(BtAction.ScrollPageDown),
-+        "scroll_to_top" => .Some(BtAction.ScrollTop),
-+        "scroll_to_bottom" => .Some(BtAction.ScrollBottom),
-+        "write_scrollback_file" => .Some(BtAction.OpenScrollback),
-+        "size_pane:third" => .Some(BtAction.SizeThird),
-+        "size_pane:half" => .Some(BtAction.SizeHalf),
-+        "size_pane:two_thirds" => .Some(BtAction.SizeTwoThirds),
 +        _ => bt_do_named(lower),
      }
  }
- 
-@@ -348,6 +429,18 @@ priv fn km_default(platform: ui.terminal.HostPlatform) -> BtKeymap {
+
+@@ -419,6 +500,18 @@ priv fn km_default(platform: ui.terminal.HostPlatform) -> BtKeymap {
              km_set_default(mut bindings, "Cmd+Ctrl+Up", platform, .ResizeUp)
              km_set_default(mut bindings, "Cmd+Ctrl+Down", platform, .ResizeDown)
              km_set_default(mut bindings, "Cmd+N", platform, .NewWindow)
@@ -1406,15 +1607,15 @@ index ce879a1..65161b5 100644
 +            km_set_default(mut bindings, "Cmd+Shift+T", platform, .BringBack)
 +            km_set_default(mut bindings, "Cmd+Shift+A", platform, .NextWaiting)
 +            km_set_default(mut bindings, "Cmd+Opt+Shift+T", platform, .ReopenClosed)
-+            km_set_default(mut bindings, "Cmd+Opt+Shift+Left", platform, .MovePaneLeft)
-+            km_set_default(mut bindings, "Cmd+Opt+Shift+Right", platform, .MovePaneRight)
-+            km_set_default(mut bindings, "Cmd+Opt+Shift+Up", platform, .MovePaneUp)
-+            km_set_default(mut bindings, "Cmd+Opt+Shift+Down", platform, .MovePaneDown)
++            km_set_default(mut bindings, "Cmd+Ctrl+Shift+Left", platform, .MovePaneLeft)
++            km_set_default(mut bindings, "Cmd+Ctrl+Shift+Right", platform, .MovePaneRight)
++            km_set_default(mut bindings, "Cmd+Ctrl+Shift+Up", platform, .MovePaneUp)
++            km_set_default(mut bindings, "Cmd+Ctrl+Shift+Down", platform, .MovePaneDown)
 +            km_set_default(mut bindings, "Cmd+Shift+N", platform, .NewSession)
              km_set_default(mut bindings, "Cmd+,", platform, .OpenSettings)
              km_set_default(mut bindings, "Cmd+Shift+P", platform, .OpenPalette)
              km_set_default(mut bindings, "Cmd+F", platform, .OpenFind)
-@@ -362,6 +455,16 @@ priv fn km_default(platform: ui.terminal.HostPlatform) -> BtKeymap {
+@@ -433,6 +526,16 @@ priv fn km_default(platform: ui.terminal.HostPlatform) -> BtKeymap {
              km_set_default(mut bindings, "Cmd+Up", platform, .JumpPrevPrompt)
              km_set_default(mut bindings, "Cmd+Down", platform, .JumpNextPrompt)
              km_set_default(mut bindings, "Cmd+K", platform, .ClearScrollback)
@@ -1431,15 +1632,15 @@ index ce879a1..65161b5 100644
          },
          .Other => {
              km_set_default(mut bindings, "Ctrl+Shift+T", platform, .NewTab)
-@@ -386,6 +489,7 @@ priv fn km_default(platform: ui.terminal.HostPlatform) -> BtKeymap {
-             km_set_default(mut bindings, "Ctrl+Shift+Down", platform, .FocusDown)
+@@ -461,6 +564,7 @@ priv fn km_default(platform: ui.terminal.HostPlatform) -> BtKeymap {
+             km_set_default(mut bindings, "Ctrl+Alt+=", platform, .EqualizeSplits)
              km_set_default(mut bindings, "Ctrl+Shift+Z", platform, .ToggleZoom)
              km_set_default(mut bindings, "Ctrl+Shift+N", platform, .NewWindow)
 +            km_set_default(mut bindings, "Ctrl+Shift+D", platform, .ToggleDesk)
              km_set_default(mut bindings, "Ctrl+,", platform, .OpenSettings)
              km_set_default(mut bindings, "Ctrl+Shift+P", platform, .OpenPalette)
              km_set_default(mut bindings, "Ctrl+Shift+F", platform, .OpenFind)
-@@ -409,11 +513,29 @@ priv fn km_default(platform: ui.terminal.HostPlatform) -> BtKeymap {
+@@ -485,11 +589,29 @@ priv fn km_default(platform: ui.terminal.HostPlatform) -> BtKeymap {
  /// `BtAction.Unbound` entry so the chord suppresses fallback shortcut dispatch.
  priv fn km_build(platform: ui.terminal.HostPlatform, overrides: [BtKeybind]) -> BtKeymap {
      let km: BtKeymap = km_default(platform)
@@ -1470,15 +1671,15 @@ index ce879a1..65161b5 100644
              let parsed_action: Option<BtAction> = km_parse_action(overrides[i].action, mut km.send_texts)
              if parsed_action is .Some(action) {
                  km_remove_chord(mut km.bindings, chord)
-@@ -434,7 +556,6 @@ priv fn km_build(platform: ui.terminal.HostPlatform, overrides: [BtKeybind]) ->
+@@ -510,7 +632,6 @@ priv fn km_build(platform: ui.terminal.HostPlatform, overrides: [BtKeybind]) ->
          }
          i += 1u64
      }
 -    km
  }
- 
- /// Normalizes a `HostEvent.a` key code into the `BtChord.key` space used for matching.
-@@ -510,6 +631,46 @@ priv fn km_action_allows_repeat(action: BtAction) -> bool {
+
+ /// Maps a US-layout shifted printable key code to its unshifted counterpart.
+@@ -608,6 +729,46 @@ priv fn km_action_allows_repeat(action: BtAction) -> bool {
          | .ToggleZoom
          | .NewWindow
          | .ToggleQuickTerminal
@@ -1525,87 +1726,88 @@ index ce879a1..65161b5 100644
          | .OpenSettings
          | .OpenPalette
          | .OpenFind
-@@ -719,6 +880,23 @@ priv fn km_palette_entries(platform: ui.terminal.HostPlatform) -> Vec<BtPaletteE
-     km_push_palette_cmd(mut out, is_mac, "Paste", "Edit", .Paste, "⌘V", "Ctrl+Shift+V")
-     km_push_palette_cmd(mut out, is_mac, "Find", "Edit", .OpenFind, "⌘F", "Ctrl+Shift+F")
-     km_push_palette_cmd(mut out, is_mac, "Clear Scrollback", "Edit", .ClearScrollback, "⌘K", "Ctrl+Shift+K")
-+    km_push_palette_cmd(mut out, is_mac, "Copy Command", "Edit", .CopyCommand, "", "")
-+    km_push_palette_cmd(mut out, is_mac, "Copy Command Output", "Edit", .CopyOutput, "", "")
-+    km_push_palette_cmd(mut out, is_mac, "Fold or Unfold Long Output", "Edit", .FoldOutput, "", "")
-+    km_push_palette_cmd(mut out, is_mac, "Paste Selection", "Edit", .PasteSelection, "", "")
-+    km_push_palette_cmd(mut out, is_mac, "Open Scrollback in Editor", "Edit", .OpenScrollback, "", "")
-+    km_push_palette_cmd(mut out, is_mac, "Scroll Page Up", "Navigation", .ScrollPageUp, "⌘⇞", "")
-+    km_push_palette_cmd(mut out, is_mac, "Scroll Page Down", "Navigation", .ScrollPageDown, "⌘⇟", "")
-+    km_push_palette_cmd(mut out, is_mac, "Scroll to Top", "Navigation", .ScrollTop, "⌘↖", "")
-+    km_push_palette_cmd(mut out, is_mac, "Scroll to Bottom", "Navigation", .ScrollBottom, "⌘↘", "")
-+    km_push_palette_cmd(mut out, is_mac, "Size Pane to One Third", "Panes", .SizeThird, "", "")
-+    km_push_palette_cmd(mut out, is_mac, "Size Pane to Half", "Panes", .SizeHalf, "", "")
-+    km_push_palette_cmd(mut out, is_mac, "Size Pane to Two Thirds", "Panes", .SizeTwoThirds, "", "")
-+    km_push_palette_cmd(mut out, is_mac, "Focus Next Pane", "Panes", .FocusNext, "", "")
-+    km_push_palette_cmd(mut out, is_mac, "Focus Previous Pane", "Panes", .FocusPrev, "", "")
-+    km_push_palette_cmd(mut out, is_mac, "Record a Shortcut", "Config", .RecordShortcut, "", "")
-+    km_push_palette_cmd(mut out, is_mac, "Toggle Tab Orientation", "View", .ToggleTabOrientation, "", "")
-+    km_push_palette_cmd(mut out, is_mac, "Show or Hide Sidebar", "View", .ToggleSidebar, "", "")
- 
-     km_push_palette_cmd(mut out, is_mac, "Increase Font Size", "View", .FontIncrease, "⌘=", "Ctrl+=")
-     km_push_palette_cmd(mut out, is_mac, "Decrease Font Size", "View", .FontDecrease, "⌘-", "Ctrl+-")
-@@ -727,10 +905,32 @@ priv fn km_palette_entries(platform: ui.terminal.HostPlatform) -> Vec<BtPaletteE
-     km_push_palette_cmd(mut out, is_mac, "Jump to Previous Prompt", "Navigation", .JumpPrevPrompt, "⌘↑", "Ctrl+Shift+Up")
-     km_push_palette_cmd(mut out, is_mac, "Jump to Next Prompt", "Navigation", .JumpNextPrompt, "⌘↓", "Ctrl+Shift+Down")
- 
-+    km_push_palette_cmd(mut out, is_mac, "Toggle Company OS", "Window", .ToggleDesk, "⌘⇧O", "Ctrl+Shift+D")
-+    km_push_palette_cmd(mut out, is_mac, "Browser", "Window", .ToggleWeb, "⌘⇧B", "")
-+    km_push_palette_cmd(mut out, is_mac, "Files Here", "Panes", .ShowFiles, "⌘⇧F", "")
-+    km_push_palette_cmd(mut out, is_mac, "Git Changes Here", "Panes", .ShowChanges, "⌘⇧G", "")
-+    km_push_palette_cmd(mut out, is_mac, "Bring Back Running Programs", "Window", .BringBack, "⌘⇧T", "")
-+    km_push_palette_cmd(mut out, is_mac, "Go to What Needs You", "Tabs", .NextWaiting, "⌘⇧A", "")
-+    km_push_palette_cmd(mut out, is_mac, "Rename Tab", "Tabs", .RenameTab, "", "")
-+    km_push_palette_cmd(mut out, is_mac, "Type in All Panes", "Panes", .TypeTogether, "", "")
-+    km_push_palette_cmd(mut out, is_mac, "Reopen Closed Tab", "Tabs", .ReopenClosed, "", "")
-+    km_push_palette_cmd(mut out, is_mac, "Go to Previous Tab Used", "Tabs", .PreviousTab, "", "")
-+    km_push_palette_cmd(mut out, is_mac, "Move Pane Left", "Panes", .MovePaneLeft, "", "")
-+    km_push_palette_cmd(mut out, is_mac, "Move Pane Right", "Panes", .MovePaneRight, "", "")
-+    km_push_palette_cmd(mut out, is_mac, "Move Pane Up", "Panes", .MovePaneUp, "", "")
-+    km_push_palette_cmd(mut out, is_mac, "Move Pane Down", "Panes", .MovePaneDown, "", "")
-+    km_push_palette_cmd(mut out, is_mac, "Move Pane to New Tab", "Panes", .BreakPane, "", "")
-+    km_push_palette_cmd(mut out, is_mac, "Move Tab to New Window", "Tabs", .MoveTabToWindow, "", "")
-+    km_push_palette_cmd(mut out, is_mac, "New Session", "Sessions", .NewSession, "", "")
-+    km_push_palette_cmd(mut out, is_mac, "Rename Session", "Sessions", .RenameSession, "", "")
-+    km_push_palette_cmd(mut out, is_mac, "Lock or Unlock Session", "Sessions", .LockSession, "", "")
-+    km_push_palette_cmd(mut out, is_mac, "Answer What Needs You", "Tabs", .AnswerWaiting, "", "")
-     km_push_palette_cmd(mut out, is_mac, "Open Settings", "Config", .OpenSettings, "⌘,", "Ctrl+,")
-     km_push_palette_cmd(mut out, is_mac, "Reload Config", "Config", .ReloadConfig, "⌘⇧,", "Ctrl+Shift+,")
- 
-     let i: u64 = 0u64
-+    let more: Vec<BtDo> = bt_do_list()
-+    for n in 0u64..more.len() { km_push_palette_cmd(mut out, is_mac, more[n].title, more[n].group, .Do(n), more[n].mac, "") }
-     let theme_count: u64 = BT_THEME_NAMES.len()
+@@ -864,7 +1025,7 @@ priv fn km_palette_entries_for(
+     km: BtKeymap,
+ ) -> Vec<BtPaletteEntry> {
+     let bindings = km.bindings.view_of()
+-    let out: Vec<BtPaletteEntry> = Vec.with_capacity(34 + BT_THEME_NAMES.len())
++    let out: Vec<BtPaletteEntry> = Vec.with_capacity(71 + BT_THEME_NAMES.len())
+
+     km_push_palette_cmd(mut out, bindings, platform, "New Tab", "Tabs", .NewTab)
+     km_push_palette_cmd(mut out, bindings, platform, "Close Tab", "Tabs", .CloseTab)
+@@ -907,6 +1068,46 @@ priv fn km_palette_entries_for(
+     km_push_palette_cmd(mut out, bindings, platform, "Open Settings", "Config", .OpenSettings)
+     km_push_palette_cmd(mut out, bindings, platform, "Reload Config", "Config", .ReloadConfig)
+
++    km_push_palette_cmd(mut out, bindings, platform, "Copy Command", "Edit", .CopyCommand)
++    km_push_palette_cmd(mut out, bindings, platform, "Copy Command Output", "Edit", .CopyOutput)
++    km_push_palette_cmd(mut out, bindings, platform, "Fold or Unfold Long Output", "Edit", .FoldOutput)
++    km_push_palette_cmd(mut out, bindings, platform, "Paste Selection", "Edit", .PasteSelection)
++    km_push_palette_cmd(mut out, bindings, platform, "Open Scrollback in Editor", "Edit", .OpenScrollback)
++    km_push_palette_cmd(mut out, bindings, platform, "Scroll Page Up", "Navigation", .ScrollPageUp)
++    km_push_palette_cmd(mut out, bindings, platform, "Scroll Page Down", "Navigation", .ScrollPageDown)
++    km_push_palette_cmd(mut out, bindings, platform, "Scroll to Top", "Navigation", .ScrollTop)
++    km_push_palette_cmd(mut out, bindings, platform, "Scroll to Bottom", "Navigation", .ScrollBottom)
++    km_push_palette_cmd(mut out, bindings, platform, "Size Pane to One Third", "Panes", .SizeThird)
++    km_push_palette_cmd(mut out, bindings, platform, "Size Pane to Half", "Panes", .SizeHalf)
++    km_push_palette_cmd(mut out, bindings, platform, "Size Pane to Two Thirds", "Panes", .SizeTwoThirds)
++    km_push_palette_cmd(mut out, bindings, platform, "Focus Next Pane", "Panes", .FocusNext)
++    km_push_palette_cmd(mut out, bindings, platform, "Focus Previous Pane", "Panes", .FocusPrev)
++    km_push_palette_cmd(mut out, bindings, platform, "Record a Shortcut", "Config", .RecordShortcut)
++    km_push_palette_cmd(mut out, bindings, platform, "Toggle Tab Orientation", "View", .ToggleTabOrientation)
++    km_push_palette_cmd(mut out, bindings, platform, "Show or Hide Sidebar", "View", .ToggleSidebar)
++    km_push_palette_cmd(mut out, bindings, platform, "Toggle Company OS", "Window", .ToggleDesk)
++    km_push_palette_cmd(mut out, bindings, platform, "Browser", "Window", .ToggleWeb)
++    km_push_palette_cmd(mut out, bindings, platform, "Files Here", "Panes", .ShowFiles)
++    km_push_palette_cmd(mut out, bindings, platform, "Git Changes Here", "Panes", .ShowChanges)
++    km_push_palette_cmd(mut out, bindings, platform, "Bring Back Running Programs", "Window", .BringBack)
++    km_push_palette_cmd(mut out, bindings, platform, "Go to What Needs You", "Tabs", .NextWaiting)
++    km_push_palette_cmd(mut out, bindings, platform, "Rename Tab", "Tabs", .RenameTab)
++    km_push_palette_cmd(mut out, bindings, platform, "Type in All Panes", "Panes", .TypeTogether)
++    km_push_palette_cmd(mut out, bindings, platform, "Reopen Closed Tab", "Tabs", .ReopenClosed)
++    km_push_palette_cmd(mut out, bindings, platform, "Go to Previous Tab Used", "Tabs", .PreviousTab)
++    km_push_palette_cmd(mut out, bindings, platform, "Move Pane Left", "Panes", .MovePaneLeft)
++    km_push_palette_cmd(mut out, bindings, platform, "Move Pane Right", "Panes", .MovePaneRight)
++    km_push_palette_cmd(mut out, bindings, platform, "Move Pane Up", "Panes", .MovePaneUp)
++    km_push_palette_cmd(mut out, bindings, platform, "Move Pane Down", "Panes", .MovePaneDown)
++    km_push_palette_cmd(mut out, bindings, platform, "Move Pane to New Tab", "Panes", .BreakPane)
++    km_push_palette_cmd(mut out, bindings, platform, "Move Tab to New Window", "Tabs", .MoveTabToWindow)
++    km_push_palette_cmd(mut out, bindings, platform, "New Session", "Sessions", .NewSession)
++    km_push_palette_cmd(mut out, bindings, platform, "Rename Session", "Sessions", .RenameSession)
++    km_push_palette_cmd(mut out, bindings, platform, "Lock or Unlock Session", "Sessions", .LockSession)
++    km_push_palette_cmd(mut out, bindings, platform, "Answer What Needs You", "Tabs", .AnswerWaiting)
++    let more = bt_do_list()
++    for n in 0u64..more.len() { km_push_palette_cmd(mut out, bindings, platform, more[n].title, more[n].group, .Do(n)) }
++
+     let i: u64 = 0
+     let theme_count = BT_THEME_NAMES.len()
      while i < theme_count {
-         out.push(BtPaletteEntry {
 diff --git a/keymap_tests.blood b/keymap_tests.blood
-index 6708c04..dd6d9d2 100644
+index cda7dfac6..43c5a46e9 100644
 --- a/keymap_tests.blood
 +++ b/keymap_tests.blood
-@@ -167,11 +167,11 @@ test "km_default has unique chords and km_build applies overrides, unbinds, and
+@@ -168,11 +168,13 @@ test "km_default has unique chords and km_build applies overrides, unbinds, and
      let other: ui.terminal.HostPlatform = ui.terminal.HostPlatform.Other
- 
+
      let def_mac: BtKeymap = km_default(mac)
--    assert def_mac.bindings.len() == 44u64
-+    assert def_mac.bindings.len() == 63u64
+-    assert def_mac.bindings.len() == 48
++    assert def_mac.bindings.len() == 67u64
      kmt_assert_unique_chords(def_mac.bindings.view_of())
- 
++    assert km_find_action_shortcut(def_mac.bindings.view_of(), .MovePaneLeft, mac) != ""
++    assert km_find_action_shortcut(def_mac.bindings.view_of(), .MovePaneRight, mac) != ""
+
      let def_other: BtKeymap = km_default(other)
--    assert def_other.bindings.len() == 33u64
-+    assert def_other.bindings.len() == 34u64
+-    assert def_other.bindings.len() == 38
++    assert def_other.bindings.len() == 39u64
      kmt_assert_unique_chords(def_other.bindings.view_of())
- 
+
      let overrides: Vec<BtKeybind> = [
-@@ -182,15 +182,17 @@ test "km_default has unique chords and km_build applies overrides, unbinds, and
+@@ -183,15 +185,17 @@ test "km_default has unique chords and km_build applies overrides, unbinds, and
          BtKeybind { chord: "bad+chord+", action: "text:ignored" },
      ]
      let built: BtKeymap = km_build(mac, overrides.view_of())
--    assert built.bindings.len() == 45u64
-+    assert built.bindings.len() == 64u64
+-    assert built.bindings.len() == 49
++    assert built.bindings.len() == 68u64
      kmt_assert_unique_chords(built.bindings.view_of())
 -    assert built.send_texts.len() == 1u64
 -    assert built.send_texts[0u64] == "ls -la\n"
@@ -1613,38 +1815,50 @@ index 6708c04..dd6d9d2 100644
 +    assert built.send_texts.len() == 4u64
 +    assert built.send_texts[0u64] == "\x01" && built.send_texts[1u64] == "\x05" && built.send_texts[2u64] == "\x15"
 +    assert built.send_texts[3u64] == "ls -la\n"
- 
+
      assert km_match_event(built, kmt_key_ev(KMT_MOD_PRIMARY, 116i32), mac) == .Some(BtAction.NewWindow)
      assert km_match_event(built, kmt_key_ev(KMT_MOD_PRIMARY, 107i32), mac) is .None
      assert km_match_event_full(built, kmt_key_ev(KMT_MOD_PRIMARY, 107i32), mac) == BtKeyMatch.Consumed
 -    assert km_match_event(built, kmt_key_ev(KMT_MOD_PRIMARY, 106i32), mac) == .Some(BtAction.SendText(0u64))
 +    assert km_match_event(built, kmt_key_ev(KMT_MOD_PRIMARY, 106i32), mac) == .Some(BtAction.SendText(3u64))
  }
- 
+
  test "km_normalize_host_key and km_match_event normalize keys and gate auto-repeat" {
-@@ -276,8 +278,8 @@ test "km_to_macos_hotkey converts Carbon virtual key codes and requires a non-sh
- test "km_palette_entries includes all 15 themes and km_filter_palette matches multi-token queries" {
-     let mac_entries: Vec<BtPaletteEntry> = km_palette_entries(ui.terminal.HostPlatform.MacOs)
-     let other_entries: Vec<BtPaletteEntry> = km_palette_entries(ui.terminal.HostPlatform.Other)
--    assert mac_entries.len() == 45u64
--    assert other_entries.len() == 45u64
-+    assert mac_entries.len() == 82u64 + bt_do_list().len()
-+    assert other_entries.len() == mac_entries.len()
+@@ -277,8 +281,8 @@ test "km_to_macos_hotkey converts Carbon virtual key codes and requires a non-sh
+ test "km_palette_entries_for includes all built-in themes and km_filter_palette matches multi-token queries" {
+     let mac_entries = km_palette_entries_for(.MacOs, km_default(.MacOs))
+     let other_entries = km_palette_entries_for(.Other, km_default(.Other))
+-    assert mac_entries.len() == 34 + BT_THEME_NAMES.len()
+-    assert other_entries.len() == 34 + BT_THEME_NAMES.len()
++    assert mac_entries.len() == 71 + bt_do_list().len() + BT_THEME_NAMES.len()
++    assert other_entries.len() == 71 + bt_do_list().len() + BT_THEME_NAMES.len()
      assert mac_entries[0u64].shortcut == "⌘T"
      assert other_entries[0u64].shortcut == "Ctrl+Shift+T"
- 
+
 diff --git a/layout.blood b/layout.blood
-index fcbaecb..db9341b 100644
+index 8bc8e697b..53ab4ec82 100644
 --- a/layout.blood
 +++ b/layout.blood
-@@ -93,6 +93,8 @@ priv struct LyWorkspace {
-     next_tab: u64,
-     next_split: u64,
-     next_seq: u64,
+@@ -87,12 +87,14 @@ priv struct LyTab {
+ }
+
+ priv struct LyWorkspace {
+-    priv tabs: Vec<LyTab>,
+-    priv active: u64,
+-    priv next_pane: u64,
+-    priv next_tab: u64,
+-    priv next_split: u64,
+-    priv next_seq: u64,
++    tabs: Vec<LyTab>,
++    active: u64,
++    next_pane: u64,
++    next_tab: u64,
++    next_split: u64,
++    next_seq: u64,
 +    /// A pane of another tab, shown in the middle over the active one.
 +    front: Option<PaneId> = .None,
  }
- 
+
  @derive(Copy)
 @@ -438,6 +440,7 @@ priv fn ly_active_pane(ws: LyWorkspace) -> Option<PaneId> {
      if ws.tabs.len() == 0u64 || ws.active >= ws.tabs.len() {
@@ -1653,7 +1867,7 @@ index fcbaecb..db9341b 100644
 +    if ws.front is .Some(p) { return .Some(p) }
      .Some(ws.tabs[ws.active].focused)
  }
- 
+
 @@ -769,6 +772,11 @@ priv fn ly_compute_rects(ws: LyWorkspace, bounds: LyRect, divider_px: f32) -> Ly
      let active: u64 = ws.active
      let safe_bounds: LyRect = ly_sanitize_rect(bounds)
@@ -1667,10 +1881,10 @@ index fcbaecb..db9341b 100644
          if ly_find_pane_in_tab(ws.tabs[active], z_pane) is .Some(_) {
              panes.push(LyPaneRect { pane: z_pane, rect: safe_bounds })
 diff --git a/main.blood b/main.blood
-index edeeab9..0abd75c 100644
+index dc0518cc5..2973c7e93 100644
 --- a/main.blood
 +++ b/main.blood
-@@ -1261,7 +1261,7 @@ priv fn dm_run_single(parsed: DmArgs) -> u8
+@@ -1373,7 +1373,7 @@ priv fn dm_run_single(parsed: DmArgs) -> u8
      let now0: u64 = std.sys.Clock.now()
      let actions: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
      let open_tr: Option<DmTransport> = match parsed.cwd {
@@ -1679,7 +1893,7 @@ index edeeab9..0abd75c 100644
          .None => dm_open_transport(parsed.mode, move auth_header, initial_size, mut pane, now0, mut actions),
      }
      let .Some(transport) = move open_tr else {
-@@ -1701,6 +1701,8 @@ priv struct BtWin {
+@@ -1865,6 +1865,8 @@ priv struct BtWin {
      drag_container_span: f32 = 0.0,
      bar_press_active: bool = false,
      pane_drag_active: bool = false,
@@ -1688,13 +1902,13 @@ index edeeab9..0abd75c 100644
      last_ptr_in_bar: bool = false,
      has_ptr: bool = false,
      pointer_x: f32 = 0.0,
-@@ -1715,8 +1717,13 @@ priv struct BtWin {
+@@ -1879,8 +1881,13 @@ priv struct BtWin {
      input_dirty: bool = false,
      has_presented: bool = false,
      last_present_ns: u64 = 0u64,
 +    desk_next_ns: u64 = 0u64,
  }
- 
+
 +/// A program that `keep` runs, as `keep list --json` tells it.
 +@derive(std.Json)
 +priv struct BtKept { name: str, attached: bool, cwd: str }
@@ -1702,7 +1916,7 @@ index edeeab9..0abd75c 100644
  priv struct BtApp {
      is_demo: bool,
      is_headless: bool,
-@@ -1744,6 +1751,13 @@ priv struct BtApp {
+@@ -1910,6 +1917,13 @@ priv struct BtApp {
      quit_prompted_this_tick: bool = false,
      quitting: bool = false,
      inline_locals: Vec<BtInlineLocal>,
@@ -1716,7 +1930,7 @@ index edeeab9..0abd75c 100644
      ev_buf: buf<ui.engine.HostEvent>,
      rx_buf: std.bytes.Bytes,
  }
-@@ -1778,7 +1792,8 @@ priv fn bt_resolve_active_theme(
+@@ -1963,7 +1977,8 @@ priv fn bt_resolve_active_theme(
              (ui.terminal.Theme.for_kind(kind), kind, is_dark)
          }
          .None => {
@@ -1726,7 +1940,7 @@ index edeeab9..0abd75c 100644
              let is_dark: bool = match bt_theme_is_dark(cfg.theme) {
                  .Some(d) => d,
                  .None => bt_srgb_is_dark(resolved.bg),
-@@ -2280,6 +2295,7 @@ priv fn bt_send_pty_bytes(
+@@ -2465,6 +2480,7 @@ priv fn bt_send_pty_bytes(
      move bytes: std.bytes.Bytes,
      mux: view BtMux,
  ) needs { pty.PtySys, std.os.Libc, std.Log } {
@@ -1734,7 +1948,7 @@ index edeeab9..0abd75c 100644
      if mux_id == 0u64 || bytes.len() == 0u64 {
          return
      }
-@@ -2302,6 +2318,7 @@ priv fn bt_resize_pty(
+@@ -2487,6 +2503,7 @@ priv fn bt_resize_pty(
      if mux_id == 0u64 {
          return
      }
@@ -1742,10 +1956,10 @@ index edeeab9..0abd75c 100644
      if bt_mux_is_active(mux) {
          bt_mux_send_cmd(mux, BtMuxCmd.Resize { mux_id, size, pixels })
      } else if bt_find_inline_idx(app.inline_locals.view_of(), mux_id) is .Some(idx) {
-@@ -2315,10 +2332,11 @@ priv fn bt_resize_pty(
+@@ -2500,10 +2517,11 @@ priv fn bt_resize_pty(
      }
  }
- 
+
 -priv fn bt_remove_pty(mut app: BtApp, mux_id: u64, mux: view BtMux) needs { pty.PtySys, std.os.Libc } {
 +priv fn bt_remove_pty(mut app: BtApp, mux_id: u64, mux: view BtMux) needs { pty.PtySys, std.os.Libc, std.Log } {
      if mux_id == 0u64 {
@@ -1755,24 +1969,24 @@ index edeeab9..0abd75c 100644
      if bt_mux_is_active(mux) {
          bt_mux_send_cmd(mux, BtMuxCmd.Remove { mux_id })
      } else if bt_find_inline_idx(app.inline_locals.view_of(), mux_id) is .Some(idx) {
-@@ -2431,7 +2449,7 @@ priv fn bt_pane_in_active_tab(ws: LyWorkspace, pane_id: PaneId) -> bool {
+@@ -2617,7 +2635,7 @@ priv fn bt_pane_in_active_tab(ws: LyWorkspace, pane_id: PaneId) -> bool {
      if ws.active >= ws.tabs.len() {
          return false
      }
 -    ly_find_pane_in_tab(ws.tabs[ws.active], pane_id) is .Some(_)
 +    ws.front == .Some(pane_id) || ly_find_pane_in_tab(ws.tabs[ws.active], pane_id) is .Some(_)
  }
- 
+
  priv fn bt_refresh_palette_entries_win(
-@@ -2493,6 +2511,7 @@ priv fn bt_find_pane_by_mux(wins: [BtWin], mux_id: u64) -> Option<(u64, PaneId)>
+@@ -2679,6 +2697,7 @@ priv fn bt_find_pane_by_mux(wins: [BtWin], mux_id: u64) -> Option<(u64, PaneId)>
  }
- 
+
  priv fn bt_set_toast(mut app: BtApp, win_id: u64, msg: str, now_ns: u64) {
 +    app.extra.unlogged.push(msg.clone())
      if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
          app.wins[wi].model.toast = msg.clone()
          app.wins[wi].toast_until_ns = now_ns.saturating_add(bt_TOAST_NS)
-@@ -2571,9 +2590,11 @@ priv fn bt_apply_pane_config(
+@@ -2757,9 +2776,11 @@ priv fn bt_apply_pane_config(
      apply_metrics: bool,
  ) {
      pane.state.set_custom_theme(move bt_clone_theme(theme), theme_kind)
@@ -1785,8 +1999,8 @@ index edeeab9..0abd75c 100644
      pane.state.set_option_as_alt(cfg.option_as_alt)
      pane.state.mono_face = reg_face
      pane.state.bold_face = bold_face
-@@ -2665,9 +2686,12 @@ priv fn bt_apply_config_all(
- 
+@@ -2851,9 +2872,12 @@ priv fn bt_apply_config_all(
+
  priv fn bt_ws_bounds(m: BtWinModel) -> LyRect {
      let bar_h: f32 = bt_chrome_bar_height(m)
 -    let w: f32 = std.f32.max(1.0, if std.f32.is_finite(m.win_w) { m.win_w } else { 1.0 })
@@ -1799,9 +2013,9 @@ index edeeab9..0abd75c 100644
 +    let h: f32 = std.f32.max(1.0, (if std.f32.is_finite(m.win_h) { m.win_h } else { 1.0 }) - y - below)
 +    LyRect { x: side + bt_gap(m.cfg), y, w, h }
  }
- 
+
  priv fn bt_sync_native_title(mut win: BtWin) needs { ui.WindowHost } {
-@@ -2693,7 +2717,9 @@ priv fn bt_sync_window_layout(
+@@ -2879,7 +2903,9 @@ priv fn bt_sync_window_layout(
  ) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.Log } {
      let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
      let bounds: LyRect = bt_ws_bounds(app.wins[wi].model)
@@ -1812,7 +2026,7 @@ index edeeab9..0abd75c 100644
      let active_pane: Option<PaneId> = ly_active_pane(app.wins[wi].model.ws)
      let is_multi: bool = res.panes.len() > 1u64
      let dim_val: f32 = if is_multi {
-@@ -2701,7 +2727,7 @@ priv fn bt_sync_window_layout(
+@@ -2887,7 +2913,7 @@ priv fn bt_sync_window_layout(
      } else {
          0.0
      }
@@ -1821,7 +2035,7 @@ index edeeab9..0abd75c 100644
      let ri: u64 = 0u64
      while ri < res.panes.len() {
          let pr: LyPaneRect = res.panes[ri]
-@@ -2714,7 +2740,8 @@ priv fn bt_sync_window_layout(
+@@ -2900,7 +2926,8 @@ priv fn bt_sync_window_layout(
                  app.wins[wi].model.panes[pi].state.dirty = true
              }
              app.wins[wi].model.panes[pi].state.handle_input(
@@ -1831,7 +2045,7 @@ index edeeab9..0abd75c 100644
                  now_ns,
                  mut actions,
              )
-@@ -2783,6 +2810,13 @@ priv fn bt_dispatch_pane_actions(
+@@ -2990,6 +3017,13 @@ priv fn bt_dispatch_pane_actions(
          let is_remote: bool = app.wins[wi].model.panes[pi].is_remote
          match move act {
              .SendBytes(bytes) => {
@@ -1845,7 +2059,7 @@ index edeeab9..0abd75c 100644
                  bt_send_pty_bytes(mut app, mux_id, move bytes, mux)
              }
              .ResizePty { size, pixels } => {
-@@ -2837,7 +2871,12 @@ priv fn bt_dispatch_pane_actions(
+@@ -3044,7 +3078,12 @@ priv fn bt_dispatch_pane_actions(
                  }
              }
              .OpenLink(target) => {
@@ -1858,8 +2072,8 @@ index edeeab9..0abd75c 100644
 +                }
              }
              .OscExt(ext) => {
-                 dm_handle_osc_ext(ext, mut app.wins[wi].model.panes[pi].notif_buf)
-@@ -2859,23 +2898,13 @@ priv fn bt_dispatch_pane_actions(
+                 if !apply_workspace_osc_ext(mut app.wins[wi].model, pane_id, pi, ext, mut sync_cursor) {
+@@ -3068,7 +3107,7 @@ priv fn bt_dispatch_pane_actions(
                      }
                  }
              }
@@ -1867,8 +2081,11 @@ index edeeab9..0abd75c 100644
 +            .TmuxControl(event) => bt_tmux_event(mut app, win_id, pane_id, event, mux, now_ns),
          }
      }
+     if sync_cursor {
+@@ -3078,18 +3117,8 @@ priv fn bt_dispatch_pane_actions(
+     }
  }
- 
+
 -priv fn bt_spawn_pane(
 -    mut app: BtApp,
 -    win_id: u64,
@@ -1886,7 +2103,7 @@ index edeeab9..0abd75c 100644
      let (theme, theme_kind, _) = bt_resolve_active_theme(app.cfg, app.theme_override)
      let state: ui.terminal.PaneState = ui.terminal.PaneState.with_scrollback(
          size.rows,
-@@ -2892,24 +2921,59 @@ priv fn bt_spawn_pane(
+@@ -3106,24 +3135,59 @@ priv fn bt_spawn_pane(
      let font_size: f32 = ch_clamp_f32(app.cfg.font_size, 6.0, 72.0)
      state.set_metrics(metrics, font_size)
      state.set_custom_theme(move theme, theme_kind)
@@ -1947,7 +2164,7 @@ index edeeab9..0abd75c 100644
      let open_tr: Option<DmTransport> = dm_open_transport_in(
          mode,
          .None,
-@@ -2917,6 +2981,8 @@ priv fn bt_spawn_pane(
+@@ -3131,6 +3195,8 @@ priv fn bt_spawn_pane(
          eff_cwd,
          enable_si,
          login_shell,
@@ -1956,7 +2173,7 @@ index edeeab9..0abd75c 100644
          mut state,
          now_ns,
          mut actions,
-@@ -2941,6 +3007,8 @@ priv fn bt_spawn_pane(
+@@ -3155,6 +3221,8 @@ priv fn bt_spawn_pane(
                  "",
                  enable_si,
                  login_shell,
@@ -1965,7 +2182,7 @@ index edeeab9..0abd75c 100644
                  mut state,
                  now_ns,
                  mut actions,
-@@ -2975,7 +3043,9 @@ priv fn bt_spawn_pane(
+@@ -3189,7 +3257,9 @@ priv fn bt_spawn_pane(
          }
      }
      app.wins[wi].model.panes.push(BtPaneEntry {
@@ -1975,7 +2192,7 @@ index edeeab9..0abd75c 100644
          mux_id,
          state: move state,
          title: dm_DEFAULT_TITLE.clone(),
-@@ -3008,8 +3078,8 @@ priv fn bt_open_window(
+@@ -3222,8 +3292,8 @@ priv fn bt_open_window(
      let top_inset: f32 = if is_quick { 0.0 } else { dm_top_inset_pt(app.platform, app.is_headless) }
      let init_bar_h: f32 = if !is_quick && top_inset > 0.0 { BT_TABBAR_H_PT } else { 0.0 }
      let defaults: ui.terminal.CellMetrics = ui.terminal.CellMetrics.default_mono()
@@ -1986,7 +2203,7 @@ index edeeab9..0abd75c 100644
      let surface_mode: ui.SurfaceMode = if app.is_headless {
          ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x }
      } else if is_quick {
-@@ -3027,8 +3097,14 @@ priv fn bt_open_window(
+@@ -3242,8 +3312,14 @@ priv fn bt_open_window(
              min_h_pt: 160.0 + init_bar_h,
          }
      }
@@ -2003,7 +2220,7 @@ index edeeab9..0abd75c 100644
          return .None
      }
      let (ws, first_pane_id) = ly_workspace_new()
-@@ -3042,7 +3118,8 @@ priv fn bt_open_window(
+@@ -3257,7 +3333,8 @@ priv fn bt_open_window(
      let model: BtWinModel = BtWinModel {
          win_id,
          is_quick,
@@ -2013,7 +2230,7 @@ index edeeab9..0abd75c 100644
          win_w,
          win_h,
          top_inset,
-@@ -3066,6 +3143,7 @@ priv fn bt_open_window(
+@@ -3281,6 +3358,7 @@ priv fn bt_open_window(
          dirty: true,
          pending_msgs: Vec.new<BtMsg>(),
          config_is_default: app.cfg_store.status is BtConfigStatus.Default,
@@ -2021,7 +2238,7 @@ index edeeab9..0abd75c 100644
      }
      let win: BtWin = BtWin {
          sh: move sh,
-@@ -3100,10 +3178,11 @@ priv fn bt_open_window(
+@@ -3315,10 +3393,11 @@ priv fn bt_open_window(
          )
      }
      bt_apply_glass(mut win, app.cfg, is_dark, theme)
@@ -2036,7 +2253,7 @@ index edeeab9..0abd75c 100644
          let prev_sync: bool = app.hotkey_needs_sync
          bt_close_window_force(mut app, win_id, mux)
          app.hotkey_needs_sync = prev_sync
-@@ -3127,7 +3206,7 @@ priv fn bt_close_window_force(
+@@ -3342,7 +3421,7 @@ priv fn bt_close_window_force(
      mut app: BtApp,
      win_id: u64,
      mux: view BtMux,
@@ -2045,7 +2262,7 @@ index edeeab9..0abd75c 100644
      let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
      let was_hotkey_win: bool = app.hotkey_win_id == win_id
      let was_quick: bool = app.wins[wi].model.is_quick
-@@ -3136,6 +3215,7 @@ priv fn bt_close_window_force(
+@@ -3351,6 +3430,7 @@ priv fn bt_close_window_force(
          app.hotkey_win_id = 0u64
          app.hotkey_raw = ""
      }
@@ -2053,7 +2270,7 @@ index edeeab9..0abd75c 100644
      bt_sync_mux_hosts(app, mux, win_id)
      let removed_mux: Vec<u64> = Vec.new<u64>()
      match app.wins.try_remove(wi) {
-@@ -3171,9 +3251,10 @@ priv fn bt_close_pane_force(
+@@ -3386,9 +3466,10 @@ priv fn bt_close_pane_force(
      pane_id: PaneId,
      mux: view BtMux,
      now_ns: u64,
@@ -2065,7 +2282,7 @@ index edeeab9..0abd75c 100644
      let removed: Option<BtPaneEntry> = if bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane_id) is .Some(pi) {
          app.wins[wi].model.panes.try_remove(pi)
      } else {
-@@ -3181,7 +3262,8 @@ priv fn bt_close_pane_force(
+@@ -3396,7 +3477,8 @@ priv fn bt_close_pane_force(
      }
      let mux_id: u64 = 0u64
      if move removed is .Some(entry) {
@@ -2075,7 +2292,7 @@ index edeeab9..0abd75c 100644
          mux_id = mid
          state.release_gpu_media(mut app.wins[wi].sh)
      }
-@@ -3202,16 +3284,18 @@ priv fn bt_close_tab_force(
+@@ -3417,16 +3499,18 @@ priv fn bt_close_tab_force(
      tab_idx: u64,
      mux: view BtMux,
      now_ns: u64,
@@ -2096,19 +2313,19 @@ index edeeab9..0abd75c 100644
                      if mux_id != 0u64 {
                          mux_ids.push(mux_id)
                      }
-@@ -3231,7 +3315,7 @@ priv fn bt_close_tab_force(
+@@ -3446,7 +3530,7 @@ priv fn bt_close_tab_force(
      }
  }
- 
+
 -priv fn bt_close_all(mut app: BtApp, mux: view BtMux) needs { ui.WindowHost, pty.PtySys, std.os.Libc } {
 +priv fn bt_close_all(mut app: BtApp, mux: view BtMux) needs { std.sys.Fs, std.Log, ui.WindowHost, pty.PtySys, std.os.Libc } {
      match mux {
          .Active { shared, .. } => {
              let empty: Vec<u64> = Vec.new<u64>()
-@@ -3270,11 +3354,12 @@ priv fn bt_count_running_in_tab(m: BtWinModel, tab_idx: u64) -> u64 {
+@@ -3485,11 +3569,12 @@ priv fn bt_count_running_in_tab(m: BtWinModel, tab_idx: u64) -> u64 {
      count
  }
- 
+
 +/// Programs that would end with the window.
  priv fn bt_count_running_in_win(m: BtWinModel) -> u64 {
      let count: u64 = 0u64
@@ -2119,15 +2336,15 @@ index edeeab9..0abd75c 100644
              count += 1u64
          }
          i += 1u64
-@@ -3293,6 +3378,7 @@ priv fn bt_count_running_all(wins: [BtWin]) -> u64 {
+@@ -3508,6 +3593,7 @@ priv fn bt_count_running_all(wins: [BtWin]) -> u64 {
  }
- 
+
  priv fn bt_focused_cwd(app: BtApp, win_id: u64) -> str {
 +    if app.cfg.new_tabs_in_home { return app.home.clone() }
      if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
          if ly_active_pane(app.wins[wi].model.ws) is .Some(pid) {
              if bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pid) is .Some(pi) {
-@@ -3311,7 +3397,7 @@ priv fn bt_request_close_pane(
+@@ -3526,7 +3612,7 @@ priv fn bt_request_close_pane(
      pane_id: PaneId,
      mux: view BtMux,
      now_ns: u64,
@@ -2136,7 +2353,7 @@ index edeeab9..0abd75c 100644
      let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
      let need_confirm: bool = false
      let title: str = ""
-@@ -3342,7 +3428,7 @@ priv fn bt_request_close_tab(
+@@ -3557,7 +3643,7 @@ priv fn bt_request_close_tab(
      tab_idx: u64,
      mux: view BtMux,
      now_ns: u64,
@@ -2145,7 +2362,7 @@ index edeeab9..0abd75c 100644
      let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
      if tab_idx >= app.wins[wi].model.ws.tabs.len() {
          return
-@@ -3368,7 +3454,7 @@ priv fn bt_request_close_window(
+@@ -3583,7 +3669,7 @@ priv fn bt_request_close_window(
      mut app: BtApp,
      win_id: u64,
      mux: view BtMux,
@@ -2154,7 +2371,7 @@ index edeeab9..0abd75c 100644
      let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
      let running: u64 = bt_count_running_in_win(app.wins[wi].model)
      if app.cfg.confirm_close && running > 0u64 {
-@@ -3536,7 +3622,8 @@ priv fn bt_toggle_quick_terminal(
+@@ -3751,7 +3837,8 @@ priv fn bt_toggle_quick_terminal(
      mux: view BtMux,
      now_ns: u64,
  ) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
@@ -2164,7 +2381,7 @@ index edeeab9..0abd75c 100644
          return
      }
      if bt_find_quick_win_id(app.wins.view_of()) is .Some(qid) {
-@@ -3784,9 +3871,11 @@ priv fn bt_apply_imported_config(
+@@ -3999,9 +4086,11 @@ priv fn bt_apply_imported_config(
  ) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
      app.cfg = move next_cfg
      app.theme_override = .None
@@ -2177,7 +2394,7 @@ index edeeab9..0abd75c 100644
      bt_sync_hotkey(mut app, mux, now_ns)
      bt_sync_config_meta(mut app)
      bt_set_toast(mut app, win_id, toast_msg, now_ns)
-@@ -3822,9 +3911,12 @@ priv fn bt_reload_config(
+@@ -4037,9 +4126,12 @@ priv fn bt_reload_config(
              || next_cfg.padding_y != app.cfg.padding_y
              || next_cfg.font_family != app.cfg.font_family
          app.cfg = move next_cfg
@@ -2191,7 +2408,7 @@ index edeeab9..0abd75c 100644
          bt_sync_hotkey(mut app, mux, now_ns)
          bt_sync_config_meta(mut app)
          if show_feedback {
-@@ -3862,7 +3954,17 @@ priv fn bt_open_palette(mut win: BtWin, km: BtKeymap) needs { ui.WindowHost } {
+@@ -4077,7 +4169,17 @@ priv fn bt_open_palette(mut win: BtWin, km: BtKeymap) needs { ui.WindowHost } {
          win.model.overlay = BtOverlay.None
      } else {
          bt_clear_win_pointer_state(mut win)
@@ -2210,10 +2427,10 @@ index edeeab9..0abd75c 100644
          win.model.palette_filtered = km_filter_palette(win.model.palette_entries.view_of(), "")
          win.model.overlay = BtOverlay.Palette { query: "", selected: 0u64 }
      }
-@@ -3966,32 +4068,243 @@ priv fn bt_palette_append(mut win: BtWin, extra: str) {
+@@ -4181,32 +4283,243 @@ priv fn bt_palette_append(mut win: BtWin, extra: str) {
      }
  }
- 
+
 +/// Opens the command list as a place to write one thing.
 +priv fn bt_prompt(mut app: BtApp, win_id: u64, asks: str, now_ns: u64) needs { ui.WindowHost } {
 +    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
@@ -2284,7 +2501,7 @@ index edeeab9..0abd75c 100644
      }
      bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
  }
- 
+
 +/// Notes which kept programs no window shows, for the next panes to show them.
 +priv fn bt_find_kept(mut app: BtApp) needs { std.sys.Process, std.sys.Fs } {
 +    app.to_show.clear()
@@ -2457,7 +2674,7 @@ index edeeab9..0abd75c 100644
      mux: view BtMux,
      now_ns: u64,
  ) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
-@@ -3999,7 +4312,7 @@ priv fn bt_exec_split(
+@@ -4214,7 +4527,7 @@ priv fn bt_exec_split(
      let cwd: str = bt_focused_cwd(app, win_id)
      let .Some(new_pane) = ly_split(mut app.wins[wi].model.ws, dir) else { return }
      let bounds: LyRect = bt_ws_bounds(app.wins[wi].model)
@@ -2466,7 +2683,7 @@ index edeeab9..0abd75c 100644
      let rect: LyRect = bounds
      let i: u64 = 0u64
      while i < res.panes.len() {
-@@ -4011,11 +4324,11 @@ priv fn bt_exec_split(
+@@ -4226,11 +4539,11 @@ priv fn bt_exec_split(
      }
      let metrics: ui.terminal.CellMetrics = bt_measure_metrics(app.wins[wi].sh, app.cfg, app.wins[wi].reg_face, app.is_headless)
      let size: vt.GridSize = metrics.grid_for(rect.w, rect.h)
@@ -2480,7 +2697,7 @@ index edeeab9..0abd75c 100644
          return
      }
      bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
-@@ -4048,6 +4361,11 @@ priv fn bt_exec_action(
+@@ -4263,6 +4576,11 @@ priv fn bt_exec_action(
      mux: view BtMux,
      now_ns: u64,
  ) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
@@ -2492,7 +2709,7 @@ index edeeab9..0abd75c 100644
      match action {
          .Unbound => {}
          .NewTab => bt_exec_new_tab(mut app, win_id, mux, now_ns),
-@@ -4111,8 +4429,8 @@ priv fn bt_exec_action(
+@@ -4326,8 +4644,8 @@ priv fn bt_exec_action(
                  }
              }
          }
@@ -2503,7 +2720,7 @@ index edeeab9..0abd75c 100644
          .FocusLeft => {
              if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
                  let bounds: LyRect = bt_ws_bounds(app.wins[wi].model)
-@@ -4198,6 +4516,92 @@ priv fn bt_exec_action(
+@@ -4413,6 +4731,92 @@ priv fn bt_exec_action(
              }
          }
          .ToggleQuickTerminal => bt_toggle_quick_terminal(mut app, mux, now_ns),
@@ -2596,7 +2813,7 @@ index edeeab9..0abd75c 100644
          .OpenSettings => {
              if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
                  bt_clear_pending_clipboard_if_overlay(mut app, wi)
-@@ -4207,6 +4611,8 @@ priv fn bt_exec_action(
+@@ -4422,6 +4826,8 @@ priv fn bt_exec_action(
          .OpenPalette => {
              if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
                  bt_clear_pending_clipboard_if_overlay(mut app, wi)
@@ -2605,7 +2822,7 @@ index edeeab9..0abd75c 100644
                  bt_open_palette(mut app.wins[wi], app.keymap)
              }
          }
-@@ -4226,7 +4632,7 @@ priv fn bt_exec_action(
+@@ -4441,7 +4847,7 @@ priv fn bt_exec_action(
                      if app.wins[wi].model.overlay is BtOverlay.Palette { .. } {
                          bt_palette_append(mut app.wins[wi], clip)
                      } else if app.wins[wi].model.overlay is BtOverlay.None {
@@ -2614,7 +2831,7 @@ index edeeab9..0abd75c 100644
                      }
                  }
              }
-@@ -4235,6 +4641,13 @@ priv fn bt_exec_action(
+@@ -4450,6 +4856,13 @@ priv fn bt_exec_action(
          .FontDecrease => bt_set_font_size(mut app, win_id, app.cfg.font_size - 1.0, mux, now_ns),
          .FontReset => bt_set_font_size(mut app, win_id, dm_FONT_SIZE_PT, mux, now_ns),
          .ReloadConfig => bt_reload_config(mut app, win_id, mux, now_ns, true),
@@ -2628,7 +2845,7 @@ index edeeab9..0abd75c 100644
          .JumpPrevPrompt => bt_send_focused_input(mut app, win_id, ui.terminal.PaneInput.JumpPrompt(-1i64), mux, now_ns),
          .JumpNextPrompt => bt_send_focused_input(mut app, win_id, ui.terminal.PaneInput.JumpPrompt(1i64), mux, now_ns),
          .ClearScrollback => {
-@@ -4273,11 +4686,56 @@ priv fn bt_handle_msg(
+@@ -4488,11 +4901,56 @@ priv fn bt_handle_msg(
  ) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
      match msg {
          .Noop => {}
@@ -2686,7 +2903,7 @@ index edeeab9..0abd75c 100644
          .CloseOverlay => {
              if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
                  bt_clear_pending_clipboard_if_overlay(mut app, wi)
-@@ -4641,6 +5099,8 @@ priv fn bt_shift_ev_xy(ev: ui.engine.HostEvent, ox_pt: f32, oy_pt: f32) -> ui.en
+@@ -4856,6 +5314,8 @@ priv fn bt_shift_ev_xy(ev: ui.engine.HostEvent, ox_pt: f32, oy_pt: f32) -> ui.en
      ui.engine.HostEvent {
          a: dm_shift_y_fx(ev.a, dx),
          b: dm_shift_y_fx(ev.b, dy),
@@ -2695,8 +2912,8 @@ index edeeab9..0abd75c 100644
          ..ev
      }
  }
-@@ -4685,7 +5145,7 @@ priv fn bt_hit_pane(panes: [LyPaneRect], px: f32, py: f32) -> Option<LyPaneRect>
- 
+@@ -4900,7 +5360,7 @@ priv fn bt_hit_pane(panes: [LyPaneRect], px: f32, py: f32) -> Option<LyPaneRect>
+
  priv fn bt_pane_rect_for(m: BtWinModel, pane_id: PaneId) -> LyRect {
      let bounds: LyRect = bt_ws_bounds(m)
 -    let res: LyLayoutResult = ly_compute_rects(m.ws, bounds, BT_DIVIDER_PT)
@@ -2704,7 +2921,7 @@ index edeeab9..0abd75c 100644
      let i: u64 = 0u64
      while i < res.panes.len() {
          if res.panes[i].pane == pane_id {
-@@ -4737,9 +5197,10 @@ priv fn bt_forward_ev_to_pane(
+@@ -4952,9 +5412,10 @@ priv fn bt_forward_ev_to_pane(
      ime_text: str,
      mux: view BtMux,
      now_ns: u64,
@@ -2716,7 +2933,7 @@ index edeeab9..0abd75c 100644
      let ev_mono: ui.engine.HostEvent = ui.engine.HostEvent { t_ns: now_ns, ..ev }
      let inp_opt: Option<ui.terminal.PaneInput> = bt_translate_pane_ev(
          mut app.wins[wi],
-@@ -4823,6 +5284,8 @@ priv fn bt_handle_overlay_event(
+@@ -5038,6 +5499,8 @@ priv fn bt_handle_overlay_event(
                  return
              }
              if ev.a == ui.engine.HOST_KEY_ENTER && (ev.mods & ui.engine.MOD_REPEAT) == 0u32 {
@@ -2725,7 +2942,7 @@ index edeeab9..0abd75c 100644
                  let sel: u64 = match app.wins[wi].model.overlay {
                      .Palette { selected, .. } => selected,
                      _ => 0u64,
-@@ -4941,10 +5404,13 @@ priv fn bt_handle_host_event(
+@@ -5156,10 +5619,13 @@ priv fn bt_handle_host_event(
      ime_text: str,
      mux: view BtMux,
      now_ns: u64,
@@ -2741,7 +2958,7 @@ index edeeab9..0abd75c 100644
      if ev.kind == bt_UI_EV_REOPEN {
          if !bt_has_standard_win(app.wins.view_of()) {
              if bt_open_window(mut app, mux, false, app.default_cols, app.default_rows, app.initial_cwd.clone(), "", true, now_ns) is .Some(new_id) {
-@@ -4967,9 +5433,19 @@ priv fn bt_handle_host_event(
+@@ -5182,9 +5648,19 @@ priv fn bt_handle_host_event(
          }
          return true
      }
@@ -2761,7 +2978,7 @@ index edeeab9..0abd75c 100644
          }
          return true
      }
-@@ -5074,6 +5550,14 @@ priv fn bt_handle_host_event(
+@@ -5289,6 +5765,14 @@ priv fn bt_handle_host_event(
              return true
          }
      }
@@ -2776,7 +2993,7 @@ index edeeab9..0abd75c 100644
      if !(app.wins[wi].model.overlay is BtOverlay.None) {
          if ev.kind == ui.engine.EV_MODS {
              bt_sync_tracker_mods(mut app.wins[wi].tracker, ev, app.platform)
-@@ -5083,9 +5567,30 @@ priv fn bt_handle_host_event(
+@@ -5298,9 +5782,30 @@ priv fn bt_handle_host_event(
          return true
      }
      let bar_h: f32 = bt_chrome_bar_height(app.wins[wi].model)
@@ -2807,7 +3024,7 @@ index edeeab9..0abd75c 100644
                  bt_exec_action(mut app, win_id, action, mux, now_ns)
                  return true
              }
-@@ -5095,6 +5600,11 @@ priv fn bt_handle_host_event(
+@@ -5310,6 +5815,11 @@ priv fn bt_handle_host_event(
              .Unmatched => {}
          }
      }
@@ -2819,7 +3036,7 @@ index edeeab9..0abd75c 100644
      if ev.kind == ui.engine.EV_KEY {
          if ly_active_pane(app.wins[wi].model.ws) is .Some(pid) {
              if bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pid) is .Some(pi) {
-@@ -5109,7 +5619,7 @@ priv fn bt_handle_host_event(
+@@ -5324,7 +5834,7 @@ priv fn bt_handle_host_event(
                      }
                  }
              }
@@ -2828,7 +3045,7 @@ index edeeab9..0abd75c 100644
              let lx: f32 = app.wins[wi].pointer_x - rect.x
              let ly: f32 = app.wins[wi].pointer_y - rect.y
              bt_forward_ev_to_pane(mut app, win_id, pid, ev, lx, ly, ime_text, mux, now_ns)
-@@ -5120,7 +5630,7 @@ priv fn bt_handle_host_event(
+@@ -5335,7 +5845,7 @@ priv fn bt_handle_host_event(
          || ev.kind == ui.engine.EV_KEY_UP || ev.kind == ui.engine.EV_MODS
      {
          if ly_active_pane(app.wins[wi].model.ws) is .Some(pid) {
@@ -2837,7 +3054,7 @@ index edeeab9..0abd75c 100644
              let lx: f32 = app.wins[wi].pointer_x - rect.x
              let ly: f32 = app.wins[wi].pointer_y - rect.y
              bt_forward_ev_to_pane(mut app, win_id, pid, ev, lx, ly, ime_text, mux, now_ns)
-@@ -5128,12 +5638,15 @@ priv fn bt_handle_host_event(
+@@ -5343,12 +5853,15 @@ priv fn bt_handle_host_event(
          return ev.kind != ui.engine.EV_MODS
      }
      if ev.kind == ui.engine.EV_DOWN {
@@ -2854,7 +3071,7 @@ index edeeab9..0abd75c 100644
              app.wins[wi].bar_press_active = true
              app.wins[wi].last_ptr_in_bar = true
              let _ = bt_scene_input(mut app.wins[wi], ev, px, py)
-@@ -5142,7 +5655,13 @@ priv fn bt_handle_host_event(
+@@ -5357,7 +5870,13 @@ priv fn bt_handle_host_event(
              return true
          }
          let bounds: LyRect = bt_ws_bounds(app.wins[wi].model)
@@ -2869,7 +3086,7 @@ index edeeab9..0abd75c 100644
          if bt_hit_divider(res.dividers.view_of(), px, py) is .Some(div) {
              app.wins[wi].dragging = true
              app.wins[wi].drag_split = .Some(div.split)
-@@ -5152,6 +5671,13 @@ priv fn bt_handle_host_event(
+@@ -5367,6 +5886,13 @@ priv fn bt_handle_host_event(
              return true
          }
          if bt_hit_pane(res.panes.view_of(), px, py) is .Some(pr) {
@@ -2883,7 +3100,7 @@ index edeeab9..0abd75c 100644
              let cur_active: Option<PaneId> = ly_active_pane(app.wins[wi].model.ws)
              if cur_active != .Some(pr.pane) {
                  if ly_focus_pane(mut app.wins[wi].model.ws, pr.pane) {
-@@ -5161,8 +5687,18 @@ priv fn bt_handle_host_event(
+@@ -5376,8 +5902,18 @@ priv fn bt_handle_host_event(
              if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi2) {
                  app.wins[wi2].pane_drag_active = true
              }
@@ -2904,7 +3121,7 @@ index edeeab9..0abd75c 100644
          }
          return true
      }
-@@ -5172,15 +5708,16 @@ priv fn bt_handle_host_event(
+@@ -5387,15 +5923,16 @@ priv fn bt_handle_host_event(
          app.wins[wi].has_ptr = true
          app.wins[wi].pointer_x = px
          app.wins[wi].pointer_y = py
@@ -2923,7 +3140,7 @@ index edeeab9..0abd75c 100644
          let bar_pressed: bool = app.wins[wi].bar_press_active
          if in_bar || bar_pressed || app.wins[wi].last_ptr_in_bar {
              app.wins[wi].last_ptr_in_bar = in_bar
-@@ -5192,10 +5729,11 @@ priv fn bt_handle_host_event(
+@@ -5407,10 +5944,11 @@ priv fn bt_handle_host_event(
              if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi2) {
                  if !app.wins[wi2].bar_press_active && (app.wins[wi2].model.overlay is BtOverlay.None) {
                      let bounds: LyRect = bt_ws_bounds(app.wins[wi2].model)
@@ -2938,7 +3155,7 @@ index edeeab9..0abd75c 100644
                      }
                  }
              }
-@@ -5208,6 +5746,28 @@ priv fn bt_handle_host_event(
+@@ -5423,6 +5961,28 @@ priv fn bt_handle_host_event(
          app.wins[wi].has_ptr = true
          app.wins[wi].pointer_x = px
          app.wins[wi].pointer_y = py
@@ -2967,7 +3184,7 @@ index edeeab9..0abd75c 100644
          if app.wins[wi].bar_press_active {
              app.wins[wi].bar_press_active = false
              let _ = bt_scene_input(mut app.wins[wi], ev, px, py)
-@@ -5218,7 +5778,7 @@ priv fn bt_handle_host_event(
+@@ -5433,7 +5993,7 @@ priv fn bt_handle_host_event(
          if app.wins[wi].pane_drag_active {
              app.wins[wi].pane_drag_active = false
              if ly_active_pane(app.wins[wi].model.ws) is .Some(pid) {
@@ -2976,7 +3193,7 @@ index edeeab9..0abd75c 100644
                  let shifted: ui.engine.HostEvent = bt_shift_ev_xy(ev, rect.x, rect.y)
                  bt_forward_ev_to_pane(mut app, win_id, pid, shifted, px - rect.x, py - rect.y, ime_text, mux, now_ns)
              }
-@@ -5229,9 +5789,15 @@ priv fn bt_handle_host_event(
+@@ -5444,9 +6004,15 @@ priv fn bt_handle_host_event(
      if ev.kind == ui.engine.EV_SCROLL {
          let px: f32 = app.wins[wi].pointer_x
          let py: f32 = app.wins[wi].pointer_y
@@ -2993,7 +3210,7 @@ index edeeab9..0abd75c 100644
              let target_opt: Option<LyPaneRect> = if app.wins[wi].has_ptr {
                  match bt_hit_pane(res.panes.view_of(), px, py) {
                      .Some(pr) => .Some(pr),
-@@ -5247,7 +5813,8 @@ priv fn bt_handle_host_event(
+@@ -5462,7 +6028,8 @@ priv fn bt_handle_host_event(
                  }
              }
              if target_opt is .Some(pr) {
@@ -3003,22 +3220,19 @@ index edeeab9..0abd75c 100644
                  return true
              }
          }
-@@ -5269,12 +5836,12 @@ priv fn bt_sync_cursor_and_ime(mut win: BtWin, update_ime: bool) needs { ui.Wind
-         }
+@@ -5477,9 +6044,9 @@ priv fn bt_sync_cursor_and_ime(mut win: BtWin, update_ime: bool) needs { ui.Wind
+         want_cursor = if win.drag_dir == .Horizontal { .ResizeEW } else { .ResizeNS }
      } else if win.model.overlay is BtOverlay.None {
          let bar_h: f32 = bt_chrome_bar_height(win.model)
--        if !win.pane_drag_active && win.has_ptr && bar_h > 0.0 && win.pointer_y < bar_h {
-+        if !win.pane_drag_active && win.has_ptr && ((bar_h > 0.0 && win.pointer_y < bar_h) || bt_over_desk(win.model, win.pointer_x, win.pointer_y)) {
-             want_kind = 0u8
-             want_cursor = ui.PointerCursor.Default
-         } else {
+-        if !(!win.pane_drag_active && win.has_ptr && bar_h > 0.0 && win.pointer_y < bar_h) {
++        if !(!win.pane_drag_active && win.has_ptr && ((bar_h > 0.0 && win.pointer_y < bar_h) || bt_over_desk(win.model, win.pointer_x, win.pointer_y))) {
              let bounds: LyRect = bt_ws_bounds(win.model)
 -            let res: LyLayoutResult = ly_compute_rects(win.model.ws, bounds, BT_DIVIDER_PT)
 +            let res: LyLayoutResult = ly_compute_rects(win.model.ws, bounds, bt_gap(win.model.cfg))
              let hit_div: Option<LyDivider> = if !win.pane_drag_active && win.has_ptr {
                  bt_hit_divider(res.dividers.view_of(), win.pointer_x, win.pointer_y)
              } else {
-@@ -5315,7 +5882,13 @@ priv fn bt_sync_cursor_and_ime(mut win: BtWin, update_ime: bool) needs { ui.Wind
+@@ -5510,7 +6077,13 @@ priv fn bt_sync_cursor_and_ime(mut win: BtWin, update_ime: bool) needs { ui.Wind
          return
      }
      let next_ime: DmImeSnap = DmImeSnap {}
@@ -3033,10 +3247,10 @@ index edeeab9..0abd75c 100644
          if ly_active_pane(win.model.ws) is .Some(pid) {
              if bt_find_pane_idx(win.model.panes.view_of(), pid) is .Some(pi) {
                  let rect: LyRect = bt_pane_rect_for(win.model, pid)
-@@ -5545,12 +6118,41 @@ priv fn bt_poll_inline_locals(
+@@ -5735,12 +6308,41 @@ priv fn bt_poll_inline_locals(
      }
  }
- 
+
 +/// Whether the person can see this pane now.
 +priv fn bt_in_sight(m: BtWinModel, pane: PaneId) -> bool {
 +    if !m.is_focused { return false }
@@ -3076,7 +3290,7 @@ index edeeab9..0abd75c 100644
      if events.len() == 0u64 {
          return
      }
-@@ -5566,12 +6168,30 @@ priv fn bt_apply_mux_events(
+@@ -5756,12 +6358,30 @@ priv fn bt_apply_mux_events(
                      let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { continue }
                      let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane_id) else { continue }
                      let actions: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
@@ -3107,11 +3321,12 @@ index edeeab9..0abd75c 100644
                      let is_active_tab: bool = match ly_find_pane(app.wins[wi].model.ws, pane_id) {
                          .Some(loc) => loc.tab_idx == app.wins[wi].model.ws.active,
                          .None => true,
-@@ -5597,14 +6217,18 @@ priv fn bt_apply_mux_events(
+@@ -5787,15 +6407,19 @@ priv fn bt_apply_mux_events(
              }
-             .Exited { mux_id, code, status } => {
+             .Exited { mux_id, exit_status, status } => {
                  if bt_find_pane_by_mux(app.wins.view_of(), mux_id) is .Some((win_id, pane_id)) {
 +                    let ended_bar: bool = false
+                     dm_record_initial_cmd_exit(app.initial_cmd_mux_id, mux_id, exit_status, mut app.initial_cmd_exit_code)
                      if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
                          if bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane_id) is .Some(pi) {
                              app.wins[wi].model.panes[pi].running = false
@@ -3121,13 +3336,13 @@ index edeeab9..0abd75c 100644
                              app.wins[wi].model.panes[pi].exit_status = status.clone()
                          }
                      }
--                    if code == 0i32 {
+-                    if exit_status.is_success() {
 +                    if ended_bar { bt_sync_window_layout(mut app, win_id, mux, now_ns, false) }
-+                    if code == 0i32 && !bt_stays(app, win_id, pane_id) {
++                    if exit_status.is_success() && !bt_stays(app, win_id, pane_id) {
                          bt_close_pane_force(mut app, win_id, pane_id, mux, now_ns)
                      } else if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi2) {
                          if bt_find_pane_idx(app.wins[wi2].model.panes.view_of(), pane_id) is .Some(pi2) {
-@@ -5652,6 +6276,8 @@ priv fn bt_tick_windows(
+@@ -5843,6 +6467,8 @@ priv fn bt_tick_windows(
              app.wins[wi].toast_until_ns = 0u64
              app.wins[wi].model.dirty = true
          }
@@ -3136,7 +3351,7 @@ index edeeab9..0abd75c 100644
          let pi: u64 = 0u64
          while pi < app.wins[wi].model.panes.len() {
              let pid: PaneId = app.wins[wi].model.panes[pi].id
-@@ -5671,6 +6297,7 @@ priv fn bt_win_wait_ms(w: BtWin, now_ns: u64, cur_wait: u64) -> u64 {
+@@ -5862,6 +6488,7 @@ priv fn bt_win_wait_ms(w: BtWin, now_ns: u64, cur_wait: u64) -> u64 {
          return 0u64
      }
      let wait: u64 = if w.scene.wants_frame() && cur_wait > 16u64 { 16u64 } else { cur_wait }
@@ -3144,7 +3359,7 @@ index edeeab9..0abd75c 100644
      if w.model.bell_flash {
          wait = dm_clamp_deadline_ms(wait, now_ns, .Some(w.bell_until_ns))
      }
-@@ -5713,9 +6340,13 @@ priv fn bt_compute_wait_ms(app: BtApp, now_ns: u64) -> u64 {
+@@ -5904,9 +6531,13 @@ priv fn bt_compute_wait_ms(app: BtApp, now_ns: u64) -> u64 {
          }
          wi += 1u64
      }
@@ -3157,8 +3372,8 @@ index edeeab9..0abd75c 100644
 +    if app.extra.backdrop.frames.len() > 1u64 { wait = dm_clamp_deadline_ms(wait, now_ns, .Some(app.extra.backdrop.next_frame_ns)) }
      wait
  }
- 
-@@ -5801,14 +6432,15 @@ priv fn bt_run_headless_demo(
+
+@@ -5992,14 +6623,15 @@ priv fn bt_run_headless_demo(
      }
      match parsed.headless_mode {
          .Terminal => {}
@@ -3176,7 +3391,7 @@ index edeeab9..0abd75c 100644
              bt_sync_window_layout(mut app, win_id, mux, now0, true)
          }
          .Settings => {
-@@ -5849,7 +6481,7 @@ priv fn bt_run_app_inner(
+@@ -6040,7 +6672,7 @@ priv fn bt_run_app_inner(
      mut app: BtApp,
      parsed: DmArgs,
      mux: view BtMux,
@@ -3185,7 +3400,7 @@ index edeeab9..0abd75c 100644
      let now0: u64 = std.sys.Clock.now()
      app.last_cfg_poll_ns = now0
      if app.is_demo {
-@@ -5859,17 +6491,48 @@ priv fn bt_run_app_inner(
+@@ -6050,10 +6682,26 @@ priv fn bt_run_app_inner(
      }
      let init_cmd: str = app.initial_cmd.clone()
      let init_cwd: str = app.initial_cwd.clone()
@@ -3210,8 +3425,9 @@ index edeeab9..0abd75c 100644
 +        bt_write_state(mut app)
 +    }
      if bt_find_win_idx(app.wins.view_of(), first_id) is .Some(wi) {
-         bt_step_present_window(mut app.wins[wi], now0, false, true)
-     }
+         if app.initial_cmd.len() > 0u64 && app.wins[wi].model.panes.len() > 0u64 {
+             app.initial_cmd_mux_id = app.wins[wi].model.panes[0u64].mux_id
+@@ -6063,7 +6711,22 @@ priv fn bt_run_app_inner(
      bt_sync_hotkey(mut app, mux, now0)
      while !app.quitting && app.wins.len() > 0u64 {
          app.quit_prompted_this_tick = false
@@ -3234,7 +3450,7 @@ index edeeab9..0abd75c 100644
          let mux_events: Vec<BtMuxEvent> = match mux {
              .Active { shared, waker } => bt_mux_drain_events(shared, waker),
              .None => Vec.new<BtMuxEvent>(),
-@@ -5880,6 +6543,7 @@ priv fn bt_run_app_inner(
+@@ -6074,6 +6737,7 @@ priv fn bt_run_app_inner(
          if mux_events.len() > 0u64 {
              bt_apply_mux_events(mut app, move mux_events, mux, now_ns)
          }
@@ -3242,7 +3458,7 @@ index edeeab9..0abd75c 100644
          bt_reconcile_hotkey_and_liveness(mut app, mux, now_ns)
          if app.quitting || app.wins.len() == 0u64 {
              break
-@@ -5887,6 +6551,8 @@ priv fn bt_run_app_inner(
+@@ -6081,6 +6745,8 @@ priv fn bt_run_app_inner(
          let wait_ms: u64 = bt_compute_wait_ms(app, std.sys.Clock.now())
          let polled: Vec<(u64, Vec<(ui.engine.HostEvent, str)>)> = Vec.new<(u64, Vec<(ui.engine.HostEvent, str)>)>()
          bt_poll_all_windows(mut app, wait_ms, mut polled)
@@ -3251,7 +3467,7 @@ index edeeab9..0abd75c 100644
          let ev_now_ns: u64 = std.sys.Clock.now()
          for pair in move polled {
              let (wid, evs) = move pair
-@@ -5927,6 +6593,8 @@ priv fn bt_run_app_inner(
+@@ -6121,6 +6787,8 @@ priv fn bt_run_app_inner(
              break
          }
          bt_tick_windows(mut app, mux, post_ns)
@@ -3260,7 +3476,7 @@ index edeeab9..0abd75c 100644
          if !app.cfg_store.path.is_empty() && dm_elapsed_ns(app.last_cfg_poll_ns, post_ns) >= bt_CONFIG_POLL_NS {
              app.last_cfg_poll_ns = post_ns
              let target_id: u64 = if app.focused_win_id != 0u64 { app.focused_win_id } else { app.wins[0u64].model.win_id }
-@@ -5949,6 +6617,14 @@ priv fn bt_run_app_inner(
+@@ -6143,6 +6811,14 @@ priv fn bt_run_app_inner(
          }
          bt_reconcile_hotkey_and_liveness(mut app, mux, post_ns)
      }
@@ -3273,12 +3489,12 @@ index edeeab9..0abd75c 100644
 +        let _ = try std.sys.Fs.remove(std.path.join(app.extra.dir, "control.sock"))
 +    }
      bt_close_all(mut app, mux)
-     0u8
+     dm_finish_cmd_exit_code(true, app.initial_cmd_exit_code)
  }
-@@ -5974,11 +6650,20 @@ priv fn bt_consume_app(move app: BtApp) needs { ui.WindowHost, pty.PtySys, std.o
+@@ -6168,11 +6844,20 @@ priv fn bt_consume_app(move app: BtApp) needs { ui.WindowHost, pty.PtySys, std.o
      }
  }
- 
+
 +/// `keep` lies beside this program.
 +/// A program that came with this one, or empty.
 +priv fn bt_beside_me(name: str) -> str needs { std.os.Libc, std.sys.Fs } {
@@ -3298,7 +3514,7 @@ index edeeab9..0abd75c 100644
      let platform: ui.terminal.HostPlatform = ui.terminal.HostPlatform.current()
      let home: str = match std.sys.Env.var_non_empty("HOME") {
          .Some(h) => h,
-@@ -6009,14 +6694,18 @@ priv fn bt_run_app(parsed: DmArgs) -> u8
+@@ -6203,14 +6888,18 @@ priv fn bt_run_app(parsed: DmArgs) -> u8
      } else {
          .None
      }
@@ -3319,7 +3535,7 @@ index edeeab9..0abd75c 100644
      }
      let app: BtApp = BtApp {
          is_demo,
-@@ -6036,12 +6725,16 @@ priv fn bt_run_app(parsed: DmArgs) -> u8
+@@ -6230,12 +6919,16 @@ priv fn bt_run_app(parsed: DmArgs) -> u8
          wins: Vec.new<BtWin>(),
          hotkey_raw: "",
          inline_locals: Vec.new<BtInlineLocal>(),
@@ -3336,17 +3552,17 @@ index edeeab9..0abd75c 100644
      if !is_demo && !is_headless && std.os.target_os() < 2u8 && std.tasks.Tasks.width() > 1u64 {
          let setup: Option<(std.sys.Poller, std.sys.Waker)> = try {
              let poller: std.sys.Poller = std.sys.Poll.open()?
-@@ -6094,7 +6787,7 @@ priv fn bt_run_app(parsed: DmArgs) -> u8
+@@ -6288,7 +6981,7 @@ priv fn bt_run_app(parsed: DmArgs) -> u8
  }
- 
+
  priv fn dm_run(parsed: DmArgs) -> u8
 -    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, ui.terminal.KittyTransferSys, DmHostPostSys, std.tasks.Tasks, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.Log, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
 +    needs { std.sys.Unix, web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, ui.terminal.KittyTransferSys, DmHostPostSys, std.tasks.Tasks, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.Log, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
  {
      if parsed.error is .Some(msg) {
          dm_write_stderr(std.text.concat("bterm: ", std.text.concat(msg, "\n")))
-@@ -6116,6 +6809,12 @@ priv fn dm_run(parsed: DmArgs) -> u8
- 
+@@ -6310,6 +7003,12 @@ priv fn dm_run(parsed: DmArgs) -> u8
+
  /// Executable entry point (`blood build --dev bterm.main -o /tmp/bterm`).
  pub fn main() -> u8 {
 +    let argv: Vec<str> = provide { std.sys.SystemEnv } { std.os.args() }
@@ -3358,7 +3574,7 @@ index edeeab9..0abd75c 100644
      provide {
          std.sys.SystemEnv,
          std.sys.FsSys,
-@@ -6124,6 +6823,7 @@ pub fn main() -> u8 {
+@@ -6318,6 +7017,7 @@ pub fn main() -> u8 {
          std.sys.SystemProcess,
          std.sys.Clock.Live,
          std.sys.Net.Live,
@@ -3366,7 +3582,7 @@ index edeeab9..0abd75c 100644
          std.sys.Poll.Live,
          std.sys.Random.Live,
          std.sys.TlsRoots.Live,
-@@ -6133,6 +6833,7 @@ pub fn main() -> u8 {
+@@ -6327,6 +7027,7 @@ pub fn main() -> u8 {
          ui.terminal.KittyTransferSys,
          ui.WindowHost,
          ui.desktop.DesktopSys,
@@ -3375,22 +3591,18 @@ index edeeab9..0abd75c 100644
          std.tasks.Tasks = std.tasks.PoolTasks,
      } {
 diff --git a/package.blood b/package.blood
-index d56fa02..85fb497 100644
+index f35a713d9..a9b49c2d3 100644
 --- a/package.blood
 +++ b/package.blood
-@@ -2,36 +2,25 @@
- /// `pkg/ui/terminal` in a native `pkg/ui` window with `pkg/ui/desktop` link opening.
- Package {
-     name: "bterm"
--    src: "."
-+    version: "0.1.0"
+@@ -5,35 +5,22 @@ Package {
+     src: "."
      entry: "bterm.main"
      deps: [
--        Dep { name: "ui.terminal", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+-        Dep { name: "ui.terminal", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
 -        Dep { name: "ui", allow_ffi: true }
 -        Dep { name: "ui.desktop", allow_ffi: true }
 -        Dep { name: "ui.tokens" }
--        Dep { name: "vt", caps: [.Env] }
+-        Dep { name: "vt" }
 -        Dep { name: "pty", allow_ffi: true }
 -        Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
 -        Dep { name: "log", caps: [.Clock, .Env, .Fs, .Stdio] }
@@ -3422,19 +3634,22 @@ index d56fa02..85fb497 100644
 -        Batch { name: "redact", include: ["apps/bterm/redact.blood"] }
 -        Batch { name: "config_io", include: ["apps/bterm/config_io.blood"] }
 -        Batch { name: "keymap", include: ["apps/bterm/keymap.blood"] }
+-        Batch { name: "cli_cmds", include: ["apps/bterm/cli_cmds.blood"] }
 -        Batch { name: "transport", include: ["apps/bterm/transport.blood"] }
 -        Batch { name: "chrome", include: ["apps/bterm/chrome.blood"] }
+-        Batch { name: "inspector", include: ["apps/bterm/inspector.blood"] }
 -        Batch { name: "worker", include: ["apps/bterm/worker.blood"] }
 -        Batch { name: "bterm", marks: [.Leaf], include: ["apps/bterm/main.blood"] }
 -        Batch { name: "tests", marks: [.Test, .Leaf], include: ["apps/bterm/*_tests.blood"] }
 -    ]
- }
+-}
 \ No newline at end of file
++}
 diff --git a/transport.blood b/transport.blood
-index d2d9fdd..1ab0684 100644
+index 1eebe1757..624bae846 100644
 --- a/transport.blood
 +++ b/transport.blood
-@@ -440,11 +440,13 @@ priv fn bt_prepare_shell_env(
+@@ -465,11 +465,13 @@ priv fn bt_prepare_shell_env(
      command: str,
      enable_integration: bool,
      login_shell: bool,
@@ -3449,7 +3664,7 @@ index d2d9fdd..1ab0684 100644
      if !enable_integration || command.len() > 0u64 || (std.os.target() is .Windows) {
          return (move env, .None)
      }
-@@ -482,7 +484,7 @@ unset BTERM_ORIG_ZDOTDIR
+@@ -507,7 +509,7 @@ unset BTERM_ORIG_ZDOTDIR
  [[ -n "$__bt_user" && "$__bt_user" != "$__bt_self" && -r "$__bt_user/.zlogin" ]] && source "$__bt_user/.zlogin"
  unset __bt_self __bt_user
  "##
@@ -3458,7 +3673,7 @@ index d2d9fdd..1ab0684 100644
                  && bt_write_str_file(std.text.concat(zdir, "/.zshenv"), zshenv)
                  && bt_write_str_file(std.text.concat(zdir, "/.zprofile"), zprofile)
                  && bt_write_str_file(std.text.concat(zdir, "/.zshrc"), zshrc)
-@@ -518,7 +520,7 @@ fi
+@@ -543,7 +545,7 @@ fi
  [ -n "${BTERM_BASH_HOOK:-}" ] && [ -r "$BTERM_BASH_HOOK" ] && . "$BTERM_BASH_HOOK"
  unset BTERM_LOGIN BTERM_BASH_HOOK
  "##
@@ -3467,7 +3682,7 @@ index d2d9fdd..1ab0684 100644
                  && bt_write_str_file(rc_path, rc)
              {
                  let login_val: str = if login_shell { "1" } else { "" }
-@@ -535,7 +537,7 @@ unset BTERM_LOGIN BTERM_BASH_HOOK
+@@ -560,7 +562,7 @@ unset BTERM_LOGIN BTERM_BASH_HOOK
              let made: bool = try { std.sys.Fs.make_dir_all(vdir)?; true } catch { _ => false }
              if !made { return (move env, .None) }
              let hook_path: str = std.text.concat(vdir, "/bterm-shell-integration.fish")
@@ -3476,16 +3691,16 @@ index d2d9fdd..1ab0684 100644
                  let prev: str = match std.sys.Env.var("XDG_DATA_DIRS") {
                      .Some(v) => if v.len() > 0u64 { v } else { "/usr/local/share:/usr/share" },
                      .None => "/usr/local/share:/usr/share",
-@@ -553,7 +555,7 @@ unset BTERM_LOGIN BTERM_BASH_HOOK
+@@ -578,7 +580,7 @@ unset BTERM_LOGIN BTERM_BASH_HOOK
  priv fn dm_open_transport(mode: DmMode, move auth_header: Option<str>, size: vt.GridSize, mut pane: ui.terminal.PaneState, now_ns: u64, mut actions: Vec<ui.terminal.PaneAction>) -> Option<DmTransport>
      needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, pty.PtySys, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
  {
 -    dm_open_transport_in(mode, move auth_header, size, "", false, false, mut pane, now_ns, mut actions)
 +    dm_open_transport_in(mode, move auth_header, size, "", false, false, [], "", mut pane, now_ns, mut actions)
  }
- 
+
  priv fn dm_open_transport_in(
-@@ -563,6 +565,10 @@ priv fn dm_open_transport_in(
+@@ -588,6 +590,10 @@ priv fn dm_open_transport_in(
      cwd: str,
      enable_shell_integration: bool,
      login_shell: bool,
@@ -3496,7 +3711,7 @@ index d2d9fdd..1ab0684 100644
      mut pane: ui.terminal.PaneState,
      now_ns: u64,
      mut actions: Vec<ui.terminal.PaneAction>,
-@@ -579,7 +585,7 @@ priv fn dm_open_transport_in(
+@@ -604,7 +610,7 @@ priv fn dm_open_transport_in(
          .Local { command } => {
              dm_zeroize_auth(move auth_header)
              let is_win: bool = std.os.target() is .Windows
@@ -3505,7 +3720,7 @@ index d2d9fdd..1ab0684 100644
              let shell_cmd: std.sys.Command = dm_local_shell_command(shell, command, is_win)
              let (extra_env, bash_rc) = bt_prepare_shell_env(shell, command, enable_shell_integration, login_shell)
              if command.is_empty() && !is_win {
-@@ -590,6 +596,17 @@ priv fn dm_open_transport_in(
+@@ -615,6 +621,17 @@ priv fn dm_open_transport_in(
                      shell_cmd.args = ["-l", "-i"]
                  }
              }
