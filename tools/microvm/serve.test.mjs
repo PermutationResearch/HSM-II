@@ -117,8 +117,15 @@ test("serve settings prefer flags over both environment names and pass them to w
   const cluster = await s.want(200, "GET", "/admin/cluster", undefined, s.admin);
   assert.equal(cluster.members[0].node.cpus, 6);
   assert.equal(cluster.members[0].node.memoryMB, 3072);
-  await s.want(201, "POST", "/volumes", { name: "fixture" });
-  assert.ok(existsSync(volumeDir));
+  const volume = await s.want(201, "POST", "/volumes", { name: "fixture" });
+  assert.ok(statSync(join(volumeDir, "local", volume.volumeID)).isDirectory());
+  mkdirSync(join(volumeDir, "other-team"));
+  const volumes = await s.want(200, "GET", "/volumes");
+  assert.deepEqual(
+    volumes.map((item) => item.volumeID),
+    [volume.volumeID],
+  );
+  await s.want(409, "POST", "/volumes", { name: "fixture" });
   await s.want(202, "POST", "/v3/templates", { name: "config" });
   const { url } = await s.want(201, "GET", `/templates/config/files/${"cd".repeat(32)}`);
   assert.equal(new URL(url).origin, "https://proxy.example.test");

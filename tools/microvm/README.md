@@ -518,6 +518,12 @@ Standalone nodes report the same capacity overrides. Prefer `VMON_ADMIN_TOKEN`
 and `--cluster-secret-file` to `--admin-token` and `--cluster-secret` because
 process listings can expose command arguments.
 
+With `--volumes-dir DIR`, the operator's volumes live in `DIR/local`. Each
+other team uses its own team ID under `DIR`. The default location without
+this option is unchanged. If an earlier build wrote operator volumes directly
+in the pool, stop the server and move their data and matching `.name`
+records into `local` before switching. Leave team directories in place.
+
 Some settings also affect other commands.
 
 - `RUN_DIR`: where the machines' sockets are, for a home whose path is too long

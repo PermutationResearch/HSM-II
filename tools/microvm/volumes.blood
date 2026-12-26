@@ -5,7 +5,11 @@ namespace microvm
 /// MICROVM_VOLUMES_DIR puts them elsewhere, each team's in a folder of its own.
 priv fn volumes() -> str needs { std.sys.Env } {
     let root = env_of("VOLUMES_DIR") ?? ""
-    if root.is_empty() { std.path.join(home(), "volumes") } else { std.path.join(root, current_team()) }
+    if root.is_empty() { return std.path.join(home(), "volumes") }
+    // The operator has an empty internal ID. Listing the pool itself would
+    // interpret other teams' folders as legacy volumes.
+    let team = current_team()
+    std.path.join(root, if team.is_empty() { "local" } else { team.clone() })
 }
 
 pub fn volume_dir(name: str) -> str needs { Stay } fails { Refused } {
