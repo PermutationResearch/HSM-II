@@ -3502,6 +3502,44 @@ await step(
 );
 
 await step(
+  "a disk-only timeout offloads the disk and deleting the sandbox removes it",
+  async () => {
+    const store = await objectStore();
+    let id;
+    try {
+      await restart(store.env, "--lazy-resume true");
+      const made = await api("POST", "/sandboxes", user, {
+        templateID: "firmware",
+        timeout: 4,
+        autoPause: true,
+        autoPauseMemory: false,
+      });
+      assert.equal(made.status, 201, made.text);
+      id = made.json.sandboxID;
+      const dir = `${process.env.MICROVM_HOME}/machines/${id}`;
+      const sh = async (line) => (await promisify(execFile)("sudo", ["sh", "-c", line])).stdout;
+      await sh(`printf saved > ${dir}/disk && truncate -s 4M ${dir}/disk`);
+      let marker = "";
+      for (let i = 0; i < 80 && !marker; i++) {
+        await pause(200);
+        marker = await sh(`test ! -e ${dir}/disk && cat ${dir}/lazy.json || true`);
+      }
+      assert.ok(marker, "the timeout did not offload the paused disk");
+      const object = `fleet/${JSON.parse(marker).key}`;
+      assert.equal(store.held.get(object)?.subarray(0, 5).toString(), "saved");
+      assert.equal((await api("GET", `/sandboxes/${id}`, user)).json.state, "paused");
+      assert.equal((await api("DELETE", `/sandboxes/${id}`, user)).status, 204);
+      id = undefined;
+      assert.ok(!store.held.has(object), "the deleted sandbox left its disk in the store");
+    } finally {
+      if (id) await api("DELETE", `/sandboxes/${id}`, user).catch(() => {});
+      store.close();
+      await restart("");
+    }
+  },
+);
+
+await step(
   "a disk in the store is served as it is read, and writes stay here",
   async () => {
     const store = await objectStore();

@@ -468,6 +468,9 @@ priv enum Command {
     /// Internal: serves a disk that is partly in the object store.
     @cli.Command(hidden: true)
     DiskServer { @cli.Command(positional: true) dir: str },
+    /// Internal: the keeper asks for a disk-only pause on timeout.
+    @cli.Command(hidden: true)
+    AutoPauseDisk { @cli.Command(positional: true) name: str },
     /// Internal: keeps one machine while it runs.
     @cli.Command(hidden: true)
     Hold { @cli.Command(positional: true) name: str },
@@ -620,6 +623,7 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
         .Snapshot { name, snapshot: as_name, disk_only } => if disk_only { snapshot_disk(name, as_name, me)? } else { snapshot(name, as_name, me)? },
         .Stop { name } => stop(name)?,
         .Forget { snapshot: gone } => forget(gone)?,
+        .AutoPauseDisk { name } => pause_server_disk(name, false, me)?,
         .Hold { name } => hold(name)?,
         .Lease { name, seconds } => set_lease(name, seconds)?,
         .Timeout { name, minutes, seconds, at_end } => set_lifetime(name, minutes * 60u64 + seconds, at_end ?? "")?,

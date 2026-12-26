@@ -682,6 +682,11 @@ priv fn pause_sandbox(id: str, memory: bool, handover: bool, me: str) needs { Se
     let l = found(id)?
     if l.state != "running" { fail Wrong { status: 409u16, why: "Error pausing sandbox - sandbox '$id' is already paused" } }
     if memory { pause(id)?; return }
+    pause_server_disk(id, handover, me)?
+}
+
+/// The same disk policy applies to explicit pauses and a keeper's timeout.
+priv fn pause_server_disk(id: str, handover: bool, me: str) needs { Serving } fails { Refused, std.sys.IoError } {
     pause_disk(id, me)?
     // A handover needs the complete local disk for its direct transfer.
     if handover || (env_of("LAZY_RESUME") ?? "").is_empty() || (env_of("STORE") ?? "").is_empty() { return }

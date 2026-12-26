@@ -476,7 +476,7 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
                 if life.at_end == "pause-disk" {
                     // Without its memory: another program asks for that, as this
                     // one has to go on answering while the disk is written out.
-                    let went: Option<()> = try alone(std.os.self_path() ?? "microvm", ["pause", h.name.clone(), "--disk-only"])
+                    let went: Option<()> = try alone(std.os.self_path() ?? "microvm", ["auto-pause-disk", h.name.clone()])
                     life.ends = now + 60i64
                     let _ = try { note_life(h.dir, life)?; true } catch { std.sys.IoError { .. } => false }
                 } else if life.at_end == "pause" {

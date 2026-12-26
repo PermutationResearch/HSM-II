@@ -520,7 +520,8 @@ process listings can expose command arguments.
 
 With an object store configured, explicitly setting `--lazy-resume true` or
 `VMON_LAZY_RESUME=true` moves the disk to the store on an API pause with
-`memory: false`. The server keeps the sandbox metadata and fetches disk
+`memory: false` or a timeout with `autoPause: true` and
+`autoPauseMemory: false`. The server keeps the sandbox metadata and fetches disk
 ranges on demand at resume. Use `--lazy-resume false` to fetch the entire
 disk before boot. Keep the same store configured across server restarts.
 Without either setting, disk-only pauses remain local. A failed upload
