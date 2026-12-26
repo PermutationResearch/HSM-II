@@ -1,0 +1,720 @@
+namespace agent
+
+/// One thing said about a program: where, and what.
+@derive(std.Json)
+pub struct Mark {
+    pub at: str = ""
+    pub from: str = ""
+    pub to: str = ""
+    /// Of a comment: also said wherever its address is referred to.
+    pub repeatable: bool = false
+}
+
+/// Our own notes on a program. The program itself is never written.
+@derive(std.Json)
+pub struct DsmNotes {
+    pub id: str = ""
+    pub path: str = ""
+    pub renames: Vec<Mark> = []
+    pub comments: Vec<Mark> = []
+    pub types: Vec<Mark> = []
+    pub made: Vec<str> = []
+    /// The part of a universal Mac program it is about.
+    pub arch: str = ""
+}
+
+priv fn store(id: str) -> str needs { Machine } fails { Failed } {
+    if id.is_empty() || id.contains("/") || id.starts_with(".") { fail Failed { why: "that is no database id" } }
+    desk_of("dsm/$id")
+}
+
+/// The id of a program: its name and what it holds.
+priv fn Shop.database_id(s: Shop, path: str, arch: str) -> str needs { Machine } fails { Failed } {
+    // Each part of a universal program has a database of its own.
+    let part = s.part_of(path, arch)?.0
+    let tail = if part.is_empty() { "" } else { ".$part" }
+    let sum = s.told(["/usr/bin/env", "shasum", "--", path.clone()])?
+    "${std.path.file_name(path) ?? "program"}-${sum[0..std.num.min(sum.len(), 12)]}$tail"
+}
+
+priv fn read_notes(file: str) -> Option<DsmNotes> needs { std.sys.Fs } {
+    let text = file_text(file) ?? return .None
+    try { .Some(std.json.decode<DsmNotes>(text)?) } catch { _ => .None }
+}
+
+priv fn write_notes(folder: str, name: str, n: DsmNotes) needs { Machine } fails { Failed } {
+    try { std.sys.Fs.make_dir_all(folder)?; std.sys.Fs.write_atomic(std.path.join(folder, name), std.json.encode(n))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write the database: ${kind.message()}" } }
+}
+
+/// The open notes of a database: what has been said, saved or not.
+priv fn opened(id: str) -> DsmNotes needs { Machine } fails { Failed } {
+    read_notes(std.path.join(store(id)?, "draft.json")) ?? fail Failed { why: "database $id is not open; `open` the program" }
+}
+
+/// What is known of the program at a path, if it was opened.
+pub fn Shop.notes_on(s: Shop, path: str, arch: str = "") -> DsmNotes needs { Machine } {
+    let id = try s.database_id(path, arch)
+    let .Ok(have) = id else { return DsmNotes {} }
+    let folder = try store(have)
+    let .Ok(at) = folder else { return DsmNotes {} }
+    read_notes(std.path.join(at, "draft.json")) ?? read_notes(std.path.join(at, "db.json")) ?? DsmNotes {}
+}
+
+priv fn word_char(c: u8) -> bool { c == 95 || c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 }
+
+/// Puts `to` where `from` stands as a whole name.
+priv fn swap_word(text: str, from: str, to: str) -> str {
+    if from.is_empty() { return text.clone() }
+    let out: str = ""
+    let at: u64 = 0
+    while place(text, from, at) is .Some(k) {
+        let end = k + from.len()
+        let alone = (k == 0 || !word_char(text.byte(k - 1)) || k > 0 && text.byte(k - 1) == 95 && (k == 1 || !word_char(text.byte(k - 2)))) && (end == text.len() || !word_char(text.byte(end)))
+        out.push(text[at..k].clone())
+        out.push(if alone { to.clone() } else { from.clone() })
+        at = end
+    }
+    out.push(text[at..text.len()].clone())
+    out
+}
+
+/// The name a new name stands for, to ask the tools with.
+pub fn known_as(n: DsmNotes, target: str) -> str {
+    for m in n.renames { if m.to == target { return if m.from.is_empty() { m.at.clone() } else { m.from.clone() } } }
+    target.clone()
+}
+
+/// A view as the notes have it: new names, comments by address or name, types.
+pub fn noted(n: DsmNotes, text: str, target: str) -> str {
+    let out: str = text.clone()
+    for m in n.renames { out = swap_word(out, m.from, m.to) }
+    let lines: Vec<str> = []
+    for line in std.text.lines(out) {
+        let said: str = line.clone()
+        let head = std.text.trim(line)
+        for m in n.comments {
+            if !m.at.starts_with("0x") { continue }
+            let hex = m.at[2..m.at.len()].clone()
+            // objdump names an address it refers to without leading zeros, and only
+            // on a Mac with `0x`.
+            let bare: str = hex.clone()
+            while bare.len() > 1 && bare.starts_with("0") { bare = bare[1..bare.len()].clone() }
+            let refers = m.repeatable && (swap_word(line, m.at, "") != line || std.text.contains(line, " $bare <") || std.text.contains(line, "0x$bare <"))
+            if head.starts_with("$hex:") || std.text.starts_with(head, "${m.at} ") || refers { said = "$said    ; ${m.to}" }
+        }
+        lines.push(said)
+    }
+    let above: str = ""
+    for m in n.types { if m.at == target { above.push("// ${m.to}\n") } }
+    for m in n.comments { if !m.at.starts_with("0x") && m.at == target { above.push("; ${m.to}\n") } }
+    "$above${std.text.join(lines, "\n")}"
+}
+
+priv fn set_mark(all: Vec<Mark>, m: Mark) -> Vec<Mark> {
+    let out: Vec<Mark> = [x.clone() for x in all if x.at != m.at]
+    if !m.to.is_empty() { out.push(m.clone()) }
+    out
+}
+
+/// Applies one edit to the notes; `functions` says where names stand.
+priv fn edit(n: DsmNotes, action: str, target: str, value: str, functions: str, repeatable: bool = false) -> DsmNotes fails { Failed } {
+    let out = n.clone()
+    let original = known_as(n, target)
+    let at: str = original.clone()
+    let name: str = ""
+    for line in std.text.lines(functions) {
+        let parts = std.text.split(line, "  ")
+        if parts.len() < 2 { continue }
+        if parts[0] == original || parts[1] == original || parts[1] == "_$original" { at = parts[0].clone(); name = if parts[1].starts_with("_") { parts[1][1..parts[1].len()].clone() } else { parts[1].clone() } }
+    }
+    // One renamed before is listed under its new name, where the backend is
+    // told our names: the mark says where it is and what it was.
+    for m in n.renames { if m.to == target || m.from == original { at = m.at.clone(); name = m.from.clone() } }
+    match action {
+        "rename" => {
+            if value.is_empty() || !word_char(value.byte(0)) { fail Failed { why: "give the new name" } }
+            for c in std.text.chars(value) { if !(std.text.is_alphanumeric(c) || c == '_') { fail Failed { why: "a name is letters, digits and _" } } }
+            if name.is_empty() && !at.starts_with("0x") { fail Failed { why: "there is no function $target; give its name or 0x address" } }
+            out.renames = set_mark(out.renames, Mark { at: at.clone(), from: if name.is_empty() { "sub_${at[2..at.len()]}" } else { name.clone() }, to: value.clone() })
+        },
+        "comment" => out.comments = set_mark(out.comments, Mark { at: if !name.is_empty() && !target.starts_with("0x") { if value.is_empty() { at.clone() } else { target.clone() } } else { original.clone() }, to: value.clone(), repeatable }),
+        "set_type" => out.types = set_mark(out.types, Mark { at: target.clone(), to: value.clone() }),
+        "make_function" => {
+            let number: Option<u64> = try std.num.parse_u64_radix(if at.starts_with("0x") { at[2..at.len()] } else { "" }, 16)
+            if number is .None { fail Failed { why: "make_function needs a 0x address" } }
+            if !out.made.contains(at) { out.made.push(at.clone()) }
+        },
+        _ => fail Failed { why: "there is no edit $action" },
+    }
+    out
+}
+
+/// `open`, `list`, `get`, `save`, `close` and the edits.
+/// `dsm:ID:WHEN IT WAS OPENED`, or nothing where it is not open.
+priv fn handle_of(id: str) -> str needs { Machine } {
+    let born = file_text(desk_of("dsm/$id/born")) ?? ""
+    if born.is_empty() { "" } else { "dsm:$id:$born" }
+}
+
+pub fn Shop.database(s: Shop, a: Look) -> str needs { Machine } fails { Failed } {
+    // A handle stands for the database while it stays open, and no longer.
+    let given = if a.id.starts_with("dsm:") { a.id.clone() } else { a.path.clone() }
+    if given.starts_with("dsm:") {
+        let id = std.text.split(given, ":")[1].clone()
+        if handle_of(id) != given { fail Failed { why: "dsm handle has expired; the database it was made for is no longer open" } }
+        if a.action == "open" { return "database $id is open; views take its path, edits take id $id" }
+    }
+    if a.action == "list" {
+        let out: str = ""
+        for e in std.sys.Fs.list(desk_of("dsm")) ?? [] {
+            if read_notes(desk_of("dsm/${e.name}/draft.json")) is .Some(n) { out.push("${n.id}  ${n.path}  ${handle_of(n.id)}\n") }
+        }
+        return if out.is_empty() { "no database is open" } else { out }
+    }
+    if a.action == "open" {
+        if a.path.is_empty() || s.run(["/bin/test", "-f", a.path.clone()], 10)?.code != 0 { fail Failed { why: "there is no file ${a.path}" } }
+        if database_owner(a.path).is_empty() && !s.is_program(a.path)? { fail Failed { why: "${a.path} is not a program, a library or a database of one" } }
+        let id = s.database_id(a.path, a.arch)?
+        let folder = store(id)?
+        let n = read_notes(std.path.join(folder, "draft.json")) ?? read_notes(std.path.join(folder, "db.json")) ?? DsmNotes { id: id.clone() }
+        n.path = std.path.join(s.root, a.path)
+        n.arch = s.part_of(a.path, a.arch)?.0
+        write_notes(folder, "draft.json", n)?
+        let born = std.path.join(folder, "born")
+        if !(std.sys.Fs.exists(born) ?? false) { let _ = try std.sys.Fs.write_atomic(born, "${std.sys.Clock.wall().ns}") }
+        return "opened database $id for ${a.path}; views take the path, edits take id $id"
+    }
+    let id = if !a.id.is_empty() { a.id.clone() } else { s.database_id(a.path, a.arch)? }
+    let folder = store(id)?
+    autosave(folder)?
+    let n = opened(id)?
+    match a.action {
+        "get" => std.json.encode(n),
+        "handle" => handle_of(id),
+        "save" => { write_notes(folder, "db.json", n)?; "saved $id${s.write_back(n)?}" },
+        "close" => {
+            let written: str = ""
+            if a.save { write_notes(folder, "db.json", n)?; written = s.write_back(n)? }
+            stop_worker(id)?
+            try { std.sys.Fs.remove(std.path.join(folder, "draft.json"))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot close: ${kind.message()}" } }
+            let _ = try std.sys.Fs.remove(std.path.join(folder, "born"))
+            "closed $id${if a.save { written } else { ", without saving" }}"
+        },
+        _ => {
+            let value = if a.action == "rename" { a.name.clone() } else if a.action == "comment" { a.text.clone() } else { a.decl.clone() }
+            let functions = s.look(Look { action: "functions", path: n.path.clone(), arch: n.arch.clone() }, n)?
+            if a.target.is_empty() { fail Failed { why: "${a.action} needs a target" } }
+            write_notes(folder, "draft.json", edit(n, a.action, a.target, value, functions, a.repeatable)?)?
+            "${a.action} noted in $id"
+        },
+    }
+}
+
+/// With `disassembler.writeDatabase`, what is saved is also written into the
+/// database file, as omp writes it; without it the file is never changed.
+priv fn Shop.write_back(s: Shop, n: DsmNotes) -> str needs { Machine } fails { Failed } {
+    let owner = database_owner(n.path)
+    // Read from the person's own settings: a project cannot have its files written.
+    if owner.is_empty() || !knob_on("", "disassembler", "writeDatabase", false) { return "" }
+    if s.dsm_backend()? != owner { fail Failed { why: "${n.path} is written only by its own program: set disassembler.backend to $owner" } }
+    let _ = s.vendor(owner, Look { action: "save", path: n.path.clone() }, n.path, n)?
+    " and wrote into ${n.path}"
+}
+
+/// Whether omp's tiers let this call of `dsm` go unasked: reading under every
+/// mode, writing our notes too where only running code is asked about.
+pub fn dsm_unasked(input: str, mode: Asking) -> bool {
+    let action = text_at(std.json.Value.parse(input) ?? std.json.Value.Null, "action")
+    let reads = one_of(["list", "get", "overview", "headers", "functions", "symbols", "imports", "exports", "strings", "disasm", "decompile", "xrefs", "hexdump"], action)
+    reads || mode is .Changes && action != "exec"
+}
+
+/// Edits left alone for ten seconds are saved. There is nothing that waits for
+/// that: it is done when the database is next used.
+priv fn autosave(folder: str) needs { Machine } fails { Failed } {
+    let edited = try std.sys.Fs.stat(std.path.join(folder, "draft.json"))
+    let .Ok(draft) = edited else { return }
+    if std.sys.Clock.wall().ns - draft.modified.ns < 10_000_000_000 { return }
+    if (try std.sys.Fs.stat(std.path.join(folder, "db.json"))) is .Ok(saved) && saved.modified.ns >= draft.modified.ns { return }
+    if read_notes(std.path.join(folder, "draft.json")) is .Some(n) { write_notes(folder, "db.json", n)? }
+}
+
+/// The helpers a script finds: the views of `dsm`, over binutils.
+priv const HELPERS: str = r#"import ast, base64, json, os, re, signal, subprocess, sys, threading, time, traceback
+PATH, FOLDER = sys.argv[1], sys.argv[2]
+NOTES, EDITS = {}, os.path.join(FOLDER, "edits.jsonl")
+def _run(*w): return subprocess.run(w, capture_output=True, text=True, check=True).stdout
+# A Mac program has `_` before the names of C.
+MACHO = open(PATH, "rb").read(4) in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
+def _new(n):
+    if MACHO and n.startswith("_"): n = n[1:]
+    for m in NOTES["renames"]:
+        if n in (m["from"], m["at"]): return m["to"]
+    return n
+def _code(*w):
+    out = _run("objdump", "-d", "--no-show-raw-insn", *w, PATH)
+    if not MACHO: return out
+    names = {hex(int(p[0], 16)): p[2] for p in (l.split() for l in _run("otool", "-Iv", PATH).splitlines()) if len(p) == 3 and p[0].startswith("0x")}
+    return re.sub(r"(0x[0-9a-f]+) <[^>]*>", lambda m: "%s <%s>" % (m[1], names[m[1]]) if m[1] in names else m[0], out)
+def functions(pattern=""):
+    out = []
+    for line in _run("nm", "-n", PATH).splitlines():
+        p = line.split()
+        if len(p) == 3 and p[1] in "TtW": out.append((int(p[0], 16), _new(p[2])))
+    out += [(int(a, 16), _new("sub_" + a[2:])) for a in NOTES["made"]]
+    return [f for f in sorted(out) if re.search(pattern, f[1], re.I)]
+def help_ida(): print("Views: functions(pattern), resolve(t), func(t), asm(t), pseudocode(t), xrefs_to(t), strings(pattern), imports(pattern). The product's own objects are loaded under their own names; use help(name).")
+help_binja = help_ghidra = help_ida
+def wait_analysis():
+    if BACKEND == "binja": bv.update_analysis_and_wait()
+def resolve(t):
+    if isinstance(t, int): return t
+    if t.startswith("0x"): return int(t, 16)
+    for ea, name in functions():
+        if t in (name, "_" + name, name.lstrip("_")): return ea
+    raise KeyError("no function " + t)
+def name_of(ea):
+    names = [n for a, n in functions() if a <= ea]
+    return names[-1] if names else None
+def func(t):
+    ea = resolve(t); later = [a for a, _ in functions() if a > ea]
+    return {"start": ea, "name": name_of(ea), "end": later[0] if later else ea + 512}
+def asm(t):
+    f = func(t)
+    return _code("--start-address=%d" % f["start"], "--stop-address=%d" % f["end"])
+def strings(pattern=""):
+    out = []
+    for line in _run("strings", "-a", "-t", "x", PATH).splitlines():
+        a, _, s = line.strip().partition(" ")
+        if re.search(pattern, s, re.I): out.append((int(a, 16), s))
+    return out
+def imports(pattern=""):
+    return [(l.split()[-1],) for l in _run("nm", "-u", PATH).splitlines() if l.split() and re.search(pattern, l.split()[-1], re.I)]
+def read_bytes(t, size=64):
+    ea = resolve(t)
+    out = bytearray()
+    for line in _run("objdump", "-s", "--start-address=%d" % ea, "--stop-address=%d" % (ea + size), PATH).splitlines():
+        if line.startswith(" "):
+            at, row = int(line.split()[0], 16), bytes.fromhex("".join(line[1:].split("  ")[0].split()[1:]))
+            out += bytes(b for k, b in enumerate(row) if ea <= at + k < ea + size)
+    return bytes(out)
+def hexdump(t, size=64):
+    b, ea = read_bytes(t, size), resolve(t)
+    return "\n".join("%08x  %s" % (ea + i, b[i:i + 16].hex(" ")) for i in range(0, len(b), 16))
+def _calls():
+    here = None
+    for line in _code().splitlines():
+        m = re.match(r"[0-9a-f]+ <(.*)>:$", line)
+        if m: here = m.group(1); continue
+        m = re.match(r"\s*([0-9a-f]+):\s+(?:call|callq|bl|blr|jmp|b)\s.*<([^>+@]+)", line)
+        if m and here and m.group(2) != here: yield int(m.group(1), 16), here, m.group(2)
+def xrefs_to(t):
+    n = name_of(resolve(t))
+    return [{"from": a, "function": _new(c)} for a, c, d in _calls() if _new(d) == n]
+def xrefs_from(t):
+    n = name_of(resolve(t))
+    return [{"at": a, "function": _new(d)} for a, c, d in _calls() if _new(c) == n]
+def callers(t): return sorted({x["function"] for x in xrefs_to(t)})
+def callees(t): return sorted({x["function"] for x in xrefs_from(t)})
+def pseudocode(t):
+    """C from the decompiler of the product that is there; without one, the instructions."""
+    if BACKEND in ("radare2", "rizin"): return _view({"action": "decompile", "target": str(t), "size": 0})
+    if BACKEND == "ida":
+        _ida()
+        return str(ida_hexrays.decompile(resolve(t) if isinstance(t, int) else idc.get_name_ea_simple(t)))
+    if BACKEND == "binja": return "\n".join(str(l) for l in bv.get_functions_by_name(t)[0].hlil.instructions)
+    if not GHIDRA: return asm(t)
+    currentProgram = _flat().getCurrentProgram()
+    from_name = [str(t)] + [m["from"] for m in NOTES["renames"] if m["to"] == t]
+    manager = currentProgram.getFunctionManager()
+    found = [f for f in manager.getFunctions(True) if f.getName() in from_name]
+    if not found: raise KeyError("Ghidra has no function %s" % t)
+    from ghidra.app.decompiler import DecompInterface
+    decompiler = DecompInterface()
+    decompiler.openProgram(found[0].getProgram())
+    try: return str(decompiler.decompileFunction(found[0], 60, None).getDecompiledFunction().getC())
+    finally: decompiler.dispose()
+def _edit(action, t, value, **more):
+    open(EDITS, "a").write(json.dumps({"at": t if isinstance(t, str) else hex(t), "from": action, "to": value, **more}) + "\n")
+def rename(t, name): _edit("rename", t, name)
+def comment(t, text, repeatable=False): _edit("comment", t, text, repeatable=bool(repeatable))
+def set_type(t, decl): _edit("set_type", t, decl)
+def make_function(t): _edit("make_function", t, "-")
+BACKEND = sys.argv[4]
+# radare2 and rizin are started once and asked over a pipe, so what they have
+# worked out stays from one view to the next.
+SESSION, TOLD, DEEP = None, [], False
+class _Pipe:
+    def __init__(self):
+        program = "r2" if BACKEND == "radare2" else "rizin"
+        self.p = subprocess.Popen([program, "-q0", "-N", "-e", "scr.color=0", "-e", "scr.interactive=false", PATH],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=dict(os.environ, HOME=FOLDER))
+        self.read()
+    def read(self):
+        got = bytearray()
+        while not got.endswith(b"\0"):
+            more = self.p.stdout.read1(65536)
+            if not more: raise OSError("the disassembler ended")
+            got += more
+        return got[:-1].decode(errors="replace")
+    def cmd(self, line):
+        self.p.stdin.write((line.replace("\n", " ") + "\n").encode())
+        self.p.stdin.flush()
+        return self.read()
+    def cmdj(self, line): return json.loads(self.cmd(line) or "null")
+    def close(self):
+        self.p.kill()
+        self.p.wait()
+def _drop():
+    global SESSION
+    if SESSION: SESSION.close()
+    SESSION = None
+def _hex(a): return re.fullmatch("0x[0-9a-fA-F]+", a) is not None
+def _wanted():
+    out = [("af @ " + a, None) for a in NOTES["made"] if _hex(a)]
+    # A declaration with nothing in it that could be read as a command. It goes
+    # before the new names: it names the function too, and theirs must stay.
+    out += [("afs " + m["to"].rstrip("; "), m["at"]) for m in NOTES["types"] if re.fullmatch(r"[\w *(),\[\].]+", m["to"].rstrip("; "))]
+    out += [("afn %s @ %s" % (m["to"], m["at"]), None) for m in NOTES["renames"] if _hex(m["at"]) and re.fullmatch("\\w+", m["to"])]
+    out += [("CCu base64:%s @ %s" % (base64.b64encode(m["to"].encode()).decode(), m["at"]), None) for m in NOTES["comments"] if _hex(m["at"])]
+    return out
+def _where(t):
+    if t.startswith("0x"): return t
+    for m in NOTES["renames"]:
+        if t in (m["to"], m["from"]) and _hex(m["at"]): return m["at"]
+    for name in (t, "sym." + t, "sym.imp." + t, "fcn." + t):
+        try:
+            if int(SESSION.cmd("?v " + name).strip(), 16): return name
+        except ValueError: pass
+    return t
+def _session(deep):
+    global SESSION, TOLD, DEEP
+    want = _wanted()
+    # Something taken back cannot be untold: it starts again.
+    if SESSION and (SESSION.p.poll() is not None or not set(TOLD) <= set(want)): _drop()
+    if not SESSION: SESSION, TOLD, DEEP = _Pipe(), [], False
+    if (deep or want) and not DEEP:
+        SESSION.cmd("aaa")
+        DEEP = True
+    for told in want:
+        if told in TOLD: continue
+        command, at = told
+        SESSION.cmd(command if at is None else command + " @ " + _where(at))
+        TOLD.append(told)
+        # The names are then told again.
+        if at is not None: TOLD = [t for t in TOLD if not t[0].startswith("afn ")]
+    return SESSION
+class _Own:
+    """The disassembler's own session: cmd(line) and cmdj(line)."""
+    def cmd(self, line): return _session(False).cmd(line)
+    def cmdj(self, line): return _session(False).cmdj(line)
+class _Ninja:
+    _bv = None
+    def __getattr__(self, name):
+        if _Ninja._bv is None:
+            import binaryninja
+            _Ninja._bv = binaryninja.load(PATH)
+        return getattr(_Ninja._bv, name)
+# Ghidra's own objects, where it is installed: pyghidra runs it headless in this
+# process, and analyses the program at first use.
+GHIDRA = sys.argv[5]
+GHIDRA_NAMES = {"ghidra", "flat", "program", "currentProgram", "project", "monitor", "pyghidra", "jpype"}
+_api = None
+def _flat():
+    """Starts Ghidra, once, and gives its objects the names scripts use."""
+    global _api, ghidra, flat, program, currentProgram, monitor, pyghidra, jpype
+    if _api is None:
+        # Java and Ghidra keep their files under the home folder.
+        os.environ.update(HOME=FOLDER, XDG_CONFIG_HOME=FOLDER, XDG_CACHE_HOME=FOLDER, XDG_DATA_HOME=FOLDER)
+        # Java takes the home folder from the account, not from HOME. It says
+        # that it saw this, which is no part of a script's output.
+        os.environ["_JAVA_OPTIONS"] = "-Duser.home=%s -Djava.io.tmpdir=%s" % (FOLDER, FOLDER)
+        import pathlib, jpype, pyghidra
+        if not pyghidra.started():
+            said = os.dup(2)
+            with open(os.devnull, "w") as nothing: os.dup2(nothing.fileno(), 2)
+            try: pyghidra.HeadlessPyGhidraLauncher(install_dir=pathlib.Path(GHIDRA)).start()
+            finally:
+                os.dup2(said, 2)
+                os.close(said)
+        # Ghidra takes no project under a folder that starts with a dot,
+        # as our state does, so the program is loaded without one.
+        from java.lang import Object
+        from ghidra.program.flatapi import FlatProgramAPI
+        from ghidra.util.task import TaskMonitor
+        loaded = pyghidra.program_loader().source(PATH).load()
+        program = currentProgram = loaded.getPrimaryDomainObject(Object())
+        pyghidra.analyze(program)
+        _api = ghidra = flat = FlatProgramAPI(program)
+        monitor = TaskMonitor.DUMMY
+    return _api
+def _project():
+    """A project of its own that holds the program, in the sandbox's private /tmp."""
+    global project
+    if "project" not in globals():
+        import tempfile
+        project = pyghidra.open_project(tempfile.mkdtemp(dir="/tmp"), "exec", create=True)
+        project.getProjectData().getRootFolder().createFile(program.getName(), program, monitor)
+if BACKEND == "radare2": r2 = _Own()
+if BACKEND == "rizin": rz = _Own()
+if BACKEND == "binja": bv = _Ninja()
+# IDA's own objects, where its library is there: opened on a copy at first use.
+_idalib = None
+def _ida():
+    global _idalib
+    if _idalib is not None: return
+    import shutil, idapro
+    copy = os.path.join(FOLDER, "ida")
+    os.makedirs(copy, exist_ok=True)
+    idapro.open_database(shutil.copy(PATH, copy), True)
+    _idalib = idapro
+    for name in ("idaapi", "idautils", "idc", "ida_bytes", "ida_funcs", "ida_name", "ida_segment", "ida_hexrays", "ida_domain"):
+        try: globals()[name] = __import__(name)
+        except ImportError: pass
+    if "ida_domain" in globals(): globals()["db"] = ida_domain.Database.open()
+def _listing(said):
+    try: found = json.loads(said)
+    except ValueError: return said
+    out = []
+    for f in found or []:
+        name = f["name"][4:] if f["name"].startswith("sym.") else f["name"]
+        out.append("0x%x  %s" % (f.get("addr", f.get("offset")), name))
+    return "\n".join(out) + "\n"
+def _view(req):
+    action = req["action"]
+    s = _session(action in ("functions", "disasm", "decompile", "xrefs"))
+    t = _where(req["target"]) if req["target"] else ""
+    if action == "functions": return _listing(s.cmd("aflj"))
+    if action == "xrefs": return s.cmd("axt @ " + t) + s.cmd("axff @ " + t)
+    if action == "decompile":
+        said = s.cmd("pdg @ " + t)
+        # Without the Ghidra plugin, the plainer decompiler is all there is.
+        if not said.strip() or "Unknown command" in said or "You need to install" in said: said = s.cmd("pdc @ " + t)
+    elif action == "disasm": said = s.cmd("pdf @ " + t)
+    elif action == "hexdump": said = s.cmd("px %d @ %s" % (req["size"], t))
+    else: said = s.cmd({"headers": "iI;iS", "symbols": "is", "imports": "ii", "exports": "iE", "strings": "izz"}[action])
+    if not said.strip() and action in ("disasm", "decompile"): raise KeyError("there is no function %s; see `functions`" % req["target"])
+    return said
+def _run_code(code):
+    if BACKEND == "ida":
+        try: _ida()
+        except ImportError as why: print("no IDA objects: %s" % why, file=sys.stderr)
+    tree = ast.parse(code)
+    used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    if GHIDRA and used & GHIDRA_NAMES:
+        _flat()
+        if "project" in used: _project()
+    if tree.body and isinstance(tree.body[-1], ast.Expr):
+        last = ast.Expression(tree.body.pop().value)
+        exec(compile(tree, "<exec>", "exec"), globals())
+        value = eval(compile(last, "<exec>", "eval"), globals())
+        if value is not None: return repr(value)
+    else:
+        exec(compile(tree, "<exec>", "exec"), globals())
+def _late(*_): raise TimeoutError("the script ran out of time; what it had set is kept")
+def _beat():
+    while True:
+        open(os.path.join(FOLDER, "alive"), "w").close()
+        time.sleep(0.2)
+def _serve(idle):
+    global NOTES
+    threading.Thread(target=_beat, daemon=True).start()
+    signal.signal(signal.SIGALRM, _late)
+    stop, last = os.path.join(FOLDER, "stop"), time.time()
+    while os.path.isdir(FOLDER) and not os.path.exists(stop) and (idle == 0 or time.time() - last < idle):
+        asked = sorted(n for n in os.listdir(FOLDER) if n.startswith("req-") and n.endswith(".json"))
+        if not asked:
+            time.sleep(0.02)
+            continue
+        ask = os.path.join(FOLDER, asked[0])
+        try:
+            os.rename(ask, ask + ".taken")
+            req = json.load(open(ask + ".taken"))
+            os.remove(ask + ".taken")
+        except FileNotFoundError: continue
+        NOTES, ok = req["notes"], True
+        open(EDITS, "w").close()
+        out = open(os.path.join(FOLDER, "out"), "w+")
+        keep = os.dup(1), os.dup(2)
+        os.dup2(out.fileno(), 1); os.dup2(out.fileno(), 2)
+        value = None
+        try:
+            signal.alarm(req["timeout"])
+            if req["kind"] == "view": sys.stdout.write(_view(req))
+            else: value = _run_code(req["code"])
+        except BaseException as why:
+            ok = False
+            # An answer cut short would be read as the next one's.
+            _drop()
+            if req["kind"] == "view": print(why)
+            else: traceback.print_exc()
+        finally:
+            signal.alarm(0)
+            sys.stdout.flush(); sys.stderr.flush()
+            os.dup2(keep[0], 1); os.dup2(keep[1], 2)
+        out.seek(0)
+        answer = {"ok": ok, "out": out.read(1000000), "value": (value or "")[:1000000]}
+        with open(os.path.join(FOLDER, "part"), "w") as f: json.dump(answer, f)
+        os.replace(os.path.join(FOLDER, "part"), os.path.join(FOLDER, "res-%d.json" % req["n"]))
+        last = time.time()
+    _drop()
+_serve(int(sys.argv[3]))
+if _idalib: _idalib.close_database(False)
+# A Java machine that was started would hold the process.
+sys.stdout.flush()
+os._exit(0)
+"#
+
+/// What the worker is asked: a script (`exec`), or a `view`.
+@derive(std.Json)
+priv struct ExecAsk { n: i64 = 0, kind: str = "exec", code: str = "", action: str = "", target: str = "", size: u64 = 0, timeout: u64 = 120, notes: DsmNotes = DsmNotes {} }
+@derive(std.Json)
+priv struct ExecAnswer { ok: bool = false, out: str = "", value: str = "" }
+
+priv fn worker_folder(id: str) -> str needs { Machine } fails { Failed } { std.path.join(store(id)?, "worker") }
+
+/// Tells the worker of a database to end; its variables go with it.
+priv fn stop_worker(id: str) needs { Machine } fails { Failed } {
+    let folder = worker_folder(id)?
+    if !(std.sys.Fs.exists(folder) ?? false) { return }
+    try { std.sys.Fs.write_atomic(std.path.join(folder, "stop"), "")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+}
+
+priv fn beating(folder: str) -> bool needs { Machine } {
+    let seen = try std.sys.Fs.stat(std.path.join(folder, "alive"))
+    match seen { .Ok(m) => std.sys.Clock.wall().ns - m.modified.ns < 3_000_000_000, .Err(_) => false }
+}
+
+/// Ends the workers used longest ago, so that with the one of `id` at most
+/// `most` databases are held open.
+priv fn make_room(id: str, most: u64) needs { Machine } fails { Failed } {
+    let base = std.path.parent(store(id)?) ?? return
+    let listed = try std.sys.Fs.list(base)
+    let .Ok(found) = listed else { return }
+    let open: Vec<(i64, str)> = []
+    for d in found {
+        let folder = std.path.join(std.path.join(base, d.name), "worker")
+        if d.name == id || !beating(folder) || (std.sys.Fs.exists(std.path.join(folder, "stop")) ?? false) { continue }
+        let used = try std.sys.Fs.stat(std.path.join(folder, "used"))
+        open.push((match used { .Ok(m) => m.modified.ns, .Err(_) => 0 }, d.name.clone()))
+    }
+    while open.len() >= std.num.max(most, 1) {
+        let oldest: u64 = 0
+        for k in 1..open.len() { if open[k].0 < open[oldest].0 { oldest = k } }
+        stop_worker(open[oldest].1)?
+        let _ = try open.remove(oldest)
+    }
+}
+
+/// Starts the Python that stays with a database, unless it is there. It runs
+/// inside the limits: it reads the project and writes only its own folder.
+priv fn Shop.start_worker(s: Shop, id: str, program: str) -> str needs { Machine } fails { Failed } {
+    let folder = worker_folder(id)?
+    let set = settings(s.root, "")?
+    let idle = set.number(-1.0, "disassembler", "idleCloseSec", 900.0).to_u64()
+    let backend = s.dsm_backend()?
+    let headless = s.ghidra()?
+    let ghidra = if headless.is_empty() { "" } else { std.path.parent(std.path.parent(headless) ?? "") ?? "" }
+    let own = if ghidra.is_empty() { "" } else { s.from_root(set.word("", "ghidra", "python", "")) }
+    // Binary Ninja's own Python may keep its module where `-I` hides it.
+    let ida = if backend == "ida" { s.from_root(set.word("", "ida", "python", "")) } else { "" }
+    let managed = std.path.join(desk_of("ghidra"), "venv/bin/python")
+    if own.is_empty() && !ghidra.is_empty() && (std.sys.Fs.exists(std.path.join(desk_of("ghidra"), "venv/ready")) ?? false) { own = managed }
+    let jdk = if ghidra.is_empty() { "" } else { s.java_home()? }
+    let python: Vec<str> = if backend == "binja" { s.binja_python()? } else if !ida.is_empty() { [ida.clone(), "-I"] } else { [if own.is_empty() { "python3" } else { own.clone() }, "-I"] }
+    let kind = "$backend $ghidra ${std.text.join(python, " ")}"
+    if beating(folder) && !(std.sys.Fs.exists(std.path.join(folder, "stop")) ?? false) && (file_text(std.path.join(folder, "backend")) ?? "") == kind { return folder }
+    make_room(id, set.number(-1.0, "disassembler", "maxOpen", 4.0).to_u64())?
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        for name in ["stop", "alive"] { let _ = try std.sys.Fs.remove(std.path.join(folder, name)) }
+        std.sys.Fs.write_atomic(std.path.join(folder, "helpers.py"), HELPERS)?
+        std.sys.Fs.write_atomic(std.path.join(folder, "backend"), kind)?
+        let inside = std.sys.Fs.resolve(folder)?
+        let box = Shop { root: s.root.clone(), scratch: inside.clone(), network: .None, log: std.path.join(inside, "log.jsonl"), looking: true }
+        let words: Vec<str> = ["/usr/bin/env"]
+        if !jdk.is_empty() { words.push("JAVA_HOME=$jdk") }
+        for w in python { words.push(w.clone()) }
+        for w in [std.path.join(inside, "helpers.py"), program.clone(), inside.clone(), "$idle", backend.clone(), if ghidra.is_empty() { "" } else { ghidra.clone() }] { words.push(w.clone()) }
+        let cmd = box.confined(words, false)
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })?
+        match child.detach() {
+            .Ok(_) => {},
+            .Err(std.sys.IoDetachError { child: still, .. }) => { std.sys.IoChild.abort(move still); fail Failed { why: "cannot start the worker" } },
+        }
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot start the worker: ${kind.message()}" }, Failed { why } => fail Failed { why } }
+    let until = std.sys.Clock.wall().ns + 15_000_000_000
+    while !beating(folder) {
+        if std.sys.Clock.wall().ns > until || Halt.asked() { fail Failed { why: "the worker did not start; is Python installed? (${std.text.join(python, " ")})" } }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    folder
+}
+
+/// Hands the worker one thing and waits for its answer.
+priv fn ask_worker(id: str, folder: str, mut ask: ExecAsk) -> ExecAnswer needs { Machine } fails { Failed } {
+    ask.n = std.sys.Clock.wall().ns
+    let number = ask.n
+    try {
+        std.sys.Fs.write_atomic(std.path.join(folder, "used"), "")?
+        std.sys.Fs.write_atomic(std.path.join(folder, "req-$number.new"), std.json.encode(ask))?
+        std.sys.Fs.rename(std.path.join(folder, "req-$number.new"), std.path.join(folder, "req-$number.json"))?
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+    let reply = std.path.join(folder, "res-$number.json")
+    let until = std.sys.Clock.wall().ns + (ask.timeout.to_i64() + 5) * 1_000_000_000
+    while file_text(reply) is .None {
+        if std.sys.Clock.wall().ns > until || Halt.asked() || !beating(folder) {
+            stop_worker(id)?
+            fail Failed { why: "the worker did not answer; it starts afresh next time, without its variables" }
+        }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    let got = std.json.decode<ExecAnswer>(file_text(reply) ?? "") ?? ExecAnswer {}
+    let _ = try std.sys.Fs.remove(reply)
+    got
+}
+
+/// A view from radare2 or rizin, which the database's worker keeps open with
+/// what it has worked out, until the database is closed or left idle.
+pub fn Shop.session_view(s: Shop, a: Look, target: str, notes: DsmNotes) -> str needs { Machine } fails { Failed } {
+    let id = s.database_id(a.path, a.arch)?
+    let program = s.part_path(std.path.join(s.root, a.path), a.arch, worker_folder(id)?)?
+    let folder = s.start_worker(id, program)?
+    let ask = ExecAsk { kind: "view", action: a.action.clone(), target: target.clone(), size: std.num.clamp(a.size, 1, 4096), timeout: 600, notes: notes.clone() }
+    let got = ask_worker(id, folder, mut ask)?
+    if !got.ok { fail Failed { why: clip(std.text.trim(got.out), 2_000) } }
+    got.out.clone()
+}
+
+/// Runs a script on a database. It asks as a shell command does, and can write
+/// only the worker's own folder: the program stays as it was. What it sets is
+/// there for the next call, until the database is closed or left idle.
+pub fn Shop.dsm_exec(s: Shop, a: Look) -> str needs { Machine } fails { Failed } {
+    if a.code.is_empty() { fail Failed { why: "exec needs code" } }
+    let id = if !a.id.is_empty() { a.id.clone() } else { s.database_id(a.path, a.arch)? }
+    let n = opened(id)?
+    let command = "python3 -c '${std.text.replace(a.code, "'", "'\\''")}'"
+    s.permit("bash", "{\"command\":${std.json.encode(command)}}")?
+    // A part of a universal program is laid out by itself for the script.
+    let program = s.part_path(n.path, n.arch, worker_folder(id)?)?
+    let folder = s.start_worker(id, program)?
+    let seconds = std.num.clamp(a.timeout, 1, 3600)
+    let ask = ExecAsk { code: a.code.clone(), timeout: seconds, notes: n.clone() }
+    let got = ask_worker(id, folder.clone(), mut ask)?
+    let edits = file_text(std.path.join(folder, "edits.jsonl")) ?? ""
+    if !got.ok {
+        let hint = if got.out.contains("No module named 'pyghidra'") { "\n`exec` needs pyghidra: set ghidra.python to a Python that has it, or, with ghidra.download, install python3-venv (Debian, Ubuntu) and try again" } else { "" }
+        fail Failed { why: "${clip(std.text.trim(got.out), 4_000)}$hint" }
+    }
+    let notes = n.clone()
+    let functions = s.look(Look { action: "functions", path: n.path.clone(), arch: n.arch.clone() }, n)?
+    for line in std.text.lines(edits) {
+        let m = std.json.decode<Mark>(line) ?? continue
+        notes = edit(notes, m.from, m.at, m.to, functions, m.repeatable)?
+    }
+    write_notes(store(id)?, "draft.json", notes)?
+    // What it printed, and the value of its last line; a script that failed is
+    // a failed call.
+    let value = if got.value.is_empty() { "null" } else { std.json.encode(got.value) }
+    s.shown("{\"output\":${std.json.encode(got.out)},\"value\":$value}", 30_000)?
+}

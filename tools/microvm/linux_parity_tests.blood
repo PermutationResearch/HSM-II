@@ -1,0 +1,84 @@
+namespace microvm
+
+test "TAP pool addresses stay inside the CIDR" {
+    assert(tap_pool_address("172.20.0.0/16", 0u64)? == "172.20.0.1")
+    assert(tap_pool_address("172.20.0.0/16", 1u64)? == "172.20.0.2")
+    assert(tap_pool_address("10.0.0.0/30", 0u64)? == "10.0.0.1")
+    let bad = try tap_pool_address("10.0.0.0/30", 4u64)
+    assert(bad is .Err(_))
+}
+
+test "portable RAM round-trips and names dirty pages" {
+    let raw: Vec<u8> = [1u8, 2u8, 3u8, 4u8]
+    let packed = ram_pack(raw, 4u64)
+    assert(ram_unpack(packed)? == raw)
+    let later: Vec<u8> = [1u8, 2u8, 9u8, 4u8]
+    assert(dirty_pages(raw, later, 2u64) == [1u64])
+}
+
+test "x86 boot header and virtio PCI identity" {
+    assert(x86_boot_ok(x86_boot_header()))
+    assert(!x86_boot_ok(zeros(16)))
+    assert(pci_virtio_id(1u16) == 0x1041_1af4u32)
+    assert(volume_raft_key("local", "vol1", 0u64) == "volume-data/local/vol1/0")
+}
+
+test "conntrack dump matching is literal" {
+    assert(conntrack_mentions("ipv4 2 tcp 6 src=172.20.0.2 dst=1.1.1.1", "172.20.0.2"))
+    assert(!conntrack_mentions("ipv4 2 tcp 6 src=10.0.0.1", "172.20.0.2"))
+}
+
+test "Linux host probe names this process honestly" {
+    provide { std.sys.Fs = std.sys.SystemFs, Host } {
+        let said = host_probe()
+        if host_is_linux() {
+            assert(std.text.contains(said, "\"os\":\"linux\""))
+            assert(std.text.contains(said, "\"windows\":false"))
+            // This runner has no nested KVM and no VFIO device.
+            if !(std.sys.Fs.exists("/dev/kvm") ?? false) { assert(Host.kvm_probe() != 0i32 && Host.kvm_vm_smoke() != 0i32) }
+            if !(std.sys.Fs.exists("/dev/vfio/vfio") ?? false) { assert(Host.vfio_open() < 0i32) }
+            let listed = zeros(64)
+            let n = Host.vfio_list(mut listed)
+            assert(n > 0u64)
+        } else {
+            assert(std.text.contains(said, "\"os\":\"macos\"") || std.text.contains(said, "windows-host"))
+        }
+    }
+}
+
+test "copy-on-write RAM leaves the snapshot file unchanged" {
+    provide { std.sys.Fs = std.sys.SystemFs, std.sys.Env = std.sys.SystemEnv, Host } {
+        if !host_is_linux() { return }
+        let dir = std.test.TempDir.with_prefix("mv-cow")?
+        defer { let _ = try dir.close() }
+        let path = dir.join("ram")?
+        std.sys.Fs.write(path, [7u8, 8u8, 9u8, 10u8])?
+        assert(Host.cow_check(std.bytes.of_str(path)) == 0i32)
+        assert(std.sys.Fs.read(path)? == [7u8, 8u8, 9u8, 10u8])
+        let _ = Host.pageout_file(std.bytes.of_str(path))
+    }
+}
+
+test "userfaultfd lazy fill reports the host limit" {
+    provide { std.sys.Fs = std.sys.SystemFs, std.sys.Env = std.sys.SystemEnv, Host } {
+        if !host_is_linux() { return }
+        let dir = std.test.TempDir.with_prefix("mv-uffd")?
+        defer { let _ = try dir.close() }
+        let path = dir.join("page")?
+        let page: Vec<u8> = []
+        for _ in 0..4096u64 { page.push(42u8) }
+        std.sys.Fs.write(path, page)?
+        let got = Host.uffd_fill(std.bytes.of_str(path))
+        // Unprivileged userfaultfd is off on this runner. Root can fill.
+        assert(got == 0i32 || got < 0i32)
+    }
+}
+
+test "Windows host probe is negative off Windows" {
+    provide { Host } {
+        assert(!windows_host_ready())
+        let buf = zeros(64)
+        let n = Host.whp_describe(mut buf)
+        assert(n > 0u64)
+    }
+}

@@ -1,0 +1,119 @@
+/// An MCP server over stdin and stdout with one tool: the terminal itself. An
+/// agent that has it can open panes and files, type into them and start agents.
+namespace look
+
+priv fn mcp_reply(id: str, result: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}\n")?
+}
+
+/// What plugins add for the assistant: the folder of each, its name, and the
+/// `assistant` part of its manifest.
+priv fn extensions() -> Vec<(str, str, std.json.Value)> needs { Disk } {
+    let home = std.path.join(std.sys.Env.var("HOME") ?? "", ".config/bterm/plugins")
+    let out: Vec<(str, str, std.json.Value)> = []
+    for f in std.sys.Fs.list(home) ?? [] {
+        let dir = std.path.join(home, f.name)
+        let manifest = std.json.Value.parse(std.sys.Fs.read_text(std.path.join(dir, "plugin.json")) ?? "{}") ?? std.json.Value.Null
+        let a = manifest.get("assistant") ?? std.json.Value.Null
+        if !(a is .Null) { out.push((dir, f.name.clone(), a)) }
+    }
+    out
+}
+
+/// The words of a JSON list of strings.
+priv fn strings(list: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..list.len() { out.push((list.at(i) ?? std.json.Value.Null).as_str() ?? "") }
+    out
+}
+
+/// What a plugin's program printed, given more words after its own.
+priv fn plugin_said(dir: str, run: [str], more: [str]) -> (str, str) needs { Disk } {
+    if run.is_empty() { return ("it names no program", "true") }
+    let words: Vec<str> = []
+    for i in 1..run.len() { words.push(run[i].clone()) }
+    for w in more { words.push(w.clone()) }
+    let went = try said_by(dir, run[0], words.view_of(), 0)
+    match went { .Ok(t) => (t, "false"), .Err(e) => (e.why.clone(), "true") }
+}
+
+/// The plugins' context, said to the assistant as it starts.
+priv fn context() -> str needs { Disk } {
+    let out = ""
+    for (dir, _, a) in extensions() {
+        let run = strings(a.get("context") ?? std.json.Value.Null)
+        if !run.is_empty() { out.push(plugin_said(dir, run.view_of(), []).0); out.push("\n") }
+    }
+    out
+}
+
+priv fn tools() -> str needs { Disk } {
+    let own = "{\"name\":\"terminal\",\"description\":\"Operates Blood Terminal as `bterm ctl` does. Try [\\\"help\\\"] for the commands.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"words\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"words\"]}}"
+    let out: Vec<str> = [own]
+    for (_, plugin, a) in extensions() {
+        let list = a.get("tools") ?? std.json.Value.Null
+        for i in 0..list.len() {
+            let t = list.at(i) ?? std.json.Value.Null
+            let name = "${plugin}_${text_of(t, "name")}"
+            out.push("{\"name\":${std.json.encode(name)},\"description\":${std.json.encode(text_of(t, "description"))},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"words\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}}")
+        }
+    }
+    "{\"tools\":[${std.text.join(out, ",")}]}"
+}
+
+priv fn text_of(v: std.json.Value, key: str) -> str {
+    (v.get(key) ?? std.json.Value.Null).as_str() ?? ""
+}
+
+priv fn result(text: str, wrong: str) -> str { "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}],\"isError\":$wrong}" }
+
+priv fn called(v: view std.json.Value) -> str needs { Disk } {
+    let .Some(params) = v.get_view("params") else { return "{\"content\":[],\"isError\":true}" }
+    let .Some(arguments) = params.get_view("arguments") else { return "{\"content\":[],\"isError\":true}" }
+    let asked = match params.get_view("name") { .Some(x) => x.as_str() ?? "", .None => "" }
+    for (dir, plugin, a) in extensions() {
+        let list = a.get("tools") ?? std.json.Value.Null
+        for i in 0..list.len() {
+            let t = list.at(i) ?? std.json.Value.Null
+            if "${plugin}_${text_of(t, "name")}" != asked { continue }
+            let more: Vec<str> = []
+            if arguments.get_view("words") is .Some(given) { for k in 0..given.len() { if given.at_view(k) is .Some(w) { more.push(w.as_str() ?? "") } } }
+            let (text, wrong) = plugin_said(dir, strings(t.get("run") ?? std.json.Value.Null).view_of(), more.view_of())
+            return result(text, wrong)
+        }
+    }
+    let words: Vec<str> = ["ctl"]
+    if arguments.get_view("words") is .Some(list) {
+        for i in 0..list.len() { if list.at_view(i) is .Some(w) { words.push(w.as_str() ?? "") } }
+    }
+    let program = std.sys.Env.var("HSM_BTERM") ?? "bterm"
+    let went = try said_by("/", program, words.view_of(), 0)
+    let (text, wrong) = match went { .Ok(t) => (t, "false"), .Err(e) => (e.why.clone(), "true") }
+    result(text, wrong)
+}
+
+pub fn serve_mcp() needs { All } fails { std.sys.IoError } {
+    let held: str = ""
+    loop {
+        while found(held, "\n") is .Some(end) {
+            let line = held[0..end].clone()
+            let rest = held[end + 1..held.len()].clone()
+            held = rest
+            let read = try std.json.Value.parse(line)
+            let .Ok(m) = read else { continue }
+            let .Some(i) = m.get_view("id") else { continue }
+            let id = std.json.Value.encode(i.to_owned())
+            let method = match m.get_view("method") { .Some(x) => x.as_str() ?? "", .None => "" }
+            match method {
+                "initialize" => mcp_reply(id, "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bterm\",\"version\":\"1\"},\"instructions\":${std.json.encode(context())}}")?,
+                "tools/list" => mcp_reply(id, tools())?,
+                "tools/call" => mcp_reply(id, called(m))?,
+                _ => std.sys.Stdio.write_out("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"unknown\"}}\n")?,
+            }
+        }
+        if !typed(500) { continue }
+        let into = std.bytes.Bytes.new()
+        if std.sys.read_fd_within(0i32, "the agent", mut into, 0, true)? == 0 { return }
+        held.push(std.text.from_utf8_lossy(into.view_of()))
+    }
+}

@@ -1,0 +1,173 @@
+namespace checkout
+
+pub struct Places {
+    pub work: str
+    pub state: str
+    /// Most bytes the server keeps of what was read.
+    pub memory: u64
+    /// Most bytes of small writes it holds before writing them; 0 holds none.
+    pub write_memory: u64
+    /// Where the server answers other machines too; empty is nowhere.
+    pub listen: str
+    /// The addresses of those machines, with commas between.
+    pub allow: str
+}
+
+/// Where checkouts and our records are kept. An option wins over the
+/// environment (`CHECKOUTS_DIR`, `CHECKOUTS_STATE`), which wins over the
+/// settings file.
+pub fn places(mount: Option<str>, records: Option<str>) -> Places needs { Disk } fails { Refused } {
+    let home = std.sys.Env.var("HOME") ?? fail Refused { why: "HOME is not set" }
+    let state = std.sys.Env.var("XDG_STATE_HOME") ?? std.path.join(home, ".local/state")
+    let set = settings(home)?
+    let memory = match env_or("CHECKOUTS_MEMORY", set.memory) { .Some(text) => size_of(text)?, .None => 268435456 }
+    let write_memory = match env_or("CHECKOUTS_WRITE_MEMORY", set.write_memory) { .Some(text) => size_of(text)?, .None => 0 }
+    let p = Places {
+        listen: "",
+        allow: "",
+        write_memory,
+        memory,
+        work: match mount { .Some(d) => d.clone(), .None => std.sys.Env.var("CHECKOUTS_DIR") ?? set.mount ?? std.path.join(home, "agent-checkouts") },
+        state: match records { .Some(d) => d.clone(), .None => std.sys.Env.var("CHECKOUTS_STATE") ?? set.state ?? std.path.join(state, "checkouts") },
+    }
+    folder(p.work)?
+    folder(p.state)?
+    try { Places { work: std.sys.Fs.resolve(p.work)?, state: std.sys.Fs.resolve(p.state)?, memory, write_memory, listen: "", allow: "" } } catch {
+        std.sys.IoError { kind, .. } => fail Refused { why: "cannot use ${p.work}: ${kind.message()}" },
+    }
+}
+
+pub fn env_or(name: str, set: Option<str>) -> Option<str> needs { Disk } {
+    match std.sys.Env.var(name) { .Some(v) => .Some(v.clone()), .None => set.clone() }
+}
+
+/// A number of bytes, with `K`, `M` or `G` after it if that is shorter.
+pub fn size_of(text: str) -> u64 fails { Refused } {
+    let unit: u64 = if text.ends_with("K") { 1024 } else if text.ends_with("M") { 1048576 } else if text.ends_with("G") { 1073741824 } else { 1 }
+    let digits = if unit == 1 { text.clone() } else { text[0..text.len() - 1].clone() }
+    let n: Option<u64> = try std.num.parse_u64(digits)
+    match n { .Some(v) => v * unit, .None => fail Refused { why: "not a size: $text" } }
+}
+
+/// What the settings file can set.
+pub struct Settings {
+    pub mount: Option<str> = .None
+    pub state: Option<str> = .None
+    pub memory: Option<str> = .None
+    pub write_memory: Option<str> = .None
+    pub release: Option<str> = .None
+    pub release_key: Option<str> = .None
+    /// How `new` opens a Git folder: `mount` or `copy`.
+    pub open: Option<str> = .None
+    /// What `apply` does on a conflict unless told: `merge` or `atomic`.
+    pub apply: Option<str> = .None
+    /// What `rm` refuses to lose: `changes` or `commits`.
+    pub rm_guard: Option<str> = .None
+    /// `false` has `rm` and `prune` release unused snapshots.
+    pub sticky_snapshots: Option<str> = .None
+    /// How long after an apply or land a checkout is removed; 0 is never.
+    pub stale_purge: Option<str> = .None
+    /// `frozen` copies `local` paths into a mounted checkout as it opens.
+    pub local: Option<str> = .None
+    /// The server's settings, which `serve start` can also give: see `SERVED`.
+    pub served: Map<str, str> = Map.new()
+    /// `false` leaves the folder's repository without a remote per checkout.
+    pub git_remotes: Option<str> = .None
+    /// `true` has the folder's Git hooks run in its checkouts.
+    pub git_hooks: Option<str> = .None
+}
+
+/// The lines of `~/.config/checkouts/settings`, where one is set.
+pub fn settings(home: str) -> Settings needs { Disk } fails { Refused } {
+    let base = std.sys.Env.var("XDG_CONFIG_HOME") ?? std.path.join(home, ".config")
+    let file = std.path.join(base, "checkouts/settings")
+    let set = Settings {}
+    if kind_of(file) is .None { return set }
+    for line in std.text.lines(read(file)?) {
+        let text = std.text.trim(line)
+        if text.is_empty() || text.starts_with("#") { continue }
+        let key = std.text.split(text, ":")[0].clone()
+        if key.len() == text.len() || !daemon_key(key) && key != "release" && key != "release_key" && key != "open" { fail Refused { why: "$file: not a setting: $text" } }
+        let value = std.text.trim(text[key.len() + 1..text.len()])
+        if key == "open" {
+            if value != "mount" && value != "copy" { fail Refused { why: "$file: open is `mount` or `copy`" } }
+            set.open = .Some(value)
+            continue
+        }
+        if key == "apply" {
+            if value != "merge" && value != "atomic" { fail Refused { why: "$file: apply is `merge` or `atomic`" } }
+            set.apply = .Some(value)
+            continue
+        }
+        if key == "rm_guard" {
+            if value != "changes" && value != "commits" { fail Refused { why: "$file: rm_guard is `changes` or `commits`" } }
+            set.rm_guard = .Some(value)
+            continue
+        }
+        if key == "sticky_snapshots" {
+            if value != "true" && value != "false" { fail Refused { why: "$file: sticky_snapshots is `true` or `false`" } }
+            set.sticky_snapshots = .Some(value)
+            continue
+        }
+        if key == "local" {
+            if value != "virtual" && value != "frozen" { fail Refused { why: "$file: local is `virtual` or `frozen`" } }
+            set.local = .Some(value)
+            continue
+        }
+        if served_key(key) {
+            check_served(key, value)?
+            set.served.insert(key.clone(), value.clone())
+            continue
+        }
+        if key == "stale_purge" { set.stale_purge = .Some(value); continue }
+        if key == "memory" { set.memory = .Some(value); continue }
+        if key == "write_memory" { set.write_memory = .Some(value); continue }
+        if key == "git_remotes" || key == "git_hooks" {
+            if value != "true" && value != "false" { fail Refused { why: "$file: $key is `true` or `false`" } }
+            if key == "git_remotes" { set.git_remotes = .Some(value) } else { set.git_hooks = .Some(value) }
+            continue
+        }
+        if key == "release_key" { set.release_key = .Some(value); continue }
+        if value.starts_with("~/") { value = std.path.join(home, value[2..value.len()].clone()) }
+        if key == "release" { set.release = .Some(value); continue }
+        if key != "mount" && key != "state" { continue }
+        if !value.starts_with("/") { fail Refused { why: "$file: $key needs a full path" } }
+        if key == "mount" { set.mount = .Some(value) }
+        else if key == "state" { set.state = .Some(value) }
+    }
+    set
+}
+
+/// Whether `new` is to copy the files of `dir`: what its `.checkout-rules`
+/// says in an `open:` line, else what the settings file says.
+pub fn prefers_copy(dir: str) -> bool needs { Disk } fails { Refused } {
+    let own = std.path.join(dir, ".checkout-rules")
+    if kind_of(own) is .Some(_) {
+        for line in std.text.lines(read(own)?) {
+            let text = std.text.trim(line)
+            if !text.starts_with("open:") { continue }
+            let value = std.text.trim(text[5..text.len()])
+            if value != "mount" && value != "copy" { fail Refused { why: ".checkout-rules: open is `mount` or `copy`" } }
+            return value == "copy"
+        }
+    }
+    let home = std.sys.Env.var("HOME") ?? fail Refused { why: "HOME is not set" }
+    let set = settings(home)?.open ?? return false
+    set == "copy"
+}
+
+/// Whether `key` is one that the server, or what it mounts, goes by.
+pub fn served_key(key: str) -> bool {
+    key == "idle_exit" || key == "fsync" || key == "atime" || key == "allow_other" || key == "blob_cache" || key == "nfs_io_size" || key == "nfs_nointr" || key == "nfs_xattrs" || key == "proto" || key == "smb_write_cache"
+}
+
+pub fn check_served(key: str, value: str) fails { Refused } {
+    if key == "proto" && value != "nfs" && value != "fuse" && value != "smb" { fail Refused { why: "proto is nfs, fuse or smb, not $value" } }
+    if key == "blob_cache" { let _ = size_of(value)? }
+    if (key == "fsync" || key == "atime" || key == "allow_other" || key == "nfs_nointr" || key == "nfs_xattrs" || key == "smb_write_cache") && value != "true" && value != "false" { fail Refused { why: "$key is `true` or `false`" } }
+    if key == "nfs_io_size" {
+        // A power of two from 4K to 1M; 0 is ours.
+        let size = size_of(value)?
+        if size != 0 && (size < 4096 || size > 1048576 || size & (size - 1) != 0) { fail Refused { why: "nfs_io_size is a power of two from 4K to 1M, not $value" } }
+    }
+}

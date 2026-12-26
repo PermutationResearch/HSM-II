@@ -1,0 +1,815 @@
+namespace look
+
+priv const HELP: str = "Files and Git changes in a terminal pane.
+
+Usage:
+  look [FOLDER]           what is in a folder
+  look FILE               read a file
+  look assistant          the assistant's scheduled tasks and memory
+  look changes [FOLDER]   what has changed in its Git repository: read, stage, commit
+  look find [FOLDER]      open a file by its name
+  look processes          what runs on this machine, the busiest first
+  look board [FILE]       a Markdown task list as cards; TODO.md of the project
+  look db FILE            an SQLite database
+  look syntaxes           open your custom syntax folder
+  look preview FILE       a picture, PDF, video or sound (`look FILE` does this too)
+  look notebook FILE      a Jupyter notebook: run cells in a kernel, edit, add
+  look profile PID|FILE [SECONDS]
+                          a process's stacks, sampled, as a flame graph
+  look remote NAME [FOLDER]
+                          the files of a machine `bterm ctl remote add` knows; g fetches one
+                          to Downloads, p puts one there
+  look screen [--view-only] [HOST]
+                          watch a local or SSH display, Ctrl-G toggles input
+  look workplane [AGENT]  pan and zoom a board of independent agent chats
+  look chat [AGENT] [--load ID]
+                          chat with an agent over the Agent Client Protocol: code (ours),
+                          claude, codex, copilot, agy, vibe or one of your own
+  look chat omp [--load ID]
+                          run omp or resume a session by ID
+  look chat-link URL      focus a running chat or reopen it
+  look chat-link AGENT ID print a link to this chat
+  look highlight FILE     its text with colors
+  look edit FILE[:LINE]   edit a file: many cursors, undo, folding, comments, colors,
+                          a language server, formatted Markdown, [[links]]
+  look note new | session NAME | block ID
+                          a Markdown note, kept among the notes
+"
+
+priv bundle All = { Disk, std.sys.Random, std.sys.Stdio, std.sys.Tty, std.os.Libc }
+
+/// Outside what a page shows.
+priv struct Here {
+    root: str = "",
+    hidden: bool = false,
+    /// A file that is chosen is typed into the pane that asked, not opened.
+    pick: bool = false,
+    /// Files by name (0), date modified (1), size (2), hand (3) or date created (4).
+    sort: u64 = 0,
+    /// The order is turned around.
+    back: bool = false,
+    /// The letters a folder's list is narrowed to, and which folder's.
+    only: str = "",
+    only_in: str = "",
+    /// What is being typed narrows the list, and does not find in it.
+    narrowing: bool = false,
+    /// Opened without a folder, so it goes where the person works.
+    follows: bool = false,
+    pinned: bool = false,
+    /// Folders opened in place. Use full paths so same-named branches stay independent.
+    expanded: Vec<str> = [],
+    /// The last folder it went to for that reason.
+    followed: str = "",
+}
+
+priv fn page_of(place: Place, here: Here) -> Page needs { Disk } fails { Failed } {
+    let p = built(place, here)?
+    with_notes(here.root, mut p)
+    move p
+}
+
+priv fn built(place: Place, here: Here) -> Page needs { Disk } fails { Failed } {
+    match place {
+        .Settings => Page { place: place.clone(), title: "Git settings of ${here.root}", rows: git_settings(here.root) },
+        .Setting(_) => fail Failed { why: "nothing to open there" },
+        .PrDiff(id) => Page { place: place.clone(), title: "Pull request $id", rows: pr_diff(here.root, id)? },
+        .Prefs => Page { place: place.clone(), title: "Settings", rows: settings_rows()? },
+        .Pref(_) => fail Failed { why: "nothing to open there" },
+        .Choose => Page { place: place.clone(), title: "New block", rows: choices() },
+        .Choice(_) => fail Failed { why: "nothing to open there" },
+        .Card { .. } => Page { place: .Nowhere, title: "", rows: [] },
+        .Cards(kind) => {
+            let rows = cards(kind)?
+            // The first head is not a card.
+            let at: u64 = if kind == "parked" && rows.len() > 1u64 { 1u64 } else { 0u64 }
+            Page { place: place.clone(), title: if kind == "waiting" { "Waiting for you" } else if kind == "parked" { "Parked panes" } else if kind == "agents" { "Agent jobs" } else { "All panes" }, rows: move rows, at }
+        },
+        .Folder(dir) => Page { place: place.clone(), title: "$dir${if here.pinned { "  · pinned" } else { "" }}${if !here.only.is_empty() && here.only_in == dir { "  · only “${here.only}”" } else { "" }}${sorted_as(here.sort, here.back)}", rows: narrowed(tree_rows(dir, here, "")?, here, dir) },
+        .File(path) => if path.ends_with(".jsonl") || path.ends_with(".ndjson") {
+            Page { place: .Records(path.clone()), title: path.clone(), rows: records(path)? }
+        } else { Page { place: place.clone(), title: path.clone(), rows: file(path)?, text: true } },
+        .At { path, line } => Page { place: .File(path.clone()), title: path.clone(), rows: file(path)?, text: true, top: if line > 0 { line - 1 } else { 0 } },
+        .Names(query) => Page { place: place.clone(), title: "${here.root} · “$query”", rows: named_like(here.root, query) },
+        .Matches(asked) => Page { place: place.clone(), title: "${here.root} · $asked", search: .Waiting },
+        .Review(base) => Page { place: place.clone(), title: "${standing(here.root)} · against ${base_name(base)}", rows: reviewing(here.root, base)? },
+        .Range { base, path } => Page { place: place.clone(), title: "$path · since the branch left", rows: since(here.root, base, path)?, text: true },
+        .Hub(kind) => Page { place: place.clone(), title: "${std.path.file_name(here.root) ?? here.root} · GitHub $kind", rows: hub(here.root, kind)? },
+        .Item { kind, id } => Page { place: place.clone(), title: "$kind #$id", rows: item(here.root, kind, id)?, text: true },
+        .Actions { kind, id } => Page { place: place.clone(), title: "$kind #$id · actions", rows: actions(kind, id) },
+        .Do { .. } => fail Failed { why: "↩ does it" },
+        .Notes => Page { place: .Notes, title: "Review comments", rows: noted(here.root) },
+        .Note { file: named, line, .. } => Page { place: .File(named.clone()), title: named.clone(), rows: file(named)?, text: true, top: if line > 0 { line - 1 } else { 0 } },
+        .Processes => Page { place: .Processes, title: "Processes, the busiest first", rows: processes()? },
+        .Board(path) => Page { place: place.clone(), title: path.clone(), rows: board(path)? },
+        .Db(db) => Page { place: place.clone(), title: db.clone(), rows: tables(db)? },
+        .Table { db, name } => Page { place: place.clone(), title: "$name · first 500 rows", rows: with_rowids(db, name)?, text: true },
+        .Records(path) => Page { place: place.clone(), title: path.clone(), rows: records(path)? },
+        .Picked { path, query } => Page { place: place.clone(), title: "$path · $query", rows: filtered(path, query)? },
+        .Field { .. } => fail Failed { why: "w changes it, ↩ shows its record" },
+        .Proc(_) => fail Failed { why: "nothing to open there" },
+        .Changes => Page { place: .Changes, title: standing(here.root), rows: changes(here.root)?, at: 1 },
+        // A new file is only read; the lines of a change are chosen one by one.
+        .Diff { path, part } => Page { place: place.clone(), title: "$path · ${part_word(part)}", rows: diff(here.root, path, part)?, text: part == .New },
+        .Branches => Page { place: .Branches, title: "${standing(here.root)} · branches", rows: branches(here.root)? },
+        .Branch(_) => fail Failed { why: "nothing to open there" },
+        .Log => Page { place: .Log, title: "${standing(here.root)} · log", rows: log(here.root)? },
+        .Commit(id) => Page { place: place.clone(), title: id.clone(), rows: commit(here.root, id)?, text: true },
+        .Notebook(path) => Page { place: place.clone(), title: path.clone(), rows: notebook(path)? },
+        .Cell(_) => fail Failed { why: "space runs it, e edits it" },
+        .Remote { host, path } => Page { place: place.clone(), title: "$host:$path · p puts a file here", rows: remote_folder(host, path)? },
+        .RemoteFile { .. } => fail Failed { why: "g fetches it" },
+        .Flame { file, under } => {
+            let rows = flame(file, under, pane_width())?
+            // The keys start on the first frame to go into, under the graph.
+            let at: u64 = 0
+            for i in 0..rows.len() { if rows[i].place is .Flame { .. } { at = i; break } }
+            Page { place: place.clone(), title: "Flame graph${if under.is_empty() { "" } else { " · into a frame" }}", rows: move rows, at }
+        },
+        .Assistant => Page { place: .Assistant, title: "Assistant: scheduled tasks and memory", rows: assistant_rows() },
+        .Plan(_) | .Fact { .. } => fail Failed { why: "r, p and x act on it" },
+        .Nowhere | .ReviewFiles | .ReviewJump(_) => fail Failed { why: "nothing to open there" },
+    }
+}
+
+priv fn sorted_as(sort: u64, back: bool) -> str {
+    match sort {
+        1 => if back { "  · oldest first" } else { "  · newest first" },
+        2 => if back { "  · smallest first" } else { "  · largest first" },
+        3 => "  · your order",
+        4 => if back { "  · first created first" } else { "  · last created first" },
+        _ => if back { "  · names Z to A" } else { "" },
+    }
+}
+
+priv fn base_name(full: str) -> str {
+    for p in ["refs/heads/", "refs/remotes/", "refs/tags/"] { if full.starts_with(p) { return full[p.len()..full.len()].clone() } }
+    full.clone()
+}
+
+priv fn go(mut s: State, place: Place, here: Here) needs { Disk } {
+    if place is .Nowhere { return }
+    if place is .ReviewJump(row) {
+        let _ = try s.pages.pop()
+        jump_in_review(mut s, row)
+        return
+    }
+    let got = try page_of(place, here)
+    match got { .Ok(p) => { s.pages.push(p.clone()); s.move_by(0) }, .Err(e) => s.said = e.why.clone() }
+}
+
+/// The file and line a row of records stands for.
+priv fn record_of(s: State, place: Place) -> Option<(str, u64)> {
+    match s.pages[s.pages.len() - 1].place {
+        .Records(_) | .Picked { .. } => match place { .At { path, line } | .Field { path, line, .. } => .Some((path.clone(), line)), _ => .None },
+        _ => .None,
+    }
+}
+
+/// Reads the shown page again, if it lists things that change.
+priv fn again(mut s: State, here: Here) needs { Disk } {
+    let place = s.pages[s.pages.len() - 1].place.clone()
+    if place is .Changes || place is .Folder(_) || place is .Branches || place is .Processes || place is .Board(_) || place is .Review(_) || place is .Notes || place is .Cards(_) || place is .Notebook(_) || place is .Remote { .. } || place is .Settings || place is .Prefs || place is .Assistant || (place is .Diff { .. } && !s.pages[s.pages.len() - 1].text) {
+        let got = try page_of(place, here)
+        if got is .Ok(p) {
+            s.pages[s.pages.len() - 1].title = p.title.clone()
+            // Marks stay while the lines do.
+            let same = p.rows.len() == s.pages[s.pages.len() - 1].rows.len()
+            if same { for i in 0..p.rows.len() { p.rows[i].marked = p.rows[i].text == s.pages[s.pages.len() - 1].rows[i].text && s.pages[s.pages.len() - 1].rows[i].marked } }
+            if p.rows != s.pages[s.pages.len() - 1].rows { s.refill(p.rows.clone()) }
+        }
+    }
+}
+
+priv fn back(mut s: State, here: Here) needs { Disk } {
+    if s.pages.len() > 1 { let _ = try s.pages.pop(); s.move_by(0); again(mut s, here); return }
+    // From the first folder on, back is up.
+    if s.pages[0].place is .Folder(dir) && dir != "/" {
+        let up = std.path.parent(dir) ?? "/"
+        let was = Place.Folder(dir.clone())
+        let got = try page_of(.Folder(up.clone()), here)
+        match got {
+            .Ok(p) => {
+                s.pages[0] = p.clone()
+                for i in 0..s.pages[0].rows.len() { if s.pages[0].rows[i].place == was { s.pages[0].at = i } }
+                s.keep_in_sight()
+            },
+            .Err(e) => s.said = e.why.clone(),
+        }
+    }
+}
+
+/// The file that the page or the chosen row is about.
+priv fn file_here(s: State, here: Here) -> Option<str> {
+    let place = match s.chosen() { .Some(r) if r.place != .Nowhere => r.place.clone(), _ => s.pages[s.pages.len() - 1].place.clone() }
+    match place { .File(p) => .Some(p.clone()), .Diff { path, .. } => .Some(std.path.join(here.root, path)), _ => .None }
+}
+
+/// Makes a change and keeps how to take it back.
+priv fn change(mut s: State, here: Here, step: Step) needs { Disk } { let _ = changed(mut s, here, step) }
+
+/// The same, saying whether it was done.
+priv fn changed(mut s: State, here: Here, step: Step) -> bool needs { Disk } {
+    let went = try apply(here.root, step)
+    let done = match went { .Ok(back) => { s.done.push(back.clone()); s.undone = []; true }, .Err(e) => { s.said = e.why.clone(); false } }
+    again(mut s, here)
+    done
+}
+
+/// How many lines a patch changes: a line that was replaced counts once.
+priv fn lines_changed(patch: str) -> u64 {
+    let (came, went): (u64, u64) = (0, 0)
+    let within = false
+    for l in std.text.lines(patch) {
+        if l.starts_with("@@") { within = true }
+        else if within && l.starts_with("+") { came += 1 }
+        else if within && l.starts_with("-") { went += 1 }
+    }
+    std.num.max(came, went)
+}
+
+/// Takes the last change back, or makes it again.
+priv fn retrace(mut s: State, here: Here, redo: bool) needs { Disk } {
+    let next = if redo { try s.undone.pop() } else { try s.done.pop() }
+    let .Ok(step) = next else { s.said = if redo { "Nothing to make again" } else { "Nothing to take back" }; return }
+    let went = try apply(here.root, step)
+    match went {
+        .Ok(back) => { if redo { s.done.push(back.clone()) } else { s.undone.push(back.clone()) }; s.said = if redo { "Made again" } else { "Taken back" } },
+        .Err(e) => s.said = e.why.clone(),
+    }
+    if s.pages[s.pages.len() - 1].place is .Matches(_) { reread(mut s, here) } else { again(mut s, here) }
+}
+
+/// The patch of the marked lines of the diff that is shown, or of the hunk under
+/// the cursor when none is marked.
+priv fn chosen_lines(s: State, here: Here, path: str, part: Part, reverse: bool) -> str needs { Disk } fails { Failed } {
+    let last = s.pages.len() - 1
+    let text = patch_text(here.root, path, part)?
+    let lines = std.text.lines(text)
+    let marked: Vec<u64> = []
+    for i in 0..s.pages[last].rows.len() { if s.pages[last].rows[i].marked { marked.push(i) } }
+    let picked = if marked.is_empty() { hunk_at(text, s.pages[last].at) } else { marked }
+    // The file may have changed since it was drawn.
+    for i in picked {
+        if i >= lines.len() || i >= s.pages[last].rows.len() || plain(lines[i]) != s.pages[last].rows[i].text { fail Failed { why: "It changed since it was shown; look again" } }
+    }
+    patch_of(text, picked.view_of(), reverse) ?? fail Failed { why: "No changed line is chosen" }
+}
+
+priv fn stage(mut s: State, here: Here) needs { Disk } {
+    let last = s.pages.len() - 1
+    let place = s.pages[last].place.clone()
+    if place is .Diff { path, part } && part != .New {
+        let got = try chosen_lines(s, here, path, part, part == .Staged)
+        let how = if part == .Staged { "Unstaged" } else { "Staged" }
+        match got {
+            .Ok(text) => {
+                let n = lines_changed(text)
+                if changed(mut s, here, .Patch { text: text.clone(), index: true, reverse: part == .Staged }) { s.said = "$how $n ${if n == 1 { "line" } else { "lines" }}" }
+            },
+            .Err(e) => s.said = e.why.clone(),
+        }
+        return
+    }
+    let shown = if place is .Diff { .. } { place.clone() } else { match s.chosen() { .Some(r) => r.place.clone(), .None => Place.Nowhere } }
+    let .Diff { path, part } = shown else { return }
+    let how = if part == .Staged { "Unstaged" } else { "Staged" }
+    if changed(mut s, here, if part == .Staged { .Unstage(path.clone()) } else { .Stage(path.clone()) }) { s.said = "$how ${plain(path)}" }
+}
+
+/// Asks before work is thrown away; nothing happens until the answer is yes.
+priv fn ask_discard(mut s: State, here: Here) needs { Disk } {
+    let last = s.pages.len() - 1
+    let place = s.pages[last].place.clone()
+    let shown = if place is .Diff { .. } { place.clone() } else { match s.chosen() { .Some(r) => r.place.clone(), .None => Place.Nowhere } }
+    let .Diff { path, part } = shown else { return }
+    if part == .Staged { s.said = "Unstage it first (s): only changes that are not staged are discarded"; return }
+    let what = "the changes to ${plain(path)}"
+    let step: Result<Step, str> = if part == .New {
+        what = "the new file ${plain(path)}"
+        .Ok(.Delete(path.clone()))
+    } else {
+        let got = if place is .Diff { .. } { what = "the chosen lines of ${plain(path)}"; try chosen_lines(s, here, path, part, true) } else { try patch_text(here.root, path, part) }
+        match got { .Ok(text) => .Ok(.Patch { text: text.clone(), index: false, reverse: true }), .Err(e) => .Err(e.why.clone()) }
+    }
+    match step {
+        .Ok(st) => { s.pending = [st.clone()]; s.asking = .Discard; s.said = "Discard $what?  y discards, any other key keeps them" },
+        .Err(why) => s.said = why.clone(),
+    }
+}
+
+/// Lends the terminal to another program.
+priv fn lend(program: str, args: [str], dir: str, tty: std.os.Fd, before: std.sys.TtyMode) -> bool needs { All } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(CLOSE)?
+    run_with_tty(program, args, dir, tty, before)?
+}
+
+/// Pass through keys and output, restoring Look's input mode on return.
+/// A preview can do this without leaving the terminal's alternate screen.
+priv fn run_with_tty(program: str, args: [str], dir: str, tty: std.os.Fd, before: std.sys.TtyMode) -> bool needs { All } fails { std.sys.IoError } {
+    std.sys.Tty.restore(tty, before)?
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.in_dir(mut cmd, dir)
+    let went = try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+        child.wait()? is .Code { code } && code == 0
+    } catch { std.sys.IoError { .. } => false }
+    let _ = std.sys.Tty.raw_mode(tty)?
+    went
+}
+
+priv const OPEN: str = "\u{1b}[?1049h\u{1b}[?25l\u{1b}[?1000h\u{1b}[?1006h"
+priv const CLOSE: str = "\u{1b}[?1006l\u{1b}[?1000l\u{1b}[?25h\u{1b}[?7h\u{1b}[?1049l"
+
+priv fn measure(mut s: State, tty: std.os.Fd) -> bool needs { std.sys.Tty } {
+    let got = try std.sys.Tty.winsize(tty)
+    let .Ok(w) = got else { return false }
+    let (rows, cols) = (w.rows.to_u64(), w.cols.to_u64())
+    if rows == s.height && cols == s.width { return false }
+    s.height = std.num.max(rows, 3)
+    s.width = cols
+    true
+}
+
+/// Whether something was typed within `ms`.
+priv fn typed(ms: i32) -> bool needs { std.os.Libc } {
+    let batch = std.os.poll_batch(0i32, std.os.POLLIN)
+    let went = try std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1), ms)
+    went is .Ok(n) && n > 0i32
+}
+
+priv fn show(move first: Page, mut here: Here, by_name: bool) needs { All } fails { std.sys.IoError } {
+    let tty: std.os.Fd = std.os.from_raw(0i32)
+    defer { let _ = std.os.into_raw(move tty) }
+    let before = std.sys.Tty.raw_mode(tty)?
+    std.sys.Stdio.write_out(OPEN)?
+    let s = State { pages: [first] }
+    let _ = measure(mut s, tty)
+    s.move_by(0)
+    if by_name { ask(mut s, "Open by name", "name", "") }
+    // The running kernel of a notebook, if one was asked for.
+    let kernels: Vec<Kernel> = []
+    let searches: Vec<Search> = []
+    let went = try run(mut s, mut here, mut kernels, mut searches, tty, before)
+    for search in move searches { close_search(move search) }
+    for k in move kernels { stop_one(move k) }
+    std.sys.Stdio.write_out(CLOSE)?
+    std.sys.Tty.restore(tty, before)?
+    went?
+}
+
+priv fn run(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, mut searches: Vec<Search>, tty: std.os.Fd, before: std.sys.TtyMode) needs { All } fails { std.sys.IoError } {
+    let shown = ""
+    let sources = grammar_sources()
+    let g = Grammars {}
+    let read_at = std.sys.Clock.wall().ns
+    // Seconds between fetches, when the person asked for them.
+    let glimpse: bool = std.sys.Env.var("LOOK_GLIMPSE") is .Some(_)
+    let fetch_every = (std.num.parse_u64(std.sys.Env.var("LOOK_AUTO_FETCH") ?? "") ?? 0).to_i64()
+    let fetched_at: i64 = 0
+    let told = ""
+    while true {
+        search_tick(mut s, mut searches, here.root)
+        let last = s.pages.len() - 1
+        let room = s.room()
+        let coloring = color_page(mut s.pages[last], room, mut g, sources)
+        let now = draw(s)
+        if now != shown { std.sys.Stdio.write_out(now)?; shown = now }
+        if fetch_every > 0 && !here.root.is_empty() && std.sys.Clock.wall().ns - fetched_at > fetch_every * 1_000_000_000 {
+            // News of a branch gone apart is told once.
+            let news = keep_current(here.root)
+            if !news.is_empty() && news != told { s.said = news.clone() }
+            told = news.clone()
+            fetched_at = std.sys.Clock.wall().ns
+            again(mut s, here)
+        }
+        let idle = searches.is_empty() && !coloring
+        if !typed(if idle { 500i32 } else { 1i32 }) {
+            if idle { refresh_colors(mut s, mut sources, mut g) }
+            if measure(mut s, tty) { s.move_by(0) }
+            if std.sys.Clock.wall().ns - read_at > 2_000_000_000 { follow(mut s, mut here); again(mut s, here); read_at = std.sys.Clock.wall().ns }
+            continue
+        }
+        let into = std.bytes.Bytes.new()
+        if std.sys.read_fd_within(0i32, "the terminal", mut into, 0, true)? == 0 { return }
+        for k in keys(into.view_of()) {
+            if s.asking == .Find {
+                // In a folder the list is narrowed as the letters come; in a text the next place is found.
+                let at = s.pages[s.pages.len() - 1].place.clone()
+                if here.narrowing && at is .Folder(dir) {
+                    match k {
+                        .Enter => { s.asking = .Nothing; here.narrowing = false },
+                        .Back => { s.asking = .Nothing; s.words = ""; here.narrowing = false },
+                        .Rub => if !s.words.is_empty() { s.words = s.words[0..std.text.prev_grapheme(s.words, s.words.len())].clone() },
+                        .Char(c) => s.words.push(c),
+                        _ => {},
+                    }
+                    here.only = s.words.clone()
+                    here.only_in = dir.clone()
+                    again(mut s, here)
+                    continue
+                }
+                match k {
+                    .Enter => { s.asking = .Nothing; s.find_next() },
+                    .Back => { s.asking = .Nothing; s.words = "" },
+                    .Rub => if !s.words.is_empty() { s.words = s.words[0..std.text.prev_grapheme(s.words, s.words.len())].clone() },
+                    .Char(c) => s.words.push(c),
+                    _ => {},
+                }
+                continue
+            }
+            if s.asking == .Discard {
+                s.asking = .Nothing
+                s.said = "Kept"
+                let step = try s.pending.pop()
+                if k is .Char(c) && c == "y" && step is .Ok(st) { s.said = "Discarded; u brings it back"; change(mut s, here, st.clone()) }
+                continue
+            }
+            if s.asking == .NewBranch {
+                match k {
+                    .Enter => {
+                        s.asking = .Nothing
+                        let went = try new_branch(here.root, s.words)
+                        match went { .Ok(said) => s.said = said.clone(), .Err(e) => s.said = e.why.clone() }
+                        again(mut s, here)
+                    },
+                    .Back => { s.asking = .Nothing; s.words = "" },
+                    .Rub => if !s.words.is_empty() { s.words = s.words[0..std.text.prev_grapheme(s.words, s.words.len())].clone() },
+                    .Char(c) => s.words.push(c),
+                    _ => {},
+                }
+                continue
+            }
+            if s.asking == .Say {
+                match k {
+                    .Enter => { s.asking = .Nothing; answered(mut s, here) },
+                    .Back => { s.asking = .Nothing; s.words = "" },
+                    .Rub => if !s.words.is_empty() { s.words = s.words[0..std.text.prev_grapheme(s.words, s.words.len())].clone() },
+                    .Char(c) => s.words.push(c),
+                    _ => {},
+                }
+                continue
+            }
+            if s.asking == .Sure {
+                s.asking = .Nothing
+                s.said = "Left as it is"
+                if k is .Char(c) && c == "y" { s.said = ""; sure(mut s, here) }
+                continue
+            }
+            s.said = ""
+            let page = s.room().to_i64()
+            match k {
+                .Up => s.move_by(-1),
+                .Down => s.move_by(1),
+                .PageUp => s.move_by(-page),
+                .PageDown => s.move_by(page),
+                .Home => s.move_by(-1_000_000_000),
+                .End => s.move_by(1_000_000_000),
+                // A glimpse is left the way it was opened: Esc at its first page.
+                .Back => { if glimpse && s.pages.len() == 1 { return }; back(mut s, here) },
+                // On a parked card it closes that pane, as Tern's does.
+                .Rub => if s.chosen() is .Some(r) && r.place is .Card { kind: "parked", pane } {
+                    confirm(mut s, "Close $pane and end its program", "close-parked", pane)
+                } else {
+                    back(mut s, here)
+                },
+                .Enter => if s.chosen() is .Some(r) {
+                    if r.place is .Choice(_) {
+                        let went = try choose(match r.place { .Choice(c) => c.clone(), _ => "" })
+                        match went { .Ok(_) => return, .Err(e) => s.said = e.why.clone() }
+                    } else if r.place is .Pref(_) {
+                        match r.place { .Pref(key) => ask(mut s, "New value of $key", "pref", key), _ => {} }
+                    } else if r.place is .Setting(_) {
+                        match r.place { .Setting(key) => ask(mut s, "$key (empty to unset)", "setting", key), _ => {} }
+                    } else if r.place is .Card { .. } {
+                        match r.place { .Card { kind, pane } => open_card(mut s, kind, pane), _ => {} }
+                        again(mut s, here)
+                    } else if here.pick && r.place is .File(_) {
+                        let path = match r.place { .File(p) => p.clone(), _ => "" }
+                        let went = try give_path(path)
+                        match went { .Ok(_) => return, .Err(e) => s.said = e.why.clone() }
+                    } else if r.place is .File(p) && !media_kind(p).is_empty() {
+                        // Its own screen, in a program of its own, then back here.
+                        let own = provide { std.os.Libc } { std.os.self_path() ?? "look" }
+                        let _ = lend(own, ["preview", p.clone()], std.path.parent(p) ?? "/", tty, before)?
+                        std.sys.Stdio.write_out(OPEN)?
+                        shown = ""
+                    } else if r.place is .Branch(full) {
+                        let was = current_branch(here.root)
+                        let went = try switch_to(here.root, full)
+                        match went {
+                            .Ok(said) => { s.said = said.clone(); remember_switch(mut s, was, current_branch(here.root)) },
+                            .Err(e) => s.said = e.why.clone(),
+                        }
+                        again(mut s, here)
+                    } else if r.place is .Do { kind, id, what } {
+                        chosen_action(mut s, here, kind, id, what)
+                    } else if record_of(s, r.place) is .Some(found) {
+                        let (path, line) = found
+                        let got = try queried(path, ".", line)
+                        match got { .Ok(rows) => s.pages.push(Page { place: .Nowhere, title: "$path:$line", rows: rows.clone(), text: true }), .Err(e) => s.said = e.why.clone() }
+                    } else if s.pages[s.pages.len() - 1].place is .Board(_) {
+                        s.said = "space marks it done or not"
+                    } else { go(mut s, r.place, here) }
+                },
+                // One click chooses, a second on the same row opens.
+                .Click(line) => {
+                    let last = s.pages.len() - 1
+                    let at = s.pages[last].top + line
+                    if line < 2 || line >= s.height || s.pages[last].text || at - 2 >= s.pages[last].rows.len() { continue }
+                    if s.pages[last].at == at - 2 { if s.chosen() is .Some(r) { go(mut s, r.place, here) } } else { s.pages[last].at = at - 2 }
+                },
+                .Char(c) => {
+                    let place = s.pages[s.pages.len() - 1].place.clone()
+                    if place is .Assistant && (c == "r" || c == "p" || c == "x") {
+                        let row = match s.chosen() { .Some(r) => r.clone(), .None => continue }
+                        match row.place {
+                            .Plan(name) if c == "p" => {
+                                let went = try schedule_pause(name)
+                                match went { .Ok(said) => s.said = said.clone(), .Err(e) => s.said = e.why.clone() }
+                                again(mut s, here)
+                            },
+                            .Plan(name) if c == "r" => {
+                                if side_of(name) is .Some(side) && side.paused { s.said = "Resume it first (p)" }
+                                else {
+                                    // A run is a chat of its own, watched here to its end.
+                                    let _ = lend(agent_program(), ["schedule", "run", name.clone()], "/", tty, before)?
+                                    pause(tty)?
+                                    std.sys.Stdio.write_out(OPEN)?
+                                    shown = ""
+                                }
+                            },
+                            .Plan(name) if c == "x" => confirm(mut s, "Delete the schedule $name", "unschedule", name.clone()),
+                            .Fact { file, line } if c == "x" => confirm(mut s, "Forget this", "forget", "$line $file"),
+                            _ => {},
+                        }
+                        continue
+                    }
+                    if extra(mut s, mut here, mut kernels, c) { continue }
+                    if c == "M" && place is .Changes {
+                        let got = try message_for(here.root)
+                        match got {
+                            .Ok(message) => {
+                                // The editor opens on the agent's words, and the hooks run.
+                                let was = head_of(here.root)
+                                if !lend("git", ["commit", "--edit", "-m", message.clone()], here.root, tty, before)? { s.said = "Nothing was committed"; pause(tty)? }
+                                else { remember_commit(mut s, was, head_of(here.root)) }
+                                std.sys.Stdio.write_out(OPEN)?
+                                shown = ""
+                                again(mut s, here)
+                            },
+                            .Err(e) => s.said = e.why.clone(),
+                        }
+                        continue
+                    }
+                    if c == "d" && (place is .Changes || place is .Diff { .. }) {
+                        let target = if place is .Diff { .. } { place.clone() } else { match s.chosen() { .Some(r) => r.place.clone(), .None => Place.Nowhere } }
+                        if target is .Diff { path, part } {
+                            let args: Vec<str> = ["difftool", "-y"]
+                            if part == .Staged { args.push("--cached") }
+                            args.push("--")
+                            args.push(path.clone())
+                            if !lend("git", args.view_of(), here.root, tty, before)? { s.said = "git difftool did not work"; pause(tty)? }
+                            std.sys.Stdio.write_out(OPEN)?
+                            shown = ""
+                            again(mut s, here)
+                        }
+                        continue
+                    }
+                    if c == "e" && place is .Notebook(_) {
+                        let .Notebook(path) = place else { continue }
+                        if chosen_cell(s) is .Some(at) {
+                            let got = try cell_source(path, at)
+                            match got {
+                                .Ok(made) => {
+                                    let (copy, _) = made
+                                    let editor = std.sys.Env.var("VISUAL") ?? std.sys.Env.var("EDITOR") ?? "${provide { std.os.Libc } { std.os.self_path() ?? "look" }} edit"
+                                    let _ = lend("/bin/sh", ["-c", "exec $editor \"$$1\"", "sh", copy.clone()], std.path.parent(path) ?? "/", tty, before)?
+                                    std.sys.Stdio.write_out(OPEN)?
+                                    shown = ""
+                                    cell_written(mut s, here, path, at, copy)
+                                },
+                                .Err(e) => s.said = e.why.clone(),
+                            }
+                        }
+                        continue
+                    }
+                    if c == "p" && place is .Notebook(_) {
+                        if chosen_picture(s) is .Some(picture) {
+                            let own = provide { std.os.Libc } { std.os.self_path() ?? "look" }
+                            let _ = lend(own, ["preview", picture.clone()], "/", tty, before)?
+                            std.sys.Stdio.write_out(OPEN)?
+                            shown = ""
+                        }
+                        continue
+                    }
+                    match c {
+                        "q" => return,
+                        "k" => s.move_by(-1),
+                        "j" => s.move_by(1),
+                        " " => if place is .Diff { .. } && !s.pages[s.pages.len() - 1].text {
+                            let last = s.pages.len() - 1
+                            let at = s.pages[last].at
+                            let t = if at < s.pages[last].rows.len() { s.pages[last].rows[at].text.clone() } else { "" }
+                            if (t.starts_with("+") && !t.starts_with("+++")) || (t.starts_with("-") && !t.starts_with("---")) { s.pages[last].rows[at].marked = !s.pages[last].rows[at].marked }
+                            s.move_by(1)
+                        } else { s.move_by(page) },
+                        "/" => { s.asking = .Find; s.words = "" },
+                        "t" => if place is .Folder(_) { s.asking = .Find; s.words = ""; here.narrowing = true },
+                        "n" => s.find_next(),
+                        "." => if place is .Folder(_) { here.hidden = !here.hidden; again(mut s, here) },
+                        "P" => if place is .Folder(_) { here.pinned = !here.pinned; again(mut s, here) },
+                        "g" => if place is .Folder(dir) {
+                            let root = try root_of(dir)
+                            match root { .Ok(r) => { here.root = r.clone(); go(mut s, .Changes, here) }, .Err(e) => s.said = e.why.clone() }
+                        },
+                        "l" => if place is .Changes { go(mut s, .Log, here) },
+                        "s" => if place is .Changes || place is .Diff { .. } { stage(mut s, here) },
+                        "x" => if place is .Changes || place is .Diff { .. } { ask_discard(mut s, here) },
+                        "u" => if place is .Changes || place is .Diff { .. } { retrace(mut s, here, false) },
+                        "U" => if place is .Changes || place is .Diff { .. } { retrace(mut s, here, true) },
+                        "b" => if place is .Changes { go(mut s, .Branches, here) },
+                        "a" => if place is .Branches { s.asking = .NewBranch; s.words = "" },
+                        "c" => if place is .Changes {
+                            // As typed in a shell: the editor asks for the message and the hooks run.
+                            if !lend("git", ["commit", "--verbose"], here.root, tty, before)? { s.said = "Nothing was committed"; pause(tty)? }
+                            std.sys.Stdio.write_out(OPEN)?
+                            shown = ""
+                            again(mut s, here)
+                        },
+                        "e" => if file_here(s, here) is .Some(path) {
+                            let own = provide { std.os.Libc } { std.os.self_path() ?? "look" }
+                            let editor = std.sys.Env.var("VISUAL") ?? std.sys.Env.var("EDITOR") ?? "$own edit"
+                            // An editor may be set with options, so a shell takes it apart.
+                            let _ = lend("/bin/sh", ["-c", "exec $editor \"$$1\"", "sh", path.clone()], std.path.parent(path) ?? "/", tty, before)?
+                            std.sys.Stdio.write_out(OPEN)?
+                            shown = ""
+                            let last = s.pages.len() - 1
+                            let got = try page_of(s.pages[last].place, here)
+                            if got is .Ok(p) { s.refill(p.rows.clone()) }
+                        },
+                        _ => {},
+                    }
+                },
+                .Other => {},
+            }
+        }
+    }
+}
+
+/// Leaves what a program said on the screen until a key is pressed.
+priv fn pause(tty: std.os.Fd) needs { All } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("\r\nPress a key to go back.")?
+    while !typed(1000i32) {}
+    let into = std.bytes.Bytes.new()
+    let _ = std.sys.read_fd_within(0i32, "the terminal", mut into, 0, true)?
+}
+
+priv fn number(t: str) -> u64 { try { std.num.parse_u64(t)? } catch { _ => 0u64 } }
+
+/// `a:12` or `a:12:5` as the file and the line; line 0 when there is none.
+priv fn at_line(asked: str) -> (str, u64) {
+    let parts: Vec<str> = []
+    for p in std.text.split(asked, ":") { parts.push(p.clone()) }
+    let numbers: u64 = 0u64
+    while numbers < 2u64 && numbers + 1u64 < parts.len() && number(parts[parts.len() - 1u64 - numbers]) > 0u64 { numbers += 1u64 }
+    if numbers == 0u64 { return (asked.clone(), 0u64) }
+    let name = parts[0].clone()
+    for i in 1u64..parts.len() - numbers { name.push(":${parts[i]}") }
+    (name, number(parts[parts.len() - numbers]))
+}
+
+priv fn start(all: [str]) -> u8 needs { All } fails { Failed, std.sys.IoError } {
+    if all.len() > 0 && (all[0] == "--help" || all[0] == "-h") { std.sys.Stdio.write_out(HELP)?; return 0u8 }
+    // A picture, PDF, video or sound is shown, not read.
+    if all.len() == 1 && !media_kind(all[0]).is_empty() && !is_folder(all[0]) { return preview(all[0])? }
+    if all.len() > 0 && all[0] == "workplane" {
+        if all.len() > 2 { fail Failed { why: "usage: look workplane [AGENT]" } }
+        return workplane(if all.len() > 1 { all[1].clone() } else { "code" })?
+    }
+    if all.len() > 0 && all[0] == "chat-link" {
+        if all.len() == 3 {
+            let url = chat_url(all[1], all[2])
+            if url.is_empty() { fail Failed { why: "expected an agent name and session ID" } }
+            std.sys.Stdio.write_out("$url\n")?
+            return 0u8
+        }
+        if all.len() != 2 { fail Failed { why: "look chat-link URL or look chat-link AGENT ID" } }
+        let (name, session) = chat_target(all[1])?
+        return chat(name, session, false)?
+    }
+    if all.len() > 0 && all[0] == "chat" {
+        let name = if all.len() > 1 && !all[1].starts_with("--") { all[1].clone() } else { "code" }
+        let assistant = all[all.len() - 1] == "--assistant"
+        let load = if all.len() > 2 && all[all.len() - 2] == "--load" { all[all.len() - 1].clone() } else { "" }
+        return chat(name, load, assistant)?
+    }
+    if all.len() == 1 && all[0] == "mcp" { serve_mcp()?; return 0u8 }
+    if all.len() > 0 && all[0] == "assistant" {
+        // The words after it are for the terminal's own use, after a person's yes.
+        if all.len() == 8 && all[1] == "schedule" { schedule_add(all[2], all[3], number(all[4]), all[5], all[6], all[7])?; return 0u8 }
+        if all.len() == 3 && all[1] == "forget" { forget_plugin(all[2])?; return 0u8 }
+        if all.len() != 1 { std.sys.Stdio.write_out(HELP)?; return 2u8 }
+        let here = Here {}
+        show(page_of(.Assistant, here)?, mut here, false)?
+        return 0u8
+    }
+    if all.len() == 1 && all[0] == "syntaxes" {
+        let dir = syntax_folder()
+        std.sys.Fs.make_dir_all(dir)?
+        let here = Here {}
+        show(page_of(.Folder(dir), here)?, mut here, false)?
+        return 0u8
+    }
+    if all.len() == 2 && all[0] == "preview" { return preview(all[1])? }
+    if all.len() == 2 && all[0] == "highlight" { std.sys.Stdio.write_out(highlighted(all[1])?)?; return 0u8 }
+    if all.len() > 0 && all[0] == "edit" {
+        if all.len() != 2 { std.sys.Stdio.write_out(HELP)?; return 2u8 }
+        let (name, line) = if std.sys.Fs.exists(all[1]) ?? false { (all[1].clone(), 0u64) } else { at_line(all[1]) }
+        let full = if name.starts_with("/") { name.clone() } else { std.path.join(std.sys.Fs.resolve(".")?, name) }
+        return edit(full, line)?
+    }
+    if all.len() > 1 && all[0] == "note" {
+        let dir = notes_dir()
+        std.sys.Fs.make_dir_all(dir)?
+        let which = if all.len() > 2 { all[2].clone() } else { "" }
+        let (name, title) = match all[1] {
+            "new" => { let at = std.sys.Clock.wall().ns / 1_000_000_000; ("note-$at", "Note") },
+            "session" if !which.is_empty() => ("session-${which.replace("/", "-")}", "Session $which"),
+            "block" if !which.is_empty() => ("block-${which.replace("/", "-")}", "Pane note"),
+            _ => fail Failed { why: "look note new, session NAME or block ID" },
+        }
+        let path = std.path.join(dir, "$name.md")
+        if !std.sys.Fs.exists(path)? { std.sys.Fs.write(path, std.bytes.of_str("# $title\n\n\n"))? }
+        return edit(path, 3)?
+    }
+    if all.len() > 1 && all[0] == "remote" {
+        let here = Here {}
+        let first = page_of(.Remote { host: all[1].clone(), path: if all.len() > 2 { all[2].clone() } else { "." } }, here)?
+        show(first, mut here, false)?
+        return 0u8
+    }
+    if all.len() > 0 && all[0] == "screen" {
+        let watch = all.len() > 1 && all[1] == "--view-only"
+        let pos: u64 = if watch { 2 } else { 1 }
+        if all.len() > pos + 1 { std.sys.Stdio.write_out(HELP)?; return 2u8 }
+        return screen(if all.len() > pos { all[pos].clone() } else { "" }, watch)?
+    }
+    if all.len() > 1 && (all[0] == "notebook" || all[0] == "profile") || (all.len() == 1 && all[0].ends_with(".ipynb")) {
+        let place = if all[0] == "profile" {
+            let seconds = if all.len() > 2 { number(all[2]) } else { 5 }
+            let file = if number(all[1]) > 0 && !(std.sys.Fs.exists(all[1]) ?? false) { profiled(number(all[1]), std.num.max(seconds, 1))? } else { std.sys.Fs.resolve(all[1])? }
+            Place.Flame { file, under: "" }
+        } else {
+            let name = all[all.len() - 1]
+            Place.Notebook(if name.starts_with("/") { name.clone() } else { std.path.join(std.sys.Fs.resolve(".")?, name) })
+        }
+        let here = Here {}
+        show(page_of(place, here)?, mut here, false)?
+        return 0u8
+    }
+    let mode = if all.len() > 0 && (all[0] == "changes" || all[0] == "find" || all[0] == "processes" || all[0] == "board" || all[0] == "db" || all[0] == "pick" || all[0] == "cards" || all[0] == "settings" || all[0] == "choose") { all[0].clone() } else { "" }
+    let rest = if mode.is_empty() { 0 } else { 1 }
+    if all.len() > rest + 1 || ((mode == "db" || mode == "cards") && all.len() != 2) { std.sys.Stdio.write_out(HELP)?; return 2u8 }
+    let asked = if all.len() > rest { all[rest].clone() } else { "." }
+    // `FILE:LINE`, as compilers write it, opens the file there.
+    let (name, line) = if mode.is_empty() && !(std.sys.Fs.exists(asked) ?? true) { at_line(asked) } else { (asked.clone(), 0u64) }
+    // A board that is not named is the project's task list, there or not yet.
+    let path = if mode == "board" && all.len() == 1 {
+        let here = std.sys.Fs.resolve(".")?
+        let got = try root_of(here)
+        let root: str = match got { .Ok(r) => r.clone(), .Err(_) => here.clone() }
+        let listed = std.path.join(root, "todo.md")
+        if std.sys.Fs.exists(listed) ?? false { listed } else { std.path.join(root, "TODO.md") }
+    } else {
+        std.sys.Fs.resolve(name)?
+    }
+    let here = Here { follows: all.is_empty() && std.sys.Env.var("HSM_BTERM") is .Some(_) }
+    let place = match mode {
+        "changes" => { here.root = root_of(path)?; Place.Changes },
+        "find" => { here.root = path.clone(); Place.Folder(path.clone()) },
+        "pick" => { here.root = path.clone(); here.pick = true; Place.Folder(path.clone()) },
+        "processes" => Place.Processes,
+        "cards" => Place.Cards(asked.clone()),
+        "settings" => Place.Prefs,
+        "choose" => Place.Choose,
+        "board" => Place.Board(path.clone()),
+        "db" => Place.Db(path.clone()),
+        _ => if is_folder(path) { Place.Folder(path.clone()) } else if line > 0 { Place.At { path: path.clone(), line } } else { Place.File(path.clone()) },
+    }
+    // A file opened by name has its repository, for what is kept there.
+    if place is .File(_) || place is .At { .. } {
+        let got = try root_of(std.path.parent(path) ?? "/")
+        if got is .Ok(r) { here.root = r.clone() }
+    }
+    let first = page_of(place, here)?
+    show(first, mut here, mode == "find" || mode == "pick")?
+    0u8
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.os.Libc } { try { start(std.os.args())? } catch {
+        Failed { why } => { std.sys.Stdio.eprintln("look: $why"); 1u8 },
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("look: $path: ${kind.message()}"); 1u8 },
+    } }
+}

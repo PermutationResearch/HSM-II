@@ -1,0 +1,166 @@
+package ca.hsm.bterm;
+
+import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Intent;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.util.HashMap;
+import java.util.Map;
+
+/** The sessions of a computer, in the page `keep serve` answers with. */
+public final class Main extends Activity {
+    private final Map<String, String> seen = new HashMap<>();
+    private WebView web;
+    private String paired;
+    private String waiting = "";
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        NotificationManager notes = getSystemService(NotificationManager.class);
+        notes.createNotificationChannel(new NotificationChannel("agents", "Agents that need you", NotificationManager.IMPORTANCE_DEFAULT));
+        if (Build.VERSION.SDK_INT >= 33) requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 0);
+        paired = getPreferences(MODE_PRIVATE).getString("address", null);
+        take(getIntent());
+        show();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (take(intent)) show();
+    }
+
+    /** A shared address pairs; other shared text is typed into the session in view. */
+    private boolean take(Intent intent) {
+        if (!Intent.ACTION_SEND.equals(intent.getAction())) return false;
+        String text = intent.getStringExtra(Intent.EXTRA_TEXT);
+        String address = Logic.address(text);
+        if (address != null) {
+            pair(address);
+            return true;
+        }
+        waiting = Logic.typed(text);
+        if (web != null) hand();
+        return false;
+    }
+
+    private void pair(String address) {
+        paired = address;
+        seen.clear();
+        getPreferences(MODE_PRIVATE).edit().putString("address", address).apply();
+    }
+
+    private void show() {
+        if (paired == null) {
+            ask();
+            return;
+        }
+        web = new WebView(this);
+        WebSettings settings = web.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        web.addJavascriptInterface(new Bridge(), "HsmApp");
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                // No other page is opened in a view that has the bridge.
+                return !Logic.ofMachine(request.getUrl().toString(), paired);
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                hand();
+            }
+        });
+        web.loadUrl(paired);
+        setContentView(web);
+    }
+
+    private void ask() {
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setGravity(Gravity.CENTER);
+        column.setPadding(48, 48, 48, 48);
+        TextView how = new TextView(this);
+        how.setText("Run `bterm ctl share --listen ADDRESS:PORT` on your computer, then scan its code with the camera and share the link here, or paste it.");
+        EditText field = new EditText(this);
+        field.setSingleLine();
+        Button go = new Button(this);
+        go.setText("Pair");
+        go.setOnClickListener(v -> {
+            String address = Logic.address(field.getText().toString());
+            if (address == null) {
+                field.setError("Not an address of a shared terminal");
+                return;
+            }
+            pair(address);
+            show();
+        });
+        column.addView(how);
+        column.addView(field);
+        column.addView(go);
+        setContentView(column);
+    }
+
+    /** Gives the page what was shared, for the person to read before sending Enter. */
+    private void hand() {
+        if (waiting.isEmpty()) return;
+        String quoted = org.json.JSONObject.quote(waiting);
+        waiting = "";
+        web.evaluateJavascript("window.hsmShared && hsmShared(" + quoted + ")", null);
+    }
+
+    @Override
+    public void onBackPressed() {
+        // Back from the sessions asks which computer again.
+        if (web != null) {
+            web.destroy();
+            web = null;
+            paired = null;
+            ask();
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    private final class Bridge {
+        @JavascriptInterface
+        public void sessions(String lines) {
+            runOnUiThread(() -> {
+                NotificationManager notes = getSystemService(NotificationManager.class);
+                PendingIntent open = PendingIntent.getActivity(Main.this, 0, new Intent(Main.this, Main.class), PendingIntent.FLAG_IMMUTABLE);
+                for (String line : Logic.news(seen, lines)) {
+                    notes.notify(line.hashCode(), new Notification.Builder(Main.this, "agents")
+                            .setSmallIcon(android.R.drawable.ic_dialog_info)
+                            .setContentTitle(line)
+                            .setContentIntent(open)
+                            .setAutoCancel(true)
+                            .build());
+                }
+            });
+        }
+
+        /** The share sheet, for what is on the screen of a session. */
+        @JavascriptInterface
+        public void share(String text) {
+            Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);
+            startActivity(Intent.createChooser(send, "Share"));
+        }
+    }
+}

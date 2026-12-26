@@ -22,7 +22,7 @@ locked() {
 }
 
 pins=$(for package in "${packages[@]}"; do echo "$package $(locked "$package")"; done)
-want=$(cat <(echo "$pins") "$here/native/bridge.c" "$0" | shasum -a 256)
+want=$({ printf '%s\n' "$pins"; cat "$here/native/bridge.c" "$0"; } | shasum -a 256)
 if [[ -f $archive && -f $stamp && $(<"$stamp") == "$want" ]]; then exit 0; fi
 
 work=$(mktemp -d)
@@ -41,7 +41,11 @@ done <<<"$pins"
 core=$work/tree-sitter
 # $0 and $1 belong to the inner shell.
 # shellcheck disable=SC2016
-compile='exec clang -mmacosx-version-min=15.0 -std=c11 -O2 -fvisibility=hidden -w -c -D_DARWIN_C_SOURCE \
+case $(uname) in
+  Darwin) flags='-mmacosx-version-min=15.0 -D_DARWIN_C_SOURCE' ;;
+  *) flags='-fPIC -D_GNU_SOURCE' ;;
+esac
+compile="exec clang $flags"' -std=c11 -O2 -fvisibility=hidden -w -c \
   -I "$0/include" -I "$0/src" -I "$(dirname "$1")" "$1" -o "$2"'
 {
   echo "$core/src/lib.c" "$work/core.o"

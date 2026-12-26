@@ -1,0 +1,29 @@
+/// Whiteboard editing beyond the first shapes: select, move, group and export.
+namespace bterm
+
+priv fn bt_canvas_select(board: BtBoard, x: i64, y: i64) -> Option<u64> {
+    let hit: Option<u64> = .None
+    for i in 0u64..board.items.len() {
+        let it = board.items[i].clone()
+        let left = std.num.min(it.x, it.x + it.w)
+        let right = std.num.max(it.x, it.x + it.w)
+        let top = std.num.min(it.y, it.y + it.h)
+        let bottom = std.num.max(it.y, it.y + it.h)
+        if it.kind == "text" || it.kind == "ink" {
+            if x >= it.x - 4 && y >= it.y - 4 && x <= it.x + 80 && y <= it.y + 20 { hit = .Some(i) }
+        } else if x >= left && x <= right && y >= top && y <= bottom {
+            hit = .Some(i)
+        }
+    }
+    hit
+}
+
+priv fn bt_canvas_move(move board: BtBoard, index: u64, dx: i64, dy: i64) -> BtBoard {
+    let next = board
+    if index >= next.items.len() { return next }
+    next.items[index].x += dx
+    next.items[index].y += dy
+    next
+}
+
+priv fn bt_canvas_export(board: BtBoard) -> str { std.json.encode(board) }

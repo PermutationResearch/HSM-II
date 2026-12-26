@@ -1,0 +1,19 @@
+namespace bterm
+
+test "a report mask replaces only the requested pixels and rejects overflow" {
+    let src = image.Image { w: 2, h: 1, pixels: [20, 50, 90, 40, 55, 80, 0, 255] }
+    let png = image.png_encode(src)?
+    assert bt_report_png(png.view_of(), ["1,0,2,1"]) is .Err(_)
+    assert bt_report_png(png.view_of(), ["0,0,0,1"]) is .Err(_)
+    let .Ok(masked) = bt_report_png(png.view_of(), ["0,0,1,1"]) else { assert false; return }
+    let back = image.decode(masked.view_of(), image.Caps.default())?
+    assert back.pixels == [0, 0, 0, 255, 55, 80, 0, 255]
+}
+
+test "reports use a local client and never accept ambiguous attachments" {
+    assert bt_direct_command(["report", "issue"]) == .Some(["feedback", "issue"])
+    assert bt_direct_command(["ctl", "report", "it", "froze"]) == .Some(["report", "it", "froze"])
+    assert bt_report_options(["issue", "--capture-window", "--screenshot", "file.png"]) is .Err(_)
+    assert bt_report_options(["feature", "--redact", "1,2,3,4"]) is .Err(_)
+    assert bt_report_options(["performance", "--message", "slow", "--no-log", "--json"]) is .Ok(_)
+}

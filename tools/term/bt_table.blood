@@ -1,0 +1,494 @@
+/// Command lenses: what a few commands print is drawn as a table or with
+/// badges, over the rows they printed. Each row of the view stands for a row of
+/// output, so scrolling, selecting and copying stay those of the text.
+namespace bterm
+
+/// What a cell is drawn as.
+priv const BT_PLAIN: u32 = 0u32
+priv const BT_MUTED: u32 = 1u32
+priv const BT_BLUE: u32 = 2u32
+priv const BT_GREEN: u32 = 3u32
+priv const BT_RED: u32 = 4u32
+priv const BT_YELLOW: u32 = 5u32
+
+/// Longer output stays as it is.
+priv const BT_TABLE_ROWS: u64 = 500u64
+
+priv struct BtTable {
+    /// The command's row, as `BtCommand.id`.
+    id: vt.RowId,
+    /// The width it was read at; rows wrap anew at another.
+    cols: u64,
+    raw: bool = false,
+    rows: Vec<vt.TableRow> = [],
+}
+
+/// Which lens reads the command line, if any. Only a simple command: what a
+/// pipe, a list or a redirection puts on the screen is not the program's alone.
+priv fn bt_table_for(line: str) -> str {
+    let plain: str = std.text.replace(std.text.replace(line, "2>&1", " "), "2>/dev/null", " ")
+    for i in 0u64..plain.len() {
+        let c: u8 = plain.byte(i)
+        if c == 124u8 || c == 62u8 || c == 59u8 || c == 38u8 || c == 96u8 || c == 40u8 { return "" }
+    }
+    let words: Vec<str> = std.text.split_whitespace(plain)
+    let at: u64 = 0u64
+    while at < words.len() {
+        let w: str = words[at].clone()
+        let wrapper: bool = w == "sudo" || w == "doas" || w == "exec" || w == "time" || w == "nice" || w == "nohup" || w == "env" || w == "command" || w == "builtin" || w == "caffeinate"
+        if !wrapper && !w.starts_with("-") && !w.contains("=") { break }
+        at += 1u64
+    }
+    if at >= words.len() { return "" }
+    let parts: Vec<str> = std.text.split(words[at], "/")
+    let program: str = parts[parts.len() - 1u64].clone()
+    let rest: Vec<str> = []
+    for i in (at + 1u64)..words.len() { rest.push(words[i].clone()) }
+    let first: str = if rest.is_empty() { "" } else { rest[0u64].clone() }
+    if program == "du" { return "du" }
+    if program == "ls" {
+        for w in rest { if w.starts_with("-") && !w.starts_with("--") && w.contains("l") { return "ls" } }
+        return ""
+    }
+    if program == "git" && first == "status" {
+        for w in rest { if w == "-s" || w == "--short" || w.starts_with("--porcelain") || w == "-z" || w == "--null" { return "" } }
+        return "git.status"
+    }
+    if program == "git" && first == "log" {
+        let one = false
+        for w in rest {
+            if w == "--oneline" { one = true }
+            if w == "-p" || w == "--patch" || w == "--stat" || w == "--name-only" || w == "--name-status" || w == "--graph" || w.starts_with("--format") || w.starts_with("--pretty") { return "" }
+        }
+        if one { return "git.log" }
+        return ""
+    }
+    if program == "docker" && (first == "ps" || (first == "container" && rest.len() > 1u64 && rest[1u64] == "ls")) { return "docker.ps" }
+    if program == "cargo" && (first == "test" || first == "build" || first == "check") { return "cargo" }
+    if (program == "npm" || program == "pnpm" || program == "yarn") && (first == "ls" || first == "list" || first.is_empty()) { return "npm.ls" }
+    if program == "pytest" || (program == "python" && first == "-m" && rest.len() > 1u64 && rest[1u64] == "pytest") { return "pytest" }
+    if program == "kubectl" && (first == "get" || first == "pods") { return "kubectl" }
+    if program == "ps" { return "ps" }
+    ""
+}
+
+/// Resolve a plain git alias in the pane's working tree. Shell aliases
+/// (starting with "!") can produce arbitrary output, so never run one here.
+priv fn bt_git_lens(line: str, cwd: str) -> str needs { std.sys.Process } {
+    let words = std.text.split_whitespace(line)
+    if words.len() < 2u64 || words[0u64] != "git" { return "" }
+    let name = words[1u64].clone()
+    if name == "status" || name == "log" || name.starts_with("-") { return "" }
+    for i in 0u64..name.len() {
+        let ch = name.byte(i)
+        if !std.text.is_ascii_alnum(ch) && ch != '-' && ch != '_' { return "" }
+    }
+    let cmd = std.sys.command("git")
+    cmd.cwd = cwd.clone()
+    cmd.args = ["config", "--get", "alias.$name"]
+    cmd.timeout_ns = 250_000_000u64
+    let found: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let .Some(alias) = found else { return "" }
+    let expansion = alias.stdout.trim().clone()
+    if expansion.starts_with("!") || expansion.is_empty() { return "" }
+    let tail = std.text.join(bt_owned(words[2u64..words.len()]), " ")
+    bt_table_for("git $expansion $tail")
+}
+
+/// Exit zero only when this exact command has an enabled table. Both shell
+/// hooks consult the current settings file, so toggles affect existing tabs.
+priv fn bt_git_pager(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let enabled = std.sys.Fs.read_text(bt_lens_flag()) ?? return 1u8
+    if enabled.is_empty() || args.is_empty() { return 1u8 }
+    let line = "git ${std.text.join(bt_owned(args), " ")}"
+    let lens = bt_table_for(line)
+    if lens.is_empty() { lens = bt_git_lens(line, "") }
+    if lens.is_empty() { return 1u8 }
+    for off in std.text.split_whitespace(enabled.replace(",", " ")) { if off == lens { return 1u8 } }
+    0u8
+}
+
+/// `12K` as bytes, for the order of sizes.
+priv fn bt_size_of(text: str) -> Option<f64> {
+    if text.is_empty() { return .None }
+    let last: u8 = text.byte(text.len() - 1u64)
+    let scale: f64 = if last == 75u8 || last == 107u8 { 1024.0 } else if last == 77u8 { 1048576.0 } else if last == 71u8 { 1073741824.0 } else if last == 84u8 { 1099511627776.0 } else { 1.0 }
+    let number: str = if scale > 1.0 || last == 66u8 { text[0u64..text.len() - 1u64].clone() } else { text.clone() }
+    let n: f64 = std.num.parse_f64(number) ?? return .None
+    .Some(n * scale)
+}
+
+priv fn bt_human(bytes: u64) -> str {
+    if bytes < 1024u64 { return "$bytes B" }
+    let units: [str; 4] = ["K", "M", "G", "T"]
+    let unit: u64 = 0u64
+    let tenths: u64 = bytes * 10u64 / 1024u64
+    while tenths >= 10240u64 && unit < 3u64 { tenths = tenths / 1024u64; unit += 1u64 }
+    "${tenths / 10u64}.${tenths % 10u64} ${units[unit]}"
+}
+
+priv struct BtSized { bytes: f64, size: str, path: str }
+
+/// Largest first, each with a bar for its share of the largest.
+priv fn bt_du(lines: [str]) -> Vec<vt.TableRow> {
+    let found: Vec<BtSized> = []
+    for line in lines {
+        let words: Vec<str> = std.text.split_whitespace(line)
+        if words.len() < 2u64 { return [] }
+        let bytes: f64 = bt_size_of(words[0u64]) ?? return []
+        let path: str = std.text.trim(line[words[0u64].len()..line.len()]).clone()
+        found.push(BtSized { bytes, size: words[0u64].clone(), path })
+    }
+    std.slice.sort_by(mut found, |a: BtSized, b: BtSized| -> Ordering { if a.bytes > b.bytes { Ordering.Less } else if a.bytes < b.bytes { Ordering.Greater } else { Ordering.Equal } })
+    if found.is_empty() { return [] }
+    let largest: f64 = if found[0u64].bytes > 0.0 { found[0u64].bytes } else { 1.0 }
+    let table: Vec<Vec<(str, u32)>> = []
+    for f in found {
+        let blocks: u64 = std.num.max((f.bytes / largest * 10.0).to_u64(), 1u64)
+        table.push([(f.size.clone(), BT_PLAIN), (std.text.repeat("▇", blocks), BT_BLUE), (f.path.clone(), BT_PLAIN)])
+    }
+    vt.table_columns(table.view_of(), 0u64)
+}
+
+/// Name, size and date of each entry of `ls -l`.
+priv fn bt_ls(lines: [str]) -> Vec<vt.TableRow> {
+    let table: Vec<Vec<(str, u32)>> = []
+    let entries: u64 = 0u64
+    for line in lines {
+        let words: Vec<str> = std.text.split_whitespace(line)
+        let row: Vec<(str, u32)> = []
+        let size: Option<u64> = .None
+        if words.len() >= 9u64 && words[0u64].len() >= 10u64 { size = try std.num.parse_u64(words[4u64]) }
+        if size is .Some(bytes) {
+            let kind: u8 = words[0u64].byte(0u64)
+            let name: str = words[8u64].clone()
+            for i in 9u64..words.len() { name.push(" "); name.push(words[i]) }
+            let ink: u32 = if kind == 100u8 { BT_BLUE } else if kind == 108u8 { BT_YELLOW } else if words[0u64].contains("x") { BT_GREEN } else { BT_PLAIN }
+            row.push((if kind == 100u8 { "$name/" } else { name.clone() }, ink))
+            row.push((bt_human(bytes), BT_PLAIN))
+            row.push(("${words[5u64]} ${words[6u64]} ${words[7u64]}", BT_MUTED))
+            entries += 1u64
+        } else if words.len() == 2u64 && words[0u64] == "total" {
+            row.push((line.clone(), BT_MUTED))
+        }
+        table.push(row)
+    }
+    if entries == 0u64 { return [] }
+    vt.table_columns(table.view_of(), 1u64)
+}
+
+/// The sections of `git status`, each file in its section's colour.
+priv fn bt_git_status(lines: [str]) -> Vec<vt.TableRow> {
+    let out: Vec<vt.TableRow> = []
+    let ink: u32 = BT_PLAIN
+    let known: bool = false
+    for line in lines {
+        let said: str = std.text.trim(line).clone()
+        let row: vt.TableRow = vt.TableRow {}
+        if said.starts_with("On branch ") {
+            known = true
+            row.cells.push(vt.TableCell { col: 0u64, text: "⎇ ${said[10u64..said.len()]}", ink: BT_BLUE })
+        } else if said.starts_with("Changes to be committed") {
+            ink = BT_GREEN
+            row.cells.push(vt.TableCell { col: 0u64, text: "● Staged", ink })
+        } else if said.starts_with("Changes not staged") {
+            ink = BT_YELLOW
+            row.cells.push(vt.TableCell { col: 0u64, text: "● Changed", ink })
+        } else if said.starts_with("Untracked files") {
+            ink = BT_RED
+            row.cells.push(vt.TableCell { col: 0u64, text: "● Untracked", ink })
+        } else if said.starts_with("(use ") {
+            row.cells.push(vt.TableCell { col: 0u64, text: "", ink: BT_MUTED })
+        } else if line.starts_with("        ") || line.starts_with("\t") {
+            let what: str = ""
+            let name: str = said.clone()
+            let cut = try std.text.split_once(said, ":")
+            if cut is .Ok(at) { what = at.before.clone(); name = at.after.clone() }
+            let mark: str = if what == "modified" { "M" } else if what == "new file" { "A" } else if what == "deleted" { "D" } else if what == "renamed" { "R" } else { "?" }
+            row.cells.push(vt.TableCell { col: 2u64, text: mark, ink })
+            row.cells.push(vt.TableCell { col: 5u64, text: std.text.trim(name).clone(), ink: BT_PLAIN })
+        }
+        out.push(row)
+    }
+    if !known { return [] }
+    out
+}
+
+/// Hash, the refs on it, and the subject of each `git log --oneline` line.
+priv fn bt_git_log(lines: [str]) -> Vec<vt.TableRow> {
+    let table: Vec<Vec<(str, u32)>> = []
+    for line in lines {
+        let cut: std.text.Pair = std.text.split_once(line, " ") ?? return []
+        let hash: str = cut.before.clone()
+        let rest: str = cut.after.clone()
+        if hash.len() < 4u64 { return [] }
+        for i in 0u64..hash.len() { if !std.text.is_ascii_hexdigit(hash.byte(i)) { return [] } }
+        let refs: str = ""
+        let subject: str = rest.clone()
+        if rest.starts_with("(") {
+            let ends = try std.text.split_once(rest, ") ")
+            if ends is .Ok(named) {
+                refs = named.before[1u64..named.before.len()].clone()
+                subject = named.after.clone()
+            }
+        }
+        table.push([(hash.clone(), BT_BLUE), (subject, BT_PLAIN), (refs, BT_YELLOW)])
+    }
+    vt.table_columns(table.view_of(), 3u64)
+}
+
+/// The columns of `docker ps` that are looked at, cut where the head has them.
+priv fn bt_docker_ps(lines: [str]) -> Vec<vt.TableRow> {
+    if lines.is_empty() || !lines[0u64].starts_with("CONTAINER ID") { return [] }
+    let heads: [str; 4] = ["NAMES", "IMAGE", "STATUS", "PORTS"]
+    let all: [str; 7] = ["CONTAINER ID", "IMAGE", "COMMAND", "CREATED", "STATUS", "PORTS", "NAMES"]
+    let starts: Vec<u64> = []
+    for head in all { starts.push(std.text.find(lines[0u64], head) ?? return []) }
+    let table: Vec<Vec<(str, u32)>> = []
+    for n in 0u64..lines.len() {
+        let row: Vec<(str, u32)> = []
+        for head in heads {
+            for i in 0u64..all.len() {
+                if all[i] != head { continue }
+                let end: u64 = if i + 1u64 < all.len() { std.num.min(starts[i + 1u64], lines[n].len()) } else { lines[n].len() }
+                let text: str = if starts[i] < end { std.text.trim(lines[n][starts[i]..end]).clone() } else { "" }
+                let ink: u32 = if n == 0u64 { BT_MUTED } else if head == "STATUS" { if text.starts_with("Up") { BT_GREEN } else { BT_RED } } else if head == "NAMES" { BT_BLUE } else { BT_PLAIN }
+                row.push((text, ink))
+            }
+        }
+        table.push(row)
+    }
+    vt.table_columns(table.view_of(), 4u64)
+}
+
+priv fn bt_table_rows(lens: str, lines: [str]) -> Vec<vt.TableRow> {
+    match lens {
+        "du" => bt_du(lines),
+        "ls" => bt_ls(lines),
+        "git.status" => bt_git_status(lines),
+        "git.log" => bt_git_log(lines),
+        "docker.ps" => bt_docker_ps(lines),
+        "cargo" => bt_cargo(lines),
+        "npm.ls" => bt_npm_ls(lines),
+        "pytest" => bt_pytest(lines),
+        "kubectl" => bt_kubectl(lines),
+        "ps" => bt_ps(lines),
+        _ => [],
+    }
+}
+
+/// Cargo test and build lines as a status table.
+priv fn bt_cargo(lines: [str]) -> Vec<vt.TableRow> {
+    let table: Vec<Vec<(str, u32)>> = []
+    table.push([("status", BT_MUTED), ("what", BT_MUTED)])
+    for line in lines {
+        let text = line.trim()
+        if text.is_empty() { continue }
+        let ink: u32 = if text.contains("FAILED") || text.starts_with("error") { BT_RED } else if text.contains("ok") || text.starts_with("Finished") || text.contains("passed") { BT_GREEN } else { BT_PLAIN }
+        let kind = if text.starts_with("test ") { "test" } else if text.starts_with("error") { "error" } else { "log" }
+        table.push([(kind, ink), (text.clone(), ink)])
+    }
+    if table.len() < 2u64 { return [] }
+    vt.table_columns(table.view_of(), 2u64)
+}
+
+priv fn bt_npm_ls(lines: [str]) -> Vec<vt.TableRow> {
+    let table: Vec<Vec<(str, u32)>> = []
+    table.push([("package", BT_MUTED)])
+    for line in lines {
+        let text = line.trim()
+        if text.is_empty() { continue }
+        table.push([(text.clone(), if text.contains("UNMET") || text.contains("invalid") { BT_RED } else { BT_PLAIN })])
+    }
+    if table.len() < 2u64 { return [] }
+    vt.table_columns(table.view_of(), 1u64)
+}
+
+priv fn bt_pytest(lines: [str]) -> Vec<vt.TableRow> {
+    let table: Vec<Vec<(str, u32)>> = []
+    table.push([("result", BT_MUTED), ("case", BT_MUTED)])
+    for line in lines {
+        let text = line.trim()
+        if !(text.contains("PASSED") || text.contains("FAILED") || text.contains("ERROR") || text.contains("SKIPPED")) { continue }
+        let ink: u32 = if text.contains("FAILED") || text.contains("ERROR") { BT_RED } else if text.contains("SKIPPED") { BT_YELLOW } else { BT_GREEN }
+        let mark = if text.contains("FAILED") { "FAILED" } else if text.contains("ERROR") { "ERROR" } else if text.contains("SKIPPED") { "SKIPPED" } else { "PASSED" }
+        table.push([(mark, ink), (text.clone(), BT_PLAIN)])
+    }
+    if table.len() < 2u64 { return [] }
+    vt.table_columns(table.view_of(), 2u64)
+}
+
+priv fn bt_kubectl(lines: [str]) -> Vec<vt.TableRow> {
+    if lines.is_empty() { return [] }
+    let heads = std.text.split_whitespace(lines[0u64])
+    if heads.len() < 2u64 { return [] }
+    let table: Vec<Vec<(str, u32)>> = []
+    let header: Vec<(str, u32)> = []
+    for h in heads { header.push((h.clone(), BT_MUTED)) }
+    table.push(header)
+    for n in 1u64..lines.len() {
+        let cols = std.text.split_whitespace(lines[n])
+        if cols.is_empty() { continue }
+        let row: Vec<(str, u32)> = []
+        for i in 0u64..heads.len() {
+            let cell = if i < cols.len() { cols[i].clone() } else { "" }
+            let ink: u32 = if cell == "Running" || cell == "Ready" { BT_GREEN } else if cell == "Error" || cell == "CrashLoopBackOff" { BT_RED } else { BT_PLAIN }
+            row.push((cell, ink))
+        }
+        table.push(row)
+    }
+    if table.len() < 2u64 { return [] }
+    vt.table_columns(table.view_of(), heads.len())
+}
+
+priv fn bt_ps(lines: [str]) -> Vec<vt.TableRow> {
+    if lines.len() < 2u64 { return [] }
+    let table: Vec<Vec<(str, u32)>> = []
+    for n in 0u64..lines.len() {
+        let cols = std.text.split_whitespace(lines[n])
+        if cols.len() < 2u64 { continue }
+        let ink: u32 = if n == 0u64 { BT_MUTED } else { BT_PLAIN }
+        let row: Vec<(str, u32)> = []
+        let take = std.num.min(cols.len(), 4u64)
+        for i in 0u64..take { row.push((cols[i].clone(), ink)) }
+        while row.len() < 4u64 { row.push(("", ink)) }
+        table.push(row)
+    }
+    if table.len() < 2u64 { return [] }
+    vt.table_columns(table.view_of(), 4u64)
+}
+
+/// Reads what the commands that have just ended printed. `off` lists the lenses
+/// turned off.
+priv fn bt_table_read(mut p: BtPaneEntry, ended: [vt.RowId], off: str) needs { std.sys.Process } {
+    if ended.is_empty() || p.state.term.is_alt_screen() { return }
+    let cols: u64 = p.state.term.size().cols
+    let turned_off: Vec<str> = std.text.split_whitespace(std.text.replace(off, ",", " "))
+    for c in bt_commands(p.state.term) {
+        let new: bool = false
+        for id in ended { if c.id == id { new = true } }
+        if !new { continue }
+        let line = bt_command_text(mut p.state.term, c)
+        let lens: str = bt_table_for(line)
+        if lens.is_empty() && line.starts_with("git ") { lens = bt_git_lens(line, p.cwd) }
+        if lens.is_empty() { continue }
+        let is_off: bool = false
+        for name in turned_off { if name == lens { is_off = true } }
+        if is_off { continue }
+        let (first, last) = bt_output_rows(c) ?? continue
+        if last - first >= BT_TABLE_ROWS { continue }
+        let lines: Vec<str> = []
+        for row in first..last + 1u64 {
+            let text: str = bt_selected(mut p.state.term, vt.Selection { anchor: vt.AbsPoint.new(row, 0u64), focus: vt.AbsPoint.new(row, cols - 1u64), kind: .Char })
+            lines.push(std.text.trim_end(text).clone())
+        }
+        while !lines.is_empty() && lines[lines.len() - 1u64].is_empty() { let _ = try lines.pop() }
+        let rows: Vec<vt.TableRow> = bt_table_rows(lens, lines.view_of())
+        if rows.is_empty() { continue }
+        if p.tables.len() >= 64u64 { let _ = p.tables.try_remove(0u64) }
+        p.tables.push(BtTable { id: c.id, cols, rows })
+    }
+}
+
+/// A lens in view: the view row of each of its rows that shows, and the lens.
+priv struct BtTableAt { lens: u64, row: u64, line: u64 }
+
+priv fn bt_tables_shown(p: BtPaneEntry) -> Vec<BtTableAt> {
+    let out: Vec<BtTableAt> = []
+    if p.tables.is_empty() || p.state.term.is_alt_screen() { return out }
+    let cols: u64 = p.state.term.size().cols
+    for c in bt_commands(p.state.term) {
+        for i in 0u64..p.tables.len() {
+            if p.tables[i].id != c.id || p.tables[i].cols != cols || bt_folded(p, c) is .Some(_) { continue }
+            let (first, _) = bt_output_rows(c) ?? continue
+            for line in 0u64..p.tables[i].rows.len() {
+                if p.state.view_row_of(first + line) is .Some(row) { out.push(BtTableAt { lens: i, row, line }) }
+            }
+        }
+    }
+    out
+}
+
+priv const BT_TABLE_BADGE_PT: f32 = 44.0
+
+/// The rows of the view a lens's badge sits on: the first row of each in view.
+priv fn bt_table_badges(shown: [BtTableAt]) -> Vec<BtTableAt> {
+    let out: Vec<BtTableAt> = []
+    for at in shown {
+        let seen: bool = false
+        for b in out { if b.lens == at.lens { seen = true } }
+        if !seen { out.push(BtTableAt { lens: at.lens, row: at.row, line: at.line }) }
+    }
+    out
+}
+
+priv fn bt_table_ink(pal: ChPalette, ink: u32) -> ui.Color {
+    match ink {
+        1u32 => ch_fg(pal, 0.5),
+        2u32 => ui.Color.srgb(88u8, 140u8, 236u8, 1.0),
+        3u32 => ui.Color.srgb(70u8, 170u8, 90u8, 1.0),
+        4u32 => ui.Color.srgb(217u8, 80u8, 70u8, 1.0),
+        5u32 => ui.Color.srgb(196u8, 150u8, 40u8, 1.0),
+        _ => ch_fg(pal, 0.95),
+    }
+}
+
+/// Draws each row of a lens over the output row it stands for, and on its first
+/// row in view the badge that switches between the lens and the text.
+priv fn bt_view_tables(p: BtPaneEntry, pal: ChPalette, shown: [BtTableAt], w: f32, mut v: ui.View<BtMsg>) {
+    let ch: f32 = p.state.metrics.cell_h
+    let cw: f32 = p.state.metrics.cell_w
+    let pad_x: f32 = p.state.metrics.pad_x
+    let pad_y: f32 = p.state.metrics.pad_y
+    v.col("bt_lens_ground", ui.Box.fill()) { mut v =>
+        v.decorative()
+        for at in shown {
+            if p.tables[at.lens].raw || p.tables[at.lens].rows[at.line].cells.is_empty() { continue }
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect.new(0.0, pad_y + at.row.to_f32() * ch, std.f32.max(w, 1.0), ch),
+                fill: ch_bg(pal, 1.0),
+                radius: 0.0,
+                pin_x: ui.Pin.Start,
+                pin_y: ui.Pin.Start,
+            })
+        }
+    }
+    let n: u64 = 1_000u64
+    for at in shown {
+        if p.tables[at.lens].raw { continue }
+        for cell in p.tables[at.lens].rows[at.line].cells {
+            if cell.text.is_empty() { continue }
+            let at_st: ui.StyleId = v.style(ui.Style { pad: ui.Insets { left: pad_x + cell.col.to_f32() * cw, top: pad_y + at.row.to_f32() * ch, right: 0.0, bottom: 0.0 } })
+            let text_st: ui.StyleId = v.style(ui.Style { color: .Some(bt_table_ink(pal, cell.ink)), font: ui.Font.sized(std.f32.max(ch * 0.68, 8.0), ui.FACE_MONO) })
+            v.col_ix(n, ui.Box { style: at_st, w: .Fill, h: .Hug }) { mut v =>
+                v.text_box("cell", cell.text.clone(), .Fixed { pt: (std.text.str_width(cell.text) + 1u64).to_f32() * cw }, .Fixed { pt: ch }, text_st)
+                v.decorative()
+            }
+            n += 1u64
+        }
+    }
+    for b in bt_table_badges(shown) {
+        let at_st: ui.StyleId = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: pad_y + b.row.to_f32() * ch, right: BT_BLOCK_RIGHT_PT, bottom: 0.0 } })
+        let badge: ui.StyleId = v.style(bt_badge_style(pal, ch_fg(pal, 0.5)))
+        v.col_ix(n, ui.Box { style: at_st, w: .Fill, h: .Hug, align: ui.Align.End }) { mut v =>
+            v.text_box("lens", if p.tables[b.lens].raw { "Lens" } else { "Raw" }, .Fixed { pt: BT_TABLE_BADGE_PT }, .Fixed { pt: ch }, badge)
+            v.decorative()
+        }
+        n += 1u64
+    }
+}
+
+/// `bterm ctl tables`: what is drawn over the rows in view.
+priv fn bt_table_told(p: BtPaneEntry) -> str {
+    let out: str = ""
+    for at in bt_tables_shown(p) {
+        if p.tables[at.lens].raw { continue }
+        let line: str = ""
+        for cell in p.tables[at.lens].rows[at.line].cells {
+            while std.text.str_width(line) < cell.col { line.push(" ") }
+            line.push(cell.text)
+        }
+        if !p.tables[at.lens].rows[at.line].cells.is_empty() { out.push("${at.row}\t$line\n") }
+    }
+    out
+}

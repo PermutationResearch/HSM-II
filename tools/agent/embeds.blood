@@ -1,0 +1,138 @@
+namespace agent
+
+// `tui.renderSvg` and `tui.renderEmbeds`: the model is told that the terminal
+// shows pictures, and what it gives is drawn under its answer. Files are read
+// inside the checkout only; an address is fetched only with `tui.remoteEmbeds`.
+
+priv const EMBED_MOST: u64 = 4_194_304
+
+priv fn embeds_wanted(s: Settings, key: str) -> bool needs { std.sys.Fs } {
+    match s.value("tui", key) { .Some(v) => v.as_bool() ?? true, .None => true }
+}
+
+/// What the model is told at the start of a chat on a terminal with pictures.
+pub fn picture_invitations(s: Settings) -> str needs { Machine } {
+    if graphics_kind().is_empty() || !picture_look(s, "").on { return "" }
+    let out: str = ""
+    if embeds_wanted(s, "renderSvg") { out.push("\n\n[This terminal shows pictures. Where a diagram or chart helps, give it as SVG in a ```svg block and it is drawn.]") }
+    if embeds_wanted(s, "renderEmbeds") { out.push("\n\n[To show a picture file of this checkout, write <img src=\"PATH\"> on a line of its own.]") }
+    out
+}
+
+/// An SVG that reaches for nothing outside itself.
+priv fn closed_svg(text: str) -> bool {
+    let low = std.text.lower(text)
+    for bad in ["<!doctype", "<!entity", "<?xml-stylesheet", "@import", "file:", "http:/", "https:/"] {
+        // The names of the namespaces are addresses, and are never fetched.
+        if std.text.replace(low, "http://www.w3.org/", "").contains(bad) { return false }
+    }
+    for opening in ["href=\"", "href='", "url("] {
+        let parts = std.text.split(low, opening)
+        for k in 1..parts.len() {
+            let to = std.text.trim_matches(std.text.trim_matches(parts[k].clone(), "\""), "'")
+            if !to.starts_with("#") && !to.starts_with("data:image/png") { return false }
+        }
+    }
+    true
+}
+
+/// The path of `<img src="…">` or `![…](…)` on a line.
+priv fn picture_named(line: str) -> Option<str> {
+    let t = std.text.trim(line)
+    if t.starts_with("<img ") {
+        let parts = std.text.split(t, "src=\"")
+        if parts.len() < 2 { return .None }
+        return .Some(std.text.split(parts[1], "\"")[0].clone())
+    }
+    if t.starts_with("![") && t.ends_with(")") {
+        let parts = std.text.split(t, "](")
+        if parts.len() == 2 { return .Some(parts[1][0..parts[1].len() - 1].clone()) }
+    }
+    .None
+}
+
+/// Draws the SVG blocks and local pictures of the answer just given.
+pub fn View.show_embeds(mut v: View, s: Settings, shop: Shop) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if !v.screen || !(v.wire is .None) || graphics_kind().is_empty() || !v.gallery.on { return }
+    let svg = embeds_wanted(s, "renderSvg")
+    let images = embeds_wanted(s, "renderEmbeds")
+    let block: Option<str> = .None
+    let graphs = s.word("", "tui", "autoGraph", "auto") != "off"
+    // The rows of the table being read, and whether a fence is open.
+    let rows: Vec<Vec<str>> = []
+    let fenced = false
+    let said = std.text.lines(v.last)
+    said.push("")
+    for line in said {
+        let t = std.text.trim(line)
+        if t.starts_with("```") { fenced = !fenced }
+        if graphs && !fenced && t.starts_with("|") {
+            // The row of dashes under the names.
+            if rows.len() != 1 || !std.text.trim(std.text.replace(std.text.replace(std.text.replace(t, "|", ""), "-", ""), ":", "")).is_empty() { rows.push(cells(t)) }
+            continue
+        }
+        if !rows.is_empty() { v.show_graph(rows)?; rows = [] }
+        match block {
+            .Some(b) => if t.starts_with("```") {
+                let whole = b.clone()
+                block = .None
+                if svg && whole.len() < EMBED_MOST && closed_svg(whole) { v.show_picture("image/svg+xml", std.enc.base64_str(whole, .Standard))? }
+            } else {
+                block = .Some("$b$line\n")
+            },
+            .None => if t == "```svg" {
+                block = .Some("")
+            } else if images && picture_named(t) is .Some(path) {
+                if (path.starts_with("https://") || path.starts_with("http://")) && s.yes("tui", "remoteEmbeds") {
+                    v.show_remote(shop, path)?
+                } else {
+                    v.show_file(shop.root, path)?
+                }
+            },
+        }
+    }
+}
+
+/// `tui.autoGraph`: a table of numbers as a chart, or as bars of characters
+/// where nothing here can make the picture.
+priv fn View.show_graph(mut v: View, rows: [Vec<str>]) needs { Machine, std.sys.Stdio } fails { Failed } {
+    let all = table_numbers(rows)
+    if all.is_empty() { return }
+    let most: f64 = 0.0
+    for x in all { most = std.num.max(most, x.2) }
+    let bars: str = ""
+    for k in 0..all.len() {
+        let x: view (str, str, f64) = all[k]
+        let y = k * 28 + 8
+        let long = (x.2 * 360.0 / most).to_u64()
+        bars.push("<text x=\"152\" y=\"${y + 15}\" text-anchor=\"end\">${in_xml(clip(x.0, 22))}</text><rect x=\"160\" y=\"$y\" width=\"$long\" height=\"20\" fill=\"#3b82f6\"/><text x=\"${long + 168}\" y=\"${y + 15}\">${in_xml(x.1)}</text>")
+    }
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"${all.len() * 28 + 16}\" font-family=\"sans-serif\" font-size=\"14\" fill=\"#8a8a8a\">$bars</svg>"
+    let png = as_png(v.gallery.desk, "image/svg+xml", std.enc.base64_str(svg, .Standard))
+    if png.is_empty() { for bar in table_bars(rows, v.paint.cols) { v.say("$bar\n")? } } else { v.show_picture("image/png", png)? }
+}
+
+priv fn in_xml(text: str) -> str { std.text.replace(std.text.replace(std.text.replace(text, "&", "&amp;"), "<", "&lt;"), ">", "&gt;") }
+
+/// `tui.remoteEmbeds`, off unless the person turns it on: an address the model
+/// wrote can carry data away, so it also needs the web to be open.
+priv fn View.show_remote(mut v: View, shop: Shop, url: str) needs { Machine, std.sys.Stdio } fails { Failed } {
+    let (kind, data) = match (try shop.fetch_picture(url)) {
+        .Ok(got) => got,
+        .Err(e) => { v.say("$DIM  [not drawn: ${plain(e.why)}]$OFF\n")?; return },
+    }
+    let mime = std.text.split(kind, ";")[0].clone()
+    let drawable = one_of(["image/png", "image/jpeg", "image/gif", "image/webp"], mime)
+    if drawable && data.len() < EMBED_MOST { v.show_picture(mime, data)? }
+}
+
+priv fn View.show_file(mut v: View, root: str, path: str) needs { Machine, std.sys.Stdio } fails { Failed } {
+    let kind: str = if path.ends_with(".png") { "image/png" } else if path.ends_with(".jpg") || path.ends_with(".jpeg") { "image/jpeg" } else if path.ends_with(".gif") { "image/gif" } else { "" }
+    if kind.is_empty() || path.contains("://") { return }
+    // Where the path leads in the end, so no link or `..` leads out.
+    let at: str = std.sys.Fs.resolve(if path.starts_with("/") { path.clone() } else { std.path.join(root, path) }) ?? return
+    let home: str = std.sys.Fs.resolve(root) ?? return
+    if !at.starts_with("$home/") { return }
+    let bytes = std.sys.Fs.read(at) ?? return
+    if bytes.len() < EMBED_MOST { v.show_picture(kind, std.enc.base64_str(bytes, .Standard))? }
+}

@@ -2,15 +2,30 @@ namespace checkout
 
 /// Folders that hold installed packages or saved work, which a checkout gets
 /// a copy of. What happens to them there is never applied.
-pub const CACHES: [str; 11] = ["node_modules", ".venv", "__pycache__", ".next", ".nuxt", ".turbo", ".gradle", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox"]
+pub const CACHES: [str; 9] = ["node_modules", "__pycache__", ".next", ".nuxt", ".turbo", ".gradle", ".pytest_cache", ".mypy_cache", ".ruff_cache"]
 
-/// Secrets, which a checkout never gets.
-pub const SECRETS: [str; 9] = [".env", ".env.*", "*.pem", "*.p12", "id_rsa", "id_ed25519", ".netrc", "credentials.json", "secrets"]
+/// Python environments, which a checkout does not get: a copy of one would run
+/// the folder's interpreter and code. A folder with a `pyvenv.cfg` is one too.
+pub const VENVS: [str; 3] = [".venv", ".tox", ".nox"]
 
-/// Whether a file called `name`, or a folder on its path, is a secret.
+// Secrets, by the names `ovnfs` takes for credentials, and `secrets`. A checkout
+// never gets one that Git does not track, and none goes to another machine.
+
+/// Names that make a file or a whole folder a secret.
+pub const SECRETS: [str; 16] = [".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".netrc", ".npmrc", ".pypirc", ".git-credentials", "credentials.json", "secrets"]
+/// Folders that hold credentials.
+pub const SECRET_FOLDERS: [str; 5] = [".ssh", ".gnupg", ".aws", ".kube", ".docker"]
+/// Files only: a folder of this name is often code that deals in credentials.
+pub const SECRET_FILES: [str; 2] = ["credentials", "credentials.toml"]
+
+/// Whether the file at `path`, or a folder on its way, is a secret.
 pub fn is_secret(path: str) -> bool {
-    for name in std.text.split(path, "/") {
-        if name.starts_with(".env.") && (name.ends_with(".example") || name.ends_with(".sample") || name.ends_with(".template")) { continue }
+    let parts = std.text.split(path, "/")
+    for k in 0..parts.len() {
+        let name = parts[k].clone()
+        if name.starts_with(".env.") && (name.ends_with(".example") || name.ends_with(".sample") || name.ends_with(".template") || name.ends_with(".dist")) { continue }
+        for f in SECRET_FOLDERS { if name == f { return true } }
+        for f in SECRET_FILES { if name == f && k + 1 == parts.len() { return true } }
         for s in SECRETS {
             if s.starts_with("*") { if name.ends_with(s[1..s.len()]) { return true } }
             else if s.ends_with("*") { if name.starts_with(s[0..s.len() - 1]) { return true } }
@@ -18,6 +33,20 @@ pub fn is_secret(path: str) -> bool {
         }
     }
     false
+}
+
+/// The same for a path that may be a folder, which `SECRET_FILES` do not name.
+pub fn secret_at(path: str, dir: bool) -> bool { is_secret(if dir { "$path/x" } else { path.clone() }) }
+
+/// The same names for Git to leave out, as `.gitignore` writes them.
+fn secret_patterns() -> str {
+    let out: str = ""
+    for s in SECRETS { out.push("$s\n") }
+    for f in SECRET_FOLDERS { out.push("$f/\n") }
+    // The second line lets a folder of that name through.
+    for f in SECRET_FILES { out.push("$f\n!$f/\n") }
+    out.push("!.env.example\n!.env.sample\n!.env.template\n!.env.dist\n")
+    out
 }
 
 /// What we remember of a checkout. It is kept outside the checkout, where an
@@ -32,22 +61,72 @@ pub struct Record {
     pub created: str
     /// Files holding conflict markers when `apply` last stopped.
     pub unresolved: Vec<str> = []
+    /// The commit it started from; empty if there was none.
+    pub start: str = ""
+    /// The last of its commits that is on a branch of the source.
+    pub landed: str = ""
+    pub snaps: Vec<Snap> = []
+    /// As they were when it was opened.
+    pub rules: Vec<Rule> = []
+    /// The machines it was sent to.
+    pub remotes: Vec<Remote> = []
+    /// A mount over `below`, not a copy of the files.
+    pub lazy: bool = false
+    pub below: str = ""
+    /// What a lazy one reads from where it is until it is written.
+    pub borrowed: Vec<Borrow> = []
+    /// Tells this checkout from a later one of the same name.
+    pub id: str = ""
+    /// The tree it was opened on, which `new --base` opens again.
+    pub origin: str = ""
+    /// The snapshot it was opened from; 0 if none.
+    pub from_snap: u64 = 0
+    /// The agent session that opened it, as `PI_SESSION_ID` names it.
+    pub session: str = ""
+    /// The name of its `jj` workspace; empty if it has none.
+    pub jj: str = ""
+    /// The repositories inside, as they were given.
+    pub nested: Vec<Nested> = []
+    /// Files of the folder that `apply` left conflict markers in.
+    pub in_folder: Vec<str> = []
+    /// Set once the folder holds all it has; it is removed some time after.
+    pub stale: Option<Stale> = .None
 }
 
-pub struct Places { pub work: str, pub state: str }
+/// Records from before checkouts had ids go by their name and time.
+pub fn Record.ident(r: Record) -> str { if r.id.is_empty() { "${r.name}@${r.created}" } else { r.id.clone() } }
 
-/// `$CHECKOUTS_DIR` for the checkouts and `$CHECKOUTS_STATE` for our records.
-pub fn places() -> Places needs { Disk } fails { Refused } {
-    let home = std.sys.Env.var("HOME") ?? fail Refused { why: "HOME is not set" }
-    let state = std.sys.Env.var("XDG_STATE_HOME") ?? std.path.join(home, ".local/state")
-    let p = Places {
-        work: std.sys.Env.var("CHECKOUTS_DIR") ?? std.path.join(home, "agent-checkouts"),
-        state: std.sys.Env.var("CHECKOUTS_STATE") ?? std.path.join(state, "checkouts"),
-    }
-    folder(p.work)?
-    folder(p.state)?
-    try { Places { work: std.sys.Fs.resolve(p.work)?, state: std.sys.Fs.resolve(p.state)? } } catch {
-        std.sys.IoError { kind, .. } => fail Refused { why: "cannot use ${p.work}: ${kind.message()}" },
+/// A file or folder that a lazy checkout shows as it is on disk. Git does not
+/// know it, so it is not in `below`.
+@derive(std.Json)
+pub struct Borrow {
+    pub path: str
+    pub from: str
+    /// Whether the secrets and hidden paths in it are kept out.
+    pub hide: bool
+}
+
+/// The exit code of a checkout that could be made but not mounted.
+priv const CANNOT_MOUNT: u8 = 3
+
+/// Opens `w` as a mount where that can be done, and as a copy where it cannot.
+pub fn Places.open_either(p: Places, w: Wish, copy: bool) -> Opened needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    if w.lazy && copy { fail Refused { why: "--lazy and --copy are two ways to open; give one" } }
+    // A folder without Git has to be read through to be shown as a tree.
+    let tracked = w.from.is_some() || (kind_of(w.dir) is .Some(_) && ask(w.dir, ["rev-parse", "--git-dir"])?.is_some())
+    let lazy = w.lazy
+    let asked = w.clone()
+    asked.lazy = lazy || (tracked && !copy && !prefers_copy(w.dir)?)
+    try { p.open(asked)? } catch {
+        Refused { why, exit } => {
+            if exit != CANNOT_MOUNT { fail Refused { why, exit } }
+            if lazy { fail Refused { why, exit: 1 } }
+            std.sys.Stdio.eprintln("checkout: $why; copying the files instead")
+            let plain = w.clone()
+            plain.lazy = false
+            p.open(plain)?
+        },
+        e => fail e,
     }
 }
 
@@ -58,9 +137,23 @@ pub fn Places.save(p: Places, r: Record) needs { Disk } fails { Refused } {
     write(std.path.join(std.path.join(p.state, r.name), "record.json"), std.json.encode(r))?
 }
 
+/// The checkout called `name`, its files where its record says.
 pub fn Places.find(p: Places, name: str) -> Record needs { Disk } fails { Refused } {
+    let r = p.record(name)?
+    if r.lazy { p.attach_lazy(r)? }
+    // A link that cannot start now is tried again by the next command.
+    let linked: Option<()> = try p.keep_links(r)
+    r
+}
+
+/// Its record only, which leaves a lazy one unmounted.
+pub fn Places.record(p: Places, name: str) -> Record needs { Disk } fails { Refused } {
     let file = std.path.join(std.path.join(p.state, name), "record.json")
     if !is_name(name) || kind_of(file) is .None { fail Refused { why: "no checkout $name", exit: 1 } }
+    decode_record(file)?
+}
+
+pub fn decode_record(file: str) -> Record needs { Disk } fails { Refused } {
     let r = try std.json.decode<Record>(read(file)?)
     if r is .Ok(found) { found.clone() } else { fail Refused { why: "$file is damaged" } }
 }
@@ -82,8 +175,16 @@ pub fn hold(path: str) -> std.os.Fd from {} needs { Disk } fails { Refused } {
     fd
 }
 
+/// The same, but waiting until whoever has it now is done.
+pub fn wait_turn(path: str) -> std.os.Fd from {} needs { Disk } fails { Refused } {
+    let fd = try { std.sys.Fs.open(path, .ReadWriteCreateNoFollow)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot open $path: ${kind.message()}" } }
+    let taken = try std.sys.Fs.lock(fd, .Exclusive)
+    if taken is .Err(_) { std.sys.Fs.close_quiet(move fd); fail Refused { why: "cannot lock $path" } }
+    fd
+}
+
 /// Makes the folders above `path` in the checkout.
-priv fn make_above(to: str, path: str, mut made: Map<str, bool>) needs { Disk } fails { Refused } {
+pub fn make_above(to: str, path: str, mut made: Map<str, bool>) needs { Disk } fails { Refused } {
     let above = std.path.parent(path) ?? ""
     if !above.is_empty() && !made.contains(above) {
         folder(std.path.join(to, above))?
@@ -94,7 +195,7 @@ priv fn make_above(to: str, path: str, mut made: Map<str, bool>) needs { Disk } 
 /// The settings both Git stores of a checkout need. Cloning keeps a file's
 /// size and time but not its number, so git must go by the first two or it
 /// would read everything again.
-priv fn prepare(store: str, objects: str, ignored: str) needs { Disk } fails { Refused } {
+pub fn prepare(store: str, objects: str, ignored: str) needs { Disk } fails { Refused } {
     let lines = "[core]\n\tbare = false\n\tcheckStat = minimal\n\ttrustctime = false\n\tfsmonitor = false\n\thooksPath = /dev/null\n[gc]\n\tauto = 0\n[merge]\n\trenames = false\n"
     write(std.path.join(store, "config"), "[core]\n\trepositoryformatversion = 0\n$lines")?
     folder(std.path.join(store, "info"))?
@@ -109,27 +210,110 @@ pub struct Wish {
     pub rev: str
     /// Ignored files or folders to bring along.
     pub with: Vec<str>
+    /// Start from this snapshot, of any checkout, removed ones too.
+    pub from: Option<u64> = .None
+    /// `SRC:PATH`: copy SRC to PATH in the checkout.
+    pub take: Vec<str> = []
+    pub rules: Vec<str> = []
+    pub lazy: bool = false
+    /// Open what this checkout, or the capture with this id, started from.
+    pub base: str = ""
+    /// The git folder that has `rev`, where the source has not got it.
+    pub commits_from: str = ""
+    /// How `--copy` copies; see `backend.blood`.
+    pub how: str = ""
 }
 
-pub struct Opened { pub record: Record, pub files: u64, pub caches: u64, pub left_out: Vec<str> }
+/// `forked` names the checkout this one is a fork of, if it is.
+pub struct Opened { pub record: Record, pub files: u64, pub caches: u64, pub left_out: Vec<str>, pub forked: str = "" }
 
-pub fn Places.open(p: Places, w: Wish) -> Opened needs { Disk } fails { Refused } {
-    let source = try { std.sys.Fs.resolve(w.dir)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot use ${w.dir}: ${kind.message()}" } }
+/// The snapshot a new checkout starts from, with its record and store.
+struct Origin { pub held: Held, pub snap: Snap }
+
+/// A new checkout asked for from inside one: a fork of it, or, for a revision,
+/// a clean view of that revision of the folder it came from.
+priv fn Places.open_within(p: Places, name: str, w: Wish) -> Opened needs { Disk } fails { Refused, std.sys.IoError } {
+    if name.starts_with("snap:") {
+        let number: Option<u64> = try std.num.parse_u64(name[5..name.len()].clone())
+        let .Some(id) = number else { fail Refused { why: "not a snapshot: $name" } }
+        let again = w.clone()
+        again.dir = "."
+        again.from = .Some(id)
+        return p.open(again)?
+    }
+    // Two at once take turns: each gets a name and a copy of its own.
+    let lock = wait_turn(std.path.join(p.state, "$name/lock"))?
+    defer std.sys.Fs.close_quiet(move lock)
+    let r = p.find(name)?
+    if !w.take.is_empty() || !w.rules.is_empty() || !w.with.is_empty() {
+        fail Refused { why: "inside the checkout $name a new one is a fork of it, which takes no --with, --take or --rule; give ${r.source} for those" }
+    }
+    if w.rev.is_empty() {
+        let made = p.fork(r, w.name, .None)?
+        return Opened { record: made, files: 0, caches: 0, left_out: [], forked: name.clone() }
+    }
+    let theirs = std.path.join(p.own_folder(r), ".git")
+    let commit = ask(r.source, ["--git-dir=$theirs", "rev-parse", "--verify", "--quiet", "--end-of-options", "${w.rev}^{commit}"])? ?? fail Refused { why: "no revision ${w.rev} in the checkout $name" }
+    let again = w.clone()
+    again.dir = r.source.clone()
+    again.rev = commit.clone()
+    if ask(r.source, ["cat-file", "-e", "$commit^{commit}"])? is .None { again.commits_from = theirs.clone() }
+    p.open(again)?
+}
+
+pub fn Places.open(p: Places, w: Wish) -> Opened needs { Disk } fails { Refused, std.sys.IoError } {
+    if w.from is .None && w.base.is_empty() {
+        if p.checkout_at(w.dir)? is .Some(name) { return p.open_within(name, w)? }
+    }
+    let from: Option<Origin> = .None
+    if w.from is .Some(id) {
+        if !w.rev.is_empty() { fail Refused { why: "--from and --rev are two places to start; give one" } }
+        let found = p.holder(id)?
+        from = .Some(Origin { held: found.0.clone(), snap: found.1.clone() })
+    }
+    if !w.base.is_empty() {
+        if w.from is .Some(_) || !w.rev.is_empty() { fail Refused { why: "--base, --from and --rev are three places to start; give one" } }
+        let held = p.based_on(w.base)?
+        let record = held.record.clone()
+        // As it was when opened, not as later applies and pulls left it.
+        record.base = record.origin.clone()
+        let start = Snap { id: 0, label: "", tree: record.origin.clone(), commit: record.start.clone(), created: "" }
+        from = .Some(Origin { held: Held { dir: held.dir.clone(), open: held.open, record }, snap: start })
+    }
+    let dir = match from { .Some(o) => o.held.record.source.clone(), .None => w.dir.clone() }
+    let source = try { std.sys.Fs.resolve(dir)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot use $dir: ${kind.message()}" } }
     let top = ask(source, ["rev-parse", "--show-toplevel"])?
     if top is .Some(root) && root != source { fail Refused { why: "$source is inside the repository $root; give that folder" } }
     if top is .None && !w.rev.is_empty() { fail Refused { why: "$source is not a Git repository, so it has no revision ${w.rev}" } }
     if p.work.starts_with("$source/") || p.work == source { fail Refused { why: "the checkouts are kept in ${p.work}, inside $source" } }
+    if p.unsafe_to_read(source)? is .Some(why) { fail Refused { why } }
     let now = std.time.format_rfc3339(std.sys.Clock.wall())
     let name = match w.name { .Some(given) => given.clone(), .None => p.unused(std.path.file_name(source) ?? "checkout")? }
     if !is_name(name) { fail Refused { why: "a name has letters, digits, dots, dashes and underscores: $name" } }
-    let record = Record { name: name.clone(), path: std.path.join(p.work, name), source, base: "", created: now }
+    let record = Record { name: name.clone(), path: std.path.join(p.work, name), source: source.clone(), base: "", created: now }
+    record.rules = match from { .Some(o) => o.held.record.rules.clone(), .None => rules_of(source, [])? }
+    for rule in rules_of("/dev/null", w.rules.clone())? { record.rules.push(rule.clone()) }
+    // What was taken in is the checkout's own.
+    // A version of a path is part of what the checkout starts from; a copy of
+    // something else is not a change to apply.
+    for given in w.take {
+        let take = take_of(source, given)?
+        if !take.version { record.rules.push(Rule { class: "local", pattern: "/${take.path}", from: "--take" }) }
+    }
+    record.id = "${std.sys.Clock.wall().ns}"
+    record.from_snap = w.from ?? 0
+    record.session = std.sys.Env.var("PI_SESSION_ID") ?? ""
     if kind_of(record.path) is .Some(_) { fail Refused { why: "${record.path} exists already", exit: 1 } }
     let own = std.path.join(p.state, name)
     try { std.sys.Fs.create_dir_mode(own, 448)? } catch {
         std.sys.IoError { kind, .. } if kind is .Exists => fail Refused { why: "there is a checkout $name already", exit: 1 },
         std.sys.IoError { kind, .. } => fail Refused { why: "cannot make $own: ${kind.message()}" },
     }
-    try { p.fill(record, w, top is .Some(_))? } catch {
+    try {
+        // The snapshot's files are in its store, which this one starts as a copy of.
+        if from is .Some(o) { clone(std.path.join(o.held.dir, "git"), p.store(name))? }
+        p.fill(record, w, top is .Some(_), from)?
+    } catch {
         Refused { why, exit } => {
             // Leave nothing half made behind.
             let _ = try std.sys.Fs.remove_tree(record.path)
@@ -139,7 +323,16 @@ pub fn Places.open(p: Places, w: Wish) -> Opened needs { Disk } fails { Refused 
     }
 }
 
-priv fn Places.unused(p: Places, stem: str) -> str needs { Disk } fails { Refused } {
+priv fn drop_tree(path: str) needs { Disk } fails { Refused } {
+    if kind_of(path) is .None { return }
+    try { std.sys.Fs.remove_tree(path)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot remove $path: ${kind.message()}" } }
+}
+
+priv fn drop_file(path: str) needs { Disk } fails { Refused } {
+    try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot remove $path: ${kind.message()}" } }
+}
+
+pub fn Places.unused(p: Places, stem: str) -> str needs { Disk } fails { Refused } {
     for n in 1..10000 {
         let name = "$stem-$n"
         if kind_of(std.path.join(p.state, name)) is .None && kind_of(std.path.join(p.work, name)) is .None { return name }
@@ -147,13 +340,27 @@ priv fn Places.unused(p: Places, stem: str) -> str needs { Disk } fails { Refuse
     fail Refused { why: "no free name for $stem" }
 }
 
-priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool) -> Opened needs { Disk } fails { Refused } {
+priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option<Origin>) -> Opened needs { Disk } fails { Refused } {
     let record = r.clone()
+    // A lazy checkout is mounted at its path; what it is given goes in the
+    // private folder under the mount.
+    let at = record.path.clone()
+    record.lazy = w.lazy
+    if w.lazy {
+        folder(at)?
+        record.path = p.upper(record.name)
+    }
     let ours = p.repo(record)
-    folder(record.path)?
+    // A snapshot brings everything along; what a copy leaves out is removed.
+    let whole = !w.lazy && w.rev.is_empty() && origin.is_none() && whole_tree(w.how, record.source, record.path)
+    if !whole { folder(record.path)? }
     let theirs = std.path.join(record.path, ".git")
+    if whole {
+        if kind_of(theirs) is .Some(.Dir) { drop_tree(theirs)? } else if kind_of(theirs) is .Some(_) { drop_file(theirs)? }
+    }
     let objects: str = ""
-    let ignored: str = ""
+    // macOS keeps what a mount cannot hold (file attributes) in `._` files.
+    let ignored: str = "._*\n"
     let index: str = ""
     let head: str = ""
     if tracked {
@@ -161,92 +368,187 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool) -> Opened need
         let at = std.text.split(where, "\n")
         objects = at[0].clone()
         if kind_of(at[1]) is .Some(_) { index = at[1].clone() }
-        if kind_of(at[2]) is .Some(_) { ignored = read(at[2])? }
+        if kind_of(at[2]) is .Some(_) { ignored.push(read(at[2])?) }
         let rev = if w.rev.is_empty() { "HEAD" } else { w.rev.clone() }
-        let found = ask(record.source, ["rev-parse", "--verify", "--quiet", "--end-of-options", "$rev^{commit}"])?
+        // A commit made in a checkout is fetched below, once there is a store.
+        let found = if w.commits_from.is_empty() { ask(record.source, ["rev-parse", "--verify", "--quiet", "--end-of-options", "$rev^{commit}"])? } else { Option.Some(rev.clone()) }
         if found is .Some(id) { head = id.clone() } else if !w.rev.is_empty() { fail Refused { why: "no revision ${w.rev} in ${record.source}" } }
     }
-    ignored.push("\n")
+    ignored.push("\n.jj/\n")
     for c in CACHES { ignored.push("$c/\n") }
-    for s in SECRETS { ignored.push("$s\n") }
-    ignored.push("!.env.example\n!.env.sample\n!.env.template\n")
+    for v in VENVS { ignored.push("$v/\n") }
+    ignored.push(secret_patterns())
+    // What depends on what the folder holds. It ranks below every written rule.
+    if tracked && w.rev.is_empty() && origin is .None {
+        let seen = found_rules(record.source)?
+        let rules = seen.0.clone()
+        for r in record.rules { rules.push(r.clone()) }
+        record.rules = rules
+        ignored.push(seen.1)
+    }
     for store in [ours.store.clone(), theirs.clone()] {
         if ask(record.path, ["init", "-q", "--bare", "--template=", store.clone()])? is .None { fail Refused { why: "git init failed in $store" } }
         prepare(store, objects, ignored)?
-        if !index.is_empty() { clone(index, std.path.join(store, "index"))? }
+        // The checkout's repository has the folder's settings; ours only our own.
+        if tracked && store == theirs { carry_config(record.source, std.path.join(store, "config"))? }
+        // A store that came from a snapshot has one already.
+        if !index.is_empty() && kind_of(std.path.join(store, "index")) is .None { clone(index, std.path.join(store, "index"))? }
+        if !w.commits_from.is_empty() {
+            Repo { store: store.clone(), tree: record.path.clone() }.git(["-c", "fetch.fsckObjects=true", "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--upload-pack=GIT_NO_LAZY_FETCH=1 git-upload-pack", w.commits_from.clone(), "+HEAD:refs/from/HEAD", "+refs/heads/*:refs/from/heads/*"])?
+        }
     }
 
     let from = Repo { store: ours.store.clone(), tree: record.source.clone() }
     let made: Map<str, bool> = Map.new()
     let left: Vec<str> = []
     let wanted: Vec<str> = []
+    let inside: Vec<Nested> = []
     let files: u64 = 0
-    if w.rev.is_empty() {
+    let unread: u64 = 0
+    // What has to be written out is not something a mount shows from Git.
+    if w.lazy {
+        let versions = false
+        for given in w.take { if take_of(record.source, given)?.version { versions = true } }
+        if versions { fail Refused { why: "--take of a version writes files", exit: CANNOT_MOUNT } }
+        if !w.rev.is_empty() && lfs_objects(record.source)?.is_some() { fail Refused { why: "--rev with Git LFS files writes them out", exit: CANNOT_MOUNT } }
+    }
+    let tree = match origin { .Some(o) => o.snap.tree.clone(), .None => "" }
+    if let_from_commit(origin) is .Some(commit) { head = commit.clone() }
+    if origin is .Some(_) {
+        // Commits made in that checkout are only in our store.
+        if !head.is_empty() { write(std.path.join(theirs, "objects/info/alternates"), "$objects\n${ours.store}/objects\n")? }
+    }
+    if w.rev.is_empty() && tree.is_empty() {
+        // What Git tracks, as the folder's own index says: ours takes in the rest.
+        let known: Map<str, bool> = Map.new()
+        if tracked { for path in items(ask(record.source, ["ls-files", "-z", "--cached"])? ?? "") { known.insert(path.clone(), true) } }
+        // Only what changed since the source's index was written gets read.
+        if w.lazy { from.git(["add", "-A"])? }
         for path in items(from.git(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate"])?) {
             let kind = kind_of(std.path.join(record.source, path)) ?? continue
-            if is_secret(path) { left.push(path.clone()); continue }
-            if kind is .Dir {
-                // A repository of its own. Git only needs the empty folder.
-                folder(std.path.join(record.path, path))?
+            let class = if known.contains(path) { tracked_class(record.rules, path, kind is .Dir) } else { class_of(record.rules, path, kind is .Dir) }
+            if class == "hidden" {
+                if whole { drop_tree(std.path.join(record.path, path))? }
+                if w.lazy { ours.git(["update-index", "--force-remove", "--", path.clone()])? }
                 left.push(path.clone())
                 continue
             }
+            if class == "cache" { fail Refused { why: "a cache rule reaches $path, which Git does not ignore; writing through it would change your files" } }
+            if kind is .Dir {
+                // A repository of its own.
+                if whole { drop_tree(std.path.join(record.path, path))? }
+                if !carry(record.source, record.path, path, record.rules, mut inside)? {
+                    // Git only needs the empty folder.
+                    if !w.lazy { folder(std.path.join(record.path, path))? }
+                    left.push(path.clone())
+                }
+                continue
+            }
+            // A lazy one reads it from Git when it is asked for.
+            if w.lazy { unread += 1; continue }
+            if whole { files += 1; continue }
             make_above(record.path, path, mut made)?
             wanted.push(path.clone())
         }
-        files = wanted.len()
-        let trouble = std.tasks.par_map_dynamic(wanted.view_of(), 64, { path: str => try clone(std.path.join(record.source, path), std.path.join(record.path, path)) })
-        for t in move trouble { t? }
+        if !whole { files = wanted.len() }
+        clone_with(w.how, [ (std.path.join(record.source, path), std.path.join(record.path, path)) for path in wanted ])?
+        // A snapshot holds secrets and environments too. Out goes all that is
+        // ignored, in a folder without Git as well; `bring` returns what may come.
+        if whole {
+            for path in items(from.git(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])?) {
+                let held = std.path.join(record.path, path)
+                if kind_of(held) is .Some(.Dir) { drop_tree(held)? } else if kind_of(held) is .Some(_) { drop_file(held)? }
+            }
+        }
     } else {
-        for repo in [ours.clone(), Repo { store: theirs.clone(), tree: record.path.clone() }] { repo.git(["read-tree", "--reset", head.clone()])? }
-        ours.git(["checkout-index", "-a", "-q"])?
+        if !head.is_empty() { Repo { store: theirs.clone(), tree: record.path.clone() }.git(["read-tree", "--reset", head.clone()])? }
+        ours.git(["read-tree", "--reset", if tree.is_empty() { head.clone() } else { tree.clone() }])?
+        if !w.lazy { ours.git(["checkout-index", "-a", "-q"])? }
         for path in items(ours.git(["ls-files", "-z"])?) {
-            if is_secret(path) {
+            let class = tracked_class(record.rules, path, false)
+            if class == "cache" { fail Refused { why: "a cache rule reaches $path, which Git tracks; writing through it would change your files" } }
+            if class == "hidden" && w.lazy {
+                ours.git(["update-index", "--force-remove", "--", path.clone()])?
+                left.push(path.clone())
+            } else if class == "hidden" {
                 try { std.sys.Fs.remove(std.path.join(record.path, path))? } catch {
                     std.sys.IoError { kind, .. } => if !(kind is .NotFound) { fail Refused { why: "cannot keep $path out of the checkout: ${kind.message()}" } },
                 }
                 left.push(path.clone())
             } else { files += 1 }
         }
+        // A revision names LFS files by pointers only.
+        if !w.rev.is_empty() { pointers(record.source, record.path, items(ours.git(["ls-files", "-z"])?))? }
     }
 
-    let caches: u64 = 0
-    for found in items(from.git(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])?) {
-        let path = std.text.trim_matches(found, "/")
-        if !found.ends_with("/") || !is_cache(path) { continue }
-        let to = std.path.join(record.path, path)
-        // A cache belongs beside its project, which this revision may not have.
-        let above = std.path.parent(to) ?? continue
-        if kind_of(above) is .None || kind_of(to) is .Some(_) { continue }
-        clone(std.path.join(record.source, path), to)?
-        caches += 1
+    // Git goes by the ignore files of the folder it looks at.
+    if w.lazy {
+        let kept = [path.clone() for path in items(ours.git(["ls-files", "-z"])?) if path == ".gitignore" || path.ends_with("/.gitignore")]
+        if !kept.is_empty() { ours.feed(["checkout-index", "-f", "-z", "--stdin"], kept)? }
     }
-    for given in w.with {
-        let path = std.text.trim_matches(given, "/")
-        if path.is_empty() || has_part(path, "..") || has_part(path, ".git") || is_secret(path) { fail Refused { why: "--with cannot bring $given" } }
-        if kind_of(std.path.join(record.source, path)) is .None { fail Refused { why: "--with $given: not in ${record.source}" } }
-        if kind_of(std.path.join(record.path, path)) is .Some(_) { continue }
-        make_above(record.path, path, mut made)?
-        clone(std.path.join(record.source, path), std.path.join(record.path, path))?
-        caches += 1
+
+    let brought = p.bring(record, from, w, mut made)?
+    let caches = brought.count
+    if !brought.live.is_empty() {
+        // A link is not a folder to git, so `name/` patterns do not cover it.
+        for path in brought.live { ignored.push("/$path\n") }
+        for store in [ours.store.clone(), theirs.clone()] { write(std.path.join(store, "info/exclude"), ignored)? }
     }
 
     if !head.is_empty() {
-        write(std.path.join(theirs, "HEAD"), "$head\n")?
-        let refs = ask(record.source, ["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes", "refs/tags"])? ?? ""
+        // On the branch that was asked for, or that the folder is on; a commit,
+        // a tag, HEAD and a snapshot are stood on alone.
+        let on: str = if origin is .None { branch_at(record.source, w.rev, head)? } else { "" }
+        write(std.path.join(theirs, "HEAD"), if on.is_empty() { "$head\n" } else { "ref: $on\n" })?
+        let refs = ask(record.source, ["for-each-ref", "--format=%(objectname) %(refname)", "--exclude=refs/remotes/ovnfs", "refs/heads", "refs/remotes", "refs/tags"])? ?? ""
         write(std.path.join(theirs, "packed-refs"), "$refs\n")?
     }
-    record.base = ours.snapshot()?
+    record.start = head.clone()
+    record.base = if w.lazy { std.text.trim(ours.git(["write-tree"])?) } else { ours.snapshot()? }
+    if w.lazy {
+        record.below = record.base.clone()
+        record.path = at.clone()
+    }
+    if origin is .Some(o) {
+        // Changes are counted from where the first checkout counted them.
+        record.base = o.held.record.base.clone()
+        record.start = o.held.record.start.clone()
+    }
+    record.origin = match origin { .Some(o) => o.held.record.origin.clone(), .None => record.base.clone() }
+    record.borrowed = brought.borrowed.clone()
+    record.nested = if origin is .Some(o) { o.held.record.nested.clone() } else { inside.clone() }
+    record.jj = p.add_jj(record, if w.lazy { p.upper(record.name) } else { record.path.clone() })
     p.save(record)?
-    Opened { record, files, caches, left_out: left }
+    if record.lazy {
+        try { p.attach_lazy(record)? } catch { Refused { why, .. } => fail Refused { why, exit: CANNOT_MOUNT } }
+    }
+    p.link_git(record)?
+    p.note("new", record.name, record.source)?
+    Opened { record, files: files + unread, caches, left_out: left }
 }
 
-priv fn has_part(path: str, name: str) -> bool {
+/// The branch of `source` that `rev` names (with none, the one it is on), if it
+/// is at `commit`.
+priv fn branch_at(source: str, rev: str, commit: str) -> str needs { Disk } fails { Refused } {
+    if rev == "HEAD" { return "" }
+    let found = ask(source, ["rev-parse", "--symbolic-full-name", "--verify", "--quiet", "--end-of-options", if rev.is_empty() { "HEAD" } else { rev.clone() }])? ?? return ""
+    let name: str = std.text.trim(found).clone()
+    if !name.starts_with("refs/heads/") || ask(source, ["rev-parse", "--verify", "--quiet", "$name^{commit}"])? != .Some(commit.clone()) { return "" }
+    name
+}
+
+/// The commit a snapshot stood on, if there was one.
+priv fn let_from_commit(origin: Option<Origin>) -> Option<str> {
+    if origin is .Some(o) && !o.snap.commit.is_empty() { return .Some(o.snap.commit.clone()) }
+    .None
+}
+
+pub fn has_part(path: str, name: str) -> bool {
     for part in std.text.split(path, "/") { if part == name { return true } }
     false
 }
 
-priv fn is_cache(path: str) -> bool {
+pub fn is_cache(path: str) -> bool {
     let last = std.path.file_name(path) ?? ""
     for c in CACHES { if last == c { return true } }
     false

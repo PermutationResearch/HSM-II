@@ -1,0 +1,337 @@
+/// Chats owned by one plane. A sheet starts only on submission of a
+/// prompt and the ACP handshakes progress independently of keyboard input.
+namespace look
+
+priv struct SheetBox { x: i64, y: i64, w: i64 = 40, h: i64 = 12 }
+priv struct Sheet {
+    rect: SheetBox, title: str, started: i64, stopped: i64 = 0,
+    talk: Talk,
+}
+
+priv struct Workplane {
+    name: str, width: i64 = 80, height: i64 = 24,
+    x: i64 = 0, y: i64 = 0, zoom: i64 = 100,
+    selected: u64 = 0, inside: bool = false,
+    mode: str = "", prompt: str = "", info: str = "",
+    place: SheetBox = SheetBox { x: 2, y: 1 },
+    drag: str = "", start_x: i64 = 0, start_y: i64 = 0,
+    initial: SheetBox = SheetBox { x: 0, y: 0 },
+    clicked: i64 = 0, hit_x: i64 = 0, hit_y: i64 = 0,
+}
+
+priv fn Workplane.add(mut p: Workplane, mut sheets: Vec<Sheet>) needs { All } {
+    let prompt = p.prompt.trim().clone()
+    if prompt.is_empty() { return }
+    p.mode = ""
+    let command = agent_command(p.name)
+    if command.is_empty() { p.info = "No ACP command configured for ${plain(p.name)}"; return }
+    let made = try new_talk(command, p.name, prompt)
+    let .Ok(t) = move made else { p.info = "Could not start ${plain(p.name)}"; return }
+    p.selected = sheets.len()
+    sheets.push(Sheet { rect: p.place.clone(), title: prompt, started: std.sys.Clock.wall().ns, talk: move t })
+    p.prompt = ""
+    let place = p.place.clone()
+    p.reveal(place)
+}
+
+priv fn stop_sheet(move sheet: Sheet) needs { std.sys.Process } {
+    let Sheet { talk, .. } = sheet
+    let Talk { child, .. } = talk
+    std.sys.IoChild.abort(move child)
+}
+
+// The camera's top-left is in plane coordinates. Screen positions are
+// one-based with two rows reserved for the title and key bar.
+priv fn Workplane.project(p: Workplane, r: SheetBox) -> SheetBox {
+    SheetBox { x: 1 + (r.x - p.x) * p.zoom / 100, y: 2 + (r.y - p.y) * p.zoom / 100,
+        w: std.num.max(4, r.w * p.zoom / 100), h: std.num.max(2, r.h * p.zoom / 100) }
+}
+
+priv fn Workplane.magnify(mut p: Workplane, scale: i64, x: i64, y: i64) {
+    let next = std.num.clamp(scale, 10, 300)
+    p.x += (x - 1) * 100 / p.zoom - (x - 1) * 100 / next
+    p.y += (y - 2) * 100 / p.zoom - (y - 2) * 100 / next
+    p.zoom = next
+}
+
+priv fn Workplane.center(mut p: Workplane, r: SheetBox) {
+    p.x = r.x + r.w / 2 - p.width * 50 / p.zoom
+    p.y = r.y + r.h / 2 - (p.height - 2) * 50 / p.zoom
+}
+
+priv fn Workplane.reveal(mut p: Workplane, r: SheetBox) {
+    let seen = p.project(r)
+    if seen.x < 1 || seen.y < 2 || seen.x + seen.w > p.width + 1 || seen.y + seen.h > p.height { p.center(r) }
+}
+
+priv fn Workplane.fit(mut p: Workplane, sheets: [Sheet]) {
+    if sheets.is_empty() { p.x = 0; p.y = 0; p.zoom = 100; return }
+    let bounds = sheets[0].rect.clone()
+    for s in sheets {
+        let right = std.num.max(bounds.x + bounds.w, s.rect.x + s.rect.w)
+        let bottom = std.num.max(bounds.y + bounds.h, s.rect.y + s.rect.h)
+        bounds.x = std.num.min(bounds.x, s.rect.x)
+        bounds.y = std.num.min(bounds.y, s.rect.y)
+        bounds.w = right - bounds.x
+        bounds.h = bottom - bounds.y
+    }
+    p.zoom = std.num.clamp(std.num.min((p.width - 2) * 100 / bounds.w, (p.height - 4) * 100 / bounds.h), 10, 300)
+    p.center(bounds)
+}
+
+/// Clip both ends at character boundaries. Escape sequences in agent text
+/// are never passed through to the terminal.
+priv fn plane_row(mut out: str, p: Workplane, r: SheetBox, y: i64, style: str, text: str) {
+    if y < 2 || y >= p.height || r.x > p.width || r.x + r.w <= 1 { return }
+    let x = std.num.max(1, r.x)
+    let end = std.num.min(p.width + 1, r.x + r.w)
+    let col = r.x
+    let shown = ""
+    let used = x
+    for c in std.text.chars(plain(text)) {
+        let part = ""
+        std.text.push_char(mut part, c)
+        let size = std.text.str_width(part).to_i64()
+        if col >= x && col + size <= end { shown.push(part); used += size }
+        col += size
+        if col >= end { break }
+    }
+    out.push("\u{1b}[$y;${x}H\u{1b}[${style}m$shown${std.text.repeat(" ", (end - used).to_u64())}\u{1b}[0m")
+}
+
+priv fn paint_sheet(mut out: str, p: Workplane, s: Sheet, active: bool, now: i64) {
+    let r = p.project(s.rect)
+    if r.y >= p.height || r.y + r.h <= 2 || r.x > p.width || r.x + r.w <= 1 { return }
+    let status = if s.talk.gone { "ended" } else if !s.talk.asked.is_empty() { "needs you" } else if s.talk.session.is_empty() { "starting" } else if s.talk.turn != 0 { "working" } else { "idle" }
+    let elapsed = seconds(s.started, if s.stopped == 0 { now } else { s.stopped })
+    plane_row(mut out, p, r, r.y, if active { "1;30;46" } else { "1;37;44" }, " $elapsed  ${s.title}")
+    let tools: u64 = 0
+    let rows: Vec<(u64, str)> = []
+    let room = (r.w - 2).to_u64()
+    for b in s.talk.blocks {
+        if b.kind == "think" || b.kind == "you" { continue }
+        if b.kind == "tool" || b.kind == "subagent" { tools += 1 }
+        if !b.title.is_empty() { rows.push((0, "› ${b.title}")) }
+        if !b.text.is_empty() { wrapped(b.text, room, mut rows, 0) }
+    }
+    let count = (r.h - 2).to_u64()
+    let top = rows.len() - std.num.min(count, rows.len())
+    for i in 0..count {
+        let body = if top + i < rows.len() { formed(rows[top + i].1).0 } else { "" }
+        plane_row(mut out, p, r, r.y + 1 + i.to_i64(), if active { "37;48;5;237" } else { "37;48;5;235" }, " $body")
+    }
+    plane_row(mut out, p, r, r.y + r.h - 1, if !s.talk.asked.is_empty() { "30;43" } else { "36;48;5;234" }, " $status  ·  $tools tools")
+}
+
+priv fn Workplane.frame(p: Workplane, sheets: [Sheet], now: i64) -> str {
+    if p.inside {
+        let body = sheets[p.selected].talk.picture(p.width.to_u64(), p.height.to_u64())
+        line(mut body, p.width.to_u64(), 1, "\u{1b}[1;36m", " ESC  Workplane   /   ${plain(sheets[p.selected].title)}")
+        return body
+    }
+    let out = "\u{1b}[?2026h\u{1b}[?7l\u{1b}[2J"
+    let location = ""
+    if sheets.is_empty() {
+        line(mut out, p.width.to_u64(), (p.height / 2).to_u64(), "\u{1b}[36m", "  Press N or double-click to start an agent")
+    } else {
+        for i in 0..sheets.len() { if i != p.selected { paint_sheet(mut out, p, sheets[i], false, now) } }
+        paint_sheet(mut out, p, sheets[p.selected], true, now)
+        let r = sheets[p.selected].rect.clone()
+        location = "  ·  ${p.selected + 1}/${sheets.len()}  ${r.x},${r.y}  ${r.w}x${r.h}"
+    }
+    line(mut out, p.width.to_u64(), 1, "\u{1b}[1;36m", " Workplane  ${p.zoom}%  ·  ${plain(p.name)}  ·  pan ${p.x},${p.y}$location")
+    let help = match p.mode {
+        "new" => " Start ${plain(p.name)} › ${plain(p.prompt)}▏",
+        "close" => " Stop this agent and close its sheet?  y / n",
+        "quit" => " Stop all agents and leave the Workplane?  y / n",
+        _ => if p.info.is_empty() { " N new  Tab select  Enter open  ←↑↓→ pan  +/- zoom  0 fit  1 reset  X close  Q quit" } else { p.info.clone() },
+    }
+    line(mut out, p.width.to_u64(), p.height.to_u64(), "\u{1b}[1m", help)
+    out.push("\u{1b}[?2026l")
+    out
+}
+
+/// Camera and sheet gestures share one transform. Apply each drag relative
+/// to the press, so rounding at high zoom does not swallow small movements.
+priv fn Workplane.pointer(mut p: Workplane, mut sheets: Vec<Sheet>, button: u64, x: i64, y: i64, up: bool, now: i64) {
+    if p.inside {
+        if !up && y == 1 && button == 0 { p.inside = false }
+        return
+    }
+    if !p.mode.is_empty() { return }
+    if up { p.drag = ""; return }
+    if button == 64 || button == 65 { p.y += if button == 64 { -3 } else { 3 }; return }
+    if button == 80 || button == 81 {
+        let step = if button == 80 { 25i64 } else { -25i64 }
+        let scale = p.zoom + step
+        p.magnify(scale, x, y)
+        return
+    }
+    if button == 32 && !p.drag.is_empty() {
+        let dx = (x - p.start_x) * 100 / p.zoom
+        let dy = (y - p.start_y) * 100 / p.zoom
+        if p.drag == "pan" { p.x = p.initial.x - dx; p.y = p.initial.y - dy; return }
+        let r = p.initial.clone()
+        if p.drag == "head" { r.x += dx; r.y += dy }
+        if p.drag == "right" || p.drag == "corner" { r.w = std.num.clamp(r.w + dx, 20, 240) }
+        if p.drag == "bottom" || p.drag == "corner" { r.h = std.num.clamp(r.h + dy, 5, 120) }
+        sheets[p.selected].rect = r
+        return
+    }
+    if button != 0 || y < 2 || y >= p.height { return }
+    let twice = now - p.clicked < 400_000_000 && p.hit_x == x && p.hit_y == y
+    p.clicked = now
+    p.hit_x = x
+    p.hit_y = y
+    p.start_x = x
+    p.start_y = y
+    p.drag = ""
+    for k in 0..sheets.len() + 1 {
+        let i = if k == 0 { p.selected } else { sheets.len() - k }
+        if i >= sheets.len() || (k > 0 && i == p.selected) { continue }
+        let r = p.project(sheets[i].rect)
+        if x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h { continue }
+        p.selected = i
+        p.initial = sheets[i].rect.clone()
+        let right = x == r.x + r.w - 1
+        let bottom = y == r.y + r.h - 1
+        if y == r.y && twice { p.center(sheets[i].rect); return }
+        if y == r.y { p.drag = "head" }
+        else if right && bottom { p.drag = "corner" }
+        else if right { p.drag = "right" }
+        else if bottom { p.drag = "bottom" }
+        else { p.inside = true }
+        return
+    }
+    if twice {
+        p.mode = "new"
+        p.place = SheetBox { x: p.x + (x - 1) * 100 / p.zoom, y: p.y + (y - 2) * 100 / p.zoom }
+        return
+    }
+    p.drag = "pan"
+    p.initial = SheetBox { x: p.x, y: p.y }
+}
+
+priv fn Workplane.key(mut p: Workplane, mut sheets: Vec<Sheet>, key: Press) -> bool needs { All } {
+    p.info = ""
+    if key is .Pointer { button, x, y, up } {
+        p.pointer(mut sheets, button, x, y, up, std.sys.Clock.wall().ns)
+        return true
+    }
+    p.drag = ""
+    if p.inside {
+        if key is .Esc { p.inside = false }
+        else if !sheets[p.selected].talk.session.is_empty() || !sheets[p.selected].talk.asked.is_empty() {
+            let was = sheets[p.selected].talk.turn
+            if !sheets[p.selected].talk.on_key(key) { p.inside = false }
+            if was == 0 && sheets[p.selected].talk.turn != 0 {
+                sheets[p.selected].started = std.sys.Clock.wall().ns
+                sheets[p.selected].stopped = 0
+            }
+        }
+        return true
+    }
+    if p.mode == "new" {
+        match key {
+            .Text(text) => p.prompt.push(text),
+            .Rub => if !p.prompt.is_empty() { p.prompt = p.prompt[0..before(p.prompt, p.prompt.len())].clone() },
+            .Esc | .Ctrl(3) => { p.mode = ""; p.prompt = "" },
+            .Enter => p.add(mut sheets),
+            _ => {},
+        }
+        return true
+    }
+    if p.mode == "quit" || p.mode == "close" {
+        let quit = p.mode == "quit"
+        p.mode = ""
+        if key is .Text(c) && c == "y" {
+            if quit { return false }
+            let removed = sheets.try_remove(p.selected)
+            if move removed is .Some(s) { stop_sheet(move s) }
+            if p.selected > 0 && p.selected == sheets.len() { p.selected -= 1 }
+        }
+        return true
+    }
+    match key {
+        .Up => p.y -= 3, .Down => p.y += 3, .Left => p.x -= 6, .Right => p.x += 6,
+        .Tab => if !sheets.is_empty() {
+            p.selected = (p.selected + 1) % sheets.len()
+            p.reveal(sheets[p.selected].rect)
+        },
+        .Enter => if !sheets.is_empty() { p.inside = true },
+        .Esc | .Ctrl(17) | .Ctrl(3) => { if sheets.is_empty() { return false }; p.mode = "quit" },
+        .Text(text) => {
+            if text.starts_with("n") || text.starts_with("N") {
+                p.mode = "new"
+                p.prompt = text[1..text.len()].clone()
+                p.place = SheetBox { x: p.x + 2, y: p.y + 1 }
+                if !sheets.is_empty() {
+                    let r = sheets[p.selected].rect.clone()
+                    p.place.x = r.x + r.w + 2
+                    p.place.y = r.y
+                }
+                return true
+            }
+            match text {
+                "q" | "Q" => { if sheets.is_empty() { return false }; p.mode = "quit" },
+                "x" | "X" => if !sheets.is_empty() { p.mode = "close" },
+                "0" => p.fit(sheets.view_of()),
+                "=" | "+" | "-" | "1" => {
+                    let next = if text == "1" { 100 } else if text == "-" { p.zoom - 25 } else { p.zoom + 25 }
+                    let x = p.width / 2
+                    let y = p.height / 2
+                    p.magnify(next, x, y)
+                },
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+    true
+}
+
+priv fn plane_loop(mut p: Workplane, mut sheets: Vec<Sheet>, tty: std.os.Fd) needs { All } fails { std.sys.IoError } {
+    let shown = ""
+    let reported = "done"
+    loop {
+        let now = std.sys.Clock.wall().ns
+        // One terminal status for the whole plane. A completed turn must
+        // not hide an outstanding permission request on a different sheet.
+        let state = "done"
+        for i in 0..sheets.len() {
+            if !sheets[i].talk.gone { sheets[i].talk.listen(0) }
+            if sheets[i].stopped == 0 && (sheets[i].talk.gone || (!sheets[i].talk.session.is_empty() && sheets[i].talk.turn == 0)) { sheets[i].stopped = now }
+            if sheets[i].talk.gone { continue }
+            if !sheets[i].talk.asked.is_empty() { state = "blocked" }
+            else if state != "blocked" && sheets[i].stopped == 0 { state = "working" }
+        }
+        if state != reported { report(state, ""); reported = state }
+        if (try std.sys.Tty.winsize(tty)) is .Ok(s) && s.rows >= 5 && s.cols >= 10 {
+            p.width = s.cols.to_i64()
+            p.height = s.rows.to_i64()
+        }
+        let frame = p.frame(sheets.view_of(), now)
+        if frame != shown { std.sys.Stdio.write_out(frame)?; shown = frame }
+        if !typed(50) { continue }
+        let into = std.bytes.Bytes.new()
+        if std.sys.read_fd_within(0i32, "the terminal", mut into, 0, true)? == 0 { return }
+        for key in presses(into.view_of()) { if !p.key(mut sheets, key) { return } }
+    }
+}
+
+priv fn workplane(name: str) -> u8 needs { All } fails { std.sys.IoError } {
+    let tty: std.os.Fd = std.os.from_raw(0i32)
+    defer { let _ = std.os.into_raw(move tty) }
+    let before = std.sys.Tty.raw_mode(tty)?
+    defer {
+        let _ = try std.sys.Stdio.write_out("\u{1b}[?1002l$CLOSE")
+        let _ = try std.sys.Tty.restore(tty, before)
+    }
+    std.sys.Stdio.write_out("$OPEN\u{1b}[?1002h")?
+    let p = Workplane { name: name.clone() }
+    let sheets: Vec<Sheet> = []
+    let result = try plane_loop(mut p, mut sheets, tty)
+    for s in move sheets { stop_sheet(move s) }
+    result?
+    0u8
+}

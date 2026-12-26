@@ -1,0 +1,74 @@
+/// The no-checkout invocation used by company-os-remote-exec. The guest is
+/// the provider's own initramfs. Its single named virtio port carries the
+/// provider protocol, never the management protocol of a regular keeper.
+namespace microvm
+
+priv fn agent_vm(kernel: str, initrd: str, cmdline: str, cpus: u32, memory: u64, seconds: u32, socket: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    if seconds == 0u32 || seconds > 86_400u32 { fail Refused { why: "--timeout-secs must be between 1 and 86400" } }
+    if cpus == 0u32 || memory == 0u64 || memory > 1_048_576u64 { fail Refused { why: "invalid guest shape" } }
+    if kernel.is_empty() || initrd.is_empty() || cmdline.is_empty() { fail Refused { why: "vmm requires a kernel, initrd and command line" } }
+    let parent = Machine.parent()
+    if !Machine.limit() || !Machine.agent_jail(std.bytes.of_str(socket), std.bytes.of_str(JAIL), seconds) {
+        fail Refused { why: "vmm needs Apple Virtualization, a private socket directory and the keeper sandbox" }
+    }
+    let mark = zeros(256)
+    let mark_n = 0u64
+    let log = zeros(4096)
+    let log_n = 0u64
+    let guest = -1i32
+    let status = Machine.start(std.bytes.of_str(kernel), std.bytes.of_str(initrd), [], [], false, [], cpus, memory, [],
+        mut mark, mut mark_n, mut log, mut log_n, mut guest, false, std.bytes.of_str(cmdline))
+    if status != 0i32 { fail Refused { why: "vmm boot failed. ${std.text.from_utf8_lossy(log[0..log_n])}" } }
+    defer { leave(guest); Machine.end() }
+
+    // Only publish the socket once init has written the exact READY_MARKER.
+    // The first framed request belongs to the host, including its clock.
+    let marker = [255u8, 255u8, 255u8, 255u8, 255u8, 118u8, 109u8, 111u8, 110u8]
+    let input = Inbox {}
+    while input.held.len() < marker.len() {
+        if Machine.parent() != parent || !Machine.alive() { fail Refused { why: "guest stopped before console readiness" } }
+        if wait([guest], [TO_READ], 100i32)[0] != 0u8 && !hear(guest, mut input) { fail Refused { why: "guest console closed before readiness" } }
+    }
+    for i in 0..marker.len() {
+        if input.held[i] != marker[i] { fail Refused { why: "invalid guest console marker" } }
+    }
+    if input.held.len() != marker.len() { fail Refused { why: "unsolicited guest console data" } }
+
+    let listener = std.os.into_raw(move std.sys.Unix.listen(socket, 1i32)?)
+    defer { leave(listener); let _ = try std.sys.Fs.remove(socket) }
+    while Machine.parent() == parent && Machine.alive() {
+        if wait([listener], [TO_READ], 100i32)[0] == 0u8 { continue }
+        let door = std.os.from_raw(listener)
+        let accepted = try std.sys.Unix.accept(door)
+        let _ = std.os.into_raw(move door)
+        let .Ok(line) = move accepted else { fail Refused { why: "cannot accept guest console connection" } }
+        let host = std.os.into_raw(move line)
+        defer { leave(host) }
+        console_bridge(host, guest, parent)
+        return
+    }
+}
+
+/// One outstanding chunk per direction. Neither side may make a blocked
+/// writer consume unbounded memory, or delay noticing that the owner left.
+priv fn console_bridge(host: i32, guest: i32, parent: i32) needs { Machine, std.sys.Net } {
+    without_waiting(host)
+    without_waiting(guest)
+    let request = queue()
+    let response = queue()
+    while Machine.parent() == parent && Machine.alive() {
+        let host_wants = (if request.bytes.len() == 0 { TO_READ } else { 0u8 }) | (if response.bytes.len() > 0 { TO_WRITE } else { 0u8 })
+        let guest_wants = (if response.bytes.len() == 0 { TO_READ } else { 0u8 }) | (if request.bytes.len() > 0 { TO_WRITE } else { 0u8 })
+        let ready = wait([host, guest], [host_wants, guest_wants], 100i32)
+        if ready[0] & TO_READ != 0u8 && !console_read(host, mut request) { break }
+        if ready[1] & TO_READ != 0u8 && !console_read(guest, mut response) { break }
+        if !flush(guest, mut request) || !flush(host, mut response) { break }
+    }
+}
+
+priv fn console_read(from: i32, mut q: Queue) -> bool needs { std.sys.Net } {
+    let fd = std.os.from_raw(from)
+    let got = try std.sys.Net.recv_upto(fd, mut q.bytes, 4096u64)
+    let _ = std.os.into_raw(move fd)
+    got is .Ok(_) && q.bytes.len() > 0
+}

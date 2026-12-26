@@ -3,9 +3,39 @@ namespace keep
 priv const HELP: str = "Keeps terminal programs running while no window shows them.
 
 Usage:
-  keep run NAME [-- PROGRAM ARGS...]  show a program here, starting it when it does not run yet
-  keep list [--json]                  what is kept
-  keep end NAME                       end a program
+  keep run NAME [-- PROGRAM ARGS...]    show a program here, starting it when it does not run yet
+  keep list [--json]                    what is kept, and how each says it is doing
+  keep end NAME                         end a program
+  keep lines N                          write the last N lines of each program to disk, for
+                                        when its keeper dies; 0: none, and remove them
+  keep serve [--listen ADDRESS:PORT]    show and type into them from a web browser; prints
+                                        the address and its code for a phone
+  keep qr TEXT                          TEXT as a code a camera reads
+
+After a restart of the computer:
+  keep again NAME [--off]               start this program again at login; a program can
+                                        ask for itself with keep again $$KEEP_NAME
+  keep resume                           start now what asked for it and does not run
+  keep at-login [on|off|status]         run resume when you log in
+  keep at-boot                          the commands that run it at boot
+  keep snapshot [save|show|plan]        screens and folders of every kept program
+  keep protocol                         the wire protocol this keep speaks
+  keep relay [status|pack TOKEN PAYLOAD] UDP relay packets for a remote host
+  keep mobile ...                       phone registration, alerts and allow/deny
+  keep boot-unit                        write a system unit that resumes at boot
+  keep record NAME on|off               keep what it shows; `serve` plays it
+  keep publish NAME.cast HTTPS_URL      upload one recording as a read-only web page
+
+From a script:
+  keep start NAME [--size COLSxROWS] -- PROGRAM ARGS...
+                                        start it with no window
+  keep show NAME [--all]                its screen as text; --all adds the lines above
+  keep type NAME TEXT [--enter]         type into it
+  keep press NAME KEY...                enter, tab, esc, up, page-down, f5, ctrl-c, alt-b ...
+  keep wait NAME --text TEXT | --idle SECONDS|MSms | --state STATE | --end [--timeout SECONDS]
+                                        wait until it shows TEXT, prints nothing for that long,
+                                        says it is idle, working, done, blocked or error, or ends.
+                                        --end gives its exit code. Out of time: 124
 "
 
 priv fn after_dashes(all: [str]) -> Vec<str> fails { Failed } {
@@ -16,15 +46,46 @@ priv fn after_dashes(all: [str]) -> Vec<str> fails { Failed } {
     out
 }
 
-priv fn run(all: [str], me: str) -> u8 needs { Keep, pty.PtySys, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
+priv fn run(all: [str], me: str) -> u8 needs { Keep, pty.PtySys, std.sys.Stdio, std.sys.Tty, std.sys.Random } fails { Failed, std.sys.IoError } {
     let first = if all.len() > 0 { all[0].clone() } else { "" }
     if first == "list" {
         let kept = keep.all()
         if all.len() > 1 && all[1] == "--json" { std.sys.Stdio.write_out("${std.json.encode(kept)}\n")?; return 0u8 }
-        for a in kept { std.sys.Stdio.write_out("${a.name}  ${if a.attached { "shown" } else { "waiting" }}  ${a.cwd}  ${std.text.join(a.words, " ")}\n")? }
+        for a in kept {
+            let how = if a.state.is_empty() { "" } else { "  [${a.state}${if a.said.is_empty() { "" } else { ": ${a.said}" }}]" }
+            std.sys.Stdio.write_out("${a.name}  ${if a.attached { "shown" } else { "waiting" }}  ${a.cwd}  ${std.text.join(a.words, " ")}$how\n")?
+        }
         return 0u8
     }
-    if all.len() < 2 || !(first == "run" || first == "end" || first == "hold") {
+    if first == "resume" { resume(me)?; return 0u8 }
+    if first == "publish" {
+        if all.len() != 3 { fail Failed { why: "keep publish NAME.cast HTTPS_URL" } }
+        publish_clip(all[1], all[2])?
+        return 0u8
+    }
+    if first == "serve" {
+        if all.len() != 1 && !(all.len() == 3 && all[1] == "--listen") { std.sys.Stdio.write_out(HELP)?; return 2u8 }
+        web_serve(if all.len() == 3 { all[2].clone() } else { "127.0.0.1:8477" })?
+        return 0u8
+    }
+    if first == "qr" && all.len() == 2 {
+        let code = qr_text(all[1]) ?? fail Failed { why: "too long for a code" }
+        std.sys.Stdio.write_out(code)?
+        return 0u8
+    }
+    if first == "at-boot" { boot_offer(me)?; return 0u8 }
+    if first == "lines" && all.len() == 2 {
+        keep_lines(std.num.parse_u64(all[1]) ?? fail Failed { why: "lines takes a number; 0 writes nothing down" })?
+        return 0u8
+    }
+    if first == "at-login" { at_login(if all.len() > 1 { all[1].clone() } else { "status" }, me)?; return 0u8 }
+    if first == "snapshot" { return snapshot_command(if all.len() > 1 { all[1].clone() } else { "save" })? }
+    if first == "protocol" { return protocol_command()? }
+    if first == "relay" { return relay_command(all[1..all.len()])? }
+    if first == "mobile" { return mobile_command(all[1..all.len()])? }
+    if first == "boot-unit" { return boot_write(me)? }
+    if first == "again" && all.len() > 1 { again(all[1], !(all.len() > 2 && all[2] == "--off"))?; return 0u8 }
+    if all.len() < 2 || !one_of(first, ["run", "end", "hold", "start", "show", "type", "press", "wait", "record"]) {
         std.sys.Stdio.write_out(HELP)?
         return if first == "--help" || first == "-h" { 0u8 } else { 2u8 }
     }
@@ -32,13 +93,14 @@ priv fn run(all: [str], me: str) -> u8 needs { Keep, pty.PtySys, std.sys.Stdio, 
     match first {
         "run" => attach(name, after_dashes(all[2..all.len()])?, me)?,
         "end" => if finish(name) { 0u8 } else { fail Failed { why: "nothing is kept as $name" } },
+        "start" | "show" | "type" | "press" | "wait" | "record" => script(first, name, all[2..all.len()], me)?,
         _ => { hold(name, after_dashes(all[2..all.len()])?)?; 0u8 },
     }
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
     let me = provide { std.os.Libc } { std.os.self_path() ?? "keep" }
-    provide { std.os.Libc, std.os.KqueueSys, pty.PtySys } { try { run(std.os.args(), me)? } catch {
+    provide { std.os.Libc, std.os.KqueueSys, std.os.EpollSys, std.sys.ProcSys, std.sys.FsSys, pty.PtySys } { try { run(std.os.args(), me)? } catch {
         Failed { why } => { std.sys.Stdio.eprintln("keep: $why"); 1u8 },
         std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("keep: $path: ${kind.message()}"); 1u8 },
     } }

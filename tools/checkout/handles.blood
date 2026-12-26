@@ -1,0 +1,68 @@
+namespace checkout
+
+// What the file handles of NFS mounts stand for, kept on disk. A server that
+// comes back on the same port answers them as the one before did, so a mount
+// stays where it is and a file that was open in it stays open.
+//
+// `server` holds the port and the secret of the handles. Every other file is
+// one export: what was mounted, then pairs of a node id and its path, each part
+// ended by a zero byte. A later pair takes the place of an earlier one.
+
+pub struct Before { pub port: u16, pub nonce: u64 }
+
+/// What the last server left, unless it was told to stop.
+pub fn left_by(live: str) -> Option<Before> needs { Disk } {
+    let text: str = try { read(std.path.join(live, "server"))? } catch { Refused { .. } => return .None }
+    let words = std.text.split(std.text.trim(text), " ")
+    if words.len() != 2 { return .None }
+    let port: Option<u64> = try std.num.parse_u64(words[0].clone())
+    let nonce: Option<u64> = try std.num.parse_u64(words[1].clone())
+    match port {
+        .Some(p) => match nonce { .Some(n) => .Some(Before { port: p.to_u16(), nonce: n }), .None => .None },
+        .None => .None,
+    }
+}
+
+pub fn Share.remember(s: Share, id: u32, what: str) needs { Disk } fails { std.sys.IoError } {
+    add_path(std.path.join(s.live, "$id"), what)?
+}
+
+/// Writes the ids that were given or moved since the last time.
+pub fn Share.note_ids(s: Share, id: u32, mut x: Export) needs { Disk, std.sys.Stdio } {
+    if x.fresh.is_empty() { return }
+    let file = std.path.join(s.live, "$id")
+    let wrote: Option<()> = try {
+        for node in x.fresh {
+            add_path(file, "$node")?
+            add_path(file, x.paths[node - 1])?
+        }
+    }
+    if wrote is .None { std.sys.Stdio.eprintln("cannot write $file: a mount of ${x.name} will not survive a restart") }
+    x.fresh.clear()
+}
+
+/// Puts back the exports of the server before.
+pub fn Places.take_up(p: Places, mut s: Share) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    s.take_up_listings()?
+    for entry in std.sys.Fs.list(s.live)? {
+        let number: Option<u64> = try std.num.parse_u64(entry.name.clone())
+        let .Some(id) = number else { continue }
+        let file = std.path.join(s.live, entry.name)
+        let parts = std.text.split(read(file)?, "\0")
+        let asked = parts[0].clone()
+        let meant = asked_for(asked)
+        // Its checkout may be gone by now.
+        let got: Option<()> = try {
+            let x = p.export(meant.0)?
+            x.read_only = meant.1
+            x.apart = meant.2
+            for k in 0..(parts.len() - 1) / 2 {
+                let node: Option<u64> = try std.num.parse_u64(parts[2 * k + 1].clone())
+                if node is .Some(n) { x.put_id(n, parts[2 * k + 2]) }
+            }
+            s.exports.insert(id.to_u32(), x)
+        }
+        if got is .None { std.sys.Fs.remove(file)? }
+        s.next = std.num.max(s.next, id.to_u32())
+    }
+}

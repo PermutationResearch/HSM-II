@@ -1,0 +1,191 @@
+namespace checkout
+
+// Bringing a crashed server back. Any command does it when something is still
+// mounted. `serve install` also has the system keep a small watcher running,
+// launchd on macOS and systemd on Linux, which does it without being asked.
+
+/// Left by `serve stop`: the server is down on purpose.
+priv fn Places.stopped(p: Places) -> str { std.path.join(p.serve_dir(), "stopped") }
+
+pub fn Places.note_stop(p: Places) needs { Disk } fails { Refused, std.sys.IoError } {
+    if kind_of(p.serve_dir()) is .None { std.sys.Fs.create_dir_mode(p.serve_dir(), 448)? }
+    write(p.stopped(), "")?
+}
+
+pub fn Places.note_start(p: Places) needs { Disk } fails { Refused, std.sys.IoError } {
+    if kind_of(p.stopped()) is .Some(_) { std.sys.Fs.remove(p.stopped())? }
+}
+
+/// Starts the server again if it died under something that is still mounted.
+pub fn Places.revive(p: Places) needs { Disk } fails { Refused, std.sys.IoError } {
+    if kind_of(p.stopped()) is .Some(_) { return }
+    for m in p.mounts()? {
+        if is_mounted(m.dir)? {
+            let _ = p.start()?
+            return
+        }
+    }
+}
+
+/// How long the guardian waits between two restarts, in nanoseconds.
+priv const GUARD_AGAIN: i64 = 300_000_000_000
+
+/// Leaves a guardian beside NFS mounts, which hang while their server is gone,
+/// as `ovnfs` does with each mount. `serve install` has the system do it.
+pub fn Places.keep_guard(p: Places) needs { Disk } fails { Refused, std.sys.IoError } {
+    if p.kept()? || !free(std.path.join(p.serve_dir(), "guard.lock")) { return }
+    let cmd = std.sys.command(program()?)
+    for a in ["--state", p.state.clone(), "--mount", p.work.clone(), "serve", "guard"] { std.sys.arg(mut cmd, a) }
+    let log = std.path.join(p.serve_dir(), "keeper.log")
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .File { path: log, append: true }, own_group: true, reset_sigpipe: true, detached: true })?
+    match child.detach() {
+        .Ok(_) => {},
+        .Err(back) => {
+            let std.sys.IoDetachError { child, error } = back
+            child.abort()
+            fail error
+        },
+    }
+}
+
+/// `serve guard`: restarts a server that died under a mount, once in five
+/// minutes at most. It ends with the last mount, or when the server is stopped.
+pub fn Places.guard(p: Places) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let lock = hold(std.path.join(p.serve_dir(), "guard.lock"))?
+    defer std.sys.Fs.close_quiet(move lock)
+    let last: i64 = 0
+    while kind_of(p.state).is_some() && kind_of(p.stopped()).is_none() && !p.kept()? && !p.mounts()?.is_empty() {
+        if p.status() is .None && std.sys.Clock.wall().ns - last >= GUARD_AGAIN {
+            last = std.sys.Clock.wall().ns
+            std.sys.Stdio.eprintln("the server is gone under a mount; starting it")
+            // A failure is said, and tried again when the wait is over.
+            let _: Option<()> = try p.revive()
+        }
+        std.sys.Clock.sleep(std.time.millis(2000))
+    }
+}
+
+/// `serve keep`, what the system runs: starts the server whenever it is found
+/// gone, waiting longer each time that does not work.
+pub fn Places.watch_over(p: Places) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let pause: i64 = 2
+    while true {
+        if kind_of(p.state) is .None { drop_keeper(p.state)?; return }
+        if kind_of(p.stopped()) is .None && p.status() is .None {
+            try {
+                let s = p.start()?
+                std.sys.Stdio.eprintln("started the server, pid ${s.pid}")
+                pause = 2
+            } catch {
+                Refused { why, .. } => { std.sys.Stdio.eprintln("$why"); pause = std.num.min(pause * 2, 300) },
+                std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln(kind.message()); pause = std.num.min(pause * 2, 300) },
+            }
+        }
+        for _ in 0..pause / 2 {
+            std.sys.Clock.sleep(std.time.millis(2000))
+            if kind_of(p.state) is .None { break }
+        }
+    }
+}
+
+priv fn on_path(name: str) -> bool needs { Disk } {
+    for dir in std.text.split(std.sys.Env.var("PATH") ?? "", ":") {
+        if !dir.is_empty() && kind_of(std.path.join(dir, name)) is .Some(_) { return true }
+    }
+    false
+}
+
+/// One watcher for each state folder.
+priv fn unit_name(state: str) -> str {
+    let id = hex(std.crypto.sha256(std.bytes.of_str(state))[0..6])
+    "checkout-$id"
+}
+
+/// Where the system looks for what it keeps running for this user.
+priv fn unit_file(state: str, launchd: bool) -> str needs { Disk } fails { Refused } {
+    let home = std.sys.Env.var("HOME") ?? fail Refused { why: "HOME is not set" }
+    if launchd { return std.path.join(home, "Library/LaunchAgents/local.${unit_name(state)}.plist") }
+    let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? std.path.join(home, ".config")
+    std.path.join(config, "systemd/user/${unit_name(state)}.service")
+}
+
+priv fn xml(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+/// One word of `ExecStart`, or one setting of `Environment`.
+priv fn quoted(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"", "\\\"").replace("%", "%%")}\"" }
+
+priv fn Places.unit_text(p: Places, launchd: bool) -> str needs { Disk } fails { Refused, std.sys.IoError } {
+    let words = [program_path()?, "--state", p.state.clone(), "--mount", p.work.clone(), "serve", "keep"]
+    let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+    let home = std.sys.Env.var("HOME") ?? fail Refused { why: "HOME is not set" }
+    let log = std.path.join(p.serve_dir(), "keeper.log")
+    if !launchd {
+        let run = std.text.join([quoted(w).replace("$", "$$") for w in words], " ")
+        return "[Unit]\nDescription=Keeps the checkout server running\n\n[Service]\nExecStart=$run\nEnvironment=${quoted("PATH=$path")}\nRestart=always\n# The server it starts is not part of it, and stays when it stops.\nKillMode=process\n\n[Install]\nWantedBy=default.target\n"
+    }
+    let args = std.text.join(["    <string>${xml(w)}</string>\n" for w in words], "")
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>local.${unit_name(p.state)}</string>\n  <key>ProgramArguments</key>\n  <array>\n$args  </array>\n  <key>EnvironmentVariables</key>\n  <dict><key>PATH</key><string>${xml(path)}</string><key>HOME</key><string>${xml(home)}</string></dict>\n  <key>RunAtLoad</key><true/>\n  <key>KeepAlive</key><true/>\n  <key>AbandonProcessGroup</key><true/>\n  <key>StandardErrorPath</key><string>${xml(log)}</string>\n</dict>\n</plist>\n"
+}
+
+priv fn told(words: Vec<str>) needs { Disk } fails { Refused } {
+    if run_for(words) is .None { fail Refused { why: "this failed: ${std.text.join(words, " ")}", exit: 1 } }
+}
+
+/// Whether `serve install` was asked for.
+pub fn Places.kept(p: Places) -> bool needs { Disk } fails { Refused } {
+    kind_of(unit_file(p.state, on_path("launchctl"))?).is_some()
+}
+
+/// `serve install`: only ever when asked for.
+pub fn Places.install_keeper(p: Places) -> str needs { Disk } fails { Refused, std.sys.IoError } {
+    let launchd = on_path("launchctl")
+    if !launchd && !on_path("systemctl") { fail Refused { why: "neither launchctl nor systemctl is here to keep the server", exit: 1 } }
+    let file = unit_file(p.state, launchd)?
+    if kind_of(p.serve_dir()) is .None { std.sys.Fs.create_dir_mode(p.serve_dir(), 448)? }
+    folder(std.path.parent(file) ?? "")?
+    let again = kind_of(file) is .Some(_)
+    write(file, p.unit_text(launchd)?)?
+    p.note_start()?
+    if launchd {
+        // launchd reads the file anew only after it is taken out.
+        if again { let _ = run_for(["launchctl", "bootout", "gui/${Mac.getuid()}/local.${unit_name(p.state)}"]) }
+        told(["launchctl", "bootstrap", "gui/${Mac.getuid()}", file.clone()])?
+    } else {
+        told(["systemctl", "--user", "daemon-reload"])?
+        told(["systemctl", "--user", "enable", "--now", "${unit_name(p.state)}.service"])?
+        if again { told(["systemctl", "--user", "restart", "${unit_name(p.state)}.service"])? }
+    }
+    file
+}
+
+/// `serve uninstall`: the server itself stays as it is.
+pub fn Places.uninstall_keeper(p: Places) -> bool needs { Disk } fails { Refused, std.sys.IoError } {
+    let launchd = on_path("launchctl")
+    let file = unit_file(p.state, launchd)?
+    if kind_of(file) is .None { return false }
+    if launchd {
+        told(["launchctl", "bootout", "gui/${Mac.getuid()}/local.${unit_name(p.state)}"])?
+    } else {
+        told(["systemctl", "--user", "disable", "--now", "${unit_name(p.state)}.service"])?
+    }
+    std.sys.Fs.remove(file)?
+    if !launchd { told(["systemctl", "--user", "daemon-reload"])? }
+    true
+}
+
+/// Takes the watcher out when its state folder is gone, or the system would
+/// start it for ever. Stopping it is the last step: that ends this program.
+pub fn drop_keeper(state: str) needs { Disk } fails { Refused, std.sys.IoError } {
+    let launchd = on_path("launchctl")
+    let file = unit_file(state, launchd)?
+    if kind_of(file) is .None { return }
+    let unit = "${unit_name(state)}.service"
+    if !launchd { let _ = run_for(["systemctl", "--user", "disable", unit.clone()]) }
+    std.sys.Fs.remove(file)?
+    if launchd {
+        let _ = run_for(["launchctl", "bootout", "gui/${Mac.getuid()}/local.${unit_name(state)}"])
+    } else {
+        let _ = run_for(["systemctl", "--user", "daemon-reload"])
+        let _ = run_for(["systemctl", "--user", "stop", unit])
+    }
+}

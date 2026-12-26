@@ -1,0 +1,52 @@
+namespace agent
+
+// Paths as omp lists them: a tree, one `#` for each level, a chain of folders
+// with nothing else in it on one line, and the files bare under their folder.
+
+priv struct ToolDir { name: str, parent: u64, files: Vec<str> = [] }
+
+priv fn tool_dir_under(dirs: [ToolDir], parent: u64, name: str) -> Option<u64> {
+    for k in 1..dirs.len() { if dirs[k].parent == parent && dirs[k].name == name { return .Some(k) } }
+    .None
+}
+
+priv fn tool_tree_at(dirs: [ToolDir], at: u64, depth: u64, mut out: Vec<str>) {
+    for f in dirs[at].files { out.push(f.clone()) }
+    for k in 1..dirs.len() {
+        if dirs[k].parent != at { continue }
+        let name = dirs[k].name.clone()
+        let end = k
+        while true {
+            if !dirs[end].files.is_empty() { break }
+            let under: Vec<u64> = [j for j in 1..dirs.len() if dirs[j].parent == end]
+            if under.len() != 1 { break }
+            end = under[0]
+            name = "$name/${dirs[end].name}"
+        }
+        let marks: str = ""
+        for _ in 0..depth { marks.push("#") }
+        out.push("$marks $name/")
+        tool_tree_at(dirs, end, depth + 1, mut out)
+    }
+}
+
+/// The paths as a tree, in the order they first appear in. A path that ends in
+/// `/` is a folder, listed in the one above it.
+pub fn tool_tree(paths: [str]) -> str {
+    let dirs: Vec<ToolDir> = [ToolDir { name: "", parent: 0 }]
+    for p in paths {
+        let parts = std.text.split(std.text.trim_matches(p, "/"), "/")
+        let at: u64 = 0
+        for k in 0..parts.len() - 1 {
+            let name = parts[k].clone()
+            if tool_dir_under(dirs, at, name) is .Some(n) { at = n; continue }
+            dirs.push(ToolDir { name, parent: at })
+            at = dirs.len() - 1
+        }
+        let last = parts[parts.len() - 1].clone()
+        dirs[at].files.push(if p.ends_with("/") { "$last/" } else { last })
+    }
+    let out: Vec<str> = []
+    tool_tree_at(dirs, 0, 1, mut out)
+    std.text.join(out, "\n")
+}

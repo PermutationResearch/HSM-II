@@ -1,0 +1,65 @@
+/// The folder list follows the pane you work in: when the terminal's focus is
+/// on another pane whose folder changed, the list shows that folder. `P` pins it.
+namespace look
+
+/// Read only the branches opened with z. A child disappearing during refresh
+/// must leave its parent and siblings usable.
+priv fn tree_rows(dir: str, here: Here, indent: str) -> Vec<Row> needs { Disk } fails { Failed } {
+    let rows = listed(dir, here.hidden, here.sort, here.back)?
+    if here.expanded.is_empty() { return rows }
+    let out: Vec<Row> = []
+    for row in rows {
+        let r = row.clone()
+        r.text = "$indent${row.text}"
+        if row.place is .Folder(path) && here.expanded.contains(path) {
+            r.text = "$indent▾ ${row.text}"
+            out.push(move r)
+            let children = try tree_rows(path, here, "$indent  ")
+            match children {
+                .Ok(items) => out.append_move(items.clone()),
+                .Err(e) => out.push(Row { text: "$indent  ${plain(e.why)}", tone: .Warn }),
+            }
+        } else { out.push(move r) }
+    }
+    out
+}
+
+priv fn toggle_folder(mut here: Here, path: str) {
+    for i in 0..here.expanded.len() {
+        if here.expanded[i] == path { let _ = here.expanded.try_remove(i); return }
+    }
+    here.expanded.push(path.clone())
+}
+
+/// What `bterm ctl ls --json` tells of a pane that is wanted here.
+@derive(std.Json)
+priv struct Worked { focused: bool, kept: str, cwd: str, window: u64 = 0 }
+
+/// The folder of the focused pane, unless that pane is this one.
+priv fn worked_in() -> Option<str> needs { Disk } {
+    let text = try bterm_says(["ls", "--json"])
+    let .Ok(printed) = text else { return .None }
+    let listed = try std.json.decode<Vec<Worked>>(printed)
+    let .Ok(panes) = listed else { return .None }
+    let own = std.sys.Env.var("KEEP_NAME") ?? ""
+    // Every window has a focused pane. Resolve ours afresh after a move.
+    let window: Option<u64> = .None
+    for p in panes { if !own.is_empty() && p.kept == own { window = .Some(p.window); break } }
+    if !own.is_empty() && window is .None { return .None }
+    for p in panes {
+        if window is .Some(w) && p.window != w { continue }
+        if p.focused && p.kept != own && !p.cwd.is_empty() { return .Some(p.cwd.clone()) }
+    }
+    .None
+}
+
+/// Only the first list follows: what you walked into stays.
+priv fn follow(mut s: State, mut here: Here) needs { Disk } {
+    if !here.follows || here.pinned || s.pages.len() != 1 || !(s.pages[0].place is .Folder(_)) { return }
+    let .Some(dir) = worked_in() else { return }
+    if dir == here.followed { return }
+    here.followed = dir.clone()
+    if s.pages[0].place == Place.Folder(dir.clone()) { return }
+    let got = try page_of(.Folder(dir), here)
+    if got is .Ok(p) { s.pages[0] = p.clone(); s.move_by(0) }
+}

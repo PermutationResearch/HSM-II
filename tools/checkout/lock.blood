@@ -1,0 +1,132 @@
+namespace checkout
+
+// The lock: one hash of what decides how a folder is taken elsewhere, made as
+// `ovnfs` makes it (its public `manifest` package): the rules with where each
+// was written, the declared caches, `env` and the files read, as JSON with the
+// keys in order. With a `.checkout-rules` file, whose rules are in force
+// instead of the project's, it is a hash `ovnfs` would not get.
+
+/// The rules `ovnfs` always has, after all others.
+priv const BUILTINS: [(str, str); 8] = [
+    ("hidden", ".DS_Store | ._* | Thumbs.db | desktop.ini"),
+    ("local", "secret"),
+    ("hidden", "!tracked & (venvdir | dir & (.venv | .tox | .nox))"),
+    ("cache", "cachedir | dir & (node_modules | __pycache__ | .next | .nuxt | .turbo | .gradle | .pytest_cache | .mypy_cache | .ruff_cache)"),
+    ("cache", "ignored & dir"),
+    ("local", "ignored"),
+    ("local", "size > 100MB"),
+    ("source", "*"),
+]
+
+/// A string as Go's `json.Marshal` writes it.
+priv fn go_string(text: str) -> str { std.json.encode(text).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026") }
+
+priv fn go_list(items: Vec<str>) -> str { "[${std.text.join([go_string(x) for x in items], ",")}]" }
+
+priv fn go_rule(class: str, origin: str, text: str) -> str { "{\"class\":${go_string(class)},\"origin\":${go_string(origin)},\"text\":${go_string(text)}}" }
+
+/// Without a comment: a `#` that starts the line or follows a blank.
+priv fn uncommented(line: str) -> str {
+    let text: [u8] = line
+    for i in 0..text.len() {
+        if text[i] == '#' && (i == 0 || text[i - 1] == ' ' || text[i - 1] == '\t') { return std.text.trim(line[0..i].clone()) }
+    }
+    std.text.trim(line)
+}
+
+/// One rule line, `class` then the rest, if it is a rule.
+priv fn rule_of_line(line: str, origin: str) -> Option<str> {
+    let text = uncommented(line)
+    let bytes: [u8] = text
+    for i in 0..bytes.len() {
+        if bytes[i] == ' ' || bytes[i] == '\t' { return .Some(go_rule(text[0..i].clone(), origin, std.text.trim(text[i..text.len()].clone()))) }
+    }
+    .None
+}
+
+/// The rule lines of `file`: all of it, or the block under `rules:` of a YAML
+/// one, each with the line it is on.
+priv fn rules_in(file: str, shown: str, yaml: bool) -> Vec<str> needs { Disk } fails { Refused } {
+    let out: Vec<str> = []
+    if kind_of(file) is .None { return out }
+    let inside = !yaml
+    let number: u64 = 0
+    for line in std.text.lines(read(file)?) {
+        number += 1
+        if yaml && line.starts_with("rules:") { inside = true; continue }
+        if yaml && !line.is_empty() && !line.starts_with(" ") { inside = false }
+        if !inside || std.text.trim(line).starts_with("open:") { continue }
+        if rule_of_line(line, "$shown:$number") is .Some(found) { out.push(found.clone()) }
+    }
+    out
+}
+
+/// `image` and `setup` of the `env:` block, those the file gives.
+priv fn env_in(file: str, mut image: str, mut setup: Vec<str>) needs { Disk } fails { Refused } {
+    if kind_of(file) is .None { return }
+    let inside = false
+    let listing = false
+    for line in std.text.lines(read(file)?) {
+        let text = uncommented(line)
+        if text.is_empty() { continue }
+        if !line.starts_with(" ") { inside = text == "env:"; continue }
+        if !inside { continue }
+        if listing && text.starts_with("- ") { setup.push(unquoted(text[2..text.len()])); continue }
+        listing = false
+        if text.starts_with("image:") {
+            let given = unquoted(text[6..text.len()])
+            if !given.is_empty() { image = given }
+        } else if text.starts_with("setup:") {
+            setup.clear()
+            listing = text == "setup:"
+            for part in std.text.split(std.text.trim_matches(std.text.trim(text[6..text.len()].clone()), "[]"), ",") {
+                if !std.text.trim(part).is_empty() { setup.push(unquoted(part)) }
+            }
+        }
+    }
+}
+
+/// `given` are the rules of the checkout or folder; those from `--rule` come
+/// first, as in `ovnfs`, and those from files are read again with their lines.
+pub fn lock_of(dir: str, given: Vec<Rule>) -> str needs { Disk } fails { Refused } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let mine = std.path.join(home, ".o2/ovnfs.yml")
+    let project = std.path.join(dir, ".o2/ovnfs.yml")
+    let own = std.path.join(dir, ".checkout-rules")
+    let rules: Vec<str> = [go_rule(r.class, "flag", r.pattern) for r in given if r.from == "--rule"]
+    let from_project = if kind_of(own) is .Some(_) { rules_in(own, ".checkout-rules", false)? } else { rules_in(project, ".o2/ovnfs.yml", true)? }
+    for r in from_project { rules.push(r.clone()) }
+    for r in rules_in(mine, "~/.o2/ovnfs.yml", true)? { rules.push(r.clone()) }
+    for i in 0..BUILTINS.len() { rules.push(go_rule(BUILTINS[i].0, "builtin:${i + 1}", BUILTINS[i].1)) }
+
+    let caches = declared_caches(dir)?
+    let names = caches.keys_view().to_vec()
+    names.sort()
+    let entries: Vec<str> = []
+    for name in names {
+        let c = caches.get_view(name) ?? continue
+        let fields: Vec<str> = []
+        if !c.key.is_empty() { fields.push("\"key\":${go_list(c.key.clone())}") }
+        if !c.rebuild.is_empty() { fields.push("\"rebuild\":${go_string(c.rebuild)}") }
+        entries.push("${go_string(name)}:{${std.text.join(fields, ",")}}")
+    }
+
+    let image: str = ""
+    let setup: Vec<str> = []
+    env_in(mine, mut image, mut setup)?
+    env_in(project, mut image, mut setup)?
+    let env: Vec<str> = []
+    if !image.is_empty() { env.push("\"image\":${go_string(image)}") }
+    if !setup.is_empty() { env.push("\"setup\":${go_list(setup)}") }
+
+    let files: Vec<str> = []
+    if kind_of(project) is .Some(_) { files.push(".o2/ovnfs.yml") }
+    if kind_of(mine) is .Some(_) { files.push("~/.o2/ovnfs.yml") }
+
+    let parts: Vec<str> = []
+    if !entries.is_empty() { parts.push("\"cache\":{${std.text.join(entries, ",")}}") }
+    parts.push("\"env\":{${std.text.join(env, ",")}}")
+    if !files.is_empty() { parts.push("\"files\":${go_list(files)}") }
+    parts.push("\"rules\":[${std.text.join(rules, ",")}]")
+    "sha256:${hex(std.crypto.sha256(std.bytes.of_str("{${std.text.join(parts, ",")}}"))[0..32])}"
+}

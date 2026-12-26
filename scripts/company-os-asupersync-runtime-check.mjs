@@ -7,10 +7,20 @@ const repoRoot = resolve(import.meta.dirname, "..");
 const outPath = resolve(repoRoot, "runs", "asupersync-runtime-check.json");
 const startedAt = new Date().toISOString();
 const toolchain = process.env.HSM_ASUPERSYNC_RUST_TOOLCHAIN ?? "nightly-2026-07-28";
-const command = ["cargo", `+${toolchain}`, "check", "-q", "--lib", "--features", "asupersync-runtime"];
+const command = [
+  "cargo",
+  `+${toolchain}`,
+  "check",
+  "-q",
+  "--lib",
+  "--features",
+  "asupersync-runtime",
+];
 
 const result = spawnSync(command[0], command.slice(1), {
   cwd: repoRoot,
+  timeout: 1_800_000,
+  killSignal: "SIGKILL",
   encoding: "utf8",
   env: { ...process.env },
   maxBuffer: 1024 * 1024 * 10,
@@ -29,7 +39,7 @@ const report = {
   feature: "asupersync-runtime",
   dependency: "asupersync 0.3.9",
   stdout_tail: (result.stdout ?? "").slice(-4000),
-  stderr_tail: (result.stderr ?? "").slice(-4000),
+  stderr_tail: (result.error?.message ?? result.stderr ?? "").slice(-4000),
 };
 
 mkdirSync(resolve(repoRoot, "runs"), { recursive: true });

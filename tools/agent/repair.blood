@@ -1,0 +1,71 @@
+namespace agent
+
+// `edit.autoRepair.enabled`: when an edit breaks a file so that it no longer
+// parses, a small model is asked to mend it, and the file is checked again.
+
+/// Only reading of the syntax, with what is installed: the language's own
+/// reader, else ast-grep. Exit 3 says there is neither.
+priv const REPAIR_PARSES: str = r#"f=$1
+has() { command -v "$1" >/dev/null 2>&1; }
+case $f in
+*.py) has python3 || exit 3; python3 -c 'import ast,sys
+try: ast.parse(open(sys.argv[1],"rb").read())
+except SyntaxError as e: print(f"line {e.lineno}: {e.msg}")' "$f" ;;
+*.js|*.mjs|*.cjs) has node || exit 3; node --check -- "$f" 2>&1 | grep -v '^ *at \|^Node.js\|^$' ;;
+*.json) has python3 || exit 3; python3 -c 'import json,sys
+try: json.load(open(sys.argv[1],"rb"))
+except ValueError as e: print(e)' "$f" ;;
+*.sh|*.bash) bash -n -- "$f" 2>&1 ;;
+*.rb) has ruby || exit 3; ruby -c -- "$f" 2>&1 | grep -v '^Syntax OK' ;;
+*.go) has gofmt || exit 3; gofmt -e -- "$f" 2>&1 >/dev/null ;;
+*.ts) l=ts ;; *.tsx) l=tsx ;; *.rs) l=rs ;; *.c|*.h) l=c ;; *.cc|*.cpp|*.hpp) l=cpp ;; *.java) l=java ;; *.kt) l=kotlin ;; *.swift) l=swift ;; *.cs) l=csharp ;;
+*) exit 3 ;;
+esac
+if [ -n "$l" ]; then has ast-grep || exit 3; ast-grep run --lang "$l" --kind ERROR --heading never -- "$f" 2>/dev/null | head -5; fi
+exit 0"#
+
+/// What does not parse, "" when it does, nothing when it cannot be told.
+pub fn Shop.repair_read(s: Shop, path: str) -> Option<str> needs { Machine } {
+    let file = if path.starts_with("-") { "./$path" } else { path.clone() }
+    let went = try s.run(["/bin/bash", "-c", REPAIR_PARSES.clone(), "parse", file], 20)
+    let .Ok(ran) = went else { return .None }
+    if ran.code == 3 || !ran.note.is_empty() { return .None }
+    .Some(std.text.trim(ran.text))
+}
+
+priv fn Shop.repair_smol(s: Shop) -> str needs { Machine } {
+    match (try settings(s.root, "")) { .Ok(set) => set.role("smol"), .Err(_) => "" }
+}
+
+/// The text before the change, in a scratch file of the same kind.
+priv fn Shop.repair_broke(s: Shop, path: str, before: str) -> Option<str> needs { Machine } {
+    let now = s.repair_read(path) ?? return .None
+    if now.is_empty() { return .None }
+    let name: str = path.clone()
+    while place(name, "/", 0) is .Some(k) { name = name[k + 1..name.len()].clone() }
+    let aside: str = std.path.join(s.scratch, "before-$name")
+    let _ = try std.sys.Fs.write_atomic(aside, before)
+    // It did not parse before either: this change did not break it.
+    let was = s.repair_read(aside) ?? return .None
+    if was.is_empty() { .Some(now) } else { .None }
+}
+
+/// Follows a change: "" unless the change broke the syntax.
+pub fn Shop.repair_parse(s: Shop, path: str, before: str, mut far: Outside) -> str needs { Machine } {
+    if !knob_on(s.root, "edit", "autoRepair.enabled", false) || before.is_empty() { return "" }
+    let wrong = s.repair_broke(path, before) ?? return ""
+    let broken = match (try s.text_of(path)) { .Ok(t) => t.clone(), .Err(_) => return "" }
+    let asked = "An edit broke the syntax of this file: $wrong\nMend only what is broken, keeping what the edit meant to do."
+    let mended = try s.magic_draft(s.repair_smol(), path, broken, asked)
+    let why = match mended {
+        .Err(e) => e.why.clone(),
+        .Ok(text) => {
+            if (try s.put(path, text)) is .Err(e) { e.why.clone() } else {
+                if s.repair_read(path) == .Some("") { s.formatted(path, mut far); return "\n\nThe edit broke the syntax ($wrong). A small model mended it; this is what it changed, check it:\n${magic_diff(broken, text)}" }
+                let _ = try s.put(path, broken)
+                "what it wrote does not parse either"
+            }
+        },
+    }
+    "\n\nThe edit broke the syntax ($wrong), and the automatic repair did not work: $why"
+}

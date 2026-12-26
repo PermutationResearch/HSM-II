@@ -56,3 +56,27 @@ test "typing in all panes reaches the others of that tab, but not the mouse or t
     m.panes[4].running = false
     assert bt_typed_to(m, first, keys.view_of()) == []
 }
+
+test "waiting overlays cycle by arrival and return to the tab underneath" {
+    let m = tt_model()
+    let first = m.panes[3].id
+    let second = m.panes[1].id
+    assert bt_front_step(mut m, BT_TYPING_NS)
+    assert m.ws.front == .Some(first)
+    m.panes[1].reports = tt_pane(second, 2, "", "\u{1b}]7501;state=blocked\u{1b}\\").reports
+    assert bt_cycle_waiting(mut m, false) == .Some(second)
+    assert bt_cycle_waiting(mut m, false) == .Some(first)
+    assert bt_cycle_waiting(mut m, true) == .Some(second)
+    let bounds = LyRect { x: 0.0, y: 0.0, w: 800.0, h: 600.0 }
+    assert bt_front_click(mut m, bounds, 100.0, 52.0)
+    assert m.ws.front == .Some(first)
+    assert bt_front_click(mut m, bounds, 30.0, 100.0)
+    assert m.ws.front is .None && m.ws.active == 0u64
+    assert !bt_front_step(mut m, BT_TYPING_NS)
+    m.panes[3].reports = keep.Reports {}
+    assert bt_cycle_waiting(mut m, false) == .Some(second)
+    m.panes[1].reports = keep.Reports {}
+    assert bt_front_step(mut m, BT_TYPING_NS)
+    assert bt_cycle_waiting(mut m, false) is .None
+    assert ly_active_pane(m.ws) == .Some(m.panes[0].id)
+}

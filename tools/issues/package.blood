@@ -1,0 +1,18 @@
+/// Watches GitHub repositories: sorts issues, has them mended, reviews pull requests. See README.md.
+Package {
+    name: "issues"
+    version: "0.1.0"
+    toolchain: "0.0.23"
+    entry: "issues.main"
+    deps: [
+        Dep { name: "regex", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    // What the HTTP package itself is built on.
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+    ffi: Ffi { symbols: ["getpid", "getpgrp", "kill"] }
+}

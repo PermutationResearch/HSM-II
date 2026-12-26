@@ -1,0 +1,653 @@
+/// Browser panes. A pane runs a program that only waits, and a web view lies
+/// over it. What tabs there are, under which cookies, and what a program asks of
+/// a page are kept here; the view shows them and reports what happened.
+namespace bterm
+
+/// Views from here up are panes; below is the browser beside a window.
+priv const BT_WEB_PANES: u64 = 1099511627776u64
+
+@derive(std.Json)
+priv struct BtWebTab { id: u64 = 0, url: str = "", title: str = "" }
+
+@derive(std.Json)
+priv struct BtBrowser {
+    view: u64 = 0,
+    /// The kept program of its pane, which is how the pane is found again.
+    kept: str = "",
+    tabs: Vec<BtWebTab> = [],
+    on: u64 = 0,
+    next: u64 = 1,
+    profile: str = "",
+    /// The file of the whiteboard this pane shows, if it is one.
+    canvas: str = "",
+}
+
+@derive(std.Json)
+priv struct BtWebSaved {
+    browsers: Vec<BtBrowser> = [],
+    /// "allow ORIGIN KIND" and "deny ORIGIN KIND", as the view is told them.
+    rules: Vec<str> = [],
+    extensions: Vec<str> = [],
+    downloads: str = "",
+}
+
+priv struct BtWeb {
+    loaded: bool = false,
+    saved: BtWebSaved = BtWebSaved {},
+    /// Answers that wait to be asked for, by request.
+    results: Vec<(u64, bool, str)> = [],
+    next_request: u64 = 1,
+    /// What has been downloaded, and what pages asked to use.
+    log: Vec<(u64, str)> = [],
+    /// What pages printed, asked for and asked: number, view, kind and line.
+    seen: Vec<(u64, u64, str, str)> = [],
+    next_line: u64 = 1,
+    found: bool = false,
+    /// Views whose pane is not there now: closed or parked, and may come back.
+    away: Vec<u64> = [],
+    /// Views whose page is on its way.
+    loading: Vec<u64> = [],
+    /// The window that the command list asked a browser pane for; 0 is none.
+    wanted: u64 = 0,
+    wanted_canvas: bool = false,
+    /// Views whose page waits for an answer, and what it asks.
+    asking: Vec<(u64, str)> = [],
+    /// Requests no answer has come to: number, view and how often it was asked for.
+    waiting: Vec<(u64, u64, u64)> = [],
+}
+
+priv fn bt_web_file(app: BtApp) -> str { if app.extra.dir.is_empty() { "" } else { std.path.join(app.extra.dir, "browsers.json") } }
+
+priv fn bt_web_save(app: BtApp) needs { std.sys.Fs } {
+    let file: str = bt_web_file(app)
+    if file.is_empty() { return }
+    let _ = try std.sys.Fs.write(file, std.bytes.of_str(std.json.encode(app.extra.web.saved.clone())))
+}
+
+/// What was there before: the panes' browsers and what was settled about pages.
+priv fn bt_web_load(mut app: BtApp) needs { web.Web, std.sys.Fs } {
+    if app.extra.web.loaded || app.extra.dir.is_empty() { return }
+    app.extra.web.loaded = true
+    let read = try std.json.decode<BtWebSaved>(std.sys.Fs.read_text(bt_web_file(app)) ?? "{}")
+    let .Ok(saved) = read else { return }
+    app.extra.web.saved = saved
+    for r in app.extra.web.saved.rules { web.tell(0u64, r) }
+    if !app.extra.web.saved.downloads.is_empty() { web.tell(0u64, "downloads\t${web.word(app.extra.web.saved.downloads)}") }
+    for e in app.extra.web.saved.extensions { web.tell(BT_WEB_PANES, "ext\t0\t${web.word(e)}") }
+    for i in 0u64..app.extra.web.saved.browsers.len() {
+        // A board's page is written again from its file, which may have changed.
+        let file: str = app.extra.web.saved.browsers[i].canvas.clone()
+        if !file.is_empty() { let _ = bt_canvas_page(app.extra.dir, file, app.extra.web.saved.browsers[i].view) }
+        bt_web_build(app.extra.web.saved.browsers[i])
+    }
+}
+
+/// Makes a view's tabs, loading each.
+priv fn bt_web_build(b: BtBrowser) needs { web.Web } {
+    web.tell(b.view, "profile\t${web.word(b.profile)}")
+    for t in b.tabs { web.tell(b.view, "tab\t${t.id}\t${web.word(t.url)}") }
+    web.tell(b.view, "show\t${b.on}")
+    bt_web_strip(b)
+}
+
+priv fn bt_web_strip(b: BtBrowser) needs { web.Web } {
+    let line: str = "strip\t"
+    let at: u64 = 0
+    for i in 0u64..b.tabs.len() { if b.tabs[i].id == b.on { at = i } }
+    line.push("$at")
+    for t in b.tabs { line.push("\t${t.id}\t${web.word(if t.title.is_empty() { t.url } else { t.title })}") }
+    web.tell(b.view, line)
+}
+
+/// The browser of the pane numbered `text`, or of the pane with the keyboard.
+priv fn bt_web_of(app: BtApp, win_id: u64, text: str) -> Result<u64, str> {
+    let found: Option<(u64, PaneId)> = if text.is_empty() {
+        match bt_find_win_idx(app.wins.view_of(), win_id) {
+            .Some(wi) => match ly_active_pane(app.wins[wi].model.ws) { .Some(p) => .Some((wi, p)), .None => .None },
+            .None => .None,
+        }
+    } else { bt_pane_numbered(app.wins.view_of(), text) }
+    let (wi, pane) = found ?? return .Err("there is no pane $text")
+    let pi: u64 = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane) ?? return .Err("there is no pane $text")
+    for i in 0u64..app.extra.web.saved.browsers.len() {
+        if app.extra.web.saved.browsers[i].kept == app.wins[wi].model.panes[pi].kept { return .Ok(i) }
+    }
+    .Err("pane $text is not a browser")
+}
+
+priv fn bt_web_loading(mut app: BtApp, view: u64, on: bool) {
+    let rest: Vec<u64> = []
+    for v in app.extra.web.loading { if v != view { rest.push(v) } }
+    if on { rest.push(view) }
+    app.extra.web.loading = rest
+}
+
+/// A line for `browser log`, numbered so that a reader can ask for what is new.
+priv fn bt_web_logged(mut app: BtApp, line: str) {
+    let n: u64 = app.extra.web.next_line
+    app.extra.web.next_line = n + 1u64
+    if app.extra.web.log.len() >= 500u64 { let _ = app.extra.web.log.try_remove(0u64) }
+    app.extra.web.log.push((n, line.clone()))
+}
+
+priv fn bt_web_saw(mut app: BtApp, view: u64, kind: str, line: str) {
+    let n: u64 = app.extra.web.next_line
+    app.extra.web.next_line = n + 1u64
+    if app.extra.web.seen.len() >= 2000u64 { let _ = app.extra.web.seen.try_remove(0u64) }
+    app.extra.web.seen.push((n, view, kind.clone(), line.clone()))
+}
+
+/// A new pane with a browser on `url`. Gives the pane's number.
+priv fn bt_web_open(mut app: BtApp, win_id: u64, url: str, profile: str, canvas: str, down: bool, in_tab: bool, stay: bool, mux: view BtMux, now_ns: u64) -> Result<str, str> needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    bt_web_load(mut app)
+    let words: str = bt_login_line(["/bin/sh", "-c", "printf 'Browser pane\\n'; exec sleep 2147483647"])
+    let before: u64 = app.next_mux_id
+    // Where the keyboard is now, for `--no-focus`.
+    let typing: Option<PaneId> = match bt_find_win_idx(app.wins.view_of(), win_id) { .Some(at) => ly_active_pane(app.wins[at].model.ws), .None => .None }
+    if in_tab { bt_open_tab(mut app, win_id, "", words, mux, now_ns) }
+    else { bt_exec_split(mut app, win_id, if down { SplitDir.Vertical } else { SplitDir.Horizontal }, words, mux, now_ns) }
+    if app.next_mux_id == before { return .Err("no pane could be opened") }
+    let wi: u64 = bt_find_win_idx(app.wins.view_of(), win_id) ?? return .Err("there is no window")
+    let pi: u64 = bt_active_index(app, wi) ?? return .Err("there is no pane")
+    let kept: str = app.wins[wi].model.panes[pi].kept.clone()
+    if kept.is_empty() { return .Err("a browser pane needs `keep`") }
+    let view: u64 = BT_WEB_PANES + app.next_mux_id
+    let address: str = if canvas.is_empty() { url.clone() } else { bt_canvas_page(app.extra.dir, canvas, view)? }
+    let b: BtBrowser = BtBrowser { view, kept, tabs: [BtWebTab { id: 1u64, url: address.clone() }], on: 1u64, next: 2u64, profile: profile.clone(), canvas: canvas.clone() }
+    bt_web_build(b)
+    while app.extra.web.saved.browsers.len() >= 64u64 { let _ = app.extra.web.saved.browsers.try_remove(0u64) }
+    app.extra.web.saved.browsers.push(b)
+    bt_web_save(app)
+    bt_web_loading(mut app, view, !address.is_empty())
+    let made: str = bt_focused_text(app, win_id)
+    if stay && typing is .Some(was) {
+        if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(at) { bt_go_to(mut app, at, was, mux, now_ns) }
+    }
+    .Ok(made)
+}
+
+priv fn bt_web_new_tab(mut app: BtApp, i: u64, url: str) needs { web.Web, std.sys.Fs } {
+    let id: u64 = app.extra.web.saved.browsers[i].next
+    app.extra.web.saved.browsers[i].next = id + 1u64
+    app.extra.web.saved.browsers[i].tabs.push(BtWebTab { id, url: url.clone() })
+    app.extra.web.saved.browsers[i].on = id
+    let view: u64 = app.extra.web.saved.browsers[i].view
+    web.tell(view, "tab\t$id\t${web.word(url)}")
+    if !url.is_empty() { bt_web_loading(mut app, view, true) }
+    bt_web_strip(app.extra.web.saved.browsers[i])
+    bt_web_save(app)
+}
+
+priv fn bt_web_select(mut app: BtApp, i: u64, id: u64) -> bool needs { web.Web, std.sys.Fs } {
+    for t in app.extra.web.saved.browsers[i].tabs {
+        if t.id != id { continue }
+        app.extra.web.saved.browsers[i].on = id
+        web.tell(app.extra.web.saved.browsers[i].view, "show\t$id")
+        bt_web_strip(app.extra.web.saved.browsers[i])
+        bt_web_save(app)
+        return true
+    }
+    false
+}
+
+priv fn bt_web_close_tab(mut app: BtApp, i: u64, id: u64) -> bool needs { web.Web, std.sys.Fs } {
+    if app.extra.web.saved.browsers[i].tabs.len() < 2u64 { return false }
+    for k in 0u64..app.extra.web.saved.browsers[i].tabs.len() {
+        if app.extra.web.saved.browsers[i].tabs[k].id != id { continue }
+        let _ = app.extra.web.saved.browsers[i].tabs.try_remove(k)
+        web.tell(app.extra.web.saved.browsers[i].view, "drop\t$id")
+        if app.extra.web.saved.browsers[i].on == id {
+            let next: u64 = if k < app.extra.web.saved.browsers[i].tabs.len() { k } else { k - 1u64 }
+            let _ = bt_web_select(mut app, i, app.extra.web.saved.browsers[i].tabs[next].id)
+        } else {
+            bt_web_strip(app.extra.web.saved.browsers[i])
+            bt_web_save(app)
+        }
+        return true
+    }
+    false
+}
+
+priv fn bt_web_asks(app: BtApp, view: u64) -> Option<str> {
+    for (v, said) in app.extra.web.asking { if v == view { return .Some(said.clone()) } }
+    .None
+}
+
+priv fn bt_web_waits(said: str) -> str { "the page waits for an answer: $said (browser dialog PANE accept|dismiss)" }
+
+priv fn bt_web_dialog(mut app: BtApp, view: u64, kind: str, message: str) {
+    for k in 0u64..app.extra.web.asking.len() {
+        if app.extra.web.asking[k].0 == view { let _ = app.extra.web.asking.try_remove(k); break }
+    }
+    if kind != "closed" {
+        app.extra.web.asking.push((view, "$kind $message"))
+        bt_web_saw(mut app, view, "dialog", "$kind $message")
+    }
+}
+
+/// Asks a view for something that answers later: gives `?REQUEST`, which
+/// `browser result` turns into the answer.
+priv fn bt_web_ask(mut app: BtApp, view: u64, verb: str, what: str) -> str needs { web.Web } {
+    let id: u64 = app.extra.web.next_request
+    app.extra.web.next_request = id + 1u64
+    // A page with a dialog open runs nothing until it is answered.
+    if verb != "dialog" && verb != "ext" && verb != "unext" {
+        if bt_web_asks(app, view) is .Some(said) {
+            app.extra.web.results.push((id, false, bt_web_waits(said)))
+            return "?$id\n"
+        }
+        if app.extra.web.waiting.len() >= 100u64 { let _ = app.extra.web.waiting.try_remove(0u64) }
+        app.extra.web.waiting.push((id, view, 0u64))
+    }
+    web.tell(view, "$verb\t$id\t${web.word(what)}")
+    "?$id\n"
+}
+
+// What a program does with a page ---------------------------------------------
+
+/// Numbers what can be used on the page and lists it, so that `act` can name it.
+priv const BT_WEB_SNAPSHOT: str = r##"(()=>{let n=0;const out=[document.title+" "+location.href];for(const e of document.querySelectorAll("a[href],button,input,select,textarea,summary,[role=button],[onclick],h1,h2,h3")){const r=e.getBoundingClientRect();if(!r.width&&!r.height)continue;e.dataset.btRef=++n;const t=(e.innerText||e.value||e.placeholder||e.getAttribute("aria-label")||"").trim().replace(/\s+/g," ").slice(0,80);out.push(n+" "+e.tagName.toLowerCase()+(e.type?"["+e.type+"]":"")+" "+t)}return out.join("\n")})()"##
+
+priv fn bt_web_act(how: str, ref: u64, text: str) -> Result<str, str> {
+    let does: str = match how {
+        "click" => "e.click()",
+        "type" | "select" => "e.focus();e.value=${std.json.encode(text.clone())};e.dispatchEvent(new Event(\"input\",{bubbles:true}));e.dispatchEvent(new Event(\"change\",{bubbles:true}))",
+        _ => return .Err("browser act PANE click REF | type REF TEXT | select REF VALUE"),
+    }
+    .Ok("(()=>{const e=document.querySelector('[data-bt-ref=\"$ref\"]');if(!e)throw new Error(\"there is no element $ref; take a snapshot first\");$does;return \"done\"})()")
+}
+
+/// Takes the person's next click on the page as naming an element.
+priv const BT_WEB_PICK: str = r##"(()=>{window.__btPicked="";const f=ev=>{ev.preventDefault();ev.stopPropagation();const path=[];for(let e=ev.target;e&&e.nodeType===1;e=e.parentElement){if(e.id){path.unshift("#"+CSS.escape(e.id));break}let i=1;for(let s=e;(s=s.previousElementSibling);)if(s.tagName===e.tagName)i++;path.unshift(e.tagName.toLowerCase()+":nth-of-type("+i+")")}window.__btPicked=path.join(" > ");document.removeEventListener("click",f,true)};document.addEventListener("click",f,true);return "click the element, then ask what was picked"})()"##
+
+/// The words of `bterm ctl browser`.
+priv fn bt_web_ctl(mut app: BtApp, win_id: u64, mut words: Vec<str>, cwd: str, mux: view BtMux, now_ns: u64) -> Result<str, str> needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    bt_web_load(mut app)
+    let down: bool = bt_flag(mut words, "--down")
+    let in_tab: bool = bt_flag(mut words, "--tab")
+    let stay: bool = bt_flag(mut words, "--no-focus")
+    let profile: str = bt_flag_value(mut words, "--profile") ?? ""
+    let since: u64 = bt_number(bt_flag_value(mut words, "--since") ?? "") ?? 0u64
+    let verb: str = words.try_remove(0u64) ?? ""
+    let one: str = if words.is_empty() { "" } else { words[0u64].clone() }
+    let two: str = if words.len() > 1u64 { words[1u64].clone() } else { "" }
+    match verb {
+        "open" => {
+            if one.is_empty() { return .Err("browser open URL [--down|--tab] [--profile NAME]") }
+            // This door is the one agents use, so without a name a page gets the
+            // agents' own store, never the person's sign-ins. `repo` and
+            // `session` name a store of this repository or session.
+            let named: str = if profile.is_empty() { "agents" } else if profile == "repo" { "repo:${bt_web_repo(cwd)}" } else if profile == "session" {
+                let wi: u64 = bt_find_win_idx(app.wins.view_of(), win_id) ?? return .Err("there is no window")
+                "session:${app.wins[wi].model.session}"
+            } else { profile }
+            bt_web_open(mut app, win_id, one, named, "", down, in_tab, stay, mux, now_ns)
+        },
+        "canvas" => {
+            if one.is_empty() { return .Err("browser canvas FILE [--down|--tab]") }
+            let file: str = if one.starts_with("/") { one.clone() } else { std.path.join(cwd, one) }
+            let _ = bt_canvas_board(file)?
+            bt_web_open(mut app, win_id, "", "", file, down, in_tab, stay, mux, now_ns)
+        },
+        // What a program, the assistant first, draws on a board.
+        "draw" => {
+            if words.len() < 5u64 { return .Err("browser draw FILE rect|ellipse|arrow|text X Y [W H | WORDS]") }
+            let file: str = if one.starts_with("/") { one.clone() } else { std.path.join(cwd, one) }
+            bt_canvas_draw(file, words.view_of()[1u64..words.len()])?
+            for b in app.extra.web.saved.browsers {
+                if b.canvas != file { continue }
+                let _ = bt_canvas_page(app.extra.dir, file, b.view)
+                web.tell(b.view, "reload")
+            }
+            .Ok("")
+        },
+        "ls" => {
+            let out: str = ""
+            for row in bt_listed(app) {
+                for b in app.extra.web.saved.browsers {
+                    if b.kept != row.kept { continue }
+                    for t in b.tabs { out.push("${row.window}.${row.pane}  ${t.id}${if t.id == b.on { "*" } else { "" }}  ${if b.profile.is_empty() { "default" } else { b.profile }}  ${t.url}  ${t.title}\n") }
+                }
+            }
+            .Ok(out)
+        },
+        "result" => {
+            let id: u64 = bt_number(one) ?? return .Err("browser result REQUEST")
+            for k in 0u64..app.extra.web.results.len() {
+                if app.extra.web.results[k].0 != id { continue }
+                let (_, ok, text) = app.extra.web.results[k].clone()
+                let _ = app.extra.web.results.try_remove(k)
+                for n in 0u64..app.extra.web.waiting.len() {
+                    if app.extra.web.waiting[n].0 == id { let _ = app.extra.web.waiting.try_remove(n); break }
+                }
+                return if ok { .Ok("=$text\n") } else { .Err(text.clone()) }
+            }
+            // A script that opened a dialog answers only once the dialog does. Give
+            // it a second, then say what stands in the way.
+            for n in 0u64..app.extra.web.waiting.len() {
+                let (of, view, polls) = app.extra.web.waiting[n]
+                if of != id { continue }
+                app.extra.web.waiting[n] = (of, view, polls + 1u64)
+                if polls >= 10u64 && bt_web_asks(app, view) is .Some(said) {
+                    let _ = app.extra.web.waiting.try_remove(n)
+                    return .Err(bt_web_waits(said))
+                }
+                break
+            }
+            .Ok("")
+        },
+        "goto" => {
+            let i: u64 = bt_web_of(app, win_id, one)?
+            let view: u64 = app.extra.web.saved.browsers[i].view
+            let on: u64 = app.extra.web.saved.browsers[i].on
+            for k in 0u64..app.extra.web.saved.browsers[i].tabs.len() {
+                if app.extra.web.saved.browsers[i].tabs[k].id == on { app.extra.web.saved.browsers[i].tabs[k].url = two.clone() }
+            }
+            web.tell(view, "tab\t$on\t${web.word(two)}")
+            bt_web_loading(mut app, view, true)
+            bt_web_save(app)
+            .Ok("")
+        },
+        "tab" => { let i: u64 = bt_web_of(app, win_id, one)?; bt_web_new_tab(mut app, i, two); .Ok("") },
+        "select" | "close-tab" => {
+            let i: u64 = bt_web_of(app, win_id, one)?
+            let id: u64 = bt_number(two) ?? return .Err("say which tab")
+            let done: bool = if verb == "select" { bt_web_select(mut app, i, id) } else { bt_web_close_tab(mut app, i, id) }
+            if done { .Ok("") } else { .Err("there is no such tab, or it is the only one") }
+        },
+        "back" | "forward" | "reload" => {
+            let i: u64 = bt_web_of(app, win_id, one)?
+            let view: u64 = app.extra.web.saved.browsers[i].view
+            web.tell(view, verb)
+            bt_web_loading(mut app, view, true)
+            .Ok("")
+        },
+        "find" => {
+            let i: u64 = bt_web_of(app, win_id, one)?
+            app.extra.web.found = false
+            web.tell(app.extra.web.saved.browsers[i].view, "find\t${web.word(two)}")
+            .Ok("")
+        },
+        "url" | "title" => {
+            let i: u64 = bt_web_of(app, win_id, one)?
+            let out: str = ""
+            for t in app.extra.web.saved.browsers[i].tabs {
+                if t.id == app.extra.web.saved.browsers[i].on { out = if verb == "url" { t.url.clone() } else { t.title.clone() } }
+            }
+            .Ok("$out\n")
+        },
+        "loaded" => {
+            let i: u64 = bt_web_of(app, win_id, one)?
+            .Ok(if app.extra.web.loading.contains(app.extra.web.saved.browsers[i].view) { "no\n" } else { "yes\n" })
+        },
+        "found" => .Ok(if app.extra.web.found { "yes\n" } else { "no\n" }),
+        "eval" | "snapshot" | "pick" | "picked" | "capture" | "act" => {
+            let i: u64 = bt_web_of(app, win_id, one)?
+            let view: u64 = app.extra.web.saved.browsers[i].view
+            let script: str = match verb {
+                "eval" => two,
+                "snapshot" => BT_WEB_SNAPSHOT,
+                "pick" => BT_WEB_PICK,
+                "picked" => "window.__btPicked||\"\"",
+                "capture" => {
+                    if two.is_empty() { return .Err("browser capture PANE FILE.png") }
+                    return .Ok(bt_web_ask(mut app, view, "shot", if two.starts_with("/") { two } else { std.path.join(cwd, two) }))
+                },
+                _ => {
+                    let ref: u64 = bt_number(if words.len() > 2u64 { words[2u64] } else { "" }) ?? return .Err("say which element, by its number in the snapshot")
+                    bt_web_act(two, ref, if words.len() > 3u64 { words[3u64].clone() } else { "" })?
+                },
+            }
+            .Ok(bt_web_ask(mut app, view, "eval", script))
+        },
+        // `add PATH|ZIP`, `list` and `remove PATH`; a path alone adds, as before.
+        "extension" => {
+            let which: str = if one == "add" || one == "remove" || one == "list" { one.clone() } else if one.is_empty() { "list" } else { "add" }
+            let named: str = if which == one { two.clone() } else { one.clone() }
+            if which == "list" { return .Ok(if app.extra.web.saved.extensions.is_empty() { "" } else { "${std.text.join(app.extra.web.saved.extensions, "\n")}\n" }) }
+            if named.is_empty() { return .Err("browser extension add PATH|ZIP | list | remove PATH") }
+            let at: str = if named.starts_with("/") { named } else { std.path.join(cwd, named) }
+            let kept: Vec<str> = []
+            for e in app.extra.web.saved.extensions { if e != at { kept.push(e.clone()) } }
+            if which == "remove" {
+                if kept.len() == app.extra.web.saved.extensions.len() { return .Err("$at was not added") }
+                app.extra.web.saved.extensions = kept
+                bt_web_save(app)
+                return .Ok(bt_web_ask(mut app, BT_WEB_PANES, "unext", at))
+            }
+            let zipped: bool = at.ends_with(".zip") && (std.sys.Fs.exists(at) ?? false)
+            if !zipped && !(std.sys.Fs.exists(std.path.join(at, "manifest.json")) ?? false) { return .Err("$at has no manifest.json") }
+            kept.push(at.clone())
+            app.extra.web.saved.extensions = kept
+            bt_web_save(app)
+            .Ok(bt_web_ask(mut app, BT_WEB_PANES, "ext", at))
+        },
+        "allow" | "deny" => {
+            if one.is_empty() || (two != "camera" && two != "microphone" && two != "camera+microphone") { return .Err("browser allow|deny ORIGIN camera|microphone|camera+microphone") }
+            let kept: Vec<str> = []
+            for r in app.extra.web.saved.rules { if !r.ends_with("\t${web.word(one)}\t$two") { kept.push(r.clone()) } }
+            let rule: str = "$verb\t${web.word(one)}\t$two"
+            kept.push(rule.clone())
+            app.extra.web.saved.rules = kept
+            web.tell(0u64, rule)
+            bt_web_save(app)
+            .Ok("")
+        },
+        "downloads" => {
+            if !one.is_empty() {
+                app.extra.web.saved.downloads = if one.starts_with("/") { one.clone() } else { std.path.join(cwd, one) }
+                web.tell(0u64, "downloads\t${web.word(app.extra.web.saved.downloads)}")
+                bt_web_save(app)
+            }
+            .Ok("")
+        },
+        "log" => {
+            let out: str = ""
+            for (n, line) in app.extra.web.log { if n > since { out.push("$n $line\n") } }
+            .Ok(out)
+        },
+        "console" | "requests" | "dialogs" => {
+            let i: u64 = bt_web_of(app, win_id, one)?
+            let view: u64 = app.extra.web.saved.browsers[i].view
+            let kind: str = if verb == "console" { "console" } else if verb == "requests" { "request" } else { "dialog" }
+            let out: str = ""
+            for (n, of, was, line) in app.extra.web.seen {
+                if of != view || n <= since || was != kind { continue }
+                // A request's headers and body are asked for by its number.
+                let said: str = if verb == "requests" { std.text.lines(line).get_cloned(0u64) ?? "" } else { line.clone() }
+                out.push("$n $said\n")
+            }
+            .Ok(out)
+        },
+        "request" => {
+            let i: u64 = bt_web_of(app, win_id, one)?
+            let view: u64 = app.extra.web.saved.browsers[i].view
+            if bt_number(two) is .Some(want) {
+                for (n, of, was, line) in app.extra.web.seen { if of == view && was == "request" && n == want { return .Ok("$line\n") } }
+            }
+            .Err("browser request PANE N, with a number that `browser requests` gave")
+        },
+        "pdf" => {
+            let i: u64 = bt_web_of(app, win_id, one)?
+            if two.is_empty() { return .Err("browser pdf PANE FILE.pdf") }
+            .Ok(bt_web_ask(mut app, app.extra.web.saved.browsers[i].view, "pdf", if two.starts_with("/") { two } else { std.path.join(cwd, two) }))
+        },
+        "record" => {
+            let i: u64 = bt_web_of(app, win_id, one)?
+            let view: u64 = app.extra.web.saved.browsers[i].view
+            if two == "stop" { return .Ok(bt_web_ask(mut app, view, "unrecord", "")) }
+            let file: str = if words.len() > 2u64 { words[2u64].clone() } else { "" }
+            if two != "start" || file.is_empty() { return .Err("browser record PANE start FILE.mov | stop") }
+            .Ok(bt_web_ask(mut app, view, "record", if file.starts_with("/") { file } else { std.path.join(cwd, file) }))
+        },
+        "key" | "dialog" | "mouse" | "inspect" => {
+            let i: u64 = bt_web_of(app, win_id, one)?
+            let rest: str = ""
+            for k in 1u64..words.len() { if k > 1u64 { rest.push(" ") }; rest.push(words[k]) }
+            let fine: bool = match verb {
+                "key" => words.len() == 2u64,
+                "dialog" => two == "accept" || two == "dismiss",
+                "inspect" => words.len() == 1u64,
+                _ => words.len() == 4u64 && (two == "move" || two == "down" || two == "up" || two == "click") && bt_number(words[2u64]) is .Some(_) && bt_number(words[3u64]) is .Some(_),
+            }
+            if !fine { return .Err("browser key PANE KEY | mouse PANE move|down|up|click X Y | dialog PANE accept|dismiss [TEXT]") }
+            .Ok(bt_web_ask(mut app, app.extra.web.saved.browsers[i].view, verb, rest))
+        },
+        "upload" => {
+            let i: u64 = bt_web_of(app, win_id, one)?
+            let ref: u64 = bt_number(two) ?? return .Err("browser upload PANE REF FILE..., REF from the snapshot")
+            let line: str = "files"
+            for k in 2u64..words.len() {
+                let at: str = if words[k].starts_with("/") { words[k].clone() } else { std.path.join(cwd, words[k]) }
+                if !(std.sys.Fs.exists(at) ?? false) { return .Err("$at is not there") }
+                line.push("\t${web.word(at)}")
+            }
+            if words.len() < 3u64 { return .Err("browser upload PANE REF FILE...") }
+            let view: u64 = app.extra.web.saved.browsers[i].view
+            web.tell(view, line)
+            let script: str = bt_web_act("click", ref, "")?
+            .Ok(bt_web_ask(mut app, view, "eval", script))
+        },
+        _ => .Err("there is no such browser word; `bterm ctl --help` lists them"),
+    }
+}
+
+/// The repository a folder is in, or the folder itself.
+priv fn bt_web_repo(cwd: str) -> str needs { std.sys.Fs } {
+    let at: str = cwd.clone()
+    while !at.is_empty() && at != "/" {
+        if std.sys.Fs.exists(std.path.join(at, ".git")) ?? false { return at }
+        at = std.path.parent(at) ?? "/"
+    }
+    cwd.clone()
+}
+
+// Each turn of the loop -------------------------------------------------------
+
+/// A folder, file or web address the system asked this app to open: a folder
+/// gets a tab, a file the editor, an address a web pane. Nothing is run.
+priv fn bt_system_open(mut app: BtApp, what: str, mux: view BtMux, now_ns: u64) needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let win_id: u64 = bt_ctl_window(app) ?? return
+    if what.starts_with("http://") || what.starts_with("https://") {
+        if bt_web_open(mut app, win_id, what, "", "", false, false, false, mux, now_ns) is .Err(why) { bt_set_toast(mut app, win_id, why, now_ns) }
+        return
+    }
+    if !what.starts_with("/") || !(std.sys.Fs.exists(what) ?? false) { bt_set_toast(mut app, win_id, "$what is not there", now_ns); return }
+    let looked = try std.sys.Fs.stat(what)
+    let folder: bool = looked is .Ok(st) && st.kind is .Dir
+    if folder { bt_open_tab(mut app, win_id, what, "", mux, now_ns) }
+    else { bt_open_tab(mut app, win_id, std.path.parent(what) ?? "", bt_edit_line(what, .None), mux, now_ns) }
+}
+
+priv fn bt_web_hear(mut app: BtApp, line: str, mux: view BtMux, now_ns: u64) needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let w: Vec<str> = []
+    for part in std.text.split(line, "\t") { w.push(web.unword(part)) }
+    while w.len() < 5u64 { w.push("") }
+    let view: u64 = bt_number(w[0u64]) ?? return
+    match w[1u64] {
+        "open" => bt_system_open(mut app, w[2u64], mux, now_ns),
+        "reopen" => {
+            let _ = bt_reopen_numbered(mut app, app.focused_win_id, bt_number(w[2u64]) ?? 0u64, mux, now_ns)
+        },
+        "result" => app.extra.web.results.push((bt_number(w[2u64]) ?? 0u64, w[3u64] == "ok", w[4u64].clone())),
+        "download" => bt_web_logged(mut app, "download ${w[3u64]} ${w[2u64]}"),
+        "permission" => bt_web_logged(mut app, "permission ${w[2u64]} ${w[3u64]} ${w[4u64]}"),
+        "seen" => bt_web_saw(mut app, view, w[2u64], w[3u64]),
+        "dialog" => bt_web_dialog(mut app, view, w[2u64], w[3u64]),
+        "found" => app.extra.web.found = w[2u64] == "1",
+        "load" => bt_web_loading(mut app, view, w[2u64] == "1"),
+        _ => {},
+    }
+    for i in 0u64..app.extra.web.saved.browsers.len() {
+        if app.extra.web.saved.browsers[i].view != view { continue }
+        match w[1u64] {
+            // Only the whiteboard's own page is written to its file.
+            "message" => {
+                let file: str = app.extra.web.saved.browsers[i].canvas.clone()
+                if !file.is_empty() && bt_canvas_is_board(w[2u64]) {
+                    let wrote = try std.sys.Fs.write(file, std.bytes.of_str(w[2u64]))
+                    if wrote is .Err(_) { bt_web_logged(mut app, "canvas not written $file") }
+                    let _ = bt_canvas_page(app.extra.dir, file, view)
+                }
+            },
+            "title" => {
+                let id: u64 = bt_number(w[2u64]) ?? 0u64
+                for k in 0u64..app.extra.web.saved.browsers[i].tabs.len() {
+                    if app.extra.web.saved.browsers[i].tabs[k].id != id { continue }
+                    app.extra.web.saved.browsers[i].tabs[k].url = w[3u64].clone()
+                    app.extra.web.saved.browsers[i].tabs[k].title = w[4u64].clone()
+                }
+                bt_web_strip(app.extra.web.saved.browsers[i])
+                bt_web_save(app)
+            },
+            "newtab" => bt_web_new_tab(mut app, i, w[2u64]),
+            "want" => {
+                let id: u64 = bt_number(w[3u64]) ?? 0u64
+                match w[2u64] {
+                    "new" => bt_web_new_tab(mut app, i, ""),
+                    "select" => { let _ = bt_web_select(mut app, i, id) },
+                    _ => { let _ = bt_web_close_tab(mut app, i, id) },
+                }
+            },
+            "closed" => {
+                let kept: str = app.extra.web.saved.browsers[i].kept.clone()
+                for row in bt_listed(app) {
+                    if row.kept != kept { continue }
+                    if bt_pane_numbered(app.wins.view_of(), "${row.window}.${row.pane}") is .Some(found) {
+                        let (at, pane) = found
+                        bt_close_pane_force(mut app, app.wins[at].model.win_id, pane, mux, now_ns)
+                    }
+                }
+            },
+            _ => {},
+        }
+        return
+    }
+}
+
+/// Puts each browser over its pane, hears the views, and drops those whose pane
+/// has gone.
+priv fn bt_web_tick(mut app: BtApp, mux: view BtMux, now_ns: u64) needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    bt_web_load(mut app)
+    if app.extra.web.wanted != 0u64 {
+        let win_id: u64 = app.extra.web.wanted
+        app.extra.web.wanted = 0u64
+        let board: str = if app.extra.web.wanted_canvas {
+            let folder: str = std.path.join(app.extra.dir, "canvases")
+            let _ = try std.sys.Fs.make_dir_all(folder)
+            std.path.join(folder, "${std.sys.Clock.wall().ns / 1000000000i64}.canvas")
+        } else { "" }
+        app.extra.web.wanted_canvas = false
+        let went = bt_web_open(mut app, win_id, "", "", board, false, false, false, mux, now_ns)
+        if went is .Err(e) { bt_set_toast(mut app, win_id, e.clone(), now_ns) }
+    }
+    for _ in 0u64..64u64 {
+        let .Some(line) = web.heard() else { break }
+        bt_web_hear(mut app, line, mux, now_ns)
+    }
+    if app.extra.web.saved.browsers.is_empty() { return }
+    let rows: Vec<BtListed> = bt_listed(app)
+    for i in 0u64..app.extra.web.saved.browsers.len() {
+        let view: u64 = app.extra.web.saved.browsers[i].view
+        let kept: str = app.extra.web.saved.browsers[i].kept.clone()
+        let at: Option<u64> = .None
+        for k in 0u64..rows.len() { if rows[k].kept == kept { at = .Some(k) } }
+        let away: bool = app.extra.web.away.contains(view)
+        let .Some(k) = at else {
+            // The view goes with the pane; its tabs are kept for when it is back.
+            if !away { web.tell(view, "gone"); app.extra.web.away.push(view) }
+            continue
+        }
+        if away {
+            for j in 0u64..app.extra.web.away.len() { if app.extra.web.away[j] == view { let _ = app.extra.web.away.try_remove(j); break } }
+            bt_web_build(app.extra.web.saved.browsers[i])
+        }
+        if !app.is_headless {
+            if bt_find_win_idx(app.wins.view_of(), rows[k].window) is .Some(wi) {
+                let shown: bool = rows[k].shown && (app.wins[wi].model.overlay is BtOverlay.None)
+                let spot: web.Spot = web.Spot { x: rows[k].x.to_f32(), y: rows[k].y.to_f32(), w: rows[k].w.to_f32(), h: rows[k].h.to_f32() }
+                web.show(view, app.wins[wi].sh.host_handle(), dm_EV_PTY_WAKE.to_u64(), spot, shown, app.wins[wi].model.is_dark)
+            }
+        }
+    }
+}

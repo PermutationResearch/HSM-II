@@ -1,0 +1,167 @@
+:root {
+  color-scheme: light dark;
+  font:
+    14px/1.5 system-ui,
+    sans-serif;
+}
+body {
+  margin: 2rem auto;
+  max-width: 72rem;
+  padding: 0 1rem;
+}
+table {
+  border-collapse: collapse;
+  width: 100%;
+}
+th,
+td {
+  border-bottom: 1px solid #8884;
+  padding: 0.3rem 0.6rem;
+  text-align: left;
+}
+td button {
+  margin-right: 0.3rem;
+}
+pre {
+  border: 1px solid #8884;
+  border-radius: 4px;
+  max-height: 20rem;
+  overflow: auto;
+  padding: 0.6rem;
+  white-space: pre-wrap;
+}
+#screen {
+  height: clamp(15rem, 52vh, 36rem);
+  max-height: none;
+  white-space: pre;
+  font:
+    14px/19px ui-monospace,
+    Menlo,
+    Consolas,
+    monospace;
+  font-variant-ligatures: none;
+  background: #15171a;
+  color: #d8dce2;
+  scrollbar-gutter: stable;
+}
+#screen .caret {
+  outline: 1px solid #efbd65;
+}
+#screen:focus .caret {
+  color: #15171a !important;
+  background: #efbd65 !important;
+}
+#trouble,
+#missing {
+  color: #c33;
+}
+/* One series a chart, so one hue and no legend. */
+:root {
+  --series: light-dark(#2a78d6, #3987e5);
+}
+figure {
+  margin: 0 0 1rem;
+}
+.charts {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr));
+}
+figure svg {
+  display: block;
+  overflow: visible;
+  width: 100%;
+}
+figure svg text {
+  fill: currentColor;
+  font-size: 11px;
+  opacity: 0.7;
+}
+figure .grid {
+  stroke: #8884;
+}
+figure .bar {
+  fill: var(--series);
+}
+figure .line {
+  fill: none;
+  stroke: var(--series);
+  stroke-width: 2;
+}
+figure .point {
+  fill: var(--series);
+  opacity: 0;
+}
+figure .point:hover,
+figure .point.last {
+  opacity: 1;
+}
+figure .hit {
+  fill: transparent;
+}
+figure details table {
+  width: auto;
+}
+header {
+  align-items: baseline;
+  display: flex;
+  gap: 1.5rem;
+}
+nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+nav a[hidden] {
+  display: none;
+}
+td small {
+  display: block;
+  opacity: 0.7;
+}
+td pre,
+#preview pre {
+  max-height: 20rem;
+}
+#preview img {
+  display: block;
+  max-height: 30rem;
+  max-width: 100%;
+}
+dl {
+  display: grid;
+  gap: 0.2rem 1rem;
+  grid-template-columns: max-content 1fr;
+}
+dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.tabs {
+  display: flex;
+  gap: 1rem;
+  text-transform: capitalize;
+}
+.tabs [aria-current] {
+  font-weight: 600;
+  text-decoration: none;
+}
+.stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2rem;
+  margin-bottom: 1rem;
+}
+.stat {
+  display: flex;
+  flex-direction: column;
+}
+.stat strong {
+  font-size: 1.6rem;
+}
+figure .against {
+  fill: none;
+  stroke: #8889;
+  stroke-dasharray: 4 3;
+  stroke-width: 2;
+}

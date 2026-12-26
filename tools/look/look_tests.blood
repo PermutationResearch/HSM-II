@@ -1,0 +1,312 @@
+namespace look
+
+priv fn pressed(text: str) -> Vec<Key> { keys(std.bytes.of_str(text).view_of()) }
+priv fn page(n: u64, text: bool) -> State {
+    let rows: Vec<Row> = []
+    for i in 0..n { rows.push(Row { text: "row $i", place: .File("$i") }) }
+    State { pages: [Page { place: .Changes, title: "t", rows, text }], height: 12 }
+}
+
+test "keys and the mouse are told apart" {
+    assert pressed("j\u{1b}[A\u{1b}OB\r\u{1b}[5~é") == [.Char("j"), .Up, .Down, .Enter, .PageUp, .Char("é")]
+    assert pressed("\u{1b}") == [.Back]
+    assert pressed("\u{1b}[<0;5;7M\u{1b}[<0;5;7m\u{1b}[<65;1;1M") == [.Click(7), .Other, .Down]
+}
+
+test "a screen read can contain text, Enter, a mouse report and the exit key" {
+    let input = std.bytes.of_str("hé\r\u{1b}[<0;13;5M\u{1d}")
+    assert screen_events(input.view_of()) == ["hé", "\r", "\u{1b}[<0;13;5M", "\u{1d}"]
+}
+
+test "a file or a name cannot steer the terminal" {
+    let shown = plain("a\u{1b}[2J\u{7}\u{9b}b\u{202e}c\r")
+    assert shown == "a·[2J··b·c·"
+    assert plain("a\tb") == "a   b"
+}
+
+test "the choice stays in sight and inside the list" {
+    let s = page(30, false)
+    s.move_by(15)
+    assert s.pages[0].at == 15 && s.pages[0].top == 6
+    s.move_by(-100)
+    assert s.pages[0].at == 0 && s.pages[0].top == 0
+    s.move_by(100)
+    assert s.pages[0].at == 29 && s.pages[0].top == 20
+    let t = page(30, true)
+    t.move_by(100)
+    assert t.pages[0].top == 20
+    let none = page(0, false)
+    none.move_by(1)
+    assert none.chosen() is .None
+}
+
+test "find goes on, around the end, and says when there is nothing" {
+    let s = page(30, false)
+    s.words = "ROW 2"
+    s.find_next()
+    assert s.pages[0].at == 2
+    s.find_next()
+    assert s.pages[0].at == 20
+    s.pages[0].at = 29
+    s.find_next()
+    assert s.pages[0].at == 2
+    s.words = "nowhere"
+    s.find_next()
+    assert s.said.contains("nowhere") && s.pages[0].at == 2
+}
+
+test "new rows leave the choice on the same thing" {
+    let s = page(5, false)
+    s.move_by(3)
+    let rows: Vec<Row> = [Row { text: "new", place: .File("new") }]
+    for r in s.pages[0].rows { rows.push(r.clone()) }
+    s.refill(rows)
+    assert s.pages[0].at == 4
+    s.refill([])
+    assert s.chosen() is .None
+}
+
+test "a status is read whole: renames, both halves, odd names and conflicts" {
+    let z = "\u{0}"
+    let rows = changes_in("MM a b.txt${z}R  new.txt${z}old.txt${z}?? x\ny${z}UU both${z} D gone$z")
+    let says: Vec<str> = []
+    for r in rows { says.push(r.text.clone()) }
+    assert std.text.join(says, "|") == "Staged · 2|  edited    a b.txt|  renamed   new.txt (was old.txt)|Changed · 3|  edited    a b.txt|  conflict  both|  deleted   gone|New · 1|  new       x·y"
+    assert rows[7].place == .Nowhere && rows[8].place == .Diff { path: "x\ny", part: .New }
+    assert changes_in("").len() == 1
+}
+
+priv const TWO_HUNKS: str = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n@@ -9,2 +9,3 @@\n i\n+new\n+more\n\\ No newline at end of file\n"
+
+test "a patch of chosen lines leaves the others as they are on the side it is applied to" {
+    assert hunk_at(TWO_HUNKS, 6u64) == [5u64, 6u64]
+    assert hunk_at(TWO_HUNKS, 10u64) == [10u64, 11u64]
+    // Staging only the added B: the removed b stays.
+    assert patch_of(TWO_HUNKS, [6u64], false) == .Some("diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n b\n+B\n c\n")
+    // Taking only it back out: the removed b stays gone.
+    assert patch_of(TWO_HUNKS, [6u64], true) == .Some("diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n+B\n c\n")
+    assert patch_of(TWO_HUNKS, [11u64], false) == .Some("diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -9,2 +9,3 @@\n i\n+more\n\\ No newline at end of file\n")
+    assert patch_of(TWO_HUNKS, [4u64], false) is .None
+}
+
+test "project search preserves split characters and separators in file names" {
+    let rows: Vec<Row> = []
+    let printed = std.bytes.of_str("./a:b\nfile\u{0}12:one:é\n./next\u{0}2:last\n")
+    let pending = std.bytes.Bytes.new()
+    for b in printed.view_of() {
+        pending.push_bytes([b])
+        pending = take_hits("/tmp", pending.view_of(), mut rows)
+    }
+    assert pending.len() == 0
+    assert rows.len() == 2
+    assert rows[0].place == .At { path: "/tmp/a:b\nfile", line: 12 }
+    assert rows[0].text.ends_with("  one:é")
+    assert rows[1].text == "next:2  last"
+}
+
+test "chat link targets are identifiers rather than files or command flags" {
+    let (agent, id) = chat_target(chat_url("fake", "a.2-7_q"))?
+    assert agent == "fake" && id == "a.2-7_q"
+    let (omp, session) = chat_target(chat_url("omp", "s1"))?
+    assert omp == "omp" && session == "s1"
+    let (alias, sid) = chat_target("tern://chat/omp/s1")?
+    assert alias == "omp" && sid == "s1"
+    let (bterm_omp, bid) = chat_target("bterm://omp?session_id=s2")?
+    assert bterm_omp == "omp" && bid == "s2"
+    for bad in ["tern://omp?session=--help", "tern://omp?id=../secret", "tern://omp?id=s1&cwd=/", "bterm://chat/x/s/1"] {
+        assert (try chat_target(bad)) is .Err(_)
+    }
+}
+
+test "syntax inheritance compiles parent patterns with child variables and rule order" {
+    let parent = r##"
+name: Base
+file_extensions: [base]
+variables:
+  word: normal
+contexts:
+  main:
+    - match: '{{word}}'
+      scope: keyword
+    - match: 'same'
+      scope: string
+"##
+    let child = r##"
+name: Child
+file_extensions: [child]
+extends: Packages/Base/base.sublime-syntax
+variables:
+  word: special
+contexts:
+  main:
+    - meta_prepend: true
+    - match: 'same'
+      scope: comment
+"##
+    let sources: Vec<(str, str)> = [("/grammars/base.sublime-syntax", parent.clone())]
+    let grammar = syntax_from(child, sources)
+    assert !grammar.invalid && grammar.ext == ["child"]
+    let stack: Vec<SyntaxFrame> = []
+    let colors = highlight(Grammars { all: [move grammar] }, 0, "same special normal", mut stack)
+    assert colors == [Ink { lo: 0, hi: 4, scope: "comment" }, Ink { lo: 5, hi: 12, scope: "keyword" }]
+    let append = syntax_from(child.replace("meta_prepend", "meta_append"), sources)
+    stack.clear()
+    assert highlight(Grammars { all: [move append] }, 0, "same", mut stack) == [Ink { lo: 0, hi: 4, scope: "string" }]
+    assert syntax_from(child, []).invalid
+    assert syntax_from(child, [("base.sublime-syntax", child.clone())]).invalid
+}
+
+test "multiple syntax parents share a base and apply in declaration order" {
+    let sources: Vec<(str, str)> = [
+        ("base.sublime-syntax", "name: Base\nvariables:\n  term: default\ncontexts:\n  main:\n    - match: '{{term}}'\n      scope: keyword\n"),
+        ("a.sublime-syntax", "extends: base.sublime-syntax\nvariables:\n  term: left\ncontexts:\n  main:\n    - meta_append: true\n    - match: shared\n      scope: comment\n"),
+        ("b.sublime-syntax", "extends: base.sublime-syntax\nvariables:\n  term: right\ncontexts:\n  main:\n    - meta_append: true\n    - match: shared\n      scope: string\n    - match: extra\n      scope: variable\n"),
+        ("other.sublime-syntax", "name: Unrelated\n"),
+    ]
+    let g = syntax_from("name: Dialect\nextends:\n  - a.sublime-syntax\n  - b.sublime-syntax\n", sources)
+    assert !g.invalid
+    let stack: Vec<SyntaxFrame> = []
+    assert highlight(Grammars { all: [move g] }, 0, "right shared extra left", mut stack) == [
+        Ink { lo: 0, hi: 5, scope: "keyword" },
+        Ink { lo: 6, hi: 12, scope: "comment" },
+        Ink { lo: 13, hi: 18, scope: "variable" },
+    ]
+    stack.clear()
+    let reverse = syntax_from("name: Reverse\nextends: [b.sublime-syntax, a.sublime-syntax]\n", sources)
+    assert highlight(Grammars { all: [move reverse] }, 0, "left shared", mut stack) == [
+        Ink { lo: 0, hi: 4, scope: "keyword" },
+        Ink { lo: 5, hi: 11, scope: "string" },
+    ]
+    assert syntax_from("extends: [a.sublime-syntax, other.sublime-syntax]", sources).invalid
+}
+
+test "coloring a deep page is bounded per tick and keeps context and cached rows" {
+    let g = Grammars { all: [syntax_from("name: Test\nfile_extensions: [zz]\ncontexts:\n  main:\n    - match: open\n      push: quote\n  quote:\n    - meta_scope: string\n")] }
+    let p = Page { place: .File("f.zz"), title: "f.zz" }
+    for i in 1..3021 { p.rows.push(Row { text: "$i  x" }) }
+    p.rows[2943].text = "2944  open"
+    assert !g.advance(mut p, "f.zz", 20)
+    assert p.colors.inks.len() == 20
+    assert g.advance(mut p, "f.zz", 3020)
+    assert p.colors.inks.len() == 148
+    let ticks: u64 = 0
+    while g.advance(mut p, "f.zz", 3020) { ticks += 1; assert ticks < 24 }
+    assert p.colors.inks[3019] == [Ink { lo: 6, hi: 7, scope: "string" }]
+    assert !g.advance(mut p, "f.zz", 10)
+    assert p.colors.inks.len() == 3020
+}
+
+test "embed exits a nested string and applies escape captures before resuming the host" {
+    let host = syntax_from(r##"
+name: Outer
+contexts:
+  main:
+    - match: '<'
+      scope: punctuation
+      embed: scope:source.guest
+      embed_scope: comment
+      escape: '(>)'
+      escape_captures:
+        1: keyword
+    - match: 'done'
+      scope: variable
+"##)
+    let guest = syntax_from(r##"
+name: Inner
+scope: source.guest
+contexts:
+  main:
+    - match: 'let'
+      scope: storage.type
+    - match: '"'
+      push: quote
+  quote:
+    - meta_scope: string
+    - match: '"'
+      pop: true
+"##)
+    let g = Grammars { all: [move host, move guest] }
+    let state = Colors {}
+    let opened = g.line(.Some(0), "<let x", mut state)
+    assert opened == [Ink { lo: 0, hi: 1, scope: "punctuation" }, Ink { lo: 1, hi: 4, scope: "storage.type" }, Ink { lo: 4, hi: 6, scope: "comment" }]
+    let _ = g.line(.Some(0), "\"unfinished", mut state)
+    assert g.line(.Some(0), "text>done", mut state) == [
+        Ink { lo: 0, hi: 4, scope: "string" },
+        Ink { lo: 4, hi: 5, scope: "keyword" },
+        Ink { lo: 5, hi: 9, scope: "variable" },
+    ]
+}
+
+test "embedded context escapes refer to literal opening captures" {
+    let host = syntax_from(r##"
+name: Outer
+contexts:
+  main:
+    - match: '<<(.+)'
+      embed: inner
+      escape: '^\1$'
+      escape_captures:
+        0: punctuation
+  inner:
+    - meta_scope: string
+"##)
+    let g = Grammars { all: [move host] }
+    let state = Colors {}
+    let _ = g.line(.Some(0), "<<a.b", mut state)
+    assert g.line(.Some(0), "axb", mut state) == [Ink { lo: 0, hi: 3, scope: "string" }]
+    assert g.line(.Some(0), "a.b", mut state) == [Ink { lo: 0, hi: 3, scope: "punctuation" }]
+    assert g.line(.Some(0), "after", mut state).is_empty()
+}
+
+test "branch failure rewinds prior lines and respects the rollback limit" {
+    let s = syntax_from(r##"
+name: Expr
+contexts:
+  main:
+    - match: '(?=word)'
+      branch_point: expression
+      branch:
+        - ordinary
+        - arrow
+  ordinary:
+    - match: 'word'
+      scope: variable
+    - match: '=>'
+      fail: expression
+    - match: ';'
+      pop: true
+  arrow:
+    - match: 'word'
+      scope: entity.name
+    - match: '=>'
+      scope: keyword
+      pop: true
+"##)
+    let g = Grammars { all: [move s] }
+    let state = Colors {}
+    let arg = Ink { lo: 0, hi: 4, scope: "entity.name" }
+    let normal = Ink { lo: 0, hi: 4, scope: "variable" }
+    let op = Ink { lo: 4, hi: 6, scope: "keyword" }
+    assert g.line(.Some(0), "word=>", mut state) == [arg.clone(), op]
+    assert g.line(.Some(0), "word;", mut state) == [normal.clone()]
+    let lines: Vec<str> = ["word", "=>"]
+    assert g.line(.Some(0), "word", mut state, lines, 0) == [arg]
+    assert g.line(.Some(0), "=>", mut state) == [Ink { lo: 0, hi: 2, scope: "keyword" }]
+    let long: Vec<str> = ["word"]
+    for _ in 0..128 { long.push("") }
+    long.push("=>")
+    assert g.line(.Some(0), "word", mut state, long, 0) == [normal]
+}
+
+test "screen input uses target key conventions and ignores mouse releases outside the image" {
+    assert key_named("\r", false) == "Return"
+    assert key_named("\u{1b}[H", true) == "123 using command down"
+    assert key_named("\u{1b}[1;5D", false) == "ctrl+Left"
+    let cells: (u64, u64) = (76, 19)
+    let pixels: (u64, u64) = (640, 320)
+    assert screen_pointer("\u{1b}[<2;13;5M", cells, pixels, 640) == .Some(("right", 105, 75))
+    assert screen_pointer("\u{1b}[<64;13;5M", cells, pixels, 320) == .Some(("up", 52, 37))
+    assert screen_pointer("\u{1b}[<0;13;5m", cells, pixels, 640) is .None
+    assert screen_pointer("\u{1b}[<0;13;20M", cells, pixels, 640) is .None
+    assert screen_pointer("\u{1b}[<0;77;5M", cells, pixels, 640) is .None
+}

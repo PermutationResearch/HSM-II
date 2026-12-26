@@ -1,0 +1,577 @@
+/// Writing the layout down and bringing it back: at the next start, for a closed
+/// tab or window, for another session, and to move a tab to another window.
+///
+/// A session is the tabs of one window under a name. It lives in a window, or in
+/// a file while no window shows it; `keep` runs its programs either way.
+namespace bterm
+
+/// What the app holds for this besides its windows.
+priv struct BtExtra {
+    backdrop: BtBackdrop = BtBackdrop {},
+    dictation: BtDictation = BtDictation {},
+    /// The pane being let go on a tab, while the tab under it is found.
+    dropping: Option<PaneId> = .None,
+    /// When the remote is next asked for something newer, and what was last told of.
+    update_ns: u64 = 0u64,
+    omp_check_ns: u64 = 0u64,
+    hibernate_ns: u64 = 0u64,
+    idle_panes: Vec<BtIdlePane> = [],
+    awake: Vec<str> = [],
+    update_told: str = "",
+    /// Run with `--headless`: the windows have no surface.
+    hostless: bool = false,
+    picture_scale: ui.BackingScale = .Retina2x,
+    /// The presses of a sequence so far, and whether the next text is part of one.
+    pending: Vec<BtChord> = [],
+    swallow: bool = false,
+    /// The modifier that is down alone.
+    tap: str = "",
+    /// Trackpad travel over the side list that has not moved a tab yet.
+    side_scroll: i32 = 0,
+    /// The action a shortcut is being recorded for, and its presses.
+    recording: str = "",
+    recorded: Vec<str> = [],
+    /// Where the layout is written. Empty: nowhere, as in the demo.
+    dir: str = "",
+    closed: Vec<BtClosed> = [],
+    written: str = "",
+    next_ns: u64 = 0u64,
+    /// Quitting closes the windows one by one, which is not to be written down.
+    frozen: bool = false,
+    /// The layouts that the next new windows are to have.
+    plans: Vec<BtSavedWindow> = [],
+    /// Kept programs that a pane brought back may show.
+    alive: Vec<BtKept> = [],
+    /// The name the next new program takes, so that it finds its old lines.
+    reuse: str = "",
+    /// The number of lines `keep` was last told to write down.
+    lines_told: Option<u64> = .None,
+    /// The programs that run `tmux -CC`.
+    tmux: Vec<BtTmux> = [],
+    tmux_next_ns: u64 = 0u64,
+    /// The next file opened is a glimpse of it.
+    glimpse: bool = false,
+    /// Where `bterm ctl` asks, and what tells a window that somebody does.
+    door: i32 = -1i32,
+    wake: Vec<ui.FdWake> = [],
+    wake_win: u64 = 0u64,
+    /// Kept programs whose pane stays when they end well.
+    stays: Vec<str> = [],
+    /// The files `open` has shown, and the block it previews in.
+    opened: Vec<BtOpened> = [],
+    preview: str = "",
+    /// Kept programs that are chats with the agent.
+    chats: Vec<str> = [],
+    /// The last command of each pane that plugins have been told of.
+    seen: Vec<str> = [],
+    web: BtWeb = BtWeb {},
+    notices: Vec<BtNotice> = [],
+    /// Text for a chat that has not drawn anything yet, by its kept program.
+    held_for: str = "",
+    /// When the widgets that run a program are next looked up, and what they said.
+    widgets_ns: u64 = 0,
+    usage_ns: u64 = 0,
+    clock: str = "",
+    cpu: str = "",
+    memory: str = "",
+    /// What plugins' widgets said.
+    plugin_lines: Vec<str> = [],
+    plugin_buttons: Vec<(str, str)> = [],
+    /// Each pane with the title plugins last gave it.
+    titled: Vec<str> = [],
+    /// What the system was last told of secure entry and the menu bar.
+    system_told: str = "",
+    /// The key registered to show the app, and the window it was registered on.
+    show_hotkey: str = "",
+    show_hotkey_win: u64 = 0u64,
+    load: str = "",
+    /// The window of the floating pane (0 none), the one it came from, its corner.
+    pip: u64 = 0,
+    pip_home: u64 = 0,
+    pip_corner: u64 = 1,
+    pip_hidden: bool = false,
+    /// A clicked file path that is still to be opened.
+    link: Option<(str, u64, u64)> = .None,
+    /// The hidden address a click last asked about, and when.
+    asked_link: str = "",
+    asked_link_at: u64 = 0u64,
+    held: str = "",
+    /// Said since the log was last written.
+    unlogged: Vec<str> = [],
+    /// Alt was held at the last press of the mouse.
+    alt_click: bool = false,
+    /// Where the mouse was pressed to move a pane.
+    moving_x: f32 = 0.0,
+    moving_y: f32 = 0.0,
+}
+
+priv fn bt_state_dir() -> str needs { std.sys.Env } {
+    std.sys.Env.var_non_empty("HSM_TERM_DIR") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/state/blood-terminal")
+}
+
+/// Only its owner may enter, as the door through which the app is told what to do lies there.
+priv fn bt_make_state_dir(dir: str) -> bool needs { std.sys.Fs } {
+    if std.sys.Fs.exists(dir) ?? false { return true }
+    let _ = try std.sys.Fs.make_dir_all(std.path.parent(dir) ?? dir)
+    let made = try std.sys.Fs.create_dir_mode(dir, 448u32)
+    let sessions = try std.sys.Fs.make_dir_all(std.path.join(dir, "sessions"))
+    made is .Ok(_) && sessions is .Ok(_)
+}
+
+priv fn bt_session_name_ok(name: str) -> bool {
+    if name.is_empty() || name.len() > 40u64 || name.starts_with(".") || name.starts_with(" ") || name.ends_with(" ") { return false }
+    for i in 0u64..name.len() { if name.byte(i) < 32u8 || name.byte(i) == '/' { return false } }
+    true
+}
+
+priv fn bt_session_path(dir: str, name: str) -> str { std.path.join(std.path.join(dir, "sessions"), "$name.json") }
+
+/// The sessions that are in files.
+priv fn bt_stored_sessions(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = Vec.new<str>()
+    if dir.is_empty() { return out }
+    for e in std.sys.Fs.list(std.path.join(dir, "sessions")) ?? [] {
+        if e.name.ends_with(".json") { out.push(e.name[0u64..e.name.len() - 5u64].clone()) }
+    }
+    out.sort_by { a, b => std.Ord.cmp(a, b) }
+    out
+}
+
+priv fn bt_read_session(dir: str, name: str) -> Option<BtSavedWindow> needs { std.sys.Fs } {
+    let text: str = std.sys.Fs.read_text(bt_session_path(dir, name)) ?? return .None
+    let read = try std.json.decode<BtSavedWindow>(text)
+    match read { .Ok(w) => .Some(w.clone()), .Err(_) => .None }
+}
+
+priv fn bt_write_file(path: str, text: str) needs { std.sys.Fs, std.Log } {
+    let went = try std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of())
+    if went is .Err(_) { std.Log.log(.Warn, "bterm", "cannot write the layout", [.Str("path", path)]) }
+}
+
+priv fn bt_remove_file(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(path) }
+
+/// Programs that a stored session shows, which no other tab is to take.
+priv fn bt_claimed(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = Vec.new<str>()
+    for name in bt_stored_sessions(dir) { if bt_read_session(dir, name) is .Some(w) { bt_kept_in(w, mut out) } }
+    for p in bt_parked(dir) { out.push(p.name.clone()) }
+    for w in bt_closed_windows(dir) { bt_kept_in(w, mut out) }
+    out
+}
+
+priv fn bt_has_name(all: [str], name: str) -> bool {
+    for a in all { if a == name { return true } }
+    false
+}
+
+/// Every program that `keep` runs, shown or not.
+priv fn bt_all_kept(app: BtApp) -> Vec<BtKept> needs { std.sys.Process } {
+    let out: Vec<BtKept> = Vec.new<BtKept>()
+    if app.keep_bin.is_empty() { return out }
+    let cmd: std.sys.Command = std.sys.command(app.keep_bin)
+    cmd.args = ["list", "--json"]
+    cmd.timeout_ns = 5_000_000_000u64
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    if ran is .Some(said) {
+        let read = try std.json.decode<Vec<BtKept>>(said.stdout)
+        if read is .Ok(all) { for k in all { out.push(k.clone()) } }
+    }
+    out
+}
+
+priv fn bt_standard_count(wins: [BtWin]) -> u64 {
+    let n: u64 = 0u64
+    for i in 0u64..wins.len() { if !wins[i].model.is_quick { n += 1u64 } }
+    n
+}
+
+/// Writes the windows down when something changed. With no window left, what was
+/// written last stays for the next start.
+priv fn bt_write_state(mut app: BtApp) needs { std.sys.Fs, std.Log } {
+    if app.extra.dir.is_empty() || app.extra.frozen { return }
+    let all: BtSaved = BtSaved {}
+    for i in 0u64..app.wins.len() {
+        if !app.wins[i].model.is_quick && app.wins[i].model.ws.tabs.len() > 0u64 { all.windows.push(bt_save_window(app.wins[i].model)) }
+    }
+    if all.windows.is_empty() { return }
+    let text: str = std.json.encode(all)
+    if text == app.extra.written || !bt_make_state_dir(app.extra.dir) { return }
+    bt_write_file(std.path.join(app.extra.dir, "layout.json"), text)
+    app.extra.written = text
+    bt_refresh_side(mut app)
+}
+
+/// Called before a window goes: its layout is kept, to be reopened.
+priv fn bt_stash_window(mut app: BtApp, wi: u64) needs { std.sys.Fs, std.Log } {
+    if app.extra.frozen || app.wins[wi].model.is_quick || app.wins[wi].model.ws.tabs.len() == 0u64 { return }
+    if bt_standard_count(app.wins.view_of()) <= 1u64 { bt_write_state(mut app); app.extra.frozen = true; return }
+    let saved: BtSavedWindow = bt_save_window(app.wins[wi].model)
+    if saved.session != BT_MAIN_SESSION && !app.extra.dir.is_empty() {
+        bt_write_file(bt_session_path(app.extra.dir, saved.session), std.json.encode(saved))
+    } else {
+        bt_note_closed(mut app, .Window(saved))
+    }
+}
+
+priv fn bt_note_closed(mut app: BtApp, move what: BtClosed) needs { std.sys.Fs, std.Log } {
+    app.extra.closed.push(what)
+    if app.extra.closed.len() > BT_CLOSED_KEPT { let _ = app.extra.closed.try_remove(0u64) }
+    bt_write_closed(app)
+}
+
+/// The closed windows are written down, so they can be reopened after a restart.
+priv fn bt_write_closed(app: BtApp) needs { std.sys.Fs, std.Log } {
+    if app.extra.dir.is_empty() { return }
+    let windows: Vec<BtSavedWindow> = []
+    for c in app.extra.closed { if c is .Window(w) { windows.push(w.clone()) } }
+    bt_write_file(std.path.join(app.extra.dir, "closed.json"), std.json.encode(BtSaved { windows: move windows }))
+}
+
+priv fn bt_closed_windows(dir: str) -> Vec<BtSavedWindow> needs { std.sys.Fs } {
+    let text: str = std.sys.Fs.read_text(std.path.join(dir, "closed.json")) ?? return []
+    let saved: Option<BtSaved> = try std.json.decode<BtSaved>(text)
+    match saved { .Some(s) => s.windows.clone(), .None => [] }
+}
+
+/// What the menu bar says of each closed window, a line each, the last first:
+/// its number for `reopen` and its tabs by name or folder.
+priv fn bt_closed_menu(app: BtApp) -> str {
+    let out: str = ""
+    let n: u64 = app.extra.closed.len()
+    for i in 0u64..n {
+        let .Window(w) = app.extra.closed[n - 1u64 - i] else { continue }
+        let tabs: str = ""
+        for t in w.tabs {
+            let name: str = if !t.name.is_empty() { t.name.clone() } else if t.nodes.is_empty() { "tab" } else { std.path.file_name(t.nodes[t.nodes.len() - 1u64].cwd) ?? "/" }
+            if !tabs.is_empty() { tabs.push(", ") }
+            tabs.push(name)
+        }
+        out.push("${i + 1u64} $tabs\n")
+    }
+    out
+}
+
+/// Reopens what `closed` lists as number `n`; false when there is none.
+priv fn bt_reopen_numbered(mut app: BtApp, win_id: u64, n: u64, mux: view BtMux, now_ns: u64) -> bool needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    if n == 0u64 || n > app.extra.closed.len() { return false }
+    if app.extra.closed.try_remove(app.extra.closed.len() - n) is .Some(chosen) { app.extra.closed.push(chosen) }
+    bt_reopen(mut app, win_id, mux, now_ns)
+    true
+}
+
+/// Window keys are independent of the numbered, most-recent-first tab history.
+priv fn bt_reopen_windows(mut app: BtApp, win_id: u64, keys: [str], json: bool, started: bool, mux: view BtMux, now_ns: u64) -> Result<str, str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let available: Vec<u64> = []
+    for w in app.wins { if !w.model.is_quick { available.push(w.model.win_id) } }
+    let wanted: Vec<u64> = []
+    for c in app.extra.closed {
+        if c is .Window(w) {
+            available.push(w.key)
+            if keys.is_empty() { wanted.push(w.key) }
+        }
+    }
+    for key in keys {
+        let id = if key.is_empty() { 1u64 } else { bt_number(key) ?? 0u64 }
+        if !available.contains(id) { return bt_refuse("no window $key, available keys ${std.json.encode(available)}") }
+        if !wanted.contains(id) { wanted.push(id) }
+    }
+    let reopened: Vec<str> = []
+    for id in wanted {
+        if bt_find_win_idx(app.wins.view_of(), id) is .Some(i) {
+            app.focused_win_id = id
+            if !app.is_headless { app.wins[i].sh.set_visible(true); app.wins[i].visible = true }
+        } else {
+            let n = app.extra.closed.len()
+            for i in 0u64..n {
+                if app.extra.closed[i] is .Window(w) && w.key == id {
+                    let _ = bt_reopen_numbered(mut app, win_id, n - i, mux, now_ns)
+                    break
+                }
+            }
+            if bt_find_win_idx(app.wins.view_of(), id) is .None { return bt_refuse("could not reopen window $id") }
+        }
+        reopened.push(if id == 1u64 { "" } else { "$id" })
+    }
+    if json { return bt_done("{\"reopened\":${std.json.encode(reopened)},\"started\":${std.json.encode(started)}}\n") }
+    bt_done("")
+}
+
+/// Called before a tab is closed for good. Its programs end, so it comes back
+/// with new shells in the same folders.
+priv fn bt_note_closed_tab(mut app: BtApp, wi: u64, idx: u64) needs { std.sys.Fs, std.Log } {
+    if app.wins[wi].model.is_quick || idx >= app.wins[wi].model.ws.tabs.len() { return }
+    let saved: BtSavedTab = bt_save_tab(app.wins[wi].model, idx)
+    for i in 0u64..saved.nodes.len() { saved.nodes[i].kept = "" }
+    bt_note_closed(mut app, .Tab(saved))
+}
+
+/// Keep the same window numbers on restart. Old layout files have no keys.
+priv fn bt_plan_windows(mut extra: BtExtra, opened: [BtSavedWindow], closed: [BtSavedWindow]) -> u64 {
+    let next: u64 = 1u64
+    for w in opened { next = std.num.max(next, w.key.saturating_add(1u64)) }
+    for w in closed { next = std.num.max(next, w.key.saturating_add(1u64)) }
+    let used: Vec<u64> = []
+    for i in 0u64..opened.len() + closed.len() {
+        let w = if i < opened.len() { opened[i].clone() } else { closed[i - opened.len()].clone() }
+        if w.key == 0u64 { w.key = next; next += 1u64 }
+        if used.contains(w.key) { continue }
+        used.push(w.key)
+        if i < opened.len() && (i == 0u64 || opened.len() <= 8u64) { extra.plans.push(w) }
+        else { extra.closed.push(.Window(w)) }
+    }
+    next
+}
+
+priv fn bt_allocate_window(mut app: BtApp, quick: bool) -> u64 {
+    if !quick && !app.extra.plans.is_empty() {
+        let key = app.extra.plans[0u64].key
+        if key > 0u64 && bt_find_win_idx(app.wins.view_of(), key) is .None { return key }
+    }
+    let id = app.next_win_id
+    app.next_win_id += 1u64
+    id
+}
+
+priv fn bt_load_state(mut app: BtApp, restore: bool) needs { std.sys.Fs, std.Log } {
+    if app.extra.dir.is_empty() { return }
+    let all = BtSaved {}
+    let layout: Option<str> = if restore { try std.sys.Fs.read_text(std.path.join(app.extra.dir, "layout.json")) } else { .None }
+    if layout is .Some(text) {
+        let read = try std.json.decode<BtSaved>(text)
+        if read is .Ok(saved) { all = saved.clone() }
+        else { std.Log.log(.Warn, "bterm", "the written layout cannot be read", []) }
+    }
+    let closed = bt_closed_windows(app.extra.dir)
+    app.next_win_id = bt_plan_windows(mut app.extra, all.windows.view_of(), closed.view_of())
+    if all.windows.is_empty() { return }
+    // Programs of windows deferred at launch must not appear in the first window.
+    let deferred: Vec<str> = []
+    if all.windows.len() > 8u64 {
+        for i in 1u64..all.windows.len() { bt_kept_in(all.windows[i], mut deferred) }
+        bt_write_closed(app)
+    }
+    for k in std.mem.replace(mut app.to_show, Vec.new<BtKept>()) {
+        if !deferred.contains(k.name) { app.extra.alive.push(k.clone()) }
+    }
+}
+
+/// Makes the program or shell of one pane that is being brought back.
+priv fn bt_spawn_leaf(mut app: BtApp, win_id: u64, leaf: BtLeaf, mux: view BtMux, now_ns: u64) -> bool needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return false }
+    let mine: Vec<BtKept> = Vec.new<BtKept>()
+    for i in 0u64..app.extra.alive.len() {
+        if !leaf.kept.is_empty() && app.extra.alive[i].name == leaf.kept {
+            if app.extra.alive.try_remove(i) is .Some(k) { mine.push(k.clone()) }
+            break
+        }
+    }
+    if mine.is_empty() { app.extra.reuse = leaf.kept.clone() }
+    // `bt_spawn_pane` shows the first program waiting, so only this pane's waits.
+    let rest: Vec<BtKept> = std.mem.replace(mut app.to_show, mine)
+    let metrics: ui.terminal.CellMetrics = bt_measure_metrics(app.wins[wi].sh, app.cfg, app.wins[wi].reg_face, app.is_headless)
+    let room: LyRect = bt_ws_bounds(app.wins[wi].model)
+    let went: bool = bt_spawn_pane(mut app, win_id, leaf.pane, metrics.grid_for(room.w, room.h), leaf.cwd, "", true, mux, now_ns)
+    app.to_show = rest
+    went
+}
+
+/// Adds saved tabs to a window and shows the last; how many were made.
+priv fn bt_build_tabs(mut app: BtApp, win_id: u64, tabs: [BtSavedTab], mux: view BtMux, now_ns: u64) -> u64 needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let made: u64 = 0u64
+    for t in tabs {
+        let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { break }
+        let leaves: Vec<BtLeaf> = bt_restore_tab(mut app.wins[wi].model.ws, t)
+        let shown: u64 = 0u64
+        for leaf in leaves {
+            if bt_spawn_leaf(mut app, win_id, leaf, mux, now_ns) { shown += 1u64 }
+            else if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(again) { let _ = ly_close_pane(mut app.wins[again].model.ws, leaf.pane) }
+        }
+        if shown > 0u64 { made += 1u64 }
+    }
+    bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
+    made
+}
+
+/// Gives a window that was just opened the layout planned for it.
+priv fn bt_fill_window(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) -> bool needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let .Some(plan) = app.extra.plans.try_remove(0u64) else { return false }
+    if bt_build_tabs(mut app, win_id, plan.tabs.view_of(), mux, now_ns) == 0u64 { return false }
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return false }
+    // The empty tab the window was opened with.
+    let _ = ly_close_tab(mut app.wins[wi].model.ws, 0u64)
+    let _ = ly_select_tab(mut app.wins[wi].model.ws, plan.active)
+    app.wins[wi].model.session = plan.session.clone()
+    app.wins[wi].model.locked = plan.locked
+    bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
+    true
+}
+
+/// Takes a tab off a window without ending its programs.
+priv fn bt_detach_tab(mut app: BtApp, win_id: u64, idx: u64, mux: view BtMux) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.Log } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    bt_clear_win_pointer_state(mut app.wins[wi])
+    let gone: Vec<u64> = Vec.new<u64>()
+    for pid in ly_close_tab(mut app.wins[wi].model.ws, idx) {
+        if bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pid) is .Some(pi) {
+            if app.wins[wi].model.panes.try_remove(pi) is .Some(entry) {
+                let BtPaneEntry { state, mux_id, .. } = move entry
+                if mux_id != 0u64 { gone.push(mux_id) }
+                state.release_gpu_media(mut app.wins[wi].sh)
+            }
+        }
+    }
+    for id in gone { bt_remove_pty(mut app, id, mux) }
+}
+
+/// Reopens the tab or window closed last.
+priv fn bt_reopen(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let .Some(last) = app.extra.closed.try_pop() else { bt_set_toast(mut app, win_id, "Nothing was closed", now_ns); return }
+    bt_write_closed(app)
+    match move last {
+        .Tab(t) => { let _ = bt_build_tabs(mut app, win_id, [t.clone()], mux, now_ns) },
+        .Window(w) => {
+            app.extra.alive = bt_all_kept(app)
+            app.extra.plans.push(w.clone())
+            if bt_open_window(mut app, mux, false, app.default_cols, app.default_rows, app.initial_cwd.clone(), "", true, now_ns) is .None {
+                app.extra.plans.clear()
+                bt_note_closed(mut app, .Window(w.clone()))
+            }
+        },
+    }
+}
+
+/// Shows session `name` in this window, starting it when there is none. The tabs
+/// of the session shown until now are written down and their programs run on.
+priv fn bt_switch_session(mut app: BtApp, win_id: u64, name: str, mux: view BtMux, now_ns: u64) -> Result<(), str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    if app.extra.dir.is_empty() { return .Err("sessions are not kept here") }
+    if !bt_session_name_ok(name) { return .Err("a session name has 1 to 40 characters and no /") }
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return .Err("there is no window") }
+    if app.wins[wi].model.session == name { return .Ok(()) }
+    for i in 0u64..app.wins.len() {
+        if app.wins[i].model.session == name && !app.wins[i].model.is_quick {
+            app.focused_win_id = app.wins[i].model.win_id
+            if !app.is_headless { app.wins[i].sh.set_visible(true); app.wins[i].visible = true }
+            return .Ok(())
+        }
+    }
+    if app.keep_bin.is_empty() && bt_count_running_in_win(app.wins[wi].model) > 0u64 { return .Err("without keep the programs would end") }
+    let old: BtSavedWindow = bt_save_window(app.wins[wi].model)
+    bt_write_file(bt_session_path(app.extra.dir, old.session), std.json.encode(old))
+    let next: BtSavedWindow = bt_read_session(app.extra.dir, name) ?? BtSavedWindow { session: name.clone() }
+    bt_remove_file(bt_session_path(app.extra.dir, name))
+    app.extra.alive = bt_all_kept(app)
+    let before: u64 = app.wins[wi].model.ws.tabs.len()
+    if bt_build_tabs(mut app, win_id, next.tabs.view_of(), mux, now_ns) == 0u64 { bt_exec_new_tab(mut app, win_id, mux, now_ns) }
+    for _ in 0u64..before { bt_detach_tab(mut app, win_id, 0u64, mux) }
+    let .Some(now) = bt_find_win_idx(app.wins.view_of(), win_id) else { return .Err("the window has gone") }
+    let _ = ly_select_tab(mut app.wins[now].model.ws, next.active)
+    app.wins[now].model.session = name.clone()
+    app.wins[now].model.locked = next.locked
+    bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
+    .Ok(())
+}
+
+priv fn bt_rename_session(mut app: BtApp, win_id: u64, name: str) -> Result<(), str> needs { std.sys.Fs } {
+    if !bt_session_name_ok(name) { return .Err("a session name has 1 to 40 characters and no /") }
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return .Err("there is no window") }
+    for i in 0u64..app.wins.len() { if app.wins[i].model.session == name && i != wi { return .Err("another window has that session") } }
+    if bt_has_name(bt_stored_sessions(app.extra.dir).view_of(), name) { return .Err("there is a session of that name") }
+    app.wins[wi].model.session = name.clone()
+    app.wins[wi].model.dirty = true
+    .Ok(())
+}
+
+/// Ends a session and its programs.
+priv fn bt_close_session(mut app: BtApp, win_id: u64, name: str, mux: view BtMux, now_ns: u64) -> Result<(), str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    if name == BT_MAIN_SESSION { return .Err("the main session stays") }
+    let shown: bool = false
+    if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) && app.wins[wi].model.session == name {
+        if app.wins[wi].model.locked { return .Err("$name is locked") }
+        shown = true
+    }
+    if shown { if bt_switch_session(mut app, win_id, BT_MAIN_SESSION, mux, now_ns) is .Err(why) { return .Err(why.clone()) } }
+    let .Some(saved) = bt_read_session(app.extra.dir, name) else { return .Err("there is no stored session $name") }
+    if saved.locked { return .Err("$name is locked") }
+    let kept: Vec<str> = Vec.new<str>()
+    bt_kept_in(saved, mut kept)
+    for k in kept { app.to_end.push(k.clone()) }
+    bt_remove_file(bt_session_path(app.extra.dir, name))
+    .Ok(())
+}
+
+/// Promote the active quick tab into the current ordinary window, including all its splits.
+priv fn bt_keep_quick_tab(mut app: BtApp, mux: view BtMux, now_ns: u64) -> Result<(), str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let target = bt_ctl_window(app) ?? return .Err("Open a regular window first")
+    let quick = bt_find_quick_win_id(app.wins.view_of()) ?? return .Err("Open the quick terminal first")
+    let wi = bt_find_win_idx(app.wins.view_of(), quick) ?? return .Err("The quick terminal closed")
+    let active = app.wins[wi].model.ws.active
+    bt_move_tab_to_window(mut app, quick, active, .Some(target), mux, now_ns)
+}
+
+/// Moves a tab to window `to`, or to a new one. `keep` carries its programs over.
+priv fn bt_move_tab_to_window(mut app: BtApp, win_id: u64, idx: u64, to: Option<u64>, mux: view BtMux, now_ns: u64) -> Result<(), str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return .Err("there is no window") }
+    if idx >= app.wins[wi].model.ws.tabs.len() { return .Err("there is no such tab") }
+    if to is .Some(other) && (other == win_id || bt_find_win_idx(app.wins.view_of(), other) is .None) { return .Err("there is no other window $other") }
+    if to is .None && app.wins[wi].model.ws.tabs.len() == 1u64 { return .Err("this window has no other tab") }
+    for pid in ly_tab_panes(app.wins[wi].model.ws.tabs[idx]) {
+        if bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pid) is .Some(pi) && app.wins[wi].model.panes[pi].kept.is_empty() && app.wins[wi].model.panes[pi].running {
+            return .Err("without keep its program would end")
+        }
+    }
+    let saved: BtSavedTab = bt_save_tab(app.wins[wi].model, idx)
+    app.extra.alive = bt_all_kept(app)
+    match to {
+        .Some(other) => {
+            if bt_build_tabs(mut app, other, [saved.clone()], mux, now_ns) == 0u64 { return .Err("the tab could not be made there") }
+            app.focused_win_id = other
+        },
+        .None => {
+            let tabs: Vec<BtSavedTab> = [saved.clone()]
+            app.extra.plans.push(BtSavedWindow { tabs })
+            if bt_open_window(mut app, mux, false, app.default_cols, app.default_rows, app.initial_cwd.clone(), "", true, now_ns) is .None { return .Err("no window opened") }
+        },
+    }
+    bt_detach_tab(mut app, win_id, idx, mux)
+    if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(again) {
+        if ly_is_empty(app.wins[again].model.ws) { bt_close_window_force(mut app, win_id, mux) }
+        else { bt_sync_window_layout(mut app, win_id, mux, now_ns, false) }
+    }
+    .Ok(())
+}
+
+/// Takes a pane to a window, or to a session, that may not be shown: its program
+/// stays in `keep` and is attached where it arrives.
+priv fn bt_send_pane(mut app: BtApp, wi: u64, pane: PaneId, to_window: bool, name: str, mux: view BtMux, now_ns: u64) -> Result<(), str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let pi: u64 = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane) ?? return .Err("there is no such pane")
+    let kept: str = app.wins[wi].model.panes[pi].kept.clone()
+    if kept.is_empty() { return .Err("without keep its program cannot move") }
+    let tab: BtSavedTab = BtSavedTab { nodes: [BtSavedNode { kept: kept.clone(), cwd: app.wins[wi].model.panes[pi].cwd.clone() }] }
+    let from: u64 = app.wins[wi].model.win_id
+    let goes: Option<u64> = .None
+    if to_window {
+        let id: u64 = std.num.parse_u64(name) ?? return .Err("there is no such window")
+        if bt_find_win_idx(app.wins.view_of(), id) is .None || id == from { return .Err("send it to another window") }
+        goes = .Some(id)
+    } else {
+        if app.extra.dir.is_empty() { return .Err("sessions are not kept here") }
+        if !bt_session_name_ok(name) { return .Err("a session name has 1 to 40 characters and no /") }
+        if app.wins[wi].model.session == name { return .Err("it is in that session") }
+        for i in 0u64..app.wins.len() {
+            if app.wins[i].model.session == name && !app.wins[i].model.is_quick { goes = .Some(app.wins[i].model.win_id) }
+        }
+    }
+    if goes is .Some(id) {
+        app.extra.alive = bt_all_kept(app)
+        if bt_build_tabs(mut app, id, [tab], mux, now_ns) == 0u64 { return .Err("it could not be shown there") }
+    } else {
+        let saved: BtSavedWindow = bt_read_session(app.extra.dir, name) ?? BtSavedWindow { session: name.clone() }
+        saved.tabs.push(tab)
+        bt_write_file(bt_session_path(app.extra.dir, name), std.json.encode(saved))
+    }
+    // The pane goes without its program being ended.
+    let now: u64 = bt_find_win_idx(app.wins.view_of(), from) ?? return .Ok(())
+    if bt_find_pane_idx(app.wins[now].model.panes.view_of(), pane) is .Some(p) { app.wins[now].model.panes[p].kept = "" }
+    bt_close_pane_force(mut app, from, pane, mux, now_ns)
+    .Ok(())
+}

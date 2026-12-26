@@ -1,0 +1,119 @@
+/// Linux and Windows host operations used by the MicroVM backend. On a Mac
+/// the C stubs report every Linux device as absent.
+namespace microvm
+
+priv extern service Host {
+    fn here() -> bool = "mv_linux_here"
+    fn probe(mut out: [u8]) -> u64 = "mv_host_probe"
+    fn ksm_set(on: i32) -> i32 = "mv_ksm_set"
+    fn ksm_run() -> i32 = "mv_ksm_run"
+    fn hugepage_reserve(mb: u64) -> i32 = "mv_hugepage_reserve"
+    fn hugepage_touch(bytes: u64) -> i32 = "mv_hugepage_touch"
+    fn pageout_file(path: [u8]) -> i32 = "mv_pageout_file"
+    fn cow_check(path: [u8]) -> i32 = "mv_cow_check"
+    fn uffd_fill(path: [u8]) -> i32 = "mv_uffd_fill"
+    fn tap_open(name: [u8]) -> i32 = "mv_tap_open"
+    fn tap_close(fd: i32) -> i32 = "mv_tap_close"
+    fn conntrack(mut out: [u8]) -> u64 = "mv_conntrack"
+    fn vfio_list(mut out: [u8]) -> u64 = "mv_vfio_list"
+    fn vfio_open() -> i32 = "mv_vfio_open"
+    fn kvm_probe() -> i32 = "mv_kvm_probe"
+    fn kvm_vm_smoke() -> i32 = "mv_kvm_vm_smoke"
+    fn jail(kept: [u8], uid: u32, gid: u32) -> i32 = "mv_linux_jail"
+    fn cgroup_limit(name: [u8], memory_max: u64) -> i32 = "mv_cgroup_limit"
+    fn whp_probe() -> i32 = "mv_whp_probe"
+    fn whp_describe(mut out: [u8]) -> u64 = "mv_whp_describe"
+}
+
+pub fn host_is_linux() -> bool needs { Host } { Host.here() }
+
+pub fn host_probe() -> str needs { Host } {
+    let buf = zeros(1024)
+    let n = Host.probe(mut buf)
+    std.text.from_utf8_lossy(buf[0..n])
+}
+
+pub fn host_has(flag: str) -> bool needs { Host } { std.text.contains(host_probe(), "\"$flag\":true") }
+
+/// Next TAP address in a CIDR pool such as `172.20.0.0/16`. Index 0 is .1.
+pub fn tap_pool_address(pool: str, index: u64) -> str fails { Refused } {
+    let cut = std.text.split_once(pool, "/") ?? fail Refused { why: "NET_POOL is ADDRESS/PREFIX" }
+    let parts = std.text.split(cut.before, ".")
+    if parts.len() != 4u64 { fail Refused { why: "NET_POOL is an IPv4 CIDR" } }
+    let prefix = std.num.parse_u64(cut.after) ?? fail Refused { why: "NET_POOL prefix is a number" }
+    if prefix > 30u64 { fail Refused { why: "NET_POOL prefix leaves no guest addresses" } }
+    let a = std.num.parse_u64(parts[0]) ?? fail Refused { why: "NET_POOL is an IPv4 CIDR" }
+    let b = std.num.parse_u64(parts[1]) ?? fail Refused { why: "NET_POOL is an IPv4 CIDR" }
+    let c = std.num.parse_u64(parts[2]) ?? fail Refused { why: "NET_POOL is an IPv4 CIDR" }
+    let d = std.num.parse_u64(parts[3]) ?? fail Refused { why: "NET_POOL is an IPv4 CIDR" }
+    let host = index + 1u64
+    let width = 32u64 - prefix
+    if host >= (1u64 << width) { fail Refused { why: "NET_POOL is exhausted" } }
+    let base = (a << 24u64) | (b << 16u64) | (c << 8u64) | d
+    let mask = if prefix == 0u64 { 0u64 } else { (0xffff_ffffu64 << width) & 0xffff_ffffu64 }
+    let addr = (base & mask) | host
+    "${(addr >> 24u64) & 255u64}.${(addr >> 16u64) & 255u64}.${(addr >> 8u64) & 255u64}.${addr & 255u64}"
+}
+
+pub fn conntrack_mentions(dump: str, ip: str) -> bool { !ip.is_empty() && std.text.contains(dump, ip) }
+
+priv const RAM_MAGIC: str = "MVRM"
+
+/// Portable RAM: magic, page size, page count, then the bytes.
+pub fn ram_pack(pages: [u8], page: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(std.bytes.of_str(RAM_MAGIC))
+    let size = if page == 0u64 { 4096u64 } else { page }
+    for i in 0..4u64 { out.push(((size >> (8u64 * i)) & 255u64).to_u8()) }
+    let count = if size == 0u64 { 0u64 } else { (pages.len() + size - 1u64) / size }
+    for i in 0..8u64 { out.push(((count >> (8u64 * i)) & 255u64).to_u8()) }
+    out.push_bytes(pages)
+    out
+}
+
+pub fn ram_unpack(blob: [u8]) -> Vec<u8> fails { Refused } {
+    if blob.len() < 16u64 || std.text.from_utf8_lossy(blob[0..4]) != RAM_MAGIC {
+        fail Refused { why: "that is not a portable RAM snapshot" }
+    }
+    let out: Vec<u8> = []
+    out.push_bytes(blob[16..blob.len()])
+    out
+}
+
+/// Dirty pages of a live transfer: index and 16-byte fingerprint of each page.
+pub fn dirty_pages(before: [u8], after: [u8], page: u64) -> Vec<u64> {
+    let size = if page == 0u64 { 4096u64 } else { page }
+    let out: Vec<u64> = []
+    let n = std.num.max(before.len(), after.len())
+    let pages = (n + size - 1u64) / size
+    for i in 0..pages {
+        let from = i * size
+        let to = std.num.min(from + size, n)
+        let same = from < before.len() && from < after.len() && to <= before.len() && to <= after.len() && before[from..to] == after[from..to]
+        if !same { out.push(i) }
+    }
+    out
+}
+
+/// Linux boot protocol header magic at offset 0x202.
+pub fn x86_boot_header() -> Vec<u8> {
+    let h = zeros(1024)
+    h[0x1fe] = 0x55u8
+    h[0x1ff] = 0xaau8
+    h[0x202] = 0x48u8
+    h[0x203] = 0x64u8
+    h[0x204] = 0x72u8
+    h[0x205] = 0x53u8
+    h
+}
+
+pub fn x86_boot_ok(header: [u8]) -> bool {
+    header.len() >= 0x206u64 && header[0x1fe] == 0x55u8 && header[0x1ff] == 0xaau8 && header[0x202] == 0x48u8 && header[0x203] == 0x64u8 && header[0x204] == 0x72u8 && header[0x205] == 0x53u8
+}
+
+/// virtio PCI vendor 0x1af4, device 0x1040 + kind, little endian config dword 0.
+pub fn pci_virtio_id(kind: u16) -> u32 { 0x1af4u32 | ((0x1040u32 + kind.to_u32()) << 16u32) }
+
+pub fn volume_raft_key(team: str, id: str, part: u64) -> str { "volume-data/$team/$id/$part" }
+
+pub fn windows_host_ready() -> bool needs { Host } { Host.whp_probe() == 0i32 }

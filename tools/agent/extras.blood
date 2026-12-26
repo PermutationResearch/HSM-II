@@ -1,0 +1,249 @@
+namespace agent
+
+/// The tools beyond the first ones, as JSON after a comma.
+priv const MORE_TOOLS: str = r#",{"name":"glob","description":"Find files by name, without those Git ignores, the last changed first, at most 200. `*.ts` fits in any folder; `src/**/*.rs`, `?` and `{a,b}` work too; a folder stands for its files; several with `;` between them. The answer is a tree: a line `# folder/` heads the files under it.","inputSchema":{"type":"object","required":["path"],"properties":{"path":{"type":"string","description":"The pattern, or a folder"},"kind":{"type":"string","enum":["file","folder"]},"newest":{"type":"boolean","description":"Changed last first; false to sort by name"},"limit":{"type":"integer"},"gitignore":{"type":"boolean","description":"false also lists files Git ignores"},"hidden":{"type":"boolean"}}}},{"name":"apply_patch","description":"Change several files at once with a patch: `*** Begin Patch`, then `*** Update File: PATH` (and `*** Move to: PATH`), `*** Add File: PATH` or `*** Delete File: PATH`, then hunks after `@@` with lines starting with a space, - or +, and `*** End Patch`. All of it is done, or nothing.","inputSchema":{"type":"object","required":["patch"],"properties":{"patch":{"type":"string"}}}},{"name":"conflicts","description":"Merge conflicts left by Git. Without `take`, lists them with numbers. With it, settles number `at` (or all, without `at`) with `ours`, `theirs`, `both`, or with `text`.","inputSchema":{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"at":{"type":"integer"},"take":{"type":"string","enum":["ours","theirs","both","text"]},"text":{"type":"string"}}}},{"name":"job","description":"Commands started with bash and `background`, also those that other chats left running in this project: list them, see output (from a position on), send text or a signal, wait for the end, stop, kill or restart one, or change how long it stays (`mode`).","inputSchema":{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["list","output","send","signal","wait","stop","kill","restart","mode"]},"name":{"type":"string"},"text":{"type":"string"},"seconds":{"type":"integer"},"from":{"type":"integer"},"signal":{"type":"string"},"mode":{"type":"string","enum":["session","detached","persist"]}}}},{"name":"eval","description":"Run a cell of Python or JavaScript in a process that stays: variables and imports are still there in the next cell. The value of the last line is shown. In a cell: `tool.NAME(args)` calls another tool (await it), `read`, `write`, `env`, `agent(prompt)`, `completion(prompt, system, schema)` (one answer of a model), `judge(state, questions)`, `judge_batch(states, questions)` for many states (`judgeBatch` in JavaScript; `await b.drain()`), `log`. A cell that is only `%load FILE`, `%pip install X` (py), `%bun add X` or `%environment project|managed` (js) does that.","inputSchema":{"type":"object","required":["language","code"],"properties":{"language":{"type":"string","enum":["py","js"]},"code":{"type":"string"},"title":{"type":"string"},"timeout":{"type":"number","description":"Seconds; 30 unless said, 0 for none"},"reset":{"type":"boolean"}}}},{"name":"todo","description":"Your list of steps, which the person sees, for work of three steps or more. `init` makes it, in phases; `start`, `done`, `drop` and `rm` aim at one `task`, else at a `phase`, else at all; `append` adds; `view` shows. One task is in progress at a time.","inputSchema":{"type":"object","required":["op"],"properties":{"op":{"type":"string","enum":["init","start","done","drop","rm","append","view"]},"list":{"type":"array","items":{"type":"object","required":["phase","items"],"properties":{"phase":{"type":"string"},"items":{"type":"array","items":{"type":"string"}}}}},"task":{"type":"string","description":"The exact words of a task"},"phase":{"type":"string"},"items":{"type":"array","items":{"type":"string"}}}}},{"name":"wait","description":"Wait until a background job or a helper ends, or a message comes. Only when there is nothing else to do.","inputSchema":{"type":"object","properties":{}}},{"name":"context_notes","description":"A notebook that stays when the beginning of a long talk is summed up: what you must not forget. With `text` it is replaced by that; without, it is read.","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}},{"name":"skill","description":"Read the instructions of a skill by its name, or another file in its folder.","inputSchema":{"type":"object","required":["name"],"properties":{"name":{"type":"string"},"file":{"type":"string"}}}}"#
+
+priv const ASK_TOOL: str = r#",{"name":"ask","description":"Ask the person, when only they can decide and the answer changes what you do. One question with `choices`, or with `html` one <form> for several: radio (one of), checkbox (several when they share a name), select, text, number, range, date and textarea inputs, hidden ones, `checked`/`selected`/`value` as defaults, `required`, `min`, `max`, `minlength`, `maxlength`, `pattern`; <p>, lists, <pre> and tables before a control explain it; <booldeck> with <card name> elements asks quick yes/no questions. The answer is JSON by the controls' names. Do not add an \"Other\" option; one is offered. They wait for you, so ask early and seldom.","inputSchema":{"type":"object","properties":{"question":{"type":"string"},"choices":{"type":"array","items":{"type":"string"},"maxItems":9},"html":{"type":"string","description":"One HTML form"}}}}"#
+
+
+pub fn Shop.more_offers(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
+    let out = "$MORE_TOOLS$LANG_TOOL$DEBUG_TOOL$TOOL_AST_GREP$TOOL_AST_EDIT${s.memory_offers()}$SPEAK_TOOL${own_offers(s.root)}${ssh_offer()}${s.hands_offers()}${s.lent_offers()}"
+    if by_lines(s.root) { out.push(LINES_TOOL) }
+    out.push("${s.tool_learn_offer()}${s.window_offer()}")
+    // `learn` of `autolearn` keeps skills too.
+    if (settings(s.root, "") ?? return out).yes("chat", "manage_skills") || !s.tool_learn_offer().is_empty() { out.push(SKILL_TOOL) }
+    if s.answering { out.push(ASK_TOOL) }
+    if s.web { out.push("${s.tool_web_offer()}$TOOL_GITHUB$TOOL_GITLAB$PICTURE_TOOL") }
+    out.push(start_issue_offer(s.root))
+    out
+}
+
+/// The tools beyond the first ones; none if there is no such tool.
+pub fn Shop.more(s: Shop, name: str, input: str) -> Option<str> needs { Machine } fails { Failed } {
+    .Some(match name {
+        "report_issue" => s.start_report(input)?,
+        "glob" => s.glob(input)?,
+        "apply_patch" => s.apply_patch(input)?,
+        "conflicts" => s.conflicts(input)?,
+        "job" => s.job(input)?,
+        "todo" => s.tool_todo(input)?,
+        "wait" => s.tool_wait()?,
+        "learn" => s.tool_learn(input)?,
+        "ast_grep" => s.tool_ast_grep(input)?,
+        "ast_edit" => s.tool_ast_edit(input)?,
+        "resolve" => s.tool_ast_resolve(true)?,
+        "reject" => s.tool_ast_resolve(false)?,
+        "make_speech" => s.make_speech(input)?,
+        "make_picture" if s.web => s.make_picture(input)?,
+        "github" | "gitlab" if s.web => s.tool_forge(name, input)?,
+        "find" => s.find(input)?,
+        "edit_lines" => s.edit_lines(input)?,
+        "ssh" => s.ssh(input)?,
+        "manage_skill" => s.manage_skill(input)?,
+        "context_notes" => s.tool_notebook(input)?,
+        "new_context" => s.new_context()?,
+        "skill" => { let a = given<SkillCall>(name, input)?; knows_of(s.root).skill_text(a.name, a.file)? },
+        "ask" if s.answering => s.ask_person(input)?,
+        "react" => { if !s.reacts() { return .None }; "shown" },
+        "web_search" if s.web => s.web_search(input)?,
+        _ => s.hands_tool(name, input)? ?? s.own_tool(name, input)? ?? s.memory_tool(name, input)? ?? s.lent_tool(name, input)? ?? return .None,
+    })
+}
+
+@derive(std.Json)
+priv struct SkillCall { name: str, file: str = "" }
+
+@derive(std.Json)
+pub struct Step { pub text: str, pub state: str = "open", pub phase: str = "Tasks" }
+@derive(std.Json)
+pub struct Steps { pub items: Vec<Step> = [] }
+
+pub fn Shop.steps(s: Shop) -> Steps needs { std.sys.Fs } {
+    std.json.decode<Steps>(std.sys.Fs.read_text(std.path.join(s.desk(), "todo.json")) ?? "{}") ?? Steps {}
+}
+
+/// The list as the person sees it.
+pub fn Steps.shown(t: Steps) -> str {
+    let out: str = ""
+    let several = false
+    for x in t.items { if x.phase != t.items[0].phase { several = true } }
+    let phase: str = ""
+    for x in t.items {
+        if several && x.phase != phase { phase = x.phase.clone(); out.push(" ${plain(one_line(phase, 200))}\n") }
+        let mark = match x.state { "done" => "$GREEN✓$OFF", "doing" => "$BLUE▸$OFF", "dropped" => "$DIM-$OFF", _ => "$DIM○$OFF" }
+        out.push("  $mark ${if x.state == "done" || x.state == "dropped" { "$DIM${plain(one_line(x.text, 200))}$OFF" } else { plain(one_line(x.text, 200)) }}\n")
+    }
+    out
+}
+
+pub fn Shop.keep_file(s: Shop, name: str, text: str) needs { std.sys.Fs } fails { Failed } {
+    let path = std.path.join(s.desk(), name)
+    try { std.sys.Fs.write_atomic(path, text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
+}
+
+/// Where `old` stands when only the spaces at the ends of lines or the depth
+/// of the text differ. Gives the place, and how much deeper it is there.
+pub fn loose_place(text: str, old: str) -> Option<(u64, u64, str)> {
+    let have = std.text.split(text, "\n")
+    let want = std.text.split(std.text.trim_matches(old, "\n"), "\n")
+    let found: Option<(u64, u64, str)> = .None
+    let at: u64 = 0
+    for i in 0..have.len() {
+        let len: u64 = 0
+        let same = i + want.len() <= have.len()
+        let more: Option<str> = .None
+        for k in 0..want.len() {
+            if !same { break }
+            let h = have[i + k].clone()
+            let w = want[k].clone()
+            len += h.len() + 1
+            if std.text.trim(h) != std.text.trim(w) { same = false; break }
+            if std.text.trim(h).is_empty() { continue }
+            let deeper = h.len() - std.text.trim_start(h).len()
+            let less = w.len() - std.text.trim_start(w).len()
+            if deeper < less { same = false; break }
+            let extra = h[0..deeper - less].clone()
+            // The same everywhere, or it is another piece of code.
+            if more is .Some(m) && m != extra { same = false; break }
+            more = .Some(extra)
+        }
+        if same && more is .Some(m) {
+            if found is .Some(_) { return .None }
+            found = .Some((at, at + len - 1, m.clone()))
+        }
+        at += have[i].len() + 1
+    }
+    found
+}
+
+pub fn deepened(text: str, more: str) -> str {
+    let out: Vec<str> = []
+    for l in std.text.split(std.text.trim_matches(text, "\n"), "\n") { out.push(if std.text.trim(l).is_empty() { l.clone() } else { "$more$l" }) }
+    std.text.join(out, "\n")
+}
+
+@derive(std.Json)
+priv struct Patch { patch: str }
+
+/// One file of a patch: what it is to be, or none to delete it.
+priv struct Change { path: str, text: Option<str> }
+
+/// The last thing the patch so far does to a file, if anything.
+priv fn last_change(changes: [Change], path: str) -> Option<Option<str>> {
+    let out: Option<Option<str>> = .None
+    for c in changes { if c.path == path { out = .Some(c.text.clone()) } }
+    out
+}
+
+/// The text a section starts from: an earlier section's, or the file's.
+priv fn Shop.patched(s: Shop, changes: [Change], path: str) -> str needs { Machine } fails { Failed } {
+    match last_change(changes, path) {
+        .Some(.Some(text)) => text.clone(),
+        .Some(.None) => fail Failed { why: "$path is removed or moved by an earlier part of the patch" },
+        .None => s.editable(path)?,
+    }
+}
+
+priv fn Shop.taken(s: Shop, changes: [Change], path: str) -> bool needs { Machine } fails { Failed } {
+    match last_change(changes, path) {
+        .Some(text) => text is .Some(_),
+        .None => s.run(["/bin/test", "-e", s.local_path(path)], 10)?.code == 0,
+    }
+}
+
+pub fn Shop.apply_patch(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    let lines = std.text.lines(given<Patch>("apply_patch", input)?.patch)
+    let changes: Vec<Change> = []
+    let k: u64 = 0
+    while k < lines.len() && !lines[k].starts_with("*** Begin Patch") { k += 1 }
+    if k == lines.len() { fail Failed { why: "the patch does not begin with *** Begin Patch" } }
+    k += 1
+    while k < lines.len() && !lines[k].starts_with("*** End Patch") {
+        let l = lines[k].clone()
+        k += 1
+        if l.starts_with("*** Delete File: ") {
+            let path = std.text.trim(l[17..l.len()])
+            let _ = s.patched(changes, path)?
+            changes.push(Change { path, text: .None })
+            continue
+        }
+        if l.starts_with("*** Add File: ") {
+            let path = std.text.trim(l[14..l.len()])
+            if s.taken(changes, path)? { fail Failed { why: "$path is there already; use *** Update File" } }
+            let text: str = ""
+            while k < lines.len() && lines[k].starts_with("+") { text.push("${lines[k][1..lines[k].len()]}\n"); k += 1 }
+            changes.push(Change { path, text: .Some(text) })
+            continue
+        }
+        if !l.starts_with("*** Update File: ") { if std.text.trim(l).is_empty() { continue }; fail Failed { why: "this line of the patch is not understood: ${clip(l, 200)}" } }
+        let path = std.text.trim(l[17..l.len()])
+        let text = s.patched(changes, path)?
+        let to = path.clone()
+        if k < lines.len() && lines[k].starts_with("*** Move to: ") { to = std.text.trim(lines[k][13..lines[k].len()]); k += 1 }
+        if to != path && s.taken(changes, to)? { fail Failed { why: "$to is there already; a move does not write over it" } }
+        if to == path && (k == lines.len() || lines[k].starts_with("*** ")) { fail Failed { why: "*** Update File: $path changes nothing" } }
+        while k < lines.len() && !lines[k].starts_with("*** ") {
+            if lines[k].starts_with("@@") { k += 1; continue }
+            let old: Vec<str> = []
+            let new: Vec<str> = []
+            while k < lines.len() && !lines[k].starts_with("@@") && !lines[k].starts_with("*** ") {
+                let h = lines[k].clone()
+                k += 1
+                let rest = if h.is_empty() { "" } else { h[1..h.len()].clone() }
+                if h.is_empty() || h.starts_with(" ") { old.push(rest.clone()); new.push(rest) } else if h.starts_with("-") { old.push(rest) } else if h.starts_with("+") { new.push(rest) } else { fail Failed { why: "a line of a hunk starts with a space, - or +, not: ${clip(h, 200)}" } }
+            }
+            if old.is_empty() { text.push("${std.text.join(new, "\n")}\n"); continue }
+            text = s.replaced(text, std.text.join(old, "\n"), std.text.join(new, "\n"), false, path)?.0
+        }
+        if to != path { changes.push(Change { path, text: .None }) }
+        changes.push(Change { path: to, text: .Some(text) })
+    }
+    if changes.is_empty() { fail Failed { why: "the patch changes nothing" } }
+    // Only now, when all of it is known to fit.
+    let out: str = ""
+    for c in changes {
+        match c.text {
+            .Some(t) => { s.put(c.path, t)?; out.push("wrote ${c.path}${s.faults(c.path)}\n") },
+            .None => { let _ = s.told(["/bin/rm", "--", s.local_path(c.path)])?; out.push("removed ${c.path}\n") },
+        }
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct Settle { path: str, at: u64 = 0, take: str = "", text: str = "" }
+
+pub fn Shop.conflicts(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    let a = given<Settle>("conflicts", input)?
+    let out: str = ""
+    let n: u64 = 0
+    let left: u64 = 0
+    let ours: str = ""
+    let theirs: str = ""
+    let where: u64 = 0
+    let shown: str = ""
+    let whole: str = ""
+    let number: u64 = 0
+    for l in std.text.lines(s.text_of(a.path)?) {
+        number += 1
+        if where == 0 && l.starts_with("<<<<<<< ") { where = 1; n += 1; ours = ""; theirs = ""; whole = "$l\n"; shown.push("## $n, line $number\n"); continue }
+        if where == 0 { out.push("$l\n"); continue }
+        whole.push("$l\n")
+        if where < 3 && l.starts_with("||||||| ") { where = 2; continue }
+        if where < 3 && l == "=======" { where = 3; continue }
+        if where == 3 && l.starts_with(">>>>>>> ") {
+            where = 0
+            shown.push("ours:\n${ours}theirs:\n$theirs\n")
+            if a.take.is_empty() || a.at != 0 && a.at != n { out.push(whole); left += 1; continue }
+            out.push(match a.take { "ours" => ours.clone(), "theirs" => theirs.clone(), "both" => "$ours$theirs", _ => if a.text.is_empty() || a.text.ends_with("\n") { a.text.clone() } else { "${a.text}\n" } })
+            continue
+        }
+        if where == 1 { ours.push("$l\n") } else if where == 3 { theirs.push("$l\n") }
+    }
+    if where != 0 { fail Failed { why: "the last conflict in ${a.path} has no end; mend it with edit" } }
+    if n == 0 { return "no conflicts in ${a.path}" }
+    if a.take.is_empty() { return shown }
+    if !one_of(["ours", "theirs", "both", "text"], a.take) || a.at > n { fail Failed { why: "take is ours, theirs, both or text, and at is 1 to $n" } }
+    s.put(a.path, out)?
+    "$left left in ${a.path}${if left == 0 { s.faults(a.path) } else { "" }}"
+}

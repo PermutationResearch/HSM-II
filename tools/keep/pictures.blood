@@ -1,0 +1,170 @@
+/// Convert inline iTerm2 pictures to Kitty. Blood VT owns the image and placement
+/// data for both protocols, across primary and alternate screens.
+namespace keep
+
+priv const ITERM: str = "\u{1b}]1337;File="
+priv const KITTY: str = "\u{1b}_G"
+/// The longest unterminated sequence to buffer.
+priv const MOST_HELD: u64 = 25_165_824u64
+priv const CHUNK: u64 = 4096u64
+/// Numbers for iTerm2's pictures, away from the small ones programs choose.
+priv const FIRST_ID: u64 = 1_900_000_000u64
+
+priv struct Pictures {
+    /// The start of a sequence whose end has not come yet.
+    held: Vec<u8> = [],
+    made: u64 = 0u64,
+}
+
+priv fn starts_at(data: [u8], at: u64, mark: str) -> bool {
+    at + mark.len() <= data.len && std.bytes.eq(data[at..at + mark.len()], std.bytes.of_str(mark))
+}
+
+/// Whether what is left of `data` could still grow into `mark`.
+priv fn may_be(data: [u8], at: u64, mark: str) -> bool {
+    let left: u64 = data.len - at
+    left < mark.len() && std.bytes.eq(data[at..data.len], std.bytes.of_str(mark)[0..left])
+}
+
+/// Where the sequence that starts at `at` ends: its terminator and what follows.
+priv fn ending(data: [u8], at: u64, bell: bool) -> Option<(u64, u64)> {
+    for k in at..data.len {
+        if bell && data[k] == 7u8 { return .Some((k, k + 1u64)) }
+        if data[k] == 27u8 && k > at && k + 1u64 < data.len && data[k + 1u64] == 92u8 { return .Some((k, k + 2u64)) }
+    }
+    .None
+}
+
+/// The output as the terminal is to get it.
+priv fn drawn(mut p: Pictures, data: [u8]) -> Vec<u8> {
+    let all: Vec<u8> = std.mem.replace(mut p.held, Vec.new<u8>())
+    all.push_bytes(data)
+    let out: Vec<u8> = Vec.new<u8>()
+    let from: u64 = 0u64
+    let i: u64 = 0u64
+    while i < all.len() {
+        if all[i] != 27u8 { i += 1u64; continue }
+        let iterm: bool = starts_at(all.view_of(), i, ITERM)
+        let kitty: bool = starts_at(all.view_of(), i, KITTY)
+        if !iterm && !kitty {
+            if may_be(all.view_of(), i, ITERM) || may_be(all.view_of(), i, KITTY) { break }
+            i += 1u64
+            continue
+        }
+        let .Some((end, after)) = ending(all.view_of(), i + 2u64, iterm) else {
+            if all.len() - i < MOST_HELD { break }
+            i += 2u64
+            continue
+        }
+        if iterm {
+            out.push_bytes(all[from..i])
+            let made: Vec<u8> = from_iterm(mut p, all[i + ITERM.len()..end])
+            out.push_bytes(made.view_of())
+            from = after
+        }
+        i = after
+    }
+    out.push_bytes(all[from..i])
+    p.held.push_bytes(all[i..all.len()])
+    out
+}
+
+/// `File=name=…;inline=1;width=N:BASE64` as kitty's sequences; nothing for what
+/// is not to be shown or cannot be read.
+priv fn from_iterm(mut p: Pictures, body: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new<u8>()
+    let .Some(colon) = std.bytes.find_byte_opt(body, 58u8) else { return out }
+    let shown: bool = false
+    let cols: u64 = 0u64
+    let rows: u64 = 0u64
+    for word in std.text.split(std.text.from_utf8_lossy(body[0..colon]), ";") {
+        let pair = std.text.splitn(word, "=", 2u64)
+        if pair.len() < 2u64 { continue }
+        match pair[0u64] {
+            "inline" => shown = pair[1u64] == "1",
+            // Only whole cells; pixels and percentages keep the picture's own size.
+            "width" => cols = std.num.parse_u64(pair[1u64]) ?? 0u64,
+            "height" => rows = std.num.parse_u64(pair[1u64]) ?? 0u64,
+            _ => {},
+        }
+    }
+    if !shown { return out }
+    let data: Vec<u8> = std.enc.base64_decode_vec(body[colon + 1u64..body.len], .Standard) ?? return out
+    let what: str = "f=100"
+    let load: str = std.text.from_utf8_lossy(body[colon + 1u64..body.len])
+    if !std.enc.hex_str(data[0..std.num.min(data.len(), 4u64)]).starts_with("89504e47") {
+        // Kitty takes PNG or plain pixels, so the others are decoded.
+        let got = try image.decode(data.view_of(), image.Caps.default())
+        let .Ok(pic) = got else { return out }
+        what = "f=32,s=${pic.w},v=${pic.h}"
+        load = std.enc.base64_str(pic.pixels.view_of(), .Standard)
+    }
+    p.made += 1u64
+    let size: str = "${if cols > 0u64 { ",c=$cols" } else { "" }}${if rows > 0u64 { ",r=$rows" } else { "" }}"
+    let at: u64 = 0u64
+    while at < load.len() {
+        let to: u64 = std.num.min(at + CHUNK, load.len())
+        let first: str = if at == 0u64 { "a=T,$what,i=${FIRST_ID + p.made},q=2$size," } else { "q=2," }
+        let part: str = "\u{1b}_G${first}m=${if to < load.len() { 1u64 } else { 0u64 }};${load[at..to]}\u{1b}\\"
+        out.push_bytes(std.bytes.of_str(part))
+        at = to
+    }
+    out
+}
+
+/// Replay the image Blood retained. Its assigned ID also covers anonymous,
+/// compressed and multipart uploads, even after their original chunks are gone.
+priv fn transmit(mut out: str, img: vt.KittyImage) {
+    let (what, data) = match img.root {
+        .Rgb(b) => ("f=24,s=${img.width},v=${img.height}", std.enc.base64_str(b.view_of(), .Standard)),
+        .Rgba(b) => ("f=32,s=${img.width},v=${img.height}", std.enc.base64_str(b.view_of(), .Standard)),
+        .Png { bytes, .. } => ("f=100", std.enc.base64_str(bytes.view_of(), .Standard)),
+    }
+    let at: u64 = 0u64
+    while at < data.len() {
+        let to = std.num.min(at + CHUNK, data.len())
+        let control = if at == 0u64 { "a=t,$what,i=${img.id}" } else { "q=2" }
+        let more = if data.len() <= CHUNK { "" } else if to < data.len() { ",m=1" } else { ",m=0" }
+        out.push("\u{1b}_G$control$more;${data[at..to]}\u{1b}\\")
+        at = to
+    }
+}
+
+/// Emit a payload only once, even when it has several placements on both screens.
+priv fn redrawn(screen: vt.Terminal, mut sent: Vec<u32>) -> str {
+    let out: str = ""
+    // Placement creation order puts parents before relative children, even
+    // when a child has a lower z-index. The receiver sorts them for painting.
+    for at in screen.sink.kitty.placements {
+        if at.alt_screen != (screen.modes.screen is .Alternate) { continue }
+        let position = ""
+        let control = "a=p,i=${at.image_id},p=${at.placement_id}"
+        match at.anchor {
+            .Absolute { row_id, col, .. } => {
+                let row: Option<u64> = .None
+                for r in 0u64..screen.size().rows { if screen.row_id(r) == row_id { row = .Some(r); break } }
+                let .Some(r) = row else { continue }
+                position = "\u{1b}[${r + 1u64};${col + 1u32}H"
+            },
+            .Virtual => control.push(",U=1"),
+            .Relative { parent_image_id, parent_placement_id, offset_col, offset_row } =>
+                control.push(",P=$parent_image_id,Q=$parent_placement_id,H=$offset_col,V=$offset_row"),
+        }
+        if !sent.contains(at.image_id) {
+            let .Some(index) = screen.sink.kitty.get_image(at.image_id) else { continue }
+            transmit(mut out, screen.sink.kitty.images[index])
+            sent.push(at.image_id)
+        }
+        if at.req_cols > 0u32 { control.push(",c=${at.req_cols}") }
+        if at.req_rows > 0u32 { control.push(",r=${at.req_rows}") }
+        if at.src_x > 0u32 { control.push(",x=${at.src_x}") }
+        if at.src_y > 0u32 { control.push(",y=${at.src_y}") }
+        if at.src_w > 0u32 { control.push(",w=${at.src_w}") }
+        if at.src_h > 0u32 { control.push(",h=${at.src_h}") }
+        if at.cell_x_off > 0u32 { control.push(",X=${at.cell_x_off}") }
+        if at.cell_y_off > 0u32 { control.push(",Y=${at.cell_y_off}") }
+        if at.z_index != 0i32 { control.push(",z=${at.z_index}") }
+        out.push("\u{1b}7$position\u{1b}_G$control,C=1,q=2\u{1b}\\\u{1b}8")
+    }
+    out
+}

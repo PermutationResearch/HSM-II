@@ -1,0 +1,554 @@
+namespace agent
+
+// `tui.screen: fullscreen`: the chat on the terminal's other screen, with the
+// prompt at the bottom. What is said is also written down, and above the prompt
+// we show a window on it that the keys and the wheel move, that the mouse marks
+// and copies, and that can be searched.
+
+/// Marks in the written talk: what is shown only while cards are closed, only
+/// while they are open, and only while thoughts are shown.
+pub const SHUT: str = "\u{1e}"
+pub const OPEN: str = "\u{1f}"
+pub const MUSE: str = "\u{1c}"
+pub const MARK_END: str = "\u{1d}"
+
+priv const HIGH_ON: str = "\u{1b}[7m"
+priv const HIGH_OFF: str = "\u{1b}[27m"
+
+pub struct Full {
+    /// `symbolPreset: ascii`.
+    pub ascii: bool = false
+    pub on: bool = false
+    /// Where the talk is written down.
+    pub log: str = ""
+    /// Rows a step of the wheel moves; 0 goes by how fast the steps come.
+    pub wheel: u64 = 3
+    rolled: i64 = 0
+    /// The columns of the screen, and whether the bar is held by the mouse.
+    cols: u64 = 0
+    bar_held: bool = false
+    pub bar: bool = true
+    pub copies: bool = true
+    pub mouse: bool = true
+    pub prints: bool = true
+    /// Rows from the end; 0 follows what is new.
+    pub up: u64 = 0
+    pub cards: bool = false
+    pub thoughts: bool = false
+    /// The latest `/btw` answer stands as one line.
+    pub folded: bool = false
+    pub searching: bool = false
+    pub sought: str = ""
+    /// The row the search stands on.
+    pub found: u64 = 0
+    /// Where the window was when the search began.
+    pub back: u64 = 0
+    /// The ends of what is marked, each as a row of the talk and a column.
+    pub from_row: u64 = 0
+    pub from_col: u64 = 0
+    pub to_row: u64 = 0
+    pub to_col: u64 = 0
+    pub marking: bool = false
+    pub marked: bool = false
+    /// Presses at one place in quick succession: two take the word, three the row.
+    pub clicks: u64 = 0
+    pub clicked: i64 = 0
+    pub press_row: u64 = 0
+    pub press_col: u64 = 0
+    /// The rows of the talk as they were laid out last, and the first shown.
+    pub rows: Vec<str> = []
+    pub top: u64 = 0
+    pub high: u64 = 0
+    /// Something for the terminal that is not part of a frame.
+    pub send: str = ""
+    /// Links on the screen have letters to choose them by.
+    pub hinting: bool = false
+    pub hints: Vec<str> = []
+    /// The address the person chose, or `all` for the list of them.
+    pub chosen: str = ""
+    /// The rows of the prompt, as last drawn.
+    below: Vec<str> = []
+    /// The bytes of a key, and the action of omp it stands for.
+    pub keys: Vec<(str, str)> = []
+}
+
+/// The actions of the window, with the chords they have without a word from
+/// the person.
+pub const FULL_KEYS: [(str, str); 22] = [
+    ("app.transcript.pageUp", "pageup"), ("app.transcript.pageDown", "pagedown"),
+    ("app.transcript.top", "ctrl+home"), ("app.transcript.bottom", "ctrl+end"),
+    ("app.transcript.lineUp", "ctrl+up ctrl+shift+up"), ("app.transcript.lineDown", "ctrl+down ctrl+shift+down"),
+    ("app.transcript.halfPageUp", ""), ("app.transcript.halfPageDown", ""),
+    ("app.transcript.previousPrompt", "alt+pageup"), ("app.transcript.nextPrompt", "alt+pagedown"),
+    ("app.transcript.search", "alt+/"), ("app.transcript.selectLeft", ""),
+    ("app.transcript.selectRight", ""), ("app.transcript.selectUp", ""),
+    ("app.transcript.selectDown", ""), ("app.transcript.selectLineStart", ""),
+    ("app.transcript.selectLineEnd", ""), ("app.transcript.clearSelection", ""),
+    ("app.transcript.copySelection", "alt+c"), ("app.links.hint", "alt+o"),
+    ("app.tools.expand", "ctrl+o"), ("app.btw.fold", "alt+s"),
+]
+
+/// Those keys as they are without a `keybindings.yml`; Ctrl-T folds thoughts.
+priv fn full_keys() -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [("\u{14}", "app.thinking.toggle")]
+    for a in FULL_KEYS { for chord in std.text.split(a.1, " ") { if !chord.is_empty() { for b in chord_bytes(chord) { out.push((b.clone(), a.0.clone())) } } } }
+    out
+}
+
+/// A switch of `tui` that is on unless turned off.
+priv fn tui_yes(s: Settings, key: str) -> bool { if s.value("tui", key) is .Some(v) { v.as_bool() ?? true } else { true } }
+
+pub fn full_of(s: Settings, desk: str) -> Full fails { Failed } {
+    let screen = s.word("", "tui", "screen", "inline")
+    if screen != "inline" && screen != "fullscreen" { fail Failed { why: "tui.screen is inline or fullscreen" } }
+    Full { on: screen == "fullscreen", log: std.path.join(desk, "transcript"), wheel: s.number(-1.0, "tui", "wheelLines", 3.0).to_u64(), bar: tui_yes(s, "scrollbar"), copies: tui_yes(s, "copyOnSelect"), mouse: tui_yes(s, "fullscreenMouse"), prints: tui_yes(s, "exitTranscript"), ascii: s.word("", "chat", "symbolPreset", "unicode") == "ascii", keys: full_keys() }
+}
+
+/// Takes the other screen; again after anything that gave it back.
+pub fn Full.enter(f: Full) -> str {
+    if !f.on { return "" }
+    "\u{1b}[?1049h${if f.mouse { "\u{1b}[?1002h\u{1b}[?1006h" } else { "" }}"
+}
+
+/// Gives the screen back, with the talk written below what was there.
+pub fn Full.leave(f: Full) -> str needs { std.sys.Fs } {
+    if !f.on { return "" }
+    let out: str = "\u{1b}[?1002l\u{1b}[?1006l\u{1b}[?25h\u{1b}[?1049l"
+    if f.prints { for row in f.laid(100_000) { out.push("${row}\u{1b}[0m\r\n") } }
+    out
+}
+
+pub fn Full.note_down(f: Full, text: str) needs { std.sys.Fs } {
+    if !f.on { return }
+    let _ = try {
+        let fd = std.sys.Fs.open(f.log, .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, text)?
+    } catch { std.sys.IoError { .. } => {} }
+}
+
+/// The written talk as rows no wider than `cols`.
+pub fn Full.laid(f: Full, cols: u64) -> Vec<str> needs { std.sys.Fs } {
+    let all = file_text(f.log) ?? ""
+    let shown = shown_of(all, f.cards, f.thoughts, f.folded)
+    let out: Vec<str> = []
+    for raw in std.text.split(shown, "\n") {
+        wrapped(std.text.trim_matches(raw, "\r"), std.num.max(cols, 8), mut out)
+    }
+    while out.len() > 0 && bare(out[out.len() - 1]).is_empty() { let _ = try out.pop() }
+    out
+}
+
+priv fn shown_of(all: str, cards: bool, thoughts: bool, folded: bool) -> str {
+    let out: str = ""
+    let keep = true
+    let from: u64 = 0
+    // Folding is of the latest `/btw` alone.
+    let last = all.len()
+    for k in 0..all.len() { if all.byte(k) == 25 { last = k } }
+    for k in 0..all.len() {
+        let b = all.byte(k)
+        if b != 25 && b != 26 && (b < 28 || b > 31) { continue }
+        if keep { out.push(all[from..k]) }
+        keep = if b == 30 { !cards } else if b == 31 { cards } else if b == 28 { thoughts } else if b == 25 { folded && k == last } else if b == 26 { !(folded && k > last) } else { true }
+        from = k + 1
+    }
+    if keep { out.push(all[from..all.len()]) }
+    out
+}
+
+/// Where the escape sequence that starts at `k` ends.
+pub fn escape_end(text: str, k: u64) -> u64 {
+    if k + 1 >= text.len() { return text.len() }
+    let kind = text.byte(k + 1)
+    let j = k + 2
+    if kind == 91 {
+        while j < text.len() && (text.byte(j) < 64 || text.byte(j) > 126) { j += 1 }
+        return std.num.min(j + 1, text.len())
+    }
+    if kind == 93 || kind == 95 {
+        while j < text.len() {
+            if text.byte(j) == 7 { return j + 1 }
+            if text.byte(j) == 27 && j + 1 < text.len() && text.byte(j + 1) == 92 { return j + 2 }
+            j += 1
+        }
+        return text.len()
+    }
+    j
+}
+
+pub fn char_end(text: str, k: u64) -> u64 {
+    let j = k + 1
+    while j < text.len() && !std.text.is_char_boundary(text, j) { j += 1 }
+    j
+}
+
+/// Breaks a line with colours into rows, each with the colour it starts in.
+priv fn wrapped(line: str, cols: u64, mut out: Vec<str>) {
+    let row: str = ""
+    let colour: str = ""
+    let used: u64 = 0
+    let k: u64 = 0
+    while k < line.len() {
+        if line.byte(k) == 27 {
+            let j = escape_end(line, k)
+            let seq = line[k..j].clone()
+            if seq.ends_with("m") { if seq == "\u{1b}[0m" || seq == "\u{1b}[m" { colour = "" } else { colour.push(seq) } }
+            row.push(seq)
+            k = j
+            continue
+        }
+        let j = char_end(line, k)
+        let wide = std.text.str_width(line[k..j])
+        if used + wide > cols { out.push("$row\u{1b}[0m"); row = colour.clone(); used = 0 }
+        row.push(line[k..j])
+        used += wide
+        k = j
+    }
+    out.push("$row\u{1b}[0m")
+}
+
+/// The part of a row between two columns, without its colours.
+priv fn row_cut(row: str, from: u64, to: u64) -> str {
+    let text = bare(row)
+    let out: str = ""
+    let at: u64 = 0
+    let k: u64 = 0
+    while k < text.len() {
+        let j = char_end(text, k)
+        if at >= from && at < to { out.push(text[k..j]) }
+        at += std.text.str_width(text[k..j])
+        k = j
+    }
+    out
+}
+
+/// The ends of the mark, the earlier one first.
+priv fn Full.ends(f: Full) -> (u64, u64, u64, u64) {
+    if f.from_row < f.to_row || f.from_row == f.to_row && f.from_col <= f.to_col { (f.from_row, f.from_col, f.to_row, f.to_col + 1) } else { (f.to_row, f.to_col, f.from_row, f.from_col + 1) }
+}
+
+priv fn Full.marked_text(f: Full) -> str {
+    if !f.marked { return "" }
+    let e = f.ends()
+    let out: Vec<str> = []
+    for r in e.0..std.num.min(e.2 + 1, f.rows.len()) {
+        out.push(std.text.trim_end(row_cut(f.rows[r], if r == e.0 { e.1 } else { 0 }, if r == e.2 { e.3 } else { 100_000 })))
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn Full.yank(mut f: Full) -> str {
+    let text = f.marked_text()
+    if text.is_empty() { return "" }
+    f.send.push("\u{1b}]52;c;${std.enc.base64_str(text, .Standard)}\u{7}")
+    "copied ${text.len()} characters"
+}
+
+/// One row of the window, with what is marked or sought made to stand out.
+priv fn Full.painted(f: Full, r: u64) -> str {
+    let row: str = f.rows[r].clone()
+    if f.marked {
+        let e = f.ends()
+        if r >= e.0 && r <= e.2 {
+            let from = if r == e.0 { e.1 } else { 0 }
+            let to = if r == e.2 { e.3 } else { 100_000 }
+            let text = bare(row)
+            return "${row_cut(text, 0, from)}$HIGH_ON${row_cut(text, from, to)}$HIGH_OFF${row_cut(text, to, 100_000)}"
+        }
+    }
+    if !f.sought.is_empty() && bare(row).contains(f.sought) { return std.text.replace(bare(row), f.sought, "$HIGH_ON${f.sought}$HIGH_OFF") }
+    row
+}
+
+/// A row with a letter before each of its links.
+priv fn Full.tagged(mut f: Full, r: u64) -> str {
+    let found = links_in(f.rows[r])
+    if found.is_empty() { return f.rows[r].clone() }
+    let text = bare(f.rows[r])
+    let out: str = ""
+    let done: u64 = 0
+    for l in found {
+        if f.hints.len() >= 26 || l.0 < done { continue }
+        f.hints.push(l.2.clone())
+        out.push("${row_cut(text, done, l.0)}$HIGH_ON[${std.text.from_utf8_lossy([96 + f.hints.len().to_u8()])}]$HIGH_OFF")
+        done = l.0
+    }
+    "$out${row_cut(text, done, 100_000)}"
+}
+
+/// The whole screen: the window on the talk, then the prompt's rows, with the
+/// cursor at `row` and `col` of those.
+pub fn Full.frame(mut f: Full, cols: u64, high: u64, prompt: [str], row: u64, col: u64) -> str needs { std.sys.Fs } {
+    f.cols = cols
+    f.below = [p.clone() for p in prompt]
+    f.rows = f.laid(cols - 1)
+    f.high = if high > prompt.len() { high - prompt.len() } else { 1 }
+    let most_up = if f.rows.len() > f.high { f.rows.len() - f.high } else { 0 }
+    f.up = std.num.min(f.up, most_up)
+    f.top = most_up - f.up
+    let out: str = "\u{1b}[?25l\u{1b}[H"
+    let thumb = if most_up == 0 { 0 } else { std.num.max(f.high * f.high / f.rows.len(), 1) }
+    let thumb_at = if most_up == 0 { 0 } else { f.top * (f.high - thumb) / most_up }
+    f.hints = []
+    for k in 0..f.high {
+        if f.top + k < f.rows.len() { out.push(if f.hinting { f.tagged(f.top + k) } else { f.painted(f.top + k) }) }
+        out.push("\u{1b}[0m\u{1b}[K")
+        if f.bar && most_up > 0 { out.push("\u{1b}[${cols}G\u{1b}[2m${if k >= thumb_at && k < thumb_at + thumb { if f.ascii { "#" } else { "┃" } } else if f.ascii { "|" } else { "│" }}\u{1b}[22m") }
+        out.push("\r\n")
+    }
+    let k: u64 = 0
+    for p in prompt { out.push("$p\u{1b}[K${if k + 1 < prompt.len() { "\r\n" } else { "" }}"); k += 1 }
+    out.push("\u{1b}[J\u{1b}[${f.high + row + 1};${col + 1}H\u{1b}[?25h${f.send}")
+    out
+}
+
+/// The talk alone, the cursor below it, for an answer to be written after.
+pub fn Full.follow(mut f: Full, cols: u64, high: u64) -> str needs { std.sys.Fs } {
+    f.up = 0
+    f.marked = false
+    let rows = f.laid(cols - 1)
+    let out: str = "\u{1b}[H\u{1b}[2J"
+    let from = if rows.len() + 1 > high { rows.len() + 1 - high } else { 0 }
+    for k in from..rows.len() { out.push("${rows[k]}\r\n") }
+    out
+}
+
+priv fn Full.go(mut f: Full, by: u64, up: bool) {
+    f.up = if up { f.up + by } else if f.up > by { f.up - by } else { 0 }
+    let most = if f.rows.len() > f.high { f.rows.len() - f.high } else { 0 }
+    f.up = std.num.min(f.up, most)
+    // Keys that come together are all taken before the next drawing.
+    f.top = most - f.up
+}
+
+/// Moves the far end of the mark by rows and columns; the first key marks the
+/// top row of the window.
+priv fn Full.select(mut f: Full, rows: i64, cols: i64) {
+    if f.rows.is_empty() { return }
+    if !f.marked {
+        f.from_row = f.top
+        f.from_col = 0
+        f.to_row = f.top
+        f.to_col = 0
+        f.marked = true
+        if rows == 0 && cols == 1 { return }
+    }
+    f.to_row = std.num.min(std.num.max(f.to_row.to_i64() + rows, 0).to_u64(), f.rows.len() - 1)
+    let width = std.text.str_width(std.text.trim_end(bare(f.rows[f.to_row])))
+    let last = if width > 0 { width - 1 } else { 0 }
+    f.to_col = std.num.min(std.num.max(f.to_col.to_i64() + cols, 0).to_u64(), last)
+    if f.to_row < f.top { f.show(f.to_row) }
+    else if f.to_row >= f.top + f.high && f.to_row + 1 >= f.high { f.show(f.to_row + 1 - f.high) }
+}
+
+/// Brings a row of the talk into the window.
+priv fn Full.show(mut f: Full, r: u64) {
+    let most = if f.rows.len() > f.high { f.rows.len() - f.high } else { 0 }
+    // Two rows below the top: the next frame may be a row or two lower, for a note.
+    let top = std.num.min(if r > 2 { r - 2 } else { 0 }, most)
+    f.up = most - top
+    f.top = top
+}
+
+/// The next row above the window that has what is sought; from the end again
+/// when there is none.
+priv fn Full.seek(mut f: Full, from: u64) -> str {
+    if f.sought.is_empty() { return "search: " }
+    for pass in 0..2 {
+        let k = if pass == 0 { std.num.min(from, f.rows.len()) } else { f.rows.len() }
+        while k > 0 {
+            k -= 1
+            if bare(f.rows[k]).contains(f.sought) { f.show(k); f.found = k; return "search: ${f.sought} (Enter: the one above, Esc: back)" }
+        }
+    }
+    "search: ${f.sought} (not found)"
+}
+
+priv fn Full.seek_below(mut f: Full, from: u64) -> str {
+    for pass in 0..2 {
+        for k in (if pass == 0 { std.num.min(from + 1, f.rows.len()) } else { 0 })..f.rows.len() {
+            if bare(f.rows[k]).contains(f.sought) { f.show(k); f.found = k; return "search: ${f.sought} (Shift-Enter: the one below, Esc: back)" }
+        }
+    }
+    "search: ${f.sought} (not found)"
+}
+
+/// The row of the previous or next thing the person asked.
+priv fn Full.asked(mut f: Full, above: bool) {
+    let k = f.top
+    while true {
+        if above { if k == 0 { return }; k -= 1 } else { k += 1; if k >= f.rows.len() { f.go(f.rows.len(), false); return } }
+        if bare(f.rows[k]).starts_with("› ") { f.show(k); return }
+    }
+}
+
+/// The columns of the word at a column of a row, or none on a blank.
+priv fn word_at(row: str, col: u64) -> (u64, u64) {
+    let text = bare(row)
+    let from: u64 = 0
+    let at: u64 = 0
+    let k: u64 = 0
+    while k < text.len() {
+        let j = char_end(text, k)
+        let next = at + std.text.str_width(text[k..j])
+        if " \t()[]{}<>\"'`,;:|│┃".contains(text[k..j]) {
+            if at > col { return (from, at) }
+            if next > col { return (col, col) }
+            from = next
+        }
+        at = next
+        k = j
+    }
+    if at > col { (from, at) } else { (col, col) }
+}
+
+/// A press, a drag or a release at a column and row of the screen.
+priv fn Full.pointed(mut f: Full, button: u64, x: u64, y: u64, released: bool) -> str needs { std.sys.Clock } {
+    if button == 64 || button == 65 {
+        let now = std.sys.Clock.wall().ns
+        let since = now - f.rolled
+        f.rolled = now
+        let rows: u64 = if f.wheel > 0 { f.wheel } else if since < 15_000_000 { 6 } else if since < 60_000_000 { 3 } else { 1 }
+        f.go(rows, button == 64)
+        return ""
+    }
+    if button != 0 && button != 32 { return "" }
+    // Below the talk: a row of the helpers at work, or what shows more of them.
+    if button == 0 && !released && y > f.high {
+        if y - 1 - f.high < f.below.len() && pin_at(f.below[y - 1 - f.high]) is .Some(pin) { f.chosen = pin.clone() }
+        return ""
+    }
+    // A press on the bar, or a drag of it, puts the window there.
+    if f.bar && f.rows.len() > f.high && (f.bar_held || button == 0 && !released && x >= f.cols) {
+        f.bar_held = !released
+        let at = std.num.min(if y > 0 { y - 1 } else { 0 }, f.high - 1)
+        let most = f.rows.len() - f.high
+        f.up = most - at * most / std.num.max(f.high - 1, 1)
+        f.top = most - f.up
+        return ""
+    }
+    let row = f.top + std.num.min(if y > 0 { y - 1 } else { 0 }, f.high - 1)
+    let col = if x > 0 { x - 1 } else { 0 }
+    if button == 0 && !released {
+        let now = std.sys.Clock.wall().ns
+        f.clicks = if now - f.clicked < 500_000_000 && row == f.press_row && col == f.press_col && f.clicks < 3 { f.clicks + 1 } else { 1 }
+        f.clicked = now
+        f.press_row = row
+        f.press_col = col
+        if f.clicks > 1 && row < f.rows.len() {
+            let whole: str = std.text.trim_end(bare(f.rows[row]))
+            let span: (u64, u64) = if f.clicks == 2 { word_at(f.rows[row], col) } else { (0, std.text.str_width(whole)) }
+            if span.1 <= span.0 { return "" }
+            f.from_row = row
+            f.from_col = span.0
+            f.to_row = row
+            f.to_col = span.1 - 1
+            f.marking = false
+            f.marked = true
+            return if f.copies { f.yank() } else { "" }
+        }
+        f.from_row = row
+        f.from_col = col
+        f.to_row = row
+        f.to_col = col
+        f.marking = true
+        f.marked = false
+        return ""
+    }
+    if !f.marking { return "" }
+    // At an edge, the window moves with the drag.
+    if button == 32 { if y <= 1 { f.go(1, true) } else if y >= f.high { f.go(1, false) } }
+    f.to_row = std.num.min(row, if f.rows.len() > 0 { f.rows.len() - 1 } else { 0 })
+    f.to_col = col
+    if f.to_row != f.from_row || f.to_col != f.from_col { f.marked = true }
+    if released {
+        f.marking = false
+        if f.marked && f.copies { return f.yank() }
+        if !f.marked && f.to_row < f.rows.len() {
+            for l in links_in(f.rows[f.to_row]) { if l.0 <= col && col < l.1 { f.chosen = l.2.clone() } }
+        }
+    }
+    ""
+}
+
+/// Takes the keys that move the window from what was typed, and gives back the
+/// rest, which is for the prompt. `note` gets what there is to say.
+pub fn Full.take(mut f: Full, typed: [u8], mut note: str) -> Vec<u8> needs { std.sys.Clock, std.sys.Fs } {
+    let text = std.text.from_utf8_lossy(typed)
+    let rest: str = ""
+    let k: u64 = 0
+    f.send = ""
+    while k < text.len() {
+        let j = if text.byte(k) == 27 && k + 1 < text.len() && (text.byte(k + 1) == 91 || text.byte(k + 1) == 93) { escape_end(text, k) } else if text.byte(k) == 27 && k + 1 < text.len() { char_end(text, k + 1) } else { char_end(text, k) }
+        let key = text[k..j].clone()
+        k = j
+        if key.starts_with("\u{1b}[<") {
+            let parts = std.text.split(key[3..key.len() - 1].clone(), ";")
+            if parts.len() == 3 {
+                let said = f.pointed(std.num.parse_u64(parts[0]) ?? 99, std.num.parse_u64(parts[1]) ?? 0, std.num.parse_u64(parts[2]) ?? 0, key.ends_with("m"))
+                if !said.is_empty() { note = said }
+            }
+            continue
+        }
+        if f.searching {
+            // Esc goes back, Ctrl-Enter stays at the match, Shift-Enter steps down.
+            if key == "\u{1b}" { f.searching = false; f.sought = ""; note = ""; f.up = f.back }
+            else if key == "\u{1b}[13;5u" { f.searching = false; f.sought = ""; note = "" }
+            else if key == "\u{1b}[13;2u" { note = f.seek_below(f.found) }
+            else if key == "\r" { note = f.seek(f.found) }
+            else if key == "\u{7f}" { f.sought = drop_last(f.sought); note = f.seek(f.rows.len()) }
+            else if key.byte(0) >= 32 { f.sought.push(key); note = f.seek(f.rows.len()) }
+            continue
+        }
+        let action: str = ""
+        for k in f.keys { if k.0 == key { action = k.1.clone() } }
+        if f.hinting {
+            f.hinting = false
+            note = ""
+            if action == "app.links.hint" || action == "app.transcript.pageUp" { f.chosen = "all" }
+            else if key.len() == 1 && key.byte(0) >= 97 && (key.byte(0) - 97).to_u64() < f.hints.len() { f.chosen = f.hints[(key.byte(0) - 97).to_u64()].clone() }
+            continue
+        }
+        let page = if f.high > 1 { f.high - 1 } else { 1 }
+        let half = std.num.max(f.high / 2, 1)
+        match action {
+            "app.transcript.pageUp" => f.go(page, true),
+            "app.transcript.pageDown" => f.go(page, false),
+            "app.transcript.halfPageUp" => f.go(half, true),
+            "app.transcript.halfPageDown" => f.go(half, false),
+            "app.transcript.top" => f.go(f.rows.len(), true),
+            "app.transcript.bottom" => { f.go(f.rows.len(), false); f.marked = false },
+            "app.transcript.lineUp" => f.go(1, true),
+            "app.transcript.lineDown" => f.go(1, false),
+            "app.transcript.previousPrompt" => f.asked(true),
+            "app.transcript.nextPrompt" => f.asked(false),
+            "app.transcript.search" => { f.searching = true; f.marked = false; f.sought = ""; f.found = f.rows.len(); f.back = f.up; note = "search: " },
+            "app.transcript.selectLeft" => f.select(0, -1),
+            "app.transcript.selectRight" => f.select(0, 1),
+            "app.transcript.selectUp" => f.select(-1, 0),
+            "app.transcript.selectDown" => f.select(1, 0),
+            "app.transcript.selectLineStart" => f.select(0, -100_000),
+            "app.transcript.selectLineEnd" => f.select(0, 100_000),
+            "app.transcript.clearSelection" => f.marked = false,
+            "app.links.hint" => { f.hinting = true; note = "a letter opens its link; the same key lists all, Esc leaves" },
+            "app.tools.expand" => f.cards = !f.cards,
+            "app.thinking.toggle" => f.thoughts = !f.thoughts,
+            // With no side answer the key is the prompt's.
+            "app.btw.fold" => if (file_text(f.log) ?? "").contains(BTW_FOLDED) { f.folded = !f.folded } else { rest.push(key) },
+            // With nothing marked the key is the prompt's.
+            "app.transcript.copySelection" => if f.marked { note = f.yank() } else { rest.push(key) },
+            _ => rest.push(key),
+        }
+    }
+    let out: Vec<u8> = []
+    for i in 0..rest.len() { out.push(rest.byte(i)) }
+    out
+}
+
+priv fn drop_last(text: str) -> str {
+    if text.is_empty() { return "" }
+    let k = text.len() - 1
+    while k > 0 && !std.text.is_char_boundary(text, k) { k -= 1 }
+    text[0..k].clone()
+}

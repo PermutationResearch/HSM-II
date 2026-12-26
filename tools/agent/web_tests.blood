@@ -1,0 +1,21 @@
+namespace agent
+
+test "visible text resumes after each script and style block" {
+    let text = "<p>one</p><script type='module'>a < b</script> &amp; <style>b { color:red }</style><b>two</b>"
+    assert without_tags(text) == "one & two"
+}
+
+test "a note is opened, and a sidebar stays one" {
+    assert notes_opened("<p>a</p><aside class=\"note\"><b>Note</b></aside>") == "<p>a</p><div><b>Note</b></div>"
+    assert notes_opened("<aside aria-label=\"Tip\" class=\"starlight-aside starlight-aside--tip\">x</aside>") == "<div>x</div>"
+    assert notes_opened("<aside role=\"note\">é</aside>é") == "<div>é</div>é"
+    for same in ["<aside>x</aside>", "<aside class=\"notebook\">x</aside>", "<aside class=\"info sidebar\">x</aside>", "<aside class=\"note\" hidden>x</aside>", "<asides class=\"note\">", "</aside>", "<aside class=\"note\"", ""] {
+        assert notes_opened(same) == same
+    }
+}
+
+test "each end belongs to its own start, and scripts are left alone" {
+    assert notes_opened("<aside><aside class=\"tip\">x</aside>y</aside>") == "<aside><div>x</div>y</aside>"
+    let script = "<script>let a = '<aside class=\"note\">'</script>"
+    assert notes_opened("$script<aside class=\"warning\">x</aside>") == "$script<div>x</div>"
+}

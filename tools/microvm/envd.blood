@@ -1,0 +1,355 @@
+/// What E2B's envd does inside a sandbox, done from outside: files, processes
+/// and watching. It is reached under the sandbox's address.
+namespace microvm
+
+/// Which sandbox and port a request is for, when its Host or headers say so.
+priv fn envd_target(r: Request, domain: str) -> Option<(str, u16)> {
+    let id = r.header("e2b-sandbox-id")
+    let port = r.header("e2b-sandbox-port")
+    if id.is_empty() {
+        let name = name_of_host(std.text.lower(r.header("host")))
+        let end = if name.ends_with(".$domain") { domain.len() + 1u64 } else if name.ends_with(".localhost") { 10u64 } else { return .None }
+        let label = name[0..name.len() - end].clone()
+        let p = std.text.split_once(label, "-") ?? return .None
+        port = p.before.clone()
+        id = p.after.clone()
+    }
+    let n = std.num.parse_u64(port) ?? return .None
+    if !good_name(id) || n == 0u64 || n > 65_535u64 { return .None }
+    .Some((id, n.to_u16()))
+}
+
+priv const ENVD_PORT: u16 = 49_983u16
+
+/// The user that a request names: empty for the machine's own.
+priv fn user_of(r: Request) -> str {
+    let name = r.param("username")
+    let basic = r.header("authorization")
+    if basic.starts_with("Basic ") {
+        let made = try std.enc.base64_decode_vec(std.bytes.of_str(basic[6u64..basic.len()]), .Standard)
+        if made is .Ok(bytes) {
+            let text = std.text.from_utf8_lossy(bytes.view_of())
+            name = (std.text.split_once(text, ":") ?? std.text.Pair { before: text.clone(), after: "" }).before.clone()
+        }
+    }
+    if name == "user" { "" } else { name }
+}
+
+/// The token that opens a sandbox: the one /init gave it, else the server's own.
+pub fn access_of(s: Server, id: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let given: Option<str> = try std.sys.Fs.read_text(std.path.join(std.path.join(machines(), id), "access"))
+    given ?? token_for(s, "envd:$id")
+}
+
+/// A file address may carry a signature in the place of the token.
+priv const NOT_A_NUMBER: u64 = 9_223_372_036_854_775_807u64
+
+/// Why the signature of an address does not open the file, or "" when it does.
+fn unsigned_why(s: Server, r: Request, id: str, operation: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Env } {
+    let given = r.param("signature")
+    if given.is_empty() { return "missing signature query parameter" }
+    let until = r.param("signature_expiration")
+    let ends: i64 = 0
+    if !until.is_empty() {
+        let n = std.num.parse_u64(until) ?? NOT_A_NUMBER
+        if n == NOT_A_NUMBER { return "invalid signature expiration" }
+        ends = n.to_i64()
+    }
+    let text = "${r.param("path")}:$operation:${r.param("username")}:${access_of(s, id)}"
+    if !until.is_empty() { text = "$text:$until" }
+    let h = std.crypto.sha256(std.bytes.of_str(text))
+    let bytes: Vec<u8> = []
+    bytes.push_bytes(h)
+    if !same(given, "v1_${std.enc.base64_str(bytes.view_of(), .StandardNoPad)}") { return "invalid signature" }
+    if !until.is_empty() && ends < now_s() { "signature is already expired" } else { "" }
+}
+
+priv fn envd_route(s: Server, mut c: Conn, r: Request, id: str, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let first = seg.get(0u64) ?? ""
+    let _ = named(machines(), id)?
+    if first == "health" { return if doing(id) is .Some(_) { empty_reply(204u16) } else { fault_reply(503u16, "the sandbox is not running") } }
+    let token = r.header("x-access-token")
+    // A signed address is for one file, not for putting files together.
+    let files = first == "files" && seg.len() == 1
+    if !same(token, access_of(s, id)) && !has_key(s, r) {
+        let why = if !files { "unauthorized access, please provide a valid access token or method signing if supported" }
+            else if !token.is_empty() { "access token present in header but does not match" }
+            else { unsigned_why(s, r, id, if r.method == "GET" { "read" } else { "write" }) }
+        if !why.is_empty() { fail Wrong { status: 401u16, why: why.clone() } }
+    }
+    let _ = found(id)?
+    // What reaches a paused sandbox wakes it, where it asked for that.
+    if (first == "files" || first == "process.Process" || first == "filesystem.Filesystem") && doing(id) is .None {
+        if !life_in(std.path.join(machines(), id)).auto_resume { fail Wrong { status: 503u16, why: "the sandbox is paused" } }
+        rouse(id, s.me)?
+    }
+    let service = first == "process.Process" || first == "filesystem.Filesystem"
+    if service && seg.len() == 2 {
+        if procedure_refused(r, first, seg[1]) is .Some(refusal) { return refusal }
+    }
+    let user = user_of(r)
+    if first == "files" { return files_route(s, mut c, r, id, user, seg)? }
+    if first == "metrics" && r.method == "GET" { return envd_metrics(s, id)? }
+    if first == "envs" && r.method == "GET" { return envs_reply(id) }
+    if first == "init" && r.method == "POST" { return envd_init(s, mut c, id, has_key(s, r))? }
+    if r.method == "POST" && seg.len() == 1 {
+        let mode = r.param("mode")
+        if first == "freeze" && !mode.is_empty() && mode != "legacy" && mode != "hierarchy" { fail wrong("invalid mode: $mode") }
+        match first {
+            "freeze" => return envd_freeze(s, r, id, mode)?,
+            "unfreeze" => return in_guest(id, ["\x01freeze", "0"], s.me)?,
+            "fsfreeze" => return in_guest(id, ["\x01fsfreeze", "1"], s.me)?,
+            "fsthaw" => return in_guest(id, ["\x01fsfreeze", "0"], s.me)?,
+            "collapse" => {
+                let said = guest_said(id, ["\x01collapse"], s.me)?
+                return Reply { status: 200u16, body: std.text.from_utf8_lossy(said.out.view_of()), headers: ["Content-Type: application/json"] }
+            },
+            _ => {},
+        }
+    }
+    let posted: Vec<str> = ["metrics", "envs", "init", "freeze", "unfreeze", "fsfreeze", "fsthaw", "collapse"]
+    if seg.len() == 1 && posted.contains(first) { fail Wrong { status: 405u16, why: "method ${r.method} not allowed" } }
+    if !service || seg.len() != 2 {
+        let path = ""
+        for part in seg { path = "$path/$part" }
+        fail missing("path $path not found")
+    }
+    if first == "process.Process" { process_call(s, mut c, r, id, user, seg[1])? } else { filesystem_call(s, mut c, r, id, user, seg[1])? }
+}
+
+/// What is wrong with a call of a service before anything of it is read: no such
+/// procedure, another method than POST, or a body in a form that is not spoken.
+priv fn procedure_refused(r: Request, service: str, name: str) -> Option<Reply> {
+    let process = service == "process.Process"
+    let streaming: Vec<str> = if process { ["Start", "Connect", "StreamInput"] } else { ["WatchDir"] }
+    let single: Vec<str> = if process { ["List", "Update", "SendInput", "SendSignal", "CloseStdin"] } else { ["Stat", "MakeDir", "Move", "ListDir", "Remove", "CreateWatcher", "GetWatcherEvents", "RemoveWatcher"] }
+    let streams = streaming.contains(name)
+    let unary = single.contains(name)
+    if !streams && !unary { return .Some(fault_reply(404u16, "unknown procedure $name")) }
+    if r.method != "POST" { return .Some(Reply { status: 405u16, body: std.json.encode(Trouble { code: 405u16, message: "connect RPCs require POST" }), headers: ["Allow: POST"] }) }
+    let want = if streams { "application/connect+json" } else { "application/json" }
+    if std.text.lower(std.text.trim((std.text.split(r.header("content-type"), ";"))[0])) != want { return .Some(Reply { status: 415u16, headers: ["Accept-Post: $want"] }) }
+    .None
+}
+
+@derive(std.Json)
+priv struct EnvdMetrics { ts: i64, cpu_count: u64, cpu_target: u64, cpu_target_attempts: u64 = 0u64, cpu_write_pending_ms: u64 = 0u64, cpu_used_pct: f64, mem_total: u64, mem_used: u64, mem_cache: u64, disk_used: u64, disk_total: u64 }
+
+priv fn envd_metrics(s: Server, id: str) -> Reply needs { Serving } fails { Refused, std.sys.IoError } {
+    let m = metrics_of(id, s.me)?
+    json_reply(200u16, EnvdMetrics { ts: m.timestampUnix, cpu_count: m.cpuCount, cpu_target: m.cpuCount, cpu_used_pct: m.cpuUsedPct, mem_total: m.memTotal, mem_used: m.memUsed, mem_cache: m.memCache, disk_used: m.diskUsed, disk_total: m.diskTotal })
+}
+
+priv fn guest_said(id: str, words: Vec<str>, me: str) -> Said needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+    // Quiet, so that it is the server's own and no group of programs holds it.
+    let said = capture(id, Order { words: words.clone(), user: "root", quiet: true }, me)?
+    if said.code != 0u8 { fail guest_fault(said.code, std.text.from_utf8_lossy(said.err.view_of())) }
+    said
+}
+
+priv fn in_guest(id: str, words: Vec<str>, me: str) -> Reply needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+    let _ = guest_said(id, words.clone(), me)?
+    empty_reply(204u16)
+}
+
+/// With `maxWaitMs` it waits for the programs to stand still and says how many do.
+priv fn envd_freeze(s: Server, r: Request, id: str, mode: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let wait = std.num.parse_u64(r.param("maxWaitMs")) ?? 0u64
+    // The guest is given a minute for an order.
+    if wait > 50_000u64 { wait = 50_000u64 }
+    let most = std.num.parse_u64(r.param("maxCgroups")) ?? 0u64
+    let words: Vec<str> = ["\x01freeze", "1", if mode == "hierarchy" { "hierarchy" } else { "legacy" }, "$wait", "$most"]
+    let said = capture(id, Order { words: words.clone(), user: "root", quiet: true }, s.me)?
+    // Another freeze is at work.
+    if said.code == 75u8 { return empty_reply(503u16) }
+    if said.code != 0u8 { fail guest_fault(said.code, std.text.from_utf8_lossy(said.err.view_of())) }
+    if wait == 0u64 { return empty_reply(204u16) }
+    Reply { status: 200u16, body: std.text.from_utf8_lossy(said.out.view_of()), headers: ["Content-Type: application/json"] }
+}
+
+/// A volume to have at `path`; E2B's envd names it `nfsTarget`.
+@derive(std.Json)
+priv struct InitMount { path: str = "", name: str = "", nfsTarget: str = "" }
+
+@derive(std.Json)
+priv struct Init {
+    envVars: Option<std.Map<str, str>> = .None
+    defaultUser: Option<str> = .None
+    defaultWorkdir: Option<str> = .None
+    accessToken: Option<str> = .None
+    timestamp: Option<str> = .None
+    caBundle: Option<str> = .None
+    hyperloopIP: Option<str> = .None
+    sandboxId: Option<str> = .None
+    templateId: Option<str> = .None
+    volumeMounts: Option<Vec<InitMount>> = .None
+    cpuCount: Option<u64> = .None
+    thaw: Option<str> = .None
+}
+
+// What is done inside for /init. What it is told comes as words of its own, so
+// none of it is read as a command.
+priv const ADD_CA: str = "for f in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do [ -f $$f ] && found=1 && { grep -qF \"$$(printf %s \"$$1\" | sed -n 2p)\" $$f || printf '\\n%s\\n' \"$$1\" >>$$f; }; done; [ -n \"$$found\" ] || { mkdir -p /etc/ssl/certs && printf '%s\\n' \"$$1\" >/etc/ssl/certs/ca-certificates.crt; }"
+priv const SET_HOSTS: str = "new=$$(grep -v '[[:space:]]events\\.e2b\\.local$$' /etc/hosts; echo \"$$1 events.e2b.local\") && echo \"$$new\" >/etc/hosts"
+priv const NOTE_ID: str = "mkdir -p /run/e2b && printf %s \"$$1\" >/run/e2b/$$2"
+
+priv fn run_inside(id: str, script: str, words: Vec<str>, me: str) needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+    let all: Vec<str> = ["/bin/sh", "-c", script.clone(), "sh"]
+    for w in words { all.push(w.clone()) }
+    let _ = in_guest(id, all, me)?
+}
+
+/// What /init asks for and the sandbox does not have yet: volumes of an object
+/// store, and volumes of this host.
+priv struct NewMounts { remote: Vec<RemoteMount>, local: Vec<Share> }
+
+priv fn new_mounts(k: Kind, asked: Vec<InitMount>) -> NewMounts needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+    let out: Vec<RemoteMount> = []
+    let local: Vec<Share> = []
+    for a in asked {
+        let asked_as = if a.name.is_empty() { a.nfsTarget.clone() } else { a.name.clone() }
+        let name = volume_named(asked_as) ?? asked_as.clone()
+        let _ = volume_dir(name)?
+        if !a.path.starts_with("/") || !plain_name(a.path) { fail wrong("the path of a volume is one such as /mnt/data") }
+        let there_already = false
+        for m in k.remote { if m.at == a.path { if m.volume != name { fail Wrong { status: 409u16, why: "${a.path} has the volume ${m.volume}" } }; there_already = true } }
+        for sh in k.shares { if sh.at == a.path { if sh.volume != name { fail Wrong { status: 409u16, why: "${a.path} is shared with the Mac already" } }; there_already = true } }
+        for g in k.granted { if g.at == a.path { if g.volume != name { fail Wrong { status: 409u16, why: "${a.path} has the volume ${g.volume}" } }; there_already = true } }
+        if there_already { continue }
+        let store = volume_store(name)
+        if !store.is_empty() { out.push(RemoteMount { store, at: a.path.clone(), mode: "writeback", volume: name }); continue }
+        if !k.volume_slot { fail wrong("this sandbox was made before a volume of this host could be given to one that runs") }
+        local.push(Share { folder: full(volume_dir(name)?)?, at: a.path.clone(), rw: true, volume: name })
+    }
+    NewMounts { remote: out, local }
+}
+
+/// What envd is told at a start: variables, user, folder, token, time of day,
+/// certificates, names, processors and volumes. Volumes are the team's, so they
+/// want its key and not only the sandbox's own token.
+priv fn envd_init(s: Server, mut c: Conn, id: str, keyed: bool) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let body = body_all(mut c, MOST_JSON)?
+    let said = std.text.from_utf8_lossy(body.view_of())
+    let made = try std.json.decode<Init>(if std.text.trim(said).is_empty() { "{}" } else { said })
+    let ask = match made { .Ok(v) => v.clone(), .Err(e) => fail wrong("invalid init body: ${e.format()}") }
+    let mounts = ask.volumeMounts ?? []
+    if !mounts.is_empty() && !keyed { fail Wrong { status: 401u16, why: "give the team's key in X-API-KEY to mount a volume" } }
+    let dir = std.path.join(machines(), id)
+    let k = kind_in(dir) ?? fail unknown(id)
+    // Looked at before anything is done, so that a refused call changes nothing.
+    let wanted = new_mounts(k, mounts)?
+    let began = std.sys.Clock.wall().ns
+    let skipped = ask.thaw == .Some("skip")
+    let correction: Option<i64> = .None
+    // Thawed first, also for a call that is too late for the rest.
+    if !skipped { let _ = in_guest(id, ["\x01freeze", "0"], s.me)? }
+    if ask.timestamp is .Some(t) {
+        let parsed = try std.time.parse_rfc3339(t)
+        let .Ok(at) = parsed else { fail wrong("invalid timestamp: $t") }
+        let read: Option<str> = try std.sys.Fs.read_text(std.path.join(dir, "init-at"))
+        // An older one than the last is a late call: nothing of it holds.
+        if at.ns <= (std.num.parse_u64(read ?? "") ?? 0u64).to_i64() { return initialised(id, s.me, .None, skipped)? }
+        note_private(std.path.join(dir, "init-at"), "${at.ns}")?
+        run_inside(id, "date -u -s @$$1 >/dev/null", ["${at.ns / 1_000_000_000}"], s.me)?
+        correction = .Some((std.sys.Clock.wall().ns - began) / 1_000_000)
+    }
+    if ask.caBundle is .Some(pem) && !std.text.trim(pem).is_empty() { run_inside(id, ADD_CA, [std.text.trim(pem).clone()], s.me)? }
+    if ask.hyperloopIP is .Some(ip) && !ip.is_empty() {
+        for b in std.bytes.of_str(ip) { if !(std.text.is_ascii_alnum(b) || b == 46u8 || b == 58u8) { fail wrong("hyperloopIP is an address") } }
+        run_inside(id, SET_HOSTS, [ip.clone()], s.me)?
+        set_in(mut k.env, "E2B_EVENTS_ADDRESS=http://$ip")
+    }
+    if ask.sandboxId is .Some(v) && !v.is_empty() { run_inside(id, NOTE_ID, [v.clone(), ".E2B_SANDBOX_ID"], s.me)? }
+    if ask.templateId is .Some(v) && !v.is_empty() { run_inside(id, NOTE_ID, [v.clone(), ".E2B_TEMPLATE_ID"], s.me)? }
+    if ask.cpuCount is .Some(n) {
+        let _ = in_guest(id, ["\x01cpus", "$n"], s.me)?
+        let life = life_in(dir)
+        life.cpus = n.to_u32()
+        note_life(dir, life)?
+    }
+    if ask.envVars is .Some(vars) { for n in vars.keys_view() { set_in(mut k.env, "$n=${vars.get_view(n) ?? ""}") } }
+    if ask.defaultUser is .Some(u) && !u.is_empty() { k.user = u.clone() }
+    if ask.defaultWorkdir is .Some(w) && !w.is_empty() { k.place = w.clone() }
+    let first = k.remote.len()
+    for m in wanted.remote { k.remote.push(m.clone()) }
+    note(dir, k)?
+    if ask.envVars is .Some(_) { leave_envs(id, s.me) }
+    for i in first..k.remote.len() {
+        let why = ""
+        try { mount_up(dir, id, i, s.me)? } catch {
+            Refused { why: said } => why = said.clone(),
+            std.sys.IoError { kind, path } => why = "$path: ${kind.message()}",
+        }
+        if why.is_empty() { continue }
+        // Those that are not there are not kept.
+        let kept: Vec<RemoteMount> = []
+        for j in 0..i { kept.push(k.remote[j].clone()) }
+        k.remote = kept
+        note(dir, k)?
+        fail Wrong { status: 502u16, why }
+    }
+    if !wanted.local.is_empty() {
+        let had: Vec<Share> = []
+        for g in k.granted { had.push(g.clone()) }
+        for g in wanted.local { k.granted.push(g.clone()) }
+        note(dir, k)?
+        let why = ""
+        try { volumes_up(id, s.me)? } catch {
+            Refused { why: said } => why = said.clone(),
+            std.sys.IoError { kind, path } => why = "$path: ${kind.message()}",
+        }
+        if !why.is_empty() {
+            k.granted = had
+            note(dir, k)?
+            fail Wrong { status: 502u16, why }
+        }
+    }
+    if !wanted.remote.is_empty() || !wanted.local.is_empty() {
+        let life = life_in(dir)
+        for m in wanted.remote { life.mounts.push("${m.volume}:${m.at}") }
+        for m in wanted.local { life.mounts.push("${m.volume}:${m.at}") }
+        note_life(dir, life)?
+    }
+    if ask.accessToken is .Some(t) && !t.is_empty() { note_private(std.path.join(dir, "access"), t)? }
+    initialised(id, s.me, correction, skipped)?
+}
+
+/// What envd says of itself in the headers of /init.
+@derive(std.Json)
+priv struct Defaults { user: str, workdir: Option<str>, fallback: bool }
+
+priv fn initialised(id: str, me: str, correction: Option<i64>, skipped: bool) -> Reply needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+    let k = kind_in(std.path.join(machines(), id)) ?? Kind {}
+    let m = metrics_of(id, me)?
+    let place: Option<str> = if k.place.is_empty() { .None } else { .Some(k.place.clone()) }
+    let said = std.json.encode(Defaults { user: k.user.clone(), workdir: place, fallback: k.user == "root" && k.place.is_empty() })
+    let headers: Vec<str> = ["X-Envd-Version: 0.6.6", "X-Envd-Defaults: $said", "X-Envd-Cpus: ${m.cpuCount}", "X-Envd-Memory: ${m.memTotal}"]
+    if correction is .Some(ms) { headers.push("X-Envd-Init-Clock-Correction: $ms") }
+    if skipped { headers.push("X-Envd-Thaw: skip") }
+    Reply { status: 204u16, headers }
+}
+
+priv fn envs_reply(id: str) -> Reply needs { Stay } { json_reply(200u16, envs_of(id)) }
+
+/// Leaves a sandbox's variables in it, where a program that asks envd for them
+/// from inside is answered from: E2B's code interpreter does. An image without a
+/// shell goes without.
+priv fn leave_envs(id: str, me: str) needs { Stay } {
+    try { run_inside(id, NOTE_ID, [std.json.encode(envs_of(id)), ".E2B_ENVS"], me)? } catch {
+        Wrong { .. } => {},
+        Refused { .. } => {},
+        std.sys.IoError { .. } => {},
+    }
+}
+
+priv fn envs_of(id: str) -> std.Map<str, str> needs { Stay } {
+    let out: std.Map<str, str> = std.Map.new()
+    out.insert("E2B_SANDBOX", "true")
+    out.insert("E2B_SANDBOX_ID", id.clone())
+    out.insert("E2B_TEMPLATE_ID", shown_template(life_in(std.path.join(machines(), id)).template))
+    for e in (kind_in(std.path.join(machines(), id)) ?? Kind {}).env {
+        let p = std.text.split_once(e, "=") ?? std.text.Pair { before: e.clone(), after: "" }
+        out.insert(p.before.clone(), p.after.clone())
+    }
+    out
+}

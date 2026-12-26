@@ -1,0 +1,137 @@
+namespace agent
+
+// `agent stats --serve`: what was used, as a page with charts. It shows numbers
+// and names of models and folders, never what was said.
+
+/// What an hour cost with one model in one folder.
+@derive(std.Json)
+priv struct Hour { hour: i64, model: str, dir: str, asked: u64 = 0, failed: u64 = 0, sent: u64 = 0, cached: u64 = 0, got: u64 = 0, seconds: f64 = 0.0, first: f64 = 0.0, firsts: u64 = 0, cost: f64 = 0.0, unpriced: u64 = 0 }
+
+priv fn hours() -> Vec<Hour> needs { Machine } {
+    let all: Vec<Hour> = []
+    for line in std.text.lines(std.sys.Fs.read_text(spent_file()) ?? "") {
+        let read = try std.json.decode<Spent>(line)
+        let .Ok(x) = read else { continue }
+        let hour = x.at / 3600
+        let model = "${x.place}/${x.model}"
+        // The file is in the order of time, so its hour is at the end.
+        let k = all.len()
+        let found = false
+        while k > 0 && all[k - 1].hour == hour && !found {
+            k -= 1
+            found = all[k].model == model && all[k].dir == x.dir
+        }
+        if !found { all.push(Hour { hour, model: model.clone(), dir: x.dir.clone() }); k = all.len() - 1 }
+        if x.failed { all[k].failed += 1; continue }
+        all[k].asked += 1
+        all[k].sent += x.sent
+        all[k].cached += x.cached
+        all[k].got += x.got
+        all[k].seconds += x.seconds
+        all[k].cost += x.cost
+        if !x.priced { all[k].unpriced += 1 }
+        if x.first > 0.0 { all[k].first += x.first; all[k].firsts += 1 }
+    }
+    all
+}
+
+pub fn Caller.show_usage(mut c: Caller) needs { Serving } {
+    let read = try c.read()
+    if read is .Err(w) { c.answer(w.status, "{\"error\":${std.json.encode(w.why)}}"); return }
+    // Another page in the same browser must not read it, also not by a name
+    // that it makes point here.
+    let host = c.header("host")
+    let name = host[0..std.text.find(host, ":") ?? host.len()]
+    let own = name == "localhost" || (try std.sys.Ipv4Addr.parse(name)) is .Ok(_)
+    let from = c.header("origin")
+    if !own || (!from.is_empty() && from != "http://$host") { c.answer(403, "{\"error\":\"not from here\"}"); return }
+    match "${c.method} ${c.path}" {
+        "GET /" => {
+            c.begin(200, "text/html; charset=utf-8", ["Content-Length: ${std.bytes.of_str(USAGE_PAGE).len()}", "Referrer-Policy: no-referrer", "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"])
+            c.send(std.bytes.of_str(USAGE_PAGE))
+        },
+        "GET /usage.json" => c.answer(200, std.json.encode(hours())),
+        _ => c.answer(404, "{\"error\":\"there is nothing here\"}"),
+    }
+}
+
+priv const USAGE_PAGE: str = "<!doctype html>
+<html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Usage</title>
+<style>
+:root{color-scheme:light;--page:#f7f7f7;--surface:#ffffff;--ink:#191919;--soft:#666666;--grid:#e6e6e6;--s0:#257de0;--s1:#f47230;--s2:#00b894;--s3:#f2a600;--s4:#ee7fac;--s5:#008a17;--s6:#6a4ce2;--other:#8c8c8c}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--page:#111111;--surface:#191919;--ink:#efefef;--soft:#9c9c9c;--grid:#2e2e2e;--s0:#338ced;--s1:#e76624;--s2:#00a888;--s3:#d28e05;--s4:#e24d8b;--s5:#0aac23;--s6:#9887ef;--other:#808080}}
+*{box-sizing:border-box}body{font:16px/1.5 system-ui,sans-serif;margin:0;background:var(--page);color:var(--ink)}
+main{max-width:72rem;margin:0 auto;padding:1.5rem 1rem 3rem}h1{font-size:1.5rem;margin:0}h2{font-size:1rem;margin:0}
+.soft{color:var(--soft);font-size:.875rem}.filters{display:flex;flex-wrap:wrap;gap:.75rem;margin:1rem 0 1.5rem}
+label{display:flex;gap:.5rem;align-items:center;color:var(--soft);font-size:.875rem}select{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--grid);border-radius:.5rem;min-height:2.75rem;padding:0 .5rem;max-width:70vw}
+section{background:var(--surface);border-radius:.75rem;padding:1rem;margin-top:1rem}
+#tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(7.5rem,1fr));gap:1rem 1.5rem}#tiles b{display:block;font-size:1.75rem;font-weight:600;line-height:1.25}
+.legend{display:flex;flex-wrap:wrap;gap:.25rem 1rem;margin:.5rem 0;font-size:.875rem;padding:0;list-style:none}.legend li{display:flex;gap:.4rem;align-items:center;min-width:0;overflow-wrap:anywhere}
+.key{width:.75rem;height:.75rem;border-radius:2px;flex:none}.tip .key{height:3px}
+svg{display:block;width:100%;height:auto;overflow:visible}svg text{fill:var(--soft);font-size:12px;font-variant-numeric:tabular-nums}
+.band{fill:transparent;outline:none}.band:hover,.band:focus{fill:var(--ink);fill-opacity:.07}
+.tip{position:fixed;pointer-events:none;background:var(--surface);color:var(--ink);border:1px solid var(--grid);border-radius:.5rem;padding:.5rem .75rem;font-size:.875rem;box-shadow:0 4px 16px rgb(0 0 0/.16);max-width:min(22rem,90vw)}
+.tip div{display:flex;gap:.5rem;align-items:center;overflow-wrap:anywhere}.tip b{font-variant-numeric:tabular-nums}
+.wide{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:.875rem}th,td{text-align:right;padding:.4rem .6rem;border-bottom:1px solid var(--grid);font-variant-numeric:tabular-nums;white-space:nowrap}
+th{color:var(--soft);font-weight:500}th:first-child,td:first-child{text-align:left;white-space:normal;overflow-wrap:anywhere;min-width:10rem;padding-left:0}
+summary{cursor:pointer;color:var(--soft);font-size:.875rem;padding:.75rem 0}:focus-visible{outline:2px solid var(--s0);outline-offset:2px}[hidden]{display:none!important}
+</style>
+<main><h1>Usage</h1><div class=soft id=state role=status>Loading</div>
+<div class=filters><label>Time <select id=days><option value=1>Today<option value=7>Last 7 days<option value=30 selected>Last 30 days<option value=90>Last 90 days<option value=0>All</select></label><label>Model <select id=model><option value=''>All models</select></label></div>
+<div id=all hidden>
+<section id=tiles></section>
+<section><h2>Tokens per day</h2><div class=soft>In and out together</div><ul class=legend id=legend></ul><div id=tokens></div></section>
+<section id=money><h2>Cost per day</h2><div class=soft id=unpriced>US dollars</div><div id=cost></div></section>
+<section><h2>Models</h2><div class=wide id=models></div></section>
+<section><h2>Folders</h2><div class=wide id=folders></div></section>
+<section><details><summary>Each day in numbers</summary><div class=wide id=dates></div></details></section>
+</div><div class=tip id=tip hidden></div></main>
+<script>
+'use strict';
+const el=id=>document.getElementById(id),SVG='http://www.w3.org/2000/svg';let rows=[],slot=new Map;
+const make=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e};
+const draw=(tag,at,text)=>{const e=document.createElementNS(SVG,tag);for(const k in at)e.setAttribute(k,at[k]);if(text!==undefined)e.textContent=text;return e};
+const many=new Intl.NumberFormat('en',{notation:'compact',maximumFractionDigits:1}),whole=new Intl.NumberFormat('en');
+const count=n=>n<10000?whole.format(Math.round(n)):many.format(n),money=n=>'$$'+(n&&n<1?n.toFixed(4):n.toFixed(2)),share=(a,b)=>b?Math.round(a*100/b)+'%':'–';
+const dayOf=h=>{const d=new Date(h*3600000);d.setHours(0,0,0,0);return+d},next=(d,n)=>{const x=new Date(d);x.setDate(x.getDate()+n);return+x},dayName=d=>new Date(d).toLocaleDateString('en',{month:'short',day:'numeric'});
+const color=m=>slot.get(m)<7?'var(--s'+slot.get(m)+')':'var(--other)',group=m=>slot.get(m)<7?m:'Other models';
+const zero=()=>({asked:0,failed:0,sent:0,cached:0,got:0,seconds:0,first:0,firsts:0,cost:0,unpriced:0});
+const add=(s,r)=>{for(const k in s)s[k]+=r[k];return s};
+const sum=(list,by)=>{const m=new Map;for(const r of list){const k=by(r);m.set(k,add(m.get(k)||zero(),r))}return m};
+const cost=s=>s.asked&&s.unpriced===s.asked?'–':money(s.cost);
+function tip(box,head,lines){const t=el('tip');t.replaceChildren(make('div',head,'soft'),...lines.map(([v,name,c])=>{const d=make('div');if(c){const k=make('span','','key');k.style.background=c;d.append(k)}d.append(make('b',v),make('span',name,'soft'));return d}));t.hidden=false;
+ const r=box.getBoundingClientRect(),w=t.offsetWidth;t.style.left=Math.max(8,Math.min(innerWidth-w-8,r.x+r.width/2-w/2))+'px';t.style.top=Math.max(8,r.y-t.offsetHeight-8)+'px'}
+function ceiling(n){const p=10**Math.floor(Math.log10(n));return[1,2,4,5,10].map(x=>x*p).find(x=>x>=n)}
+function columns(at,days,parts,say,tell){const W=Math.max(280,at.clientWidth),H=220,L=52,B=24,T=8,most=Math.max(...days.map(d=>parts(d).reduce((a,p)=>a+p[1],0)));
+ const s=draw('svg',{viewBox:'0 0 '+W+' '+H,role:'group','aria-label':at.parentNode.querySelector('h2').textContent});if(!most){at.replaceChildren(make('p','Nothing in this time','soft'));return}
+ const high=ceiling(most),y=v=>T+(H-T-B)*(1-v/high),wide=(W-L)/days.length,bar=Math.min(24,Math.max(1,wide-2));
+ for(const f of[0,.5,1]){s.append(draw('line',{x1:L,x2:W,y1:y(high*f),y2:y(high*f),stroke:'var(--grid)'}),draw('text',{x:L-8,y:y(high*f)+4,'text-anchor':'end'},say(high*f)))}
+ const step=Math.ceil(days.length/Math.max(1,Math.floor((W-L)/72)));
+ days.forEach((d,i)=>{const x=L+wide*i+(wide-bar)/2,list=parts(d).filter(p=>p[1]>0);let sofar=0;
+  list.forEach((p,k)=>{const y1=y(sofar),last=k===list.length-1;sofar+=p[1];const h=y1-y(sofar)-(last?0:2),up=y(sofar)+(last?0:2);if(h<=0)return;const r=last?Math.min(4,h,bar/2):0;
+   s.append(draw('path',{d:'M'+x+' '+(up+h)+'V'+(up+r)+'q0 '+-r+' '+r+' '+-r+'h'+(bar-2*r)+'q'+r+' 0 '+r+' '+r+'V'+(up+h)+'z',fill:p[2]}))});
+  if(i%step===0)s.append(draw('text',{x:Math.min(W-18,x+bar/2),y:H-6,'text-anchor':'middle'},dayName(d)));
+  if(!list.length)return;const lines=tell(d,list),b=draw('rect',{x:L+wide*i,y:T,width:wide,height:H-T-B,class:'band',tabindex:0,role:'img','aria-label':dayName(d)+': '+lines.map(l=>l[1]+' '+l[0]).join(', ')});
+  b.onpointerenter=b.onfocus=()=>tip(b,dayName(d),lines);b.onpointerleave=b.onblur=()=>{el('tip').hidden=true};s.append(b)});
+ at.replaceChildren(s)}
+function table(at,name,list){const t=make('table'),h=make('tr');for(const x of[name,'Requests','Failed','In','From cache','Out','Tokens/s','First word','Cost'])h.append(make('th',x));const head=make('thead');head.append(h);const body=make('tbody');
+ for(const[k,s]of list){const r=make('tr');for(const x of[k||'Not known',whole.format(s.asked),s.failed?whole.format(s.failed):'0',whole.format(s.sent),share(s.cached,s.sent),whole.format(s.got),s.seconds?whole.format(Math.round(s.got/s.seconds)):'–',s.firsts?(s.first/s.firsts).toFixed(2)+' s':'–',cost(s)])r.append(make('td',x));body.append(r)}t.append(head,body);at.replaceChildren(t)}
+function show(){const back=+el('days').value,only=el('model').value,today=dayOf(Date.now()/3600000),from=back?next(today,1-back):0;
+ const list=rows.filter(r=>r.day>=from&&(!only||r.model===only)),all=list.reduce(add,zero());
+ el('state').textContent=list.length?whole.format(all.asked+all.failed)+' requests'+(all.unpriced?' · '+whole.format(all.unpriced)+' without a known price':''):'Nothing was asked in this time';el('all').hidden=!list.length;if(!list.length)return;
+ el('tiles').replaceChildren(...[['Requests',count(all.asked)],['Tokens in',count(all.sent)],['Tokens out',count(all.got)],['From cache',share(all.cached,all.sent)],['Cost',cost(all)],['Failed',count(all.failed)]].map(([k,v])=>{const d=make('div');d.append(make('span',k,'soft'),make('b',v));return d}));
+ const start=back?from:Math.min(...list.map(r=>r.day)),days=[];for(let d=start;d<=today;d=next(d,1))days.push(d);
+ const perDay=new Map;for(const r of list){if(!perDay.has(r.day))perDay.set(r.day,new Map);const m=perDay.get(r.day),g=group(r.model);m.set(g,(m.get(g)||0)+r.sent+r.got)}
+ const shown=[...new Set(list.map(r=>r.model))].sort((a,b)=>slot.get(a)-slot.get(b)),names=[...new Set(shown.map(group))],paint=new Map(shown.map(m=>[group(m),color(m)]));
+ el('legend').hidden=names.length<2;el('legend').replaceChildren(...names.map(n=>{const l=make('li'),k=make('span','','key');k.style.background=paint.get(n);l.append(k,make('span',n));return l}));
+ columns(el('tokens'),days,d=>names.map(n=>[n,perDay.get(d)?.get(n)||0,paint.get(n)]),count,(d,p)=>[...p].reverse().map(x=>[count(x[1]),x[0],x[2]]));
+ const dates=sum(list,r=>r.day);el('money').hidden=!all.cost;el('unpriced').textContent='US dollars'+(all.unpriced?', without requests whose price is not known':'');
+ columns(el('cost'),days,d=>[['Cost',dates.get(d)?.cost||0,'var(--s0)']],money,(d,p)=>[[money(p[0][1]),'Cost']]);
+ const big=m=>[...m].sort((a,b)=>b[1].sent+b[1].got-a[1].sent-a[1].got);
+ table(el('models'),'Model',big(sum(list,r=>r.model)));table(el('folders'),'Folder',big(sum(list,r=>r.dir)));table(el('dates'),'Day',[...dates].sort((a,b)=>b[0]-a[0]).map(([d,s])=>[dayName(d),s]))}
+async function load(){try{const got=await(await fetch('usage.json')).json();rows=got.map(r=>({...r,day:dayOf(r.hour)}));
+  const named=sum(rows,r=>r.model);slot=new Map([...named].sort((a,b)=>b[1].sent+b[1].got-a[1].sent-a[1].got).map(([m],i)=>[m,i]));
+  const pick=el('model'),was=pick.value;pick.replaceChildren(new Option('All models',''),...[...named.keys()].sort().map(m=>new Option(m,m)));pick.value=named.has(was)?was:'';show()}catch{el('state').textContent='The server does not answer. Is it still running?'}}
+el('days').onchange=el('model').onchange=show;let wait;addEventListener('resize',()=>{clearTimeout(wait);wait=setTimeout(()=>rows.length&&show(),150)});load();setInterval(()=>{if(!document.hidden&&!document.querySelector('.band:hover,.band:focus'))load()},30000);
+</script>
+"

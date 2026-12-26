@@ -1,0 +1,124 @@
+namespace agent
+
+// `git.childRepoDiscovery`, `worktree.*`, `isolation.backend`, `ovnfs.path`.
+
+/// The repository the work is in: the folder itself, or, outside every
+/// repository, its one direct child that is one.
+pub fn git_home(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let k: str = root.clone()
+    while true {
+        if std.sys.Fs.exists(std.path.join(k, ".git")) ?? false { return root.clone() }
+        let up = std.path.parent(k) ?? break
+        if up == k || up.is_empty() { break }
+        k = up
+    }
+    if !knob_on(root, "git", "childRepoDiscovery", true) { return root.clone() }
+    let listed = try std.sys.Fs.list(root)
+    let .Ok(entries) = listed else { return root.clone() }
+    let found: Vec<str> = []
+    for e in entries {
+        let child = std.path.join(root, e.name)
+        if std.sys.Fs.exists(std.path.join(child, ".git")) ?? false { found.push(child) }
+    }
+    if found.len() == 1 { found[0].clone() } else { root.clone() }
+}
+
+/// What the model is told of it.
+pub fn git_home_note(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let home = git_home(root)
+    if home == root { "" } else { "\n\nThis folder is no Git repository. The one repository in it is ${home[root.len() + 1..home.len()]}/; Git and pull request work happens there." }
+}
+
+/// The words `checkout new` takes for `isolation.backend`: none for a mounted
+/// view (overlayfs), else a copy, made the way named. projfs and block-clone
+/// are Windows's, so they copy as `auto` does.
+pub fn wt_backend() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let word = knob_word("", "isolation", "backend", "auto")
+    if word == "overlayfs" { [] } else if one_of(["apfs", "reflink", "btrfs", "zfs", "rcopy"], word) { ["--copy", "--backend", word] } else { ["--copy"] }
+}
+
+/// `worktree.base` as a full path, or nothing if none is set.
+pub fn wt_base(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let base = knob_word(root, "worktree", "base", "")
+    if base.starts_with("~/") { base = std.path.join(std.sys.Env.var("HOME") ?? "", base[2..base.len()].clone()) }
+    if base.starts_with("/") { base } else { "" }
+}
+
+priv fn wt_list() -> str needs { Machine } { desk_of("made-${std.sys.Process.pid()}") }
+
+/// Notes a worktree made in this run, for `worktree.onExit`.
+pub fn wt_made(path: str) needs { Machine } {
+    let _ = try std.sys.Fs.make_dir_all(wt_list())
+    let _ = try append(std.path.join(wt_list(), "paths"), "$path\n")
+}
+
+/// `worktree.cleanSource`: what was carried over leaves the original. It is
+/// stashed, not deleted.
+pub fn wt_clean_source(root: str, name: str) -> str needs { Machine } {
+    if !knob_on(root, "worktree", "cleanSource", false) { return "" }
+    let cmd = std.sys.command("git")
+    for w in ["-C", root.clone(), "stash", "push", "--include-untracked", "-m", "moved to the worktree $name"] { std.sys.arg(mut cmd, w) }
+    match (try talk(cmd, "")) {
+        .Ok(ran) => if ran.code == 0 && !ran.text.contains("No local changes") { "; the changes left this folder (`git stash pop` brings them back)" } else { "" },
+        .Err(_) => "",
+    }
+}
+
+/// `worktree.onStart`: the folder a new chat at a terminal begins in.
+pub fn wt_on_start(dir: str) -> str needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let root = std.sys.Fs.resolve(dir)?
+    let word = knob_word(root, "worktree", "onStart", "off")
+    if word == "off" || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { return dir.clone() }
+    if word == "ask" {
+        std.sys.Stdio.write_out("Start in a new worktree? [y/N] ")?
+        let typed = std.bytes.Bytes.new()
+        let _ = std.sys.Stdio.read_in(mut typed)?
+        if !one_of(["y", "yes"], std.text.lower(std.text.trim(std.text.from_utf8_lossy(typed.view_of())))) { return dir.clone() }
+    }
+    let at = own_copy(dir, fresh_name("wt"), "", [])?
+    wt_made(at)
+    std.sys.Stdio.eprintln("in $at; `checkout diff` and `checkout apply` bring it back")
+    at
+}
+
+/// `worktree.onExit`: what becomes of the worktrees made in this run.
+pub fn wt_on_exit(dir: str) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let made = std.text.lines(file_text(std.path.join(wt_list(), "paths")) ?? "")
+    if made.is_empty() { return }
+    let _ = try std.sys.Fs.remove_tree(wt_list())
+    let word = knob_word(std.sys.Fs.resolve(dir)?, "worktree", "onExit", "keep")
+    if word == "keep" { return }
+    for path in made {
+        if word == "ask" {
+            if !std.sys.Stdio.is_tty(0) { continue }
+            std.sys.Stdio.write_out("Remove the worktree $path? [y/N] ")?
+            let typed = std.bytes.Bytes.new()
+            let _ = std.sys.Stdio.read_in(mut typed)?
+            if !one_of(["y", "yes"], std.text.lower(std.text.trim(std.text.from_utf8_lossy(typed.view_of())))) { continue }
+        }
+        // Without `--force` a copy with changes nobody applied stays.
+        let words: Vec<str> = if word == "force" { ["rm", "--force", path.clone()] } else { ["rm", path.clone()] }
+        match (try checkout(words)) { .Ok(_) => std.sys.Stdio.eprintln("removed $path"), .Err(e) => std.sys.Stdio.eprintln("kept $path: ${e.why}") }
+    }
+}
+
+/// Copies what Git ignores, build output and `.env` alike, sharing the blocks
+/// where the file system can.
+priv const WT_CLONE: str = r#"cd "$1" && git ls-files -oiz --exclude-standard --directory | while IFS= read -r -d '' p; do
+  p=${p%/}
+  case $p in .agent|.agent/*) continue ;; esac
+  mkdir -p -- "$2/$(dirname -- "$p")"
+  case $(uname) in Darwin) cp -Rcp -- "$p" "$2/$p" ;; *) cp -a --reflink=auto -- "$p" "$2/$p" ;; esac || echo "$p was not copied"
+done"#
+
+/// `worktree.clone`: a new worktree starts with the ignored files of this one.
+/// Off unless set, since secrets are among them; omp has it on.
+pub fn wt_clone(root: str, folder: str) -> str needs { Machine } {
+    if !knob_on(root, "worktree", "clone", false) { return "" }
+    let cmd = std.sys.command("/bin/bash")
+    for w in ["-c", WT_CLONE.clone(), "clone", root.clone(), folder.clone()] { std.sys.arg(mut cmd, w) }
+    match (try talk(cmd, "")) {
+        .Ok(ran) => if ran.text.is_empty() { "\nIts ignored files were copied too." } else { "\n${clip(std.text.trim(ran.text), 500)}" },
+        .Err(_) => "\nIts ignored files could not be copied.",
+    }
+}

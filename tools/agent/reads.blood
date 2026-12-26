@@ -1,0 +1,247 @@
+namespace agent
+
+/// What a picture is given back as: this, its kind, and the picture in Base64.
+pub const PICTURE: str = "\x01picture "
+
+priv fn ending(path: str) -> str {
+    let at = std.text.rfind(path, ".") ?? return ""
+    if path[at..path.len()].contains("/") { "" } else { std.text.lower(path[at + 1..path.len()]) }
+}
+
+priv const PICTURES: [str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "heic", "tiff", "bmp"]
+priv const PAPERS: [str; 7] = ["doc", "docx", "rtf", "odt", "html", "htm", "webarchive"]
+priv const ARCHIVES: [str; 9] = ["zip", "jar", "war", "ear", "apk", "tar", "tgz", "gz", "whl"]
+priv const TABLES: [str; 3] = ["db", "sqlite", "sqlite3"]
+
+/// A file, or part of one, as text for the model. Everything runs inside the
+/// limits, so this reaches nothing a command could not.
+pub fn Shop.read_any(s: Shop, path: str) -> str needs { Machine } fails { Failed } {
+    if path.starts_with("local://") { return s.read_any(s.local_path(path))? }
+    if place(path, "://", 0) is .Some(at) { return s.read_far(path[0..at].clone(), path)? }
+    // `archive.zip:inner/file` and `data.db:table`, unless there is such a file.
+    let file = path.clone()
+    let part: str = ""
+    if place(path, ":", 0) is .Some(at) && s.run(["/bin/test", "-e", path.clone()], 10)?.code != 0 { file = path[0..at].clone(); part = path[at + 1..path.len()].clone() }
+    if s.is_folder(file)? { return s.told(["/bin/bash", "-c", "cd -- \"$$1\" && ls -lAhp | awk 'NR>1{s=$$5; $$1=$$2=$$3=$$4=$$5=$$6=$$7=$$8=\"\"; sub(/^ +/,\"\"); print $$0 \"\\t\" s}' | head -500", "ls", file])? }
+    let kind = ending(file)
+    if one_of(PICTURES, kind) { return s.picture(file)? }
+    if kind == "pdf" { return s.paper(file)? }
+    if one_of(PAPERS, kind) && kind != "html" && kind != "htm" { return s.document(file, kind)? }
+    if kind == "pptx" { return s.told(["/bin/bash", "-c", "for f in $$(unzip -Z1 \"$$1\" | grep -E '^ppt/slides/slide[0-9]+\\.xml$$' | sort -t e -k 4 -V); do echo \"## $$f\"; unzip -p \"$$1\" \"$$f\" | sed -e 's/<\\/a:p>/\\\n/g' -e 's/<[^>]*>//g'; done", "slides", file])? }
+    if kind == "xlsx" { return s.sheets(file, part)? }
+    if one_of(ARCHIVES, kind) {
+        let zip = one_of(["zip", "jar", "war", "ear", "apk", "whl"], kind)
+        if kind == "gz" && !std.text.lower(file).ends_with(".tar.gz") { return s.told(["/usr/bin/gzip", "-dc", file])? }
+        if part.is_empty() { return s.told(if zip { ["/usr/bin/unzip", "-l", file] } else { ["/usr/bin/tar", "-tvf", file] })? }
+        return s.told(if zip { ["/usr/bin/unzip", "-p", file, part] } else { ["/usr/bin/tar", "-xOf", file, part] })?
+    }
+    if one_of(TABLES, kind) { return s.table(file, part)? }
+    // Only names that a program or library goes by are looked into.
+    if (kind.is_empty() || one_of(["so", "o", "dylib", "exe", "dll", "sys", "efi", "bin", "out", "elf"], kind) || file.contains(".so.")) && s.is_program(file)? { return s.read_program(file, part)? }
+    s.text_of(path)?
+}
+
+pub fn Shop.is_folder(s: Shop, path: str) -> bool needs { Machine } fails { Failed } { s.run(["/bin/test", "-d", path.clone()], 10)?.code == 0 }
+
+/// What a command prints, when it succeeds.
+pub fn Shop.told(s: Shop, words: [str]) -> str needs { Machine } fails { Failed } {
+    let ran = s.run(words, 60)?
+    if ran.code != 0 { fail Failed { why: if std.text.trim(ran.text).is_empty() { "${words[0]} failed" } else { clip(std.text.trim(ran.text), 2_000) } } }
+    ran.text
+}
+
+/// Made small enough for a model, and in a form all of them know.
+pub fn Shop.picture(s: Shop, path: str) -> str needs { Machine } fails { Failed } {
+    let kind = std.text.lower(path)
+    let own: str = if kind.ends_with(".png") { "image/png" } else if kind.ends_with(".jpg") || kind.ends_with(".jpeg") { "image/jpeg" } else if kind.ends_with(".gif") { "image/gif" } else if kind.ends_with(".webp") { "image/webp" } else { "" }
+    // Kept at its own size, which a provider may refuse.
+    if !own.is_empty() && knob_on(s.root, "images", "noAutoResize", false) {
+        return "${PICTURE}$own ${std.text.replace(s.told(["/usr/bin/base64", "-i", path.clone()])?, "\n", "")}"
+    }
+    let base = std.path.join(s.scratch, ".picture-${std.sys.Clock.wall().ns}")
+    let _ = s.told(["/bin/cp", "--", path.clone(), base.clone()])?
+    let ran = s.converter(to_jpeg(base, "$base.jpg"))?
+    // Not through a link: commands may write in the scratch folder too.
+    let coded: str = if ran.code != 0 { "" } else {
+        match (try std.sys.Fs.read_regular_bounded_nofollow("$base.jpg", 64_000_000)) { .Ok(b) => std.enc.base64_str(b, .Standard), .Err(_) => "" }
+    }
+    for f in [base.clone(), "$base.jpg"] { let _ = try std.sys.Fs.remove(f) }
+    if coded.is_empty() { fail Failed { why: "$path is not a picture that can be read${what_failed(ran)}" } }
+    "${PICTURE}image/jpeg $coded"
+}
+
+/// The picture in a tool's answer: its kind and the picture.
+pub fn picture_in(text: str) -> Option<(str, str)> {
+    if !text.starts_with(PICTURE) { return .None }
+    let rest = text[PICTURE.len()..std.text.find(text, "\n") ?? text.len()].clone()
+    let at = std.text.find(rest, " ") ?? return .None
+    .Some((rest[0..at].clone(), rest[at + 1..rest.len()].clone()))
+}
+
+/// The words that go with a picture, on the lines after it; none is empty.
+pub fn picture_words(text: str) -> str {
+    let at = std.text.find(text, "\n") ?? return ""
+    text[at + 1..text.len()].clone()
+}
+
+priv fn what_failed(ran: Ran) -> str { if ran.code == 0 || std.text.trim(ran.text).is_empty() { "" } else { ": ${clip(std.text.trim(ran.text), 300)}" } }
+
+/// The text of a PDF.
+priv fn Shop.paper(s: Shop, path: str) -> str needs { Machine } fails { Failed } {
+    let copy = std.path.join(s.scratch, ".paper-${std.sys.Clock.wall().ns}.pdf")
+    let _ = s.told(["/bin/cp", "--", path.clone(), copy.clone()])?
+    let ran = s.converter(pdf_text(copy))?
+    let _ = try std.sys.Fs.remove(copy)
+    if ran.code != 0 || std.text.trim(ran.text).is_empty() { fail Failed { why: "$path has no text; it may be a scan, or not a PDF${what_failed(ran)}" } }
+    ran.text
+}
+
+/// The cells of a workbook, a line for each row.
+pub fn Shop.sheets(s: Shop, path: str, part: str) -> str needs { Machine } fails { Failed } {
+    let words: Vec<str> = []
+    let shared = try s.told(["/usr/bin/unzip", "-p", path.clone(), "xl/sharedStrings.xml"])
+    if shared is .Ok(text) {
+        let all = std.text.split(text, "<si>")
+        for k in 1..all.len() { words.push(without_tags(all[k])) }
+    }
+    let out: str = ""
+    for name in std.text.lines(s.told(["/bin/bash", "-c", "unzip -Z1 \"$$1\" | grep -E '^xl/worksheets/[^/]+\\.xml$$' | sort -V", "sheets", path.clone()])?) {
+        let short = std.text.replace(std.path.file_name(name) ?? name, ".xml", "")
+        if !part.is_empty() && part != short { continue }
+        out.push("## $short\n")
+        for row in std.text.split(s.told(["/usr/bin/unzip", "-p", path.clone(), name.clone()])?, "<row ") {
+            let cells: Vec<str> = []
+            let all = std.text.split(row, "<c ")
+            for k in 1..all.len() {
+                let c = all[k].clone()
+                let at = std.text.split(c, "\"")
+                let value = if place(c, "<v>", 0) is .Some(i) { let rest = c[i + 3..c.len()]; rest[0..std.text.find(rest, "</v>") ?? rest.len()].clone() } else { without_tags("<${c}") }
+                let n = std.num.parse_u64(value) ?? words.len()
+                cells.push("${if at.len() > 1 { at[1].clone() } else { "" }}=${if c.contains("t=\"s\"") && n < words.len() { words[n].clone() } else { value }}")
+            }
+            if !cells.is_empty() { out.push("${std.text.join(cells, "\t")}\n") }
+        }
+    }
+    out
+}
+
+priv fn without_tags(text: str) -> str {
+    let out: str = ""
+    let from: u64 = 0
+    while place(text, "<", from) is .Some(start) {
+        out.push(text[from..start])
+        let at = start
+        // What a page runs, and how it looks, is not text.
+        for own in ["script", "style"] {
+            if text[at..text.len()].starts_with("<$own>") || text[at..text.len()].starts_with("<$own ") { at = place(text, "</$own", at) ?? (text.len() - 1) }
+        }
+        from = (std.text.find_from(text, ">", at) ?? (text.len() - 1)) + 1
+    }
+    if from < text.len() { out.push(text[from..text.len()]) }
+    for pair in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&#x27;", "'"), ("&nbsp;", " "), ("&amp;", "&")] { out = std.text.replace(out, pair.0, pair.1) }
+    out
+}
+
+/// A database: its tables; one of them; one row; or the answer to a query,
+/// which can only read.
+pub fn Shop.table(s: Shop, path: str, part: str) -> str needs { Machine } fails { Failed } {
+    let ask: str = if part.is_empty() { "SELECT type||' '||name||char(10)||coalesce(sql,'') FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type DESC, name" } else if std.text.lower(part).starts_with("select ") || std.text.lower(part).starts_with("with ") { part.clone() } else {
+        let at = std.text.find(part, ":") ?? part.len()
+        let name = std.text.replace(part[0..at].clone(), "\"", "\"\"")
+        if at < part.len() { "SELECT * FROM \"$name\" WHERE rowid=${std.num.parse_u64(part[at + 1..part.len()]) ?? fail Failed { why: "a row is DATABASE:TABLE:NUMBER" }}" } else { "SELECT rowid,* FROM \"$name\" LIMIT 100" }
+    }
+    s.told(["/usr/bin/sqlite3", "-readonly", "-header", "-separator", "\t", path.clone(), ask])?
+}
+
+@derive(std.Json)
+priv struct Glob { pattern: str = "", path: str = "", kind: str = "file", limit: u64 = 200, newest: bool = true, gitignore: bool = true, hidden: bool = true }
+
+/// Names of files, without those Git ignores.
+/// The files, or folders, that fit one of the patterns, with `;` between them.
+pub fn Shop.tool_files(s: Shop, wanted: str, kind: str = "file", hidden: bool = true, gitignore: bool = true) -> Vec<str> needs { Machine } fails { Failed } {
+    let patterns: Vec<str> = []
+    for p in std.text.split(wanted, ";") {
+        let one = std.text.trim(p)
+        if !one.is_empty() { patterns.push(if one == "." || one == "/" { "**" } else { one }) }
+    }
+    if patterns.is_empty() { patterns.push("**") }
+    let ignored = "git ls-files -co --exclude-standard -z 2>/dev/null | tr '\\0' '\\n' | sort -u || true; git rev-parse --git-dir >/dev/null 2>&1 || find . -type f -not -path '*/.git/*' | sed 's/^..//'"
+    let every = "find . -type f -not -path '*/.git/*' | sed 's/^..//' | sort"
+    let list = s.run(["/bin/bash", "-c", if gitignore { ignored } else { every }], 60)?
+    let found: Vec<str> = []
+    for f in std.text.lines(list.text) {
+        let name = if kind == "folder" { std.path.parent(f) ?? "" } else { f.clone() }
+        if name.is_empty() || found.contains(name) && kind == "folder" { continue }
+        if !hidden && (name.starts_with(".") || name.contains("/.")) { continue }
+        // A folder or a file named as it is stands for what is under it.
+        let fits_one = false
+        for p in patterns { if glob_fits(p, name) || name.starts_with("$p/") { fits_one = true } }
+        if !fits_one { continue }
+        found.push(name)
+    }
+    found
+}
+
+pub fn Shop.glob(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    let a = given<Glob>("glob", input)?
+    if a.limit == 0 { fail Failed { why: "limit must be a positive integer" } }
+    // omp puts the pattern in `path`; several with `;` between them.
+    let wanted: str = if a.pattern.is_empty() { a.path.clone() } else { a.pattern.clone() }
+    let found = s.tool_files(wanted, a.kind, a.hidden, a.gitignore)?
+    // A name without wildcards that fits nothing and is nowhere was mistyped.
+    let missing: Vec<str> = []
+    let asked: u64 = 0
+    for part in std.text.split(wanted, ";") {
+        let one = std.text.trim(part)
+        if one.is_empty() { continue }
+        asked += 1
+        if one == "." || one == "/" || one.contains("*") || one.contains("?") || one.contains("{") || one.contains("[") { continue }
+        let fits = false
+        for f in found { if glob_fits(one, f) || f.starts_with("$one/") { fits = true; break } }
+        if !fits && s.run(["/bin/test", "-e", one.clone()], 10)?.code != 0 { missing.push(one.clone()) }
+    }
+    if !missing.is_empty() && missing.len() == asked { fail Failed { why: "Path not found: ${std.text.join(missing, ", ")}" } }
+    let skipped: str = if missing.is_empty() { "" } else { "\nSkipped missing paths: ${std.text.join(missing, ", ")}" }
+    if a.newest {
+        let times: Vec<(i64, str)> = []
+        for f in found { let got = try std.sys.Fs.stat(std.path.join(s.root, f)); times.push((match got { .Ok(x) => x.modified.ns, .Err(_) => 0 }, f.clone())) }
+        std.Vec.sort_by(mut times) { x, y => y.0.cmp(x.0) }
+        found = [t.1.clone() for t in times]
+    }
+    if found.is_empty() { return "No files.$skipped" }
+    let n = std.num.min(found.len(), std.num.min(a.limit, 200))
+    let shown: Vec<str> = [if a.kind == "folder" { "$f/" } else { f.clone() } for f in found[0..n]]
+    "${tool_tree(shown)}${if n < found.len() { "\n[${found.len() - n} more]" } else { "" }}$skipped"
+}
+
+/// `*` within a name, `**` across folders, `?`, and `{a,b}`. A pattern without
+/// a folder fits in any.
+pub fn glob_fits(pattern: str, path: str) -> bool {
+    if place(pattern, "{", 0) is .Some(at) && place(pattern, "}", at) is .Some(end) {
+        for one in std.text.split(pattern[at + 1..end].clone(), ",") { if glob_fits("${pattern[0..at]}$one${pattern[end + 1..pattern.len()]}", path) { return true } }
+        return false
+    }
+    let whole = if pattern.contains("/") { pattern.clone() } else { "**/$pattern" }
+    glob_at(whole, 0, path, 0)
+}
+
+priv fn glob_at(p: str, i: u64, t: str, k: u64) -> bool {
+    if i == p.len() { return k == t.len() }
+    if p[i..p.len()].starts_with("**/") {
+        if glob_at(p, i + 3, t, k) { return true }
+        for n in k..t.len() { if t.byte(n) == 47 && glob_at(p, i + 3, t, n + 1) { return true } }
+        return false
+    }
+    if p[i..p.len()] == "**" { return true }
+    if p.byte(i) == 42 {
+        let n = k
+        while true {
+            if glob_at(p, i + 1, t, n) { return true }
+            if n == t.len() || t.byte(n) == 47 { return false }
+            n += 1
+        }
+    }
+    if k == t.len() { return false }
+    if p.byte(i) == 63 { return t.byte(k) != 47 && glob_at(p, i + 1, t, k + 1) }
+    p.byte(i) == t.byte(k) && glob_at(p, i + 1, t, k + 1)
+}

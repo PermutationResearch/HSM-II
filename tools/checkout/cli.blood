@@ -1,0 +1,602 @@
+namespace checkout
+
+@derive(cli.Command)
+@cli.Command(name: "checkout", version: "0.1.0")
+pub struct Cli {
+    @cli.Command(help: "Answer in JSON")
+    pub json: bool
+    @cli.Command(help: "Colour: auto, always or never", value_name: "WHEN", default: "auto")
+    pub color: str
+    @cli.Command(help: "Where checkouts are made, instead of ~/agent-checkouts", value_name: "DIR")
+    pub mount: Option<str>
+    @cli.Command(help: "Where records of them are kept", value_name: "DIR")
+    pub state: Option<str>
+    pub command: Command
+}
+
+@derive(cli.Command)
+pub enum Command {
+    /// Open a private copy of a folder.
+    New {
+        @cli.Command(positional: true, default: ".")
+        dir: str,
+        name: Option<str>,
+        @cli.Command(help: "Start from this Git revision, not the files as they are")
+        rev: str = "",
+        @cli.Command(help: "Bring this ignored file or folder too", value_name: "PATH")
+        with: Vec<str>,
+        @cli.Command(help: "Start from this snapshot; its checkout may be gone", value_name: "SNAPSHOT")
+        from: Option<u64>,
+        @cli.Command(help: "Open what this checkout, or the capture with this id, started from", value_name: "CHECKOUT")
+        base: str = "",
+        @cli.Command(help: "Copy SRC to PATH in the checkout", value_name: "SRC:PATH")
+        take: Vec<str>,
+        @cli.Command(help: "`hidden`, `local` or `cache`, then a pattern", value_name: "LINE")
+        rule: Vec<str>,
+        @cli.Command(help: "Mount it, and fail if that cannot be done; this is how a Git folder opens")
+        lazy: bool,
+        @cli.Command(help: "Copy the files up front, with no mount")
+        copy: bool,
+        @cli.Command(help: "With --copy, how: apfs, reflink, btrfs, zfs or rcopy", value_name: "HOW")
+        backend: str = "",
+    },
+    /// Show which class a path gets, and which rule decided.
+    Explain {
+        @cli.Command(positional: true, value_name: "[DIR|CHECKOUT] PATH")
+        words: Vec<str>,
+        @cli.Command(help: "Try this rule too", value_name: "LINE")
+        rule: Vec<str>,
+    },
+    /// Show what was changed in a checkout: `diff NAME [SNAPSHOT] [-- PATH...]`.
+    Diff {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(short: "p", help: "The changed lines, not only the files")
+        patch: bool,
+        binary: bool,
+        @cli.Command(help: "With the lines each file adds and deletes")
+        stat: bool,
+        @cli.Command(help: "Only the paths")
+        name_only: bool,
+        @cli.Command(help: "Count from this snapshot, not from the start", value_name: "SNAPSHOT")
+        since: Option<u64>,
+        @cli.Command(positional: true, value_name: "[SNAPSHOT] [-- PATH...]")
+        words: Vec<str>,
+    },
+    /// Put the commits made in a checkout on the branch checked out in its
+    /// folder, with the files they changed.
+    Land {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(help: "Say what would land, and change nothing")
+        dry_run: bool,
+        @cli.Command(help: "Write conflict markers into the folder; the branch stays until they are settled")
+        markers: bool,
+        @cli.Command(help: "Replay the commits if the branch has moved on")
+        rebase: bool,
+        @cli.Command(help: "Leave uncommitted changes in the checkout, and land the commits")
+        skip_dirty: bool,
+    },
+    /// What was done here over a period, and how the server is.
+    Stats {
+        @cli.Command(help: "How far back, such as 2h or 7d", value_name: "DUR", default: "1h")
+        since: str,
+    },
+    /// What `send` runs here to keep a link to a machine.
+    @cli.Command(hidden: true)
+    LinkServe {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(positional: true)
+        socket: str,
+    },
+    /// What `attach --lazy` runs on a Linux machine with no `mount_nfs`.
+    @cli.Command(hidden: true)
+    FuseRelay {
+        read_only: bool,
+        @cli.Command(positional: true)
+        server: str,
+        @cli.Command(positional: true)
+        checkout: str,
+        @cli.Command(positional: true)
+        ticket: str,
+        @cli.Command(positional: true)
+        dir: str,
+    },
+    /// What Git runs on the machine a checkout was sent to.
+    @cli.Command(hidden: true)
+    LinkPipe {
+        @cli.Command(positional: true)
+        socket: str,
+        @cli.Command(positional: true)
+        name: str,
+    },
+    /// What `share` leaves running.
+    @cli.Command(hidden: true)
+    ShareServe {
+        @cli.Command(positional: true)
+        checkout: str,
+        @cli.Command(positional: true)
+        mode: str,
+    },
+    /// What `push` runs on a machine that a checkout reads from here.
+    @cli.Command(hidden: true)
+    Fill {
+        @cli.Command(positional: true)
+        name: str,
+    },
+    /// What `receive` leaves running to get what the upstream has.
+    @cli.Command(hidden: true)
+    Warm {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(positional: true)
+        url: str,
+        @cli.Command(positional: true)
+        commit: str,
+    },
+    /// What `send` runs on the other machine.
+    @cli.Command(hidden: true)
+    Receive {
+        url: Option<str>,
+        commit: Option<str>,
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(positional: true)
+        source: str,
+        @cli.Command(positional: true)
+        socket: str,
+        @cli.Command(positional: true)
+        tree: str,
+        @cli.Command(positional: true)
+        listing: str,
+    },
+    /// Save the files as they are now as a Git tree, and print its store and id.
+    Tree {
+        @cli.Command(positional: true)
+        name: str,
+    },
+    /// Merge the changes into the folder the checkout came from.
+    Apply {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(help: "Say what would be written, and write nothing")
+        dry_run: bool,
+        @cli.Command(help: "Where both sides changed a file that cannot be merged, use the checkout's")
+        force: bool,
+        @cli.Command(help: "Write nothing to the folder unless all of it merges; markers go in the checkout")
+        atomic: bool,
+        @cli.Command(help: "Put the commits made in the checkout on this branch instead, and leave the files alone")
+        branch: Option<str>,
+    },
+    /// Remember the files as they are now, to fork from or compare with.
+    Snap {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(short: "m", help: "What this moment is", default: "")
+        label: str,
+        @cli.Command(help: "Return once it is saved, which `snap` always does")
+        wait: bool,
+    },
+    /// Open a second checkout that starts where this one is.
+    Fork {
+        @cli.Command(positional: true)
+        from: str,
+        @cli.Command(positional: true)
+        to: Option<str>,
+        @cli.Command(help: "What the new one is called")
+        name: Option<str>,
+        @cli.Command(short: "m", help: "Snapshot the files under this label first, and start there", value_name: "LABEL")
+        label: Option<str>,
+        @cli.Command(help: "Start from this snapshot, not from the files as they are", value_name: "SNAPSHOT")
+        at: Option<u64>,
+    },
+    /// Run a command in a checkout that is deleted afterwards.
+    Run {
+        dir: str = ".",
+        @cli.Command(help: "Start from this Git revision, not the files as they are")
+        rev: str = "",
+        @cli.Command(help: "Bring this ignored file or folder too", value_name: "PATH")
+        with: Vec<str>,
+        name: Option<str>,
+        @cli.Command(help: "Copy SRC to PATH in the checkout", value_name: "SRC:PATH")
+        take: Vec<str>,
+        @cli.Command(help: "`hidden`, `local` or `cache`, then a pattern", value_name: "LINE")
+        rule: Vec<str>,
+        @cli.Command(help: "Do not delete the checkout")
+        keep: bool,
+        @cli.Command(help: "Run it on another machine, over ssh", value_name: "HOST")
+        on: Option<str>,
+        @cli.Command(help: "Run in a mounted checkout, and fail if that cannot be done")
+        lazy: bool,
+        @cli.Command(help: "Run in a copy of the files, with no mount")
+        copy: bool,
+        @cli.Command(positional: true, trailing_var_arg: true, value_name: "COMMAND")
+        words: Vec<str>,
+    },
+    /// List the checkouts, of one folder or of all, or the snapshots of one checkout.
+    Ls {
+        @cli.Command(positional: true)
+        dir: Option<str>,
+        @cli.Command(help: "Only those not worked in for this long, such as 2h or 7d", value_name: "DUR")
+        idle: Option<str>,
+        @cli.Command(help: "Only those without changes")
+        no_diff: bool,
+    },
+    /// Delete the checkouts that match all that is given. Snapshots stay.
+    Prune {
+        @cli.Command(positional: true)
+        dir: Option<str>,
+        @cli.Command(help: "Not worked in for this long, such as 2h or 7d", value_name: "DUR")
+        idle: Option<str>,
+        @cli.Command(help: "Without changes")
+        no_diff: bool,
+        @cli.Command(help: "Say what would be deleted, and delete nothing")
+        dry_run: bool,
+        @cli.Command(help: "Even those with changes that were not applied")
+        force: bool,
+        @cli.Command(help: "Refuse only commits that nothing else keeps, as ovnfs does")
+        commits_only: bool,
+        @cli.Command(help: "Release their snapshots that nothing else uses")
+        drop_snapshots: bool,
+        @cli.Command(help: "Keep their snapshots, whatever the settings say")
+        sticky_snapshots: bool,
+    },
+    /// Search the files of a folder or checkout, except ignored ones.
+    Grep {
+        @cli.Command(positional: true)
+        pattern: str,
+        @cli.Command(positional: true, default: ".", value_name: "DIR|CHECKOUT")
+        within: str,
+        @cli.Command(help: "Only files whose path matches, or is in a folder that does")
+        glob: Option<str>,
+        @cli.Command(short: "F", help: "The pattern is plain text")
+        fixed_strings: bool,
+        @cli.Command(help: "The same as -F")
+        literal: bool,
+        @cli.Command(short: "i", help: "Upper and lower case are the same")
+        ignore_case: bool,
+        @cli.Command(help: "Let matches span lines; the pattern is then a Perl one")
+        multiline: bool,
+        @cli.Command(help: "Skip files and folders that match", value_name: "GLOB")
+        exclude: Vec<str>,
+        @cli.Command(long: "type", help: "rust, ts, py, ... or an extension", value_name: "TYPE")
+        kind: Option<str>,
+        @cli.Command(help: "content, filesWithMatches or count", default: "content", value_name: "MODE")
+        mode: str,
+        @cli.Command(short: "B", help: "Lines before each match", value_name: "N")
+        before: Option<u64>,
+        @cli.Command(short: "A", help: "Lines after each match", value_name: "N")
+        after: Option<u64>,
+        @cli.Command(short: "C", help: "Lines around each match", value_name: "N")
+        context: Option<u64>,
+        @cli.Command(help: "Cut lines longer than this", value_name: "N")
+        max_columns: Option<u64>,
+        @cli.Command(help: "Skip this many results", value_name: "N")
+        offset: Option<u64>,
+        @cli.Command(help: "This many results at most", value_name: "N")
+        max_count: Option<u64>,
+        @cli.Command(help: "This many matching lines per file at most", value_name: "N")
+        max_count_per_file: Option<u64>,
+        @cli.Command(help: "Search this much of each file, not 4M", value_name: "BYTES")
+        max_file_size: Option<str>,
+        @cli.Command(help: "Only below this path from the root", value_name: "PATH")
+        path: Option<str>,
+        @cli.Command(help: "Names that start with a dot too")
+        hidden: bool,
+        @cli.Command(help: "Ignored files too")
+        no_ignore: bool,
+        @cli.Command(help: "Look in node_modules too")
+        node_modules: bool,
+        @cli.Command(help: "Patterns without a slash match at the root only")
+        anchored: bool,
+        @cli.Command(value_name: "N")
+        max_depth: Option<u64>,
+        @cli.Command(help: "Threads to search with", value_name: "N")
+        workers: Option<u64>,
+    },
+    /// List the paths of a folder or checkout that match a pattern.
+    Glob {
+        @cli.Command(positional: true)
+        pattern: str,
+        @cli.Command(positional: true, default: ".", value_name: "DIR|CHECKOUT")
+        within: str,
+        @cli.Command(long: "type", help: "file, dir or symlink", value_name: "TYPE")
+        kind: Option<str>,
+        @cli.Command(help: "This many at most", value_name: "N")
+        limit: Option<u64>,
+        @cli.Command(help: "Newest first")
+        mtime: bool,
+        @cli.Command(help: "With --hidden, list .git entries without looking inside")
+        git_markers: bool,
+        @cli.Command(help: "Only below this path from the root", value_name: "PATH")
+        path: Option<str>,
+        @cli.Command(help: "Names that start with a dot too")
+        hidden: bool,
+        @cli.Command(help: "Ignored files too")
+        no_ignore: bool,
+        @cli.Command(help: "Look in node_modules too")
+        node_modules: bool,
+        @cli.Command(help: "Patterns without a slash match at the root only")
+        anchored: bool,
+        @cli.Command(value_name: "N")
+        max_depth: Option<u64>,
+        @cli.Command(value_name: "N")
+        workers: Option<u64>,
+    },
+    /// Release a snapshot.
+    Drop {
+        @cli.Command(positional: true)
+        snapshot: u64,
+        @cli.Command(help: "Refuse while a checkout or another snapshot sits on it")
+        if_unused: bool,
+    },
+    /// Delete a checkout. Its snapshots stay.
+    Rm {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(short: "f", help: "Even if it has changes that were not applied")
+        force: bool,
+        @cli.Command(help: "Only the checkout with this id, as `ls --json` shows it", value_name: "ID")
+        if_id: Option<str>,
+        @cli.Command(help: "Only if unchanged since this `touched` time of `ls --json`", value_name: "TIME")
+        if_touched: Option<str>,
+        @cli.Command(help: "Refuse only commits that nothing else keeps, as ovnfs does")
+        commits_only: bool,
+        @cli.Command(help: "Release its snapshots that nothing else uses")
+        drop_snapshots: bool,
+        @cli.Command(help: "Keep its snapshots, whatever the settings say")
+        sticky_snapshots: bool,
+    },
+    /// Show what sending a folder or checkout elsewhere would take and leave.
+    Plan {
+        @cli.Command(positional: true, default: ".", value_name: "DIR|CHECKOUT")
+        within: str,
+        @cli.Command(help: "`hidden`, `local` or `cache`, then a pattern", value_name: "LINE")
+        rule: Vec<str>,
+        @cli.Command(help: "Where it would be launched: cloud or peer", default: "cloud", value_name: "WHERE")
+        on: str,
+    },
+    /// Copy a checkout to another machine over ssh.
+    Send {
+        @cli.Command(positional: true, value_name: "[DIR|CHECKOUT] HOST[:PATH]")
+        words: Vec<str>,
+        @cli.Command(help: "The name of the checkout this opens for a folder")
+        name: Option<str>,
+        @cli.Command(help: "Copy the files there, with no link back to here")
+        copy: bool,
+        @cli.Command(help: "Where `checkout` is there, if not on its PATH", value_name: "PATH")
+        remote_bin: Option<str>,
+    },
+    /// The same as `send`, with the machine given as an option.
+    Attach {
+        @cli.Command(positional: true, default: ".", value_name: "DIR|CHECKOUT")
+        within: str,
+        @cli.Command(value_name: "HOST")
+        to: str,
+        @cli.Command(help: "The name of the checkout this opens for a folder")
+        name: Option<str>,
+        /// Mount it there through ssh instead of copying it.
+        lazy: bool,
+        @cli.Command(help: "Where `checkout` is there, if not on its PATH", value_name: "PATH")
+        remote_bin: Option<str>,
+    },
+    /// Merge what was changed on another machine into the checkout here.
+    Pull {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(help: "Which machine, if it was sent to several", value_name: "HOST")
+        from: Option<str>,
+        @cli.Command(help: "Say what would change, and change nothing")
+        dry_run: bool,
+        @cli.Command(help: "Where a file cannot be merged, use the other machine's")
+        force: bool,
+    },
+    /// Copy what was changed here to the machines a checkout was sent to.
+    Push {
+        @cli.Command(positional: true)
+        name: Option<str>,
+        @cli.Command(help: "Only this machine", value_name: "HOST")
+        to: Option<str>,
+    },
+    /// Print what happens to checkouts, as JSON lines, until interrupted.
+    Subscribe,
+    /// Take a newer build from the release address in the settings.
+    Update {
+        @cli.Command(help: "only say whether there is one")
+        check: bool,
+    },
+    /// Print the version and the Blood it was built with.
+    Version,
+    /// Show a checkout to another machine, or with no HOST serve it over
+    /// remote-fs on a Unix socket, in the background; read-only unless `--rw`.
+    Share {
+        @cli.Command(positional: true)
+        checkout: str,
+        @cli.Command(positional: true, value_name: "HOST[:PATH]")
+        to: Option<str>,
+        @cli.Command(help: "Let it write too")
+        rw: bool,
+        @cli.Command(help: "Serve the guest kernel client's protocol")
+        kernel: bool,
+    },
+    /// Machines that reach each other's checkouts through a relay:
+    /// setup, join TOKEN, ls, rm MEMBER, leave, up, down, relay.
+    Mesh {
+        @cli.Command(positional: true)
+        action: str,
+        @cli.Command(positional: true, value_name: "TOKEN|MEMBER")
+        arg: Option<str>,
+        @cli.Command(help: "For setup: the relay, ADDRESS:PORT, or off", value_name: "ADDRESS:PORT|off")
+        relay: Option<str>,
+        @cli.Command(help: "For setup and join: where others reach this machine itself", value_name: "ADDRESS:PORT")
+        direct: Option<str>,
+        @cli.Command(help: "What this machine is called in the mesh")
+        name: Option<str>,
+        @cli.Command(help: "For relay: where to listen", value_name: "ADDRESS:PORT", default: "0.0.0.0:4400")
+        listen: str,
+    },
+    /// Serves a checkout or snap:ID by SMB until stopped.
+    Smb {
+        @cli.Command(positional: true, help: "a checkout, or snap:ID")
+        what: str,
+        @cli.Command(help: "where to listen", value_name: "ADDRESS:PORT", default: "127.0.0.1:0")
+        listen: str,
+        @cli.Command(hidden: true)
+        wanted: Option<str>,
+    },
+    /// Link a machine, or list the linked ones and their checkouts.
+    Link {
+        @cli.Command(positional: true)
+        host: Option<str>,
+        @cli.Command(help: "Where `checkout` is there, if not on its PATH", value_name: "PATH")
+        remote_bin: str = "checkout",
+    },
+    /// Forget a linked machine.
+    Unlink {
+        @cli.Command(positional: true)
+        host: str,
+    },
+    /// The server that mounts are read from: start, stop, status or logs;
+    /// `install` has the system start it again when it dies.
+    Serve {
+        @cli.Command(positional: true, default: "status", value_name: "start|stop|restart|status|logs|install|uninstall")
+        action: str,
+        @cli.Command(help: "Use ovnfs cache settings: --memory for writes, --blob-cache for reads")
+        ovnfs: bool,
+        @cli.Command(help: "Read cache size, or write buffer size with --ovnfs", value_name: "SIZE")
+        memory: Option<str>,
+        @cli.Command(help: "Hold up to this much of small writes before writing them to disk", value_name: "SIZE")
+        write_memory: Option<str>,
+        @cli.Command(help: "Let listed machines mount too, at this address of this one", value_name: "ADDRESS:PORT")
+        listen: Option<str>,
+        @cli.Command(help: "With --listen: a machine that may", value_name: "IP")
+        allow: Vec<str>,
+        @cli.Command(help: "For start and restart: what later mounts use unless they say, nfs, fuse or smb", value_name: "PROTO")
+        proto: Option<str>,
+        @cli.Command(help: "For start and restart: end after this long with no checkout, 10m unless said; 0 never", value_name: "TIME")
+        idle_exit: Option<str>,
+        @cli.Command(help: "For start and restart: reach the disk when a mount asks for files to be safe")
+        fsync: bool,
+        @cli.Command(help: "For start and restart: let mounts update access times")
+        atime: bool,
+        @cli.Command(help: "For start and restart: with FUSE, let other users use the mounts")
+        allow_other: bool,
+        @cli.Command(help: "For start and restart: bytes of read cache", value_name: "SIZE")
+        blob_cache: Option<str>,
+        @cli.Command(help: "For start and restart: bytes in one NFS read or write, 4K to 1M", value_name: "SIZE")
+        nfs_io_size: Option<str>,
+        @cli.Command(help: "For start and restart: on a Mac, mounts that cannot be interrupted")
+        nfs_nointr: bool,
+        @cli.Command(help: "For start and restart: keep `._` files on disk, as is always done")
+        nfs_xattrs: bool,
+    },
+    /// `serve status`.
+    Status,
+    /// `serve start`.
+    Start,
+    /// `serve stop`.
+    Stop,
+    /// `serve restart`.
+    Restart,
+    /// Send one request and print the answer: `status`, `limit N`, `drop NAME`
+    /// and `stop` go to the server; `OP '{...}'` is one of ovnfs's admin requests.
+    Ctl {
+        @cli.Command(positional: true, value_name: "OP")
+        op: str,
+        @cli.Command(positional: true, value_name: "WORD|JSON")
+        arg: Option<str>,
+    },
+    /// Mount a checkout, or `snap:ID` read-only, on a folder of yours.
+    Mount {
+        @cli.Command(positional: true, value_name: "CHECKOUT|snap:ID|@all")
+        what: str,
+        @cli.Command(positional: true)
+        dir: str,
+        @cli.Command(help: "nfs, fuse on Linux, smb, or winfsp on Windows", value_name: "PROTO", default: "")
+        proto: str,
+    },
+    /// Serve WinFsp operations of a checkout on a Unix socket.
+    @cli.Command(hidden: true)
+    WinFspServe {
+        @cli.Command(positional: true)
+        checkout: str,
+        @cli.Command(positional: true, default: "rw")
+        mode: str,
+    },
+    /// Print the command by which a machine listed with `serve --allow` mounts
+    /// a checkout or snap:ID, once.
+    Ticket {
+        @cli.Command(positional: true, value_name: "CHECKOUT|snap:ID|@all")
+        what: str,
+    },
+    /// Say what there is, or what one verb takes; `--help` does the same.
+    Help {
+        @cli.Command(positional: true)
+        verb: Option<str>,
+    },
+    /// Read and write settings by key: `get`, `set`, `unset`, `list` or `edit`.
+    Config {
+        @cli.Command(positional: true, default: "list")
+        action: str,
+        @cli.Command(positional: true, value_name: "KEY [VALUE...]")
+        words: Vec<str>,
+        @cli.Command(help: "The `.o2/ovnfs.yml` of this repository")
+        local: bool,
+        @cli.Command(help: "The user's file")
+        global: bool,
+        @cli.Command(help: "Say which file each value is from")
+        show_origin: bool,
+        @cli.Command(help: "Add to a list, not replace it")
+        append: bool,
+    },
+    /// Print the folder a checkout was opened on.
+    Source {
+        @cli.Command(positional: true, value_name: "CHECKOUT")
+        name: Option<str>,
+    },
+    /// Print the code that turns on tab completion in a shell.
+    Completion {
+        @cli.Command(positional: true, value_name: "bash|zsh|fish")
+        shell: str,
+        @cli.Command(short: "c", help: "Print the code; it is printed without this too")
+        code: bool,
+    },
+    /// What completion asks for: the names of checkouts, or the snapshots.
+    @cli.Command(hidden: true)
+    Names {
+        @cli.Command(positional: true, default: "checkouts")
+        kind: str,
+    },
+    /// Compare reading and writing on the disk and on a mount.
+    Bench {
+        @cli.Command(positional: true, value_name: "DIR")
+        dir: Option<str>,
+        @cli.Command(help: "How to mount, as for `mount`", value_name: "PROTO", default: "")
+        proto: str,
+    },
+    /// Try mount settings on throwaway mounts, and apply the best if you say yes.
+    Tune {
+        @cli.Command(help: "Also time `cargo build` in a mounted copy of this folder", value_name: "DIR")
+        project: Option<str>,
+        @cli.Command(help: "A protocol to try; your own settings are always measured", value_name: "PROTO")
+        proto: Vec<str>,
+        @cli.Command(help: "Samples of each setting, 1 to 9", value_name: "N", default: "3")
+        runs: u64,
+        @cli.Command(help: "Most any one workload may lose", value_name: "SHARE", default: "0.20")
+        max_regression: str,
+    },
+    /// What `bench` and `tune` run for each measurement.
+    @cli.Command(hidden: true)
+    BenchIo {
+        @cli.Command(positional: true)
+        kind: str,
+        @cli.Command(positional: true)
+        file: str,
+    },
+    /// Unmount a folder.
+    Unmount {
+        @cli.Command(positional: true)
+        dir: str,
+    },
+}

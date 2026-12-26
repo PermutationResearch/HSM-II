@@ -1,0 +1,556 @@
+namespace agent
+
+/// Something only the person can say.
+@derive(std.Json)
+pub struct Ask {
+    /// `allow` for leave to do something, `ask` for a question of the model.
+    pub kind: str
+    pub text: str
+    pub choices: Vec<str> = []
+    /// Instead of a question: the job that gets the keyboard until it ends.
+    pub job: str = ""
+    /// For `editor`, what the line starts with.
+    pub prefill: str = ""
+    /// The approval a module may answer in the person's place.
+    pub approval: str = ""
+    /// `tools.approvalKeys` strict: leave is given by Ctrl+Enter, refused by Esc.
+    pub strict: bool = false
+    /// For `custom`, what a module drew, and which drawing of it.
+    pub lines: Vec<str> = []
+    pub frame: u64 = 0
+    /// Drawn on the alternate screen, and which reports of the mouse it wants.
+    pub alt: bool = false
+    pub mouse: str = ""
+    /// Do not notify the terminal that it waits (`ask.notify`, `pty.notify`).
+    pub quiet: bool = false
+    /// Seconds after which a question goes unanswered (`ask.timeout`); 0 waits.
+    pub wait: u64 = 0
+}
+
+/// Whoever is there to answer. In a chat that is the person at the terminal,
+/// also for the tools that run in a program of their own.
+pub service Person {
+    fn there() -> bool;
+    /// The answer, or none if nobody can give one.
+    fn ask(q: Ask) -> Option<str>;
+    /// Which chat this is: where other programs of it leave their questions.
+    fn at(folder: str);
+    /// Answers what other programs of this chat have asked. Call it often.
+    fn attend();
+    /// What the person typed and sent while we worked, taken away.
+    fn sent() -> Option<str>;
+    /// Takes the typed keys from `from` on, and `unread` puts keys back and
+    /// says how many there are then.
+    fn unseen(from: u64) -> Vec<u8>;
+    fn unread(keys: Vec<u8>) -> u64;
+    /// Whether something was sent, which `sent` would take.
+    fn waiting() -> bool;
+}
+
+pub layer Person.Nobody: Person {
+    fn there() -> bool { false }
+    fn ask(q: Ask) -> Option<str> { .None }
+    fn at(folder: str) {}
+    fn attend() {}
+    fn sent() -> Option<str> { .None }
+    fn unseen(from: u64) -> Vec<u8> { [] }
+    fn unread(keys: Vec<u8>) -> u64 { 0 }
+    fn waiting() -> bool { false }
+}
+
+/// For the program that serves the tools: it writes the question into the
+/// chat's own folder, where the agent cannot write, and waits for the answer.
+pub layer Person.Letter(desk: str): Person needs { std.sys.Fs, std.sys.Clock, Posix, Halt } {
+    fn there() -> bool { true }
+    fn ask(q: Ask) -> Option<str> {
+        let name = std.path.join(desk, "ask-${Posix.pid()}-${std.sys.Clock.wall().ns}")
+        if (try std.sys.Fs.write_atomic("$name.json", std.json.encode(q))) is .Err(_) { return .None }
+        let us = Posix.parent()
+        let said: Option<str> = .None
+        while !Halt.asked() && Posix.parent() == us {
+            if file_text("$name.answer") is .Some(text) { said = .Some(text.clone()); break }
+            std.sys.Clock.sleep(std.time.millis(50))
+        }
+        let _ = try std.sys.Fs.remove("$name.json")
+        let _ = try std.sys.Fs.remove("$name.answer")
+        said
+    }
+    fn at(folder: str) {}
+    fn attend() {}
+    fn sent() -> Option<str> { .None }
+    fn unseen(from: u64) -> Vec<u8> { [] }
+    fn unread(keys: Vec<u8>) -> u64 { 0 }
+    fn waiting() -> bool { false }
+}
+
+/// The questions in a chat's folder that nobody has answered yet.
+pub fn letters(at: str) -> Vec<(str, Ask)> needs { std.sys.Fs } {
+    let out: Vec<(str, Ask)> = []
+    if at.is_empty() { return out }
+    for e in std.sys.Fs.list(at) ?? [] {
+        if !e.name.starts_with("ask-") || !e.name.ends_with(".json") { continue }
+        let base = std.path.join(at, e.name[0..e.name.len() - 5].clone())
+        if std.sys.Fs.exists("$base.answer") ?? true { continue }
+        let q = std.json.decode<Ask>(std.sys.Fs.read_text("$base.json") ?? continue) ?? continue
+        out.push((base, q))
+    }
+    out
+}
+
+/// The person at this terminal, whose keys `typed` keeps.
+pub layer Person.Here(folder: view std.sync.Shared<std.sync.Mutex<str>>, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>): Person needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.os.Libc, Posix, Addons } {
+    fn there() -> bool { true }
+    fn ask(q: Ask) -> Option<str> {
+        let at = ""
+        std.sync.Shared.with_mutex(folder) { mut f => { at = f.clone() } }
+        put_question(q, typed, at)
+    }
+    fn at(given: str) { std.sync.Shared.with_mutex(folder) { mut f => { f = given.clone() } } }
+    fn attend() {
+        let at = ""
+        std.sync.Shared.with_mutex(folder) { mut f => { at = f.clone() } }
+        // No answer is an answer too: whoever asked waits for it.
+        for x in letters(at) { let _ = try std.sys.Fs.write_atomic("${x.0}.answer", put_question(x.1, typed, at) ?? "") }
+    }
+    fn sent() -> Option<str> {
+        let line: Option<str> = .None
+        std.sync.Shared.with_mutex(typed) { mut t => { line = first_sent(mut t) } }
+        line
+    }
+    fn unseen(from: u64) -> Vec<u8> {
+        let got: Vec<u8> = []
+        std.sync.Shared.with_mutex(typed) { mut t => {
+            let at = std.num.min(from, t.len())
+            let kept: Vec<u8> = [t[k] for k in 0..at]
+            for k in at..t.len() { got.push(t[k]) }
+            t = kept
+        } }
+        got
+    }
+    fn unread(keys: Vec<u8>) -> u64 {
+        let n: u64 = 0
+        std.sync.Shared.with_mutex(typed) { mut t => { for b in keys { t.push(b) }; n = t.len() } }
+        n
+    }
+    fn waiting() -> bool {
+        let keys: Vec<u8> = []
+        std.sync.Shared.with_mutex(typed) { mut t => { keys = t.clone() } }
+        first_sent(mut keys) is .Some(_)
+    }
+}
+
+/// Takes the first whole line out of the keys, if it is only text: with other
+/// keys in it, it has to go through the prompt.
+priv fn first_sent(mut keys: Vec<u8>) -> Option<str> {
+    let n: u64 = 0
+    while n < keys.len() && keys[n] != 13 { if keys[n] < 32 && keys[n] != 10 { return .None }; n += 1 }
+    if n == keys.len() { return .None }
+    let line: str = ""
+    let part: Vec<u8> = []
+    for b in keys[0..n] {
+        if b != 127 { part.push(b); continue }
+        let _: Option<u8> = try part.pop()
+    }
+    line = std.text.from_utf8_lossy(part)
+    let rest: Vec<u8> = []
+    for b in keys[n + 1..keys.len()] { rest.push(b) }
+    keys = rest
+    // Commands are for us, not for the model.
+    if std.text.trim(line).starts_with("/") || std.text.trim(line).starts_with("!") {
+        let back: Vec<u8> = part.clone()
+        back.push(13)
+        for b in keys { back.push(b) }
+        keys = back
+        return .None
+    }
+    if std.text.trim(line).is_empty() { .None } else { .Some(line) }
+}
+
+/// Shows a question and waits. The first keys of the answer are what the
+/// person types from now on: what was typed before was not meant for it. If the
+/// chat is shared, a guest may answer first.
+priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>, at: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.os.Libc, Posix, Addons } {
+    if !q.quiet && (!q.job.is_empty() || q.kind == "ask" || q.kind == "form") { let _ = try std.sys.Stdio.write_out("\x1b]9;code agent is waiting for you\x07") }
+    if !q.job.is_empty() { lend_keys(q.job, q.text); return .Some("done") }
+    if q.kind == "custom" { return give_keys(q) }
+    // Guests of a shared chat cannot fill a screen; its fields are asked instead.
+    if q.kind == "form" {
+        if q.choices.len() < 2 || !at.is_empty() && (std.sys.Fs.exists(std.path.join(at, "feed.jsonl")) ?? false) { return .None }
+        let shown = std.json.decode<AskShown>(q.choices[1]) ?? return .None
+        if shown.pictures.is_empty() && shown.pasted.is_empty() && shown.told.is_empty() {
+            let _ = try std.sys.Stdio.write_out("${std.text.join(["\r\x1b[2K${inked(l)}\r\n" for l in q.lines], "")}\r\x1b[2K\x1b[33m?\x1b[0m ${std.text.replace(plain(q.text), "\n", "\r\n  ")}\r\n\x07")
+        }
+        return .Some("$ASK_SCREEN${std.json.encode(ask_screen(shown, q.wait))}")
+    }
+    // Pictures that come with the question stand above it.
+    let show: str = std.text.join(["\r\x1b[2K${inked(l)}\r\n" for l in q.lines], "")
+    show.push("\r\x1b[2K\x1b[33m?\x1b[0m ${std.text.replace(plain(q.text), "\n", "\r\n  ")}\r\n")
+    for k in 0..q.choices.len() { show.push("  ${k + 1}  ${plain(q.choices[k])}\r\n") }
+    show.push(if q.kind == "allow" && q.strict { "\x1b[2m  Ctrl+Enter yes · Esc no\x1b[0m\r\n" } else if q.kind == "allow" { "\x1b[2m  y yes · a always this · n no, or say why not\x1b[0m\r\n" } else if q.choices.is_empty() { "" } else { "\x1b[2m  a number, or your own words\x1b[0m\r\n" })
+    let ascii = Addons.noted("ascii") == "on"
+    if ascii { show = ascii_marks(show) }
+    if (try std.sys.Stdio.write_out("$show\x07\x1b[?2004h${waiting_marks(q.text, true)}")) is .Err(_) { return .None }
+    defer { let _ = try std.sys.Stdio.write_out(waiting_marks(q.text, false)) }
+    let open = std.path.join(at, "asked.json")
+    let far = std.path.join(at, "asked.answer")
+    let shared = !at.is_empty() && (std.sys.Fs.exists(std.path.join(at, "feed.jsonl")) ?? false)
+    if shared {
+        let _ = try std.sys.Fs.remove(far)
+        let _ = try std.sys.Fs.write_atomic(open, std.json.encode(Fed { kind: "question", text: q.text.clone(), tool: q.kind.clone(), id: "${std.sys.Clock.wall().ns}", choices: q.choices.clone() }))
+    }
+    let line = Line.with([])
+    if q.kind == "editor" { line.text = q.prefill.clone(); line.at = line.text.len() }
+    // `tui.vimStartMode` holds for text boxes of dialogs, not for lists of choices.
+    let vim = Addons.noted("dialog_vim")
+    // Where there are choices, a number must be typable at once.
+    let boxed = !vim.is_empty() && (q.kind == "ask" || q.kind == "editor")
+    if boxed { line.vim = true; line.normal = q.choices.is_empty() && vim == "normal" }
+    let said: Option<str> = .None
+    let up: u64 = 0
+    // The question folded to one row, and a remark that goes with the answer.
+    let hidden = false
+    let noting = false
+    let noted: str = ""
+    let meant: str = ""
+    let tall = std.text.split(show, "\n").len() - 1
+    // Any key starts the wait again.
+    let until = std.sys.Clock.wall().ns + q.wait.to_i64() * 1_000_000_000
+    while true {
+        let r = line.rows(80)
+        if ascii { for k in 0..r.rows.len() { if r.rows[k].starts_with("› ") { r.rows[k] = "> ${r.rows[k]["› ".len()..r.rows[k].len()]}" } } }
+        let back: str = if up > 0 { "\x1b[${up}A" } else { "" }
+        let below = r.rows.len() - 1 - r.row
+        let down: str = if below > 0 { "\x1b[${below}A" } else { "" }
+        let _ = try std.sys.Stdio.write_out("\r$back\x1b[J${std.text.join(r.rows, "\r\n")}$down\r\x1b[${std.num.max(r.col, 1)}C")
+        up = r.row
+        let bytes = std.bytes.Bytes.new()
+        let got = try std.sys.read_fd_within(0, "the terminal", mut bytes, 200_000_000, true)
+        match got {
+            .Ok(n) => if n == 0 { break },
+            .Err(e) => if e.kind is .TimedOut {
+                line.settle()
+                if q.wait > 0 && std.sys.Clock.wall().ns > until { said = .Some(""); break }
+                if shared && file_text(far) is .Some(text) { said = .Some(chosen(q, std.text.trim(text))); break }
+                // A module answers in the person's place.
+                if !q.approval.is_empty() && ext_poll(q.approval, 0) is .Some(m) {
+                    Addons.note("approval ${q.approval}", text_at(m, "answer"))
+                    Addons.note("by", "extension")
+                    said = .Some(match text_at(m, "answer") { "once" => "y", "session" => "a", _ => "n" })
+                    break
+                }
+                continue
+            } else { break },
+        }
+        until = std.sys.Clock.wall().ns + q.wait.to_i64() * 1_000_000_000
+        // One key is enough for leave.
+        let one = picked_key(std.text.from_utf8_lossy(bytes.view_of()))
+        if q.kind == "allow" && one == "@approve" { said = .Some("y"); break }
+        // Strict: nothing that is typed without meaning it answers.
+        if q.kind == "allow" && q.strict {
+            if one == "\x1b" { said = .Some("n"); break }
+            if one == "\x03" || one == "\x04" { std.sync.Shared.with_mutex(typed) { mut t => { t.push(3) } }; break }
+            continue
+        }
+        if q.kind == "allow" && line.text.is_empty() && (one == "y" || one == "a") { said = .Some(one); break }
+        if q.kind == "ask" && (one == "@hide" || hidden && one == "\r") {
+            hidden = !hidden
+            let at_top: str = if up > 0 { "\x1b[${up}A" } else { "" }
+            let folded: str = if hidden { "\x1b[${tall}A\r\x1b[J\x1b[33m?\x1b[0m \x1b[2m(hidden ${if ascii { "-" } else { "·" }} Alt-H shows it)\x1b[0m\r\n" } else { "\x1b[1A\r\x1b[J$show" }
+            let _ = try std.sys.Stdio.write_out("$at_top$folded")
+            up = 0
+            continue
+        }
+        // omp's N too, where there are choices and nothing is typed yet; a
+        // small n is typed, as every letter of an answer is.
+        if q.kind == "ask" && (one == "@note" || one == "N" && !q.choices.is_empty() && line.text.is_empty()) && !noting {
+            noting = true
+            meant = line.text.clone()
+            line = Line.with([])
+            if boxed { line.vim = true; line.normal = vim == "normal" }
+            let _ = try std.sys.Stdio.write_out("\r\x1b[J\x1b[2m  a note to go with the answer, then Enter\x1b[0m\r\n")
+            up = 0
+            tall += 1
+            continue
+        }
+        match line.take(bytes.view_of()) {
+            .Send => {
+                if noting { noting = false; noted = std.text.trim(line.text); line.text = meant.clone(); line.at = line.text.len(); continue }
+                said = .Some(if q.kind == "editor" { line.text.clone() } else { chosen(q, std.text.trim(line.text)) })
+                if !noted.is_empty() { said = .Some("${said ?? ""}\nnote: $noted") }
+                break
+            },
+            // Ctrl-C and Ctrl-D: no, and the work stops at the next look.
+            .Quit | .Drop => { std.sync.Shared.with_mutex(typed) { mut t => { t.push(3) } }; break },
+            _ => {},
+        }
+    }
+    if shared { let _ = try std.sys.Fs.remove(open); let _ = try std.sys.Fs.remove(far) }
+    let _ = try std.sys.Stdio.write_out("${if said is .Some(s) && s.len() == 1 { s.clone() } else { "" }}\r\n\x1b[?2004l")
+    said
+}
+
+/// Connects the keyboard and the screen to a job with a terminal of its own.
+/// Ctrl-] stops it; every other key is for the job.
+/// Draws the lines of a module and gives back the next keys typed, or none for
+/// Ctrl-C. A module may draw anew while we wait, or be done.
+/// Where the picture that starts at `k` ends, in the form of kitty or of iTerm,
+/// with nothing in it but what such a picture is made of.
+priv fn picture_end(line: str, k: u64) -> Option<u64> {
+    if line.byte(k) != 27 { return .None }
+    let rest = line[k..line.len()]
+    let (start, close, more): (u64, str, str) = if rest.starts_with("\u{1b}_G") { (3, "\u{1b}\\", "=,;+/") } else if rest.starts_with("\u{1b}]1337;File=") { (12, "\u{7}", "=;:+/") } else { return .None }
+    let end: u64 = match (try std.text.find(rest, close)) { .Ok(at) => at, .Err(_) => return .None }
+    for i in start..end {
+        let b = rest.byte(i)
+        if b >= 128 { return .None }
+        if !(b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122) && !more.contains(rest[i..i + 1]) { return .None }
+    }
+    .Some(k + end + close.len())
+}
+
+/// A row a module drew: its colours stay, anything else that steers the
+/// terminal goes.
+priv fn inked(line: str) -> str {
+    let out: str = ""
+    let from: u64 = 0
+    let k: u64 = 0
+    while k + 1 < line.len() {
+        if picture_end(line, k) is .Some(end) {
+            out.push(plain(line[from..k]))
+            out.push(line[k..end])
+            from = end
+            k = end
+            continue
+        }
+        if !(line.byte(k) == 27 && line.byte(k + 1) == 91) { k += 1; continue }
+        let to = k + 2
+        while to < line.len() && (line.byte(to) == 59 || line.byte(to) >= 48 && line.byte(to) <= 57) { to += 1 }
+        // Colours; and the way up that a picture of iTerm starts with.
+        if to >= line.len() || !(line.byte(to) == 109 || line.byte(to) == 65 && line[to + 1..line.len()].starts_with("\u{1b}]1337;File=")) { k += 1; continue }
+        out.push(plain(line[from..k]))
+        out.push(line[k..to + 1])
+        from = to + 1
+        k = to + 1
+    }
+    out.push(plain(line[from..line.len()]))
+    out
+}
+
+priv fn give_keys(q: Ask) -> Option<str> needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, Posix, Addons } {
+    let lines: Vec<str> = [inked(l) for l in q.lines]
+    let mouse = match q.mouse { "click" => "\x1b[?1000h\x1b[?1006h", "drag" => "\x1b[?1002h\x1b[?1006h", "any" => "\x1b[?1003h\x1b[?1006h", _ => "" }
+    // A fullscreen chat is on the other screen already, and stays there.
+    let full = !Addons.noted("alt").is_empty()
+    let open = "${if !q.alt { "" } else if full { "\x1b[H\x1b[2J" } else { "\x1b[?1049h\x1b[H" }}$mouse\x1b[?2004h"
+    let shut = "\x1b[?2004l${if mouse.is_empty() { "" } else { "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l" }}${if q.alt && !full { "\x1b[?1049l" } else { "" }}"
+    let _ = try std.sys.Stdio.write_out(open)
+    defer { let _ = try std.sys.Stdio.write_out("$shut${if q.alt || !mouse.is_empty() { back_to_full() } else { "" }}") }
+    let got: Option<str> = .None
+    while true {
+        if (try std.sys.Stdio.write_out("\r\x1b[J${std.text.join(lines, "\r\n")}\r\n")) is .Err(_) { break }
+        let drawn = std.num.max(lines.len(), 1)
+        let bytes = std.bytes.Bytes.new()
+        let fresh = false
+        while !fresh {
+            match (try std.sys.read_fd_within(0, "the terminal", mut bytes, 100_000_000, true)) {
+                .Ok(n) => {
+                    let keys = std.text.from_utf8_lossy(bytes.view_of())
+                    // A long paste comes in pieces.
+                    if n > 0 && keys.contains("\u{1b}[200~") && !keys.contains("\u{1b}[201~") && keys.len() < 1_000_000 { continue }
+                    got = if n == 0 || keys == "\u{3}" { .None } else { .Some(keys) }
+                    break
+                },
+                .Err(e) => {
+                    if !(e.kind is .TimedOut) { break }
+                    if ext_poll("", q.frame) is .Some(m) {
+                        if dig(m, ["suspend"]).as_bool() ?? false {
+                            let _ = try std.sys.Stdio.write_out("\x1b[${drawn}A\r\x1b[J$shut")
+                            lend_terminal(dig(m, ["group"]).as_u64() ?? 0)
+                            let _ = try std.sys.Stdio.write_out(open)
+                            fresh = true
+                            continue
+                        }
+                        lines = []
+                        for l in parts_of(dig(m, ["lines"])) { lines.push(inked(l.as_str() ?? "")) }
+                        fresh = true
+                        // Done without a key: an empty one lets the module end.
+                        if (dig(m, ["over"]).as_bool() ?? false) { got = .Some(""); fresh = false; break }
+                    }
+                },
+            }
+        }
+        // Pictures of kitty stay where they are until they are told to go.
+        let pictured = false
+        for l in lines { if l.contains("\u{1b}_G") { pictured = true } }
+        let _ = try std.sys.Stdio.write_out("\x1b[${drawn}A\r\x1b[J${if pictured { "\u{1b}_Ga=d,d=A\u{1b}\\" } else { "" }}")
+        if !fresh { break }
+    }
+    got
+}
+
+priv fn lend_keys(base: str, command: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, Addons } {
+    let _ = try std.sys.Stdio.write_out("\r\x1b[2K\x1b[2m› ${std.text.replace(plain(command), "\n", "\r\n  ")}\r\n  your keys go to it · Ctrl-] stops it\x1b[0m\x07\r\n")
+    let shown: u64 = 0
+    let sent: u64 = 0
+    while true {
+        let over = std.sys.Fs.exists("$base.exit") ?? true
+        let log = std.sys.Fs.read("$base.log") ?? Vec<u8>.new()
+        if log.len() > shown {
+            if (try std.sys.Stdio.write_out(std.text.from_utf8_lossy(log[shown..log.len()]))) is .Err(_) { break }
+            shown = log.len()
+        }
+        if over { break }
+        let bytes = std.bytes.Bytes.new()
+        let got = try std.sys.read_fd_within(0, "the terminal", mut bytes, 30_000_000, true)
+        match got {
+            .Ok(n) => if n == 0 { let _ = try std.sys.Fs.write_atomic("$base.stop", "2"); break },
+            .Err(e) => if e.kind is .TimedOut { continue } else { break },
+        }
+        let quit = false
+        for b in bytes.view_of() { if b == 29 { quit = true } }
+        if quit { let _ = try std.sys.Fs.write_atomic("$base.stop", "2"); std.sys.Clock.sleep(std.time.millis(50)); continue }
+        let _ = try std.sys.Fs.write_atomic("$base.in-$sent", bytes.view_of())
+        sent += 1
+    }
+    // It may have left the screen as it liked.
+    let back = back_to_full()
+    let _ = try std.sys.Stdio.write_out("${if back.is_empty() { "\x1b[?1049l" } else { "" }}\x1b[?25h\x1b[?1000l\x1b[?1006l\x1b[0m\r\n$back")
+}
+
+/// A number stands for the choice with it.
+priv fn chosen(q: Ask, said: str) -> str {
+    let n = std.num.parse_u64(said) ?? 0
+    if n >= 1 && n <= q.choices.len() { q.choices[n - 1].clone() } else { said.clone() }
+}
+
+/// When to ask before something is done.
+@derive(Copy, Eq, std.Json)
+pub enum Asking {
+    /// Never: the limits of the tools are enough.
+    Never,
+    /// Before anything that changes files, runs a command or leaves this folder.
+    Changes,
+    /// Before everything.
+    Always,
+}
+
+pub fn asking_of(word: str) -> Asking fails { Failed } {
+    match word { "" | "never" | "yolo" => .Never, "changes" | "write" => .Changes, "always" | "always-ask" => .Always, _ => fail Failed { why: "--approve is never, changes or always" } }
+}
+
+pub fn asking_word(a: Asking) -> str { match a { .Never => "never", .Changes => "changes", .Always => "always" } }
+
+/// What the person has said once and for all, beside the chat.
+@derive(std.Json)
+pub struct Leaves {
+    pub mode: Asking = .Never
+    /// Commands, with `*` for anything: refused, asked about, and free.
+    pub deny: Vec<str> = []
+    pub ask: Vec<str> = []
+    pub allow: Vec<str> = []
+    /// Remembered from earlier answers.
+    pub given: Vec<str> = []
+}
+
+pub fn Shop.leaves(s: Shop) -> Leaves needs { std.sys.Fs } {
+    let read: Option<Leaves> = .None
+    if file_text(s.leaves_file()) is .Some(text) { read = try std.json.decode<Leaves>(text) }
+    read ?? Leaves {}
+}
+
+pub fn Shop.keep_leaves(s: Shop, l: Leaves) needs { std.sys.Fs } fails { Failed } {
+    try { std.sys.Fs.write_atomic(s.leaves_file(), std.json.encode(l))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write ${s.leaves_file()}: ${kind.message()}" } }
+}
+
+pub fn Shop.leaves_file(s: Shop) -> str { std.path.join(std.path.parent(s.log) ?? ".", "leaves.json") }
+
+/// Whether a text fits a pattern in which `*` stands for anything.
+pub fn fits(pattern: str, text: str) -> bool {
+    let parts = std.text.split(pattern, "*")
+    if parts.len() == 1 { return pattern == text }
+    if !text.starts_with(parts[0]) { return false }
+    let at = parts[0].len()
+    for k in 1..parts.len() - 1 {
+        let next = std.text.find_from(text, parts[k], at) ?? return false
+        at = next + parts[k].len()
+    }
+    let last = parts[parts.len() - 1].clone()
+    text.len() >= at + last.len() && text.ends_with(last)
+}
+
+/// The commands in a line, each on its own: a rule for one must see them all.
+priv fn commands_in(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let text = line.clone()
+    for cut in ["&&", "||", ";", "|", "\n", "&", "$$(", "`", "(", ")"] { text = std.text.replace(text, cut, "\x01") }
+    for part in std.text.split(text, "\x01") { if !std.text.trim(part).is_empty() { out.push(std.text.trim(part)) } }
+    out
+}
+
+/// The tools that change nothing here and send nothing out.
+priv const HARMLESS: [str; 17] = ["read", "find", "code_search", "code_grep", "glob", "todo", "ask", "skill", "papercut", "context_notes", "wait", "job", "lsp", "new_context", "ast_grep", "reject", "ast_edit"]
+
+/// Fails unless the action may go ahead, after asking where that is wanted.
+pub fn Shop.permit(s: Shop, name: str, input: str) needs { Machine } fails { Failed } {
+    let l = s.leaves()
+    let v = std.json.Value.parse(input) ?? std.json.Value.Null
+    let line = if name == "bash" || name == "ssh" { text_at(v, "command") } else { "" }
+    let parts = commands_in(line)
+    for p in l.deny { for c in parts { if fits(p, c) { fail Failed { why: "Blocked: the settings do not allow `$c`" } } } }
+    let rule = s.ruled(name, input)?
+    let must = rule.starts_with("prompt")
+    for p in l.ask { for c in parts { if fits(p, c) { must = true } } }
+    // A badge on a message changes nothing.
+    if name == "react" && !must { return }
+    // What writes on a forge is asked about every time, in every approval mode.
+    let forge = name == "github" || name == "gitlab"
+    if forge && tool_forge_writes(input) { return s.tool_forge_leave(name, input)? }
+    if !must {
+        if rule == "allow" { return }
+        let mode = s.asking(l.mode)
+        if mode is .Never || mode is .Changes && (one_of(HARMLESS, name) || forge && tool_forge_looks(input) || name == "crew" && only_looks(input)) { return }
+        // `disassembler.approval: omp` in the person's own settings.
+        if name == "dsm" && knob_word("", "disassembler", "approval", "ask") == "omp" && dsm_unasked(input, mode) { return }
+        if !parts.is_empty() {
+            let free = true
+            for c in parts { if !fits_any(l.allow, c) && !fits_any(l.given, c) { free = false } }
+            if free { return }
+        } else if l.allow.contains(name) || l.given.contains(name) { return }
+    }
+    let shown: str = if name == "bash" { "Run: $line" } else if name == "ssh" { "Run on ${text_at(v, "host")}: $line" } else { "$name ${clip(if text_at(v, "path").is_empty() { input } else { text_at(v, "path") }, 600)}" }
+    if rule.starts_with("prompt:") { shown.push(" (${rule[7..rule.len()]})") }
+    let given: Option<str> = if Person.there() { ext_approval(s.desk(), name, input, shown)? } else { .None }
+    let said = match given { .Some(a) => a.clone(), .None => Person.ask(Ask { kind: "allow", text: shown, approval: Addons.noted("asking"), strict: knob_word(s.root, "tools", "approvalKeys", "default") == "strict" }) ?? fail Failed { why: "Not done: this needs the person's leave, and there is nobody to give it" } }
+    let word = std.text.lower(std.text.trim(said))
+    if given is .None && Person.there() { ext_approved(s.desk(), name, input, word == "y" || word == "yes" || word == "a" || word == "always")? }
+    if word == "y" || word == "yes" { return }
+    // A restricted folder is asked about every time.
+    if (word == "a" || word == "always") && !rule.starts_with("prompt:") {
+        if parts.is_empty() { l.given.push(name.clone()) } else { for c in parts { if !l.given.contains(c) { l.given.push(c.clone()) } } }
+        s.keep_leaves(l)?
+        return
+    }
+    if word == "a" || word == "always" { return }
+    fail Failed { why: "The person did not allow this${if word.is_empty() || word == "n" || word == "no" { "" } else { ". They said: $said" }}" }
+}
+
+priv fn fits_any(patterns: [str], text: str) -> bool {
+    // What is remembered is one exact command, stars and all.
+    for p in patterns { if p == text || fits(p, text) { return true } }
+    false
+}
+
+@derive(std.Json)
+priv struct Question { question: str = "", choices: Vec<str> = [], html: str = "" }
+
+/// The model's own question to the person.
+pub fn Shop.ask_person(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    let q = given<Question>("ask", input)?
+    if q.choices.len() > 9 { fail Failed { why: "at most 9 choices" } }
+    let quiet = knob_word(s.root, "ask", "notify", "on") == "off"
+    let wait = if s.looking { 0 } else { knob_number(s.root, "ask", "timeout", 0.0).to_u64() }
+    if !q.html.is_empty() { return s.ask_form(q.html, quiet, wait)? }
+    if q.question.is_empty() { fail Failed { why: "give `html`, or a `question`" } }
+    let said = Person.ask(Ask { kind: "ask", text: q.question.clone(), choices: q.choices.clone(), quiet, wait }) ?? fail Failed { why: "nobody is there to answer; decide yourself, and say what you assumed" }
+    if said.is_empty() { "[the person gave no answer]" } else { said }
+}

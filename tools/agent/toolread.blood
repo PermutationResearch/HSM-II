@@ -1,0 +1,63 @@
+namespace agent
+
+// `read` of a whole code file, as omp's `read.summarize`: the declarations stay
+// and long bodies and comments are left out.
+
+/// The summary of a file read without a selector, or none where the whole text
+/// is wanted.
+pub fn Shop.tool_summary(s: Shop, path: str, whole: str, lines: [str], numbered: bool, hashed: bool) -> Option<str> needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    if !knob_on(s.root, "read", "summarize.enabled", true) { return .None }
+    let name = std.text.lower(path)
+    let code = false
+    for end in TOOL_CODE { if name.ends_with(end) { code = true } }
+    if !code && !(knob_on(s.root, "read", "summarize.prose", false) && (name.ends_with(".md") || name.ends_with(".txt"))) { return .None }
+    let least = knob_number(s.root, "read", "summarize.minTotalLines", 100.0).to_u64()
+    if lines.len() < least || lines.len() > 20_000 || whole.len() > 2_097_152 { return .None }
+    let body = std.num.max(knob_number(s.root, "read", "summarize.minBodyLines", 4.0).to_u64(), 1)
+    let comment = std.num.max(knob_number(s.root, "read", "summarize.minCommentLines", 6.0).to_u64(), 2)
+    let folds = tool_folds(lines, path, body, comment)
+    if folds.is_empty() { return .None }
+    // A summary that shows very little opens its shortest folds again.
+    let until = knob_number(s.root, "read", "summarize.unfoldUntil", 50.0).to_u64()
+    let limit = knob_number(s.root, "read", "summarize.unfoldLimit", 100.0).to_u64()
+    let shown = lines.len()
+    for f in folds { shown -= f.1 - f.0 + 1 }
+    while shown < until && !folds.is_empty() {
+        let small: u64 = 0
+        for i in 0..folds.len() { if folds[i].1 - folds[i].0 < folds[small].1 - folds[small].0 { small = i } }
+        let size = folds[small].1 - folds[small].0 + 1
+        if shown + size > limit { break }
+        shown += size
+        let _: Option<(u64, u64)> = try folds.remove(small)
+    }
+    if folds.is_empty() { return .None }
+    let out: str = if hashed { "[$path#${file_tag(whole)}]\n" } else { "" }
+    let marks = by_lines(s.root)
+    let cut = knob_number(s.root, "tools", "outputMaxColumns", 768.0).to_u64()
+    let gone: u64 = 0
+    let spans: Vec<str> = []
+    let k: u64 = 0
+    let from: u64 = 0
+    let next: u64 = 0
+    while k < lines.len() && out.len() < MOST_READ {
+        if next < folds.len() && folds[next].0 == k {
+            let f = folds[next]
+            out.push("…\n")
+            gone += f.1 - f.0 + 1
+            spans.push("${f.0 + 1}-${f.1 + 1}")
+            if k > from { s.saw(path, whole, from + 1, k) }
+            k = f.1 + 1
+            from = k
+            next += 1
+            continue
+        }
+        let mark = if !numbered { "" } else if hashed { "${k + 1}:" } else if marks { "${k + 1}:${line_mark(lines[k])}\t" } else { "${k + 1}\t" }
+        out.push("$mark${narrow(lines[k], cut)}\n")
+        k += 1
+    }
+    if k > from { s.saw(path, whole, from + 1, k) }
+    if k < lines.len() { out.push("[${lines.len() - k} more lines, from ${k + 1}]\n") }
+    let some: Vec<str> = [x.clone() for x in spans[0..std.num.min(spans.len(), 3)]]
+    out.push("[…${gone}ln elided; re-read needed ranges, e.g. $path:${std.text.join(some, ",")}]\n")
+    .Some(out)
+}

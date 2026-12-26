@@ -1,0 +1,247 @@
+namespace agent
+
+/// The page the script runs in. Each `tab.name(args)` comes to us as a call of
+/// `__tab`, and we settle its promise.
+priv const BEFORE: str = r#"(async()=>{const waiting=new Map();let n=0;globalThis.__done=(k,ok,v)=>{const[yes,no]=waiting.get(k);waiting.delete(k);ok?yes(v):no(new Error(v))};
+const send=(on,name,args={})=>new Promise((yes,no)=>{waiting.set(++n,[yes,no]);__tab(JSON.stringify({n,name,args,on}))});
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const assert=(x,why)=>{if(!x)throw new Error(why||'assert failed')};
+const wait=async(what,o={})=>{if(typeof what!=='function')return sleep(what);const until=Date.now()+(o.timeout??10000);for(;;){const v=await what();if(v)return v;if(Date.now()>until)throw new Error('waited in vain');await sleep(o.interval??50)}};
+const source=(f,args)=>typeof f==='function'?`(${f})(${args.map(a=>a?.__held?`window.__held[${a.__held}]`:JSON.stringify(a)??'undefined').join(',')})`:String(f);
+let held=0;
+const at=(x,y,o={})=>({x,y,button:o.button??'left',count:o.clickCount??o.count??1});
+const fits=(want,r)=>typeof want==='function'?want(r):want instanceof RegExp?want.test(r.url()):r.url()===want||r.url().includes(want);
+const pages=[],listeners={};
+const b64=s=>{const b=new TextEncoder().encode(s);let t='';for(let i=0;i<b.length;i+=8192)t+=String.fromCharCode(...b.subarray(i,i+8192));return btoa(t)};
+const named=h=>Object.entries(h).map(([name,value])=>({name,value:String(value)}));
+const lower=h=>Object.fromEntries(Object.entries(h).map(([k,v])=>[k.toLowerCase(),v]));
+const REASONS={aborted:'Aborted',accessdenied:'AccessDenied',blockedbyclient:'BlockedByClient',connectionrefused:'ConnectionRefused',failed:'Failed',timedout:'TimedOut'};
+// A request of a page that is listened to, as puppeteer has it.
+globalThis.__request=(on,e,held)=>{const q=e.request;let done=false;
+const decide=(method,params)=>{if(!held)throw new Error('setRequestInterception(true) comes first');if(done)throw new Error('the request is answered already');done=true;return send('','__decide',{method,params:{requestId:e.requestId,...params}})};
+const request={url:()=>q.url+(q.urlFragment??''),method:()=>q.method,headers:()=>lower(q.headers),postData:()=>q.postData,resourceType:()=>(e.resourceType??e.type??'other').toLowerCase(),isInterceptResolutionHandled:()=>done,
+continue:(o={})=>decide('Fetch.continueRequest',{url:o.url,method:o.method,postData:o.postData===undefined?undefined:b64(o.postData),headers:o.headers&&named(o.headers)}),
+abort:(why='failed')=>decide('Fetch.failRequest',{errorReason:REASONS[why]??'Failed'}),
+respond:(o={})=>decide('Fetch.fulfillRequest',{responseCode:o.status??200,responseHeaders:named({...o.headers,...(o.contentType?{'content-type':o.contentType}:{})}),body:b64(o.body??'')})};
+for(const f of listeners[on]??[])f(request)};
+// The direct helpers' positional forms, as omp's manual writes them, become the named arguments.
+const SELECTED=['click','dblclick','hover','focus','check','uncheck','highlight','scroll_into_view','text','html','value','count','box','styles','is_visible','is_hidden','is_enabled','is_checked','aria_snapshot'];
+const PLACES={...Object.fromEntries(SELECTED.map(n=>[n,['selector']])),attr:['selector','key'],type:['selector','text'],fill:['selector','text'],open:['url'],push_state:['url'],wait:['selector'],press:['key'],key_down:['key'],key_up:['key'],mouse_move:['x','y'],mouse_down:['x','y'],mouse_up:['x','y'],click_at:['x','y'],wheel:['dx','dy'],scroll:['dx','dy'],drag:['selector','to'],extract:['format'],diff_screenshot:['path'],route:['pattern'],unroute:['pattern'],request:['request_id'],dialog:['accept'],clipboard_write:['text']};
+const RENAMED={goto:'open',upload_file:'upload',wait_for_download:'wait_download',handle_dialog:'dialog',set_dialogs:'dialogs',add_init_script:'init_script',wait_for_url:'wait',wait_for_text:'wait'};
+const COUNTED={count:Number,box:JSON.parse,is_visible:s=>s==='true',is_hidden:s=>s==='true',is_enabled:s=>s==='true',is_checked:s=>s==='true'};
+const args_of=(given,name,list)=>{
+const o=list.length&&list.at(-1)?.constructor===Object?list.at(-1):{},plain=list.filter(a=>a!==o);
+if(!plain.length)return o;
+if(name==='select')return{...o,selector:plain[0],values:plain.slice(1)};
+if(name==='upload')return{...o,selector:plain[0],files:plain.slice(1)};
+if(name==='press'&&plain.length>1)return{...o,selector:plain[0],key:plain[1]};
+const places=given==='wait_for_url'?['url']:given==='wait_for_text'?['text']:PLACES[name];
+if(!places)throw new Error(`tab.${given} takes an object of arguments`);
+return{...o,...Object.fromEntries(plain.map((a,i)=>[places[i],a instanceof RegExp?String(a):a]))}};
+const make=on=>{
+const call=(name,args)=>send(on,name,args);
+const own={wait:sleep};
+const tab=new Proxy(own,{get:(own,name)=>name in own?own[name]:name==='then'||typeof name!=='string'?undefined:async(...list)=>{
+const given=name.replace(/[A-Z]/g,c=>'_'+c.toLowerCase()),to=RENAMED[given]??given,args={...args_of(given,to,list)};
+if(args.timeout!==undefined){args.timeout_seconds=Math.ceil(args.timeout/1000);delete args.timeout}
+if(args.waitUntil!==undefined){args.wait_until=args.waitUntil;delete args.waitUntil}
+const said=await call(to,args);return COUNTED[to]?COUNTED[to](said):said}});
+const json=async(script)=>{const s=await call('evaluate',{script:`(async()=>JSON.stringify([await(${script})]))()`});return JSON.parse(s)[0]??undefined};
+const found=async(selector)=>JSON.parse(await call('query',{selector})).map(ref=>handle('aria-ref='+ref));
+// What a script holds of the page is kept in the page itself, by number.
+const hold=async element=>{await call('__hold',{selector:element.selector,element:element.id,count:++held});return{__held:held}};
+const ready=list=>Promise.all(list.map(a=>a?.boundingBox?hold(a):a));
+const run=async(f,args)=>json(source(f,await ready(args)));
+const jsHandle=kept=>({...kept,evaluate:(f,...args)=>run(f,[kept,...args]),jsonValue:()=>json(`window.__held[${kept.__held}]`),dispose:()=>json(`delete window.__held[${kept.__held}]`)});
+const handle=(selector,id)=>{const at={selector,id},does=(name,more={})=>call(name,{...more,...at}),says=async name=>COUNTED[name](await does(name));return{...at,evaluate(f,...args){return run(f,[this,...args])},click:o=>does('click',o),dblclick:o=>does('dblclick',o),check:()=>does('check'),uncheck:()=>does('uncheck'),highlight:()=>does('highlight'),scrollIntoView:()=>does('scroll_into_view'),type:text=>does('type',{text}),fill:text=>does('fill',{text}),press:key=>does('press',{key}),hover:()=>does('hover'),focus:()=>does('focus'),select:(...values)=>does('select',{values}),uploadFile:(...files)=>does('upload',{files}),text:()=>does('text'),textContent:()=>does('text'),html:()=>does('html'),innerHTML:()=>does('html'),value:()=>does('value'),styles:()=>does('styles'),attr:key=>does('attr',{key}),getAttribute:key=>does('attr',{key}),boundingBox:()=>says('box'),isVisible:()=>says('is_visible'),isHidden:()=>says('is_hidden'),isEnabled:()=>says('is_enabled'),isChecked:()=>says('is_checked')}};
+const response=r=>({url:()=>r.url,status:()=>r.status,ok:()=>r.status>=200&&r.status<300,headers:()=>Object.fromEntries(Object.entries(JSON.parse(r.response_headers||'{}')).map(([k,v])=>[k.toLowerCase(),v])),request:()=>({url:()=>r.url,method:()=>r.method,postData:()=>r.post||undefined,resourceType:()=>r.kind.toLowerCase()}),text:()=>call('__body',{request_id:r.id}),json:async()=>JSON.parse(await call('__body',{request_id:r.id}))});
+const heard=async from=>JSON.parse(await call('__responses',{count:from}));
+let mouse={x:0,y:0};
+const page={tab,
+on:(event,f)=>{if(event!=='request')throw new Error(`page.on('${event}') is not there; 'request' is`);(listeners[on]??=[]).push(f);call('__listen',{page:on});return page},
+off:(event,f)=>{listeners[on]=(listeners[on]??[]).filter(g=>g!==f);return page},
+setRequestInterception:value=>call('__intercept',{page:on,held:!!value}),
+goto:(url,o={})=>call('open',{url,wait_until:o.waitUntil?.startsWith?.('networkidle')?'networkidle':o.waitUntil}),
+url:()=>call('url'),title:()=>call('title'),content:()=>json('document.documentElement.outerHTML'),
+reload:()=>call('reload'),goBack:()=>call('back'),goForward:()=>call('forward'),
+evaluate:(f,...args)=>run(f,args),
+evaluateHandle:async(f,...args)=>{const src=source(f,await ready(args)),k=++held;await json(`(async()=>{(window.__held??={})[${k}]=await(${src});return 0})()`);return jsHandle({__held:k})},
+$:async s=>(await found(s))[0]??null,$$:found,
+$eval:(s,f,...args)=>json(`((e)=>{if(!e)throw new Error('nothing fits');return(${f})(e,...${JSON.stringify(args)})})(document.querySelector(${JSON.stringify(s)}))`),
+$$eval:(s,f,...args)=>json(`(${f})([...document.querySelectorAll(${JSON.stringify(s)})],...${JSON.stringify(args)})`),
+click:(selector,o={})=>call('click',{selector,button:o.button,count:o.clickCount??o.count}),
+type:(selector,text)=>call('type',{selector,text}),focus:selector=>call('focus',{selector}),hover:selector=>call('hover',{selector}),
+select:(selector,...values)=>call('select',{selector,values}),
+waitForSelector:async(selector,o={})=>{await call('wait',{selector,state:o.hidden?'hidden':o.visible?'visible':'attached',timeout_seconds:o.timeout?Math.ceil(o.timeout/1000):undefined});return o.hidden?null:handle(selector)},
+waitForFunction:(f,o={},...args)=>wait(()=>json(source(f,args)),{timeout:o.timeout??30000}),
+// Both note where the page stands when they are called, so start them before
+// the step that leads to it, as with puppeteer.
+waitForNavigation:async(o={})=>{const here=()=>json('[performance.timeOrigin,location.href,document.readyState]');const was=await here();await wait(async()=>{try{const[t,u,r]=await here();return(t!==was[0]||u!==was[1])&&(o.waitUntil==='domcontentloaded'?r!=='loading':r==='complete')}catch{return false}},{timeout:o.timeout??30000});return null},
+waitForResponse:async(want,o={})=>{let from=(await heard(0)).seen;const until=Date.now()+(o.timeout??30000);for(;;){const got=await heard(from);for(const r of got.all){const one=response(r);if(await fits(want,one))return one}from=got.seen;if(Date.now()>until)throw new Error('no such response came in time');await sleep(50)}},
+screenshot:(o={})=>call('screenshot',{path:o.path??'screenshot.png',full:o.fullPage}),
+pdf:(o={})=>call('pdf',{path:o.path??'page.pdf'}),
+setViewport:v=>call('__viewport',{width:v.width,height:v.height,scale:v.deviceScaleFactor??1,mobile:!!v.isMobile}),
+close:async()=>{await call('__close_page');pages.splice(pages.indexOf(page),1)},
+keyboard:{type:text=>call('type',{text}),press:key=>call('press',{key}),down:key=>call('key_down',{key}),up:key=>call('key_up',{key})},
+mouse:{move:(x,y)=>{mouse={x,y};return call('mouse_move',{x,y})},click:(x,y,o)=>call('click_at',at(x,y,o)),down:o=>call('mouse_down',at(mouse.x,mouse.y,o)),up:o=>call('mouse_up',at(mouse.x,mouse.y,o)),wheel:(o={})=>call('wheel',{x:mouse.x,y:mouse.y,dx:Math.round(o.deltaX??0),dy:Math.round(o.deltaY??0)})},
+};
+own.page=page;
+own.waitFor=own.waitForSelector=(selector,o)=>page.waitForSelector(selector,o);own.waitForNavigation=page.waitForNavigation;own.waitForResponse=page.waitForResponse;
+own.evaluate=(f,...args)=>f?.constructor===Object?call('evaluate',f):page.evaluate(f,...args);
+own.id=n=>handle(undefined,n);own.a11y=async(o={})=>JSON.parse(await call('a11y',o));own.ref=ref=>handle('aria-ref='+ref);
+own.act=(text,o={})=>call('act',{...o,text});own.expect=text=>call('expect',{text});
+// A frame takes the tab's actions, and runs script of its own.
+own.frame=selector=>new Proxy({page:()=>page,a11y:async()=>JSON.parse(await call('a11y',{frame:selector})),evaluate:(f,...args)=>call('evaluate',{script:`(async()=>JSON.stringify([await(${source(f,args)})]))()`,frame:selector}).then(s=>JSON.parse(s)[0]??undefined)},{get:(kept,name)=>name in kept?kept[name]:name==='then'?undefined:(args={})=>call(String(name),{...args,frame:selector})});
+return page};
+const page=make('');pages.push(page);const tab=page.tab;
+const browser={pages:async()=>[...pages],version:()=>page.evaluate('navigator.userAgent'),newPage:async()=>{const made=make(await send('','__new_page'));pages.push(made);return made}};
+const out=await(async()=>{"#
+
+/// Runs the model's script, which drives the tab through us. It runs in a blank
+/// page of its own, so the page it drives cannot touch it.
+pub fn Shop.run_script(s: Shop, mut c: Cdp, a: Act, seconds: u64) -> str needs { Machine } fails { Failed } {
+    if a.script.is_empty() { fail Failed { why: "run needs a script" } }
+    let driven = c.tab.clone()
+    // A tab's main frame has the tab's own id.
+    let target = text_at(dig(c.ask("Page.getFrameTree")?, ["frameTree", "frame"]), "id")
+    let own = text_at(c.ask("Target.createTarget", "{\"url\":\"about:blank\",\"background\":true}")?, "targetId")
+    let pages: Vec<(str, str)> = []
+    let went = try s.drive(mut c, a, driven, target, mut pages, own, std.num.max(seconds, 60))
+    c.unwatch()?
+    // Pages the script made end with it.
+    for (made, _) in pages { let _ = c.ask("Target.closeTarget", "{\"targetId\":${std.json.encode(made)}}")? }
+    c.tab = driven.clone()
+    let _ = c.ask("Target.closeTarget", "{\"targetId\":${std.json.encode(own)}}")?
+    went?
+}
+
+priv fn Shop.drive(s: Shop, mut c: Cdp, a: Act, driven: str, target: str, mut pages: Vec<(str, str)>, own: str, seconds: u64) -> str needs { Machine } fails { Failed } {
+    c.attach(own)?
+    let script = c.tab.clone()
+    let _ = c.ask("Runtime.enable")?
+    let _ = c.ask("Runtime.addBinding", "{\"name\":\"__tab\"}")?
+    c.calls = []
+    c.listener = script.clone()
+    let id = c.tell(script, "Runtime.evaluate", "{\"expression\":${std.json.encode("${BEFORE}const args=${a.args.encode()};\n${a.script}\n})();return out===undefined?'':typeof out==='string'?out:JSON.stringify(out)})()")},\"awaitPromise\":true,\"returnByValue\":true}")?
+    c.wanted = id
+    let until = std.sys.Clock.wall().ns + seconds.to_i64() * 1_000_000_000
+    while c.got is .None {
+        if c.calls.is_empty() {
+            let _ = c.hear(until)?
+            continue
+        }
+        let call = c.calls.remove(0) ?? break
+        let asked = std.json.Value.parse(text_at(dig(call, ["params"]), "payload")) ?? std.json.Value.Null
+        // Which page it is about: ours, or one the script made.
+        let on = text_at(asked, "on")
+        let of = if on.is_empty() { target.clone() } else { on.clone() }
+        c.tab = driven.clone()
+        for (made, session) in pages { if made == on { c.tab = session.clone() } }
+        let did = try s.page_step(mut c, of, mut pages, text_at(asked, "name"), dig(asked, ["args"]))
+        c.tab = script.clone()
+        let (ok, said) = match did { .Ok(v) => (true, v.clone()), .Err(e) => (false, e.why.clone()) }
+        let _ = c.tell(script, "Runtime.evaluate", "{\"expression\":${std.json.encode("__done(${dig(asked, ["n"]).encode()},$ok,${std.json.encode(said)})")}}")?
+    }
+    let answer = c.got.clone() ?? std.json.Value.Null
+    c.got = .None
+    c.wanted = 0
+    if answer.get_view("error") is .Some(e) { fail Failed { why: "run: ${text_at(e.clone(), "message")}" } }
+    let result = dig(answer, ["result"])
+    thrown(result)?
+    s.shown(dig(result, ["result", "value"]).as_str() ?? "", 30_000)?
+}
+
+/// What a script asks that is about pages themselves; the rest is an action.
+priv fn Shop.page_step(s: Shop, mut c: Cdp, target: str, mut pages: Vec<(str, str)>, name: str, args: std.json.Value) -> str needs { Machine } fails { Failed } {
+    let id = std.json.encode(target)
+    match name {
+        "__new_page" => {
+            // In the same context, so what holds the tab holds the new one.
+            let context = text_at(dig(c.ask("Target.getTargetInfo", "{\"targetId\":$id}")?, ["targetInfo"]), "browserContextId")
+            let ours = false
+            for x in parts_of(dig(c.ask("Target.getBrowserContexts")?, ["browserContextIds"])) { if x.as_str() == .Some(context.clone()) { ours = true } }
+            let within = if ours { ",\"browserContextId\":${std.json.encode(context)}" } else { "" }
+            let made = text_at(c.ask("Target.createTarget", "{\"url\":\"about:blank\",\"background\":true$within}")?, "targetId")
+            let p = prefs_of(s.browser_folder())
+            let t = p.of_tab(target)
+            if t.target == target { t.target = made.clone(); t.context = ""; t.persist = false; s.keep_tab(t)? } else { let _ = s.order(made, "Runtime.evaluate", "{\"expression\":\"1\"}")? }
+            let at = c.tab.clone()
+            c.attach(made)?
+            pages.push((made.clone(), c.tab.clone()))
+            c.tab = at
+            made
+        },
+        "__hold" => {
+            c.root = "document"
+            let el = element(mut c, text_at(args, "selector"), dig(args, ["element"]).as_u64() ?? 0, 10)?
+            on(mut c, el, "function(k){(window.__held??={})[k]=this}", dig(args, ["count"]).encode())?
+        },
+        "a11y" => {
+            if !text_at(args, "selector").is_empty() { fail Failed { why: "tab.a11y reads the whole page; for a part use ariaSnapshot(selector)" } }
+            c.root = "document"
+            c.frame_id = ""
+            let here = c.tab.clone()
+            if !text_at(args, "frame").is_empty() { enter_frame(mut c, text_at(args, "frame"))? }
+            let which = if c.frame_id.is_empty() { "{}" } else { "{\"frameId\":${std.json.encode(c.frame_id)}}" }
+            let (text, nodes) = ax_tree(dig(c.ask("Accessibility.getFullAXTree", which, 60)?, ["nodes"]))
+            c.tab = here
+            c.frame_id = ""
+            c.over = ""
+            "{\"text\":${std.json.encode(text)},\"nodes\":$nodes}"
+        },
+        "__listen" => { c.watch(text_at(args, "page"), .None)?; "" },
+        "__intercept" => { c.watch(text_at(args, "page"), .Some(dig(args, ["held"]).as_bool() ?? false))?; "" },
+        "__close_page" => {
+            let _ = c.ask("Target.closeTarget", "{\"targetId\":$id}")?
+            pages = [p.clone() for p in pages if p.0 != target]
+            ""
+        },
+        "__viewport" => {
+            let t = prefs_of(s.browser_folder()).of_tab(target)
+            t.target = target.clone()
+            t.width = dig(args, ["width"]).as_u64() ?? 0
+            t.height = dig(args, ["height"]).as_u64() ?? 0
+            t.scale = dig(args, ["scale"]).as_f64() ?? 1.0
+            t.mobile = dig(args, ["mobile"]).as_bool() ?? false
+            if t.width == 0 || t.height == 0 { fail Failed { why: "setViewport needs width and height" } }
+            s.keep_tab(t)?
+            ""
+        },
+        "__responses" => {
+            let lines = std.text.lines(file_text(std.path.join(s.browser_folder(), "requests.jsonl")) ?? "")
+            let all: Vec<str> = []
+            let from = dig(args, ["count"]).as_u64() ?? 0
+            for k in from..lines.len() {
+                let r = std.json.decode<Fetched>(lines[k]) ?? continue
+                if r.tab == target && r.status > 0 { all.push(lines[k].clone()) }
+            }
+            "{\"seen\":${lines.len()},\"all\":[${std.text.join(all, ",")}]}"
+        },
+        "__body" => {
+            let v = s.order(target, "Network.getResponseBody", "{\"requestId\":${std.json.encode(text_at(args, "request_id"))}}")?
+            if dig(v, ["base64Encoded"]).as_bool() ?? false { std.text.from_utf8_lossy(std.enc.base64_decode_vec(std.bytes.of_str(text_at(v, "body")), .Standard) ?? []) } else { text_at(v, "body") }
+        },
+        _ => s.one_step(mut c, name, args)?,
+    }
+}
+
+/// One `tab.name(args)` of a script: the action of that name.
+priv fn Shop.one_step(s: Shop, mut c: Cdp, name: str, args: std.json.Value) -> str needs { Machine } fails { Failed } {
+    if name == "run" || name == "close" || name == "tabs" || lasting_action(name) { fail Failed { why: "tab.$name is not for a script" } }
+    let fields: Vec<str> = ["\"action\":${std.json.encode(name)}"]
+    match args {
+        .Object { keys, values } => for i in 0..keys.len() { if keys[i] != "action" { fields.push("${std.json.encode(keys[i])}:${values[i].encode()}") } },
+        _ => {},
+    }
+    let step = std.json.decode<Act>("{${std.text.join([f.clone() for f in fields if !f.ends_with(":null")], ",")}}") ?? fail Failed { why: "tab.$name has arguments that are not understood" }
+    if step.action == "open" { s.may_visit(step.url)? }
+    c.root = "document"
+    c.over = ""
+    c.left = 0.0
+    c.top = 0.0
+    let here = c.tab.clone()
+    if !step.frame.is_empty() { enter_frame(mut c, step.frame)? }
+    let said = try s.on_tab(mut c, step)
+    c.tab = here
+    match said { .Ok(v) => v.clone(), .Err(e) => fail Failed { why: e.why.clone() } }
+}

@@ -1,0 +1,306 @@
+/// Headless scenarios use the same request and reply as interactive controls.
+/// Only an explicit run command (or another shell-driving control) types a command.
+namespace bterm
+
+priv const BT_SCENARIO_HELP: str = "bterm shot FILE.txt... [--out DIR] [--flat] [--size WxH[@S]] [--theme light|dark|both] [--prelude FILE]
+bterm film FILE.txt --out FILE.mp4 [--fps N] [--still NAME]
+bterm serve [--control SOCKET] [--out DIR]
+bterm ctl [--control SOCKET] --file FILE.txt
+Only run trusted scenarios. Each line is a command, e.g. ready, split right,
+run \"git status\", expect \"On branch\", focus left, shot result.
+"
+
+priv fn bt_script_words(line: str) -> Result<Vec<str>, str> {
+    let words: Vec<str> = []
+    let i = 0u64
+    while i < line.len() {
+        if line.byte(i) <= 32u8 { i += 1u64; continue }
+        if line.byte(i) == '#' { break }
+        let start = i
+        if line.byte(i) == '"' {
+            i += 1u64
+            while i < line.len() && line.byte(i) != '"' {
+                if line.byte(i) == '\\' { i += 1u64 }
+                i += 1u64
+            }
+            if i >= line.len() { return .Err("unclosed quote") }
+            i += 1u64
+            let word = std.json.decode<str>(line[start..i]) ?? return .Err("invalid quoted string")
+            words.push(word)
+        } else {
+            while i < line.len() && line.byte(i) > 32u8 && line.byte(i) != '#' { i += 1u64 }
+            words.push(line[start..i].clone())
+        }
+    }
+    .Ok(words)
+}
+
+priv fn bt_script_ask(socket: str, words: [str]) -> Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    let asked = BtAsk { words: bt_owned(words), cwd: std.sys.Env.var("PWD") ?? "" }
+    let .Ok((ok, text)) = try keep.ask_door(socket, std.json.encode(asked)) else { return bt_refuse("no terminal at $socket") }
+    if ok { bt_done(text) } else { bt_refuse(std.text.trim_end(text)) }
+}
+
+priv fn bt_script_prompt(socket: str, attempts: u64) -> Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    let stable = 0u64
+    for _ in 0u64..attempts {
+        std.sys.Clock.sleep(std.time.millis(50))
+        let state = bt_script_ask(socket, ["state", "@focused"])?
+        let parts = std.text.split(state, "\t")
+        if parts.len() != 5u64 || parts[1u64] == "0" { return bt_refuse("the focused shell has exited") }
+        stable = if parts[3u64] == "1" { stable + 1u64 } else { 0u64 }
+        if stable >= 2u64 { return bt_done("") }
+    }
+    if attempts < 400u64 { bt_done("") } else { bt_refuse("timed out waiting for a shell prompt") }
+}
+
+/// Wait for the split that opened last, even if focus has already moved.
+priv fn bt_script_ready(socket: str, all: bool) -> Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    let deadline = std.sys.Clock.wall().ns + 20_000_000_000i64
+    let stable = 0u64
+    while std.sys.Clock.wall().ns < deadline {
+        std.sys.Clock.sleep(std.time.millis(50))
+        let reply = bt_script_ask(socket, ["ls", "--json"])?
+        let rows = std.json.decode<Vec<BtListed>>(reply) ?? return bt_refuse("could not read terminal layout")
+        let ready = true
+        for row in rows {
+            if !row.running || (!all && !row.shown) { continue }
+            let state = bt_script_ask(socket, ["state", "${row.window}.${row.pane}"])?
+            let parts = std.text.split(state, "\t")
+            if parts.len() != 5u64 || parts[3u64] != "1" { ready = false; break }
+        }
+        stable = if ready { stable + 1u64 } else { 0u64 }
+        if stable >= 2u64 { return bt_done("") }
+    }
+    bt_refuse("timed out waiting for shell prompts")
+}
+
+priv fn bt_script_command(socket: str, words: [str]) -> Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    let verb = words[0u64].clone()
+    let arg = if words.len() >= 2u64 { words[1u64].clone() } else { "" }
+    let sent: Vec<str> = match verb {
+        "wait" if words.len() == 2u64 => {
+            let ms = bt_number(arg) ?? return bt_refuse("wait MILLISECONDS")
+            if ms > 600_000u64 { return bt_refuse("wait is limited to 600000 ms") }
+            std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+            return bt_done("")
+        },
+        "ready" | "finished" => return bt_script_ready(socket, verb == "finished"),
+        "run" if words.len() == 2u64 || (words.len() == 3u64 && words[2u64] == "done") => {
+            let _ = bt_script_ask(socket, ["type", "@focused", arg.clone(), "--enter"])?
+            return bt_script_prompt(socket, if words.len() == 3u64 { 400u64 } else { 24u64 })
+        },
+        "expect" | "expect-gone" => {
+            if words.len() != 2u64 || arg.is_empty() { return bt_refuse("$verb TEXT") }
+            for _ in 0u64..400u64 {
+                let text = bt_script_ask(socket, ["view", "@focused"])?
+                if text.contains(arg) == (verb == "expect") { return bt_done("") }
+                std.sys.Clock.sleep(std.time.millis(50))
+            }
+            return bt_refuse("timed out: $verb $arg")
+        },
+        "state" if words.len() == 1u64 => ["ls", "--json"],
+        "type" if words.len() == 2u64 => ["write", arg],
+        "preedit" => ["compose", arg],
+        "key" => ["press", arg],
+        "move" if words.len() == 3u64 => ["pointer", arg, words[2u64].clone()],
+        "appearance" | "theme" if words.len() == 2u64 => ["theme", "set", match arg { "dark" => "Blood Dark", "light" => "Blood Light", _ => arg }],
+        "focus" if arg == "prev" => ["do", "goto_split:previous"],
+        "resize-pane" => ["do", "resize_split:$arg"],
+        "focus" if arg == "next" || arg == "left" || arg == "right" || arg == "up" || arg == "down" => ["do", "goto_split:$arg"],
+        "zoom" => ["do", "toggle_split_zoom"],
+        "equalize" => ["do", "equalize_splits"],
+        "palette" | "find" => {
+            let action = if verb == "palette" { "toggle_command_palette" } else { "start_search" }
+            let _ = bt_script_ask(socket, ["do", action])?
+            if words.len() == 1u64 { return bt_done("") }
+            ["write", std.text.join(bt_owned(words[1u64..words.len()]), " ")]
+        },
+        "rename" if words.len() == 2u64 => ["rename-tab", arg],
+        "tab" if arg == "new" || arg.is_empty() => ["new-tab"],
+        "tab" if arg == "prev" => ["do", "previous_tab"],
+        "tab" if arg == "next" || arg == "previous" || arg == "close" => ["do", "${arg}_tab"],
+        "tab" => ["select-tab", arg],
+        "close" if words.len() == 1u64 => ["close-pane"],
+        _ => bt_owned(words),
+    }
+    bt_script_ask(socket, sent.view_of())
+}
+
+priv struct BtScript {
+    socket: str,
+    work: str = "",
+    movie: str = "",
+    still: str = "",
+    fps: u64 = 4,
+    frames: u64 = 0,
+    printing: bool = false,
+    suffix: str = "",
+}
+
+priv fn bt_script_play(mut play: BtScript, file: str, body: str) -> Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    let number = 0u64
+    for line in std.text.split(body, "\n") {
+        number += 1u64
+        let words = match bt_script_words(line) { .Ok(v) => v, .Err(why) => return bt_refuse("$file:$number: $why") }
+        if words.is_empty() { continue }
+        let shot = words[0u64] == "shot" && words.len() == 2u64
+        if shot && !play.suffix.is_empty() { words[1u64] = "${words[1u64]}${play.suffix}" }
+        if !play.still.is_empty() && shot && words[1u64] == play.still {
+            let _ = bt_script_ask(play.socket, ["picture", play.movie.clone()])?
+            play.frames = 1u64
+            break
+        }
+        if play.movie.is_empty() || !shot {
+            match bt_script_command(play.socket, words.view_of()) {
+                .Err(why) => return bt_refuse("$file:$number: $why"),
+                .Ok(text) => if play.printing || shot { let _ = try std.sys.Stdio.write_out(text) },
+            }
+        }
+        if !play.movie.is_empty() && play.still.is_empty() {
+            let _ = bt_script_ask(play.socket, ["picture", "${play.work}/${play.frames}.png"])?
+            play.frames += 1u64
+        }
+    }
+    bt_done("")
+}
+
+priv fn bt_script_film(play: BtScript) -> Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    if !play.still.is_empty() {
+        return if play.frames == 0u64 { bt_refuse("no shot named ${play.still}") } else { bt_done(play.movie) }
+    }
+    if play.frames == 0u64 { return bt_refuse("no frames to encode") }
+    let cmd = std.sys.command("ffmpeg")
+    cmd.args = ["-nostdin", "-loglevel", "error", "-y", "-framerate", "${play.fps}", "-i", "${play.work}/%d.png", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-movflags", "+faststart", play.movie.clone()]
+    let .Ok(out) = try std.sys.Process.run_status(cmd) else { return bt_refuse("film needs ffmpeg on PATH") }
+    if out.status is .Code { code } && code == 0 { return bt_done(play.movie) }
+    bt_refuse("ffmpeg: ${out.stderr}")
+}
+
+/// A fresh HOME and separate Keep directory prevent restoring or closing live
+/// shells. Keep the socket short even when TMPDIR exceeds sockaddr_un's limit.
+priv fn bt_script_session(play: BtScript, file: str, body: str, setup: str, dir: str, serve: bool) -> Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    let work = "/tmp/bterm-${std.sys.Process.pid()}-${std.sys.Clock.wall().ns}"
+    if (try std.sys.Fs.create_dir_mode(work, 448u32)) is .Err(_) { return bt_refuse("cannot create private scenario directory") }
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
+    let script = play.clone()
+    script.work = work.clone()
+    if !serve { script.socket = "$work/control.sock" }
+    let socket = script.socket.clone()
+    if std.sys.Fs.exists(socket) ?? false { return bt_refuse("control path already in use: $socket") }
+    let me = provide { std.os.Libc } { std.os.self_path() ?? "" }
+    let cmd = std.sys.command(me)
+    let path = std.sys.Env.var("PATH") ?? "/bin:/usr/bin"
+    // The system Bash profile may print the login name or a shell migration
+    // banner. Use a fixed prompt in the private home for repeatable captures.
+    for profile in [".bash_profile", ".bashrc"] {
+        if (try std.sys.Fs.write("$work/$profile", std.bytes.of_str("PS1='scenario > '\n"))) is .Err(_) { return bt_refuse("cannot write scenario profile") }
+    }
+    cmd.args = ["--headless"]
+    cmd.env = .Some(["HOME=$work", "PATH=$path", "SHELL=/bin/bash", "BASH_SILENCE_DEPRECATION_WARNING=1", "HSM_TERM_SOCKET=$socket", "HSM_TERM_SHOTS=$dir", "HSM_TERM_DIR=$work/state", "HSM_KEEP_DIR=$work/keep", "LANG=en_US.UTF-8"])
+    let spawned = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true })
+    let .Ok(child) = move spawned else { return bt_refuse("could not launch the headless terminal") }
+    let listening = false
+    for _ in 0u64..200u64 {
+        if bt_script_ask(socket, ["ls"]) is .Ok(_) { listening = true; break }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    if !listening {
+        std.sys.IoChild.abort(move child)
+        return bt_refuse("headless terminal failed to start at $socket")
+    }
+    let result = if serve {
+        let _ = try std.sys.Stdio.write_out("$socket\n")
+        bt_done("")
+    } else {
+        let pre = BtScript { socket: socket.clone() }
+        let ran = match bt_script_play(mut pre, "setup", setup) {
+            .Err(why) => bt_refuse(why),
+            .Ok(_) => bt_script_play(mut script, file, body),
+        }
+        let _ = bt_script_ask(socket, ["quit", "--end-programs"])
+        ran
+    }
+    let status = try child.wait()
+    let _ = result?
+    if !(status is .Ok(.Code { code: 0 })) { return bt_refuse("the headless terminal exited unsuccessfully") }
+    if !script.movie.is_empty() { return bt_script_film(script) }
+    bt_done("")
+}
+
+priv fn bt_script_execute(words: [str]) -> Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    let args = bt_owned(words)
+    let verb = words[0u64].clone()
+    let regular = bt_ctl_socket()
+    if verb == "--control" || verb == "--file" {
+        let ep = bt_flag_value(mut args, "--control") ?? regular
+        if args.len() == 2u64 && args[0u64] == "--file" {
+            let file = args[1u64].clone()
+            let body = std.sys.Fs.read_text(file) ?? return bt_refuse("cannot read $file")
+            let play = BtScript { socket: ep, printing: true }
+            return bt_script_play(mut play, file, body)
+        }
+        if args.is_empty() || args[0u64].starts_with("--") { return bt_refuse(BT_SCENARIO_HELP) }
+        return bt_script_command(ep, args.view_of())
+    }
+    let _ = args.try_remove(0u64)
+    if bt_flag(mut args, "--help") { return bt_done(BT_SCENARIO_HELP) }
+    let film = verb == "film"
+    let out = bt_flag_value(mut args, "--out") ?? (if film { "film.mp4" } else { "target/shots/bterm" })
+    if verb == "serve" {
+        let ep = bt_flag_value(mut args, "--control") ?? regular
+        if !args.is_empty() { return bt_refuse(BT_SCENARIO_HELP) }
+        if ep == regular && !bt_make_state_dir(bt_state_dir()) { return bt_refuse("cannot create state directory") }
+        return bt_script_session(BtScript { socket: ep }, "", "", "", out, true)
+    }
+    let flat = bt_flag(mut args, "--flat")
+    let prelude = match bt_flag_value(mut args, "--prelude") { .Some(f) => std.sys.Fs.read_text(f) ?? return bt_refuse("cannot read $f"), .None => "" }
+    let size = bt_flag_value(mut args, "--size") ?? "1024x640"
+    let dimensions = std.text.split(size, "@")
+    let scale = bt_flag_value(mut args, "--scale") ?? (if dimensions.len() == 2u64 { dimensions[1u64].clone() } else { "1" })
+    let wh = std.text.split(dimensions[0u64], "x")
+    if dimensions.len() > 2u64 || wh.len() != 2u64 || bt_number(wh[0u64]) is .None || bt_number(wh[1u64]) is .None || (scale != "1" && scale != "2") { return bt_refuse("use --size WIDTHxHEIGHT[@1|2]") }
+    let theme = bt_flag_value(mut args, "--theme") ?? "dark"
+    let themes: Vec<str> = match theme { "both" if !film => ["light", "dark"], "light" | "dark" => [theme.clone()], _ => return bt_refuse(BT_SCENARIO_HELP) }
+    let play = BtScript { socket: "" }
+    if film {
+        play.movie = out.clone()
+        play.still = bt_flag_value(mut args, "--still") ?? ""
+        play.fps = bt_number(bt_flag_value(mut args, "--fps") ?? "4") ?? 0u64
+        if args.len() != 1u64 || play.fps < 1u64 || play.fps > 60u64 { return bt_refuse(BT_SCENARIO_HELP) }
+    }
+    if args.is_empty() { args = ["single", "split", "palette", "find", "tabs"] }
+    let files: Vec<str> = []
+    for path in args {
+        if path.starts_with("--") { return bt_refuse("unknown option: $path") }
+        if (try std.sys.Fs.list(path)) is .Ok(entries) {
+            if film { return bt_refuse("film expects one scenario file") }
+            for e in entries { if e.name.ends_with(".txt") { files.push(std.path.join(path, e.name)) } }
+        } else { files.push(path.clone()) }
+    }
+    if files.is_empty() { return bt_refuse("no .txt scenarios") }
+    for file in files {
+        let name = std.path.file_name(file) ?? "shot"
+        if name.ends_with(".txt") { name = name[0u64..name.len() - 4u64].clone() }
+        let body = match file {
+            "single" => "shot single", "split" => "split right\nready\nshot split",
+            "palette" => "palette\nshot palette", "find" => "find\nshot find", "tabs" => "tab new\nready\nshot tabs",
+            _ => std.sys.Fs.read_text(file) ?? return bt_refuse("cannot read $file"),
+        }
+        for mode in themes {
+            let suffix = if theme == "both" && mode == "dark" { "-dark" } else { "" }
+            let dir = if flat || film { out.clone() } else { std.path.join(out, "$name$suffix") }
+            let setup = "size ${wh[0u64]} ${wh[1u64]} $scale\nappearance $mode\nready\n$prelude\n"
+            if flat { play.suffix = suffix.clone() }
+            let _ = bt_script_session(play, file, body, setup, dir, false)?
+        }
+    }
+    bt_done("")
+}
+
+priv fn bt_scenarios(words: [str]) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    match bt_script_execute(words) {
+        .Ok(text) => { let _ = try std.sys.Stdio.write_out(text); 0u8 },
+        .Err(why) => { std.sys.Stdio.eprintln("bterm: $why"); 1u8 },
+    }
+}

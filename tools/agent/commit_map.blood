@@ -1,0 +1,75 @@
+namespace agent
+
+// `commit.*`: a change too large to be read at once is summed up part by part
+// (kept for a while), and the changelog is written from the change itself.
+
+/// The diff cut at file boundaries into batches of about `room` bytes; a file
+/// larger than that is cut short.
+priv fn commit_batches(diff: str, room: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let batch: str = ""
+    let parts = std.text.split(diff, "\ndiff --git ")
+    for k in 0..parts.len() {
+        let part = clip(if k == 0 { parts[k].clone() } else { "diff --git ${parts[k]}" }, room)
+        if !batch.is_empty() && batch.len() + part.len() > room { out.push(batch.clone()); batch = "" }
+        batch.push("$part\n")
+    }
+    if !batch.is_empty() { out.push(batch) }
+    out
+}
+
+/// One question to the model, with nothing offered to it.
+priv fn commit_ask(me: str, model: str, asked: str) -> str needs { Machine } fails { Failed } {
+    let a = aside("commit", ".", .Local, model, "", me)?
+    let messages: Vec<str> = ["{\"role\":\"user\",\"content\":${std.json.encode(asked)}}"]
+    let got = try a.mind.post(messages, "", 180)
+    a.end()
+    let _ = try std.sys.Fs.remove_tree(a.mind.desk)
+    match got { .Ok(x) => std.text.trim(x.said), .Err(e) => fail e }
+}
+
+/// The summary kept for this batch, if it is not too old.
+priv fn commit_kept(at: str, days: f64) -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
+    let text = file_text(at) ?? return .None
+    let cut = place(text, "\n", 0) ?? return .None
+    let then: Option<i64> = try std.num.parse_i64(text[0..cut])
+    let made = match then { .Some(n) => n, .None => return .None }
+    if (std.sys.Clock.wall().ns / 1_000_000_000 - made).to_f64() > days * 86_400.0 { return .None }
+    .Some(text[cut + 1..text.len()].clone())
+}
+
+/// What the commit's writer is told of a large change, or nothing.
+pub fn commit_summed(root: str, diff: str, model: str, me: str) -> str needs { Machine } {
+    if !knob_on(root, "commit", "mapReduceEnabled", true) { return "" }
+    // In tokens, taken as four bytes each.
+    let most = knob_number(root, "commit", "mapReduceThreshold", 5_000.0).to_u64() * 4
+    if diff.len() <= most { return "" }
+    let room = std.num.max(knob_number(root, "commit", "mapBatchTokenBudget", 16_000.0).to_u64() * 4, 1_000)
+    let cache = knob_on(root, "commit", "cacheEnabled", true)
+    let days = knob_number(root, "commit", "cacheTtlDays", 14.0)
+    let folder = desk_of("commit-cache")
+    let notes: Vec<str> = []
+    for batch in commit_batches(diff, room) {
+        let at = std.path.join(folder, std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("$model\n$batch"))))
+        if cache && commit_kept(at, days) is .Some(note) { notes.push(note.clone()); continue }
+        let got = try commit_ask(me, model, "Say in a few short lines what this part of a change does and why it may have been made, naming the files.\n\n$batch")
+        // Without a summary the writer reads the diff itself.
+        let .Ok(note) = got else { return "" }
+        if cache {
+            let _ = try std.sys.Fs.make_dir_all(folder)
+            let _ = try std.sys.Fs.write_atomic(at, "${std.sys.Clock.wall().ns / 1_000_000_000}\n$note")
+        }
+        notes.push(note.clone())
+    }
+    " The change is large, so it was summed up part by part; work from these summaries and open a diff only where you must. ${clip(std.text.replace(std.text.join(notes, " | "), "\n", " "), 40_000)}"
+}
+
+/// Changelog lines for the change, or nothing when the model gives none.
+pub fn commit_lines(root: str, diff: str, model: str, me: str) -> Option<str> needs { Machine } {
+    let most = knob_number(root, "commit", "changelogMaxDiffChars", 120_000.0).to_u64()
+    if diff.is_empty() || most == 0 { return .None }
+    let got = try commit_ask(me, model, "Write the changelog entries for this change: one line each, starting with `- `, about what a user of the program notices. Answer with those lines only.\n\n${clip(diff, most)}")
+    let .Ok(said) = got else { return .None }
+    for line in std.text.lines(said) { if !line.starts_with("- ") { return .None } }
+    if said.is_empty() { .None } else { .Some("$said\n") }
+}

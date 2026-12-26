@@ -1,0 +1,531 @@
+namespace agent
+
+/// The accessibility tree on Linux, through AT-SPI: list it, or act on an element.
+pub const ATSPI: str = r#"import sys, gi
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi
+what, arg, do, text, scale = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], float(sys.argv[5])
+extra = sys.argv[6:]
+desk = Atspi.get_desktop(0)
+def kids(a): return [c for c in (a.get_child_at_index(i) for i in range(a.get_child_count())) if c]
+def every(a, path, depth=0):
+    yield a, path, depth
+    if depth < 25:
+        for i, c in enumerate(kids(a)): yield from every(c, "%s.%d" % (path, i), depth + 1)
+def all_elements(part=""):
+    for i, app in enumerate(kids(desk)):
+        if part.lower() in (app.get_name() or "").lower(): yield from every(app, str(i))
+def shown(a, path): return "[%s] %s %r" % (path, a.get_role_name(), a.get_name() or "")
+if what == "windows":
+    for i, app in enumerate(kids(desk)):
+        for j, c in enumerate(kids(app)):
+            if c.get_role_name() in ("frame", "window", "dialog"): print("%d.%d  %s  %s" % (i, j, app.get_name() or "", c.get_name() or ""))
+elif what == "menu":
+    ITEM = ("menu", "menu item", "check menu item", "radio menu item")
+    found = []
+    def items(a, trail, depth):
+        for c in kids(a):
+            if depth > 20: return
+            if c.get_role_name() in ITEM and (c.get_name() or ""):
+                found.append((trail + [c.get_name()], c))
+                items(c, trail + [c.get_name()], depth + 1)
+            else: items(c, trail, depth + 1)
+    for app in kids(desk):
+        if arg.lower() in (app.get_name() or "").lower(): items(app, [], 0)
+    want = [p.strip().lower() for p in text.split(">") if p.strip()]
+    if not want:
+        if not found: sys.exit("no program of that name has a menu")
+        for trail, c in found[:300]:
+            states = c.get_state_set()
+            print(" > ".join(trail) + ("" if states.contains(Atspi.StateType.ENABLED) else " (disabled)") + (" (checked)" if states.contains(Atspi.StateType.CHECKED) else ""))
+    else:
+        match = [c for trail, c in found if [t.lower() for t in trail] == want]
+        if len(match) != 1: sys.exit("there is no one menu command %s; list them with `menu`" % text)
+        if not match[0].get_state_set().contains(Atspi.StateType.ENABLED): sys.exit("that command is disabled")
+        acts = match[0].get_action_iface()
+        if not acts or not Atspi.Action.do_action(acts, 0): sys.exit("that command cannot be run")
+        print("ran " + text)
+elif what == "element_at":
+    x, y, best = int(arg), int(do), None
+    for a, path, depth in all_elements():
+        part = a.get_component_iface()
+        if not part or not depth: continue
+        r = Atspi.Component.get_extents(part, Atspi.CoordType.SCREEN)
+        if r.width > 0 and r.x <= x < r.x + r.width and r.y <= y < r.y + r.height and a.get_state_set().contains(Atspi.StateType.SHOWING):
+            if best is None or r.width * r.height <= best[0]: best = (r.width * r.height, a, path)
+    print(shown(best[1], best[2]) if best else "nothing is there")
+elif what == "focused":
+    found = [(a, path) for a, path, depth in all_elements() if depth and a.get_state_set().contains(Atspi.StateType.FOCUSED)]
+    print(shown(*found[-1]) if found else "nothing has the keyboard")
+elif what == "click":
+    # The window is behind: what is at the point in it is pressed, without the mouse.
+    pid, x, y, best = int(arg), int(do), int(text), [None]
+    def seek(a, depth):
+        if depth > 30: return
+        part, acts = a.get_component_iface(), a.get_action_iface()
+        if part and depth:
+            r = Atspi.Component.get_extents(part, Atspi.CoordType.SCREEN)
+            usable = bool(acts and Atspi.Action.get_n_actions(acts)) or bool(a.get_editable_text_iface())
+            if usable and r.width > 0 and r.x <= x < r.x + r.width and r.y <= y < r.y + r.height and a.get_state_set().contains(Atspi.StateType.SHOWING):
+                if best[0] is None or r.width * r.height <= best[0][0]: best[0] = (r.width * r.height, a)
+        for c in kids(a): seek(c, depth + 1)
+    for app in kids(desk):
+        if app.get_process_id() == pid: seek(app, 0)
+    if not best[0]: sys.exit("there is nothing there that can be pressed without bringing the window forward")
+    found = best[0][1]
+    acts = found.get_action_iface()
+    if acts and Atspi.Action.get_n_actions(acts): Atspi.Action.do_action(acts, 0)
+    elif not Atspi.Component.grab_focus(found.get_component_iface()): sys.exit("it takes no focus")
+    print("pressed %s %r" % (found.get_role_name(), found.get_name() or ""))
+elif what == "tree":
+    left = [3000]
+    def walk(a, path, depth):
+        if left[0] <= 0 or depth > 25: return
+        left[0] -= 1
+        states, parts = a.get_state_set(), []
+        for s, n in ((Atspi.StateType.FOCUSED, "focused"), (Atspi.StateType.CHECKED, "checked"), (Atspi.StateType.SELECTED, "selected")):
+            if states.contains(s): parts.append(n)
+        part = a.get_component_iface()
+        if part and depth:
+            r = Atspi.Component.get_extents(part, Atspi.CoordType.SCREEN)
+            if r.width > 0: parts.append("at %d,%d" % ((r.x + r.width / 2) * scale, (r.y + r.height / 2) * scale))
+        words = a.get_text_iface()
+        if words:
+            said = Atspi.Text.get_text(words, 0, min(Atspi.Text.get_character_count(words), 200))
+            if said: parts.append("value=%r" % said)
+        print("%s[%s] %s %r %s" % ("  " * depth, path, a.get_role_name(), a.get_name() or "", " ".join(parts)))
+        for i, c in enumerate(kids(a)): walk(c, "%s.%d" % (path, i), depth + 1)
+    for i, app in enumerate(kids(desk)):
+        if arg.lower() in (app.get_name() or "").lower(): walk(app, str(i), 0)
+else:
+    a = desk
+    for k in arg.split("."):
+        inside = kids(a)
+        if not k or int(k) >= len(inside): sys.exit("there is no element " + arg)
+        a = inside[int(k)]
+    if do == "press":
+        i = a.get_action_iface()
+        if not i or not Atspi.Action.get_n_actions(i): sys.exit("it has nothing to press")
+        Atspi.Action.do_action(i, 0)
+    elif do == "focus":
+        i = a.get_component_iface()
+        if not (i and Atspi.Component.grab_focus(i)): sys.exit("it takes no focus")
+    elif do == "actions":
+        i = a.get_action_iface()
+        print("\n".join(Atspi.Action.get_action_name(i, k) for k in range(Atspi.Action.get_n_actions(i) if i else 0)) or "it offers no actions")
+        sys.exit(0)
+    elif do == "perform":
+        i = a.get_action_iface()
+        names = [Atspi.Action.get_action_name(i, k) for k in range(Atspi.Action.get_n_actions(i) if i else 0)]
+        if text not in names: sys.exit("AxUnsupported: it offers no action %r; it has %s" % (text, names))
+        Atspi.Action.do_action(i, names.index(text))
+    elif do == "select_text":
+        words = a.get_text_iface()
+        if not words: sys.exit("it has no text")
+        said = Atspi.Text.get_text(words, 0, Atspi.Text.get_character_count(words))
+        before, after = extra[0], extra[1]
+        whole = before + text + after
+        first = said.find(whole)
+        if first < 0 or not text: sys.exit("that text is not there")
+        if said.find(whole, first + 1) >= 0: sys.exit("that text is there more than once; give prefix or suffix")
+        start = first + len(before)
+        if extra[2] in ("start", "end"):
+            if not Atspi.Text.set_caret_offset(words, start + (len(text) if extra[2] == "end" else 0)): sys.exit("the caret cannot be put there")
+            print("done")
+            sys.exit(0)
+        done = Atspi.Text.set_selection(words, 0, start, start + len(text)) if Atspi.Text.get_n_selections(words) else Atspi.Text.add_selection(words, start, start + len(text))
+        if not done: sys.exit("AxUnsupported: its text cannot be selected")
+    elif do == "set_text":
+        i = a.get_editable_text_iface()
+        if not i or not Atspi.EditableText.set_text_contents(i, text): sys.exit("its text cannot be set")
+    print("done")
+"#
+
+/// Text on the screen, with Apple's Vision: a line each, `x y text` in pixels.
+priv const VISION_M: str = r#"#import <Foundation/Foundation.h>
+#import <Vision/Vision.h>
+#import <AppKit/AppKit.h>
+int main(int argc, char **argv) {
+  @autoreleasepool {
+    if (argc < 3) return 2;
+    int wide = atoi(argv[2]);
+    NSImage *img = [[NSImage alloc] initWithContentsOfFile:[NSString stringWithUTF8String:argv[1]]];
+    CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
+    if (!cg) { fprintf(stderr, "cannot read the picture\n"); return 1; }
+    VNRecognizeTextRequest *ask = [[VNRecognizeTextRequest alloc] init];
+    NSError *err = nil;
+    if (![[[VNImageRequestHandler alloc] initWithCGImage:cg options:@{}] performRequests:@[ask] error:&err]) { fprintf(stderr, "%s\n", err.localizedDescription.UTF8String); return 1; }
+    for (VNRecognizedTextObservation *o in ask.results) {
+      CGRect b = o.boundingBox;
+      printf("%d %d %s\n", (int)(CGRectGetMidX(b) * wide), (int)((1 - CGRectGetMidY(b)) * wide * CGImageGetHeight(cg) / CGImageGetWidth(cg)), [o topCandidates:1].firstObject.string.UTF8String);
+    }
+  }
+  return 0;
+}
+"#
+
+pub fn wayland() -> bool needs { std.sys.Env } { std.os.linux() && (std.sys.Env.var("DISPLAY") ?? "").is_empty() && !(std.sys.Env.var("WAYLAND_DISPLAY") ?? "").is_empty() }
+
+/// Where a window stands on the screen: x, y, width, height.
+pub fn window_box(id: str) -> (u64, u64, u64, u64) needs { Machine } fails { Failed } {
+    let number = window_id(id)?
+    if !std.os.linux() {
+        let said = desk_run([mac_hands()?, "box", number])?
+        let w = std.text.split(std.text.trim(said), " ")
+        if w.len() < 4 { fail Failed { why: "WindowNotFound: there is no window $id" } }
+        return (std.num.parse_u64(w[0]) ?? 0, std.num.parse_u64(w[1]) ?? 0, std.num.parse_u64(w[2]) ?? 0, std.num.parse_u64(w[3]) ?? 0)
+    }
+    let found: std.Map<str, u64> = std.Map.new()
+    for line in std.text.lines(desk_run(["xdotool", "getwindowgeometry", "--shell", number])?) {
+        let at = std.text.find(line, "=") ?? continue
+        found.insert(line[0..at].clone(), std.num.parse_u64(line[at + 1..line.len()]) ?? 0)
+    }
+    (found.lookup("X") ?? 0, found.lookup("Y") ?? 0, found.lookup("WIDTH") ?? 0, found.lookup("HEIGHT") ?? 0)
+}
+
+pub fn window_id(id: str) -> str fails { Failed } {
+    let n: Option<u64> = try std.num.parse_u64(id)
+    let number = n ?? fail Failed { why: "window is a number from `windows`" }
+    "$number"
+}
+
+/// Where a display stands: x, y, width, height.
+pub fn display_box(name: str) -> (u64, u64, u64, u64) needs { Machine } fails { Failed } {
+    if !std.os.linux() {
+        for line in std.text.lines(desk_run([mac_hands()?, "displays"])?) {
+            let w = std.text.split_whitespace(line)
+            if w.len() < 4 || w[0] != "$name:" { continue }
+            let size = std.text.split(w[1].clone(), "x")
+            let at = std.text.split(w[3].clone(), ",")
+            if size.len() < 2 || at.len() < 2 { continue }
+            return (std.num.parse_u64(at[0]) ?? 0, std.num.parse_u64(at[1]) ?? 0, std.num.parse_u64(size[0]) ?? 0, std.num.parse_u64(size[1]) ?? 0)
+        }
+    } else {
+        // `xrandr --listmonitors` gives each as WIDTH/mmxHEIGHT/mm+X+Y.
+        for line in std.text.lines(desk_run(["xrandr", "--listmonitors"])?) {
+            let w = std.text.split_whitespace(line)
+            // A display is named by its own name, its output or its number.
+            if w.len() < 3 || w[w.len() - 1] != name && w[0] != "$name:" && std.text.replace(std.text.replace(w[1], "+", ""), "*", "") != name { continue }
+            let spec = std.text.split(w[2].clone(), "+")
+            if spec.len() < 3 { continue }
+            let size = std.text.split(spec[0].clone(), "x")
+            if size.len() < 2 { continue }
+            return (std.num.parse_u64(spec[1]) ?? 0, std.num.parse_u64(spec[2]) ?? 0, std.num.parse_u64(std.text.split(size[0].clone(), "/")[0]) ?? 0, std.num.parse_u64(std.text.split(size[1].clone(), "/")[0]) ?? 0)
+        }
+    }
+    fail Failed { why: "there is no display $name; see `displays`" }
+}
+
+/// A position in the picture last asked for, of the screen, of one window or
+/// of one display, as the screen counts it.
+pub fn Shop.placed(s: Shop, x: u64, y: u64, window: str, display: str = "") -> (str, str) needs { Machine } fails { Failed } {
+    if window.is_empty() && display.is_empty() { return s.real(x, y)? }
+    let (left, top, w, h) = if window.is_empty() { display_box(display)? } else { window_box(window)? }
+    let shown = s.shown_width(w, h)?
+    if shown == 0 || x >= shown || y >= h * shown / w { fail Failed { why: "($x, $y) is off the ${if window.is_empty() { "display" } else { "window" }}" } }
+    ("${left + x * w / shown}", "${top + y * w / shown}")
+}
+
+priv fn scale_to_shown(s: Shop) -> f64 needs { Machine } fails { Failed } {
+    let (w, h) = screen_size()?
+    s.shown_width(w, h)?.to_f64() / std.num.max(w, 1).to_f64()
+}
+
+/// The screen, one window or one display, as a picture file.
+priv fn Shop.grab(s: Shop, file: str, a: Move) needs { Machine } fails { Failed } {
+    if wayland() {
+        let words: Vec<str> = ["grim", "-t", "jpeg"]
+        if !a.display.is_empty() { words.push("-o"); words.push(a.display.clone()) }
+        words.push(file.clone())
+        let _ = desk_run(words)?
+    } else if std.os.linux() {
+        if (std.sys.Env.var("DISPLAY") ?? "").is_empty() { fail Failed { why: "there is no X display here ($$DISPLAY is empty)" } }
+        let words: Vec<str> = ["import", "-silent", "-window", if a.window.is_empty() { "root" } else { window_id(a.window)? }]
+        if !a.display.is_empty() {
+            let (x, y, w, h) = display_box(a.display)?
+            words.push("-crop"); words.push("${w}x$h+$x+$y")
+        }
+        words.push("-quality"); words.push("85"); words.push("jpg:$file")
+        let _ = desk_run(words)?
+    } else {
+        may_record()?
+        let words: Vec<str> = ["/usr/sbin/screencapture", "-x", "-t", "jpg"]
+        if !a.window.is_empty() { words.push("-o"); words.push("-l${window_id(a.window)?}") }
+        if !a.display.is_empty() { words.push("-D"); words.push(window_id(a.display)?) }
+        words.push(file.clone())
+        let _ = desk_run(words)?
+    }
+}
+
+/// How wide the picture of what is asked for is shown.
+priv fn Shop.most_wide(s: Shop, a: Move) -> u64 needs { Machine } fails { Failed } {
+    if wayland() { return s.shown_width(65_535, 0)? }
+    if a.window.is_empty() && a.display.is_empty() { let (w, h) = screen_size()?; return s.shown_width(w, h)? }
+    let (_, _, w, h) = if a.window.is_empty() { display_box(a.display)? } else { window_box(a.window)? }
+    s.shown_width(w, h)?
+}
+
+pub fn Shop.capture(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    s.captured(a, s.most_wide(a)?)?
+}
+
+/// On a Mac: a picture wider than asked is narrowed. `--resampleWidth` alone
+/// would enlarge a smaller one, such as a small window or region.
+priv const FIT: str = r#"w=$(/usr/bin/sips -g pixelWidth "$1" | awk '/pixelWidth/ { print $2 }'); [ "$w" -le "$2" ] || /usr/bin/sips --resampleWidth "$2" "$1" >/dev/null"#
+
+/// A picture to a file, no wider or higher than asked; gives its size.
+pub fn Shop.capture_within(s: Shop, a: Move, wide: u64, high: u64) -> (u64, u64) needs { Machine } fails { Failed } {
+    let (w, h) = if !a.window.is_empty() { let (_, _, w, h) = window_box(a.window)?; (w, h) } else if !a.display.is_empty() { let (_, _, w, h) = display_box(a.display)?; (w, h) } else if wayland() { (wide, high) } else { screen_size()? }
+    let most = std.num.min(std.num.min(s.most_wide(a)?, wide), high * w / std.num.max(h, 1))
+    let _ = s.captured(a, most)?
+    (std.num.min(most, w), std.num.min(most, w) * h / std.num.max(w, 1))
+}
+
+priv fn Shop.captured(s: Shop, a: Move, most: u64) -> str needs { Machine } fails { Failed } {
+    let file = std.path.join(s.scratch, ".screen-${std.sys.Clock.wall().ns}.jpg")
+    s.grab(file, a)?
+    let _ = if std.os.linux() { desk_run(["convert", file.clone(), "-resize", "${most}x>", file.clone()])? } else { desk_run(["/bin/sh", "-c", FIT.clone(), "fit", file.clone(), "$most"])? }
+    let data = std.text.replace(desk_run(["/usr/bin/base64", "-i", file.clone()])?, "\n", "")
+    let _ = try std.sys.Fs.remove(file)
+    if data.is_empty() { fail Failed { why: "the screen gave no picture" } }
+    if a.path.is_empty() { return "${PICTURE}image/jpeg $data" }
+    s.put_coded(data, a.path)?
+    "wrote ${a.path}"
+}
+
+/// The text on the screen with where to click it.
+priv fn Shop.ocr(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    let file = std.path.join(s.scratch, ".ocr-${std.sys.Clock.wall().ns}.jpg")
+    s.grab(file, a)?
+    let out: str = ""
+    if std.os.linux() {
+        let scale = if !a.window.is_empty() || !a.display.is_empty() && !wayland() { let (_, _, w, _) = if a.window.is_empty() { display_box(a.display)? } else { window_box(a.window)? }; s.most_wide(a)?.to_f64() / std.num.max(w, 1).to_f64() } else if wayland() { 1.0 } else { scale_to_shown(s)? }
+        let lines: std.Map<str, (u64, u64, u64, u64, str)> = std.Map.new()
+        let order: Vec<str> = []
+        // Screen text is small for it: read a grey picture three times the size.
+        let big = "$file.png"
+        let _ = desk_run(["convert", file.clone(), "-colorspace", "Gray", "-resize", "300%", big.clone()])?
+        // TSV: level page block par line word left top width height conf text.
+        for row in std.text.lines(desk_run(["tesseract", big.clone(), "-", "--psm", "11", "tsv"])?) {
+            let c = std.text.split(row, "\t")
+            if c.len() < 12 || c[0] != "5" || std.text.trim(c[11]).is_empty() { continue }
+            let key = "${c[2]}.${c[3]}.${c[4]}"
+            let x = std.num.parse_u64(c[6]) ?? 0
+            let y = std.num.parse_u64(c[7]) ?? 0
+            let right = x + (std.num.parse_u64(c[8]) ?? 0)
+            let bottom = y + (std.num.parse_u64(c[9]) ?? 0)
+            match lines.lookup(key) {
+                .Some((l, t, r, b, words)) => lines.insert(key, (std.num.min(l, x), std.num.min(t, y), std.num.max(r, right), std.num.max(b, bottom), "$words ${c[11]}")),
+                .None => { order.push(key.clone()); lines.insert(key, (x, y, right, bottom, c[11].clone())) },
+            }
+        }
+        for key in order {
+            let (l, t, r, b, words) = lines.lookup(key) ?? continue
+            out.push("${(((l + r) / 6).to_f64() * scale).to_u64()},${(((t + b) / 6).to_f64() * scale).to_u64()}  $words\n")
+        }
+        let _ = try std.sys.Fs.remove(big)
+    } else {
+        out = desk_run([mac_built("vision", "m", VISION_M, ["-fobjc-arc", "-framework", "Foundation", "-framework", "Vision", "-framework", "AppKit"])?, file.clone(), "${s.most_wide(a)?}"])?
+    }
+    let _ = try std.sys.Fs.remove(file)
+    if out.is_empty() { "no text found" } else { s.shown(out, 20_000)? }
+}
+
+/// `tree` and `act`: what programs say of themselves to screen readers.
+pub fn Shop.accessible(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    if a.action == "act" && (a.element.is_empty() || !one_of(["press", "focus", "set_text", "select_text", "actions", "perform", "parent", "children", "click", "double_click", "type"], a.act)) { fail Failed { why: "act needs element (from tree) and act: press, focus, click, double_click, type, set_text, select_text, actions, perform, parent or children" } }
+    for c in std.text.chars(a.element) { if !(std.text.is_alphanumeric(c) || c == '.') { fail Failed { why: "element is an id from tree" } } }
+    if a.action == "act" && one_of(["parent", "children"], a.act) { return s.kin(a)? }
+    if a.action == "act" && one_of(["click", "double_click", "type"], a.act) { return s.at_element(a)? }
+    let scale = if wayland() { 1.0 } else { scale_to_shown(s)? }
+    if std.os.linux() {
+        return s.shown(to_depth(desk_run(["/usr/bin/env", "python3", "-I", "-c", ATSPI.clone(), a.action.clone(), if a.action == "tree" { a.name.clone() } else { a.element.clone() }, a.act.clone(), a.text.clone(), "$scale", a.prefix.clone(), a.suffix.clone(), a.select.clone()])?, a), 30_000)?
+    }
+    let words: Vec<str> = [mac_hands()?, a.action.clone()]
+    if a.action == "tree" { words.push(a.name.clone()); words.push("$scale") } else { for w in [a.element.clone(), a.act.clone(), a.text.clone(), a.prefix.clone(), a.suffix.clone(), a.select.clone()] { words.push(w.clone()) } }
+    s.shown(to_depth(desk_run(words)?, a), 30_000)?
+}
+
+/// A tree without what lies deeper than asked; two blanks are a step down.
+priv fn to_depth(tree: str, a: Move) -> str {
+    if a.action != "tree" || a.depth == 0 { return tree.clone() }
+    std.text.join([l.clone() for l in std.text.lines(tree) if l.len() - std.text.trim_start(l).len() <= 2 * a.depth], "\n")
+}
+
+/// Tells the person, once, that their desktop is about to be driven.
+pub fn Shop.give_notice(s: Shop) needs { Machine } fails { Failed } {
+    let told = std.path.join(s.desk(), "computer-told")
+    if std.sys.Fs.exists(told) ?? false { return }
+    let words = "The model is now using your screen, mouse and keyboard."
+    let _ = if std.os.linux() {
+        try desk_run(["/usr/bin/env", "notify-send", "--urgency=critical", "code agent", words.clone()])
+    } else {
+        try desk_run(["/usr/bin/osascript", "-e", "display notification \"$words\" with title \"code agent\" sound name \"Glass\""])
+    }
+    try { std.sys.Fs.write_atomic(told, "")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+}
+
+priv fn to_point(x: u64, y: u64) -> Vec<str> { ["ydotool", "mousemove", "--absolute", "-x", "$x", "-y", "$y"] }
+
+/// Input on a Wayland desktop: `ydotool` for the mouse, `wtype` for keys.
+priv fn Shop.on_wayland(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    let code = match a.button { "left" => "0xC0", "right" => "0xC1", "middle" => "0xC2", _ => fail Failed { why: "button is left, middle or right" } }
+    match a.action {
+        "move" => { let _ = desk_run(to_point(a.x, a.y))? },
+        "click" => { let _ = desk_run(to_point(a.x, a.y))?; for _ in 0..std.num.clamp(a.count, 1, 3) { let _ = desk_run(["ydotool", "click", code.clone()])? } },
+        "drag" => {
+            let _ = desk_run(to_point(a.x, a.y))?
+            let _ = desk_run(["ydotool", "click", "0x40"])?
+            let _ = desk_run(to_point(a.to_x, a.to_y))?
+            let _ = desk_run(["ydotool", "click", "0x80"])?
+        },
+        "scroll" => { let _ = desk_run(["ydotool", "mousemove", "--wheel", "-x", "${a.dx}", "-y", "${0 - a.dy}"])? },
+        "type" => { let _ = desk_run(["wtype", "-"], a.text)? },
+        "key" => {
+            let parts = std.text.split(x_keys(a.keys), "+")
+            let words: Vec<str> = ["wtype"]
+            for k in 0..parts.len() - 1 { words.push("-M"); words.push(if parts[k] == "super" { "logo" } else { parts[k].clone() }) }
+            words.push("-k"); words.push(parts[parts.len() - 1].clone())
+            let _ = desk_run(words)?
+        },
+        "clipboard_read" => return desk_run(["wl-paste", "--no-newline"])?,
+        "clipboard_write" => { let _ = desk_run(["/bin/bash", "-c", "wl-copy >/dev/null 2>&1"], a.text)? },
+        _ => fail Failed { why: "Wayland gives no way to ${a.action}" },
+    }
+    "done"
+}
+
+/// A part of the picture, from x, y to to_x, to_y in it, at the screen's own size.
+priv fn Shop.zoom(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    if a.to_x <= a.x || a.to_y <= a.y { fail Failed { why: "zoom shows from x, y to to_x, to_y" } }
+    let file = std.path.join(s.scratch, ".zoom-${std.sys.Clock.wall().ns}.jpg")
+    s.grab(file, a)?
+    let width = if wayland() { s.most_wide(a)? } else if a.window.is_empty() && a.display.is_empty() { screen_size()?.0 } else { (if a.window.is_empty() { display_box(a.display)? } else { window_box(a.window)? }).2 }
+    let shown = std.num.max(s.most_wide(a)?, 1)
+    let at = "${(a.to_x - a.x) * width / shown}x${(a.to_y - a.y) * width / shown}+${a.x * width / shown}+${a.y * width / shown}"
+    let _ = if std.os.linux() { desk_run(["convert", file.clone(), "-crop", at.clone(), "+repage", file.clone()])? } else { desk_run(["/usr/bin/sips", "-c", "${(a.to_y - a.y) * width / shown}", "${(a.to_x - a.x) * width / shown}", "--cropOffset", "${a.y * width / shown}", "${a.x * width / shown}", file.clone()])? }
+    let data = std.text.replace(desk_run(["/usr/bin/base64", "-i", file.clone()])?, "\n", "")
+    let _ = try std.sys.Fs.remove(file)
+    if data.is_empty() { fail Failed { why: "the screen gave no picture" } }
+    if a.path.is_empty() { return "${PICTURE}image/jpeg $data" }
+    s.put_coded(data, a.path)?
+    "wrote ${a.path}"
+}
+
+/// Keys, or the mouse button, kept down for a while and always let go.
+priv fn Shop.hold_down(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    if wayland() { fail Failed { why: "hold works on an X display or a Mac, not on Wayland" } }
+    let pause = std.num.clamp(a.seconds, 0.0, 100.0)
+    let button = match a.button { "left" => "1", "middle" => "2", "right" => "3", _ => fail Failed { why: "button is left, middle or right" } }
+    if !std.os.linux() {
+        let words: Vec<str> = if a.keys.is_empty() {
+            let (x, y) = s.placed(a.x, a.y, a.window, a.display)?
+            [mac_hands()?, "hold_button", x.clone(), y.clone(), button.clone(), "$pause"]
+        } else {
+            let (key, held) = mac_keys(a.keys)
+            [mac_hands()?, "hold_key", key.clone(), held.clone(), "$pause"]
+        }
+        let _ = desk_run(words)?
+        return "held for $pause second(s)"
+    }
+    let words: Vec<str> = ["xdotool"]
+    if a.keys.is_empty() || a.x > 0 || a.y > 0 {
+        // With keys and a place, the button is held with the keys down.
+        let held: str = if a.keys.is_empty() { "" } else { x_keys(a.keys) }
+        if held.starts_with("-") { fail Failed { why: "hold needs keys, such as shift" } }
+        let (x, y) = s.placed(a.x, a.y, a.window, a.display)?
+        if !held.is_empty() { words.push("keydown"); words.push(held.clone()) }
+        for w in ["mousemove", "--sync", x.clone(), y.clone(), "mousedown", button.clone(), "sleep", "$pause", "mouseup", button] { words.push(w.clone()) }
+        if !held.is_empty() { words.push("keyup"); words.push(held.clone()) }
+    } else {
+        if a.keys.starts_with("-") { fail Failed { why: "hold needs keys, such as shift" } }
+        let held = x_keys(a.keys)
+        for w in ["keydown", held.clone(), "sleep", "$pause", "keyup", held] { words.push(w.clone()) }
+    }
+    let _ = desk_run(words)?
+    "held for $pause second(s)"
+}
+
+/// Programs the desktop offers, as `id  name`.
+priv const APPS: str = r#"import glob, os, sys, configparser
+home = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+seen = set()
+for d in [home] + (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":"):
+    for f in sorted(glob.glob(os.path.join(d, "applications", "*.desktop"))):
+        ident = os.path.basename(f)[:-8]
+        if ident in seen: continue
+        seen.add(ident)
+        c = configparser.ConfigParser(interpolation=None, strict=False)
+        try: c.read(f, encoding="utf-8"); e = c["Desktop Entry"]
+        except Exception: continue
+        if e.get("Type") != "Application" or e.get("NoDisplay") == "true" or e.get("Hidden") == "true": continue
+        print("%s\t%s\t%s" % (ident, e.get("Name", ident), f))
+"#
+
+priv fn Shop.apps(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    let wanted = std.text.lower(a.name)
+    if on_mac() {
+        if a.action == "launch" {
+            if a.name.is_empty() || a.name.starts_with("-") { fail Failed { why: "launch needs the name of a program" } }
+            // `open` brings the program forward unless told `-g`.
+            let words: Vec<str> = [mac_program("/usr/bin/open")]
+            if !a.activate { words.push("-g") }
+            words.push("-a")
+            words.push(a.name.clone())
+            if !a.path.is_empty() { if a.reveal { words = [mac_program("/usr/bin/open"), "-R", std.path.join(s.root, a.path)] } else { words.push(std.path.join(s.root, a.path)) } }
+            let _ = desk_run(words)?
+            return "started ${a.name}"
+        }
+        let all = desk_run(["/bin/bash", "-c", "ls /Applications /System/Applications 2>/dev/null | sed -n 's/\\.app$$//p' | sort -u"])?
+        return std.text.join([l.clone() for l in std.text.lines(all) if std.text.lower(l).contains(wanted)], "\n")
+    }
+    let all = [std.text.split(l, "\t") for l in std.text.lines(desk_run(["/usr/bin/env", "python3", "-I", "-c", APPS.clone()])?)]
+    if a.action == "apps" {
+        let out: str = ""
+        // A program is running where one of the screen reader's windows names it.
+        let running = if a.running { std.text.lower(desk_run(["/usr/bin/env", "python3", "-I", "-c", ATSPI.clone(), "windows", "", "", "", "1"])?) } else { "" }
+        for p in all { if p.len() == 3 && (!a.running || running.contains(std.text.lower(p[0])) || running.contains(std.text.lower(p[1]))) && (std.text.lower(p[0]).contains(wanted) || std.text.lower(p[1]).contains(wanted)) { out.push("${p[0]}  ${p[1]}\n") } }
+        return if out.is_empty() { "no program fits" } else { s.shown(out, 20_000)? }
+    }
+    let exact = [p.clone() for p in all if p.len() == 3 && (std.text.lower(p[0]) == wanted || std.text.lower(p[1]) == wanted)]
+    if exact.len() != 1 { fail Failed { why: if exact.is_empty() { "there is no program ${a.name}; see `apps`" } else { "more than one program is called ${a.name}; give its id" } } }
+    // It goes on by itself, so its output is let go.
+    let _ = desk_run(["/bin/bash", "-c", "[ -n \"$$2\" ] || set -- \"$$1\"; setsid gtk-launch \"$$@\" >/dev/null 2>&1 </dev/null &", "launch", exact[0][0].clone(), if a.path.is_empty() { "" } else { std.path.join(s.root, a.path) }])?
+    "started ${exact[0][1]}"
+}
+
+/// Whether what a line of the tree says the element holds has this in it.
+priv fn holds(line: str, part: str) -> bool {
+    let at = std.text.find(line, " value=") ?? return false
+    line[at + 7..line.len()].contains(part)
+}
+
+/// The elements of the tree that mention a text.
+priv fn Shop.find_element(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    if a.text.is_empty() && a.role.is_empty() && a.value.is_empty() { fail Failed { why: "find needs text, role or value" } }
+    let held = std.text.lower(a.value)
+    let part = std.text.lower(a.text)
+    let kind = "] ${std.text.lower(a.role)} "
+    let all = s.accessible(Move { action: "tree", name: a.name.clone() })?
+    let found = [std.text.trim(l) for l in std.text.lines(all) if std.text.lower(l).contains(part) && (a.role.is_empty() || std.text.lower(l).contains(kind)) && (held.is_empty() || holds(std.text.lower(l), held))]
+    if found.is_empty() { return "nothing mentions ${if !a.text.is_empty() { a.text } else if !a.role.is_empty() { a.role } else { a.value }}" }
+    let most = if a.limit == 0 { found.len() } else { std.num.min(a.limit, found.len()) }
+    std.text.join([found[k].clone() for k in 0..most], "\n")
+}
+
+/// The actions added to the first set, or nothing for those.
+pub fn Shop.more_desktop(s: Shop, a: Move) -> Option<str> needs { Machine } fails { Failed } {
+    match a.action {
+        "screenshot" => .Some(s.capture(a)?),
+        "zoom" => .Some(s.zoom(a)?),
+        "hold" => .Some(s.hold_down(a)?),
+        "find" => .Some(s.find_element(a)?),
+        "apps" | "launch" => .Some(s.apps(a)?),
+        "windows" => if wayland() { .Some(desk_run(["/usr/bin/env", "python3", "-I", "-c", ATSPI.clone(), "windows", "", "", "", "1"])?) } else { .None },
+        "ocr" => .Some(s.ocr(a)?),
+        "tree" | "act" => .Some(s.accessible(a)?),
+        "displays" => .Some(if wayland() { fail Failed { why: "Wayland gives no list of displays" } } else if std.os.linux() { desk_run(["xrandr", "--listmonitors"])? } else { desk_run([mac_hands()?, "displays"])? }),
+        "wait" => .None,
+        _ => if wayland() { .Some(s.on_wayland(a)?) } else { .None },
+    }
+}

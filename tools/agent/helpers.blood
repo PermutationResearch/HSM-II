@@ -1,0 +1,95 @@
+namespace agent
+
+/// Who may help, if anyone: other models, several at a time (crew.blood).
+pub struct Helpers {
+    /// How many at once; 0 offers no help.
+    pub most: u64 = 0
+    pub engine: Engine = .Claude
+    pub model: str = ""
+    pub url: str = ""
+    /// Dollars for all of them together.
+    pub share: f64 = 0.0
+    /// This program, which a helper is another run of.
+    pub me: str = ""
+    /// How hard the one who asks thinks.
+    pub think: str = ""
+    /// Generations of helpers below the next one.
+    pub deeper: u64 = 0
+}
+
+pub fn engine_word(e: Engine) -> str { match e { .Claude => "claude", .Codex => "codex", .Omp => "omp", .Local => "local", .Acp => "acp" } }
+
+/// A model beside the main one, that may look at a folder but not change it.
+pub struct Aside { pub shop: Shop, pub mind: Mind }
+
+pub fn aside(kind: str, dir: str, engine: Engine, model: str, url: str, me: str) -> Aside needs { Machine } fails { Failed } {
+    try {
+        // One run may ask for several within a second.
+        let desk = desk_of("${fresh_name(kind)}-${std.sys.Clock.wall().ns % 1_000_000_000}")
+        std.sys.Fs.make_dir_all(std.path.parent(desk) ?? desk)?
+        std.sys.Fs.create_dir_mode(desk, 448)?
+        let scratch = std.path.join(desk, "tmp")
+        std.sys.Fs.create_dir_mode(scratch, 448)?
+        Aside {
+            shop: Shop { root: std.sys.Fs.resolve(dir)?, scratch: std.sys.Fs.resolve(scratch)?, network: .None, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), looking: true },
+            mind: Mind { engine, model: model.clone(), url: url.clone(), rules: "", desk, me: me.clone(), how: ways_at(dir) },
+        }
+    } catch { std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" } }
+}
+
+pub fn Aside.end(a: Aside) needs { Machine } { let _ = try std.sys.Fs.remove_tree(a.shop.scratch) }
+
+@derive(std.Json)
+priv struct Told { answer: str = "", cost: f64 = 0.0, trouble: str = "" }
+
+/// Answers one question about a folder.
+pub fn ask(question: str, dir: str, engine: Engine, model: str, url: str, limits: Limits, json: bool, me: str, schema: str = "", think: str = "", mode: str = "", network: str = "none") -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
+    let a = aside("ask", dir, engine, model, url, me)?
+    a.mind.think = think_word(think)?
+    // Only another maker's program has to be told what it may reach.
+    if a.mind.engine is .Acp { a.shop.network = network_of(network)? }
+    a.mind.rules = "You answer one question about the project in ${a.shop.root}, for another programmer who will act on your answer without looking again. Find code with code_search and code_grep, read what matters, and run short scripts where that settles it. You can change nothing there; $$TMPDIR is yours. Answer briefly: the facts, each with its file and line. Say plainly what you did not find or are not sure of."
+    if !schema.is_empty() {
+        let shape = std.json.Value.parse(file_text(schema) ?? schema) ?? { a.end(); fail Failed { why: "--schema is a JSON Schema, or a file with one" } }
+        if !one_of(["", "strict", "permissive"], mode) { a.end(); fail Failed { why: "--schema-mode is strict or permissive" } }
+        let got = try a.fitted(question, shape, limits, mode == "permissive")
+        a.end()
+        // Asked for as omp asks, an answer that does not fit ends with its 4.
+        let (said, cost, misfit_why) = match got {
+            .Ok(x) => x,
+            .Err(e) => { if mode != "strict" || !e.why.starts_with("no answer that fits") { fail e }; std.sys.Stdio.eprintln(e.why); return 4 },
+        }
+        if !misfit_why.is_empty() { std.sys.Stdio.eprintln("warning: the answer does not fit the schema: $misfit_why") }
+        std.sys.Stdio.write_out("$said\n")?
+        if cost > 0.0 { std.sys.Stdio.eprintln("cost: $$${std.text.fmt_f64_fixed(cost, 3)}") }
+        return 0
+    }
+    let began = std.sys.Clock.wall().ns
+    let went = try a.mind.any_turn(a.shop, question, "", limits.budget, limits.minutes * 60)
+    a.end()
+    let turn = went?
+    start_otel(a.shop.root, a.mind.model, turn.cost, !turn.trouble.is_empty(), began)
+    if json {
+        std.sys.Stdio.write_out("${std.json.encode(Told { answer: turn.said.clone(), cost: turn.cost, trouble: turn.trouble.clone() })}\n")?
+        return 0
+    }
+    if !turn.said.is_empty() { std.sys.Stdio.write_out("${plain(turn.said)}\n")? }
+    if turn.cost > 0.0 { std.sys.Stdio.eprintln("cost: $$${std.text.fmt_f64_fixed(turn.cost, 3)}") }
+    if !turn.trouble.is_empty() { fail Failed { why: turn.trouble.clone() } }
+    0
+}
+
+priv fn Shop.bill(s: Shop) -> str { std.path.join(std.path.parent(s.log) ?? ".", "helpers.jsonl") }
+
+/// Dollars the helpers of this run have cost so far.
+pub fn Shop.helped(s: Shop) -> f64 needs { Machine } {
+    let sum: f64 = 0.0
+    for line in std.text.lines(std.sys.Fs.read_text(s.bill()) ?? "") {
+        let read = try std.json.decode<Told>(line)
+        if read is .Ok(t) { sum += t.cost }
+    }
+    sum
+}
+
+/// The money that is kept for them, and that nobody else may spend.
+pub fn Shop.reserved(s: Shop) -> f64 needs { Machine } { if s.helpers.most == 0 { 0.0 } else { std.num.max(s.helpers.share - s.helped(), 0.0) } }

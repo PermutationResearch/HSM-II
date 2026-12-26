@@ -1,0 +1,594 @@
+diff --git a/render.blood b/render.blood
+index 76e117617..559ac63e3 100644
+--- a/render.blood
++++ b/render.blood
+@@ -144,13 +144,21 @@ priv fn rn_underline_style(u: vt.Underline) -> UnderlineStyle {
+     }
+ }
+
+-fn rn_viewport_abs_row(snap: vt.Snapshot, row: u64) -> u64 {
++fn rn_viewport_abs_row(snap: vt.Snapshot, map: [u64], row: u64) -> u64 {
++    if row < map.len() { return map[row] }
+     let sb: u64 = snap.scroll.scrollback_len
+     let off: u64 = snap.scroll.viewport_offset
+     let top: u64 = if off >= sb { 0u64 } else { sb - off }
+     top + row
+ }
+
++fn rn_view_row_of(snap: vt.Snapshot, map: [u64], abs_row: u64) -> Option<u64> {
++    for i in 0u64..map.len() { if map[i] == abs_row { return .Some(i) } }
++    if !map.is_empty() { return .None }
++    let top: u64 = rn_viewport_abs_row(snap, map, 0u64)
++    if abs_row < top || abs_row - top >= snap.rows.len() { .None } else { .Some(abs_row - top) }
++}
++
+ priv fn rn_scalar_word_class(cp: u32) -> u8 {
+     if cp == 0u32 { return 3u8 }
+     if cp <= 32u32 { return 0u8 }
+@@ -329,12 +337,13 @@ priv fn rn_expand_word_cells(cells: [RnCellInfo], col: u64, cols: u64) -> (u64,
+     (lo, hi)
+ }
+
+-fn rn_line_sel_bounds(snap: vt.Snapshot, top_continued: bool, start_abs: u64, end_abs: u64) -> (u64, u64) {
++fn rn_line_sel_bounds(snap: vt.Snapshot, map: [u64], top_continued: bool, start_abs: u64, end_abs: u64) -> (u64, u64) {
+     let rows: u64 = snap.rows.len()
+-    if rows == 0u64 {
++    // In a folded view a selected line is not joined to the ones it wraps onto.
++    if rows == 0u64 || !map.is_empty() {
+         return (start_abs, end_abs)
+     }
+-    let top_abs: u64 = rn_viewport_abs_row(snap, 0u64)
++    let top_abs: u64 = rn_viewport_abs_row(snap, map, 0u64)
+     let bot_abs: u64 = top_abs + rows
+     let sr: u64 = start_abs
+     let er: u64 = end_abs
+@@ -1593,7 +1602,7 @@ priv fn rn_emit_row<Msg>(
+     mut fallback_budget: u64,
+ ) {
+     let row_w: f32 = cols.to_f32() * cw
+-    let abs_row: u64 = rn_viewport_abs_row(state.snap, row_idx)
++    let abs_row: u64 = rn_viewport_abs_row(state.snap, state.snap_abs.view_of(), row_idx)
+     let row: vt.RowSnapshot = state.snap.rows[row_idx]
+     let line_size: vt.LineSize = row.line_size
+     let is_dw: bool = !(line_size is vt.LineSize.Single)
+@@ -1889,7 +1898,7 @@ priv fn rn_pane_palette_and_lines(state: PaneState) -> (Srgb, Srgb, Srgb, Srgb,
+             .Some(sel) => {
+                 if sel.kind is vt.SelectionKind.Line {
+                     let (sa, ea) = sel.ordered()
+-                    rn_line_sel_bounds(state.snap, state.snap_top_continued, sa.abs_row, ea.abs_row)
++                    rn_line_sel_bounds(state.snap, state.snap_abs.view_of(), state.snap_top_continued, sa.abs_row, ea.abs_row)
+                 } else {
+                     (0u64, 0u64)
+                 }
+@@ -1924,7 +1933,7 @@ fn rn_collect_want_glyphs(state: PaneState, mut out: Vec<WantGlyphTex>) {
+         let is_dw: bool = !(line_size is vt.LineSize.Single)
+         let step_cw: f32 = if is_dw { cw * 2.0 } else { cw }
+         let vis_cols: u64 = vt.line_size_effective_cols(cols, line_size)
+-        let abs_row: u64 = rn_viewport_abs_row(state.snap, row_idx)
++        let abs_row: u64 = rn_viewport_abs_row(state.snap, state.snap_abs.view_of(), row_idx)
+         let sel_span: Option<(u64, u64)> = match state.selection_fg_override {
+             .Some(_) => match state.selection {
+                 .Some(sel) => rn_selection_span(state, sel, row_idx, abs_row, cols, line_sr, line_er),
+@@ -2224,8 +2233,8 @@ priv fn emit_prompt_gutter_marks<Msg>(
+     {
+         return
+     }
+-    let top_abs = rn_viewport_abs_row(state.snap, 0)
+-    let end_abs = top_abs.saturating_add(rows)
++    let top_abs = state.abs_row_at(0)
++    let end_abs = state.abs_row_at(if state.snap_abs.is_empty() { rows - 1 } else { state.snap_abs.len() - 1 }).saturating_add(1)
+     let prompts = state.snap_prompts.view_of()
+     let start = std.slice.partition_point(prompts, { entry: PromptEntry => entry.abs_row < top_abs })
+     if start >= prompts.len() || prompts[start].abs_row >= end_abs {
+@@ -2247,7 +2256,7 @@ priv fn emit_prompt_gutter_marks<Msg>(
+         let i = start
+         while i < prompts.len() && prompts[i].abs_row < end_abs {
+             let entry = prompts[i]
+-            let row = entry.abs_row - top_abs
++            let .Some(row) = state.view_row_of(entry.abs_row) else { i += 1; continue }
+             let mark_y = padding_y + row.to_f32() * cell_height + y_inset
+             if std.f32.is_finite(mark_y) && std.f32.is_finite(mark_y + mark_height) {
+                 let _ = v.paint_rect(ui.PaintRect {
+@@ -2375,11 +2384,12 @@ priv fn emit_find_match_ticks<Msg>(
+ /// Find is open), a subtle track when hovered or dragged, bucket-coalesced OSC 133 prompt-status
+ /// ticks, and bucket-deduplicated search-match ticks on top when Find has matches.
+ priv fn emit_scrollbar<Msg>(mut v: ui.View<Msg>, state: PaneState, padding_y: f32, cell_height: f32) {
++    if !state.scrollbar_enabled { return }
+     let find_open = state.overlay is .Find(_)
+     let dragging = state.drag is .Scrollbar
+     let hovered = state.scrollbar is .Hovered
+     let active = dragging || hovered
+-    let fade_alpha: f32 = if find_open || active {
++    let fade_alpha: f32 = if state.scrollbar_always || find_open || active {
+         1.0
+     } else {
+         match state.scrollbar {
+@@ -2911,7 +2921,7 @@ pub fn view_pane<Msg>(state: PaneState, mut v: ui.View<Msg>) {
+     let rows: u64 = state.snap.rows.len()
+     let cols: u64 = state.snap.size.cols
+
+-    let top_abs: u64 = rn_viewport_abs_row(state.snap, 0u64)
++    let top_abs: u64 = rn_viewport_abs_row(state.snap, state.snap_abs.view_of(), 0u64)
+     let match_cursor: u64 = match state.overlay {
+         .Find(fb) => {
+             if cols > 0u64 && rows > 0u64 && fb.matches.len() > 0u64 {
+@@ -2936,7 +2946,8 @@ pub fn view_pane<Msg>(state: PaneState, mut v: ui.View<Msg>) {
+
+         let grid_w: f32 = cols.to_f32() * cw
+         let grid_h: f32 = rows.to_f32() * ch
+-        let has_kitty_draws: bool = state.media.draws.len() > 0u64
++        // Pictures are placed by rows that follow on, so a folded view leaves them out.
++        let has_kitty_draws: bool = state.media.draws.len() > 0u64 && state.snap_abs.is_empty()
+         if has_kitty_draws {
+             rn_emit_kitty_layer(mut v, state, "term_kitty_bg", false, false, pad_x, pad_y, grid_w, grid_h)
+         }
+diff --git a/session.blood b/session.blood
+index df53d286f..72bbc3db3 100644
+--- a/session.blood
++++ b/session.blood
+@@ -161,6 +161,11 @@ pub struct PaneState {
+     priv view_width_pt: f32,
+     priv view_h_pt: f32,
+     priv scrollbar: ScrollbarPhase = .Hidden,
++    scrollbar_enabled: bool = true,
++    scrollbar_always: bool = false,
++    priv smooth_scroll: bool = false,
++    priv wheel_pending: i64 = 0,
++    priv wheel_next_ns: u64 = 0,
+     selection: Option<vt.Selection>,
+     sel_line_range: Option<(u64, u64)>,
+     selection_from_hold: bool,
+@@ -188,6 +193,10 @@ pub struct PaneState {
+     blink_epoch_ns: u64,
+     cursor_blink_on: bool,
+     priv compress_pending: bool,
++    /// Runs of rows, first and last, that the view leaves out.
++    priv folds: Vec<(vt.RowId, vt.RowId)> = [],
++    /// Which row of all each row of the view shows; empty when they follow on.
++    snap_abs: Vec<u64> = [],
+     priv compressed_since_trim: bool,
+     priv last_compress_ns: Option<u64>,
+     priv last_tick_compressed: u64,
+@@ -208,6 +217,11 @@ pub struct PaneState {
+     pub dim_alpha: f32 = 0.0,
+     pub cursor_blink_enabled: bool = true,
+     pub copy_on_select: bool = false,
++    /// A link opens with a plain click, not only with Cmd.
++    pub click_opens: bool = false,
++    /// A file named under the pointer, which the program found on its disk.
++    pub bare: Option<BareFile> = .None,
++    priv link_press: Option<(u64, u64)> = .None,
+     /// When `true`, rows with RTL or Arabic-Indic scalars reorder visually via `vt.bidi_reorder_line`
+     /// with `L4` bracket mirroring during rendering and pointer-column mapping (disabled by default
+     /// so multi-pane TUIs and apps performing their own visual reordering remain untouched until
+@@ -410,7 +424,21 @@ priv fn default_view_width(metrics: CellMetrics, cols: u64) -> f32 {
+     cols.to_f32() * cell_width + padding_x * 2.0
+ }
+
++/// Only local scrollback animates. Mouse-reporting programs receive wheel input directly.
++pub fn PaneState.configure_scroll(mut state: PaneState, smooth: bool, scrollbar: str) {
++    state.smooth_scroll = smooth
++    state.scrollbar_enabled = scrollbar != "never"
++    state.scrollbar_always = scrollbar == "always"
++    if !smooth { state.wheel_pending = 0i64 }
++    if !state.scrollbar_enabled {
++        state.scrollbar = .Hidden
++        if state.drag is .Scrollbar { state.drag = .None }
++    }
++    state.dirty = true
++}
++
+ priv fn scrollbar_geometry_for_pane(state: PaneState) -> Option<ScrollbarGeometry> {
++    if !state.scrollbar_enabled { return .None }
+     if state.term.is_alt_screen() || !(state.snap.screen is .Primary) {
+         return .None
+     }
+@@ -479,6 +507,7 @@ priv fn clear_scrollbar_hover_outside(
+ }
+
+ priv fn note_scrollbar_scroll(mut state: PaneState, now_ns: u64) {
++    if !state.scrollbar_enabled { return }
+     if (state.scrollbar is .Hovered) || (state.drag is .Scrollbar) {
+         return
+     }
+@@ -868,7 +897,7 @@ priv fn se_sync_sel_line_range(mut state: PaneState, from_snap: bool) {
+             if sel.kind is vt.SelectionKind.Line {
+                 if from_snap {
+                     let (sa, ea) = sel.ordered()
+-                    .Some(rn_line_sel_bounds(state.snap, state.snap_top_continued, sa.abs_row, ea.abs_row))
++                    .Some(rn_line_sel_bounds(state.snap, state.snap_abs.view_of(), state.snap_top_continued, sa.abs_row, ea.abs_row))
+                 } else {
+                     .Some(se_compute_line_range_term(state.term, sel))
+                 }
+@@ -1113,14 +1142,9 @@ priv fn se_strip_trailing_newlines(text: str) -> str {
+     text[0u64..end].clone()
+ }
+
+-priv fn se_snap_row_id(snap: vt.Snapshot, abs_row: u64) -> Option<vt.RowId> {
+-    let rows: u64 = snap.rows.len()
+-    if rows == 0u64 { return .None }
+-    let top_abs: u64 = rn_viewport_abs_row(snap, 0u64)
+-    if abs_row < top_abs || abs_row - top_abs >= rows {
+-        return .None
+-    }
+-    .Some(snap.rows[abs_row - top_abs].key.id)
++priv fn se_snap_row_id(snap: vt.Snapshot, map: [u64], abs_row: u64) -> Option<vt.RowId> {
++    let row: u64 = rn_view_row_of(snap, map, abs_row) ?? return .None
++    .Some(snap.rows[row].key.id)
+ }
+
+ priv fn se_screen_has_scrollback(term: vt.Terminal) -> bool {
+@@ -1205,6 +1229,8 @@ priv fn se_remap_held_selection(
+
+ priv fn se_refresh_snapshot(mut state: PaneState) {
+     let prev_screen: vt.ActiveScreen = state.snap.screen
++    // A folded view's rows are not where the terminal would look for them again.
++    if !state.snap_abs.is_empty() { state.snap = vt.Snapshot.empty() }
+     if state.selection_from_hold {
+         match state.selection {
+             .Some(sel) => {
+@@ -1238,6 +1264,7 @@ priv fn se_refresh_snapshot(mut state: PaneState) {
+     state.held_sel_row_ids = .None
+     state.held_anchor_row_id = .None
+     state.term.snapshot_into(mut state.snap)
++    se_fold_view(mut state)
+     state.term.clear_dirty()
+     let sel_fg_changed: bool = state.selection_fg_override != state.live_selection_fg_override
+     state.selection_bg_override = state.live_selection_bg_override
+@@ -1615,7 +1642,163 @@ priv fn se_term_row_line_size(term: vt.Terminal, row: u64) -> vt.LineSize {
+     }
+ }
+
++// Folding: the view leaves rows out and shows rows from further up in their place.
++
++/// The folds as rows of all that is held. One whose rows are gone is passed over.
++priv fn se_fold_spans(state: PaneState) -> Vec<(u64, u64)> {
++    let out: Vec<(u64, u64)> = []
++    let total: u64 = state.term.total_rows()
++    for (first, last) in state.folds {
++        let from: u64 = se_find_row_by_id(state.term, total, first) ?? continue
++        let to: u64 = se_find_row_by_id(state.term, total, last) ?? continue
++        if to >= from { out.push((from, to)) }
++    }
++    out
++}
++
++priv fn se_hidden(spans: [(u64, u64)], row: u64) -> bool {
++    for (from, to) in spans { if row >= from && row <= to { return true } }
++    false
++}
++
++priv fn se_folded_cursor(state: PaneState, cursor: vt.CursorSnapshot) -> vt.CursorSnapshot {
++    if state.snap_abs.is_empty() { return cursor }
++    match cursor {
++        .Visible { row, col, shape, blink } => {
++            let back: u64 = state.term.scrollback_len()
++            let abs: u64 = back - std.num.min(state.term.viewport_offset(), back) + row
++            for i in 0u64..state.snap_abs.len() {
++                if state.snap_abs[i] == abs { return .Visible { row: i, col, shape, blink } }
++            }
++            .ScrolledAway
++        }
++        .Hidden | .ScrolledAway => cursor,
++    }
++}
++
++/// Puts into the snapshot the rows a folded view shows: the ones at the bottom
++/// of the view and, going up, as many as fill it, passing over what is folded.
++priv fn se_fold_view(mut state: PaneState) {
++    state.snap_abs = []
++    if state.folds.is_empty() || (state.snap.screen is .Alternate) { return }
++    let spans: Vec<(u64, u64)> = se_fold_spans(state)
++    let rows: u64 = state.snap.rows.len()
++    let total: u64 = state.term.total_rows()
++    if spans.is_empty() || rows == 0u64 || total == 0u64 { return }
++    let back: u64 = state.snap.scroll.scrollback_len
++    let offset: u64 = state.snap.scroll.viewport_offset
++    let top: u64 = back - std.num.min(offset, back)
++    let bottom: u64 = total - 1u64 - std.num.min(offset, total - 1u64)
++    let up: Vec<u64> = []
++    let at: u64 = bottom + 1u64
++    while at > 0u64 && up.len() < rows {
++        at -= 1u64
++        if !se_hidden(spans.view_of(), at) { up.push(at) }
++    }
++    let map: Vec<u64> = []
++    let i: u64 = up.len()
++    while i > 0u64 { i -= 1u64; map.push(up[i]) }
++    let next: u64 = bottom + 1u64
++    while map.len() < rows && next < total {
++        if !se_hidden(spans.view_of(), next) { map.push(next) }
++        next += 1u64
++    }
++    if map.len() == rows && map[0u64] == top && map[rows - 1u64] == top + rows - 1u64 { return }
++
++    // The terminal draws only what is in its view, so the view is moved over
++    // each run of rows that is wanted, and then put back.
++    let got: Vec<vt.RowSnapshot> = []
++    let j: u64 = 0u64
++    while j < map.len() {
++        se_scroll_to_top_abs_row(mut state, map[j])
++        let shown: u64 = back - std.num.min(state.term.viewport_offset(), back)
++        let part: vt.Snapshot = vt.Snapshot.empty()
++        state.term.snapshot_into(mut part)
++        let row: u64 = shown
++        let before: u64 = j
++        while !part.rows.is_empty() && j < map.len() {
++            let taken = part.rows.try_remove(0u64)
++            if row == map[j] { if taken is .Some(r) { got.push(move r) }; j += 1u64 }
++            row += 1u64
++        }
++        if j == before { break }
++    }
++    se_scroll_to_top_abs_row(mut state, top)
++    while got.len() < rows {
++        got.push(vt.RowSnapshot { key: vt.RowKey.new(vt.RowId.new(0u64), vt.RowGen.new(0u32)), wrapped: false, line_size: .Single, dirty: true, bg_spans: [], runs: [], links: [] })
++    }
++    state.snap.rows = got
++    state.snap.generation = state.term.generation()
++    state.snap.dirty = .Full
++    state.snap_abs = map
++    state.snap.cursor = se_folded_cursor(state, state.snap.cursor)
++}
++
++/// Opens the fold that holds this row, if one does.
++priv fn se_unfold_at(mut state: PaneState, abs_row: u64) {
++    if state.folds.is_empty() { return }
++    let total: u64 = state.term.total_rows()
++    let kept: Vec<(vt.RowId, vt.RowId)> = []
++    let opened: bool = false
++    for (first, last) in state.folds {
++        let from: Option<u64> = se_find_row_by_id(state.term, total, first)
++        let to: Option<u64> = se_find_row_by_id(state.term, total, last)
++        if from is .Some(a) && to is .Some(b) && abs_row >= a && abs_row <= b { opened = true } else { kept.push((first, last)) }
++    }
++    if opened { state.set_folds(kept) }
++}
++
++/// Leaves these rows of all that is held, the first and the last among them, out
++/// of the view.
++pub fn PaneState.fold_rows(mut state: PaneState, first: u64, last: u64) {
++    let from: vt.RowId = se_abs_row_id(state.term, first) ?? return
++    let to: vt.RowId = se_abs_row_id(state.term, last) ?? return
++    let kept: Vec<(vt.RowId, vt.RowId)> = state.folds.clone()
++    kept.push((from, to))
++    state.set_folds(kept)
++}
++
++pub fn PaneState.unfold_row(mut state: PaneState, abs_row: u64) {
++    se_unfold_at(mut state, abs_row)
++}
++
++/// The runs left out, as first and last rows of all that is held.
++pub fn PaneState.folded(state: PaneState) -> Vec<(u64, u64)> { se_fold_spans(state) }
++
++priv fn PaneState.set_folds(mut state: PaneState, folds: Vec<(vt.RowId, vt.RowId)>) {
++    state.folds = folds.clone()
++    se_refresh_snapshot(mut state)
++    state.dirty = true
++}
++
++/// What the view draws, a line for each row.
++pub fn PaneState.shown_text(state: PaneState) -> str {
++    let out: str = ""
++    for row in state.snap.rows {
++        let line: str = ""
++        let col: u64 = 0u64
++        for run in row.runs {
++            while col < run.start_col { line.push(" "); col += 1u64 }
++            line.push(run.text)
++            col = run.end_col
++        }
++        out.push("${std.text.trim_end(line)}\n")
++    }
++    std.text.trim_end(out).clone()
++}
++
++/// The row of the view that shows this row of all that is held.
++pub fn PaneState.view_row_of(state: PaneState, abs_row: u64) -> Option<u64> {
++    rn_view_row_of(state.snap, state.snap_abs.view_of(), abs_row)
++}
++
++/// The row of all that is held which this row of the view shows.
++pub fn PaneState.abs_row_at(state: PaneState, row: u64) -> u64 {
++    rn_viewport_abs_row(state.snap, state.snap_abs.view_of(), row)
++}
++
+ priv fn se_viewport_abs_row(state: PaneState, row: u64) -> u64 {
++    if !state.snap_abs.is_empty() { return state.snap_abs[std.num.min(row, state.snap_abs.len() - 1u64)] }
+     let total: u64 = state.term.total_rows()
+     let rows: u64 = state.term.rows()
+     let base: u64 = if total > rows { total - rows } else { 0u64 }
+@@ -1627,6 +1810,7 @@ priv fn se_viewport_abs_row(state: PaneState, row: u64) -> u64 {
+ }
+
+ priv fn se_scroll_to_top_abs_row(mut state: PaneState, target_abs_row: u64) {
++    state.wheel_pending = 0i64
+     if state.term.is_alt_screen() {
+         return
+     }
+@@ -1652,9 +1836,13 @@ priv fn se_scroll_to_top_abs_row(mut state: PaneState, target_abs_row: u64) {
+ }
+
+ priv fn se_ensure_abs_row_visible(mut state: PaneState, target_abs_row: u64) {
++    se_unfold_at(mut state, target_abs_row)
+     let top: u64 = se_viewport_abs_row(state, 0u64)
+     let rows: u64 = state.term.rows()
+-    if target_abs_row >= top && target_abs_row < top + rows {
++    if target_abs_row >= top && target_abs_row < top + rows && state.snap_abs.is_empty() {
++        return
++    }
++    if rn_view_row_of(state.snap, state.snap_abs.view_of(), target_abs_row) is .Some(_) && !state.snap_abs.is_empty() {
+         return
+     }
+     let margin: u64 = rows / 3u64
+@@ -1749,6 +1937,7 @@ priv fn se_refresh_find_if_open(mut state: PaneState) {
+ }
+
+ priv fn se_note_activity(mut state: PaneState, now_ns: u64) {
++    state.wheel_pending = 0i64
+     state.last_activity_ns = now_ns
+     state.blink_epoch_ns = now_ns
+     if !state.cursor_blink_on {
+@@ -1945,6 +2134,15 @@ pub fn snap_row_text_and_cols(
+     }
+ }
+
++/// The cells `from` up to `to` of a row of the view name the file at `path`.
++pub struct BareFile { pub row: u64, pub from: u64, pub to: u64, pub path: str }
++
++priv fn se_bare_at(state: PaneState, row: u64, col: u64) -> Option<HoverLink> {
++    let .Some(f) = state.bare else { return .None }
++    if f.row != row || col < f.from || col >= f.to { return .None }
++    .Some(HoverLink { row, start_col: f.from, end_col: f.to, target: LinkTarget.File { path: f.path.clone(), line: .None, col: .None } })
++}
++
+ priv fn se_detect_link_at_cell(state: PaneState, row: u64, col: u64) -> Option<HoverLink> {
+     if row >= state.snap.rows.len() {
+         return .None
+@@ -2017,7 +2215,7 @@ priv fn se_detect_link_at_cell(state: PaneState, row: u64, col: u64) -> Option<H
+     }
+
+     let .Some(hit_byte) = target_byte else { return .None }
+-    let .Some(found) = detect_link_at(line, state.snap_cwd, hit_byte) else { return .None }
++    let .Some(found) = detect_link_at(line, state.snap_cwd, hit_byte) else { return se_bare_at(state, row, col) }
+     if !se_link_target_safe(found.target) {
+         return .None
+     }
+@@ -2060,13 +2258,13 @@ priv fn se_extract_snapshot_selection(state: PaneState, sel: vt.Selection) -> st
+     let (line_sr, line_er) = if is_line {
+         match state.sel_line_range {
+             .Some(rng) => rng,
+-            .None => rn_line_sel_bounds(state.snap, state.snap_top_continued, sa.abs_row, ea.abs_row),
++            .None => rn_line_sel_bounds(state.snap, state.snap_abs.view_of(), state.snap_top_continued, sa.abs_row, ea.abs_row),
+         }
+     } else {
+         (0u64, 0u64)
+     }
+     let last_selected_abs: u64 = if is_line { line_er } else { ea.abs_row }
+-    let top_abs: u64 = rn_viewport_abs_row(state.snap, 0u64)
++    let top_abs: u64 = rn_viewport_abs_row(state.snap, state.snap_abs.view_of(), 0u64)
+     let method: ui.tokens.WidthMethod = state.snap_width_method
+     let unmerged: [u64] = state.snap_unmerged_ri.view_of()
+     let out: std.bytes.Bytes = std.bytes.Bytes.new()
+@@ -2568,7 +2766,7 @@ priv fn se_term_visual_changed(state: PaneState) -> bool {
+         || se_screen_evicted_rows(state.term) != state.snap_evicted_rows
+         || state.selection_bg_override != state.live_selection_bg_override
+         || state.selection_fg_override != state.live_selection_fg_override
+-        || se_term_cursor_snapshot(state.term) != state.snap.cursor
++        || se_folded_cursor(state, se_term_cursor_snapshot(state.term)) != state.snap.cursor
+         || state.selection != state.term.selection()
+         || state.term.sink.title_str != state.snap_title
+         || state.term.sink.cwd_str != state.snap_cwd
+@@ -3030,6 +3228,23 @@ priv fn se_handle_safepaste_input(
+     }
+ }
+
++/// Step by whole rows so selection and link hit tests always use the displayed grid.
++priv fn se_wheel_step(mut state: PaneState, now_ns: u64) {
++    let pending = state.wheel_pending
++    if pending == 0i64 || now_ns < state.wheel_next_ns { return }
++    if state.term.is_alt_screen() { state.wheel_pending = 0i64; return }
++    let step = if !state.smooth_scroll { pending } else if pending > 0i64 { (pending + 2i64) / 3i64 } else { (pending - 2i64) / 3i64 }
++    let before = state.term.viewport_offset()
++    state.term.scroll(vt.ScrollTarget.Delta(step))
++    if state.term.viewport_offset() == before { state.wheel_pending = 0i64; return }
++    state.wheel_pending -= step
++    state.wheel_next_ns = se_sat_add_u64(now_ns, 16_000_000u64)
++    state.hover = .None
++    note_scrollbar_scroll(mut state, now_ns)
++    state.compress_pending = true
++    se_request_snapshot(mut state)
++}
++
+ /// Processes one translated `PaneInput`, mutating pane state and appending outbound `PaneAction`s.
+ /// Automatically publishes any pending deferred snapshot first so hit-testing, selection, copy,
+ /// and find see the live terminal state (still paused while DEC 2026 holds output).
+@@ -3166,9 +3381,10 @@ pub fn PaneState.handle_input(
+                 }
+                 return
+             }
++            state.link_press = if state.click_opens && button is vt.MouseButton.Left && (clicks is ClickKind.Single) && !mods.shift && !mods.alt { .Some((col, row)) } else { .None }
+             if button is vt.MouseButton.Left {
+                 let plain_click = !mods.shift && !mods.ctrl && !mods.alt && !mods.super_key
+-                let scrollbar_visible = !(state.scrollbar is .Hidden) || (state.overlay is .Find(_))
++                let scrollbar_visible = state.scrollbar_always || !(state.scrollbar is .Hidden) || (state.overlay is .Find(_))
+                 if plain_click && scrollbar_visible {
+                     if scrollbar_hit(state, x_pt, y_pt) is .Some(geometry) {
+                         let on_thumb = y_pt >= geometry.thumb_top && y_pt <= geometry.thumb_top + geometry.thumb_height
+@@ -3188,7 +3404,7 @@ pub fn PaneState.handle_input(
+                     let rows: u64 = state.snap.rows.len()
+                     if rows == 0u64 { return }
+                     let cr: u64 = if row >= rows { rows - 1u64 } else { row }
+-                    (rn_viewport_abs_row(state.snap, cr), state.snap.rows[cr].key.id, state.snap.screen)
++                    (rn_viewport_abs_row(state.snap, state.snap_abs.view_of(), cr), state.snap.rows[cr].key.id, state.snap.screen)
+                 } else {
+                     let rows: u64 = state.term.rows()
+                     let cr: u64 = if rows == 0u64 { 0u64 } else if row >= rows { rows - 1u64 } else { row }
+@@ -3210,7 +3426,7 @@ pub fn PaneState.handle_input(
+                                 .Some((aid, _)) => .Some(aid),
+                                 .None => match state.held_anchor_row_id {
+                                     .Some(aid) => .Some(aid),
+-                                    .None => se_snap_row_id(state.snap, prev.anchor.abs_row),
++                                    .None => se_snap_row_id(state.snap, state.snap_abs.view_of(), prev.anchor.abs_row),
+                                 },
+                             }
+                         } else {
+@@ -3312,7 +3528,7 @@ pub fn PaneState.handle_input(
+                         let rows: u64 = state.snap.rows.len()
+                         if rows == 0u64 { return }
+                         let cr: u64 = if row >= rows { rows - 1u64 } else { row }
+-                        (rn_viewport_abs_row(state.snap, cr), state.snap.rows[cr].key.id)
++                        (rn_viewport_abs_row(state.snap, state.snap_abs.view_of(), cr), state.snap.rows[cr].key.id)
+                     } else {
+                         (se_viewport_abs_row(state, row), anchor_row_id)
+                     }
+@@ -3407,6 +3623,11 @@ pub fn PaneState.handle_input(
+                     if button is vt.MouseButton.Left {
+                         state.drag = DragState.None
+                         state.last_edge_scroll_ns = .None
++                        // Pressed and let go on one cell: a click, not a selection.
++                        if state.link_press == .Some((col, row)) {
++                            if se_detect_link_at_cell(state, row, col) is .Some(found) { actions.push(PaneAction.OpenLink(found.target)) }
++                        }
++                        state.link_press = .None
+                         if state.copy_on_select {
+                             let selected: str = se_current_selected_text(state)
+                             if selected.len() > 0u64 {
+@@ -3508,14 +3729,13 @@ pub fn PaneState.handle_input(
+                 }
+                 return
+             }
+-            let before: u64 = state.term.viewport_offset()
+-            state.term.scroll(vt.ScrollTarget.Delta(clamped))
+-            if state.term.viewport_offset() != before {
+-                state.hover = .None
+-                note_scrollbar_scroll(mut state, now_ns)
+-                state.compress_pending = true
+-                se_request_snapshot(mut state)
++            if !state.smooth_scroll || state.wheel_pending == 0i64 || (clamped > 0i64) != (state.wheel_pending > 0i64) {
++                state.wheel_next_ns = now_ns
++                state.wheel_pending = clamped
++            } else {
++                state.wheel_pending = std.num.max(-se_MAX_LOCAL_SCROLL, std.num.min(se_MAX_LOCAL_SCROLL, state.wheel_pending + clamped))
+             }
++            se_wheel_step(mut state, now_ns)
+         }
+         .Resize { width_pt, height_pt } => {
+             se_handle_resize(mut state, width_pt, height_pt, now_ns)
+@@ -3942,6 +4162,7 @@ priv fn se_blink_active(state: PaneState, now_ns: u64) -> bool {
+ /// drag-selection edge auto-scroll, overlay scrollbar fade-out, and incremental idle scrollback compression.
+ pub fn PaneState.tick(mut state: PaneState, now_ns: u64, mut actions: Vec<PaneAction>) {
+     state.last_tick_compressed = 0u64
++    se_wheel_step(mut state, now_ns)
+     se_flush_safepaste_deferred(mut state, mut actions, true)
+
+     // 1. Cursor blink.
+@@ -4078,6 +4299,7 @@ priv fn se_min_opt_u64(a: Option<u64>, b: u64) -> Option<u64> {
+ /// no I/O or `WindowHost` calls.
+ pub fn PaneState.next_tick_deadline_ns(state: PaneState, now_ns: u64) -> Option<u64> {
+     let best: Option<u64> = .None
++    if state.wheel_pending != 0i64 { best = .Some(state.wheel_next_ns) }
+
+     // 1. Cursor blink (and returning to solid-on after blur, disable, or idle stop).
+     if !se_blink_active(state, now_ns) {

@@ -1,0 +1,9 @@
+namespace keep
+
+test "relay packets round-trip a token and payload" {
+    let packet = relay_packet("abc", "show pane")
+    let opened = relay_open(packet) ?? ("", "")
+    assert opened.0 == "abc" && opened.1 == "show pane"
+    assert relay_open("nope") is .None
+    assert relay_target(RelayPeer { host: "10.0.0.2", port: 8376, token: "abc" }) == "10.0.0.2:8376"
+}

@@ -3,9 +3,34 @@ namespace agent
 /// Turns an answer in Markdown, as it arrives, into text for a terminal: whole
 /// words, wrapped, a little in from the edge. It holds back only the word that
 /// is still coming.
+/// What the settings ask of the look (`tui.*`); without them it is as it was.
+pub struct MdLook {
+    /// Headings by level, bold, italic, code and table heads in colours.
+    pub colorful: bool = false
+    /// Code between hairlines, or between its fences as written; else no marks.
+    pub frame: Option<bool> = .None
+    /// Mermaid blocks drawn in characters.
+    pub art: bool = false
+    /// `symbolPreset: ascii`, for what is drawn of a chart.
+    pub ascii: bool = false
+    /// Without the space kept at the left edge (`tui.tight`).
+    pub tight: bool = false
+    /// Bars under a table of numbers.
+    pub graph: bool = false
+    /// First headings twice the size (Kitty's OSC 66).
+    pub big: bool = false
+}
+
 pub struct Paint {
+    pub look: MdLook = MdLook {}
     /// The width of the terminal.
     pub cols: u64 = 80
+    /// Links are made clickable, and whether a named one still shows its address.
+    pub links: bool = false
+    pub urls: bool = true
+    pub claimed: Vec<str> = []
+    /// Where paths in an answer are looked for; empty leaves them as text.
+    pub root: str = ""
     priv rest: str = ""
     priv at: u64 = 0
     /// Where the rows after the first of a paragraph or list item begin.
@@ -16,6 +41,8 @@ pub struct Paint {
     priv code: bool = false
     priv heading: bool = false
     priv fence: bool = false
+    /// The language of the code block.
+    priv lang: str = ""
     /// The line is only a mark, so nothing of it is shown.
     priv hidden: bool = false
     /// The next word comes without the space before it.
@@ -25,7 +52,16 @@ pub struct Paint {
     priv started: bool = false
     /// The rows of a table, which can only be laid out once all are there.
     priv table: Vec<str> = []
+    /// The lines of a Mermaid block, drawn when it ends.
+    priv drawing: bool = false
+    priv chart: Vec<str> = []
+    priv italic: bool = false
+    /// The level of the heading, 1 to 6.
+    priv level: u64 = 0
 }
+
+/// The colour of each level of heading, from the terminal's sixteen.
+priv const HEAD_COLOURS: [str; 6] = ["\u{1b}[35m", "\u{1b}[36m", "\u{1b}[33m", "\u{1b}[32m", "\u{1b}[34m", "\u{1b}[90m"]
 
 pub const CODE: str = "\u{1b}[36m"
 
@@ -42,6 +78,23 @@ pub fn Paint.feed(mut p: Paint, text: str) -> str {
                 continue
             }
             p.lay_out(mut out)
+        }
+        // A link is taken whole: its words are the label's, and then its address.
+        if !p.fence && !p.code && from < p.rest.len() && p.rest.byte(from) == 91 {
+            let found = link_at(p.rest, from)
+            if found is .None { break }
+            if found is .Some(l) && !l.1.is_empty() {
+                let ends = l.2 < p.rest.len() && p.rest.byte(l.2) == 10
+                p.named_link(l.0, l.1, mut out)
+                from = l.2
+                if from < p.rest.len() && (p.rest.byte(from) == 32 || ends) {
+                    from += 1
+                    if ends { p.close(mut out) } else { p.spaces += 1 }
+                } else {
+                    p.glued = true
+                }
+                continue
+            }
         }
         let end = from
         // In a code block a line is taken whole, elsewhere a word.
@@ -72,24 +125,49 @@ pub fn Paint.end(mut p: Paint) -> str {
     p.lay_out(mut out)
     if !word.is_empty() { p.word(word, mut out) }
     if !p.fresh || p.fence || p.hidden { p.close(mut out) }
+    // A block that never ended is shown as it came.
+    for line in p.chart { out.push("${p.edge()}$line\n") }
+    p.chart = []
+    p.drawing = false
     p.fence = false
     out
+}
+
+/// `[label](address)`: the label, which leads there, and the address unless
+/// the person turned it off where the label can be clicked.
+priv fn Paint.named_link(mut p: Paint, label: str, url: str, mut out: str) {
+    // The terminal opens what is linked: the web, and what a module claims.
+    let scheme = std.text.lower(std.text.split(url, ":")[0])
+    let linked = p.links && (scheme == "http" || scheme == "https" || p.claimed.contains(scheme))
+    if linked { out.push(osc_link(url)) }
+    let first = true
+    for w in std.text.split(label, " ") {
+        if !first { p.spaces += 1 }
+        p.word(w.clone(), mut out)
+        first = false
+    }
+    if linked { out.push(osc_link("")) }
+    if p.urls || !linked { p.spaces += 1; p.word("($url)", mut out) }
 }
 
 priv fn Paint.close(mut p: Paint, mut out: str) {
     if p.fresh && !p.fence && !p.hidden { p.blank = p.started; p.spaces = 0; return }
     if p.bold || p.heading { out.push("\u{1b}[22m") }
-    if p.code { out.push("\u{1b}[39m") }
+    if p.italic { out.push("\u{1b}[23m") }
+    if p.code || p.italic || p.look.colorful && (p.bold || p.heading) { out.push("\u{1b}[39m") }
     if !p.hidden { out.push("\n") }
+    // A heading of twice the size is two rows high.
+    if p.heading && p.level == 1 && p.look.big { out.push("\n") }
     p.hidden = false
     p.glued = false
     p.at = 0
-    p.indent = 2
+    p.indent = p.edge().len()
     p.fresh = true
     p.spaces = 0
     p.bold = false
     p.code = false
     p.heading = false
+    p.italic = false
 }
 
 priv fn Paint.word(mut p: Paint, word: str, mut out: str) {
@@ -99,20 +177,58 @@ priv fn Paint.word(mut p: Paint, word: str, mut out: str) {
         p.started = true
     }
     if p.fence {
-        if std.text.trim(word).starts_with("```") { p.fence = false; p.hidden = true } else { out.push("  $CODE$word\u{1b}[39m") }
+        if std.text.trim(word).starts_with("```") {
+            p.fence = false
+            if p.drawing {
+                p.drawing = false
+                p.hidden = true
+                let art = mermaid_art(p.chart, p.cols - std.num.min(p.cols, 2))
+                for line in if art.is_empty() { p.chart } else { art } { out.push("${p.edge()}${if p.look.ascii && !art.is_empty() { ascii_marks(line) } else { line.clone() }}\n") }
+                p.chart = []
+                return
+            }
+            match p.look.frame {
+                .Some(true) => out.push("${p.edge()}$DIM${hairline("", p.cols)}$OFF"),
+                .Some(false) => out.push("${p.edge()}$DIM```$OFF"),
+                .None => p.hidden = true,
+            }
+        } else if p.drawing {
+            p.chart.push(word.clone())
+            p.hidden = true
+        } else {
+            out.push("${p.edge()}${coloured(word, p.lang)}")
+        }
         return
     }
     if word.is_empty() { return }
     if p.fresh {
-        if word.starts_with("```") { p.fence = true; p.hidden = true; return }
+        if word.starts_with("```") {
+            p.fence = true
+            p.lang = std.text.lower(word[3..word.len()])
+            p.drawing = p.look.art && std.text.trim(p.lang) == "mermaid"
+            if p.drawing { p.hidden = true; return }
+            match p.look.frame {
+                .Some(true) => out.push("${p.edge()}$DIM${hairline(std.text.trim(p.lang), p.cols)}$OFF"),
+                .Some(false) => out.push("${p.edge()}$DIM${word.clone()}$OFF"),
+                .None => p.hidden = true,
+            }
+            return
+        }
         p.fresh = false
-        p.indent = 2 + std.num.min(p.spaces, 12)
+        p.indent = p.edge().len() + std.num.min(p.spaces, 12)
         p.spaces = 0
         out.push(std.text.repeat(" ", p.indent))
         p.at = p.indent
         let marks: u64 = 0
         while marks < word.len() && word.byte(marks) == 35 { marks += 1 }
-        if marks == word.len() && marks <= 6 { p.heading = true; out.push("\u{1b}[1m"); p.glued = true; return }
+        if marks == word.len() && marks <= 6 {
+            p.heading = true
+            p.level = marks
+            out.push("\u{1b}[1m")
+            if p.look.colorful { out.push(HEAD_COLOURS[marks - 1]) }
+            p.glued = true
+            return
+        }
         if word == "-" || word == "*" || word == "+" { out.push("•"); p.at += 1; p.indent += 2; return }
         if word == ">" { out.push("│"); p.at += 1; p.indent += 2; return }
         let digits: u64 = 0
@@ -125,7 +241,7 @@ priv fn Paint.word(mut p: Paint, word: str, mut out: str) {
     while k < word.len() {
         if word.byte(k) == 96 {
             p.code = !p.code
-            shown.push(if p.code { CODE } else { "\u{1b}[39m" })
+            shown.push(if p.code { CODE } else if p.look.colorful && p.heading { HEAD_COLOURS[p.level - 1] } else { "\u{1b}[39m" })
             k += 1
             continue
         }
@@ -135,11 +251,22 @@ priv fn Paint.word(mut p: Paint, word: str, mut out: str) {
             if p.bold || opens {
                 p.bold = !p.bold
                 shown.push(if p.bold { "\u{1b}[1m" } else { "\u{1b}[22m" })
+                if p.look.colorful { shown.push(if p.bold { "\u{1b}[33m" } else { "\u{1b}[39m" }) }
                 k += 2
                 continue
             }
         }
         if p.heading && word.byte(k) == 42 { k += 1; continue }
+        // `*word*`: it starts where a word does, at a letter, so a glob stays.
+        if p.look.colorful && !p.code && word.byte(k) == 42 {
+            let opens = !p.italic && k == 0 && k + 1 < word.len() && is_letter(word.byte(k + 1))
+            if opens || p.italic && (k + 1 == word.len() || ".,;:!?)".contains(word[k + 1..k + 2])) {
+                p.italic = !p.italic
+                shown.push(if p.italic { "\u{1b}[3m\u{1b}[35m" } else { "\u{1b}[23m\u{1b}[39m" })
+                k += 1
+                continue
+            }
+        }
         let to = k + 1
         while !std.text.is_char_boundary(word, to) { to += 1 }
         shown.push(word[k..to])
@@ -149,23 +276,41 @@ priv fn Paint.word(mut p: Paint, word: str, mut out: str) {
     let gap = if p.glued { 0 } else { p.spaces }
     p.glued = false
     p.spaces = 0
+    let big = p.heading && p.level == 1 && p.look.big
+    if big {
+        wide *= 2
+        gap *= 2
+        // The text of OSC 66 may hold no escape of its own.
+        shown = "\u{1b}]66;s=2;${if gap > 0 { " " } else { "" }}${std.text.replace(std.text.replace(word, "`", ""), "*", "")}\u{1b}\\"
+        gap = 0
+    }
     if p.at + gap + wide >= p.cols && p.at > p.indent {
         out.push("\n${std.text.repeat(" ", p.indent)}")
         p.at = p.indent
         gap = 0
     }
     out.push(std.text.repeat(" ", gap))
-    out.push(shown)
+    if p.links && !p.code && (word.starts_with("http://") || word.starts_with("https://")) {
+        let url: str = std.text.trim_matches(std.text.trim_matches(word, "."), ",")
+        out.push("${osc_link(url)}$shown${osc_link("")}")
+    } else if p.links && file_link(word, p.root) is .Some(url) {
+        out.push("${osc_link(url)}$shown${osc_link("")}")
+    } else {
+        out.push(shown)
+    }
     p.at += gap + wide
 }
 
-priv fn cells(row: str) -> Vec<str> {
+pub fn cells(row: str) -> Vec<str> {
     let inner = std.text.trim(row)
     let to = if inner.len() > 1 && inner.ends_with("|") { inner.len() - 1 } else { inner.len() }
     let out: Vec<str> = []
     for c in std.text.split(inner[1..to].clone(), "|") { out.push(std.text.replace(std.text.replace(std.text.trim(c), "`", ""), "**", "")) }
     out
 }
+
+/// What stands before a row.
+priv fn Paint.edge(p: Paint) -> str { if p.look.tight { "" } else { "  " } }
 
 /// Shows the table that has ended, its columns under each other. One that is
 /// wider than the window stays as it was written.
@@ -189,16 +334,90 @@ priv fn Paint.lay_out(mut p: Paint, mut out: str) {
     let all: u64 = 0
     for w in wide { all += w + 2 }
     if all > p.cols {
-        for line in p.table { out.push("  $line\n") }
+        for line in p.table { out.push("${p.edge()}$line\n") }
     } else {
         for r in 0..rows.len() {
             let shown: str = ""
             for k in 0..rows[r].len() {
-                shown.push("  ${rows[r][k]}")
+                shown.push("${if k == 0 { p.edge() } else { "  " }}${rows[r][k]}")
                 if k + 1 < rows[r].len() { shown.push(std.text.repeat(" ", wide[k] - std.text.str_width(rows[r][k]))) }
             }
-            out.push(if r == 0 { "\u{1b}[1m$shown\u{1b}[22m\n" } else { "$shown\n" })
+            let head: str = if p.look.colorful { "\u{1b}[1m\u{1b}[36m$shown\u{1b}[39m\u{1b}[22m\n" } else { "\u{1b}[1m$shown\u{1b}[22m\n" }
+            out.push(if r == 0 { head } else { "$shown\n" })
         }
+        if p.look.graph { for bar in table_bars(rows, p.cols) { out.push("${p.edge()}$bar\n") } }
     }
     p.table = []
+}
+
+priv fn is_letter(b: u8) -> bool { b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b >= 128 }
+
+/// The dashed line around a block of code, with its language.
+priv fn hairline(lang: str, cols: u64) -> str {
+    let wide = std.num.max(std.num.min(cols, 64), 12) - 4
+    let head: str = if lang.is_empty() { "" } else { "╌╌ $lang " }
+    let used = std.text.str_width(head)
+    "$head${std.text.repeat("╌", wide - std.num.min(wide, used))}"
+}
+
+/// `tui.colorfulMarkdown`, `codeFrame`, `renderMermaid` and `textSizing`.
+pub fn md_look(s: Settings) -> MdLook needs { Machine } {
+    let kitty = !(std.sys.Env.var("KITTY_WINDOW_ID") is .None) || (std.sys.Env.var("TERM") ?? "") == "xterm-kitty"
+    let frame: Option<bool> = match s.value("tui", "codeFrame") { .Some(v) => v.as_bool(), .None => .None }
+    let art: bool = match s.value("tui", "renderMermaid") { .Some(v) => v.as_bool() ?? true, .None => true }
+    // Bars where no picture can be shown; where one can, `View.show_embeds`
+    // draws the chart.
+    let graph: bool = (graphics_kind().is_empty() || !picture_look(s, "").on) && s.word("", "tui", "autoGraph", "auto") != "off"
+    MdLook { ascii: s.word("", "chat", "symbolPreset", "unicode") == "ascii", tight: s.yes("tui", "tight"), colorful: s.on_or("tui", "colorfulMarkdown", true), frame, art, graph, big: kitty && s.yes("tui", "textSizing") }
+}
+
+/// A number as a table writes it: `1,200`, `$3.5`, `40%`.
+priv fn cell_number(cell: str) -> Option<f64> {
+    let t = std.text.replace(std.text.replace(std.text.replace(std.text.replace(std.text.trim(cell), ",", ""), "$$", ""), "%", ""), " ", "")
+    let n = std.num.parse_f64(t) ?? return .None
+    .Some(n)
+}
+
+/// What a table has to chart: each row's name, its number as written and as
+/// read, of the first column that holds only numbers, none below nothing;
+/// empty for a table of another kind.
+pub fn table_numbers(rows: [Vec<str>]) -> Vec<(str, str, f64)> {
+    if rows.len() < 3 { return [] }
+    let chosen: u64 = 0
+    for k in 1..rows[0].len() {
+        let all = true
+        for r in 1..rows.len() {
+            if k >= rows[r].len() || (cell_number(rows[r][k]) ?? -1.0) < 0.0 { all = false }
+        }
+        if all { chosen = k; break }
+    }
+    if chosen == 0 { return [] }
+    let out: Vec<(str, str, f64)> = []
+    let most: f64 = 0.0
+    for r in 1..rows.len() {
+        let n = cell_number(rows[r][chosen]) ?? 0.0
+        most = std.num.max(most, n)
+        out.push((rows[r][0].clone(), rows[r][chosen].clone(), n))
+    }
+    if most <= 0.0 { [] } else { out }
+}
+
+/// A bar of characters for each row of such a table.
+pub fn table_bars(rows: [Vec<str>], cols: u64) -> Vec<str> {
+    let all = table_numbers(rows)
+    let most: f64 = 0.0
+    let wide: u64 = 0
+    for x in all {
+        most = std.num.max(most, x.2)
+        wide = std.num.max(wide, std.text.str_width(x.0))
+    }
+    if all.is_empty() || wide + 24 > cols { return [] }
+    let room = std.num.min(cols - wide - 16, 40).to_f64()
+    let out: Vec<str> = [""]
+    for x in all {
+        let length = (x.2 * room / most).to_u64()
+        let pad = std.text.repeat(" ", wide - std.text.str_width(x.0))
+        out.push("${x.0}$pad \u{1b}[34m${std.text.repeat("▇", length)}\u{1b}[39m ${x.1}")
+    }
+    out
 }

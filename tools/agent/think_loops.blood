@@ -1,0 +1,54 @@
+namespace agent
+
+// Catching a model that goes round in circles (model.loopGuard.*,
+// model.toolCallLoopGuard.*).
+
+/// How much must have been said over and over before it is taken to be stuck.
+priv const AGAIN: u64 = 600
+priv const LONGEST_ROUND: u64 = 500
+
+/// Whether the end of `text` is one piece said at least five times over.
+pub fn going_round(text: str) -> bool {
+    let n = text.len()
+    for size in 4..LONGEST_ROUND {
+        if size * 5 > n { break }
+        let k = n
+        while k > size && text.byte(k - 1) == text.byte(k - 1 - size) { k -= 1 }
+        let same = n - k + size
+        if same / size < 5 || same < AGAIN { continue }
+        // Rules of a table or a row of dashes repeat without being stuck.
+        for i in n - size..n { let b = text.byte(i); if b >= 65 && b <= 90 || b >= 97 && b <= 122 || b >= 128 { return true } }
+    }
+    false
+}
+
+/// Whether thoughts are one heading of a plan after the other, without a tool.
+pub fn only_planning(thought: str) -> bool {
+    let heads: u64 = 0
+    for line in std.text.lines(thought) {
+        let l = std.text.trim(line)
+        if l.starts_with("**") && l.ends_with("**") && l.len() > 4 || l.starts_with("## ") { heads += 1 }
+    }
+    heads >= 8
+}
+
+/// What is told to a model that was stopped, by the kind of circle.
+pub fn redirect(kind: u8) -> str {
+    if kind == 2 { "[You were stopped: many headings of a plan and no tool call. Stop planning and call a tool now, or answer.]" } else { "[You were stopped: you were repeating yourself. Do not repeat what you said. Take the next concrete step, or say what you cannot do.]" }
+}
+
+/// The calls of the last turns, to see the same ones coming back.
+pub struct Rounds { pub last: str = "", pub n: u64 = 0 }
+
+/// Notes the calls of one turn; gives what to tell the model once they came
+/// back `threshold` times in a row.
+pub fn Rounds.heard(mut r: Rounds, c: Circling, calls: [(str, str)]) -> Option<str> {
+    let sign: str = ""
+    for x in calls { if !c.exempt.contains(x.0) { sign.push("${x.0} ${x.1}\n") } }
+    if !c.calls || sign.is_empty() { r.n = 0; r.last = ""; return .None }
+    r.n = if sign == r.last { r.n + 1 } else { 1 }
+    r.last = sign
+    if r.n < c.threshold { return .None }
+    r.n = 0
+    .Some("[You have made the same call ${c.threshold} times in a row (${calls[0].0}). It will not answer differently. Change your approach, or say what stops you.]")
+}

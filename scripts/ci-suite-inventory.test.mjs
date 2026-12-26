@@ -96,7 +96,13 @@ test("suites that need local programs are scenarios and leave the full profile a
     fixture(t, {
       "scripts/a.test.mjs": pass,
       "scripts/agent-stack.test.mjs": pass,
+      "tools/abhost/cli.test.mjs": pass,
+      "tools/durable-js/runtime.test.mjs": pass,
       "tools/checkout/cli.test.mjs": pass,
+      "tools/issues/cli.test.mjs": pass,
+      "tools/look/look.test.mjs": pass,
+      "tools/term/browser.mac.test.mjs": pass,
+      "tools/term/ctl.test.mjs": pass,
       "tools/other/cli.test.mjs": pass,
       "bench/agent-loops/test_run.py": "import unittest\n",
       "bench/binary-triage/lua/test_build.py": "import unittest\n",
@@ -108,7 +114,12 @@ test("suites that need local programs are scenarios and leave the full profile a
     full: ["node:scripts", "node:tools/other", "python:bench/binary-triage:unittest"],
     scenario: [
       "node:scripts:agent-stack",
+      "node:tools/abhost",
       "node:tools/checkout",
+      "node:tools/durable-js",
+      "node:tools/issues",
+      "node:tools/look",
+      "node:tools/term",
       "python:bench/agent-loops:unittest",
       "python:bench/binary-triage/lua:unittest",
       "python:tools/keep:pytest",
@@ -117,6 +128,9 @@ test("suites that need local programs are scenarios and leave the full profile a
   assert.deepEqual(suites.find(({ id }) => id === "node:scripts").inputs, ["scripts/a.test.mjs"]);
   const checkout = suites.find(({ id }) => id === "node:tools/checkout");
   assert.match(checkout.requirements.notes.at(-1), /Blood compiler/);
+  const term = suites.find(({ id }) => id === "node:tools/term");
+  assert.ok(term.args.includes("--test-concurrency=1"));
+  assert.deepEqual(term.inputs, ["tools/term/browser.mac.test.mjs", "tools/term/ctl.test.mjs"]);
 });
 
 test("node suite execution preserves a failing test", (t) => {
@@ -178,6 +192,55 @@ test("Python groups use their import directory and reject zero-test modules", (t
   const empty = invoke(repo.root, "run", "--suite", "python:scripts:unittest");
   assert.equal(empty.status, 66, empty.stdout + empty.stderr);
   assert.match(empty.stderr, /selected zero tests/);
+});
+
+test("Tern shards distribute individual player cases once and fail on incomplete runs", (t) => {
+  const dir = "integrations/tern-spotifast";
+  const makeTests = (names) =>
+    "import unittest\nclass Test(unittest.TestCase):\n" +
+    names.map((name) => `    def test_${name}(self): print(self.id())\n`).join("");
+  const repo = fixture(t, {
+    [`${dir}/test_player.py`]: makeTests(["a", "b", "c", "d", "e", "f", "g"]),
+    [`${dir}/test_library.py`]: makeTests(["saved"]),
+  });
+  const suite = `python:${dir}:unittest`;
+  const run = (shard) =>
+    spawnSync(process.execPath, [cli, "run", "--suite", suite, "--root", repo.root], {
+      env: { ...env, CI_SCRIPT_SHARD: shard },
+      encoding: "utf8",
+    });
+  const serial = invoke(repo.root, "run", "--suite", suite);
+  assert.equal(serial.status, 0, serial.stderr);
+  const ids = [];
+  for (const shard of ["1/3", "2/3", "3/3"]) {
+    const result = run(shard);
+    assert.equal(result.status, 0, result.stderr);
+    const selected = result.stdout.trim().split("\n");
+    assert.ok(selected.filter((id) => id.startsWith("test_player.")).length >= 2);
+    ids.push(...selected);
+  }
+  assert.deepEqual(ids.sort(), serial.stdout.trim().split("\n").sort());
+  for (const invalid of ["0/3", "4/3", "1/3/4", "9/9", "1/9"]) {
+    assert.notEqual(run(invalid).status, 0);
+  }
+  for (const body of ["self.skipTest('skip')", "self.fail('fail')"]) {
+    repo.add({
+      [`${dir}/test_library.py`]: makeTests(["saved"]).replace("print(self.id())", body),
+    });
+    assert.equal(run("1/3").status, 1);
+  }
+  for (const id of ["", "duplicate"]) {
+    repo.add({
+      [`${dir}/test_library.py`]: makeTests(["one", "two"]) + `    def id(self): return "${id}"\n`,
+    });
+    const result = run("2/3");
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /missing or duplicate Python test ID/);
+  }
+  repo.add({
+    [`${dir}/test_player.py`]: "import unittest\nraise ImportError('missing fixture')\n",
+  });
+  assert.match(run("2/3").stderr, /missing fixture/);
 });
 
 test("skipped Python tests fail full-suite execution instead of reporting success", (t) => {
@@ -518,4 +581,39 @@ test("script fixtures with native prerequisites run once in dedicated full suite
       "scripts/db-artifact-safety.test.mjs",
     ],
   });
+});
+
+test("all Console files keep one full-suite owner across native runners", (t) => {
+  const files = [
+    "device-file-backend",
+    "device-keychain-scope",
+    "beads-viewer-evidence",
+    "cass-memory-promotion",
+    "other",
+  ].map((name) => `scripts/${name}.test.mjs`);
+  const repo = fixture(t, {
+    "web/company-console/package.json": JSON.stringify({
+      scripts: { test: "node --test scripts/a.test.mjs" },
+    }),
+    "web/company-console/scripts/a.test.mjs": pass,
+    "scripts/console-orphan-tests.mjs": consoleGuard,
+    "scripts/console-orphan-tests.allowlist": files.join("\n") + "\n",
+    ...Object.fromEntries(files.map((path) => [`web/company-console/${path}`, pass])),
+  });
+  const full = listing(repo.root).suites.filter(
+    (s) => s.profile === "full" && s.id.startsWith("node:console-"),
+  );
+  assert.deepEqual(
+    full.flatMap((s) => s.inputs).sort(),
+    files.map((path) => `web/company-console/${path}`).sort(),
+  );
+  for (const [id, selected] of [
+    ["keychain", files.slice(0, 2)],
+    ["evidence", files.slice(2, 4)],
+    ["orphans", files.slice(4)],
+  ]) {
+    const suite = full.find((s) => s.id === `node:console-${id}`);
+    assert.deepEqual(suite.args.slice(suite.args.indexOf("--test") + 1).sort(), selected.sort());
+    assert.ok(suite.installDirectories.includes("web/company-console"));
+  }
 });

@@ -111,6 +111,28 @@ test("script tests get verified ripgrep before setup finishes", (t) => {
   assert.equal(readFileSync(path, "utf8"), "");
 });
 
+test("a corrupt Git Bolt download cannot reach release-pin tests", (t) => {
+  const index = suiteSteps.findIndex((step) => step.id === "scripts_bolt");
+  assert.ok(index >= 0 && index < prepareIndex);
+  const step = suiteSteps[index];
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:scripts" } } }), true);
+  const root = fixture(t);
+  const path = join(root, "path");
+  writeFileSync(path, "");
+  writeFileSync(join(root, "curl"), "#!/bin/sh\necho corrupted\n", { mode: 0o755 });
+  for (const arch of ["X64", "ARM64"]) {
+    const child = shell(step.run, root, {
+      PATH: `${root}:${env.PATH}`,
+      RUNNER_TEMP: root,
+      RUNNER_ARCH: arch,
+      GITHUB_PATH: path,
+    });
+    assert.notEqual(child.status, 0);
+    assert.match(child.stdout + child.stderr, /FAILED|checksum did NOT match/i);
+    assert.equal(readFileSync(path, "utf8"), "");
+  }
+});
+
 test("desktop suites fetch public pinned inputs with the read-only job token", () => {
   const index = suiteSteps.findIndex((step) => step.uses === "./.github/actions/desktop-source");
   assert.ok(index >= 0 && index < prepareIndex);
@@ -282,7 +304,16 @@ import assert from "node:assert/strict";
 import { appendFileSync } from "node:fs";
 globalThis.fetch = async (url, options) => {
   appendFileSync(process.env.CI_CLOCK_CALL_FILE, "fetch\\n");
-  assert.equal(String(url), "https://github-api-fixture.invalid/repos/fixture/repo/actions/runs/4294967301/attempts/1/jobs?per_page=100");
+  const base = "https://github-api-fixture.invalid/repos/fixture/repo/actions/runs/4294967301/attempts/1/jobs?per_page=100";
+  if (process.env.CI_CLOCK_PAGES) {
+    if (String(url) === base) return { ok: true, json: async () => ({
+      total_count: 101, jobs: Array.from({ length: 100 }, (_, i) => ({ id: i, name: "other" }))
+    }) };
+    assert.equal(String(url), base + "&page=2");
+    const last = { id: 100, name: "full / node:console-orphans", status: "in_progress", started_at: "1970-01-01T00:16:40.000Z" };
+    return { ok: true, json: async () => ({ total_count: 101, jobs: process.env.CI_CLOCK_PAGES === "complete" ? [last] : [] }) };
+  }
+  assert.equal(String(url), base);
   assert.equal(options.headers.Authorization, "Bearer fixture");
   if (process.env.CI_CLOCK_BAD_RESPONSE) return { ok: false, status: 503 };
   const matching = { name: "full / node:console-orphans", status: "in_progress", started_at: "1970-01-01T00:16:40.000Z" };
@@ -331,6 +362,12 @@ globalThis.fetch = async (url, options) => {
       "fetch\n",
       `${failure}: job clock cannot retry`,
     );
+  }
+  for (const page of ["complete", "truncated"]) {
+    writeFileSync(clockEnv.CI_CLOCK_CALL_FILE, "");
+    const result = shell(suiteSteps[start].run, root, { ...clockEnv, CI_CLOCK_PAGES: page });
+    assert.equal(result.status === 0, page === "complete", result.stderr);
+    assert.equal(readFileSync(clockEnv.CI_CLOCK_CALL_FILE, "utf8"), "fetch\nfetch\n");
   }
   for (const elapsed of [59, 60, 61]) {
     const child = shell(suiteSteps[complete].run, root, {
@@ -556,6 +593,31 @@ test("matrix checkout avoids ad audio while retaining tracked tests and all hist
   assert.equal(result.status, 0, result.stderr);
 });
 
+test("Yahoo Chart checks out its implementation and the suite inventory without unrelated sources", (t) => {
+  const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+  const paths = template(checkout["sparse-checkout"], {
+    matrix: { suite: { id: "node:web/research/sources/yahoo-chart" } },
+    env: suites.env,
+  });
+  const result = shell(
+    `
+    git init -q
+    mkdir -p web/research/sources/yahoo-chart scripts src
+    touch web/research/sources/yahoo-chart/{yahoo-chart.mjs,contract.test.mjs,manifest.json}
+    touch scripts/{ci-suite-inventory.mjs,other.test.mjs} src/unrelated.rs
+    git add -- web scripts src
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qm initial
+    printf '%s' "$PATTERNS" | git sparse-checkout set --no-cone --stdin
+    git ls-files --error-unmatch src/unrelated.rs
+    test ! -f src/unrelated.rs
+    for file in $(git ls-files web scripts); do test -f "$file"; done
+    `,
+    fixture(t),
+    { PATTERNS: paths },
+  );
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test("native checkout retains inventory inputs and executor code without unrelated binaries", (t) => {
   const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
   const paths = template(checkout["sparse-checkout"], {
@@ -579,6 +641,15 @@ test("native checkout retains inventory inputs and executor code without unrelat
     { PATTERNS: paths },
   );
   assert.equal(result.status, 0, result.stderr);
+});
+
+test("WebKit checkout includes the native sources needed to compile the browser test", () => {
+  const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+  const paths = template(checkout["sparse-checkout"], {
+    matrix: { suite: { id: "node:tools/term/web" } },
+    env: suites.env,
+  });
+  assert.ok(paths.split("\n").includes("/tools/term/web/"));
 });
 
 test("shared prepared modules require identical install directories and scoped digest", () => {
@@ -684,6 +755,36 @@ for (const [app, suite] of [
   });
 }
 
+test("only workspace PRs borrow the read-only cognitive dependency cache", (t) => {
+  const index = suiteSteps.findIndex((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+  assert.ok(index > 0 && index < prepareIndex);
+  const cache = suiteSteps[index];
+  const key = (id, event_name) =>
+    evaluate(suites.env.CI_RUST_CACHE_KEY, {
+      matrix: { suite: { id } },
+      github: { event_name },
+      format: (template, value) => template.replace("{0}", value),
+    });
+  assert.equal(cache.with["shared-key"], "${{ env.CI_RUST_CACHE_KEY }}");
+  assert.equal(key("rust:workspace", "pull_request"), "cognitive-default");
+  assert.equal(key("rust:workspace", "push"), "full-rust:workspace");
+  for (const id of ["node:scripts:desktop-binding", "package:crates/hsm-agent-bindings"]) {
+    assert.equal(key(id, "pull_request"), "full-" + id);
+  }
+  assert.equal(evaluate(cache.with["save-if"], { github: { ref: "refs/pull/1/merge" } }), false);
+  const stack = suiteSteps.findIndex((step) => step.run?.includes("echo 'RUST_MIN_STACK="));
+  assert.ok(index < stack && stack < prepareIndex);
+  assert.equal(
+    evaluate(suiteSteps[stack].if, { env: { CI_RUST_CACHE_KEY: "cognitive-default" } }),
+    true,
+  );
+  const root = fixture(t);
+  const file = join(root, "env");
+  const result = shell(suiteSteps[stack].run, root, { GITHUB_ENV: file });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(file, "utf8"), "RUST_MIN_STACK=8388608\n");
+});
+
 test("the setup clock fetches only this job and validates its identity on every attempt", (t) => {
   const root = fixture(t);
   const step = suiteSteps[0];
@@ -704,8 +805,9 @@ globalThis.fetch = async (url, options) => {
 `,
   );
   const envFile = join(root, "env");
-  const execute = (change) =>
+  const execute = (change, cache = "full-node:scripts") =>
     shell(step.run, root, {
+      CI_RUST_CACHE_KEY: cache,
       NODE_OPTIONS: "--import " + pathToFileURL(preload).href,
       CI_JOB_ID: "98765",
       GITHUB_RUN_ID: "55",
@@ -721,6 +823,14 @@ globalThis.fetch = async (url, options) => {
   assert.equal(valid.status, 0, valid.stderr);
   assert.match(readFileSync(envFile, "utf8"), /^CI_SETUP_STARTED=1767225600$/m);
   assert.equal(step.env.CI_JOB_ID, "${{ job.check_run_id }}");
+  assert.match(readFileSync(envFile, "utf8"), /^RUST_MIN_STACK=8388608$/m);
+  writeFileSync(envFile, "");
+  const workspace = execute({}, "cognitive-default");
+  assert.equal(workspace.status, 0, workspace.stderr);
+  const settings = readFileSync(envFile, "utf8");
+  assert.match(settings, /^HSM_CARGO_TEST_JOBS=(\d+)\nCARGO_BUILD_JOBS=\1$/m);
+  assert.equal(suites.env.RUST_MIN_STACK, undefined);
+  assert.doesNotMatch(settings, /RUST_MIN_STACK/);
   for (const change of [
     { id: 43 },
     { run_id: 88 },
@@ -771,7 +881,7 @@ esac
   assert.equal(readFileSync(output, "utf8").trim(), "CHROME_PATH=" + bin);
 });
 
-test("the full matrix runs the executor package on Linux and its Seatbelt cases on macOS", () => {
+test("the full matrix runs the executor on Linux and Seatbelt and WebKit on macOS", () => {
   const result = spawnSync(process.execPath, ["scripts/ci-suite-inventory.mjs", "list"], {
     cwd: new URL("../", import.meta.url),
     env,
@@ -791,6 +901,15 @@ test("the full matrix runs the executor package on Linux and its Seatbelt cases 
   const configured = { CI_RUNNER_MACOS_ARM64: "mac", CI_RUNNER_LINUX_8_CORE: "linux" };
   assert.equal(host(linux, configured), "linux");
   assert.equal(host(mac, configured), "mac");
+  for (const id of [
+    "node:tools/term/web",
+    "node:console-keychain",
+    "python:scripts/macos-workspace-pilot:unittest",
+    "python:integrations/tern-spotifast:unittest",
+  ]) {
+    assert.equal(host(select(id)), "macos-15");
+    assert.equal(host(select(id), configured), "mac");
+  }
   assert.deepEqual(linux.args, ["run", "test"]);
   assert.deepEqual(mac.installDirectories, ["services/executor"]);
   assert.equal(mac.dependencyDigest, linux.dependencyDigest);
@@ -865,52 +984,57 @@ test("MCP checkout includes cross-language contracts and omits unrelated media",
   assert.equal(result.status, 0, result.stderr);
 });
 
-test("scripts shards run each tracked file once even when Node randomizes execution", (t) => {
-  const root = fixture(t);
-  const files = Array.from({ length: 11 }, (_, i) => `scripts/case-${i}.test.mjs`);
-  mkdirSync(join(root, "scripts"));
-  for (const file of files)
-    writeFileSync(
-      join(root, file),
-      `import test from "node:test";
-      import { appendFileSync } from "node:fs";
-      test("fixture", () => appendFileSync("seen", "${file}\\n"));`,
+for (const directory of ["scripts", "skills/anatomy/scripts"]) {
+  test(`${directory} shards run each tracked file once even when Node randomizes execution`, (t) => {
+    const root = fixture(t);
+    const files = Array.from({ length: 11 }, (_, i) => `${directory}/case-${i}.test.mjs`);
+    mkdirSync(join(root, directory), { recursive: true });
+    for (const file of files)
+      writeFileSync(
+        join(root, file),
+        `import test from "node:test";
+        import { appendFileSync } from "node:fs";
+        test("fixture", () => appendFileSync("seen", "${file}\\n"));`,
+      );
+    assert.equal(shell("git init -q && git add .", root).status, 0);
+    const discovered = discover(
+      t,
+      payload([{ id: `node:${directory}`, profile: "full", inputs: files }]),
     );
-  assert.equal(shell("git init -q && git add scripts", root).status, 0);
-  const discovered = discover(t, payload([{ id: "node:scripts", profile: "full", inputs: files }]));
-  assert.equal(discovered.status, 0, discovered.stderr);
-  const jobs = JSON.parse(discovered.output.match(/^suites=(.+)$/m)[1]);
-  assert.ok(jobs.length > 1);
-  const names = new Set();
-  for (const suite of jobs) {
-    const matrix = { suite };
-    const name = template(suites.name, { matrix });
-    assert.equal(template(suiteSteps[0].env.CI_JOB_NAME, { matrix }), name);
-    names.add(name);
-    const shard = template(suiteSteps[runIndex].env.CI_SCRIPT_SHARD, { matrix });
-    const result = spawnSync(
-      process.execPath,
-      [
-        new URL("./ci-suite-inventory.mjs", import.meta.url).pathname,
-        "run",
-        "--root",
-        root,
-        "--suite",
-        suite.id,
-      ],
-      {
-        encoding: "utf8",
-        env: { ...env, CI_SCRIPT_SHARD: shard, NODE_OPTIONS: "--test-randomize" },
-      },
+    assert.equal(discovered.status, 0, discovered.stderr);
+    const jobs = JSON.parse(discovered.output.match(/^suites=(.+)$/m)[1]);
+    assert.ok(jobs.length > 1);
+    const names = new Set();
+    for (const suite of jobs) {
+      const matrix = { suite };
+      const name = template(suites.name, { matrix });
+      assert.equal(template(suiteSteps[0].env.CI_JOB_NAME, { matrix }), name);
+      names.add(name);
+      const shard = template(suiteSteps[runIndex].env.CI_SCRIPT_SHARD, { matrix });
+      const result = spawnSync(
+        process.execPath,
+        [
+          new URL("./ci-suite-inventory.mjs", import.meta.url).pathname,
+          "run",
+          "--root",
+          root,
+          "--suite",
+          suite.id,
+        ],
+        {
+          encoding: "utf8",
+          env: { ...env, CI_SCRIPT_SHARD: shard, NODE_OPTIONS: "--test-randomize" },
+        },
+      );
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+    }
+    assert.equal(names.size, jobs.length);
+    assert.deepEqual(
+      readFileSync(join(root, "seen"), "utf8").trim().split("\n").sort(),
+      files.sort(),
     );
-    assert.equal(result.status, 0, result.stdout + result.stderr);
-  }
-  assert.equal(names.size, jobs.length);
-  assert.deepEqual(
-    readFileSync(join(root, "seen"), "utf8").trim().split("\n").sort(),
-    files.sort(),
-  );
-});
+  });
+}
 
 test("scripts shards keep the slowest files apart wherever their names sort", (t) => {
   const root = fixture(t);
@@ -1028,6 +1152,24 @@ test("scripts setup requires local PostgreSQL tools before publishing their path
   assert.equal(readFileSync(output, "utf8").trim(), "HSM_TEST_PG_BIN=" + root);
 });
 
+test("script jobs initialize the tracked Beads snapshot before the parallel report readers", () => {
+  const step = suiteSteps.find((candidate) => candidate.id === "scripts_beads_snapshot");
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:scripts" } } }), true);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:console-orphans" } } }), false);
+  assert.ok(
+    suiteSteps.findIndex((candidate) => candidate.id === "scripts_br") < suiteSteps.indexOf(step),
+  );
+  assert.ok(
+    suiteSteps.indexOf(step) <
+      suiteSteps.findIndex((candidate) => candidate.run?.includes("ci-suite-inventory.mjs run")),
+  );
+  assert.match(
+    step.run,
+    /node scripts\/br-governed\.mjs list --all --json[^\n]*\n\s*br --no-auto-flush --no-auto-import list --all --json/,
+  );
+  assert.match(step.run, /git diff --exit-code --quiet -- \.beads\/issues\.jsonl/);
+});
+
 test("script runners verify Beads before executing or publishing it", (t) => {
   const step = suiteSteps.find((candidate) => candidate.id === "scripts_br");
   assert.ok(step && suiteSteps.indexOf(step) < prepareIndex);
@@ -1067,6 +1209,7 @@ test("script runners verify the Beads viewer before executing or publishing it",
   assert.ok(step && suiteSteps.indexOf(step) < prepareIndex);
   assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:scripts" } } }), true);
   assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:console-orphans" } } }), false);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:console-evidence" } } }), true);
   assert.match(step.env.BV_SHA256, /^[a-f0-9]{64}$/);
   const root = fixture(t);
   const output = join(root, "path");
@@ -1118,4 +1261,163 @@ test("desktop-binding installs the toolchain the command bootstrap pins", () => 
   );
   assert.equal(toolchain("node:scripts:desktop-binding"), pinned);
   assert.equal(toolchain("rust:workspace"), "stable");
+});
+
+test("desktop binding prepares the typed credential resolver before the timed broker test", (t) => {
+  const index = suiteSteps.findIndex((step) => step.run?.includes("company-os-command-runner"));
+  assert.ok(index >= 0 && index < runIndex);
+  const step = suiteSteps[index];
+  const matrix = { suite: { id: "node:scripts:desktop-binding", kind: "node" } };
+  assert.equal(evaluate(step.if, { matrix }), true);
+
+  const root = fixture(t);
+  const cache = join(root, "target/company-os-commands");
+  const runner = join(cache, "debug/company-os-command-runner");
+  mkdirSync(join(root, "scripts"));
+  writeFileSync(
+    join(root, "scripts/company-os-resolve-binding.sh"),
+    `set -eu
+     test "$*" = --help
+     test -x "$HSM_COMMAND_RUNNER_EXECUTABLE"
+     test -x "$GITHUB_WORKSPACE/target/company-os-commands/debug/company-os-credentials"
+     echo "$CARGO" >> "$GITHUB_WORKSPACE/resolver-calls"`,
+  );
+  // Execute the workflow shell with local build artifacts and a portable install -D.
+  const result = shell(
+    `cargo() {
+      test "$1 $2 $3" = "build --locked -p"
+      directory="$CARGO_TARGET_DIR/debug"
+      mkdir -p "$directory"
+      touch "$directory/$4"
+      chmod +x "$directory/$4"
+    }
+    install() { mkdir -p "$(dirname "$3")"; cp "$2" "$3"; }
+    ${step.run}`,
+    root,
+    {
+      ...step.env,
+      GITHUB_WORKSPACE: root,
+      GITHUB_ENV: join(root, "env"),
+      CARGO: "cargo",
+      CARGO_TARGET_DIR: "target",
+    },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(
+    readFileSync(join(root, "env"), "utf8"),
+    `HSM_COMMAND_RUNNER_EXECUTABLE=${runner}\n`,
+  );
+  assert.equal(readFileSync(join(root, "resolver-calls"), "utf8"), "cargo\nfalse\n");
+});
+
+test("console evidence requires a verified cm executable before setup ends", (t) => {
+  const step = suiteSteps.find((candidate) => candidate.id === "console_cm");
+  assert.ok(step && suiteSteps.indexOf(step) < prepareIndex);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:console-evidence" } } }), true);
+  const root = fixture(t);
+  const output = join(root, "path");
+  writeFileSync(output, "");
+  writeFileSync(join(root, "curl"), "#!/bin/sh\necho corrupted\n", { mode: 0o755 });
+  const result = shell(step.run, root, {
+    ...step.env,
+    RUNNER_OS: "Linux",
+    RUNNER_ARCH: "X64",
+    RUNNER_TEMP: root,
+    GITHUB_PATH: output,
+    PATH: root + ":" + env.PATH,
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stdout + result.stderr, /FAILED|checksum did NOT match/i);
+  assert.equal(readFileSync(output, "utf8"), "");
+});
+
+test("the Console browser suite builds native documents from the pinned desktop checkout", () => {
+  const checkout = suiteSteps.findIndex((step) => step.uses === "./.github/actions/desktop-source");
+  const docs = suiteSteps.findIndex((step) => step.run === "bash scripts/ci-openui-documents.sh");
+  assert.ok(checkout >= 0 && checkout < docs && docs < runIndex);
+  for (const id of ["node:console-orphans", "node:console-keychain", "node:scripts"]) {
+    assert.equal(
+      evaluate(suiteSteps[docs].if, { matrix: { suite: { id } } }),
+      id === "node:console-orphans",
+    );
+  }
+});
+
+test("the console serves its built renderer to browser fixtures and preserves a red suite", (t) => {
+  const root = fixture(t);
+  const run = template(suiteSteps[runIndex].run, {
+    matrix: { suite: { id: "node:console-orphans" } },
+    github: { event_name: "pull_request" },
+  });
+  writeFileSync(
+    join(root, "node"),
+    `#!/bin/bash
+set -eu
+if [[ "$1" == web/company-console/.next/standalone/server.js ]]; then
+  test "$HOSTNAME:$PORT" = 127.0.0.1:3050
+  test -z "$HSM_CONSOLE_URL"
+  echo "$$" > started
+  exec sleep 15
+fi
+test "$1" = scripts/ci-budget.mjs
+test "$HSM_CONSOLE_URL" = http://127.0.0.1:3050
+test -f ready
+exit 42
+`,
+    { mode: 0o755 },
+  );
+  writeFileSync(
+    join(root, "curl"),
+    `#!/bin/bash
+set -eu
+[[ "$*" == *http://127.0.0.1:3050/vendor/openui/renderer.js* ]]
+for i in {1..100}; do
+  if [[ -s started ]]; then touch ready; exit 0; fi
+  sleep 0.01
+done
+exit 1
+`,
+    { mode: 0o755 },
+  );
+  const result = shell(run, root, { PATH: root + ":" + env.PATH, HSM_CONSOLE_URL: "" });
+  assert.equal(result.status, 42, result.stderr);
+  const pid = Number(readFileSync(join(root, "started"), "utf8"));
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+});
+
+test("both historical validators have distinct clocks for every named-case partition", (t) => {
+  const snapshots = ["fixture", "recognition-red"].map((name) => ({
+    id: "node:tasks/session-integration-recovery-01a134ae/human-inventory/" + name + "/scripts",
+    profile: "full",
+    inputs: ["inventory.test.mjs"],
+  }));
+  const result = discover(t, payload(snapshots));
+  assert.equal(result.status, 0, result.stderr);
+  const jobs = JSON.parse(result.output.match(/^suites=(.+)$/m)[1]);
+  assert.equal(jobs.length, 32);
+  for (const suite of snapshots) {
+    const selected = jobs.filter(({ id }) => id === suite.id);
+    assert.deepEqual(
+      selected.map(({ shard }) => shard),
+      Array.from({ length: 16 }, (_, i) => i + 1 + "/16"),
+    );
+    assert.equal(new Set(selected.map(({ suffix }) => suffix)).size, 16);
+  }
+});
+
+test("Tern distributes its native unittest cases over three macOS jobs", (t) => {
+  const id = "python:integrations/tern-spotifast:unittest";
+  const result = discover(t, payload([{ id, profile: "full", inputs: ["test_player.py"] }]));
+  assert.equal(result.status, 0, result.stderr);
+  const jobs = JSON.parse(result.output.match(/^suites=(.+)$/m)[1]);
+  assert.deepEqual(
+    jobs.map((job) => job.shard),
+    ["1/3", "2/3", "3/3"],
+  );
+  for (const suite of jobs) {
+    const matrix = { suite };
+    assert.equal(suite.id, id);
+    assert.equal(template(suiteSteps[runIndex].env.CI_SCRIPT_SHARD, { matrix }), suite.shard);
+    assert.equal(evaluate(suites["runs-on"], { matrix, vars: {} }), "macos-15");
+  }
 });

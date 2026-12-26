@@ -19,22 +19,122 @@ priv fn next_line(mut input: std.bytes.Bytes) -> Option<str> needs { std.sys.Std
     .None
 }
 
+/// What came of typing.
+priv enum Typed { Text { text: str }, End, Due, Picture, Editor, Find, Order { text: str } }
+
+/// Which help with writing the person wants.
+pub struct Help { pub veils: bool = false, pub on: bool, pub corrects: bool, pub emoji: bool, pub holds: bool, pub submit: str, pub shape: str = "", pub menu_from: u64 = 100, pub spill_over: u64 = 2000, starts_normal: bool = false, shows_command: bool = true, mode_shown: str = "text", ime_safe: bool = false, reflows: bool = false, accent: str = "" }
+
 /// Lets the person type, starting with what came in during the last answer.
-priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, root: str, commands: [str]) -> Option<str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { std.sys.IoError } {
+priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, root: str, desk: str, commands: [str], due: i64, status: str, me: str, help: Help) -> Typed needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { std.sys.IoError } {
     let tty: std.os.Fd = std.os.from_raw(1i32)
     defer { let _ = std.os.into_raw(move tty) }
+    // The hidden cursor comes back however the typing ends.
+    let soft = line.soft
+    defer { if soft { let _ = try std.sys.Stdio.write_out("\u{1b}[?25h") } }
     std.sys.Stdio.write_out("\u{1b}[?2004h")?
     let up: u64 = 0
     let drawn: str = ""
     let early: Vec<u8> = []
     std.sync.Shared.with_mutex(typed) { mut t => { early = t.clone(); t.clear() } }
     // `line` itself may also hold keys, which came after a return.
+    if help.starts_normal && line.vim && line.text.is_empty() { line.normal = true }
     let asked = line.take(early)
+    // What Tab has gone through, and where it is in it.
+    let offers: Vec<str> = []
+    let turn: u64 = 0
+    let files: Option<Vec<str>> = .None
+    // What the helper was last told, and whether it has answered.
+    let told: str = ""
+    let n: u64 = 0
+    let waits = false
+    let running = false
+    let nexts: Vec<str> = []
+    line.next_ask = ""
+    line.asks = []
+    line.menu_from = help.menu_from
+    line.veils = help.veils
+    line.spill_over = help.spill_over
+    line.wrong = []
+    let saved: str = "\u{0}"
+    let told_mode: str = ""
+    let cursor: str = ""
+    defer { if !cursor.is_empty() { let _ = try std.sys.Stdio.write_out("\u{1b}[0 q") } }
+    let spoken = Speaking {}
+    spoken.enter(line, desk)
+    defer { let _ = try std.sys.Fs.remove(std.path.join(desk, "typing")) }
+    let _ = try std.sys.Stdio.write_out(line.full.enter())
+    // Clicks without the alternate screen: the wheel is then ours too.
+    let clicking = line.mouse && !line.full.on
+    if clicking { std.sys.Stdio.write_out("\u{1b}[?1000h\u{1b}[?1006h")? }
+    defer { if clicking { let _ = try std.sys.Stdio.write_out("\u{1b}[?1006l\u{1b}[?1000l") } }
     while true {
         let size = try std.sys.Tty.winsize(tty)
         let (cols, high): (u64, u64) = match size { .Ok(s) if s.cols > 0 && s.rows > 0 => (s.cols.to_u64(), s.rows.to_u64()), _ => (80, 24) }
+        // A terminal that was made wider or narrower has its talk printed anew.
+        if help.reflows && !line.full.on {
+            let was = std.num.parse_u64(Addons.noted("columns")) ?? cols
+            Addons.note("columns", "$cols")
+            if was != cols { return Typed.Order { text: "/redraw" } }
+        }
+        let voiced = voice_line(desk)
+        // `"+p`: what is on the clipboard is put.
+        if !line.v.wants_clipboard.is_empty() {
+            let how = line.v.wants_clipboard.clone()
+            line.v.wants_clipboard = ""
+            if (try talk(text_paster(), "")) is .Ok(r) && r.code == 0 { line.put_register(r.text, how == "p" || how == "gp", 1, how.starts_with("g")) }
+        }
+        // A bar while typing, a block where letters are commands.
+        let wanted: str = if !line.vim { "" } else if line.normal { "\u{1b}[2 q" } else { "\u{1b}[6 q" }
+        if wanted != cursor { std.sys.Stdio.write_out(if wanted.is_empty() { "\u{1b}[0 q" } else { wanted.clone() })?; cursor = wanted }
+        while line.escapes > 0 {
+            line.escapes -= 1
+            if !line.escaped(std.sys.Clock.wall().ns) { continue }
+            std.sys.Stdio.write_out("\r\x1b[J")?
+            return .Order { text: if line.ways.escapes == "tree" { "/tree" } else { "/back" } }
+        }
+        let hooks = Addons.noted("composer") == "on"
+        if file_text(std.path.join(desk, "editor-set.jsonl")) is .Some(all) {
+            let _ = try std.sys.Fs.remove(std.path.join(desk, "editor-set.jsonl"))
+            for l in std.text.lines(all) {
+                let m = std.json.Value.parse(l) ?? continue
+                if !text_at(m, "paste").is_empty() { line.insert(text_at(m, "paste")) } else { line.text = text_at(m, "text"); line.at = line.text.len() }
+            }
+        }
+        // What modules can read of the line, and what they colour in it.
+        if Addons.on() && line.text != saved {
+            saved = line.text.clone()
+            let _ = try std.sys.Fs.write_atomic(std.path.join(desk, "composer.json"), "{\"text\":${std.json.encode(saved)}}")
+        }
+        if hooks && line.text != line.marked_text && ext_compose(desk, "decorate", "", line.text, line.at) is .Some(m) { composed(mut line, m) }
+        let mode: str = if !line.vim { "" } else if line.normal { "normal" } else { "insert" }
+        if hooks && mode != told_mode { told_mode = mode.clone(); if ext_compose(desk, "vim", mode, line.text, line.at) is .Some(m) { composed(mut line, m) } }
+        if asked is .Send && hooks && ext_compose(desk, "submit", "", line.text, line.at) is .Some(m) {
+            composed(mut line, m)
+            if dig(m, ["cancel"]).as_bool() ?? false { asked = .Nothing }
+        }
         if asked is .Send || asked is .Quit { line.at = line.text.len() }
-        let r = line.rows(cols)
+        // Alt-L draws the screen anew; a copy goes to the terminal as it is.
+        if line.redraw { line.redraw = false; std.sys.Stdio.write_out("\u{1b}[H\u{1b}[2J")?; up = 0; drawn = "" }
+        if !line.send.is_empty() { std.sys.Stdio.write_out(line.send)?; line.send = "" }
+        if !line.to_file.is_empty() { line.spill(desk) }
+        // Text on its way is left as typed, without the chrome around it.
+        let chosen: str = Addons.noted("composer_shape")
+        let shape: str = if asked is .Nothing { if chosen.is_empty() { help.shape.clone() } else { chosen } } else { "" }
+        let text = line.rows(cols - std.num.min(shape_takes(shape), cols))
+        let ghost = plain(line.ghost())
+        if asked is .Nothing && !ghost.is_empty() && text.col + 1 < cols && !text.rows.is_empty() { text.rows[text.rows.len() - 1].push("$DIM${first_columns(ghost, cols - text.col - 1)}$OFF") }
+        line.v.cols = cols - std.num.min(shape_takes(help.shape), cols)
+        let begun: str = if help.shows_command && !line.begun.is_empty() { " ${line.begun}" } else { "" }
+        let shown = if !line.vim || help.mode_shown == "none" { "" } else { line.mode_word(help.mode_shown == "icon") }
+        let mode_word: str = "$shown$begun"
+        let state: str = std.text.replace(status, VIM_SEGMENT, mode_word)
+        // The frame takes the chat's colour, and Vim's mode over it.
+        let tint: str = if line.vim && line.normal { if line.v.anchor.is_none() { "\u{1b}[33m" } else { "\u{1b}[35m" } } else { help.accent.clone() }
+        let ascii = Addons.noted("ascii") == "on"
+        let around = if shape_of_extension(shape) && Addons.on() { framed_by_extension(desk, shape, text, cols, state) } else { framed(shape, text, cols, state, help.ime_safe, tint, ascii) }
+        let r = around.rows.clone()
+        let shown_status: str = if around.holds_status { "" } else { state }
         // Only what fits; the part with the cursor when not all of it does.
         let most = std.num.max(high, 3) - 1
         let first = if r.row >= most { r.row + 1 - most } else { 0 }
@@ -43,28 +143,212 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let seen: Vec<str> = []
         for k in first..last { seen.push(r.rows[k].clone()) }
         let out: str = "\r$back\u{1b}[J${std.text.join(seen, "\r\n")}"
-        let below = last - 1 - r.row
+        let foot = "${if line.note.is_empty() { "" } else { "${line.note}\n" }}${if spoken.note.is_empty() { "" } else { "${spoken.note}\n" }}${if voiced.is_empty() { "" } else { "$voiced\n" }}$shown_status${if file_text(std.path.join(desk, "viewers")) is .Some(n) { " · ● LIVE $n" } else { "" }}"
+        // Behind and below the text, unless it is on its way.
+        let extra: Vec<str> = []
+        if asked is .Nothing {
+            let word = line.word_before()
+            if offers.is_empty() && word.len() > 1 && (word.starts_with("@") || (word.starts_with("/") && line.word_before().len() == line.at)) {
+                if word.starts_with("@") && files is .None { files = .Some(names_here(root)) }
+                let near = like_most(line.ways.shown, if word.starts_with("@") { files ?? [] } else { [c.clone() for c in commands] }, if word.starts_with("@") { word[1..word.len()].clone() } else { word.clone() })
+                for n in near { extra.push("  $DIM${plain(first_columns(n, cols - 3))}$OFF") }
+            }
+            if help.emoji && offers.is_empty() && word.len() > 2 && word.starts_with(":") { for e in emoji_starting(word, 6) { if extra.len() < 6 { extra.push("  $DIM$e$OFF") } } }
+            for k in 0..offers.len() { extra.push(if k + 1 == turn { "› ${plain(first_columns(offers[k], cols - 3))}" } else { "  $DIM${plain(first_columns(offers[k], cols - 3))}$OFF" }) }
+            if !foot.is_empty() || line.normal {
+                // Above the status, the widgets of extensions, one a line.
+                let rows = std.text.split(foot, "\n")
+                for k in 0..rows.len() { extra.push("$DIM${if line.normal && k + 1 == rows.len() { "$mode_word  " } else { "" }}${coloured_columns(rows[k], cols - 9)}$OFF") }
+            }
+            if last - first + extra.len() > most { extra = [] }
+        }
+        for x in extra { out.push("\r\n${if ascii { ascii_marks(x) } else { x.clone() }}") }
+        line.clicks = []
+        for k in 0..extra.len() {
+            // A helper's row opens it; the row below them shows all or few.
+            let pin = pin_at(extra[k]) ?? continue
+            line.clicks.push((last - r.row + k, "/pinned ${pin[1..pin.len()]}"))
+        }
+        let below = last - 1 - r.row + extra.len()
         if below > 0 { out.push("\u{1b}[${below}A") }
         out.push("\r")
         if r.col > 0 { out.push("\u{1b}[${r.col}C") }
         up = r.row - first
+        if line.full.on {
+            let prompt: Vec<str> = []
+            for k in first..last { prompt.push(r.rows[k].clone()) }
+            for x in extra { prompt.push(x.clone()) }
+            out = line.full.frame(cols, high, prompt, r.row - first, r.col)
+            line.full.send = ""
+        }
+        if line.soft { out.push("\u{1b}[?25l") }
+        if clicking { out.push("\u{1b}[6n") }
+        // A question's text box starts as the prompt does.
+        Addons.note("dialog_vim", if !line.vim { "" } else if help.starts_normal { "normal" } else { "insert" })
+        // What is left of the prompt once it is done with.
+        let done: str = if !line.full.on { "$out\r\n" } else if asked is .Nothing || asked is .Complete || asked is .Drop || asked is .Quit { "" } else { line.full.note_down("$BLUE${if ascii { ">" } else { "›" }} $OFF${line.text}\n"); line.full.follow(cols, high) }
         match asked {
-            .Send => { std.sys.Stdio.write_out("$out\r\n")?; let text = line.text.clone(); line.next(); return .Some(text) },
-            .Quit => { std.sys.Stdio.write_out("$out\r\n")?; return .None },
-            .Drop => { line.text = ""; line.at = 0; asked = .Nothing; continue },
-            .Complete => { line.put(completion(root, line.word_before(), commands)); asked = .Nothing; continue },
+            .Send => { std.sys.Stdio.write_out(done)?; let text = line.text.clone(); line.next(); if !nexts.is_empty() && !text.is_empty() { note_prediction(nexts, text) }; return .Text { text } },
+            .Quit => { if line.may_quit(std.sys.Clock.wall().ns) { std.sys.Stdio.write_out(done)?; return .End }; asked = .Nothing; continue },
+            .Drop => { if line.may_clear(std.sys.Clock.wall().ns) { line.clear() }; asked = .Nothing; continue },
+            .Complete => {
+                asked = .Nothing
+                if !line.text.is_empty() && !nexts.contains(line.text) { for x in nexts { if x.starts_with(line.text) { line.text = x.clone(); break } }; if nexts.contains(line.text) { line.at = line.text.len(); continue } }
+                if line.text.is_empty() || nexts.contains(line.text) {
+                    if nexts.is_empty() { continue }
+                    let at: u64 = 0
+                    for k in 0..nexts.len() { if nexts[k] == line.text { at = (k + 1) % nexts.len() } }
+                    line.text = nexts[at].clone()
+                    line.at = line.text.len()
+                    continue
+                }
+                if offers.is_empty() {
+                    let word = line.word_before()
+                    for w in line.wrong { if w[0] == word { offers = ["$g " for g in w[1..w.len()]] } }
+                    if help.emoji && word.len() > 2 && word.starts_with(":") { for e in emoji_starting(word, 6) { if offers.len() < 6 && place(e, " ", 0) is .Some(k) { offers.push("${e[k + 1..e.len()]} ") } } }
+                    if !offers.is_empty() { line.swap_word(offers[0]); turn = 1; continue }
+                    let sure = completion(root, word, commands)
+                    line.put(sure)
+                    if !sure.is_empty() || word.len() < 2 { continue }
+                    let at = word.starts_with("@")
+                    if at && files is .None { files = .Some(names_here(root)) }
+                    offers = if at { ["@$n " for n in like_most(line.ways.shown, files ?? [], word[1..word.len()].clone())] } else { like_most(line.ways.shown, [c.clone() for c in commands], word) }
+                    if offers.is_empty() { continue }
+                }
+                line.swap_word(offers[turn % offers.len()])
+                turn = turn % offers.len() + 1
+                continue
+            },
+            .Find => { std.sys.Stdio.write_out(done)?; return .Find },
+            .Order => {
+                if line.order == "/settings" && !line.full.on && side_folded(up, cols, high) is .Some(over) {
+                    std.sys.Stdio.write_out(over)?
+                    up = 0
+                    drawn = ""
+                    asked = .Nothing
+                    continue
+                }
+                std.sys.Stdio.write_out(done)?
+                return .Order { text: line.order.clone() }
+            },
+            .Picture => { std.sys.Stdio.write_out(done)?; return .Picture },
+            .Editor => { std.sys.Stdio.write_out(done)?; return .Editor },
             // Untouched, it is not drawn again, which would end a selection.
             .Nothing => if out != drawn { std.sys.Stdio.write_out(out)?; drawn = out.clone() },
         }
-        let bytes = std.bytes.Bytes.new()
-        let got = try std.sys.read_fd_within(0, "the terminal", mut bytes, 200_000_000, true)
-        match got {
-            .Ok(n) => if n == 0 { return .None },
-            .Err(e) => if e.kind is .TimedOut { line.settle() } else { fail e },
+        if help.on && line.text != told && !line.normal && !line.text.starts_with("/") && !line.text.starts_with("!") {
+            told = line.text.clone()
+            n += 1
+            waits = true
+            if (try std.sys.Fs.write_atomic(std.path.join(desk, "typing"), std.json.encode(Typing { n, text: told.clone(), at: line.at }))) is .Err(_) { waits = false }
+            if !running { running = true; words_begin(me, std.path.file_name(desk) ?? "", root) }
         }
-        asked = line.take(bytes.view_of())
+        let bytes = std.bytes.Bytes.new()
+        let got = try std.sys.read_fd_within(0, "the terminal", mut bytes, if waits || spoken.on { 25_000_000 } else { 200_000_000 }, true)
+        if waits && (try std.json.decode<Helped>(file_text(std.path.join(desk, "typed")) ?? "")) is .Ok(h) && h.n == n {
+            waits = false
+            line.offer = h.ghost.clone()
+            line.offer_for = told.clone()
+            line.wrong = h.wrong.clone()
+            if help.corrects && line.text == told { line.correct() }
+        }
+        if nexts.is_empty() && file_text(std.path.join(desk, "next")) is .Some(x) { nexts = std.json.decode<Vec<str>>(x) ?? []; line.asks = nexts.clone(); if !nexts.is_empty() { line.next_ask = nexts[0].clone() } }
+        match got {
+            .Ok(n) => if n == 0 { return .End },
+            .Err(e) => if e.kind is .TimedOut { line.settle(); if Addons.on() { let _ = try ext_drain(desk) }; if !spoken.on && line.text.is_empty() && something_new(desk) is .Some(text) { std.sys.Stdio.write_out(if Addons.noted("blocks").is_empty() { "\r\x1b[J› ${std.text.replace(plain(text), "\n", "\r\n")}\r\n" } else { "\r\x1b[J" })?; return .Text { text } }; if due > 0 && line.text.is_empty() && std.sys.Clock.wall().ns >= due { std.sys.Stdio.write_out("\r\x1b[J")?; return .Due }; Person.attend() } else { fail e },
+        }
+        if bytes.len() > 0 { line.note = "" }
+        let left: Vec<u8> = []
+        line.full.chosen = ""
+        if line.full.on { left = line.full.take(bytes.view_of(), mut line.note) } else { for i in 0..bytes.len() { left.push(bytes.view_of()[i]) } }
+        let to_line = !spoken.key(left, mut line, help.holds && !line.no_hold, desk, me)
+        asked = if !to_line { .Nothing } else if Addons.noted("composer") == "on" { hooked_take(desk, mut line, left) } else { line.take(left) }
+        if !line.full.chosen.is_empty() {
+            line.order = if line.full.chosen.starts_with("@") { "/pinned ${line.full.chosen[1..line.full.chosen.len()]}" } else { "/links ${line.full.chosen}" }
+            std.sys.Stdio.write_out(line.full.follow(cols, high))?
+            return .Order { text: line.order.clone() }
+        }
+        if spoken.look(mut line, desk) && goes_off(help.submit, mut line) { asked = .Send }
+        if !(asked is .Complete) { offers = []; turn = 0 }
+        if help.emoji && asked is .Nothing && left.len() == 1 && left[0] == 32 { line.emoticon() }
     }
-    .None
+    .End
+}
+
+/// What the modules changed: the text, where the cursor is, the colours.
+priv fn composed(mut line: Line, m: std.json.Value) {
+    if dig(m, ["text"]).as_str() is .Some(text) {
+        line.text = text.clone()
+        line.at = std.num.min(dig(m, ["at"]).as_u64() ?? text.len(), text.len())
+    }
+    let marks: Vec<(u64, u64, str)> = []
+    for x in parts_of(dig(m, ["marks"])) { marks.push((dig(x, ["from"]).as_u64() ?? 0, dig(x, ["to"]).as_u64() ?? 0, text_at(x, "on"))) }
+    line.marks = marks
+    line.marked_text = line.text.clone()
+}
+
+/// The keys one at a time, each of them the modules' first. A paste goes in as
+/// it is.
+priv fn hooked_take(desk: str, mut line: Line, bytes: [u8]) -> Asked needs { Machine } {
+    let k: u64 = 0
+    while k < bytes.len() {
+        let n = key_length(bytes[k..bytes.len()]) ?? return line.take(bytes[k..bytes.len()])
+        let key = std.text.from_utf8_lossy(bytes[k..k + n])
+        if key == "\u{1b}[200~" { return line.take(bytes[k..bytes.len()]) }
+        k += n
+        let said = ext_compose(desk, "key", key, line.text, line.at) ?? std.json.Value.Null
+        if !(said is .Null) { composed(mut line, said) }
+        if dig(said, ["taken"]).as_bool() ?? false { continue }
+        let asked = line.take(std.bytes.of_str(dig(said, ["key"]).as_str() ?? key))
+        if !(asked is .Nothing) { line.hold(bytes[k..bytes.len()]); return asked }
+    }
+    .Nothing
+}
+
+/// The files Git knows of in the project, for `@`.
+priv fn names_here(root: str) -> Vec<str> needs { Machine } {
+    let cmd = std.sys.command("git")
+    for a in ["-C", root.clone(), "ls-files", "-co", "--exclude-standard"] { std.sys.arg(mut cmd, a) }
+    cmd.stdout = .Capture
+    cmd.stderr = .Null
+    cmd.timeout_ns = 3_000_000_000
+    let ran = try std.sys.Process.run_status(cmd)
+    match ran { .Ok(r) => { let all = std.text.lines(r.stdout); all.truncate(50_000); [a.clone() for a in all] }, .Err(_) => [] }
+}
+
+/// The six that fit best: all letters of `word` are in them, in this order.
+pub fn like(names: Vec<str>, word: str) -> Vec<str> { like_most(6, names, word) }
+
+pub fn like_most(most: u64, names: Vec<str>, word: str) -> Vec<str> {
+    let low = std.text.lower(word)
+    let best: Vec<(u64, str)> = []
+    for n in names {
+        let here = std.text.lower(n)
+        let k: u64 = 0
+        let last: u64 = 0
+        for i in 0..here.len() { if k < low.len() && here.byte(i) == low.byte(k) { k += 1; last = i } }
+        if k < low.len() { continue }
+        // In one piece, near the end and short is better.
+        let from = if (try std.text.find(here, low)) is .Ok(p) { if p == 0 || here.byte(p - 1) == 47 { 0 } else { 1_000 } } else { 10_000 }
+        best.push((from + here.len() - last + here.len(), n.clone()))
+    }
+    best.sort_by_key({ b => b.0 })
+    let out: Vec<str> = []
+    for b in best { if out.len() < most { out.push(b.1.clone()) } }
+    out
+}
+
+pub fn first_columns(text: str, room: u64) -> str {
+    let k: u64 = 0
+    let wide: u64 = 0
+    while k < text.len() {
+        let to = k + 1
+        while !std.text.is_char_boundary(text, to) { to += 1 }
+        wide += std.text.str_width(text[k..to])
+        if wide > room { break }
+        k = to
+    }
+    text[0..k].clone()
 }
 
 /// What can be added to the start of a path or command without guessing.

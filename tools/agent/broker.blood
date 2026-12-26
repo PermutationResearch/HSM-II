@@ -1,0 +1,788 @@
+namespace agent
+
+// `agent broker`: one computer keeps the keys and sign-ins, and the others
+// borrow them. Only that one renews a sign-in; nobody else ever gets the word
+// that renews it.
+
+priv const REMOTE: str = "__remote__"
+priv const VERSION: str = "0.1.0"
+priv const HOUR_MS: i64 = 3_600_000
+
+/// Something kept here that opens a server.
+priv struct Held { id: str, provider: str, at: str, account: str, sign: Signed = Signed {}, key: str = "" }
+
+pub struct Broker { token: str, trust: bool = false }
+
+priv fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+/// What the broker knows besides the secrets: `known` accounts, `signins`,
+/// what is `off`, and `blocks` until a time.
+priv fn ledger_path() -> str needs { std.sys.Env } { std.path.join(settings_folder(), "broker.json") }
+priv fn ledger() -> std.json.Value needs { std.sys.Fs, std.sys.Env } { std.json.Value.parse(std.sys.Fs.read_text(ledger_path()) ?? "{}") ?? std.json.Value.Null }
+
+/// Waits until nobody else is at it. Who died there is not waited for.
+priv fn hold_lock(name: str, seconds: i64) -> str needs { Machine } fails { Failed } {
+    let lock = std.path.join(settings_folder(), "$name.lock")
+    let until = now_ms() + seconds * 1000
+    try { std.sys.Fs.make_dir_all(settings_folder())? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write in ${settings_folder()}: ${kind.message()}" } }
+    while (try std.sys.Fs.create_dir_mode(lock, 448)) is .Err(_) {
+        if now_ms() > until { let _ = try std.sys.Fs.remove_tree(lock) }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    lock
+}
+
+/// Sets one thing in the ledger, or takes it out.
+priv fn note_in(keys: [str], new: Option<str>) needs { Machine } fails { Failed } {
+    let lock = hold_lock("broker", 10)?
+    let now = ledger()
+    let went = try std.sys.Fs.write_atomic(ledger_path(), changed_in(if now.is_object() { now } else { std.json.Value.parse("{}") ?? std.json.Value.Null }, keys, new))
+    let _ = try std.sys.Fs.remove_tree(lock)
+    if went is .Err(e) { fail Failed { why: "cannot write ${ledger_path()}: ${e.kind.message()}" } }
+}
+
+priv fn id_of(kind: str, at: str, account: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("$kind\n$at\n$account")))[0..16].clone() }
+
+/// Remembers a sign-in, which nobody can list otherwise.
+pub fn know_signin(url: str) needs { Machine } fails { Failed } {
+    if !words_in(dig(ledger(), ["signins"])).contains(url) {
+        let all = words_in(dig(ledger(), ["signins"]))
+        all.push(url.clone())
+        note_in(["signins"], .Some(std.json.encode(all)))?
+    }
+    note_in(["off", id_of("oauth", url, "")], .None)?
+}
+
+/// All that is kept on this computer.
+priv fn held() -> Vec<Held> needs { Machine } {
+    let out: Vec<Held> = []
+    let book = ledger()
+    let known = parts_of(dig(book, ["known"]))
+    let seen: Vec<str> = []
+    let add = places() ?? []
+    for p in add {
+        if p.url.is_empty() || on_this_mac(p.url) { continue }
+        let host = host_of(p.url)
+        let names: Vec<str> = [""]
+        for a in p.accounts { names.push(a.clone()) }
+        for k in known { if text_at(k, "at") == host && !names.contains(text_at(k, "account")) { names.push(text_at(k, "account")) } }
+        for a in names { put_key(mut out, mut seen, p.name, host, a) }
+    }
+    // Keys for servers only another computer has in its settings.
+    for k in known { put_key(mut out, mut seen, text_at(k, "provider"), text_at(k, "at"), text_at(k, "account")) }
+    for url in words_in(dig(book, ["signins"])) {
+        let s = std.json.decode<Signed>(secret_get(VAULT, url)) ?? continue
+        out.push(Held { id: id_of("oauth", url, ""), provider: "mcp:$url", at: url.clone(), account: "", sign: s })
+    }
+    out
+}
+
+priv fn put_key(mut out: Vec<Held>, mut seen: Vec<str>, provider: str, host: str, account: str) needs { Machine } {
+    let id = id_of("api_key", host, account)
+    if seen.contains(id) { return }
+    seen.push(id.clone())
+    let key = secret_get("agent-chat", if account.is_empty() { host.clone() } else { "$host#$account" })
+    if !key.is_empty() { out.push(Held { id, provider: provider.clone(), at: host.clone(), account: account.clone(), key }) }
+}
+
+/// One of them, as others see it. `open` shows the key.
+/// `meters`: who asks knows Codex's `chat` and `spark` blocks; for others they
+/// block the whole credential.
+priv fn Held.json(h: Held, book: std.json.Value, open: bool, meters: bool = true) -> str needs { std.sys.Clock } {
+    let blocks: Vec<str> = []
+    let all = dig(book, ["blocks", h.id.clone()])
+    let shared: i64 = 0
+    for s in names_in(all) {
+        let until = dig(all, [s.clone()]).as_i64() ?? 0
+        if until <= now_ms() { continue }
+        if s == "shared" || !meters && (s == "chat" || s == "spark") { shared = std.num.max(shared, until) } else { blocks.push("{\"blockScope\":${std.json.encode(s)},\"blockedUntil\":$until}") }
+    }
+    if shared > 0 { blocks.push("{\"blockScope\":\"shared\",\"blockedUntil\":$shared}") }
+    let sign = h.key.is_empty()
+    let secret = if !open { "" } else if sign { ",\"credential\":{\"type\":\"oauth\",\"access\":${std.json.encode(h.sign.access_token)},\"refresh\":\"$REMOTE\",\"expires\":${h.sign.expires_at * 1000}}" } else { ",\"credential\":{\"type\":\"api_key\",\"key\":${std.json.encode(h.key)}}" }
+    let rotates = if sign && h.sign.expires_at > 0 { ",\"rotatesInMs\":${std.num.max(h.sign.expires_at * 1000 - now_ms(), 0)}" } else { "" }
+    "{\"id\":\"${h.id}\",\"provider\":${std.json.encode(h.provider)},\"type\":\"${if sign { "oauth" } else { "api_key" }}\",\"at\":${std.json.encode(h.at)},\"identityKey\":${std.json.encode(if h.account.is_empty() { "default" } else { h.account.clone() })}$secret$rotates${if blocks.is_empty() { "" } else { ",\"blocks\":[${std.text.join(blocks, ",")}]" }}}"
+}
+
+priv struct Shot { generation: u64, rows: Vec<(str, str, str)> }
+
+/// What is there now, by id: a mark that changes when it does, and its text. The
+/// generation goes up whenever any mark is not what it was.
+priv fn shot(meters: bool = true) -> Shot needs { Machine } {
+    let book = ledger()
+    let rows: Vec<(str, str, str)> = []
+    let marks: str = ""
+    for h in held() {
+        if !(dig(book, ["off", h.id.clone()]) is .Null) { continue }
+        let mark = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("${h.key}\n${h.sign.access_token}\n${h.sign.expires_at}\n${dig(book, ["blocks", h.id.clone()]).encode()}")))
+        marks.push("${h.id}$mark")
+        rows.push((h.id.clone(), mark, h.json(book, true, meters)))
+    }
+    let print = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(marks)))
+    let n = number_at(book, "generation")
+    if text_at(book, "print") != print || n == 0 {
+        n = std.num.max(n + 1, 1)
+        let _ = try note_in(["generation"], .Some("$n"))
+        let _ = try note_in(["print"], .Some("\"$print\""))
+    }
+    Shot { generation: n, rows }
+}
+
+priv fn times() -> str needs { Machine } {
+    let next = std.num.max((dig(ledger(), ["sweep"]).as_i64() ?? 0) + 60_000 - now_ms(), 0)
+    "\"serverNowMs\":${now_ms()},\"refresher\":{\"enabled\":true,\"intervalMs\":60000,\"skewMs\":300000,\"nextSweepInMs\":$next}"
+}
+
+priv fn Shot.json(s: Shot) -> str needs { Machine } {
+    let all = [r.2.clone() for r in s.rows]
+    "{\"generation\":${s.generation},\"generatedAt\":${now_ms()},${times()},\"credentials\":[${std.text.join(all, ",")}]}"
+}
+
+priv fn Caller.asks(c: Caller, name: str) -> str {
+    for w in std.text.split(std.text.replace(c.query, "?", "&"), "&") { if w.starts_with("$name=") { return unquoted(w[name.len() + 1..w.len()]) } }
+    ""
+}
+
+priv fn unquoted(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let b = std.bytes.of_str(text)
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == 37 && i + 2 < b.len() && (try std.enc.hex_decode_vec(std.text.from_utf8_lossy(b[i + 1..i + 3]))) is .Ok(v) { out.push_bytes(v); i += 3 } else { out.push_bytes([b[i]]); i += 1 }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn Caller.meters(c: Caller) -> bool { c.header("omp-auth-broker-capabilities").contains("codex-meter-block-scopes") }
+
+priv fn Caller.generation(c: Caller) -> Option<u64> {
+    let t = std.text.trim(c.header("if-none-match"))
+    if t.starts_with("W/") { t = t[2..t.len()].clone() }
+    .Some(std.num.parse_u64(std.text.trim_matches(t, "\"")) ?? return .None)
+}
+
+/// `/v1/snapshot`: at once, or when something changes if they wait for that.
+priv fn Caller.snapshot(mut c: Caller) needs { Serving } {
+    let wait = std.num.clamp((std.num.parse_f64(c.asks("wait")) ?? 0.0).to_i64(), 0, 30_000)
+    let had = c.generation()
+    let until = now_ms() + wait
+    let now = shot(c.meters())
+    while had is .Some(g) && g == now.generation && now_ms() < until && !c.left() {
+        std.sys.Clock.sleep(std.time.millis(200))
+        now = shot(c.meters())
+    }
+    if c.gone { c.begin(499, "application/json", ["Content-Length: 0"]); return }
+    let same = if had is .Some(g) { wait > 0 && g == now.generation } else { false }
+    let body = if same { "" } else { now.json() }
+    c.begin(if same { 304 } else { 200 }, "application/json", ["ETag: \"${now.generation}\"", "Content-Length: ${std.bytes.of_str(body).len()}"])
+    c.send(std.bytes.of_str(body))
+}
+
+/// Whether they hung up while we wait.
+priv fn Caller.left(mut c: Caller) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let got = std.bytes.Bytes.new()
+    let n = match c.line { .Some(l) => take_now(l, mut got, 16), .None => return c.gone }
+    match n { .Ok(k) => { if k == 0 { c.gone = true } }, .Err(e) => { if !(e.kind is .WouldBlock) { c.gone = true } } }
+    c.gone
+}
+
+/// `/v1/snapshot/stream`: all of it once, and from then on what changes.
+priv fn Caller.stream(mut c: Caller) needs { Serving } {
+    let had = shot(c.meters())
+    c.begin(200, "text/event-stream", ["ETag: \"${had.generation}\""])
+    let full = had.json()
+    c.send(std.bytes.of_str("event: snapshot\ndata: {\"kind\":\"snapshot\",${full[1..full.len()]}\n\n"))
+    let quiet = now_ms()
+    let above = Posix.parent()
+    while !c.gone && Posix.parent() == above {
+        std.sys.Clock.sleep(std.time.millis(250))
+        if c.left() { return }
+        let now = shot(c.meters())
+        if now.generation != had.generation {
+            let tail = "\"generation\":${now.generation},${times()}"
+            for r in now.rows {
+                let same = false
+                for o in had.rows { if o.0 == r.0 && o.1 == r.1 { same = true } }
+                if !same { c.send(std.bytes.of_str("event: entry\ndata: {\"kind\":\"entry\",$tail,\"entry\":${r.2}}\n\n")) }
+            }
+            for o in had.rows {
+                let there = false
+                for r in now.rows { if o.0 == r.0 { there = true } }
+                if !there { c.send(std.bytes.of_str("event: removed\ndata: {\"kind\":\"removed\",$tail,\"id\":\"${o.0}\"}\n\n")) }
+            }
+            had = now
+            quiet = now_ms()
+        }
+        if now_ms() - quiet > 15_000 { c.send(std.bytes.of_str(": still here\n\n")); quiet = now_ms() }
+    }
+}
+
+/// Takes in a key or a sign-in from someone who trusts us with it.
+priv fn take_credential(v: std.json.Value) -> str needs { Machine } fails { Wrong } {
+    let c = dig(v, ["credential"])
+    let provider = text_at(v, "provider")
+    let at = text_at(v, "at")
+    let went: std.Result<str, Failed> = try {
+        if text_at(c, "type") == "oauth" {
+            let s = std.json.decode<Signed>(dig(c, ["signed"]).encode()) ?? fail Failed { why: "the sign-in is not whole" }
+            if at.is_empty() || s.access_token.is_empty() { fail Failed { why: "a sign-in needs `at` and `credential.signed`" } }
+            secret_put(VAULT, at, std.json.encode(s))?
+            know_signin(at)?
+            id_of("oauth", at, "")
+        } else {
+            let key = sound_key(text_at(c, "key"))?
+            let account = if text_at(v, "account") == "default" { "" } else { text_at(v, "account") }
+            if at.is_empty() { for p in places()? { if p.name == provider { at = host_of(p.url) } } }
+            if key.is_empty() || at.is_empty() { fail Failed { why: "a key needs `provider`, `credential.key` and, for a provider not known here, `at`" } }
+            for x in [at.clone(), account.clone(), provider.clone()] { if x.contains("\"") || x.contains("\n") || x.contains("#") || x.contains("\\") { fail Failed { why: "a name has characters no name has" } } }
+            secret_put("agent-chat", if account.is_empty() { at.clone() } else { "$at#$account" }, key)?
+            let id = id_of("api_key", at, account)
+            let known: Vec<str> = []
+            for k in parts_of(dig(ledger(), ["known"])) { if id_of("api_key", text_at(k, "at"), text_at(k, "account")) != id { known.push(k.encode()) } }
+            known.push("{\"provider\":${std.json.encode(provider)},\"at\":${std.json.encode(at)},\"account\":${std.json.encode(account)}}")
+            note_in(["known"], .Some("[${std.text.join(known, ",")}]"))?
+            note_in(["off", id.clone()], .None)?
+            id
+        }
+    }
+    match went { .Ok(id) => id, .Err(e) => fail Wrong { status: 400, why: e.why } }
+}
+
+priv fn broker_spent() -> str needs { Machine } { std.path.join(settings_folder(), "broker-usage.jsonl") }
+
+priv fn Broker.route(b: Broker, mut c: Caller) needs { Serving } fails { Wrong } {
+    if c.path == "/v1/healthz" { c.answer(200, "{\"ok\":true,\"version\":\"$VERSION\"}"); return }
+    let shown = c.bearer()
+    if shown.is_empty() || !same_secret(shown, b.token) { fail Wrong { status: 401, why: "send `Authorization: Bearer TOKEN`; `agent broker token` prints it" } }
+    let none = Wrong { status: 404, why: "there is nothing at ${plain(c.path)}" }
+    let v = std.json.Value.parse(std.text.from_utf8_lossy(c.body.view_of())) ?? std.json.Value.Null
+    let provider = c.asks("provider")
+    let since = std.num.parse_i64(c.asks("sinceMs")) ?? 0
+    match "${c.method} ${c.path}" {
+        "GET /v1/snapshot" => { c.snapshot(); return },
+        "GET /v1/snapshot/stream" => { c.stream(); return },
+        "POST /v1/credential" => { let id = take_credential(v)?; c.answer(200, "{\"ok\":true,\"id\":\"$id\",\"generation\":${shot().generation}}"); return },
+        "GET /v1/credentials/disabled" => {
+            let book = ledger()
+            let rows: Vec<str> = []
+            for h in held() {
+                let off = dig(book, ["off", h.id.clone()])
+                if off is .Null || !provider.is_empty() && h.provider != provider { continue }
+                let row = h.json(book, false)
+                rows.push("${row[0..row.len() - 1]},\"cause\":${std.json.encode(text_at(off, "cause"))},\"disabledAt\":${dig(off, ["at"]).as_i64() ?? 0}}")
+            }
+            c.answer(200, "{\"credentials\":[${std.text.join(rows, ",")}]}")
+            return
+        },
+        "GET /v1/usage" => { c.answer(200, "{\"reports\":[${std.text.join(reports(provider, false), ",")}]}"); return },
+        "POST /v1/usage/stale" => { forget_reports(provider); c.answer(200, "{\"ok\":true}"); return },
+        "POST /v1/usage/observed" => {
+            let s = std.json.decode<Spent>(v.encode()) ?? fail Wrong { status: 400, why: "that says nothing of what was used" }
+            if s.model.is_empty() || (try append(broker_spent(), "${std.json.encode(s)}\n")) is .Err(_) { fail Wrong { status: 400, why: "that was not kept" } }
+            c.answer(200, "{\"ok\":true}")
+            return
+        },
+        "GET /v1/usage/history" => {
+            let rows: Vec<str> = []
+            for l in std.text.lines(std.sys.Fs.read_text(broker_spent()) ?? "") {
+                let s = std.json.decode<Spent>(l) ?? continue
+                if s.at * 1000 >= since && (provider.is_empty() || s.place == provider) { rows.push(l.clone()) }
+            }
+            c.answer(200, "{\"history\":[${std.text.join(rows, ",")}],\"limits\":[${std.text.join(usage_history(provider, since), ",")}]}")
+            return
+        },
+        "GET /v1/usage/clients" => { c.answer(200, "{\"clients\":${spent_json(broker_spent(), since / 1000, true)}}"); return },
+        _ => {},
+    }
+    let words = std.text.split(c.path, "/")
+    if words.len() != 5 || words[1] != "v1" || words[2] != "credential" { fail none }
+    let id = words[3].clone()
+    let one: Option<Held> = .None
+    for h in held() { if h.id == id { one = .Some(h.clone()) } }
+    let .Some(h) = one else { fail Wrong { status: 404, why: "there is no such credential" } }
+    let went: std.Result<(), Failed> = match "${c.method} ${words[4]}" {
+        "POST refresh" => {
+            if !h.key.is_empty() { fail Wrong { status: 400, why: "a key has nothing to renew" } }
+            // During trouble elsewhere, one that is new enough serves again.
+            let young = c.asks("reason") == "auth-recovery" && h.sign.minted > now_ms() / 1000 - 300 && h.sign.expires_at > now_ms() / 1000 + 60
+            if !young {
+                let new = try renewed(h.at, std.i64.MAX)
+                if new is .Err(e) { turned_off(h, e.why); fail Wrong { status: 502, why: e.why.clone() } }
+            }
+            .Ok(())
+        },
+        "POST disable" => try note_in(["off", id.clone()], .Some("{\"cause\":${std.json.encode(if text_at(v, "cause").is_empty() { "disabled by a client" } else { text_at(v, "cause") })},\"at\":${now_ms()}}")),
+        "POST block" => {
+            let until = dig(v, ["blockedUntil"]).as_i64() ?? fail Wrong { status: 400, why: "say `blockedUntil`, in milliseconds" }
+            try note_in(["blocks", id.clone(), if text_at(v, "blockScope").is_empty() { "shared" } else { text_at(v, "blockScope") }], .Some("$until"))
+        },
+        "DELETE block" => try note_in(["blocks", id.clone(), if text_at(v, "blockScope").is_empty() { "shared" } else { text_at(v, "blockScope") }], .None),
+        "DELETE blocks" => try note_in(["blocks", id.clone()], .None),
+        _ => fail none,
+    }
+    if went is .Err(e) { fail Wrong { status: 500, why: e.why } }
+    let book = ledger()
+    let entry = ""
+    for x in held() { if x.id == id { entry = x.json(book, words[4] == "refresh") } }
+    c.answer(200, "{\"ok\":true,\"generation\":${shot().generation},\"entry\":${if entry.is_empty() { "null" } else { entry.clone() }}}")
+}
+
+pub fn Broker.serve(b: Broker, mut c: Caller) needs { Serving } {
+    c.marked = "OMP-Auth-Broker-Version: $VERSION"
+    let read = try c.read()
+    let went: std.Result<(), Wrong> = match read { .Ok(_) => try b.route(mut c), .Err(w) => .Err(w.clone()) }
+    if went is .Err(w) { if c.status == 0 { c.answer(w.status, trouble_as(.Chat, w.status, w.why)) } }
+}
+
+/// A sign-in that will never work again is not offered any more, unless a new
+/// one took its place meanwhile.
+priv fn turned_off(h: Held, why: str) needs { Machine } {
+    let w = std.text.lower(why)
+    let over = false
+    for x in ["invalid_grant", "invalid_client", "unauthorized_client", "revoked", "expired"] { if w.contains(x) { over = true } }
+    let now = std.json.decode<Signed>(secret_get(VAULT, h.at)) ?? Signed {}
+    if over && now.refresh_token == h.sign.refresh_token { let _ = try note_in(["off", h.id.clone()], .Some("{\"cause\":${std.json.encode(one_line(why, 300))},\"at\":${now_ms()}}")) }
+}
+
+/// Renews sign-ins before they run out, for as long as the broker lives. One it
+/// has begun it finishes, so that no new word is lost.
+priv fn sweeps(above: i32) needs { Machine } {
+    let _ = Posix.on_signal(15, 1)
+    let _ = Posix.on_signal(2, 1)
+    let next: i64 = 0
+    while Posix.parent() == above {
+        if now_ms() >= next {
+            next = now_ms() + 60_000
+            let _ = try note_in(["sweep"], .Some("${now_ms()}"))
+            let book = ledger()
+            for h in held() {
+                if !h.key.is_empty() || !(dig(book, ["off", h.id.clone()]) is .Null) { continue }
+                if (try renewed(h.at, 300)) is .Err(e) { turned_off(h, e.why) }
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}
+
+// ---- The other side: who borrows. ----
+
+pub struct Lender { url: str, token: str }
+
+/// The broker this computer borrows from, if any.
+pub fn lender() -> Option<Lender> needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    let set = own_part("broker")?
+    let url = std.sys.Env.var("AGENT_BROKER_URL") ?? text_at(set, "url")
+    if url.is_empty() { return .None }
+    let url = std.text.trim_matches(url, "/").clone()
+    if !url.starts_with("https://") && !on_this_mac(url) && !(dig(set, ["private_network"]).as_bool() ?? false) { fail Failed { why: "the broker at $url is not https, so your keys would travel in the open; if a tunnel hides them, set broker.private_network to true" } }
+    let token = std.sys.Env.var("AGENT_BROKER_TOKEN") ?? std.text.trim(std.sys.Fs.read_text(std.path.join(settings_folder(), "broker.token")) ?? "")
+    if token.is_empty() || token.contains("\"") || token.contains("\n") { fail Failed { why: "no token for the broker at $url; put it in $$AGENT_BROKER_TOKEN or in ${std.path.join(settings_folder(), "broker.token")}" } }
+    .Some(Lender { url, token })
+}
+
+/// A line on standard error, where nothing else reads it.
+priv fn broker_notes(line: str) needs { Machine } {
+    let fd: std.os.Fd = std.os.from_raw(2i32)
+    let _ = try std.sys.Fs.write_all(fd, "$line\n")
+    let _ = std.os.into_raw(move fd)
+}
+
+/// Asks the broker. The status is 0 if it was not reached.
+pub fn Lender.ask(l: Lender, method: str, path: str, body: str, more: str, seconds: u64) -> (u64, str) needs { Machine } {
+    let cmd = std.sys.command("/usr/bin/curl")
+    for a in ["-sS", "--connect-timeout", "5", "--max-time", "$seconds", "-w", "\n%header{omp-auth-broker-version}\n%{http_code}", "-X", method.clone(), "-K", "-", "--", "${l.url}$path"] { std.sys.arg(mut cmd, a) }
+    let given = if body.is_empty() { "" } else { "header = \"Content-Type: application/json\"\ndata-binary = \"${std.text.replace(std.text.replace(body, "\\", "\\\\"), "\"", "\\\"")}\"\n" }
+    let ran = talk(cmd, "header = \"Authorization: Bearer ${l.token}\"\nheader = \"X-Agent-Version: $VERSION\"\nheader = \"x-omp-version: $VERSION\"\n$more$given") ?? return (0, "cannot run curl")
+    let cut = std.text.rfind(ran.text, "\n") ?? return (0, ran.note.clone())
+    let status = std.num.parse_u64(std.text.trim(ran.text[cut + 1..ran.text.len()])) ?? 0
+    let head = std.text.rfind(ran.text[0..cut].clone(), "\n") ?? 0
+    let theirs = std.text.trim(ran.text[head..cut].clone())
+    // Said once each time the broker's version changes, as omp does.
+    let seen = std.path.join(std.path.parent(desk_of("x")) ?? ".", "broker-version")
+    if !theirs.is_empty() && theirs != VERSION && (std.sys.Fs.read_text(seen) ?? "") != theirs {
+        let _ = try std.sys.Fs.make_dir_all(std.path.parent(seen) ?? ".")
+        let _ = try std.sys.Fs.write_atomic(seen, theirs)
+        broker_notes("the broker at ${l.url} is version ${plain(clip(theirs, 20))}, this program $VERSION")
+    }
+    (status, if status == 0 { std.text.trim(ran.note) } else { ran.text[0..head].clone() })
+}
+
+priv fn cache_path() -> str needs { Machine } { std.path.join(std.path.parent(desk_of("x")) ?? ".", "broker-snapshot.enc") }
+
+/// The last snapshot, which only who has the token can read.
+priv fn Lender.cached(l: Lender) -> std.json.Value needs { Machine } {
+    let raw = std.sys.Fs.read(cache_path()) ?? return std.json.Value.Null
+    if raw.len() < 28 { return std.json.Value.Null }
+    let out = std.bytes.Bytes.new()
+    let went = try std.crypto.aes_gcm_open(std.crypto.sha256(std.bytes.of_str(l.token)), raw[0..12], std.bytes.of_str("agent broker 1\n${l.url}"), raw[12..raw.len()], mut out)
+    if went is .Err(_) { return std.json.Value.Null }
+    std.json.Value.parse(std.text.from_utf8_lossy(out.view_of())) ?? std.json.Value.Null
+}
+
+priv fn Lender.cache(l: Lender, snap: str) needs { Machine } {
+    let text = "{\"fetched\":${now_ms()},\"snapshot\":$snap}"
+    let once = std.crypto.sha256(std.bytes.of_str("${std.sys.Clock.wall().ns}\n${Posix.pid()}\n${l.token}\n$text"))
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(once[0..12])
+    if (try std.crypto.aes_gcm_seal(std.crypto.sha256(std.bytes.of_str(l.token)), once[0..12], std.bytes.of_str("agent broker 1\n${l.url}"), std.bytes.of_str(text), mut out)) is .Err(_) { return }
+    let _ = try write_secret(cache_path(), out.view_of())
+}
+
+/// What the broker has for us, as far as our pool lets us see it.
+priv fn Lender.snapshot(l: Lender, fresh: bool = false) -> std.json.Value needs { Machine } fails { Failed } {
+    let keep = std.num.parse_i64(std.sys.Env.var("AGENT_BROKER_SNAPSHOT_TTL_MS") ?? "") ?? HOUR_MS
+    let had = if keep > 0 { l.cached() } else { std.json.Value.Null }
+    let snap = dig(had, ["snapshot"])
+    let good = now_ms() - (dig(snap, ["generatedAt"]).as_i64() ?? 0) < keep
+    if good && !fresh && now_ms() - (dig(had, ["fetched"]).as_i64() ?? 0) < 15_000 { return l.seen(snap)? }
+    let until = now_ms() + 30_000
+    let wait: i64 = 500
+    let tag = if good { "header = \"If-None-Match: \\\"${number_at(snap, "generation")}\\\"\"\n" } else { "" }
+    while true {
+        let (status, text) = l.ask("GET", if good { "/v1/snapshot?wait=1" } else { "/v1/snapshot" }, "", tag, 20)
+        if status == 304 { if keep > 0 { l.cache(snap.encode()) }; return l.seen(snap)? }
+        if status == 200 {
+            let v = std.json.Value.parse(text) ?? fail Failed { why: "the broker at ${l.url} said something else than what it keeps" }
+            if keep > 0 { l.cache(v.encode()) }
+            return l.seen(v)?
+        }
+        let later = status == 0 || status == 408 || status == 429 || status >= 500
+        if later && good { return l.seen(snap)? }
+        if !later { fail Failed { why: "the broker at ${l.url} refused ($status): ${why_in(text)}" } }
+        if now_ms() + wait > until || Halt.asked() { fail Failed { why: "cannot reach the broker at ${l.url}: ${one_line(text, 200)}" } }
+        if wait == 500 { broker_notes("Waiting for auth broker at ${l.url} …") }
+        std.sys.Clock.sleep(std.time.millis(wait))
+        wait = std.num.min(wait * 2, 8_000)
+    }
+    std.json.Value.Null
+}
+
+/// Takes out what the pool hides. A pool that cannot be read hides all.
+priv fn Lender.seen(l: Lender, snap: std.json.Value) -> std.json.Value needs { Machine } fails { Failed } {
+    let file = std.sys.Env.var("AGENT_BROKER_POOL_FILE") ?? ""
+    let pool = if file.is_empty() { dig(own_part("broker")?, ["pool"]) } else { std.json.Value.parse(file_text(file) ?? fail Failed { why: "cannot read the pool $file" }) ?? fail Failed { why: "the pool $file is not JSON" } }
+    if pool is .Null { return snap.clone() }
+    if !pool.is_object() { fail Failed { why: "a pool is {\"PROVIDER\": true, false or [ACCOUNTS]}" } }
+    let rows: Vec<str> = []
+    for e in parts_of(dig(snap, ["credentials"])) {
+        let name = text_at(e, "provider")
+        let rule = if names_in(pool).contains(name) { dig(pool, [name.clone()]) } else { dig(pool, ["*"]) }
+        if pool_shows(name, rule, e)? { rows.push(e.encode()) }
+    }
+    std.json.Value.parse(changed(snap, "credentials", .Some("[${std.text.join(rows, ",")}]"))) ?? std.json.Value.Null
+}
+
+priv fn pool_shows(name: str, rule: std.json.Value, e: std.json.Value) -> bool fails { Failed } {
+    if rule is .Null { return true }
+    if rule.as_bool() is .Some(b) { return b }
+    let list = if rule.is_object() { dig(rule, ["accounts"]) } else { rule.clone() }
+    if rule.is_object() {
+        for k in names_in(rule) { if !one_of(["accounts", "apiKeys"], k) { fail Failed { why: "the pool's rule for $name has the unknown field $k" } } }
+        let keys = dig(rule, ["apiKeys"])
+        if !(keys is .Null) && keys.as_bool() is .None { fail Failed { why: "apiKeys in the pool's rule for $name is true or false" } }
+        if text_at(e, "type") == "api_key" && !(keys.as_bool() ?? true) { return false }
+        if list is .Null { return true }
+    }
+    if !list.is_array() || words_in(list).len() != parts_of(list).len() { fail Failed { why: "the pool's rule for $name is true, false or a list of accounts" } }
+    words_in(list).contains(text_at(e, "identityKey"))
+}
+
+/// The sign-ins kept here: the server of each, and what the store holds.
+pub fn signins_kept() -> Vec<(str, str)> needs { Machine } {
+    [(url.clone(), secret_get(VAULT, url)) for url in words_in(dig(ledger(), ["signins"])) if !secret_get(VAULT, url).is_empty()]
+}
+
+/// Keeps a sign-in that came from another computer.
+pub fn signin_put(url: str, signed: str) needs { Machine } fails { Failed } {
+    let .Ok(s) = try std.json.decode<Signed>(signed) else { fail Failed { why: "that is not what `auth export` writes" } }
+    if url.is_empty() || s.access_token.is_empty() { fail Failed { why: "that is not what `auth export` writes" } }
+    secret_put(VAULT, url, signed)?
+    know_signin(url)?
+}
+
+/// The keys the broker has for a server, without those that are used up now;
+/// nothing if there is no broker, or it has none. `account` is `*` for all, an
+/// account's name, or `#` and a credential's id.
+pub fn lent_keys(host: str, account: str = "*") -> Vec<str> needs { Machine } fails { Failed } {
+    lent_from(lent_snapshot()?, host, account)?
+}
+
+/// All the broker has for us, to look through for many servers; null without one.
+pub fn lent_snapshot() -> std.json.Value needs { Machine } fails { Failed } {
+    let .Some(l) = lender()? else { return std.json.Value.Null }
+    l.snapshot()?
+}
+
+pub fn lent_from(snap: std.json.Value, host: str, account: str = "*") -> Vec<str> needs { Machine } fails { Failed } {
+    let out: Vec<str> = []
+    let until: i64 = 0
+    for e in parts_of(dig(snap, ["credentials"])) {
+        if text_at(e, "at") != host || text_at(e, "type") != "api_key" || account != "*" && text_at(e, "identityKey") != account && "#${dig(e, ["id"]).as_str() ?? dig(e, ["id"]).encode()}" != account { continue }
+        let blocked: i64 = 0
+        for b in parts_of(dig(e, ["blocks"])) { blocked = std.num.max(blocked, dig(b, ["blockedUntil"]).as_i64() ?? 0) }
+        if blocked > now_ms() { until = if until == 0 { blocked } else { std.num.min(until, blocked) }; continue }
+        out.push(sound_key(text_at(dig(e, ["credential"]), "key"))?)
+    }
+    if out.is_empty() && until > 0 { fail Failed { why: "every key the broker has for $host is used up for ${(until - now_ms()) / 1000 + 1} more seconds" } }
+    out
+}
+
+/// Tells the broker that a key is used up, so that nobody else tries it.
+pub fn tell_used_up(key: str, why: str) needs { Machine } {
+    let w = std.text.lower(why)
+    let money = w.contains("insufficient") || w.contains("credit balance") || w.contains("402")
+    if !money && !w.contains("429") && !w.contains("quota") && !w.contains("rate limit") { return }
+    let found = lender() ?? return
+    let .Some(l) = found else { return }
+    for e in parts_of(dig(l.snapshot() ?? return, ["credentials"])) {
+        if !key.is_empty() && text_at(dig(e, ["credential"]), "key") == key {
+            let _ = l.ask("POST", "/v1/credential/${text_at(e, "id")}/block", "{\"blockScope\":\"shared\",\"blockedUntil\":${now_ms() + (if money { HOUR_MS } else { 60_000 })}}", "", 5)
+            let _ = try l.snapshot(true)
+        }
+    }
+}
+
+/// Tells the broker what one request used, never what was said.
+pub fn tell_usage(s: Spent) needs { Machine } {
+    let found = lender() ?? return
+    let .Some(l) = found else { return }
+    let cmd = std.sys.command("/usr/bin/uname")
+    std.sys.arg(mut cmd, "-n")
+    let name: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let x = Spent { who: if s.who.is_empty() { std.text.trim(if name is .Some(o) { o.stdout.clone() } else { "" }) } else { s.who.clone() }, ..s.clone() }
+    let _ = l.ask("POST", "/v1/usage/observed", std.json.encode(x), "", 5)
+}
+
+/// A sign-in the broker has: its token, renewed there if it has run out.
+pub fn lent_token(url: str, renew: bool = false) -> str needs { Machine } fails { Failed } {
+    let .Some(l) = lender()? else { return "" }
+    for e in parts_of(dig(l.snapshot()?, ["credentials"])) {
+        if text_at(e, "at") != url || text_at(e, "type") != "oauth" { continue }
+        let c = dig(e, ["credential"])
+        let expires = dig(c, ["expires"]).as_i64() ?? 0
+        if !renew && (expires == 0 || expires > now_ms() + 60_000) { return text_at(c, "access") }
+        let (status, text) = l.ask("POST", "/v1/credential/${text_at(e, "id")}/refresh?reason=auth-recovery", "", "", 60)
+        if status != 200 { fail Failed { why: "the broker could not renew the sign-in to $url: ${why_in(text)}" } }
+        let _ = try l.snapshot(true)
+        return text_at(dig(std.json.Value.parse(text) ?? std.json.Value.Null, ["entry", "credential"]), "access")
+    }
+    ""
+}
+
+/// Gives something to the broker to keep; false if there is none, or it takes it
+/// but does not hand it out, so that it has to stay here.
+priv fn give_to_broker(provider: str, at: str, account: str, credential: str) -> bool needs { Machine } fails { Failed } {
+    let .Some(l) = lender()? else { return false }
+    let (status, text) = l.ask("POST", "/v1/credential", "{\"provider\":${std.json.encode(provider)},\"at\":${std.json.encode(at)},\"account\":${std.json.encode(account)},\"credential\":$credential}", "", 20)
+    if status != 200 { fail Failed { why: "the broker at ${l.url} did not take it ($status): ${why_in(text)}" } }
+    let id = text_at(std.json.Value.parse(text) ?? std.json.Value.Null, "id")
+    let (again, all) = l.ask("GET", "/v1/snapshot", "", "", 20)
+    let snap = std.json.Value.parse(all) ?? std.json.Value.Null
+    if again == 200 { l.cache(snap.encode()) }
+    for e in parts_of(dig(snap, ["credentials"])) { if text_at(e, "id") == id { return true } }
+    false
+}
+
+pub fn lend_key(provider: str, host: str, account: str, key: str) -> bool needs { Machine } fails { Failed } { give_to_broker(provider, host, account, "{\"type\":\"api_key\",\"key\":${std.json.encode(key)}}")? }
+pub fn lend_sign(url: str, signed: str) -> bool needs { Machine } fails { Failed } { give_to_broker("mcp:$url", url, "", "{\"type\":\"oauth\",\"signed\":$signed}")? }
+
+/// Takes a key away from the broker; false if it has none.
+pub fn unlend_key(host: str, account: str) -> bool needs { Machine } fails { Failed } {
+    let .Some(l) = lender()? else { return false }
+    for e in parts_of(dig(l.snapshot(true)?, ["credentials"])) {
+        if text_at(e, "at") == host && text_at(e, "identityKey") == (if account.is_empty() { "default" } else { account.clone() }) {
+            let (status, text) = l.ask("POST", "/v1/credential/${text_at(e, "id")}/disable", "{\"cause\":\"removed by user\"}", "", 20)
+            if status != 200 { fail Failed { why: "the broker did not take it away: ${why_in(text)}" } }
+            let _ = try l.snapshot(true)
+            return true
+        }
+    }
+    false
+}
+
+// ---- What the person types. ----
+
+pub struct BrokerWords { what: str, name: str = "", account: str = "", bind: str = "", trust: bool = false, again: bool = false, json: bool = false, via: str = "", dry: bool = false, from_local: bool = false, signs: bool = false, env: bool = false, provider: str = "", off_too: bool = false, me: str = "" }
+
+/// Keys in a file: `{"PROVIDER": "KEY"}`, or one `{"type", "api_key"}` for each.
+priv fn keys_in(path: str, provider: str, off_too: bool) -> Vec<(str, str, str)> needs { Machine } fails { Failed } {
+    let files: Vec<str> = []
+    let there = try std.sys.Fs.list(path)
+    match there {
+        .Ok(all) => for f in all { if f.name.ends_with(".json") { files.push(std.path.join(path, f.name)) } },
+        .Err(_) => files.push(path.clone()),
+    }
+    let out: Vec<(str, str, str)> = []
+    for f in files {
+        let v = std.json.Value.parse(file_text(f) ?? fail Failed { why: "cannot read $f" }) ?? fail Failed { why: "$f is not JSON" }
+        let kind = text_at(v, "type")
+        if kind.is_empty() { for n in names_in(v) { if dig(v, [n.clone()]).as_str() is .Some(s) { out.push((n.clone(), "", s.clone())) } }; continue }
+        if (dig(v, ["disabled"]).as_bool() ?? false) && !off_too { continue }
+        let name = if !provider.is_empty() { provider.clone() } else { match kind { "claude" => "anthropic", "codex" => "openai-codex", _ => kind.clone() } }
+        let key = if text_at(v, "api_key").is_empty() { text_at(v, "key") } else { text_at(v, "api_key") }
+        out.push((name, text_at(v, "email"), key))
+    }
+    out
+}
+
+/// Whether the broker of the settings gives us its accounts; nothing if none is set.
+pub fn broker_reached() -> Option<bool> needs { Machine } fails { Failed } {
+    let .Some(l) = lender()? else { return .None }
+    .Some(l.ask("GET", "/v1/snapshot", "", "", 10).0 == 200)
+}
+
+/// Before it ends: a sign-in being renewed gets to keep its new token, as the
+/// old one is spent. A process supervisor has to wait longer than this.
+priv fn refreshes_finish() needs { Machine } {
+    let until = now_ms() + 125_000
+    while now_ms() < until {
+        let busy = false
+        let names = std.sys.Fs.list(settings_folder()) ?? []
+        for n in names { if n.name.starts_with("signin-") && n.name.ends_with(".lock") { busy = true } }
+        if !busy { return }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}
+
+pub fn broker(w: BrokerWords) -> u8 needs { Serving } fails { Failed, std.sys.IoError } {
+    match w.what {
+        "serve" => {
+            let b = Broker { token: own_token("broker", false)?, trust: w.trust }
+            let above = Posix.pid()
+            if Posix.copy() == 0 { sweeps(above); std.sys.Process.exit(0) }
+            stand("broker", if w.bind.is_empty() { "127.0.0.1:8765" } else { w.bind.clone() }, .Broker(b), w.trust)?
+            refreshes_finish()
+        },
+        "token" => { let t = own_token("broker", w.again)?; std.sys.Stdio.write_out(if w.json { "{\"token\":\"$t\"}\n" } else { "$t\n" })? },
+        "login" => {
+            let name = if w.name.is_empty() { broker_pick([ p.name.clone() for p in places()? if !p.url.is_empty() && !on_this_mac(p.url) ])? } else { w.name.clone() }
+            return BrokerWords { name, ..w.clone() }.login()?
+        },
+        "logout" => {
+            let name: str = w.name.clone()
+            if name.is_empty() {
+                let stored: Vec<str> = []
+                for h in held() { if !stored.contains(h.provider) && dig(ledger(), ["off", h.id.clone()]) is .Null { stored.push(h.provider.clone()) } }
+                name = broker_pick(stored)?
+            }
+            let n: u64 = 0
+            for h in held() { if (h.provider == name || h.provider == "mcp:$name") && (w.account.is_empty() || h.account == w.account) { note_in(["off", h.id.clone()], .Some("{\"cause\":\"logged out by user\",\"at\":${now_ms()}}"))?; n += 1 } }
+            if n == 0 { fail Failed { why: "there is nothing kept for $name" } }
+            std.sys.Stdio.write_out("$n put away\n")?
+        },
+        "list" => {
+            let book = ledger()
+            let all = held()
+            let names: Vec<str> = []
+            for p in places()? { if !p.url.is_empty() && !on_this_mac(p.url) { names.push(p.name.clone()) } }
+            for h in all { if !names.contains(h.provider) { names.push(h.provider.clone()) } }
+            // omp's shape, with what is kept for each beside it.
+            if w.json {
+                let listed: Vec<str> = []
+                for name in names {
+                    let rows: Vec<str> = []
+                    for h in all { if h.provider == name { let row = h.json(book, false); rows.push("${row[0..row.len() - 1]},\"disabled\":${!(dig(book, ["off", h.id.clone()]) is .Null)}}") } }
+                    listed.push("{\"id\":${std.json.encode(name)},\"name\":${std.json.encode(name)},\"accounts\":[${std.text.join(rows, ",")}]}")
+                }
+                std.sys.Stdio.write_out("[${std.text.join(listed, ",")}]\n")?
+                return 0
+            }
+            std.sys.Stdio.write_out("Available providers:\n\n")?
+            for name in names {
+                std.sys.Stdio.write_out("  $name\n")?
+                for h in all { if h.provider == name { std.sys.Stdio.write_out("    ${if h.account.is_empty() { "default" } else { h.account.clone() }}${if dig(book, ["off", h.id.clone()]) is .Null { "" } else { "  put away" }}\n")? } }
+            }
+            std.sys.Stdio.write_out("\nand any MCP server by its address\n")?
+        },
+        "import" => {
+            if w.name.is_empty() { fail Failed { why: "it is agent broker import FILE or FOLDER" } }
+            let rows: Vec<str> = []
+            for k in keys_in(w.name, w.provider, w.off_too)? {
+                let host: str = ""
+                for p in places()? { if p.name == k.0 && !p.url.is_empty() { host = host_of(p.url) } }
+                // A subscription's sign-in is for the vendor's own program alone.
+                let why: str = if k.2.is_empty() { "it holds a subscription's sign-in, not a key; sign in with `agent login ${if k.0 == "anthropic" { "claude" } else if k.0 == "openai-codex" { "codex" } else { k.0.clone() }}`" } else if host.is_empty() { "there is no such provider" } else { "" }
+                if why.is_empty() && !w.dry { let v = "{\"provider\":${std.json.encode(k.0)},\"at\":${std.json.encode(host)},\"account\":${std.json.encode(k.1)},\"credential\":{\"type\":\"api_key\",\"key\":${std.json.encode(k.2)}}}"; let went = try take_credential(std.json.Value.parse(v) ?? std.json.Value.Null); if went is .Err(e) { why = e.why.clone() } }
+                rows.push("{\"provider\":${std.json.encode(k.0)},\"account\":${std.json.encode(k.1)},\"imported\":${why.is_empty() && !w.dry}${if why.is_empty() { "" } else { ",\"why\":${std.json.encode(why)}" }}}")
+            }
+            tell_rows(rows, w.json, if w.dry { "would take" } else { "took" }, "imported", w.dry)?
+        },
+        "migrate" => {
+            if !w.from_local { fail Failed { why: "it is agent broker migrate --from-local [--include-oauth] [--include-env] [--dry-run]" } }
+            let .Some(l) = lender()? else { fail Failed { why: "no broker is set; set broker.url with agent config" } }
+            let there = parts_of(dig(l.snapshot(true)?, ["credentials"]))
+            let rows: Vec<str> = []
+            let mine = held()
+            if w.env { for p in places()? { if !p.env.is_empty() && !on_this_mac(p.url) && std.sys.Env.var(p.env) is .Some(k) && !k.is_empty() { mine.push(Held { id: id_of("api_key", host_of(p.url), "env"), provider: p.name.clone(), at: host_of(p.url), account: "env", key: k }) } } }
+            for h in mine {
+                let sign = h.key.is_empty()
+                let same = false
+                for e in there { if text_at(e, "id") == h.id && (sign || text_at(dig(e, ["credential"]), "key") == h.key) { same = true } }
+                let why: str = if same { "it is there already" } else if sign && !w.signs { "a sign-in; add --include-oauth" } else { "" }
+                if why.is_empty() && !w.dry { let kept = if sign { lend_sign(h.at, std.json.encode(h.sign))? } else { lend_key(h.provider, h.at, h.account, h.key)? }; if !kept { why = "the broker does not hand it out" } }
+                rows.push("{\"provider\":${std.json.encode(h.provider)},\"account\":${std.json.encode(h.account)},\"moved\":${why.is_empty() && !w.dry}${if why.is_empty() { "" } else { ",\"why\":${std.json.encode(why)}" }}}")
+            }
+            tell_rows(rows, w.json, if w.dry { "would move" } else { "moved" }, "moved", w.dry)?
+        },
+        "status" => {
+            let .Some(l) = lender()? else { std.sys.Stdio.write_out(if w.json { "{\"configured\":false}\n" } else { "no broker is set\n" })?; return 1 }
+            let (status, text) = l.ask("GET", "/v1/healthz", "", "", 5)
+            let theirs = text_at(std.json.Value.parse(text) ?? std.json.Value.Null, "version")
+            let allowed: u64 = if status == 200 { l.ask("GET", "/v1/snapshot", "", "", 10).0 } else { 0 }
+            if w.json { std.sys.Stdio.write_out("{\"configured\":true,\"url\":${std.json.encode(l.url)},\"ok\":${status == 200 && allowed == 200},\"version\":${std.json.encode(theirs)},\"clientVersion\":\"$VERSION\"}\n")? } else if status != 200 { std.sys.Stdio.write_out("${l.url} does not answer\n")? } else if allowed != 200 { std.sys.Stdio.write_out("${l.url} runs, but does not take our token\n")? } else { std.sys.Stdio.write_out("${l.url} runs${if theirs != VERSION { ", but it is version $theirs and this is $VERSION" } else { "" }}\n")? }
+            return if status == 200 && allowed == 200 { 0 } else { 1 }
+        },
+        _ => fail Failed { why: "it is agent broker serve, token, login, logout, list, import, migrate or status" },
+    }
+    0
+}
+
+priv fn tell_rows(rows: Vec<str>, json: bool, verb: str, done: str, dry: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if json { std.sys.Stdio.write_out("[${std.text.join(rows, ",")}]\n")?; return }
+    for r in rows {
+        let v = std.json.Value.parse(r) ?? std.json.Value.Null
+        let why = text_at(v, "why")
+        std.sys.Stdio.write_out("${if why.is_empty() { verb.clone() } else { "left" }} ${plain(text_at(v, "provider"))} ${plain(text_at(v, "account"))}${if why.is_empty() { "" } else { ": ${plain(why)}" }}\n")?
+    }
+}
+
+/// Signs in on the computer of the broker: here, or over ssh.
+/// omp's numbered picker, for `login` and `logout` with no provider named.
+priv fn broker_pick(names: Vec<str>) -> str needs { std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if names.is_empty() { fail Failed { why: "there is no provider to choose from" } }
+    for k in 0..names.len() { std.sys.Stdio.eprintln("${k + 1}) ${names[k]}") }
+    std.sys.Stdio.eprintln("Which one? A number:")
+    let said = std.bytes.Bytes.new()
+    while !std.text.from_utf8_lossy(said.view_of()).contains("\n") {
+        if std.sys.Stdio.read_in(mut said)? == 0 { break }
+    }
+    let all = std.text.from_utf8_lossy(said.view_of())
+    let line = std.text.trim(all[0..std.text.find(all, "\n") ?? all.len()])
+    let n = (try std.num.parse_u64(line)).ok() ?? 0
+    if n == 0 || n > names.len() { fail Failed { why: "that is not one of the numbers above" } }
+    names[n - 1].clone()
+}
+
+priv fn BrokerWords.login(w: BrokerWords) -> u8 needs { Serving } fails { Failed, std.sys.IoError } {
+    let far = w.name.starts_with("https://") || w.name.starts_with("http://")
+    if !w.via.is_empty() {
+        for x in [w.via.clone(), w.name.clone(), w.account.clone()] { if x.starts_with("-") || x.contains("'") || x.contains("\n") { fail Failed { why: "$x is no name" } } }
+        // The browser is here, so what it says goes through to there.
+        let words = ["-t", "-L", "54600:127.0.0.1:54600", "--", w.via.clone(), "AGENT_SIGNIN_PORT=54600 agent broker login '${w.name}'${if w.account.is_empty() { "" } else { " '${w.account}'" }}"]
+        if w.dry { std.sys.Stdio.write_out("ssh ${std.text.join([if x.contains(" ") { "\"$x\"" } else { x.clone() } for x in words], " ")}\n")?; return 0 }
+        let cmd = std.sys.command("ssh")
+        for a in words { std.sys.arg(mut cmd, a) }
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+        return match child.close()?.status { .Code { code } => code, _ => 1 }
+    }
+    if far { sign_in_here(w.name)?; std.sys.Stdio.eprintln("signed in to ${w.name}"); return 0 }
+    if w.name == "openrouter" { openrouter_sign_in(w.account)?; std.sys.Stdio.write_out("stored\n")?; return 0 }
+    let host: str = ""
+    for p in places()? { if p.name == w.name { host = host_of(p.url) } }
+    if host.is_empty() { fail Failed { why: "there is no provider ${w.name}; agent broker list names them" } }
+    let key = ask_key()?
+    let went = try take_credential(std.json.Value.parse("{\"provider\":${std.json.encode(w.name)},\"at\":${std.json.encode(host)},\"account\":${std.json.encode(w.account)},\"credential\":{\"type\":\"api_key\",\"key\":${std.json.encode(key)}}}") ?? std.json.Value.Null)
+    if went is .Err(e) { fail Failed { why: e.why.clone() } }
+    std.sys.Stdio.write_out("stored\n")?
+    0
+}

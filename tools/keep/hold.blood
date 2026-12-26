@@ -2,24 +2,43 @@ namespace keep
 
 priv const MOST_AT_ONCE: u64 = 65_536u64
 
-/// How much scrollback comes back with a program.
-priv const LINES_KEPT: u64 = 3000u64
+/// How long a keeper outlives a program that exited, before it removes the lines.
+priv const AFTER_END_MS: i32 = 1500i32
+
+/// Keep the default live history even when saving to disk is disabled.
+priv const DEFAULT_LINES: u64 = 3000u64
+priv const MAX_LINES: u64 = 100_000u64
 
 @derive(std.Json)
-pub struct About { pub name: str, pub attached: bool, pub started: i64, pub cwd: str, pub words: Vec<str> }
+pub struct About {
+    pub name: str, pub attached: bool, pub started: i64, pub cwd: str, pub words: Vec<str>
+    /// What the program says of itself: idle, working, done, error, blocked, or nothing.
+    pub state: str = "", pub said: str = "", pub title: str = ""
+    /// For how long it has printed nothing.
+    pub quiet_ms: i64 = 0
+    /// The process it started.
+    pub pid: u64 = 0
+    /// Wire protocol of this keeper. Older keepers omit it and count as 1.
+    pub protocol: u64 = 2
+}
 
 /// Runs one program and stays until it ends, whoever comes and goes. It starts
 /// when the first window attaches, so that no output comes before.
 pub fn hold(name: str, words: [str]) needs { Keep, pty.PtySys } fails { Failed, std.sys.IoError } {
     let path = socket_of(name)?
     let door = std.sys.Unix.listen(path, 8i32)?
-    let went: Result<(), Failed> = try serve_or_say(name, words, door)
+    let went: Result<bool, Failed> = try serve_or_say(name, words, door)
     let _ = try std.sys.Net.close(move door)
     let _ = try std.sys.Fs.remove(path)
-    went?
+    if !(went?) { return }
+    // A shutdown ends the programs and their keepers in no fixed order. Wait a
+    // moment before removing the lines: a keeper that is ended too never does.
+    let _ = wait([-1i32], [false], AFTER_END_MS)
+    // Unless a new program has taken the name meanwhile.
+    if !(std.sys.Fs.exists(path)?) { drop_lines(name) }
 }
 
-priv fn serve_or_say(name: str, words: [str], door: std.os.Fd) needs { Keep, pty.PtySys } fails { Failed } {
+priv fn serve_or_say(name: str, words: [str], door: std.os.Fd) -> bool needs { Keep, pty.PtySys } fails { Failed } {
     try { serve(name, words, door)? } catch {
         std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" },
         Failed { why } => fail Failed { why },
@@ -34,59 +53,90 @@ priv fn size_of(body: [u8]) -> pty.WinSize {
 }
 
 /// The first frame of someone who has just come, if it comes soon.
-priv fn first_frame(who: i32, mut box: Inbox) -> Option<Frame> needs { Visit } {
-    for _ in 0..20u64 {
-        if next_frame(mut box) is .Some(f) { return .Some(f) }
+priv fn first_frame(who: i32, mut box: Inbox, timeout_ms: u64 = 1000u64) -> Option<Frame> needs { Visit } {
+    // A screen can arrive in many reads. Only elapsed time counts against the deadline.
+    let started = std.sys.Clock.now()
+    while std.sys.Clock.now() - started < timeout_ms * 1_000_000u64 {
         if wait([who], [false], 50i32)[0] == 0i16 { continue }
         let into = hear(who)
         if into.len() == 0u64 { return .None }
         box.held.push_bytes(into.view_of())
+        if next_frame(mut box) is .Some(f) { return .Some(f) }
+        if box.bad { return .None }
     }
     .None
 }
 
-priv fn serve(name: str, words: [str], door: std.os.Fd) needs { Keep, pty.PtySys } fails { Failed, std.sys.IoError } {
+/// True when the program ended by itself, so that its lines are done with.
+priv fn serve(name: str, words: [str], door: std.os.Fd) -> bool needs { Keep, pty.PtySys } fails { Failed, std.sys.IoError } {
     let started = std.sys.Clock.wall().ns / 1_000_000_000
     let children = bell(CHILD_ENDED)?
     // Who shows the program now; below 0 when nobody does.
     let guest: i32 = -1i32
     let box = Inbox {}
     let size = pty.WinSize.new(24u16, 80u16)
-    while guest < 0i32 {
+    let begun = false
+    while guest < 0i32 && !begun {
         // Nobody came for the program, so nobody wants it.
-        if wait([door.borrow().raw_fd()], [false], 15_000i32)[0] == 0i16 { return }
+        if wait([door.borrow().raw_fd()], [false], 15_000i32)[0] == 0i16 { return false }
         guest = meet(door)
         if guest < 0i32 { continue }
         box = Inbox {}
         match first_frame(guest, mut box) {
             .Some(f) if f.kind == ATTACH => size = size_of(f.body.view_of()),
-            .Some(f) if f.kind == FINISH => { leave(guest); return },
+            .Some(f) if f.kind == FINISH => { leave(guest); return false },
+            .Some(f) if f.kind == START => { size = size_of(f.body.view_of()); begun = true; let _ = send(guest, HEARD, []); leave(guest); guest = -1i32 },
             // Someone who only asks what is kept.
             _ => { leave(guest); guest = -1i32 },
         }
     }
-    let p = pty.Pty.spawn(words[0], words[1..words.len()], pty.SpawnOptions.new(size))?
+    let env: Vec<(str, str)> = [("KEEP_NAME", name.clone())]
+    if (std.sys.Env.var("TERM_PROGRAM") ?? "") == "BloodTerminal" {
+        // Pane numbers change on moves and restores. The keeper's name does not.
+        env.push(("BTERM_PANE", "@kept:$name"))
+        env.push(("TERN_PANE", "@kept:$name"))
+    }
+    let opts = pty.SpawnOptions { env: .Overlay { set: move env }, size }
+    let p = pty.Pty.spawn(words[0], words[1..words.len()], opts)?
     if !never_wait(p.wait_handle().as_raw_fd() ?? -1i32) {
         let _ = p.kill_and_close()
         leave(guest)
         fail Failed { why: "cannot read the program's terminal" }
     }
-    let screen = vt.Terminal.with_config(vt.Config { size: vt.GridSize { rows: size.rows.to_u64(), cols: size.cols.to_u64() }, scrollback: .Lines(LINES_KEPT) })
-    let seen = Seen { cwd: std.sys.Env.var("PWD") ?? "" }
+    let history = std.num.max(DEFAULT_LINES, lines_wanted())
+    let screen = vt.Terminal.with_config(vt.Config { size: vt.GridSize { rows: size.rows.to_u64(), cols: size.cols.to_u64() }, scrollback: .Lines(history) })
+    let seen = Seen { cwd: std.sys.cwd() ?? "" }
+    let pictures = Pictures {}
+    drop_old_lines(name)
+    if read_lines(name, mut screen, mut pictures) && guest >= 0i32 {
+        let _ = send(guest, OUTPUT, std.bytes.of_str(picture(mut screen, seen)).view_of())
+    }
+    // When the lines on disk last matched, while they do not.
+    let unwritten: Option<i64> = .None
     let typed: Vec<u8> = []
+    let clip = Clip {}
+    // Those who want to hear how it ends.
+    let watchers: Vec<i32> = []
+    let printed = std.sys.Clock.wall().ns
     let over = false
+    // Ended because keep was told to.
+    let finished = false
     let events: Vec<vt.Event> = []
     while !over {
         let master = p.wait_handle().as_raw_fd() ?? -1i32
         let fds: Vec<i32> = [master, door.borrow().raw_fd(), children]
         if guest >= 0i32 { fds.push(guest) }
         let wants: Vec<bool> = [!typed.is_empty(), false, false, false]
-        let came = wait(fds.view_of(), wants[0..fds.len()], -1i32)
+        let came = wait(fds.view_of(), wants[0..fds.len()], if unwritten is .None { -1i32 } else { REST_MS })
+        if unwritten is .Some(since) {
+            let quiet: bool = came[0] == 0i16 && std.sys.Clock.wall().ns - printed >= REST_MS.to_i64() * 1_000_000i64
+            if (quiet || std.sys.Clock.wall().ns - since >= MOST_UNWRITTEN_NS) && write_lines(name, mut screen, p.line_mode()) { unwritten = .None }
+        }
         // The program printed.
-        if (came[0] & (std.os.POLLIN | std.os.POLLHUP | std.os.POLLERR)) != 0i16 { over = !pass_on(mut p, mut guest, mut screen, mut seen, mut events, mut typed) }
+        if (came[0] & (std.os.POLLIN | std.os.POLLHUP | std.os.POLLERR)) != 0i16 { printed = std.sys.Clock.wall().ns; over = !pass_on(mut p, mut guest, mut screen, mut seen, mut events, mut typed, mut clip, mut pictures); if unwritten is .None { unwritten = .Some(printed) } }
         if !over && came[2] != 0i16 && hush(children) && p.try_wait() is .Some(_) {
             // What it left behind may hold the terminal open, so only what is there is read.
-            while wait([master], [false], 50i32)[0] != 0i16 && pass_on(mut p, mut guest, mut screen, mut seen, mut events, mut typed) {}
+            while wait([master], [false], 50i32)[0] != 0i16 && pass_on(mut p, mut guest, mut screen, mut seen, mut events, mut typed, mut clip, mut pictures) {}
             over = true
         }
         if !over && !typed.is_empty() && (came[0] & std.os.POLLOUT) != 0i16 {
@@ -125,6 +175,9 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) needs { Keep, pty.PtySys
                     guest = who
                 },
                 .Some(f) if f.kind == FINISH => {
+                    drop_lines(name)
+                    unwritten = .None
+                    finished = true
                     let _ = try p.signal(.Hangup)
                     leave(who)
                     // A shell ends at once; what does not is ended below.
@@ -132,16 +185,48 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) needs { Keep, pty.PtySys
                     over = true
                 },
                 .Some(f) if f.kind == ASK => {
-                    let about = About { name: name.clone(), attached: guest >= 0i32, started, cwd: seen.cwd.clone(), words: seen_words(words) }
+                    let about = About { name: name.clone(), attached: guest >= 0i32, started, cwd: seen.cwd.clone(), words: seen_words(words), title: seen.title.clone(), quiet_ms: (std.sys.Clock.wall().ns - printed) / 1_000_000, pid: p.process_id().raw().to_u64(), protocol: protocol_version() }
+                    if most_urgent(seen.reports) is .Some(r) { about.state = mood_word(r.mood); about.said = r.said.clone() }
                     let _ = send(who, ABOUT, std.bytes.of_str(std.json.encode(about)).view_of())
                     leave(who)
                 },
+                .Some(f) if f.kind == SHOW => {
+                    // 2 asks for the screen with its colours.
+                    let text = if f.body.len() > 0u64 && f.body[0] == 2u8 { vt.format_terminal_vt(screen, 0u64) } else { vt.format_terminal_plain(screen, if f.body.is_empty() || f.body[0] == 0u8 { 0u64 } else { history }) }
+                    let _ = send(who, SCREEN, std.bytes.of_str(text).view_of())
+                    leave(who)
+                },
+                .Some(f) if f.kind == TYPE || f.kind == PRESS => {
+                    let bytes: Vec<u8> = if f.kind == TYPE { f.body.clone() } else { key_bytes(utf8(f.body.view_of()) ?? "", screen.modes.app_cursor) }
+                    typed.push_bytes(bytes.view_of())
+                    let _ = send(who, HEARD, [])
+                    leave(who)
+                },
+                .Some(f) if f.kind == RECORD => {
+                    let file: str = if f.body.len() > 0u64 && f.body[0] == 1u8 {
+                        clip_start(mut clip, name, picture(mut screen, seen), size)
+                    } else {
+                        let was: str = clip.path.clone()
+                        clip.path = ""
+                        was
+                    }
+                    let _ = send(who, SCREEN, std.bytes.of_str(file).view_of())
+                    leave(who)
+                },
+                .Some(f) if f.kind == WATCH && watchers.len() < 64u64 => { let _ = send(who, HEARD, []); watchers.push(who) },
                 _ => leave(who),
             }
         }
     }
-    let code: u8 = match p.close() { .Exited(c) => (c & 255u32).to_u8(), .Signaled(s) => (128u32 + (s & 127u32)).to_u8(), .Unknown => 1u8 }
+    let status: pty.ExitStatus = p.close()
+    let code: u8 = match status { .Exited(c) => (c & 255u32).to_u8(), .Signaled(s) => (128u32 + (s & 127u32)).to_u8(), .Unknown => 1u8 }
     if guest >= 0i32 { let _ = send(guest, ENDED, [code]); leave(guest) }
+    for w in watchers { let _ = send(w, ENDED, [code]); leave(w) }
+    // It ended well by itself, so nothing is left to start again. Ended by a signal,
+    // as at a shutdown, it is still wanted.
+    if code == 0u8 { forget(name) }
+    // Ended by a signal keep did not send, the lines stay: it may be a shutdown.
+    !finished && status is .Exited(_)
 }
 
 priv fn seen_words(words: [str]) -> Vec<str> { let out: Vec<str> = []; for w in words { out.push(w.clone()) }; out }
@@ -163,7 +248,7 @@ priv fn resize(p: pty.Pty, mut screen: vt.Terminal, size: pty.WinSize) needs { p
 priv struct Seen { title: str = "", cwd: str = "", place: str = "", reports: Reports = Reports {} }
 
 /// Takes what the program printed to the window and to our own screen. False once there is no more.
-priv fn pass_on(mut p: pty.Pty, mut guest: i32, mut screen: vt.Terminal, mut seen: Seen, mut events: Vec<vt.Event>, mut typed: Vec<u8>) -> bool needs { Keep, pty.PtySys } {
+priv fn pass_on(mut p: pty.Pty, mut guest: i32, mut screen: vt.Terminal, mut seen: Seen, mut events: Vec<vt.Event>, mut typed: Vec<u8>, mut clip: Clip, mut pictures: Pictures) -> bool needs { Keep, pty.PtySys } {
     // The system gives about 1 KB at a time, so all that is ready goes on together.
     let into = std.bytes.Bytes.with_capacity(MOST_AT_ONCE + 4096u64)
     let ended = false
@@ -174,8 +259,10 @@ priv fn pass_on(mut p: pty.Pty, mut guest: i32, mut screen: vt.Terminal, mut see
         break
     }
     if into.len() == 0u64 { return !ended }
-    if guest >= 0i32 && !send(guest, OUTPUT, into.view_of()) { leave(guest); guest = -1i32 }
-    screen.feed(into.view_of())
+    let shown: Vec<u8> = drawn(mut pictures, into.view_of())
+    if guest >= 0i32 && !send(guest, OUTPUT, shown.view_of()) { leave(guest); guest = -1i32 }
+    screen.feed(shown.view_of())
+    clip_printed(mut clip, shown.view_of())
     let news = read_reports(mut seen.reports, into.view_of())
     screen.drain_events(mut events)
     let alone: bool = guest < 0i32
@@ -206,11 +293,14 @@ priv fn picture(mut screen: vt.Terminal, seen: Seen) -> str {
     let out: str = ""
     let other: bool = screen.modes.screen is .Alternate
     screen.modes.screen = .Primary
-    out.push(vt.format_terminal_vt(screen, LINES_KEPT))
+    out.push(vt.format_terminal_vt(screen, screen.scrollback_len()))
+    let sent: Vec<u32> = []
+    out.push(redrawn(screen, mut sent))
     if other {
         screen.modes.screen = .Alternate
         out.push("\u{1b}[?1049h")
         out.push(vt.format_terminal_vt(screen, 0u64))
+        out.push(redrawn(screen, mut sent))
     }
     let m: view vt.Modes = screen.modes
     if m.app_cursor { out.push("\u{1b}[?1h") }

@@ -1,0 +1,107 @@
+/// Programs to start again after the computer was restarted. A program asks for
+/// it with `keep again`; a LaunchAgent runs `keep resume` at login.
+namespace keep
+
+@derive(std.Json)
+priv struct Again { name: str, cwd: str, words: Vec<str> }
+
+priv fn again_file(name: str) -> str needs { std.sys.Env } { std.path.join(home(), "$name.again") }
+
+/// Forgets that `name` is to be started again.
+priv fn forget(name: str) needs { std.sys.Env, std.sys.Fs } {
+    let _ = try std.sys.Fs.remove(again_file(name))
+}
+
+pub fn again(name: str, on: bool) needs { Keep, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if !on { forget(name); return }
+    let a = about(name)?
+    let note = Again { name: name.clone(), cwd: a.cwd.clone(), words: a.words.clone() }
+    std.sys.Fs.write(again_file(name), std.bytes.of_str(std.json.encode(note)))?
+}
+
+/// Starts, with no window, what asked for it and does not run.
+pub fn resume(me: str) needs { Keep, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    // Keep a copy of live screens first. Keepers that still answer are left
+    // alone, so their in-memory terminal survives login and upgrades.
+    let _: Option<SnapFile> = try snapshot_save()
+    for e in std.sys.Fs.list(home()) ?? [] {
+        if !e.name.ends_with(".again") { continue }
+        let text = std.sys.Fs.read_text(std.path.join(home(), e.name)) ?? ""
+        let read = try std.json.decode<Again>(text)
+        let .Ok(note) = read else { std.sys.Stdio.eprintln("keep: ${e.name} could not be read"); continue }
+        if call(socket_of(note.name)?) is .Ok(there) { leave(there); continue }
+        // A folder that is gone would keep the program from starting at all.
+        let at = if std.sys.Fs.exists(note.cwd) ?? false { note.cwd.clone() } else { "" }
+        leave(reach(note.name, note.words.view_of(), me, at)?)
+        let size = size_from("120x40")?
+        let _ = ask_one(note.name, START, size[0..4], HEARD)?
+        std.sys.Stdio.write_out("started ${note.name}\n")?
+    }
+}
+
+/// What runs `keep resume` at login: a LaunchAgent on a Mac, a user unit of
+/// systemd elsewhere. Written, taken away, or looked for.
+pub fn at_login(how: str, me: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if !(std.sys.Fs.exists("/System/Library/CoreServices")?) { at_boot(how, me)?; return }
+    let dir = std.path.join(std.sys.Env.var("HOME") ?? "", "Library/LaunchAgents")
+    let file = std.path.join(dir, "dev.hsm.keep.plist")
+    match how {
+        "on" => {
+            std.sys.Fs.make_dir_all(dir)?
+            let kept_in = match std.sys.Env.var("HSM_KEEP_DIR") {
+                .Some(d) => "<key>EnvironmentVariables</key><dict><key>HSM_KEEP_DIR</key><string>${xml(d)}</string></dict>\n",
+                .None => "",
+            }
+            // Without AbandonProcessGroup launchd ends the programs when `resume` ends.
+            let text = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>dev.hsm.keep</string>\n<key>ProgramArguments</key><array><string>${xml(me)}</string><string>resume</string></array>\n<key>RunAtLoad</key><true/>\n<key>AbandonProcessGroup</key><true/>\n$kept_in</dict></plist>\n"
+            std.sys.Fs.write(file, std.bytes.of_str(text))?
+        },
+        "off" => { let _ = try std.sys.Fs.remove(file) },
+        "status" => std.sys.Stdio.write_out(if std.sys.Fs.exists(file)? { "on\n" } else { "off\n" })?,
+        _ => fail Failed { why: "keep at-login on, off or status" },
+    }
+}
+
+/// Starting at boot, before anyone logs in, needs the owner's password. So the
+/// commands are written out for the owner to run, and nothing is run here.
+pub fn boot_offer(me: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if !(std.sys.Fs.exists("/System/Library/CoreServices")?) {
+        std.sys.Stdio.write_out("To start at boot, after `keep at-login on`, run:\n  sudo loginctl enable-linger ${std.sys.Env.var("USER") ?? "$$USER"}\n")?
+        return
+    }
+    let user = std.sys.Env.var("USER") ?? fail Failed { why: "USER is not set" }
+    let kept_in = match std.sys.Env.var("HSM_KEEP_DIR") { .Some(d) => "<key>HSM_KEEP_DIR</key><string>${xml(d)}</string>", .None => "" }
+    let text = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>dev.hsm.keep.boot</string>\n<key>UserName</key><string>${xml(user)}</string>\n<key>ProgramArguments</key><array><string>${xml(me)}</string><string>resume</string></array>\n<key>EnvironmentVariables</key><dict><key>HOME</key><string>${xml(std.sys.Env.var("HOME") ?? "")}</string>$kept_in</dict>\n<key>RunAtLoad</key><true/>\n<key>AbandonProcessGroup</key><true/>\n</dict></plist>\n"
+    std.sys.Fs.make_dir_all(std.path.parent(home()) ?? home())?
+    if !(std.sys.Fs.exists(home())?) { std.sys.Fs.create_dir_mode(home(), 448u32)? }
+    let made = std.path.join(home(), "dev.hsm.keep.boot.plist")
+    std.sys.Fs.write(made, std.bytes.of_str(text))?
+    std.sys.Stdio.write_out("To start at boot, run:\n  sudo install -o root -g wheel -m 644 '$made' /Library/LaunchDaemons/\n  sudo launchctl bootstrap system /Library/LaunchDaemons/dev.hsm.keep.boot.plist\n")?
+}
+
+/// The same with systemd, which also starts it at boot, before anyone logs in,
+/// once `loginctl enable-linger` was run.
+priv fn at_boot(how: str, me: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".config")
+    let dir = std.path.join(config, "systemd/user")
+    let file = std.path.join(dir, "keep-resume.service")
+    let wanted = std.path.join(dir, "default.target.wants")
+    let link = std.path.join(wanted, "keep-resume.service")
+    match how {
+        "on" => {
+            std.sys.Fs.make_dir_all(wanted)?
+            let kept_in = match std.sys.Env.var("HSM_KEEP_DIR") { .Some(d) => "Environment=HSM_KEEP_DIR=$d\n", .None => "" }
+            // KillMode=process leaves the programs running when `resume` ends.
+            let text = "[Unit]\nDescription=Programs keep starts again\n\n[Service]\nType=oneshot\nExecStart=\"$me\" resume\nKillMode=process\nRemainAfterExit=yes\n$kept_in\n[Install]\nWantedBy=default.target\n"
+            std.sys.Fs.write(file, std.bytes.of_str(text))?
+            let _ = try std.sys.Fs.remove(link)
+            std.sys.Fs.symlink(file, link)?
+            std.sys.Stdio.write_out("For this to run before you log in: loginctl enable-linger\n")?
+        },
+        "off" => { let _ = try std.sys.Fs.remove(link); let _ = try std.sys.Fs.remove(file) },
+        "status" => std.sys.Stdio.write_out(if std.sys.Fs.exists(file)? { "on\n" } else { "off\n" })?,
+        _ => fail Failed { why: "keep at-login on, off or status" },
+    }
+}
+
+priv fn xml(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;") }

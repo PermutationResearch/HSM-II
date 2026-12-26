@@ -1,0 +1,166 @@
+namespace checkout
+
+// The predicates an `ovnfs.yml` rule may use besides globs: `tracked`,
+// `untracked`, `ignored`, `dir`, `cachedir`, `venvdir`, `secret`, `size > 100MB`,
+// joined with `!`, `&`, `|` and parentheses. A rule that uses them is turned
+// into one rule per path it matches when the checkout is opened.
+
+priv struct Seen { pub path: str, pub dir: bool, pub tracked: bool, pub ignored: bool, pub cachedir: bool, pub venvdir: bool, pub size: u64 }
+
+/// `.checkout-rules` has globs only, so that a folder named `dir` stays one.
+priv fn wants_expression(r: Rule) -> bool { r.from != ".checkout-rules" && is_expression(r.pattern) }
+
+/// Whether a rule's pattern needs the paths of the folder to be looked at.
+priv fn is_expression(pattern: str) -> bool {
+    for word in ["tracked", "untracked", "ignored", "dir", "cachedir", "venvdir", "secret"] { if pattern == word { return true } }
+    pattern.contains("&") || pattern.contains("|") || pattern.starts_with("!") || pattern.starts_with("(") || pattern.starts_with("size>") || pattern.starts_with("size<") || pattern.starts_with("size ")
+}
+
+priv fn tokens(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word: str = ""
+    let b: [u8] = text
+    let from: u64 = 0
+    for k in 0..=b.len() {
+        let mark = k < b.len() && (b[k] == '&' || b[k] == '|' || b[k] == '(' || b[k] == ')' || b[k] == '!' && k == from)
+        if k == b.len() || b[k] == ' ' || b[k] == '\t' || mark {
+            if k > from { out.push(text[from..k].clone()) }
+            if mark { out.push(text[k..k + 1].clone()) }
+            from = k + 1
+        }
+    }
+    out
+}
+
+/// `>100MB` in bytes: the comparison and the number.
+priv fn size_test(text: str) -> (str, u64) fails { Refused } {
+    let op: u64 = if text.starts_with(">=") || text.starts_with("<=") { 2 } else if text.starts_with(">") || text.starts_with("<") { 1 } else { fail Refused { why: "size takes >, >=, < or <=: size$text" } }
+    let rest = text[op..text.len()].clone()
+    let b: [u8] = rest
+    let k: u64 = 0
+    while k < b.len() && b[k] >= '0' && b[k] <= '9' { k += 1 }
+    let number: Option<u64> = try std.num.parse_u64(rest[0..k])
+    let tail = rest[k..rest.len()].clone()
+    let unit: u64 = match std.text.ascii_lower_str(tail).clone() {
+        "" => 1, "b" => 1, "kb" => 1000, "mb" => 1000000, "gb" => 1000000000, "tb" => 1000000000000,
+        "kib" => 1024, "mib" => 1048576, "gib" => 1073741824, "tib" => 1099511627776,
+        _ => fail Refused { why: "no such unit of size: $rest" },
+    }
+    (text[0..op].clone(), (number ?? fail Refused { why: "size needs a number: size$text" }) * unit)
+}
+
+priv fn is_unit(word: str) -> bool {
+    let w = std.text.ascii_lower_str(word)
+    for u in ["b", "kb", "mb", "gb", "tb", "kib", "mib", "gib", "tib"] { if w == u { return true } }
+    false
+}
+
+priv fn one(t: Vec<str>, mut at: u64, f: Seen) -> bool fails { Refused } {
+    if at >= t.len() { fail Refused { why: "a rule ends too soon: ${std.text.join(t, " ")}" } }
+    let word = t[at].clone()
+    at += 1
+    if word == "!" { return !one(t, mut at, f)? }
+    if word == "(" {
+        let inner = either_of(t, mut at, f)?
+        if at >= t.len() || t[at] != ")" { fail Refused { why: "a `(` is not closed: ${std.text.join(t, " ")}" } }
+        at += 1
+        return inner
+    }
+    if word.starts_with("size") && (word.len() == 4 || word[4..5] == ">" || word[4..5] == "<") {
+        // The comparison, the number and the unit may be written apart.
+        let rest = word[4..word.len()].clone()
+        while at < t.len() && (rest.is_empty() || rest == ">" || rest == "<" || rest == ">=" || rest == "<=") { rest.push(t[at]); at += 1 }
+        if at < t.len() && is_unit(t[at]) { rest.push(t[at]); at += 1 }
+        let wants = size_test(rest)?
+        if f.dir { return false }
+        return match wants.0 { ">" => f.size > wants.1, ">=" => f.size >= wants.1, "<" => f.size < wants.1, _ => f.size <= wants.1 }
+    }
+    match word {
+        "tracked" => f.tracked,
+        "untracked" => !f.tracked && !f.ignored,
+        "ignored" => f.ignored,
+        "dir" => f.dir,
+        "cachedir" => f.cachedir,
+        "venvdir" => f.venvdir,
+        "secret" => is_secret(f.path),
+        _ => matches(word, f.path, f.dir),
+    }
+}
+
+priv fn both_of(t: Vec<str>, mut at: u64, f: Seen) -> bool fails { Refused } {
+    let out = one(t, mut at, f)?
+    while at < t.len() && t[at] == "&" {
+        at += 1
+        let next = one(t, mut at, f)?
+        out = out && next
+    }
+    out
+}
+
+priv fn either_of(t: Vec<str>, mut at: u64, f: Seen) -> bool fails { Refused } {
+    let out = both_of(t, mut at, f)?
+    while at < t.len() && t[at] == "|" {
+        at += 1
+        let next = both_of(t, mut at, f)?
+        out = out || next
+    }
+    out
+}
+
+priv fn holds(expression: str, f: Seen) -> bool fails { Refused } {
+    let t = tokens(expression)
+    let at: u64 = 0
+    let out = either_of(t, mut at, f)?
+    if at < t.len() { fail Refused { why: "not understood: `${t[at]}` in $expression" } }
+    out
+}
+
+/// Each expression rule, in its place, as the rules for the paths it matches.
+pub fn expand(source: str, rules: Vec<Rule>) -> Vec<Rule> needs { Disk } fails { Refused } {
+    let any = false
+    for r in rules { if wants_expression(r) { any = true } }
+    if !any { return rules.clone() }
+    // What Git says of the folder; empty sets where it is not a repository.
+    let tracked: Map<str, bool> = Map.new()
+    for path in items(ask(source, ["ls-files", "-z"])? ?? "") {
+        let part = path.clone()
+        while !part.is_empty() && !tracked.contains(part) {
+            tracked.insert(part.clone(), true)
+            part = std.path.parent(part) ?? ""
+        }
+    }
+    let ignored: Map<str, bool> = Map.new()
+    for path in items(ask(source, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])? ?? "") { ignored.insert(std.text.trim_matches(path, "/").clone(), true) }
+    let all: Vec<Seen> = []
+    gather(source, "", false, tracked, ignored, mut all)?
+    let out: Vec<Rule> = []
+    for r in rules {
+        if !wants_expression(r) { out.push(r.clone()); continue }
+        for f in all {
+            if holds(r.pattern, f)? { out.push(Rule { class: r.class.clone(), pattern: "/${f.path}", from: "${r.from}: ${r.pattern}" }) }
+        }
+    }
+    out
+}
+
+priv fn gather(source: str, under: str, inside: bool, tracked: Map<str, bool>, ignored: Map<str, bool>, mut out: Vec<Seen>) needs { Disk } fails { Refused } {
+    let listed = try std.sys.Fs.list(if under.is_empty() { source.clone() } else { std.path.join(source, under) })
+    if listed is .Ok(entries) {
+        for e in entries {
+            if e.name == ".git" { continue }
+            let path = if under.is_empty() { e.name.clone() } else { "$under/${e.name}" }
+            let full = std.path.join(source, path)
+            let dir = e.kind is .Dir
+            let skipped = inside || ignored.contains(path)
+            let found = try std.sys.Fs.lstat(full)
+            let size = match found { .Ok(s) => s.len, .Err(_) => 0 }
+            out.push(Seen {
+                path: path.clone(), dir, tracked: tracked.contains(path), ignored: skipped, size,
+                cachedir: dir && kind_of(std.path.join(full, "CACHEDIR.TAG")).is_some(),
+                venvdir: dir && kind_of(std.path.join(full, "pyvenv.cfg")).is_some(),
+            })
+            // Package folders are decided whole; what is in them is not looked at.
+            if dir && !is_cache(path) { gather(source, path, skipped, tracked, ignored, mut out)? }
+        }
+    }
+}

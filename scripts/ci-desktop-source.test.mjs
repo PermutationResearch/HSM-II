@@ -22,6 +22,8 @@ const required = [
   "crates/engine/src/company_workflow_story.rs",
   "crates/ui/src/workflow_story.rs",
   "crates/ui/src/openui_visualization.rs",
+  "crates/ui/assets/openui/renderer.js",
+  "scripts/verify-openui-document.sh",
   "apps/zeron/src/main.rs",
   "scripts/fetch-rtk.sh",
   "scripts/package-linux.sh",
@@ -36,6 +38,8 @@ const required = [
   "crates/update/src/lib.rs",
   "edge/src/update-log.test.ts",
   "scripts/e2e-smoke-contract.test.sh",
+  // The release manifest digests the desktop lockfile.
+  "Cargo.lock",
 ];
 const cleanEnv = Object.fromEntries(
   Object.entries(process.env).filter(

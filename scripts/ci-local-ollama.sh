@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Local CPU backend for the Ollama lane on an otherwise empty Linux runner.
+# The configured external server path never invokes this script.
+set -euo pipefail
+mode=${1:-}
+[[ "$mode" == probe || "$mode" == start ]] || { echo "expected probe or start" >&2; exit 2; }
+[[ $(uname -sm) == 'Linux x86_64' ]] || { echo 'local Ollama requires Linux x86_64' >&2; exit 1; }
+[[ ${OLLAMA_URL:-} == http://127.0.0.1:11434 ]] || { echo 'expected the local Ollama URL' >&2; exit 1; }
+
+work=$(mktemp -d "${RUNNER_TEMP:?}/ci-ollama.XXXXXXXX")
+pid=
+cleanup() {
+  if [[ -n "$pid" ]]; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  fi
+  rm -rf -- "$work"
+}
+trap cleanup EXIT
+cd "$work"
+curl --fail --silent --show-error --location --max-time 45 \
+  https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-linux-amd64.tar.zst -o release.tar.zst
+echo 'af4d3fd9162092b20626fcf1c28903d45fffe4b32a58a10343121467122a802d  release.tar.zst' | sha256sum -c -
+tar --zstd -xf release.tar.zst --exclude='*cuda*' --exclude='*vulkan*' --exclude='*rocm*'
+rm release.tar.zst
+export OLLAMA_HOST=127.0.0.1:11434 OLLAMA_NO_CLOUD=1 HOME="$work" OLLAMA_MODELS="$work/models"
+# Keep the runner's process tracking variable for job cleanup on cancellation.
+env -i HOME="$HOME" PATH="$PATH" OLLAMA_HOST="$OLLAMA_HOST" OLLAMA_NO_CLOUD=1 \
+  OLLAMA_MODELS="$OLLAMA_MODELS" RUNNER_TRACKING_ID="${RUNNER_TRACKING_ID:-}" \
+  ./bin/ollama serve </dev/null >server.log 2>&1 &
+pid=$!
+for _ in {1..40}; do
+  kill -0 "$pid"
+  if curl -fs --max-time 1 "$OLLAMA_URL/api/version" >/dev/null; then break; fi
+  sleep 0.25
+done
+kill -0 "$pid"
+curl -fsS --max-time 2 "$OLLAMA_URL/api/tags" >/dev/null
+timeout 45 ./bin/ollama pull llama3.2:1b >pull.log 2>&1 || { tail -c 300 pull.log >&2; exit 1; }
+# Ollama may reserialize the registry manifest when it saves the model.
+python3 - <<'PY'
+import hashlib, json, pathlib
+manifest = pathlib.Path("models/manifests/registry.ollama.ai/library/llama3.2/1b")
+data = json.loads(manifest.read_bytes())
+# This Ollama build appends a link to the original registry manifest.
+origin = data["layers"].pop()
+if origin.get("digest") != "sha256:baf6a787fdffd633537aa2eb51cfd54cb93ff08e28040095462bb63daf552878":
+    raise SystemExit("Unexpected llama3.2 origin")
+canonical = json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
+if hashlib.sha256(canonical).hexdigest() != "ae56c9f432a7b3d01cd9f82f652a4e2f5e47fa59e9b61f65de54613c859081b6":
+    raise SystemExit("Unexpected llama3.2 manifest")
+PY
+# The smoke runs 19 turns on each side on CPU. The Ollama client sends
+# temperature and top_p but no num_predict. Bound only this disposable tag.
+printf 'FROM llama3.2:1b\nPARAMETER num_predict 24\n' >Modelfile
+timeout 10 ./bin/ollama create hsm-smoke:1b -f Modelfile >create.log 2>&1 || { tail -c 300 create.log >&2; exit 1; }
+curl -fsS --max-time 20 "$OLLAMA_URL/api/chat" \
+  -d '{"model":"hsm-smoke:1b","messages":[{"role":"user","content":"Say hello."}],"stream":false}' |
+  python3 -c 'import json,sys
+reply=json.load(sys.stdin)
+if reply.get("model") != "hsm-smoke:1b" or not 0 < reply.get("eval_count", 0) <= 24:
+    sys.exit("Unexpected Ollama model or output length")
+if not reply.get("done") or not reply["message"]["content"].strip():
+    sys.exit("Ollama returned no completed reply")
+print("Local Ollama inference passed:",reply["model"])'
+if [[ "$mode" == start ]]; then
+  echo 'OLLAMA_MODEL=hsm-smoke:1b' >>"${GITHUB_ENV:?}"
+  printf 'pid=%s\nwork=%s\n' "$pid" "$work" >>"${GITHUB_OUTPUT:?}"
+  trap - EXIT
+fi

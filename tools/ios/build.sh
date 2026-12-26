@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+app="$PWD/build/BloodTerminal.app"
+mkdir -p "$app"
+plutil -lint Info.plist
+plutil -convert binary1 -o "$app/Info.plist" Info.plist
+xcrun --sdk iphoneos swiftc -swift-version 6 -parse-as-library \
+    -target arm64-apple-ios17.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
+    -module-cache-path "$PWD/build/modules" -Osize -whole-module-optimization \
+    -Xlinker -no_adhoc_codesign Sources/*.swift -o "$app/BloodTerminal"
+file "$app/BloodTerminal"

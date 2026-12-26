@@ -1,0 +1,177 @@
+/// Watching a folder of a sandbox: as a stream, or kept and asked about.
+namespace microvm
+
+/// A change as the guest prints it, and as envd tells it.
+@derive(std.Json)
+priv struct Changed { name: str = "", r#type: str = "", @std.Json(omit_empty: true) entry: Option<FileEntry> = .None }
+
+@derive(std.Json)
+priv struct Watched { filesystem: Changed }
+
+// `{}` is what says these, and an optional empty value would be left out.
+@derive(std.Json)
+priv struct Starting { start: Alive }
+
+
+@derive(std.Json)
+priv struct WatcherMade { watcherId: str }
+
+@derive(std.Json)
+priv struct Changes { events: Vec<Changed> }
+
+priv fn watch_order(user: str, path: str, recursive: bool, network: bool) -> Order {
+    Order { words: ["\x01watch", path.clone(), if recursive { "1" } else { "0" }, if network { "1" } else { "0" }], user: user.clone() }
+}
+
+/// One line of the guest's: nothing for the `{}` that says it is watching.
+priv fn change_of(id: str, user: str, path: str, line: str, with_entry: bool, me: str) -> Option<Changed> needs { Stay } {
+    let made = try std.json.decode<Changed>(line)
+    let change = match made { .Ok(v) => v.clone(), .Err(_) => return .None }
+    if change.name.is_empty() { return .None }
+    if with_entry {
+        let below = if path.ends_with("/") { "$path${change.name}" } else { "$path/${change.name}" }
+        let all: Option<Vec<FileEntry>> = try file_command(id, user, ["\x01file-stat", below], me)
+        if all is .Some(v) && !v.is_empty() { change.entry = .Some(v[0].clone()) }
+    }
+    .Some(change)
+}
+
+/// Takes the whole lines out of `held`.
+priv fn whole_lines(mut held: Vec<u8>) -> Vec<str> {
+    let text = std.text.from_utf8_lossy(held.view_of())
+    let last = std.text.split(text, "\n")
+    let out: Vec<str> = []
+    if last.len() < 2u64 { return out }
+    for i in 0..last.len() - 1u64 { out.push(last[i].clone()) }
+    held = []
+    held.push_bytes(std.bytes.of_str(last[last.len() - 1u64]))
+    out
+}
+
+/// The watch runs as long as the caller listens: hanging up the line ends it.
+priv fn watch_stream(mut c: Conn, r: Request, id: str, user: str, ask: FileAsk, me: str) needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let path = needed(ask.path)?
+    let cmd = command_in(id, watch_order(user, path, ask.recursive, ask.allowNetworkMounts), me)?
+    defer { leave(cmd.line) }
+    let _ = send(cmd.line, IN, [])
+    let held: Vec<u8> = []
+    let errors: Vec<u8> = []
+    let ping = ping_every(r)
+    let limit = time_limit(r)?
+    let began = std.sys.Clock.wall().ns
+    let last = began
+    let started = false
+    while c.open {
+        if limit > 0u64 && (std.sys.Clock.wall().ns - began) / 1_000_000 >= limit.to_i64() {
+            if !started { fail Wrong { status: 408u16, why: "the operation timed out" } }
+            end_stream(mut c, 408u16, "the operation timed out")
+            return
+        }
+        while next_piece(mut cmd)? is .Some(f) { if f.kind == ERR { errors.push_bytes(f.body.view_of()) } else { held.push_bytes(f.body.view_of()) } }
+        for line in whole_lines(mut held) {
+            if !started {
+                started = true
+                if !start_stream(mut c) || !stream_message(mut c, Starting { start: Alive {} }) { return }
+            }
+            if change_of(id, user, path, line, ask.includeEntry, me) is .Some(change) {
+                if !stream_message(mut c, Watched { filesystem: change.clone() }) { return }
+            }
+        }
+        if cmd.over {
+            if !started {
+                // In the stream, where the client reads why.
+                let no = guest_fault(cmd.code, std.text.from_utf8_lossy(errors.view_of()))
+                let _ = failed_stream(mut c, no.status, no.why)
+                return
+            }
+            end_stream(mut c, 503u16, "the watch ended")
+            return
+        }
+        if hung_up(mut c) { c.open = false; return }
+        if started && std.sys.Clock.wall().ns - last >= ping { last = std.sys.Clock.wall().ns; let _ = stream_message(mut c, Waiting { keepalive: Alive {} }) }
+        if wait([cmd.line], [TO_READ], 100i32)[0] != 0u8 && !hear(cmd.line, mut cmd.box) && cmd.box.at >= cmd.box.held.len() {
+            if started { end_stream(mut c, 503u16, "the sandbox stopped"); return }
+            fail Wrong { status: 503u16, why: "the sandbox stopped" }
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct Kept { job: u32 = 0u32, nonce: str = "", path: str = "", user: str = "", entry: bool = false, at: u64 = 0u64 }
+
+priv fn watcher_file(id: str, watcher: str) -> str needs { Stay } fails { Wrong, Refused } {
+    if !good_name(watcher) { fail missing("watcher with id $watcher not found") }
+    std.path.join(named(machines(), id)?, "$watcher.watch")
+}
+
+priv fn kept_watcher(id: str, watcher: str) -> Kept needs { Stay } fails { Wrong, Refused } {
+    let read: Option<str> = try std.sys.Fs.read_text(watcher_file(id, watcher)?)
+    let made = try std.json.decode<Kept>(read ?? fail missing("watcher with id $watcher not found"))
+    match made { .Ok(k) => k.clone(), .Err(_) => fail missing("watcher with id $watcher not found") }
+}
+
+priv fn create_watcher(id: str, user: str, ask: FileAsk, me: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let path = needed(ask.path)?
+    let nonce = random_hex(8u64)
+    let o = watch_order(user, path, ask.recursive, ask.allowNetworkMounts)
+    o.detached = true
+    o.framed = true
+    let line = reach(id, me)?
+    as_set(id, mut o)
+    let _ = send(line, ABOUT, std.bytes.of_str(std.json.encode(About { nonce: nonce.clone() })))
+    let _ = send(line, RUN, order_bytes(o).view_of())
+    let job = std.num.parse_u64(answer_to(line)?) ?? fail wrong("the watch did not start")
+    // Only once the guest says it watches is a change sure to be seen.
+    let dir = named(machines(), id)?
+    let log = log_of(dir, job.to_u8())
+    let end = std.sys.Clock.wall().ns + 10_000_000_000
+    let at = 0u64
+    while at == 0u64 {
+        let pieces = if there(log) { frames_from(log, 0u64)? } else { let none: Vec<Frame> = []; (none, 0u64) }
+        let errors: Vec<u8> = []
+        for f in pieces.0 {
+            if f.kind == ERR { errors.push_bytes(f.body.view_of()) } else { at = pieces.1 }
+        }
+        if at > 0u64 { break }
+        for j in doing_in(dir).jobs { if j.id.to_u64() == job && j.over { fail guest_fault(j.code, std.text.from_utf8_lossy(errors.view_of())) } }
+        if std.sys.Clock.wall().ns > end { fail wrong("the watch did not start") }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    let watcher = "w$job-$nonce"
+    let kept = Kept { job: job.to_u32(), nonce: nonce.clone(), path: path.clone(), user: user.clone(), entry: ask.includeEntry, at }
+    std.sys.Fs.write_atomic(watcher_file(id, watcher)?, std.bytes.of_str(std.json.encode(kept)))?
+    json_reply(200u16, WatcherMade { watcherId: watcher })
+}
+
+priv fn watcher_events(id: str, user: str, watcher: str, me: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let k = kept_watcher(id, watcher)?
+    let dir = named(machines(), id)?
+    let held: Vec<u8> = []
+    let at = k.at
+    let log = log_of(dir, k.job.to_u8())
+    while there(log) {
+        let pieces = frames_from(log, at)?
+        if pieces.0.is_empty() { break }
+        at = pieces.1
+        for f in pieces.0 { if f.kind == OUT { held.push_bytes(f.body.view_of()) } }
+    }
+    let events: Vec<Changed> = []
+    for line in whole_lines(mut held) {
+        if change_of(id, k.user, k.path, line, k.entry, me) is .Some(change) { events.push(change) }
+    }
+    // A line that is still being printed is read again next time.
+    let left: u64 = held.len()
+    let next = k.clone()
+    next.at = if left == 0u64 { at } else { k.at }
+    std.sys.Fs.write_atomic(watcher_file(id, watcher)?, std.bytes.of_str(std.json.encode(next)))?
+    json_reply(200u16, Changes { events })
+}
+
+priv fn remove_watcher(id: str, watcher: str, me: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let k = kept_watcher(id, watcher)?
+    for j in (doing(id) ?? Doing {}).jobs {
+        if j.id.to_u32() == k.job && !j.over && about_of(j).nonce == k.nonce { let _ = tell(id, STOP_JOB, [j.id, 9u8], me)? }
+    }
+    std.sys.Fs.remove(watcher_file(id, watcher)?)?
+    json_reply(200u16, Done {})
+}

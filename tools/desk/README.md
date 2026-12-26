@@ -22,8 +22,11 @@ reads again, `W` opens the Console signed in. A first click chooses a row and a
 second opens it. It reads again every five minutes. On the Agent page letters and
 digits go to its text fields; arrows, Enter and F5 still work.
 
-Opening an issue starts a governed chat about it in a new Tern tab (Terminal if
-Tern is missing). A task for an agent opens one too: it works on a private copy,
+Opening an issue starts a governed chat in a new tab of the running Blood
+Terminal. Set `HSM_BTERM` to choose its executable. Desk also checks the user
+and system Applications folders and `~/.local/bin`. If Blood Terminal is
+unavailable, Desk tries Tern, then Terminal. Setting `HSM_TERN_BIN` explicitly
+selects Tern. A task for an agent opens a tab too. It works on a private copy,
 may spend $2 at most, and ends with a diff to review. The app never approves,
 claims or changes anything itself.
 
@@ -45,6 +48,16 @@ self-repair, and the Console log shortcut.
 
 ## Tests
 
-    blood test
-    blood build -o desk && node --test cli.test.mjs
+    ./build.sh test
+    ./build.sh && node --test cli.test.mjs
     ./desk --headless-render picture.png --frames 40
+
+On Debian releases that link kernel headers into `/usr/lib/linux/uapi`,
+install Bubblewrap and enable unprivileged user namespaces. The build uses
+a temporary copy of the headers visible to the compiler under `/usr/include`.
+The system headers stay unchanged.
+
+On builds without a native window host, `--headless-daemon` runs the
+window's board polling handler every 500 ms using the system clock. This exercises the
+background refresh without requiring a display. Drawing a PNG still requires
+the native renderer.

@@ -2,7 +2,7 @@
 Package {
     name: "checkout"
     version: "0.1.0"
-    toolchain: "0.0.19"
+    toolchain: "0.0.23"
     entry: "checkout.main"
-    ffi: Ffi { symbols: ["clonefile"] }
+    ffi: Ffi { symbols: ["clonefile", "lchmod", "lutimes", "rmdir", "mkfifo", "mknod", "kill", "getuid", "getgid", "getpid", "dup", "calloc", "free", "recvmsg", "memcpy", "send"] }
 }

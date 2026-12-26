@@ -1,0 +1,121 @@
+/// Looks for news at GitHub by ourselves, for a computer that GitHub cannot
+/// reach. It makes what the webhook would have sent, so both go the same way.
+namespace issues
+
+priv fn as_event(name: str, action: str, fields: str) -> std.json.Value {
+    std.json.Value.parse("{\"action\":${std.json.encode(action)},\"repository\":{\"full_name\":${std.json.encode(name)}},$fields}") ?? std.json.Value.Null
+}
+
+/// Decides on what came, and keeps it if there is something to do.
+pub fn arrive(s: Settings, kind: str, p: std.json.Value) -> str needs { Own } fails { Refused } {
+    receive(s, kind, p, "")?.said
+}
+
+/// A delivery can be repeated after a restart. A second delivery of the same
+/// event (including one found by polling) still names only one queue item.
+@derive(std.Json)
+pub struct Receipt { pub delivery: str, pub state: str, pub event: str = "", pub said: str }
+
+priv fn receipt_file(id: str) -> str needs { Own } {
+    let key = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(id)))
+    std.path.join(home(), "deliveries/$key.json")
+}
+
+priv fn receipt(id: str) -> Receipt needs { Own } fails { Refused } {
+    let text = std.sys.Fs.read_text(receipt_file(id)) ?? fail Refused { why: "cannot read this delivery" }
+    std.json.decode<Receipt>(text) ?? fail Refused { why: "cannot read this delivery" }
+}
+
+pub fn replay(id: str) needs { Own } fails { Refused } {
+    let record = receipt(id)?
+    if record.state != "queued" { fail Refused { why: "this delivery was skipped" } }
+    again(record.event)?
+}
+
+pub fn receive(s: Settings, kind: str, p: std.json.Value, id: str) -> Receipt needs { Own } fails { Refused } {
+    alone(|| {
+        if !id.is_empty() && (std.sys.Fs.exists(receipt_file(id)) ?? fail Refused { why: "cannot check this delivery" }) {
+            let seen = receipt(id)?
+            if !seen.event.is_empty() { seen.said = "known: ${seen.event}" }
+            return seen
+        }
+        let record = match route(s, kind, p, |repo, pr| issue_of(repo, pr), |url| said_by_us(url), |repo, sha| tag_moved_to(repo, sha)) {
+            .Skip(why) => Receipt { delivery: id.clone(), state: "skipped", said: "skipped: $why" },
+            .Take(e) => {
+                let fresh = take_locked(s, e)?
+                let state = event_named(e.id)?.state
+                if fresh && state == "waiting" && s.repo(e.repo) is .Some(r) && r.eyes && one_of(["triage", "comment", "note", "review"], e.kind) { offer_eyes(e)? }
+                Receipt { delivery: id.clone(), event: e.id.clone(), state: if state == "skipped" { "skipped" } else { "queued" }, said: if fresh { s.taken(e.id) } else { "known: ${e.id}" } }
+            },
+        }
+        if !id.is_empty() { put(receipt_file(id), std.json.encode(record))? }
+        record
+    })?
+}
+
+/// Every page of a list at GitHub.
+priv fn pages(path: str) -> Vec<std.json.Value> needs { Own } fails { Refused } {
+    let out: Vec<std.json.Value> = []
+    for page in 1..100 {
+        let some = parts_of(gh(["api", "$path&per_page=100&page=$page"])?)
+        for x in some { out.push(x.clone()) }
+        if some.len() < 100 { break }
+    }
+    out
+}
+
+/// What is new in one repository since the last look; with `all`, every open
+/// issue and pull request too. Returns how much was taken in.
+pub fn look(s: Settings, r: Repo, all: bool) -> u64 needs { Own } fails { Refused } {
+    let mark = std.path.join(home(), "index/${flat(r.name)}.seen")
+    let last = std.text.trim(std.sys.Fs.read_text(mark) ?? "")
+    // Two minutes twice; what is known already is not taken again.
+    let next = when(now() - 120)
+    if last.is_empty() && !all { put(mark, next)?; return 0 }
+    let from = if last.is_empty() { next.clone() } else { last.clone() }
+    let start = stamp(from)
+    let taken: u64 = 0
+    let news = if r.forgejo.is_empty() { pages("repos/${r.name}/issues?state=all&sort=updated&direction=asc&since=$from")? } else { r.forge_pages("/issues?state=all&since=$from")? }
+    if all {
+        let open = if r.forgejo.is_empty() { pages("repos/${r.name}/issues?state=open&sort=created&direction=asc")? } else { r.forge_pages("/issues?state=open")? }
+        for x in open { news.push(x.clone()) }
+    }
+    for i in news {
+        let n = number_at(i, ["number"])
+        let pull = !dig(i, ["pull_request"]).is_null()
+        let open = text_at(i, ["state"]) == "open"
+        let fresh = stamp(text_at(i, ["created_at"])) >= start || all
+        let kind = if pull { "pull_request" } else { "issues" }
+        if open && !fresh || !open && stamp(text_at(i, ["closed_at"])) < start { continue }
+        let whole = if pull && !r.forgejo.is_empty() { r.forge("/pulls/$n")? } else if pull { gh(["api", "repos/${r.name}/pulls/$n"])? } else { i.clone() }
+        let said = arrive(s, kind, as_event(r.name, if open { "opened" } else { "closed" }, "\"${if pull { "pull_request" } else { "issue" }}\":${whole.encode()}"))?
+        if said.starts_with("taken") { taken += 1 }
+    }
+    let comments = if r.forgejo.is_empty() { pages("repos/${r.name}/issues/comments?sort=updated&direction=asc&since=$from")? } else { r.forge_pages("/issues/comments?since=$from")? }
+    for item in comments {
+        let c = if r.forgejo.is_empty() { item.clone() } else { r.forge_comment(item) }
+        if stamp(text_at(c, ["created_at"])) < start { continue }
+        let n = last_number(if text_at(c, ["issue_url"]).is_empty() { text_at(c, ["pull_request_url"]) } else { text_at(c, ["issue_url"]) })
+        let pull = if text_at(c, ["html_url"]).contains("/pull/") || text_at(c, ["html_url"]).contains("/pulls/") { ",\"pull_request\":{}" } else { "" }
+        let said = arrive(s, "issue_comment", as_event(r.name, "created", "\"issue\":{\"number\":$n$pull},\"comment\":${c.encode()}"))?
+        if said.starts_with("taken") { taken += 1 }
+    }
+    if !r.forgejo.is_empty() { put(mark, next)?; return taken }
+    for c in pages("repos/${r.name}/pulls/comments?sort=updated&direction=asc&since=$from")? {
+        if stamp(text_at(c, ["created_at"])) < start { continue }
+        let said = arrive(s, "pull_request_review_comment", as_event(r.name, "created", "\"pull_request\":{\"number\":${last_number(text_at(c, ["pull_request_url"]))}},\"comment\":${c.encode()}"))?
+        if said.starts_with("taken") { taken += 1 }
+    }
+    if !r.release.is_empty() {
+        let branch = text_at(gh(["api", "repos/${r.name}"])?, ["default_branch"])
+        for w in parts_of(dig(gh(["api", "repos/${r.name}/actions/runs?status=completed&per_page=50"])?, ["workflow_runs"])) {
+            if stamp(text_at(w, ["updated_at"])) < start { continue }
+            let p = std.json.Value.parse("{\"action\":\"completed\",\"repository\":{\"full_name\":${std.json.encode(r.name)},\"default_branch\":${std.json.encode(branch)}},\"workflow_run\":${w.encode()}}") ?? continue
+            if arrive(s, "workflow_run", p)?.starts_with("taken") { taken += 1 }
+        }
+    }
+    put(mark, next)?
+    taken
+}
+
+priv fn last_number(url: str) -> u64 { let at = std.text.rfind(url, "/") ?? return 0; std.num.parse_u64(url[at + 1..url.len()]) ?? 0 }

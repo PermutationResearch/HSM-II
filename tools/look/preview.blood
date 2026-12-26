@@ -1,0 +1,195 @@
+/// Pictures, PDFs, videos and sound in a terminal pane: a picture is sent with
+/// the kitty graphics protocol, made first by the system's own tools when the
+/// file is not already a PNG.
+namespace look
+
+pub fn media_kind(path: str) -> str {
+    let low = std.text.lower(path)
+    for (ends, kind) in [
+        (".png", "image"), (".jpg", "image"), (".jpeg", "image"), (".gif", "image"), (".bmp", "image"), (".tiff", "image"), (".webp", "image"), (".heic", "image"),
+        (".pdf", "pdf"),
+        (".mp4", "video"), (".mov", "video"), (".m4v", "video"), (".mkv", "video"), (".webm", "video"),
+        (".mp3", "audio"), (".m4a", "audio"), (".wav", "audio"), (".aac", "audio"), (".flac", "audio"), (".ogg", "audio"),
+    ] {
+        if low.ends_with(ends) { return kind.clone() }
+    }
+    ""
+}
+
+/// Runs a program and says what it printed, if it ran and ended well.
+priv fn ran(words: [str]) -> Option<str> needs { Disk } {
+    let cmd = std.sys.command(words[0])
+    for i in 1..words.len() { std.sys.arg(mut cmd, words[i]) }
+    let done = try std.sys.Process.run_status(cmd)
+    let .Ok(out) = done else { return .None }
+    if out.status is .Code { code } && code == 0 { .Some(out.stdout.clone()) } else { .None }
+}
+
+priv fn has(program: str) -> bool needs { Disk } { ran(["/bin/sh", "-c", "command -v \"$$1\"", "sh", program.clone()]) is .Some(_) }
+
+/// Makes a PNG that shows `path` (a page of it for a PDF) at `made`.
+priv fn draw_to(path: str, kind: str, page: u64, work: str, made: str) -> bool needs { Disk } {
+    if kind == "pdf" && has("pdftoppm") {
+        let n = "$page"
+        return ran(["pdftoppm", "-png", "-r", "96", "-f", n.clone(), "-l", n.clone(), "-singlefile", path.clone(), made[0..made.len() - 4].clone()]) is .Some(_)
+    }
+    if kind == "video" && has("ffmpeg") { return ran(["ffmpeg", "-loglevel", "error", "-y", "-i", path.clone(), "-frames:v", "1", made.clone()]) is .Some(_) }
+    if kind == "image" && has("sips") { return ran(["sips", "-s", "format", "png", "-Z", "1600", path.clone(), "--out", made.clone()]) is .Some(_) }
+    if kind == "image" && has("convert") { return ran(["convert", "$path[0]", "-resize", "1600x1600>", made.clone()]) is .Some(_) }
+    // macOS draws a first page or frame for anything Quick Look knows.
+    if !has("qlmanage") || ran(["qlmanage", "-t", "-s", "1600", "-o", work.clone(), path.clone()]) is .None { return false }
+    let name = std.path.file_name(path) ?? path
+    let went = try std.sys.Fs.rename(std.path.join(work, "$name.png"), made)
+    went is .Ok(_)
+}
+
+priv fn pages_of(path: str) -> u64 needs { Disk } {
+    let said = ran(["pdfinfo", path.clone()]) ?? return 1
+    for l in std.text.lines(said) { if l.starts_with("Pages:") { return std.num.parse_u64(std.text.trim(l[6..l.len()])) ?? 1 } }
+    1
+}
+
+/// What the system's tools say about a sound or a video.
+priv fn about_media(path: str) -> Vec<str> needs { Disk } {
+    let said = if has("ffprobe") {
+        ran(["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_name,width,height,sample_rate,channels", "-of", "default=noprint_wrappers=1", path.clone()])
+    } else {
+        ran(["afinfo", "-b", path.clone()])
+    }
+    let out: Vec<str> = []
+    for l in std.text.lines(said ?? "") { if !std.text.trim(l).is_empty() && out.len() < 8 { out.push(std.text.trim(l).clone()) } }
+    out
+}
+
+priv fn big_end(bytes: [u8], at: u64) -> u64 {
+    let n: u64 = 0
+    for i in at..at + 4 { n = n * 256 + bytes[i].to_u64() }
+    n
+}
+
+/// How many cells a picture of `w` by `h` pixels takes of `cols` by `rows`.
+priv fn fitted(w: u64, h: u64, cols: u64, rows: u64) -> (u64, u64) {
+    // A cell is about twice as high as it is wide, and about 8 pixels wide.
+    let most_cols = std.num.min(cols, w / 8 + 1)
+    let high = std.num.max(most_cols * h / (w * 2), 1)
+    if high <= rows { (most_cols, high) } else { (std.num.max(rows * 2 * w / h, 1), rows) }
+}
+
+/// The escape that places a PNG, at most `cols` by `rows` cells, keeping its shape.
+priv fn placed(png: [u8], cols: u64, rows: u64) -> str {
+    let (w, h) = (std.num.max(big_end(png, 16), 1), std.num.max(big_end(png, 20), 1))
+    let (c, r) = fitted(w, h, cols, rows)
+    let data = std.enc.base64_str(png, .Standard)
+    let out: str = ""
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.num.min(at + 4096, data.len())
+        let more: u64 = if end < data.len() { 1 } else { 0 }
+        let head = if at == 0 { "a=T,f=100,q=2,C=1,i=1,c=$c,r=$r," } else { "" }
+        out.push("\u{1b}_G${head}m=$more;${data[at..end]}\u{1b}\\")
+        at = end
+    }
+    out
+}
+
+priv fn screen_of(path: str, kind: str, page: u64, pages: u64, cols: u64, rows: u64) -> str needs { Disk } {
+    let name = std.path.file_name(path) ?? path
+    let got = try std.sys.Fs.stat(path)
+    let size = if got is .Ok(s) { s.len } else { 0 }
+    let out: str = "\u{1b}_Ga=d,q=2\u{1b}\\\u{1b}[2J\u{1b}[H\u{1b}[1m${plain(name)}\u{1b}[0m  $size bytes"
+    if kind == "pdf" { out.push("  page $page of $pages") }
+    let top: u64 = 3
+    if kind == "audio" || kind == "video" {
+        for l in about_media(path) { out.push("\u{1b}[$top;1H${plain(l)}"); top += 1 }
+    }
+    if kind != "audio" {
+        let work = std.path.join(std.sys.temp_dir(), "look-preview-${std.sys.Clock.wall().ns}")
+        let _ = try std.sys.Fs.make_dir_all(work)
+        let made = std.path.join(work, "shown.png")
+        let png = if std.text.lower(path).ends_with(".png") { path.clone() } else if draw_to(path, kind, page, work, made) { made.clone() } else { "" }
+        let bytes: Vec<u8> = []
+        if !png.is_empty() {
+            let read = try std.sys.Fs.read_regular_bounded(png, 33_554_432)
+            if read is .Ok(b) { bytes.push_bytes(b.view_of()) }
+        }
+        if bytes.len() > 24 {
+            let room = if rows > top + 2 { rows - top - 1 } else { 1 }
+            out.push("\u{1b}[$top;1H${placed(bytes.view_of(), cols, room)}")
+        } else {
+            out.push("\u{1b}[$top;1HNo picture could be made of it")
+        }
+        let _ = ran(["rm", "-rf", "--", work.clone()])
+    }
+    let keys = if kind == "audio" || kind == "video" { "space plays   q back" } else if pages > 1 { "←→ pages   o opens it   q back" } else { "o opens it   q back" }
+    out.push("\u{1b}[$rows;1H\u{1b}[2m$keys\u{1b}[0m")
+    out
+}
+
+/// Built-in terminal drivers keep the movie beside the files. Older mpv
+/// versions support true-color blocks even when they lack Kitty graphics.
+priv fn play_here(path: str, kind: str, tty: std.os.Fd, before: std.sys.TtyMode) -> bool needs { All } fails { std.sys.IoError } {
+    if std.sys.Env.var("LOOK_PLAYER") is .Some(_) || !has("mpv") { return false }
+    let args: Vec<str> = ["--no-config", "--input-terminal=yes"]
+    if kind == "audio" {
+        args.push("--video=no")
+    } else {
+        let outputs = ran(["mpv", "--no-config", "--vo=help"]) ?? ""
+        let kitty = std.sys.Env.var("TERM_PROGRAM") == .Some("BloodTerminal") && outputs.contains("kitty")
+        if !kitty && !outputs.contains("tct") { return false }
+        args.push(if kitty { "--vo=kitty" } else { "--vo=tct" })
+        args.push("--really-quiet")
+    }
+    args.push("--")
+    args.push(path.clone())
+    std.sys.Stdio.write_out("\u{1b}_Ga=d,q=2\u{1b}\\\u{1b}[2J\u{1b}[H\u{1b}[?25h")?
+    let played = run_with_tty("mpv", args.view_of(), "/", tty, before)?
+    std.sys.Stdio.write_out("\u{1b}[?1049h\u{1b}[?25l")?
+    played
+}
+
+/// Shows a picture, PDF, video or sound until the person leaves.
+pub fn preview(path: str) -> u8 needs { All } fails { Failed, std.sys.IoError } {
+    if !(std.sys.Fs.exists(path)?) { fail Failed { why: "$path is not there" } }
+    let kind = media_kind(path)
+    let pages = if kind == "pdf" { pages_of(path) } else { 1 }
+    let tty: std.os.Fd = std.os.from_raw(0i32)
+    defer { let _ = std.os.into_raw(move tty) }
+    let before = std.sys.Tty.raw_mode(tty)?
+    std.sys.Stdio.write_out("\u{1b}[?1049h\u{1b}[?25l")?
+    let page: u64 = 1
+    let drawn = false
+    loop {
+        if !drawn {
+            let rows: u64 = 24
+            let cols: u64 = 80
+            let got = try std.sys.Tty.winsize(tty)
+            if got is .Ok(s) && s.rows > 0 && s.cols > 0 { rows = s.rows.to_u64(); cols = s.cols.to_u64() }
+            std.sys.Stdio.write_out(screen_of(path, kind, page, pages, cols, rows))?
+            drawn = true
+        }
+        if !typed(500) { continue }
+        let into = std.bytes.Bytes.new()
+        if std.sys.read_fd_within(0i32, "the terminal", mut into, 0, true)? == 0 { break }
+        let got = std.text.from_utf8_lossy(into.view_of())
+        if got == "q" || got == "\u{1b}" || got == "\u{3}" { break }
+        if (got == "\u{1b}[C" || got == "n") && page < pages { page += 1; drawn = false }
+        if (got == "\u{1b}[D" || got == "p") && page > 1 { page -= 1; drawn = false }
+        if got == " " && (kind == "audio" || kind == "video") {
+            let full = std.sys.Fs.resolve(path)?
+            drawn = false
+            if play_here(full, kind, tty, before)? { continue }
+            // LOOK_PLAYER and LOOK_OPENER name other programs for these.
+            let player: Vec<str> = if std.sys.Env.var("LOOK_PLAYER") is .Some(own) { [own.clone(), path.clone()] } else if has("afplay") && kind == "audio" { ["afplay", path.clone()] } else if has("open") { ["open", path.clone()] } else if has("ffplay") { ["ffplay", "-autoexit", "-loglevel", "quiet", path.clone()] } else { ["xdg-open", path.clone()] }
+            // Inside Blood Terminal it plays in a pane beside, which a web view does.
+            let inside = std.sys.Env.var("TERM_PROGRAM") == .Some("BloodTerminal") && std.sys.Env.var("LOOK_PLAYER") is .None
+            // The terminal is the program beside this one.
+            let beside = std.path.join(std.path.parent(std.os.args()[0u64]) ?? "", "bterm")
+            if inside && ran([std.sys.Env.var("HSM_BTERM") ?? beside, "ctl", "browser", "open", "file://$full", "--down"]) is .Some(_) { continue }
+            let _ = ran(player.view_of())
+        }
+        if got == "o" { let _ = ran([std.sys.Env.var("LOOK_OPENER") ?? if has("open") { "open" } else { "xdg-open" }, path.clone()]) }
+    }
+    std.sys.Stdio.write_out("\u{1b}_Ga=d,q=2\u{1b}\\\u{1b}[?25h\u{1b}[?1049l")?
+    std.sys.Tty.restore(tty, before)?
+    0u8
+}

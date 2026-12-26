@@ -21,13 +21,33 @@ priv enum Command {
         minutes: u64 = 30,
         @cli.Command(help: "What commands may reach: none, local (this computer) or all")
         network: str = "none",
-        @cli.Command(help: "claude, codex, omp or local")
+        @cli.Command(help: "claude, codex, omp, local or acp:NAME")
         engine: str = "claude",
         model: str = "",
         @cli.Command(help: "For local: an OpenAI-style server. $$AGENT_API_KEY is its key")
         url: str = "http://127.0.0.1:11434/v1",
         @cli.Command(help: "Run the check on Linux at E2B, with these `e2b run` options, such as '--send .'")
         e2b: str = "",
+        @cli.Command(help: "Another model that must agree with the change, such as codex or claude:opus")
+        second: str = "",
+        @cli.Command(help: "Let the model ask up to this many others at once, which only look. A quarter of the budget is theirs")
+        helpers: u64 = 0,
+        @cli.Command(help: "A file with the MCP servers to offer. They run without our limits")
+        mcp: str = "",
+        @cli.Command(help: "How much to think, in the engine's words, such as low or high")
+        think: str = "",
+        @cli.Command(help: "Take this folder along though Git ignores it, such as target. May be repeated")
+        with: Vec<str> = [],
+        @cli.Command(help: "Run this in the new checkout before all else, with the limits of the run")
+        prepare: str = "",
+        @cli.Command(help: "Run this before each check; what it changes, as a formatter does, is part of the change")
+        tidy: str = "",
+        @cli.Command(short: "e", help: "A TypeScript or JavaScript extension to load. May be repeated")
+        extension: Vec<str> = [],
+        @cli.Command(help: "A flag of an extension, as NAME or NAME=VALUE. May be repeated")
+        flag: Vec<str> = [],
+        @cli.Command(help: "Go on when an extension does not load, without what it guards")
+        allow_unloaded: bool = false,
     },
     /// Go on with a run that stopped, in the same checkout.
     Resume {
@@ -40,25 +60,918 @@ priv enum Command {
         model: str = "",
         @cli.Command(help: "For local: where its server is, if not as before")
         url: str = "",
+        @cli.Command(help: "What to do differently, or besides. For a pull request, `post` then sends the change after it")
+        say: str = "",
+        @cli.Command(help: "How much to think, in the engine's words, such as low or high")
+        think: str = "",
+        @cli.Command(help: "Go on when an extension does not load, without what it guards")
+        allow_unloaded: bool = false,
     },
-    /// Talk with a model that works in a folder, with the same confined tools.
-    Chat {
-        @cli.Command(positional: true, help: "The folder to work in. Its files are changed directly")
+    /// Look for bugs in a change, without changing anything. Exits with 1 if it finds serious ones.
+    Review {
+        @cli.Command(positional: true, help: "The folder with the change")
         dir: str = ".",
-        @cli.Command(help: "Go on with an earlier chat: its name, or `last` for the newest in this folder")
-        resume: str = "",
+        @cli.Command(help: "Compare with this Git revision, such as main, not with the last commit")
+        base: str = "HEAD",
+        budget: f64 = 2.0,
+        minutes: u64 = 15,
+        @cli.Command(help: "claude, codex, omp or local")
+        engine: str = "claude",
+        model: str = "",
+        @cli.Command(help: "For local: an OpenAI-style server. $$AGENT_API_KEY is its key")
+        url: str = "http://127.0.0.1:11434/v1",
+        json: bool = false,
+        @cli.Command(help: "How much to think, in the engine's words, such as low or high")
+        think: str = "",
+    },
+    /// Look for security vulnerabilities with read-only helpers. Exits with 1 if it finds any.
+    Scan {
+        @cli.Command(positional: true, help: "The repository")
+        dir: str = ".",
+        @cli.Command(help: "Only the change from this Git revision to --head")
+        base: str = "",
+        head: str = "HEAD",
+        @cli.Command(help: "Only what is not committed")
+        working: bool = false,
+        @cli.Command(help: "Only these paths. May be repeated")
+        include: Vec<str> = [],
+        exclude: Vec<str> = [],
+        @cli.Command(help: "A file in the repository that says what matters. May be repeated")
+        knowledge: Vec<str> = [],
+        @cli.Command(help: "A folder outside the repository for the results too")
+        out: str = "",
+        @cli.Command(help: "Move what is in --out aside first")
+        archive: bool = false,
+        json: bool = false,
+        budget: f64 = 2.0,
+        minutes: u64 = 30,
+        @cli.Command(help: "claude, codex, omp or local")
+        engine: str = "claude",
+        model: str = "",
+        @cli.Command(help: "For local: an OpenAI-style server. $$AGENT_API_KEY is its key")
+        url: str = "http://127.0.0.1:11434/v1",
+        @cli.Command(help: "A stored account of the model's server")
+        account: str = "",
+        @cli.Command(help: "For our own use: go on with a started scan")
+        run: str = "",
+        owner: i64 = 0,
+    },
+    /// Show the fault of a GitHub issue with a test, mend it, and prepare a pull request.
+    Issue {
+        @cli.Command(positional: true, help: "Its number, or its address")
+        issue: str = "",
+        @cli.Command(help: "Your clone of the repository")
+        dir: str = ".",
+        @cli.Command(help: "Start from this Git revision, not from the newest default branch")
+        rev: str = "",
+        @cli.Command(help: "A command that must pass too, besides the new test")
+        check: str = "",
+        @cli.Command(help: "Stop at this many dollars. Only Claude and omp say what it costs")
+        budget: f64 = 2.0,
+        minutes: u64 = 30,
         @cli.Command(help: "What commands may reach: none, local (this computer) or all")
         network: str = "none",
-        @cli.Command(help: "local (any OpenAI-style server), claude, codex or omp")
-        engine: str = "local",
-        @cli.Command(help: "Default for local: deepseek-flash")
+        @cli.Command(help: "claude if none is given, or codex, omp or local")
+        engine: str = "",
         model: str = "",
-        @cli.Command(help: "How much to think, in the engine's own words, such as low or high")
-        think: str = "",
-        @cli.Command(help: "For local: the server. $$AGENT_API_KEY is its key, or $$DEEPSEEK_API_KEY")
+        @cli.Command(help: "For local: an OpenAI-style server. $$AGENT_API_KEY is its key")
         url: str = "",
-        @cli.Command(help: "For claude and omp: stop the chat at this many dollars")
-        budget: f64 = 5.0,
+        @cli.Command(help: "Another model that must agree with the change, such as codex or claude:opus")
+        second: str = "",
+        @cli.Command(help: "It asks for something new: build that")
+        wish: bool = false,
+        @cli.Command(help: "How much to think, in the engine's words, such as low or high")
+        think: str = "",
+        @cli.Command(help: "Take this folder along though Git ignores it, such as target. May be repeated")
+        with: Vec<str> = [],
+        @cli.Command(help: "Run this in the new checkout before all else, with the limits of the run")
+        prepare: str = "",
+        @cli.Command(help: "Run this before each check; what it changes, as a formatter does, is part of the change")
+        tidy: str = "",
+        @cli.Command(help: "The branch for the pull request; agent/issue-N if none is given")
+        branch: str = "",
+        @cli.Command(help: "A file of headings, one a line, that the text of the pull request must have")
+        template: str = "",
+        @cli.Command(help: "Go on with a run for an issue that was cut off, by its name")
+        resume: str = "",
+    },
+    /// Read what a finished `issue` would post, and post it if you say yes.
+    Post {
+        @cli.Command(positional: true, help: "The run's name, as in `checkout ls`")
+        name: str,
+    },
+    /// The key of a provider, as it would be sent.
+    Token {
+        @cli.Command(positional: true)
+        provider: str,
+        @cli.Command(short: "a", help: "Which of several, from 1")
+        account: u64 = 0,
+        @cli.Command(short: "l", help: "Say which there are, not what they are")
+        list: bool = false,
+        @cli.Command(help: "As omp takes it: our keys are printed as they are kept anyway")
+        raw: bool = false,
+        @cli.Command(help: "Renew a sign-in first, though it has not run out")
+        force_refresh: bool = false,
+    },
+    /// Print what a new chat in a folder sends first.
+    RenderSystem {
+        dir: str = ".",
+        @cli.Command(help: "Only this tool. May be repeated")
+        tool: Vec<str> = [],
+        @cli.Command(help: "Every tool offered, with what it takes")
+        tool_prompts: bool = false,
+    },
+    /// Carry the stored keys to another computer: export FILE, or import FILE.
+    Auth {
+        @cli.Command(positional: true)
+        what: str,
+        @cli.Command(positional: true)
+        file: str = "",
+        @cli.Command(help: "For export: put the keys on the screen")
+        show: bool = false,
+    },
+    /// Search the web as the model would.
+    Search {
+        @cli.Command(positional: true)
+        query: str,
+        @cli.Command(help: "Ask only this provider")
+        provider: str = "",
+        @cli.Command(short: "n", help: "How many results")
+        limit: u64 = 8,
+        dir: str = ".",
+        @cli.Command(help: "Names and addresses only")
+        compact: bool = false,
+        @cli.Command(help: "Only what is from the last day, week, month or year")
+        recency: str = "",
+    },
+    /// Ask one question about a folder. The model reads and searches, and changes nothing.
+    Ask {
+        @cli.Command(positional: true)
+        question: str,
+        dir: str = ".",
+        budget: f64 = 0.5,
+        minutes: u64 = 10,
+        @cli.Command(help: "claude, codex, omp or local")
+        engine: str = "claude",
+        model: str = "",
+        @cli.Command(help: "For local: an OpenAI-style server. $$AGENT_API_KEY is its key")
+        url: str = "http://127.0.0.1:11434/v1",
+        json: bool = false,
+        @cli.Command(help: "Answer with JSON that fits this JSON Schema: the text, or a file")
+        schema: str = "",
+        @cli.Command(help: "With --schema: strict (exit 4 if it does not fit) or permissive (take it and warn); unset exits 2")
+        schema_mode: str = "",
+        @cli.Command(help: "How much to think, in the engine's words, such as low or high")
+        think: str = "",
+        @cli.Command(help: "For acp: another's program reaches its service only with all")
+        network: str = "none",
+    },
+    /// Talk with a model that works in a folder, with the same confined tools.
+    /// What is not given here comes from `agent config`.
+    Chat(ChatOptions),
+    /// The MCP servers for every chat: list, add, remove, on, off, test, login.
+    Mcp {
+        @cli.Command(positional: true)
+        what: str = "list",
+        @cli.Command(positional: true)
+        name: str = "",
+        @cli.Command(positional: true, help: "For add: a URL and headers, or -- and a command")
+        words: Vec<str> = [],
+    },
+    /// Folders with skills, commands, tools, hooks and MCP servers: list, add, remove, on, off.
+    Pack {
+        @cli.Command(positional: true)
+        what: str = "list",
+        @cli.Command(positional: true, help: "For add: PLUGIN@MARKETPLACE, a folder, or the address of a Git repository; for market: list, add, update, remove")
+        from: str = "",
+        @cli.Command(positional: true, help: "For market: which one; for find: more words")
+        more: Vec<str> = [],
+        @cli.Command(help: "For add: put it in the place of one that is there")
+        force: bool = false,
+        @cli.Command(help: "For features: which to turn on, with commas")
+        enable: str = "",
+        @cli.Command(help: "For features: which to turn off")
+        disable: str = "",
+        @cli.Command(help: "For doctor: mend what can be")
+        fix: bool = false,
+        @cli.Command(help: "user (every project) or project (only this one)")
+        scope: str = "",
+        @cli.Command(help: "Only say what would be done")
+        dry_run: bool = false,
+        @cli.Command(help: "The project")
+        dir: str = ".",
+        @cli.Command(help: "For list: as JSON")
+        json: bool = false,
+        @cli.Command(short: "l", help: "The same as --scope project")
+        local: bool = false,
+    },
+    /// Your chats: list, show, watch, say, export, pack, unpack, anonymize, share, import, move, delete, clean, record, play.
+    Sessions {
+        @cli.Command(positional: true)
+        what: str = "list",
+        @cli.Command(positional: true, help: "A chat: its name, `last`, or words of its title. For import: claude, codex or agy")
+        name: str = "",
+        @cli.Command(help: "For clean: older than this")
+        days: u64 = 90,
+        @cli.Command(help: "Really delete")
+        yes: bool = false,
+        @cli.Command(positional: true, trailing_var_arg: true, help: "A file, a folder, or what to say")
+        words: Vec<str>,
+    },
+    /// Skills: list, add, remove; and from a registry: install, update, uninstall,
+    /// search, info, publish, version, tag, yank, deprecate.
+    Skill {
+        @cli.Command(positional: true)
+        what: str = "list",
+        @cli.Command(positional: true, help: "Names, folders or addresses")
+        words: Vec<str>,
+        @cli.Command(short: "g", help: "The person's own skills, not this project's")
+        global: bool = false,
+        @cli.Command(short: "y", help: "Take skills that ship scripts")
+        yes: bool = false,
+        json: bool = false,
+        @cli.Command(help: "name or updated")
+        sort: str = "",
+        @cli.Command(help: "Who publishes; your user name if not said")
+        scope: str = "",
+        tag: str = "",
+        dry_run: bool = false,
+        allow_secrets: bool = false,
+        @cli.Command(help: "A folder or Git address; else skills.registry_url")
+        registry: str = "",
+        undo: bool = false,
+    },
+    /// Other machines the model may run commands on, with your ssh: list, add, remove, test.
+    Ssh {
+        @cli.Command(positional: true)
+        what: str = "list",
+        @cli.Command(positional: true)
+        host: str = "",
+    },
+    /// Ask something again and again, also when no chat is open: list, add, remove, run.
+    Schedule {
+        @cli.Command(positional: true)
+        what: str = "list",
+        @cli.Command(positional: true)
+        name: str = "",
+        say: str = "",
+        dir: str = ".",
+        @cli.Command(help: "Minutes from one to the next")
+        every: u64 = 0,
+        @cli.Command(help: "Once a day at this time, such as 07:30")
+        at: str = "",
+    },
+    /// Show what is installed, what is missing and which keys there are;
+    /// `setup python` or `setup speech` sees to what that one needs.
+    Setup,
+    /// Build the newest source in place of this program.
+    Update {
+        @cli.Command(positional: true, help: "The folder with the source, if it is not beside this program")
+        from: str = "",
+        @cli.Command(short: "c", help: "Only say what there is")
+        check: bool = false,
+        @cli.Command(help: "Follow releases only, from now on")
+        stable: bool = false,
+        @cli.Command(help: "Follow the newest, releases to try out too, from now on")
+        canary: bool = false,
+        @cli.Command(short: "l", help: "Update the packs that were added, not the program")
+        plugins: bool = false,
+    },
+    /// omp's `--alias`: adds `alias NAME` for a profile to the shell's start file.
+    Shortcut {
+        name: str,
+        profile: str = "",
+    },
+    /// Print what a shell needs to complete our commands: bash, zsh or fish.
+    Completions {
+        @cli.Command(positional: true)
+        shell: str,
+    },
+    /// Print the instructions a chat in a folder would start with.
+    Rules {
+        @cli.Command(positional: true)
+        dir: str = ".",
+    },
+    /// Show where the time of a chat or run went.
+    Debug {
+        @cli.Command(positional: true, help: "Its name; the newest chat of this folder if none is given")
+        name: str = "",
+    },
+    /// Use one tool as the model would, such as: agent try code_grep '{"pattern": "main"}'.
+    Try {
+        @cli.Command(positional: true)
+        tool: str,
+        @cli.Command(positional: true)
+        input: str = "{}",
+        dir: str = ".",
+        @cli.Command(help: "Let it change files")
+        change: bool = false,
+    },
+    /// A shell in a folder with the limits that commands of the model have.
+    Shell {
+        @cli.Command(positional: true)
+        dir: str = ".",
+        @cli.Command(help: "What it may reach: none, local (this computer) or all")
+        network: str = "none",
+        looking: bool = false,
+        @cli.Command(help: "Do not read your shell's start files")
+        no_snapshot: bool = false,
+        @cli.Command(help: "Run only this")
+        run: str = "",
+        @cli.Command(short: "C", help: "The folder, as omp names it")
+        cwd: str = "",
+    },
+    /// The kinds of helper a chat may call in; `unpack` writes ours to change them.
+    Kinds {
+        @cli.Command(positional: true)
+        what: str = "list",
+    },
+    /// One MCP server for several chats. For our own use.
+    McpShare {
+        @cli.Command(positional: true)
+        key: str,
+        keep: bool = false,
+    },
+    /// Keeps a chat's browser while it runs. For our own use.
+    BrowserKeep {
+        chrome: str,
+        folder: str,
+        owner: i64,
+        near: bool = false,
+        far: bool = false,
+        args: Vec<str> = [],
+    },
+    /// What each way of completing words would go on with
+    Predict {
+        @cli.Command(positional: true, help: "The text so far; without it you type and see all of them")
+        text: str = "",
+        dir: str = ".",
+    },
+    /// Small models that run here: list or download NAME (or all)
+    TinyModels {
+        @cli.Command(positional: true, help: "list or download")
+        what: str = "list",
+        @cli.Command(positional: true, help: "Which, or all")
+        model: str = "",
+        json: bool = false,
+    },
+    /// Reads TEXT aloud
+    Say {
+        @cli.Command(positional: true, help: "What to read")
+        text: str = "",
+        @cli.Command(short: "f", help: "Read this file instead")
+        file: str = "",
+        @cli.Command(help: "Which voice")
+        voice: str = "",
+        @cli.Command(help: "How fast, 1 is usual")
+        speed: f64 = 0.0,
+        @cli.Command(short: "o", help: "Write a WAV file instead of playing it")
+        out: str = "",
+    },
+    /// Signs in through the vendor's own program: claude, codex, omp, vertex, bedrock
+    Login {
+        @cli.Command(positional: true, help: "Where; without it, who is signed in")
+        name: str = "",
+    },
+    /// Signs out again
+    Logout {
+        @cli.Command(positional: true, help: "Of what")
+        name: str = "",
+    },
+    /// What there is here for speech; `get NAME` fetches a model that listens
+    Voice {
+        @cli.Command(positional: true, help: "check or get")
+        what: str = "check",
+        @cli.Command(positional: true, help: "Which model")
+        name: str = "",
+    },
+    /// Your own Chrome through an extension: `install` writes it, `serve` runs
+    /// the server it connects to (the browser tool starts that itself), `sync`
+    /// writes the installed extension again, `chill`
+    /// restarts the browser without its debugging warning.
+    BrowserRelay {
+        @cli.Command(positional: true)
+        what: str,
+        dir: str = "",
+        port: i64 = 18767,
+    },
+    /// Does the work on the memory beside a chat, which starts it.
+    MemoryWork {
+        @cli.Command(positional: true)
+        what: str,
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(positional: true)
+        more: str = "",
+    },
+    /// Works for a chat or run, which starts it.
+    Hand {
+        @cli.Command(positional: true)
+        folder: str,
+    },
+    /// The models of every provider there is a key for, or that runs on this Mac.
+    Models {
+        @cli.Command(positional: true, help: "ls, find, refresh, a provider, or part of a name")
+        first: str = "",
+        @cli.Command(positional: true, help: "Only names with this in them")
+        pattern: str = "",
+        json: bool = false,
+    },
+    /// Keys in the login keychain: list, add, remove.
+    Key {
+        @cli.Command(positional: true)
+        what: str = "list",
+        @cli.Command(positional: true, help: "The provider, such as anthropic")
+        name: str = "",
+        @cli.Command(positional: true, help: "A name for one more key, used when the first is used up")
+        account: str = "",
+    },
+    /// Saved secrets, which a model sees only as placeholders: list, add, set, rm, delete, rename.
+    Secrets {
+        @cli.Command(positional: true)
+        action: str = "list",
+        @cli.Command(positional: true, help: "Say @s:NAME in a chat to use one")
+        name: str = "",
+        @cli.Command(positional: true, help: "For rename")
+        newname: str = "",
+        @cli.Command(help: "Read the value from what is piped in")
+        stdin: bool = false,
+    },
+    /// Lets other programs use our models without a key: serve, stdio, token, status, check.
+    Gateway {
+        @cli.Command(positional: true)
+        what: str = "serve",
+        @cli.Command(short: "b", help: "Where it listens")
+        bind: str = "127.0.0.1:4000",
+        @cli.Command(help: "A file of more tokens, each for some models and accounts")
+        clients: str = "",
+        @cli.Command(help: "Every program on this computer may ask, without a token")
+        no_auth: bool = false,
+        @cli.Command(help: "A proxy before it says who asks")
+        trust_proxy_headers: bool = false,
+        @cli.Command(help: "Make a new token")
+        regenerate: bool = false,
+        json: bool = false,
+        @cli.Command(help: "For check: also ask each key for a completion, which costs a little")
+        strict: bool = false,
+    },
+    /// Take part in a chat somebody shares, by its link.
+    Join {
+        @cli.Command(positional: true)
+        link: str,
+        @cli.Command(help: "What the others call you")
+        name: str = "",
+    },
+    /// The chats this computer shares: list, or link ID for the link of one.
+    Collab {
+        @cli.Command(positional: true)
+        what: str = "list",
+        @cli.Command(positional: true)
+        id: str = "",
+        @cli.Command(help: "The link that only looks")
+        view: bool = false,
+        @cli.Command(short: "j")
+        json: bool = false,
+    },
+    /// Show the chats you start in this folder to anybody with the link, who can only look and talk.
+    Stream {
+        title: str = "",
+        @cli.Command(help: "The relay; one of your own if left out")
+        server: str = "",
+        @cli.Command(help: "Where a relay of your own listens; 127.0.0.1:0 if left out")
+        bind: str = "",
+        dir: str = ".",
+        @cli.Command(help: "Line by line; ours is so already")
+        no_tui: bool = false,
+    },
+    /// Where shared chats and their guests meet. It cannot read what it passes on.
+    Relay {
+        @cli.Command(help: "Where it listens")
+        bind: str = "127.0.0.1:7466",
+        trust_proxy_headers: bool = false,
+        @cli.Command(help: "It ends with this program")
+        owner: i64 = 0,
+        @cli.Command(help: "Anyone who reaches it may put a recording on it, without the token")
+        open_clips: bool = false,
+        @cli.Command(help: "Print the token that putting a recording needs")
+        token: bool = false,
+    },
+    /// The program behind a shared chat; `/collab` starts it.
+    Room {
+        desk: str,
+        root: str,
+        id: str,
+        title: str = "",
+        relay: str = "",
+        web: str = "",
+        bind: str = "",
+        look: bool = false,
+    },
+    /// Keeps keys and sign-ins for other computers: serve, token, login, logout, list, import, migrate, status.
+    Broker {
+        @cli.Command(positional: true)
+        what: str = "status",
+        @cli.Command(positional: true, help: "A provider, the address of an MCP server, or a file to import")
+        name: str = "",
+        @cli.Command(positional: true, help: "Which key, if there are several")
+        account: str = "",
+        @cli.Command(short: "b", help: "Where it listens; 127.0.0.1:8765 if left out")
+        bind: str = "",
+        trust_proxy_headers: bool = false,
+        regenerate: bool = false,
+        @cli.Command(help: "Sign in on this other computer, over ssh")
+        via: str = "",
+        dry_run: bool = false,
+        @cli.Command(help: "Move what is kept here to the broker")
+        from_local: bool = false,
+        include_oauth: bool = false,
+        include_env: bool = false,
+        include_disabled: bool = false,
+        provider: str = "",
+        json: bool = false,
+    },
+    /// What is left of a balance, where the server tells it.
+    Usage {
+        @cli.Command(positional: true, help: "A provider, or invalidate, clients, accounts")
+        first: str = "",
+        @cli.Command(positional: true, help: "The provider an action is about")
+        target: str = "",
+        @cli.Command(short: "p")
+        provider: str = "",
+        @cli.Command(short: "r", help: "Shorten account names, for a picture to share")
+        redact: bool = false,
+        @cli.Command(help: "What was recorded before, not what is now")
+        history: bool = false,
+        @cli.Command(short: "d", help: "How far back --history and clients look; 7 if not said")
+        days: u64 = 0,
+        @cli.Command(short: "j")
+        json: bool = false,
+    },
+    /// What the servers were asked for, by model and by day.
+    Stats {
+        days: u64 = 30,
+        json: bool = false,
+        @cli.Arg(help: "Show it as a page with charts, on --bind")
+        serve: bool = false,
+        bind: str = "127.0.0.1:3847",
+        @cli.Command(short: "p", help: "Serve the page on this port")
+        port: u64 = 0,
+        @cli.Command(help: "The address to serve on, with --port")
+        host: str = "127.0.0.1",
+        @cli.Command(short: "s", help: "Print the summary")
+        summary: bool = false,
+    },
+    /// How fast models answer: the first word, the pace, the cache, the cost.
+    Bench {
+        @cli.Command(positional: true, help: "Such as anthropic/claude-haiku-5-5 or ollama/qwen3")
+        models: Vec<str>,
+        prompt: str = "",
+        @cli.Arg(help: "How often; if not said 10 for chat, 5 for prefill and generation, 3 of each for mix")
+        times: u64 = 0,
+        @cli.Arg(help: "chat, prefill (a long new text to read), generation (a long answer) or mix")
+        profile: str = "chat",
+        @cli.Arg(help: "How many requests at once")
+        par: u64 = 4,
+        @cli.Arg(help: "Alone, --par at once, and reading")
+        detailed: bool = false,
+        @cli.Arg(help: "Ask twice with the same long beginning")
+        cache: bool = false,
+        @cli.Arg(help: "How long the text of prefill and cache is, in bytes")
+        bytes: u64 = 32768,
+        @cli.Arg(help: "A file to take as the beginning for --cache")
+        prefix: str = "",
+        max_tokens: u64 = 0,
+        service_tier: str = "",
+        @cli.Arg(help: "Which of several keys, from 1, as `token PROVIDER --list` shows them")
+        account: u64 = 0,
+        @cli.Arg(help: "How many cold and warm pairs for --cache")
+        cache_pairs: u64 = 0,
+        @cli.Arg(help: "How many of those pairs at once")
+        cache_concurrency: u64 = 1,
+        json: bool = false,
+        url: str = "http://127.0.0.1:11434/v1",
+    },
+    /// How long models follow: a row of letters to keep in mind, with more to do each turn.
+    IfBench {
+        @cli.Command(positional: true)
+        models: Vec<str>,
+        turns: u64 = 24,
+        @cli.Arg(help: "Letters in the row: even, 8 to 26")
+        length: u64 = 24,
+        @cli.Arg(help: "The longest cat's sound")
+        nya_max: u64 = 8,
+        seed: u64 = 1,
+        max_tokens: u64 = 0,
+        @cli.Arg(help: "How many models at once")
+        par: u64 = 4,
+        json: bool = false,
+        url: str = "http://127.0.0.1:11434/v1",
+    },
+    /// How long a list models can filter and sort in one go.
+    WmBench {
+        @cli.Command(positional: true)
+        models: Vec<str>,
+        start: u64 = 8,
+        max: u64 = 6000,
+        @cli.Arg(help: "Steps between the last list that went well and the first that did not")
+        refine: u64 = 2,
+        seed: u64 = 1,
+        max_tokens: u64 = 0,
+        @cli.Arg(help: "How many models at once")
+        par: u64 = 4,
+        json: bool = false,
+        url: str = "http://127.0.0.1:11434/v1",
+    },
+    /// How much models know by heart, and what that says of their size.
+    SizeBench {
+        @cli.Command(positional: true)
+        models: Vec<str>,
+        @cli.Arg(help: "Questions of each kind, facts and books: 6 to 96")
+        probes: u64 = 96,
+        @cli.Arg(help: "Models at once; 0 all")
+        par: u64 = 0,
+        json: bool = false,
+        url: str = "http://127.0.0.1:11434/v1",
+    },
+    /// Count the tokens of a file for a model. The model's server counts.
+    Count {
+        @cli.Command(positional: true)
+        file: str,
+        model: str,
+        url: str = "http://127.0.0.1:11434/v1",
+    },
+    /// Show the settings, one of them (`chat.model`), or change it.
+    Config {
+        @cli.Command(positional: true, help: "list, get, set, reset, path, or a setting")
+        key: str = "",
+        @cli.Command(positional: true)
+        value: str = "",
+        @cli.Command(positional: true)
+        more: str = "",
+        unset: bool = false,
+        json: bool = false,
+        @cli.Command(help: "For list: global or project")
+        scope: str = "",
+    },
+    /// Show a file or an address as the model would read it: PATH[:LINES].
+    Read {
+        @cli.Command(positional: true)
+        path: str,
+    },
+    /// Search files for a pattern.
+    Grep {
+        @cli.Command(positional: true)
+        pattern: str,
+        @cli.Command(positional: true, help: "A folder or a file")
+        path: str = "",
+        @cli.Command(short: "g", help: "Only files whose path matches")
+        glob: str = "",
+        @cli.Command(short: "l", help: "This many matches at most")
+        limit: u64 = 0,
+        @cli.Command(short: "C", help: "Lines around each match")
+        context: u64 = 0,
+        @cli.Command(short: "f", help: "Only the names of files")
+        files: bool = false,
+        @cli.Command(short: "c", help: "How many matches in each file")
+        count: bool = false,
+        @cli.Command(help: "Files that Git ignores too")
+        no_gitignore: bool = false,
+    },
+    /// The private copies we keep (list, clear), and add a Git worktree.
+    Worktree {
+        @cli.Command(positional: true, help: "list, clear or add")
+        what: str = "list",
+        @cli.Command(positional: true)
+        path: str = "",
+        @cli.Command(positional: true)
+        commit: str = "",
+        @cli.Command(short: "C", help: "The repository, for add")
+        cwd: str = "",
+        @cli.Command(short: "b")
+        branch: str = "",
+        @cli.Command(short: "B")
+        force_branch: str = "",
+        @cli.Command(short: "d")
+        detach: bool = false,
+        @cli.Command(short: "q")
+        quiet: bool = false,
+        @cli.Command(help: "For clear: copies with changes too")
+        all: bool = false,
+        @cli.Command(short: "n", help: "For clear: only say what would go")
+        dry_run: bool = false,
+        @cli.Command(short: "j")
+        json: bool = false,
+    },
+    /// Rewrite text files densely, saying what a draft would lose.
+    Compress {
+        @cli.Command(positional: true)
+        files: Vec<str>,
+        @cli.Command(short: "o", help: "Write here instead of printing (one file)")
+        out: str = "",
+        @cli.Command(short: "i", long: "in-place", help: "Replace each file with its approved text")
+        in_place: bool = false,
+        @cli.Command(short: "r", help: "Drafts per file before giving up")
+        rounds: u64 = 3,
+        @cli.Command(short: "n", help: "Files at once; they are done one after another")
+        agents: u64 = 1,
+        @cli.Command(short: "m")
+        model: str = "",
+        url: str = "http://127.0.0.1:11434/v1",
+    },
+    /// The rules watched for while the model writes: list, test SNIPPET, scan FOLDER.
+    Ttsr {
+        @cli.Command(positional: true)
+        what: str = "list",
+        @cli.Command(positional: true, help: "Text to test, or the folder to scan")
+        snippet: str = "",
+        @cli.Command(help: "For test: a file with the text, or - for stdin")
+        file: str = "",
+        @cli.Command(short: "r", help: "Only the rule of this file")
+        rule: str = "",
+        json: bool = false,
+        @cli.Command(short: "v", help: "Say each rule, hit or not")
+        verbose: bool = false,
+        max_bytes: u64 = 1048576,
+    },
+    /// Find code that does what you describe, judged by a model (also `find`).
+    Seek {
+        @cli.Command(positional: true)
+        query: str,
+        @cli.Command(positional: true)
+        path: str = "",
+        @cli.Command(short: "k")
+        keyword: Vec<str> = [],
+        json: bool = false,
+        model: str = "",
+        url: str = "http://127.0.0.1:11434/v1",
+    },
+    /// Upload a recording to a server you set, after you have seen it.
+    Clip {
+        @cli.Command(positional: true, help: "Default: the newest `sessions record`")
+        file: str = "",
+        @cli.Command(short: "t")
+        title: str = "",
+        @cli.Command(short: "d")
+        description: str = "",
+        @cli.Command(help: "Else stream.serverUrl, else stream.relay")
+        server: str = "",
+        @cli.Command(help: "That server's token; else AGENT_RELAY_TOKEN")
+        token: str = "",
+    },
+    /// How chats would be spread over a provider's keys; changes nothing.
+    DryBalance {
+        @cli.Command(positional: true)
+        of: str = "",
+        @cli.Command(short: "m")
+        model: str = "",
+        count: u64 = 100,
+        json: bool = false,
+        url: str = "http://127.0.0.1:11434/v1",
+    },
+    /// The model commits what has changed; the changelog line and the push are
+    /// done by the program.
+    Commit {
+        @cli.Command(help: "Push the branch afterwards, never by force")
+        push: bool = false,
+        dry_run: bool = false,
+        no_changelog: bool = false,
+        @cli.Command(short: "c", help: "About these changes")
+        context: str = "",
+        @cli.Command(short: "m")
+        model: str = "",
+    },
+    /// Run the checkers of this project and have a model fix what they report.
+    Cleanse {
+        @cli.Command(positional: true, help: "What to find and fix, such as \"type errors\"")
+        request: str = "",
+        @cli.Command(short: "n", help: "Helpers at most, each with files of its own")
+        agents: u64 = 0,
+        @cli.Command(short: "m")
+        model: str = "",
+        @cli.Command(short: "t", help: "Also run the tests")
+        tests: bool = false,
+        @cli.Command(short: "a", help: "Run all that are found, without asking")
+        all: bool = false,
+    },
+    /// Reports of tools that misbehaved: list, clean, push.
+    Grievances {
+        @cli.Command(positional: true)
+        what: str = "list",
+        @cli.Command(short: "n", help: "How many, the newest first")
+        limit: u64 = 20,
+        @cli.Command(short: "t", help: "Only those about this tool")
+        tool: str = "",
+        @cli.Command(short: "j", help: "As JSON")
+        json: bool = false,
+        id: u64 = 0,
+        all: bool = false,
+    },
+    /// The pictures published for models: status, doctor, probe, purge.
+    Images {
+        @cli.Command(positional: true)
+        what: str = "status",
+        json: bool = false,
+        apply: bool = false,
+        all: bool = false,
+        dir: str = "",
+        timeout: u64 = 10,
+        @cli.Command(help: "For serve: where it listens")
+        bind: str = "127.0.0.1:7467",
+        @cli.Command(help: "For serve: hours a picture is served; 0 for ever")
+        ttl: str = "24",
+    },
+    /// The kinds of helper (`list`), and their files written out to change (`unpack`).
+    Agents {
+        @cli.Command(positional: true, help: "unpack")
+        what: str = "",
+        @cli.Command(short: "f", help: "Replace files that are there")
+        force: bool = false,
+        json: bool = false,
+        dir: str = "",
+        user: bool = false,
+        project: bool = false,
+    },
+    /// Run the system's bash, sh or zsh with these arguments.
+    Shim {
+        @cli.Command(positional: true)
+        program: str,
+        @cli.Command(positional: true)
+        args: Vec<str>,
+    },
+    /// Tidy what chats leave behind; only says what it would do without --apply. No chat is deleted.
+    /// The default ages and counts are our own.
+    Gc {
+        apply: bool = false,
+        json: bool = false,
+        @cli.Command(help: "The state folder to tidy")
+        agent_dir: str = "",
+        blobs: bool = false,
+        @cli.Command(help: "Move cold chats to archive/; naming one brings it back")
+        archive: bool = false,
+        wal: bool = false,
+        stale: bool = false,
+        compress: bool = false,
+        strip: bool = false,
+        cold_archive_after_days: f64 = -1.0,
+        retain_newest_global: f64 = -1.0,
+        retain_newest_per_cwd: f64 = -1.0,
+        stale_retain_newest: f64 = -1.0,
+        stale_retain_days: f64 = -1.0,
+        compress_after_days: f64 = -1.0,
+        strip_after_days: f64 = -1.0,
+    },
+    /// Move a folder, and the chats that belong to it.
+    Mv {
+        @cli.Command(positional: true)
+        source: str,
+        @cli.Command(positional: true)
+        destination: str,
+        @cli.Command(help: "The folder was moved already")
+        virtual: bool = false,
+    },
+    /// Watch over one command that goes on by itself. For our own use.
+    Job {
+        @cli.Command(positional: true)
+        command: str,
+        root: str,
+        scratch: str,
+        log: str,
+        network: str,
+        owner: i64,
+        name: str,
+        looking: bool = false,
+        terminal: bool = false,
+        notify: str = "",
+        also: Vec<str> = [],
+    },
+    /// What the agent left running: list, info, logs, stop, kill, restart, send, mode.
+    Ps {
+        @cli.Command(positional: true)
+        action: str = "list",
+        @cli.Command(positional: true, help: "Its name or ID")
+        name: str = "",
+        @cli.Command(positional: true, help: "send: text for it to read; mode: persist, session or detached")
+        value: str = "",
+        @cli.Command(short: "a", help: "Those of all projects")
+        all: bool = false,
+        @cli.Command(short: "j")
+        json: bool = false,
+        @cli.Command(help: "List once, instead of again and again")
+        plain: bool = false,
+        @cli.Command(help: "The project's folder")
+        dir: str = ".",
+        @cli.Command(short: "f", help: "logs: go on with what is new")
+        follow: bool = false,
+        @cli.Command(help: "logs: from the beginning")
+        head: bool = false,
+        @cli.Command(short: "n", help: "logs: how many, at most 1000")
+        lines: u64 = 50,
+        @cli.Command(help: "logs: only lines that fit this pattern")
+        grep: str = "",
+        @cli.Command(help: "stop: seconds until it is killed")
+        timeout: u64 = 5,
+        @cli.Command(help: "send: SIGINT, SIGTERM, SIGHUP, SIGQUIT or SIGKILL")
+        signal: str = "",
     },
     /// Offer the tools, confined to a folder, over stdio (Model Context Protocol).
     Tools {
@@ -69,6 +982,27 @@ priv enum Command {
         network: str = "none",
         @cli.Command(help: "Allow no changes in the folder")
         looking: bool = false,
+        @cli.Command(help: "A file with MCP servers to offer as well")
+        mcp: str = "",
+        @cli.Command(help: "Offer this many helpers at once, on this engine, model and server")
+        helpers: u64 = 0,
+        engine: str = "claude",
+        model: str = "",
+        url: str = "",
+        @cli.Command(help: "Dollars for all helpers together")
+        share: f64 = 0.0,
+        @cli.Command(help: "Somebody answers questions left beside the log")
+        answering: bool = false,
+        @cli.Command(help: "Allow searching and reading the web")
+        web: bool = false,
+        @cli.Command(help: "Format each file after a change to it")
+        tidy: bool = false,
+        @cli.Command(help: "Only these tools, as read,glob, or all but some, as -bash,-write")
+        tools: str = "",
+        @cli.Command(help: "Jobs end when this program does")
+        owner: i64 = 0,
+        @cli.Command(help: "Another folder that may be changed")
+        also: Vec<str> = [],
     },
 }
 
@@ -77,34 +1011,225 @@ priv fn network_of(word: str) -> Network fails { Failed } {
 }
 
 priv fn engine_of(word: str) -> Engine fails { Failed } {
+    if word.starts_with("acp:") { return .Acp }
     match word { "claude" => .Claude, "codex" => .Codex, "omp" => .Omp, "local" => .Local, _ => fail Failed { why: "--engine is claude, codex, omp or local" } }
 }
 
-priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed, std.sys.IoError } {
+priv fn few(n: u64) -> u64 fails { Failed } {
+    if n > 8 { fail Failed { why: "--helpers is at most 8" } }
+    n
+}
+
+priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
     match c.command {
-        .Run { task, check, dir, rev, budget, minutes, network, engine, model, url, e2b } => {
+        .Run { task, check, dir, rev, budget, minutes, network, engine, model, url, e2b, second, helpers, mcp, think, with, prepare, tidy, extension, flag, allow_unloaded } => {
             if std.text.trim(task).is_empty() || std.text.trim(check).is_empty() { fail Failed { why: "give a task, and a --check that says when it is done" } }
-            run_job(Job { task: task.clone(), check: check.clone(), dir: dir.clone(), rev: rev.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), e2b: e2b.clone(), me: me.clone() })?
+            run_job(Job { task: task.clone(), check: check.clone(), dir: dir.clone(), rev: rev.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), url: outer_or(engine, url), e2b: e2b.clone(), second: second.clone(), helpers: few(helpers)?, servers: mcp.clone(), think: think.clone(), with: with.clone(), prepare: prepare.clone(), tidy: tidy.clone(), extensions: extension.clone(), flags: flag.clone(), allow_unloaded, me: me.clone() })?
         },
-        .Resume { name, budget, minutes, engine, model, url } => {
+        .Resume { name, budget, minutes, engine, model, url, say, think, allow_unloaded } => {
             let other: Option<Engine> = if engine.is_empty() { .None } else { .Some(engine_of(engine)?) }
-            resume_job(name, other, model, url, Limits { budget, minutes }, me)?
+            resume_job(name, other, model, outer_or(engine, url), Limits { budget, minutes }, me, say, think, allow_unloaded)?
         },
-        .Chat { dir, resume, network, engine, model, think, url, budget } => {
-            let w = Wish { dir: dir.clone(), resume: resume.clone(), network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), think: think.clone(), url: url.clone(), budget, me: me.clone() }
-            chat_here(w)?
+        .Review { dir, base, budget, minutes, engine, model, url, json, think } => {
+            review(Review { dir: dir.clone(), base: base.clone(), limits: Limits { budget, minutes }, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), json, think: think_word(think)?, me: me.clone() })?
         },
-        .Tools { root, scratch, log, network, looking } => {
-            let s = Shop { root: std.sys.Fs.resolve(root)?, scratch: std.sys.Fs.resolve(scratch)?, network: network_of(network)?, log: log.clone(), looking }
-            s.serve()?
+        .Scan { dir, base, head, working, include, exclude, knowledge, out, archive, json, budget, minutes, engine, model, url, account, run: started, owner } => {
+            let kind = if !base.is_empty() { "ref_diff" } else if working { "working_tree" } else if !include.is_empty() { "scoped_path" } else { "repository" }
+            let plan = ScanPlan { root: dir.clone(), target_kind: kind.clone(), include_paths: include.clone(), exclude_paths: exclude.clone(), base_revision: base.clone(), head_revision: head.clone(), knowledge_base_paths: knowledge.clone(), output_root: out.clone(), engine: engine_of(engine)?, model: model.clone(), url: url.clone(), budget, minutes, account: account.clone() }
+            if started.is_empty() { scan_command(plan, started, json, archive, me)? } else { provide { Halt.Told(started.clone(), if owner > 0 { owner.to_i32() } else { Posix.pid() }) } { scan_command(plan, started, json, archive, me)? } }
+        },
+        .Issue { issue: which, dir, rev, check, budget, minutes, network, engine, model, url, second, wish, think, with, prepare, tidy, branch, template, resume } => {
+            if !resume.is_empty() { return issue_again(resume, Limits { budget, minutes }, if engine.is_empty() { .None } else { .Some(engine_of(engine)?) }, model, url, me)? }
+            issue(Case { issue: which.clone(), dir: dir.clone(), rev: rev.clone(), check: check.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(if engine.is_empty() { "claude" } else { engine.clone() })?, model: model.clone(), url: if url.is_empty() { "http://127.0.0.1:11434/v1" } else { url.clone() }, second: second.clone(), wish, think: think.clone(), with: with.clone(), prepare: prepare.clone(), tidy: tidy.clone(), branch: branch.clone(), template: template.clone(), me: me.clone() })?
+        },
+        .Post { name } => post(name)?,
+        .Token { provider, account, list, raw: _, force_refresh } => token_cli(provider, account, list, force_refresh)?,
+        .RenderSystem { dir, tool, tool_prompts } => render_system(dir, tool, tool_prompts)?,
+        .Auth { what, file, show } => auth_cli(what, file, show)?,
+        .Search { query, provider, limit, dir, compact, recency } => search_cli(query, limit, provider, dir, compact, recency)?,
+        .Ask { question, dir, budget, minutes, engine, model, url, json, schema, think, schema_mode, network } => {
+            ask(question, dir, engine_of(engine)?, model, outer_or(engine, url), Limits { budget, minutes }, json, me, schema, think, schema_mode, network)?
+        },
+        .Chat(ChatOptions { dir, say, resume, restore, fork: from, network, engine, model, think, url, budget, warn, minutes, worktree, helpers, mcp, approve, add, web, tools, advisor, planner, system, profile, fleeting, json, acp, extension, flag, hook, trusted_extension, no_extensions, motion, spinner_interval, max_fps, prepaint, hide_thinking }) => {
+            // An exact list: what it names, and nothing that is found by itself.
+            let exact = !trusted_extension.is_empty()
+            if exact && (!extension.is_empty() || !hook.is_empty()) { fail Failed { why: "--trusted-extension cannot go with -e or --hook" } }
+            for p in trusted_extension { if !p.starts_with("/") || !(std.sys.Fs.exists(p) ?? false) || (try std.sys.Fs.list(p)) is .Ok(_) { fail Failed { why: "--trusted-extension takes the full path of a file: $p" } } }
+            let notes: Vec<(str, str)> = [("no_extensions", if no_extensions || exact { "on" } else { "" }), ("hide_thinking", if hide_thinking { "on" } else { "" }), ("motion", motion.clone()), ("spinner_ms", spinner_interval.clone()), ("max_fps", max_fps.clone()), ("prepaint", if prepaint == "force" { "on" } else { prepaint.clone() })]
+            let loaded: Vec<str> = [e.clone() for e in extension]
+            for p in hook { loaded.push(p.clone()) }
+            for p in trusted_extension { loaded.push(p.clone()) }
+            if !worktree.is_empty() && !(resume.is_empty() && from.is_empty() && !restore) { fail Failed { why: "--worktree starts a new chat" } }
+            let fresh = resume.is_empty() && from.is_empty() && !restore && say.is_empty() && !acp && !json
+            let dir = if !worktree.is_empty() { own_copy(dir, worktree, "", [])? } else if fresh { wt_on_start(dir)? } else { dir.clone() }
+            let set = settings(std.sys.Fs.resolve(dir)?, profile)?
+            let instead = if !system.is_empty() && (std.sys.Fs.exists(system) ?? false) { std.sys.Fs.read_text(system) ?? "" } else { system.clone() }
+            let open = web || (match set.value("chat", "web") { .Some(x) => x.as_bool() ?? false, .None => false })
+            let w = Wish {
+                dir: dir.clone(), restore, resume: if restore { cut_off(std.sys.Fs.resolve(dir)?)? } else if from.is_empty() { if resume.is_empty() && say.is_empty() && !fleeting && set.on_or("autoResume", "autoResume", false) && !earlier(std.sys.Fs.resolve(dir)?).is_empty() { "last" } else { resume.clone() } } else { fork(meant(std.sys.Fs.resolve(dir)?, from)?)? }, network: network_of(set.word(network, "chat", "network", "none"))?, engine: engine_of(set.word(engine, "chat", "engine", "local"))?,
+                model: set.word(model, "chat", "model", ""), think: set.word(think, "chat", "think", ""), url: outer_or(set.word(engine, "chat", "engine", ""), set.word(url, "chat", "url", "")), budget: set.number(budget, "chat", "budget", set.number(-1.0, "session", "maxCost", 5.0)), warn: set.number(warn, "chat", "warn", set.number(-1.0, "session", "warnCost", 0.0)), minutes: set.number(minutes, "chat", "minutes", 0.0).to_u64(), helpers: few(set.number(helpers, "chat", "helpers", 0.0).to_u64())?,
+                servers: set.word(mcp, "chat", "mcp", ""), me: me.clone(), approve: approve.clone(), also: add.clone(), web: open, tools: tools.clone(), first: say.clone(), fleeting, advisor: set.word(advisor, "chat", "advisor", ""), planner: set.word(planner, "chat", "planner", ""), system: instead, set, extensions: loaded, notes, flags: flag.clone(), natives: natives.clone(),
+            }
+            let code = if acp { chat_far(w, .Acp)? } else if json { chat_far(w, .Lines)? } else { chat_here(w)? }
+            wt_on_exit(dir)?
+            code
+        },
+        .Mcp { what, name, words } => manage_servers(what, name, words)?,
+        .Pack { what, from, more, force, enable, disable, fix, scope, dry_run, dir, json, local } => pack(PackWords { json, what: what.clone(), from: from.clone(), more: more.clone(), force, scope: if local && scope.is_empty() { "project" } else { scope.clone() }, dry: dry_run, root: dir.clone(), enable: enable.clone(), disable: disable.clone(), fix })?,
+        .Sessions { what, name, days, yes, words } => sessions(what, name, words, days, yes, me)?,
+        .Skill { what, words, global, yes, json, sort, scope, tag, dry_run, allow_secrets, registry, undo } => skill_cli(SkillWords { what: what.clone(), words: [x.clone() for x in words], global, yes, json, scope: scope.clone(), tag: tag.clone(), dry: dry_run, allow_secrets, registry: registry.clone(), undo }, sort)?,
+        .Ssh { what, host } => manage_hosts(what, host)?,
+        .Schedule { what, name, say, dir, every, at } => schedule(what, name, say, dir, every, at, me)?,
+        .Setup => setup("", false, false)?,
+        .Update { from, check, stable, canary, plugins } => start_update_as(from, check, stable, canary, plugins, me)?,
+        .Shortcut { name, profile } => start_shortcut(name, profile, me)?,
+        .Completions { shell } => {
+            let kind: cli.Shell = match shell { "bash" => .Bash, "zsh" => .Zsh, "fish" => .Fish, _ => fail Failed { why: "it is agent completions bash, zsh or fish" } }
+            std.sys.Stdio.write_out(cli.complete(known_commands(), kind))?
+            0
+        },
+        .Rules { dir } => {
+            let k = knows_of(std.sys.Fs.resolve(dir)?)
+            std.sys.Stdio.write_out("${plain(manners(settings(k.root, "")?, k, "", k.skills(), "", "", usual_servers(k.root)?)?)}\n")?
+            0
+        },
+        .Debug { name } => debug_report(name)?,
+        .Try { tool, input, dir, change } => try_tool(tool, input, dir, change)?,
+        .Shell { dir, network, looking, no_snapshot, run: command, cwd } => shell_here(if cwd.is_empty() { dir.clone() } else { cwd.clone() }, network_of(network)?, command, looking, no_snapshot)?,
+        .Kinds { what } => manage_kinds(what, "", false, false)?,
+        .Agents { what, force, json, dir, user, project } => {
+            if user && project { fail Failed { why: "--user or --project, not both" } }
+            manage_kinds(if what.is_empty() { "list" } else { what.clone() }, if !dir.is_empty() { dir.clone() } else if project { std.path.join(std.sys.Fs.resolve(".")?, ".agent/agents") } else { "" }, force, json)?
+        },
+        .Shim { program, args } => start_shim(program, args)?,
+        .Grievances { what, limit, tool, json, id, all } => start_grievances(what, limit, tool, json, id, all)?,
+        .Images { what, json, apply, all, dir, timeout, bind, ttl } => start_images_command(StartImages { what: what.clone(), json, apply, all, dir: dir.clone(), timeout, bind: bind.clone(), ttl: std.num.parse_f64(ttl) ?? 72.0, me: me.clone() })?,
+        .Cleanse { request, agents, model, tests, all } => start_cleanse(StartCleanse { request: request.clone(), helpers: agents, model: model.clone(), tests, all, me: me.clone() })?,
+        .Commit { push, dry_run, no_changelog, context, model } => start_commit(StartCommit { push, dry: dry_run, log: !no_changelog, context: context.clone(), model: model.clone(), me: me.clone() })?,
+        .Clip { file, title, description, server, token } => start_clip(file, title, description, server, token)?,
+        .DryBalance { of, model, count, json, url } => start_spread(if model.is_empty() { of.clone() } else { model.clone() }, url, count, json, me)?,
+        .Compress { files, out, in_place, rounds, agents: _, model, url } => start_compress_files(StartPress { files: [f.clone() for f in files], out: out.clone(), in_place, rounds, model: model.clone(), url: url.clone(), me: me.clone() })?,
+        .Ttsr { what, snippet, file, rule, json, verbose, max_bytes } => start_ttsr(StartRules { what: what.clone(), snippet: snippet.clone(), file: file.clone(), rule: rule.clone(), json, verbose, max_bytes })?,
+        .Seek { query, path, keyword, json, model, url } => start_find(query, path, [k.clone() for k in keyword], json, model, url, me)?,
+        .Predict { text, dir } => predict(std.sys.Fs.resolve(dir)?, text)?,
+        .TinyModels { what, model, json } => tiny_models(what, model, json)?,
+        .Say { text, file, voice, speed, out } => say_aloud(text, file, voice, speed, out)?,
+        .Login { name } => vendor_sign("login", name)?,
+        .Logout { name } => vendor_sign("logout", name)?,
+        .Voice { what, name } => voice_setup(what, name)?,
+        .MemoryWork { what, name, more } => memory_work(what, name, more, me)?,
+        // A `completion()` handle's folder holds its question.
+        .Hand { folder } => if std.sys.Fs.exists(std.path.join(folder, "ask.json")) ?? false { cell_ask(folder)? } else { run_hand(folder, me)? },
+        .McpShare { key, keep } => share_server(key, keep, me)?,
+        .BrowserKeep { chrome, folder, owner, near, far, args } => keep_browser(chrome, folder, Reachable { near, far }, owner.to_i32(), args)?,
+        .BrowserRelay { what, dir, port } => match what { "install" => { relay_install(dir, port)?; 0 }, "serve" => relay_serve(dir)?, "chill" => { relay_chill()?; 0 }, "sync" => { relay_sync(dir)?; 0 }, _ => fail Failed { why: "browser-relay install, sync, serve or chill" } },
+        .Models { first, pattern, json } => models_listed(first, pattern, json)?,
+        .Key { what, name, account } => manage_keys(what, name, account)?,
+        .Gateway { what, bind, clients, no_auth, trust_proxy_headers, regenerate, json, strict } => gateway(what, bind, clients, no_auth, trust_proxy_headers, regenerate, json, me, strict)?,
+        .Secrets { action, name, newname, stdin } => secrets_command(action, name, newname, stdin)?,
+        .Broker { what, name, account, bind, trust_proxy_headers, regenerate, via, dry_run, from_local, include_oauth, include_env, include_disabled, provider, json } => broker(BrokerWords { what: what.clone(), name: name.clone(), account: account.clone(), bind: bind.clone(), trust: trust_proxy_headers, again: regenerate, json, via: via.clone(), dry: dry_run, from_local, signs: include_oauth, env: include_env, provider: provider.clone(), off_too: include_disabled, me: me.clone() })?,
+        .Join { link, name } => join_cli(link, name)?,
+        .Collab { what, id, view: look, json } => collab_cli(what, id, look, json)?,
+        .Relay { bind, trust_proxy_headers, owner, open_clips, token } => if token { std.sys.Stdio.write_out("${own_token("relay", false)?}\n")?; 0 } else { relay(bind, trust_proxy_headers, owner.to_i32(), open_clips)? },
+        .Room { desk, root, id, title, relay: at, web, bind, look } => hold_room(RoomWords { desk: desk.clone(), root: root.clone(), id: id.clone(), title: title.clone(), relay: at.clone(), web: web.clone(), bind: bind.clone(), look, stream: false, me: me.clone() })?,
+        .Stream { title, server, bind, dir, no_tui: _ } => {
+            let root = std.sys.Fs.resolve(dir)?
+            if streamed(root) { fail Failed { why: "$root is streamed already" } }
+            let set = settings(root, "")?
+            hold_room(RoomWords { desk: "", root: root.clone(), id: "stream-${Posix.pid()}", title: clip(if title.is_empty() { std.path.file_name(root) ?? "" } else { title.clone() }, 120), relay: relay_url(if server.is_empty() { set.word(set.word("", "stream", "serverUrl", ""), "stream", "relay", "") } else { server.clone() }), web: set.word("", "collab", "address", ""), bind: if bind.is_empty() { set.word("", "collab", "bind", "") } else { bind.clone() }, look: true, stream: true, me: me.clone(), hide: set.list("stream", "hide") })?
+        },
+        .Usage { first, target, provider, redact, history, days, json } => usage_listed(first, if provider.is_empty() { target.clone() } else { provider.clone() }, redact, history, days, json)?,
+        .Stats { days, json, serve, bind, port, host: at, summary } => if std.sys.Env.var("AGENT_STATS_PREDICTIONS") is .Some(_) { prediction_stats(json || asked_json())? } else if (serve || port > 0) && !summary && !json && !asked_json() { stand("usage", if port > 0 { "$at:$port" } else { bind.clone() }, .Usage, false)?; 0 } else { stats(days, json || asked_json())? },
+        .Bench { models, prompt, times, profile, par, detailed, cache, bytes, prefix, max_tokens, service_tier, account, cache_pairs, cache_concurrency, json, url } => bench(BenchWords { what: "speed", account, pairs: std.num.min(cache_pairs, 1000), together: std.num.min(cache_concurrency, 64), models: [ m.clone() for m in models ], url: url.clone(), me: me.clone(), json, par: std.num.clamp(if detailed && par < 2 { 4 } else { par }, 1, 64), most: max_tokens, tier: service_tier.clone(), profile: profile.clone(), prompt: prompt.clone(), times: std.num.min(times, 1000), detailed, cache, bytes: std.num.clamp(if cache && bytes == 32768 { 8192 } else { bytes }, 100, 4_000_000), prefix: if prefix.is_empty() { "" } else { file_text(prefix) ?? fail Failed { why: "cannot read $prefix" } } })?,
+        .IfBench { models, turns, length, nya_max, seed, max_tokens, par, json, url } => bench(BenchWords { what: "follow", models: [ m.clone() for m in models ], url: url.clone(), me: me.clone(), json, par, most: max_tokens, turns: std.num.clamp(turns, 1, 200), length, sound: std.num.clamp(nya_max, 1, 100), seed })?,
+        .WmBench { models, start, max, refine, seed, max_tokens, par, json, url } => bench(BenchWords { what: "span", models: [ m.clone() for m in models ], url: url.clone(), me: me.clone(), json, par, most: max_tokens, start, end: max, refine: std.num.min(refine, 10), seed })?,
+        .SizeBench { models, probes, par, json, url } => bench(BenchWords { what: "recall", models: [ m.clone() for m in models ], url: url.clone(), me: me.clone(), json, par: std.num.clamp(std.num.parse_u64(std.sys.Env.var("AGENT_PROBE_PAR") ?? "") ?? 12, 1, 64), together: std.num.min(par, 64), probes: std.num.clamp(probes, 6, 96) })?,
+        .Count { file, model, url } => count(file_text(file) ?? fail Failed { why: "cannot read $file" }, model, url, me)?,
+        .Config { key, value, more, unset, json, scope } => start_config(key, value, more, unset, json, scope, std.sys.Env.var("AGENT_CONFIG_OVER") ?? "")?,
+        .Read { path } => start_read(path)?,
+        .Grep { pattern, path, glob, limit, context, files, count: counted, no_gitignore } => start_grep(StartGrep { pattern: pattern.clone(), path: path.clone(), glob: glob.clone(), limit, context, files, count: counted, ignored: no_gitignore })?,
+        .Worktree { what, path, commit, cwd, branch, force_branch, detach, quiet, all, dry_run, json } => start_worktree(StartTree { what: what.clone(), path: path.clone(), commit: commit.clone(), dir: cwd.clone(), branch: branch.clone(), force_branch: force_branch.clone(), detach, quiet, all, dry: dry_run, json })?,
+        .Gc { apply, json, agent_dir, blobs, archive, wal, stale, compress, strip, cold_archive_after_days, retain_newest_global, retain_newest_per_cwd, stale_retain_newest, stale_retain_days, compress_after_days, strip_after_days } => start_gc(StartGc { apply, json, state: agent_dir.clone(), blobs, archive, wal, stale, compress, strip, cold_days: cold_archive_after_days, global: retain_newest_global, per_folder: retain_newest_per_cwd, stale_newest: stale_retain_newest, stale_days: stale_retain_days, compress_days: compress_after_days, strip_days: strip_after_days })?,
+        .Mv { source, destination, virtual } => start_move(source, destination, virtual)?,
+        .Ps { action, name, value, all, json, plain, dir, follow, head, lines, grep, timeout, signal } => services(PsWords { action: action.clone(), name: name.clone(), value: value.clone(), all, json, plain, dir: dir.clone(), follow, head, lines, grep: grep.clone(), timeout, signal: signal.clone(), me: me.clone() })?,
+        .Job { command, root, scratch, log, network, owner, name, looking, terminal, notify, also } => {
+            let s = Shop { root: root.clone(), scratch: scratch.clone(), network: network_of(network)?, log: log.clone(), looking, also: also.clone(), owner: owner.to_i32() }
+            let held = std.bytes.Bytes.new()
+            while std.sys.Stdio.read_in(mut held)? > 0 {}
+            s.hold_job(name, command, terminal, notify, std.text.from_utf8_lossy(held.view_of()))?
+        },
+        .Tools { root, scratch, log, network, looking, mcp, helpers, engine, model, url, share, answering, web, tidy, tools, owner, also } => {
+            let s = Shop { root: std.sys.Fs.resolve(root)?, scratch: std.sys.Fs.resolve(scratch)?, network: network_of(network)?, log: log.clone(), looking, servers: mcp.clone(), answering, web, tidy, tools: tools.clone(), also: also.clone(), owner: if owner > 0 { owner.to_i32() } else { Posix.pid() }, helpers: Helpers { most: helpers, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), share, me: me.clone() } }
+            let host: std.sync.Shared<std.sync.Mutex<Hosted>> = std.sync.Shared.new_mutex(Hosted {})
+            defer std.sync.Shared.release_mutex_with(move host) { move h => ext_drop(move h) }
+            provide { Addons.Held(host) } {
+                // Engines of other programs reach our tools here, and so do the
+                // modules that guard them.
+                ext_join(s.desk(), s.desk(), s.root, "")?
+                if answering { provide { Person.Letter(s.desk()) } { s.serve()? } } else { s.serve()? }
+                ext_leave(s.desk())?
+            }
             0
         },
     }
 }
 
+/// A chat has its own way to stop, the tools end with whoever they serve, and
+/// posting waits for a person, whose Ctrl-C must end it.
+/// A chat also takes the flags of its extensions as options of its own,
+/// `--name` or `--name=VALUE`: any option we do not know is one of those, and
+/// is refused after all if no module has it.
+/// The command of `--engine acp:…` is kept where a server's address is.
+priv fn outer_or(engine: str, url: str) -> str { if engine.starts_with("acp:") { engine.clone() } else { url.clone() } }
+
+priv fn read_args(args: Vec<str>) -> (Cli, Vec<str>) needs { std.sys.Fs } fails { cli.Usage } {
+    let words: Vec<str> = [w.clone() for w in args]
+    let natives: Vec<str> = []
+    while words.len() > 1 && words[0] == "chat" && natives.len() < 20 {
+        match (try parsed_command(words.clone())) {
+            .Ok(c) => return (c, natives),
+            .Err(e) => {
+                let name: str = ""
+                if e.kind is .Error { err } && err is .UnknownFlag { flag, .. } { name = flag.clone() }
+                if !name.starts_with("--") { fail e }
+                let found: Option<u64> = .None
+                for k in 0..words.len() { if words[k] == name || words[k].starts_with("$name=") { found = .Some(k); break } }
+                let k = found ?? fail e
+                let value: str = if words[k].len() > name.len() { words[k][name.len() + 1..words[k].len()].clone() } else { "" }
+                // `--name VALUE`, unless the word is a folder to chat in.
+                if words[k].len() == name.len() && k + 1 < words.len() && !words[k + 1].starts_with("-") && (try std.sys.Fs.list(words[k + 1])) is .Err(_) {
+                    if (try words.remove(k + 1)) is .Ok(v) { value = v.clone() }
+                }
+                words[k] = "--flag=${name[2..name.len()]}${if value.is_empty() { "" } else { "=$value" }}"
+                natives.push(name[2..name.len()].clone())
+            },
+        }
+    }
+    (parsed_command(words)?, natives)
+}
+
+/// What the parser knows: the list of commands, and the flags read before it,
+/// for the help and the completions.
+priv fn known_commands() -> cli.Spec { start_flags_in(cli.describe<Cli>("agent")) }
+
+priv fn parsed_command(words: Vec<str>) -> Cli fails { cli.Usage } { cli.parse_spec<Cli>(known_commands(), words)? }
+
+priv fn stoppable(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Signals, std.os.Libc, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
+    start_warn_unknown()
+    if c.command is .Sessions { what, .. } && one_of(["share", "record", "play"], what) { return run(c, me, natives)? }
+    // `broker serve` ends itself, once a sign-in being renewed is kept.
+    if c.command is .Broker { what, .. } && what != "serve" { return run(c, me, natives)? }
+    if c.command is .Chat(_) | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } | .BrowserKeep { .. } | .BrowserRelay { .. } | .McpShare { .. } | .MemoryWork { .. } | .Say { .. } | .Login { .. } | .Logout { .. } | .Voice { .. } | .Predict { .. } | .TinyModels { .. } | .Shell { .. } | .Gateway { .. } | .Relay { .. } | .Stats { .. } | .Bench { .. } | .IfBench { .. } | .WmBench { .. } | .SizeBench { .. } | .Room { .. } | .Shim { .. } | .Images { .. } | .Grievances { .. } { return run(c, me, natives)? }
+    let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
+    defer { let _ = try std.sys.Signals.close(move watch) }
+    let wanted = std.sync.Shared.new_atomic(false)
+    defer std.sync.Shared.release_atomic(move wanted)
+    provide { Halt.Signal(watch, wanted) } { run(c, me, natives)? }
+}
+
 pub fn main() -> u8 needs { std.sys.Host } {
     let me = provide { std.os.Libc } { std.os.self_path() ?? "agent" }
-    provide { Posix, Halt.Never, std.os.Libc } { try { run(cli.parse<Cli>(std.os.args())?, me)? } catch {
+    provide { Posix, Halt.Never, Person.Nobody, Addons.Nobody, std.os.Libc } { try { let start = provide { std.os.Libc } { omp_start(std.os.args())? }; if !start.env.is_empty() { start_again(me, start)? } else { match rpc_asked(start.words) { .Some(x) => rpc_serve(me, x.1, x.0)?, .None => if git_asked(start.words)? is .Some(a) { git_ui(a)? } else if ssh_asked(start.words)? is .Some(a) { ssh_run(a)? } else if toks_asked(start.words)? is .Some(a) { toks_run(a)? } else if setup_asked(start.words)? is .Some(a) { setup(a.0, a.1, a.2)? } else if gallery_asked(start.words)? is .Some(a) { gallery_run(a, me)? } else if play_asked(start.words)? is .Some(a) { play_run(a)? } else if spot_asked(start.words)? is .Some(a) { spot_run(a)? } else { let (words, natives) = provide { std.os.Libc } { read_args(start.words)? }; stoppable(words, me, natives)? } } } } catch {
         Failed { why } => { std.sys.Stdio.eprintln("agent: $why"); 2 },
         std.sys.IoError { kind, .. } if kind is .BrokenPipe => 0,
         std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("agent: ${kind.message()}"); 1 },

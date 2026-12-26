@@ -1,0 +1,95 @@
+/// Web pages drawn by WebKit over the terminal's own drawing: one beside a
+/// window, and one for each browser pane, with tabs.
+namespace web
+
+pub extern service Web {
+    priv fn appearance() -> u32 = "hsm_web_appearance"
+    /// Puts view `view` there in window `host`, or hides it, and makes it when
+    /// it is first shown. `wake` is the event the window is sent when something
+    /// happened in the view.
+    priv fn place(view: u64, host: u64, wake: u64, x: f64, y: f64, w: f64, h: f64, shown: u32, dark: u32) = "hsm_web_place"
+    /// One thing to do: words with a tab between each.
+    priv fn put(view: u64, line: [u8]) = "hsm_web_do"
+    priv fn take(mut into: [u8]) -> u64 = "hsm_web_take"
+    priv fn left(view: u64) -> u32 = "hsm_web_left"
+    priv fn state(mut into: [u8]) -> u64 = "hsm_web_state"
+    priv fn drop_watch(host: u64, wake: u64) -> u32 = "hsm_drop_watch"
+    priv fn drop_take(host: u64, mut into: [u8]) -> u64 = "hsm_drop_take"
+}
+
+pub fn system_light() -> Option<bool> needs { Web } {
+    match Web.appearance() {
+        1u32 => .Some(true),
+        2u32 => .Some(false),
+        _ => .None,
+    }
+}
+
+/// Where a view is, from the window's top left corner.
+pub struct Spot { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+pub fn show(view: u64, host: u64, wake: u64, s: Spot, shown: bool, dark: bool) needs { Web } {
+    Web.place(view, host, wake, s.x.to_f64(), s.y.to_f64(), s.w.to_f64(), s.h.to_f64(), if shown { 1u32 } else { 0u32 }, if dark { 1u32 } else { 0u32 })
+}
+
+/// Tells view `view` to do something: the words of `line`, a tab between each,
+/// each passed through `word` first.
+pub fn tell(view: u64, line: str) needs { Web } { Web.put(view, std.bytes.of_str(line).view_of()) }
+
+/// Text as one word of a line.
+pub fn word(text: str) -> str {
+    text.replace("\\", "\\\\").replace("\t", "\\t").replace("\r", "").replace("\n", "\\n")
+}
+
+/// The word as it was before `word`.
+pub fn unword(text: str) -> str {
+    let parts = std.text.split(text, "\\\\")
+    let out: Vec<str> = []
+    for p in parts { out.push(p.replace("\\t", "\t").replace("\\n", "\n")) }
+    std.text.join(out, "\\")
+}
+
+/// What of secure keyboard entry and the menu bar item holds, a line each.
+pub fn system() -> str needs { Web } {
+    let room: Vec<u8> = Vec.filled<u8>(512u64, 0u8)
+    let n = Web.state(mut room.view_of_mut())
+    if n > room.len() { return "" }
+    std.text.from_utf8_lossy(room[0u64..n])
+}
+
+/// The next thing a view reports, as words with tabs between, the view first.
+pub fn heard() -> Option<str> needs { Web } {
+    let room: Vec<u8> = Vec.filled<u8>(4096u64, 0u8)
+    let n = Web.take(mut room.view_of_mut())
+    if n == 0u64 { return .None }
+    // A longer one stays until there is room for all of it.
+    if n > room.len() {
+        room = Vec.filled<u8>(n, 0u8)
+        if Web.take(mut room.view_of_mut()) != n { return .None }
+    }
+    .Some(std.text.from_utf8_lossy(room[0u64..n]))
+}
+
+/// Whether the person has closed the page beside window `host` since this was
+/// last asked.
+pub fn closed(view: u64) -> bool needs { Web } { Web.left(view) != 0u32 }
+
+/// Has window `host`, which has the keyboard, take files dragged onto it, and
+/// send it event `wake` when one comes (`drop.m`).
+pub fn watch_drops(host: u64, wake: u64) -> bool needs { Web } { Web.drop_watch(host, wake) != 0u32 }
+
+/// What was dropped since this was last asked: where, as "X Y", then each path.
+pub fn dropped(host: u64) -> Vec<str> needs { Web } {
+    let room: Vec<u8> = Vec.filled<u8>(65536u64, 0u8)
+    let n = Web.drop_take(host, mut room.view_of_mut())
+    if n == 0u64 || n > room.len() { return Vec.new<str>() }
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0u64..n + 1u64 {
+        if i == n || room[i] == 0u8 {
+            out.push(std.text.from_utf8_lossy(room[from..i]))
+            from = i + 1u64
+        }
+    }
+    out
+}

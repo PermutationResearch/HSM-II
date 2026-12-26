@@ -1,0 +1,89 @@
+namespace abhost
+
+@derive(cli.Command)
+@cli.Command(name: "abhost-client", version: "0.1.0")
+priv struct Cli {
+    @cli.Command(help: "Absolute path of a trusted ABHost executable")
+    host: str,
+    @cli.Command(help: "Lowest supported protocol revision")
+    min_revision: u64 = 1,
+    @cli.Command(help: "Time limit in milliseconds for the host process")
+    timeout_ms: u64 = 30_000,
+    @cli.Command(help: "A JSON browser operation. Repeat to work in the same host")
+    request: Vec<str>,
+    @cli.Command(help: "Read a JSON operation per line until EOF")
+    stdio: bool,
+}
+
+priv fn ask(mut child: std.sys.IoChild, id: u64, text: str) needs { std.sys.Stdio } fails { Invalid, std.sys.IoError } {
+    let op = std.json.Value.parse(text) ?? fail Invalid { why: "request $id is not JSON" }
+    let name = op.get("op") ?? fail Invalid { why: "request $id needs an op" }
+    if (name.as_str() ?? "").is_empty() { fail Invalid { why: "request $id needs an op name" } }
+    let request = frame("{\"id\":$id,\"browser\":${op.encode()}}")?
+    child.write_all(request.view_of())?
+    let reply = response(mut child)?
+    check_reply(reply, id)?
+    std.sys.Stdio.write_out("${reply.encode()}\n")?
+}
+
+priv fn session(mut child: std.sys.IoChild, options: Cli) needs { std.sys.Stdio, std.sys.Clock, std.os.Libc } fails { Invalid, std.sys.IoError } {
+    let deadline = std.sys.Clock.now() + options.timeout_ms * 1_000_000
+    let hello = frame("{\"hello\":{}}")?
+    child.write_all(hello.view_of())?
+    let welcome = response(mut child)?
+    check_welcome(welcome, options.min_revision)?
+    std.sys.Stdio.write_out("${welcome.encode()}\n")?
+    let id: u64 = 1
+    for request in options.request {
+        ask(mut child, id, request)?
+        id += 1
+    }
+    if !options.stdio { return }
+    let input = std.bytes.Bytes.new()
+    while true {
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail Invalid { why: "session timed out" } }
+        let end = std.sys.read_fd_within(0, "stdin", mut input, deadline - now, true)? == 0
+        if end { input.push_str("\n") }
+        let bytes = input.view_of()
+        let from: u64 = 0
+        for k in 0..bytes.len() {
+            if bytes[k] != 10 { continue }
+            let text = ""
+            if (try std.text.push_utf8(mut text, bytes[from..k])) is .Err(_) { fail Invalid { why: "input is not UTF-8" } }
+            from = k + 1
+            if std.text.trim(text).is_empty() { continue }
+            ask(mut child, id, text)?
+            id += 1
+        }
+        if end { break }
+        input.consume(from)
+        if input.len() > LIMIT { fail Invalid { why: "input line exceeds the frame limit" } }
+    }
+}
+
+priv fn run(options: Cli) -> u8 needs { std.sys.Host, std.os.Libc } fails { Invalid, std.sys.IoError } {
+    if !options.host.starts_with("/") { fail Invalid { why: "--host needs an absolute executable path" } }
+    if options.timeout_ms == 0 || options.timeout_ms > 3_600_000 { fail Invalid { why: "timeout must be 1 to 3600000 ms" } }
+    let cmd = std.sys.command(options.host)
+    std.sys.in_dir(mut cmd, std.path.parent(options.host) ?? "/")
+    cmd.timeout_ns = options.timeout_ms * 1_000_000
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+    try { session(mut child, options)? } catch {
+        Invalid { why } => { child.abort(); fail Invalid { why } },
+        std.sys.IoError { kind, path } => { child.abort(); fail std.sys.IoError { kind, path } },
+    }
+    child.close_stdin()
+    if !(child.close_exit()? is .Code { code: 0 }) { fail Invalid { why: "ABHost exited unsuccessfully" } }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        provide { std.os.Libc } { run(cli.parse<Cli>(std.os.args())?)? }
+    } catch {
+        Invalid { why } => { std.sys.Stdio.eprintln("abhost-client: $why"); 1 },
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("abhost-client: ${kind.message()}"); 1 },
+        u => cli.report(u),
+    }
+}

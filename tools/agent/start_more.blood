@@ -1,0 +1,270 @@
+namespace agent
+
+// omp's `compress`, `ttsr` and `find` commands.
+
+/// What `agent compress` was asked for.
+pub struct StartPress { pub files: Vec<str>, pub out: str, pub in_place: bool, pub rounds: u64, pub model: str, pub url: str, pub me: str }
+
+priv fn start_say(a: Aside, question: str) -> str needs { Machine } fails { Failed } {
+    let got = try a.mind.post(["{\"role\":\"user\",\"content\":${std.json.encode(question)}}"], "", 600)
+    let answer = got?
+    std.text.trim(answer.said)
+}
+
+/// One file in the dense style: a draft, then a check of what it lost, until
+/// nothing is lost or the rounds are used up.
+priv fn start_pressed(a: Aside, text: str, rounds: u64) -> (str, str) needs { Machine } fails { Failed } {
+    let lost: str = ""
+    let draft: str = ""
+    for _ in 0..rounds {
+        let again = if lost.is_empty() { "" } else { "\n\nYour last draft lost this; keep it:\n$lost" }
+        draft = start_say(a, "Rewrite the text below for a language model to read: as few words as carry every instruction, fact, name, number, path and example. Keep code as it is. Answer with the rewritten text only.$again\n\n<text>\n$text\n</text>")?
+        if draft.is_empty() { fail Failed { why: "the model gave no text" } }
+        lost = start_say(a, "Name each instruction, fact, name, number or example that is in the first text and not in the second, one a line. If nothing is missing answer exactly NOTHING.\n\n<first>\n$text\n</first>\n<second>\n$draft\n</second>")?
+        if lost == "NOTHING" { return (draft, "") }
+    }
+    (draft, lost)
+}
+
+pub fn start_compress_files(p: StartPress) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if p.files.is_empty() { fail Failed { why: "say which files" } }
+    if !p.out.is_empty() && p.files.len() > 1 { fail Failed { why: "--out takes one file; use --in-place for several" } }
+    let code: u8 = 0
+    for file in p.files {
+        let text = std.sys.Fs.read_text(file) ?? fail Failed { why: "cannot read $file" }
+        let a = aside("compress", ".", .Local, p.model, p.url, p.me)?
+        let got = try start_pressed(a, text, std.num.clamp(p.rounds, 1, 10))
+        a.end()
+        let _ = try std.sys.Fs.remove_tree(a.mind.desk)
+        let (draft, lost) = got?
+        std.sys.Stdio.eprintln("$file: ${text.len()} to ${draft.len()} bytes")
+        // A draft that still lacks something replaces nothing.
+        if !lost.is_empty() {
+            std.sys.Stdio.eprintln("$file: not approved, it still lacks:\n${plain(lost)}")
+            code = 1
+            continue
+        }
+        if p.in_place { std.sys.Fs.write_atomic(file, "$draft\n")? } else if !p.out.is_empty() { std.sys.Fs.write_atomic(p.out, "$draft\n")? } else { std.sys.Stdio.write_out("$draft\n")? }
+    }
+    code
+}
+
+/// What `agent ttsr` was asked for.
+pub struct StartRules { pub what: str, pub snippet: str, pub file: str, pub rule: str, pub json: bool, pub verbose: bool, pub max_bytes: u64 }
+
+priv fn start_hits(w: Watch, text: str) -> bool {
+    let parsed = regex.parse_runtime(w.when) ?? return false
+    let m = regex.Matcher.from_parsed(parsed, regex.CompileOptions { budget: .Runtime }) ?? return false
+    regex.is_match(m, text)
+}
+
+priv fn start_named(w: Watch) -> str { "{\"condition\":${std.json.encode(w.when)},\"rule\":${std.json.encode(w.say)}}" }
+
+/// The rules that are watched for, or the one of a file.
+priv fn start_watched(rule: str) -> Vec<Watch> needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    if rule.is_empty() { return watches(std.sys.Fs.resolve(".") ?? ".") }
+    let w = rule_file(rule) ?? fail Failed { why: "$rule is no rule with a `condition`" }
+    [w]
+}
+
+/// `agent ttsr list`, `test SNIPPET` and `scan FOLDER`.
+pub fn start_ttsr(r: StartRules) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let all = start_watched(r.rule)?
+    match r.what {
+        "" | "list" => {
+            if r.json { std.sys.Stdio.write_out("[${std.text.join([start_named(w) for w in all], ",")}]\n")? } else {
+                for w in all { std.sys.Stdio.write_out("${plain(w.when)}  ${plain(one_line(w.say, 120))}\n")? }
+                if all.is_empty() { std.sys.Stdio.eprintln("no rule is watched for here") }
+            }
+        },
+        "test" => {
+            let text = if r.file == "-" {
+                let got = std.bytes.Bytes.new()
+                while std.sys.Stdio.read_in(mut got)? > 0 {}
+                std.text.from_utf8_lossy(got.view_of())
+            } else if !r.file.is_empty() { std.sys.Fs.read_text(r.file) ?? fail Failed { why: "cannot read ${r.file}" } } else { r.snippet.clone() }
+            if text.is_empty() { fail Failed { why: "give a snippet, or --file FILE" } }
+            let found: Vec<str> = []
+            for w in all {
+                let hit = start_hits(w, text)
+                if hit { found.push(start_named(w)) }
+                if !r.json && (hit || r.verbose) { std.sys.Stdio.write_out("${if hit { "hit " } else { "miss" }}  ${plain(w.when)}  ${plain(one_line(w.say, 120))}\n")? }
+            }
+            if r.json { std.sys.Stdio.write_out("{\"evaluated\":${all.len()},\"triggered\":[${std.text.join(found, ",")}]}\n")? } else if found.is_empty() { std.sys.Stdio.eprintln("no rule of ${all.len()} is broken") }
+        },
+        "scan" => {
+            let at = if r.snippet.is_empty() { "." } else { r.snippet.clone() }
+            let cmd = std.sys.command("git")
+            for x in ["-C", at.clone(), "ls-files", "-z", "--cached", "--others", "--exclude-standard"] { std.sys.arg(mut cmd, x) }
+            let ran = talk(cmd, "")?
+            if ran.code != 0 { fail Failed { why: "$at is not in a Git repository: ${std.text.trim(ran.note)}" } }
+            let hits: u64 = 0
+            for name in std.text.split(ran.text, "\u{0}") {
+                if name.is_empty() { continue }
+                let path = std.path.join(at, name)
+                if r.max_bytes > 0 && match (try std.sys.Fs.stat(path)) { .Ok(s) => s.len > r.max_bytes, .Err(_) => true } { continue }
+                let text = std.sys.Fs.read_text(path) ?? continue
+                let n: u64 = 0
+                for line in std.text.lines(text) {
+                    n += 1
+                    for w in all { if start_hits(w, line) { hits += 1; std.sys.Stdio.write_out("${plain(name)}:$n: ${plain(w.when)}\n")? } }
+                }
+            }
+            std.sys.Stdio.eprintln("$hits hits")
+        },
+        _ => fail Failed { why: "ttsr list, test or scan" },
+    }
+    0
+}
+
+/// `agent find QUERY [FOLDER]`: the `find` tool, for a person. With `omp://` for
+/// the folder it searches this program's manual.
+pub fn start_find(query: str, path: str, keywords: Vec<str>, json: bool, model: str, url: str, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let hidden = std.sys.Env.var("AGENT_FIND_HIDDEN") is .Some(_)
+    if std.text.trim(query).is_empty() { fail Failed { why: "say what to find" } }
+    // omp's answer when there is no judge.
+    if std.sys.Env.var("AGENT_FIND_NO_JUDGE") is .Some(_) {
+        std.sys.Stdio.eprintln("find unavailable for \"$query\": no judge may be asked, nothing was judged. This is not evidence of absence; use grep.")
+        return 1
+    }
+    let folder = std.path.join(settings_folder(), ".try-${std.sys.Clock.wall().ns}")
+    std.sys.Fs.make_dir_all(settings_folder())?
+    std.sys.Fs.create_dir_mode(folder, 448)?
+    defer { let _ = try std.sys.Fs.remove_tree(folder) }
+    let root = if path.starts_with("omp://") {
+        let docs = std.path.join(folder, "docs")
+        std.sys.Fs.make_dir_all(docs)?
+        std.sys.Fs.write_atomic(std.path.join(docs, "README.md"), own_manual()?)?
+        std.sys.Fs.resolve(docs)?
+    } else { std.sys.Fs.resolve(if path.is_empty() { "." } else { path.clone() })? }
+    let set = settings(root, "")?
+    let named = if model.is_empty() { set.word("", "chat", "model", "") } else { model.clone() }
+    let s = Shop { root: root.clone(), scratch: std.sys.Fs.resolve(folder)?, network: .None, log: std.path.join(folder, "log"), looking: true, owner: Posix.pid(), helpers: Helpers { most: 0, engine: .Local, model: named, url: url.clone(), me: me.clone() } }
+    let words: Vec<str> = [std.json.encode(k) for k in keywords]
+    if std.sys.Env.var("AGENT_FIND_QUIET") is .None { std.sys.Stdio.eprintln("find: looking in $root and asking the judge") }
+    let said = s.find("{\"query\":${std.json.encode(query)},\"grep_keywords\":[${std.text.join(words, ",")}],\"hidden\":$hidden,\"full\":$json}")?
+    std.sys.Stdio.write_out(if json { "$said\n" } else { "${plain(said)}\n" })?
+    0
+}
+
+/// The key a chat begins with: chats are spread over the stored accounts of a
+/// provider, and one chat stays on its own. Other lists of keys, such as a
+/// broker's, keep their order.
+pub fn start_key(p: Provider, chat: str, keys: u64) -> u64 {
+    if keys < 2 || p.accounts.is_empty() { return 0 }
+    let sum = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(chat)))
+    let n: u64 = 0
+    for i in 0..8 { let b = sum.byte(i).to_u64(); n = n * 16 + if b >= 97 { b - 87 } else { b - 48 } }
+    n % keys
+}
+
+/// Which keys a provider's model has, and how chats would be spread over them.
+/// It reads and changes nothing, and shows no key.
+pub fn start_spread(model: str, url: str, count: u64, json: bool, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed, std.sys.IoError } {
+    let a = aside("dry-balance", ".", .Local, model, url, me)?
+    let chosen = try a.mind.choice()
+    a.end()
+    let _ = try std.sys.Fs.remove_tree(a.mind.desk)
+    let c = chosen?
+    let keys = c.place.keys()?
+    let labels: Vec<str> = [start_account(c.place, keys.len(), k) for k in 0..keys.len()]
+    let counts: Vec<u64> = [0 for _ in keys]
+    let n = std.num.clamp(count, 1, 10_000)
+    for i in 0..n { counts[start_key(c.place, "chat-$i", keys.len())] += 1 }
+    // `--bench` sends a real request on each key, which the server may bill.
+    let at_once = std.sys.Env.var("AGENT_LIST_BENCH") ?? ""
+    let live = !at_once.is_empty()
+    let tried: Vec<str> = if live { bench_keys("${c.place.name}/${c.model}", keys.len(), std.num.parse_u64(at_once) ?? 4, url, me)? } else { [] }
+    if json {
+        let rows: Vec<str> = ["{\"account\":${std.json.encode(labels[k])},\"sessions\":${counts[k]}${if live { ",\"bench\":${tried[k]}" } else { "" }}}" for k in 0..keys.len()]
+        std.sys.Stdio.write_out("{\"provider\":${std.json.encode(c.place.name)},\"sessions\":$n,\"accounts\":[${std.text.join(rows, ",")}]}\n")?
+        return 0
+    }
+    std.sys.Stdio.write_out("${c.place.name}: $n chats over ${keys.len()} key${if keys.len() == 1 { "" } else { "s" }}; a used-up one passes to the next\n")?
+    for k in 0..keys.len() {
+        std.sys.Stdio.write_out("  ${plain(labels[k])}  ${counts[k]}")?
+        if live {
+            let v = std.json.Value.parse(tried[k]) ?? std.json.Value.Null
+            std.sys.Stdio.write_out(if dig(v, ["ok"]).as_bool() ?? false { "  answered in ${std.text.fmt_f64_fixed(dig(v, ["seconds"]).as_f64() ?? 0.0, 2)} s" } else { "  failed: ${plain(one_line(text_at(v, "why"), 200))}" })?
+        }
+        std.sys.Stdio.write_out("\n")?
+    }
+    0
+}
+
+priv fn start_last_clip() -> str needs { std.sys.Env } { std.path.join(std.path.parent(desk_of("x")) ?? ".", "last-recording") }
+
+/// Keeps where the newest recording is, for `clip`.
+pub fn start_recorded(file: str) needs { std.sys.Fs, std.sys.Env } {
+    let at = std.sys.Fs.resolve(file) ?? file
+    let _ = try std.sys.Fs.make_dir_all(std.path.parent(start_last_clip()) ?? ".")
+    let _ = try std.sys.Fs.write_atomic(start_last_clip(), at)
+}
+
+/// `agent clip`: the newest recording, or FILE, to a server the person set,
+/// after they have seen it and said yes.
+pub fn start_clip(file: str, title: str, description: str, server: str, token: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Random } fails { Failed, std.sys.IoError } {
+    let path = if file.is_empty() { std.sys.Fs.read_text(start_last_clip()) ?? "" } else { file.clone() }
+    if path.is_empty() { fail Failed { why: "nothing is recorded yet: `agent sessions record FILE` records, or name a FILE" } }
+    let text = std.sys.Fs.read_text(path) ?? fail Failed { why: "cannot read $path" }
+    let set = settings(std.sys.Fs.resolve(".")?, "")?
+    let to = set.word(set.word(server, "stream", "serverUrl", ""), "stream", "relay", "")
+    if to.is_empty() {
+        std.sys.Stdio.write_out("$path\nit was not uploaded: set stream.serverUrl (or give --server) to a server of yours, such as one running `agent relay`\n")?
+        return 0
+    }
+    if !to.starts_with("https://") && !to.starts_with("http://127.0.0.1") && !to.starts_with("http://localhost") { fail Failed { why: "$to is not https, so the recording would travel in the open" } }
+    let head = "${if title.is_empty() { "" } else { "$title\n" }}${if description.is_empty() { "" } else { "$description\n" }}"
+    let all = "$head$text"
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { fail Failed { why: "uploading needs a person at a terminal, who reads it and says yes" } }
+    std.sys.Stdio.write_out("${plain(all)}\n\nThese ${all.len()} bytes go to $to, which keeps them unsealed: anyone with the address can read the clip. Upload? Type yes: ")?
+    let typed = std.bytes.Bytes.new()
+    let _ = std.sys.Stdio.read_in(mut typed)?
+    if std.text.trim(std.text.from_utf8_lossy(typed.view_of())) != "yes" { std.sys.Stdio.eprintln("nothing was uploaded"); return 1 }
+    let base = std.text.trim_matches(to, "/")
+    let key: str = if !token.is_empty() { token.clone() } else { std.sys.Env.var("AGENT_RELAY_TOKEN") ?? "" }
+    // A relay on this computer is ours.
+    if key.is_empty() && !base.starts_with("https://") { key = own_token("relay", false)? }
+    if !key.is_empty() { let _ = sound_key(key)? }
+    let body = std.path.join(std.path.parent(desk_of("x")) ?? ".", ".clip-${Posix.pid()}")
+    std.sys.Fs.write_atomic(body, all)?
+    let cmd = std.sys.command("/usr/bin/curl")
+    for a in ["-sS", "--fail", "--max-time", "60", "-X", "POST", "-H", "Content-Type: text/plain", "-K", "-", "--data-binary", "@$body", "--", "$base/clips"] { std.sys.arg(mut cmd, a) }
+    // The token goes in here, where no list of running programs shows it.
+    let got = try talk(cmd, if key.is_empty() { "" } else { "header = \"Authorization: Bearer $key\"\n" })
+    let _ = try std.sys.Fs.remove(body)
+    let ran = got?
+    if ran.code != 0 { fail Failed { why: "it was not taken: ${clip(std.text.trim(ran.note), 400)}" } }
+    let at = text_at(std.json.Value.parse(ran.text) ?? std.json.Value.Null, "url")
+    std.sys.Stdio.write_out("${if at.starts_with("/") { "$base$at" } else { plain(ran.text) }}\n")?
+    0
+}
+
+/// The name of one of the keys: stored accounts come last among them, in the
+/// order they are listed. Never the key.
+pub fn start_account(p: Provider, keys: u64, k: u64) -> str needs { Machine } {
+    let named: Vec<str> = []
+    for acct in p.accounts { if !secret_get("agent-chat", "${host_of(p.url)}#$acct").is_empty() { named.push(acct.clone()) } }
+    let first = if keys > named.len() { keys - named.len() } else { 0 }
+    if k >= first && k - first < named.len() { named[k - first].clone() } else { "default" }
+}
+
+/// Keeps which account a chat is on, where there are several.
+pub fn start_on_account(chat: str, p: Provider, keys: u64, k: u64) -> str needs { Machine } {
+    let at = std.path.join(chat, "account")
+    if keys < 2 { let _ = try std.sys.Fs.remove(at); return "" }
+    let name = start_account(p, keys, k)
+    let _ = try std.sys.Fs.write_atomic(at, name)
+    name
+}
+
+/// `/review`, by the `slow` model where one is named (`--slow`).
+pub fn Talk.start_review(mut t: Talk, ask: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let slow = t.set.role("slow")
+    if slow.is_empty() { t.turn(ask, mut v)?; return }
+    let was = t.mind.model.clone()
+    t.mind.model = slow
+    let went = try t.turn(ask, mut v)
+    t.mind.model = was
+    went?
+}

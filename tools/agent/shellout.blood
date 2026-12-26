@@ -1,0 +1,58 @@
+namespace agent
+
+// What a command of the model prints, as it gets to see it: the noise of
+// common programs left out (`shellMinimizer`), long lines cut
+// (`tools.outputMaxColumns`), and of a very long output its head and tail,
+// with all of it in a file (`tools.artifact…`).
+
+/// The seconds a command may take: as asked, 300 unless said, at most an hour,
+/// and no more than `tools.maxTimeout`.
+pub fn Shop.seconds(s: Shop, asked: f64) -> u64 needs { std.sys.Fs, std.sys.Env } {
+    let most = knob_number(s.root, "tools", "maxTimeout", 0.0)
+    let wanted = if asked < 0.0 { 300.0 } else { asked }
+    // 0 asks for no deadline: then only the settings give one.
+    if wanted == 0.0 { return if most > 0.0 { std.num.max(most.to_u64(), 1) } else { 3_600 } }
+    std.num.clamp((if most > 0.0 && wanted > most { most } else { wanted }).to_u64(), 1, 3_600)
+}
+
+/// The last `n` bytes and the first, cut at characters.
+priv fn from_start(text: str, n: u64) -> u64 {
+    let k = std.num.min(n, text.len())
+    while !std.text.is_char_boundary(text, k) { k -= 1 }
+    k
+}
+
+priv fn from_end(text: str, n: u64) -> u64 {
+    let k = if n >= text.len() { 0 } else { text.len() - n }
+    while !std.text.is_char_boundary(text, k) { k += 1 }
+    k
+}
+
+pub fn Shop.spilled(s: Shop, text: str) -> str needs { Machine } fails { Failed } {
+    // Masked before it is kept in a file or cut.
+    let text = veil_of(s.root).hide(text)
+    let cut = knob_number(s.root, "tools", "outputMaxColumns", 768.0).to_u64()
+    let shown = text.clone()
+    let narrowed = false
+    if cut > 0 {
+        let lines: Vec<str> = []
+        for l in std.text.split(text, "\n") { if l.len() > cut { narrowed = true }; lines.push(narrow(l, cut)) }
+        if narrowed { shown = std.text.join(lines, "\n") }
+    }
+    let threshold = (knob_number(s.root, "tools", "artifactSpillThreshold", 50.0) * 1024.0).to_u64()
+    if shown.len() <= threshold && !narrowed { return shown }
+    let path = std.path.join(s.scratch, "output-${std.sys.Clock.wall().ns}.txt")
+    try { std.sys.Fs.write_atomic(path, text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
+    if shown.len() <= threshold { return "$shown\n[long lines are cut; all of it is in $path]" }
+    let head = from_start(shown, (knob_number(s.root, "tools", "artifactHeadBytes", 20.0) * 1024.0).to_u64())
+    let tail = from_end(shown, (knob_number(s.root, "tools", "artifactTailBytes", 20.0) * 1024.0).to_u64())
+    if tail < head { tail = head }
+    // The newline that ends the output is no line of it.
+    let till = if shown.ends_with("\n") { shown.len() - 1 } else { shown.len() }
+    let last = std.text.split(shown[std.num.min(tail, till)..till].clone(), "\n")
+    let lines = knob_number(s.root, "tools", "artifactTailLines", 500.0).to_u64()
+    if last.len() > lines { last = [l.clone() for l in last[last.len() - lines..last.len()]] }
+    let end = std.text.join(last, "\n")
+    let out = till - head - end.len()
+    "${shown[0..head]}${if head > 0 { "\n" } else { "" }}[... $out bytes left out ...]\n$end\n[all of it is in $path]"
+}

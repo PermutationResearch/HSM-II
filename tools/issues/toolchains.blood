@@ -1,0 +1,184 @@
+/// The tools a project names, got with `mise` and `rustup` where they are
+/// installed, and put on the PATH of its runs only. Nothing is downloaded unless
+/// `downloads` says so.
+namespace issues
+
+@derive(std.Json)
+pub struct Tooling {
+    /// Versions of your own, which stand before those of the project's files.
+    pub tools: Map<str, str> = Map.new()
+    pub rustup: bool = false
+    /// Names to make for programs: before the PATH, or only when nothing else
+    /// has the name.
+    pub prepend_shims: Map<str, str> = Map.new()
+    pub append_shims: Map<str, str> = Map.new()
+}
+
+/// Tools that a project's own files may name. Others come from your settings.
+priv const KNOWN: [str; 11] = ["node", "python", "go", "bun", "uv", "ruby", "java", "deno", "zig", "pnpm", "yarn"]
+
+priv fn plain_version(v: str) -> bool {
+    if v.is_empty() || v.starts_with("-") || v.len() > 40 { return false }
+    for b in std.bytes.of_str(v) { if !(b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 45 || b == 46 || b == 95) { return false } }
+    true
+}
+
+/// A file of the project's default branch. Never of what somebody sent in.
+priv fn committed(r: Repo, name: str) -> str needs { Own } fails { Refused } {
+    let head = if ran(["git", "rev-parse", "--verify", "-q", "refs/remotes/origin/HEAD"], r.dir)?.code == 0 { "refs/remotes/origin/HEAD" } else { "HEAD" }
+    let went = ran(["git", "show", "$head:$name"], r.dir)?
+    if went.code == 0 { went.text } else { "" }
+}
+
+priv fn first_word(text: str) -> str {
+    for line in std.text.lines(text) {
+        let t = std.text.trim(line)
+        if t.is_empty() || t.starts_with("#") { continue }
+        return std.text.split(t, " ")[0].clone()
+    }
+    ""
+}
+
+/// What the project's files ask for: tool and version, and the Rust channel.
+pub struct Wants { pub tools: Map<str, str>, pub channel: str, pub parts: Vec<str> }
+
+priv fn Wants.add(mut w: Wants, tool: str, version: str) {
+    let name = match tool { "nodejs" => "node", "golang" => "go", _ => tool }
+    let v = if name == "node" && version.starts_with("v") { version[1..version.len()].clone() } else { version.clone() }
+    if one_of(KNOWN, name) && plain_version(v) && !w.tools.contains(name) { w.tools.insert(name.clone(), v) }
+}
+
+/// The value of `key = "..."` or `key "..."` at the start of a line.
+priv fn after(text: str, key: str) -> str {
+    for line in std.text.lines(text) {
+        let t = std.text.trim(line)
+        if !t.starts_with(key) { continue }
+        let rest = std.text.trim(t[key.len()..t.len()])
+        if rest.starts_with("=") { rest = std.text.trim(rest[1..rest.len()]) }
+        return rest.clone()
+    }
+    ""
+}
+
+/// Every `"..."` of a text.
+priv fn quoted_in(text: str) -> Vec<str> {
+    let parts = std.text.split(text, "\"")
+    let out: Vec<str> = []
+    let k: u64 = 1
+    while k < parts.len() { out.push(parts[k].clone()); k += 2 }
+    out
+}
+
+pub fn wanted(r: Repo) -> Wants needs { Own } fails { Refused } {
+    let w = Wants { tools: Map.new(), channel: "", parts: [] }
+    for line in std.text.lines(committed(r, ".tool-versions")?) {
+        let parts = [p.clone() for p in std.text.split(std.text.trim(line), " ") if !p.is_empty()]
+        if parts.len() >= 2 && !parts[0].starts_with("#") {
+            if parts[0] == "rust" && plain_version(parts[1]) { w.channel = parts[1].clone() } else { w.add(parts[0], parts[1]) }
+        }
+    }
+    for (file, tool) in [(".nvmrc", "node"), (".node-version", "node"), (".python-version", "python"), (".go-version", "go"), (".bun-version", "bun"), (".ruby-version", "ruby")] { w.add(tool, first_word(committed(r, file)?)) }
+    let go = committed(r, "go.mod")?
+    let chain = after(go, "toolchain ")
+    w.add("go", if chain.starts_with("go") { chain[2..chain.len()].clone() } else { after(go, "go ") })
+    let package = std.json.Value.parse(committed(r, "package.json")?) ?? std.json.Value.Null
+    let manager = std.text.split(text_at(package, ["packageManager"]), "@")
+    if manager.len() == 2 { w.add(manager[0], std.text.split(manager[1], "+")[0]) }
+    let toml = committed(r, "rust-toolchain.toml")?
+    if toml.is_empty() { toml = committed(r, "rust-toolchain")? }
+    if !toml.is_empty() {
+        let channel = if toml.contains("[toolchain]") { let c = quoted_in(after(toml, "channel")); if c.is_empty() { "" } else { c[0].clone() } } else { first_word(toml) }
+        if plain_version(channel) { w.channel = channel }
+        for c in quoted_in(after(toml, "components")) { if plain_version(c) { w.parts.push(c.clone()) } }
+    }
+    w
+}
+
+priv fn there(program: str) -> bool needs { Own } fails { Refused } { ran(["sh", "-c", "command -v \"$$0\"", program.clone()])?.code == 0 }
+
+/// Runs `mise` in a folder of ours, so that it reads no settings of the project.
+priv fn mise(words: [str], seconds: u64) -> Ran needs { Own } fails { Refused } {
+    let folder = std.path.join(home(), "toolchains")
+    try { std.sys.Fs.make_dir_all(folder)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot make $folder: ${kind.message()}" } }
+    let all: Vec<str> = ["env", "MISE_YES=1", "MISE_TRUSTED_CONFIG_PATHS=", "MISE_AUTO_INSTALL=0", "mise"]
+    for w in words { all.push(w.clone()) }
+    ran(all, folder, seconds)?
+}
+
+priv fn find_in(dirs: [str], target: str) -> str needs { Own } fails { Refused } {
+    if target.starts_with("/") { return if std.sys.Fs.exists(target) ?? false { target.clone() } else { "" } }
+    for d in dirs { let p = std.path.join(d, target); if std.sys.Fs.exists(p) ?? false { return p } }
+    let found = ran(["sh", "-c", "command -v \"$$0\"", target.clone()])?
+    if found.code == 0 { std.text.trim(found.text) } else { "" }
+}
+
+/// A folder of links, one for each name. The same names and targets give the
+/// same folder, so that two runs do not change it under each other.
+priv fn shims(names: Map<str, str>, dirs: [str]) -> str needs { Own } fails { Refused } {
+    let links: Vec<(str, str)> = []
+    for name in names.keys() {
+        if name.is_empty() || name.contains("/") || name == "." || name == ".." { fail Refused { why: "invalid shim name ${plain(name)}" } }
+        let target = find_in(dirs, names.get(name) ?? "")?
+        if target.is_empty() { fail Refused { why: "shim target ${plain(names.get(name) ?? "")} is not found" } }
+        links.push((name.clone(), target))
+    }
+    std.Vec.sort_by(mut links) { a, b => a.0.cmp(b.0) }
+    let folder = std.path.join(home(), "toolchains/shims/${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.text.join(["${l.0}=${l.1}" for l in links], "\n"))))[0..16]}")
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        for l in links {
+            let at = std.path.join(folder, l.0)
+            if !(std.sys.Fs.exists(at) ?? false) { std.sys.Fs.symlink(l.1, at)? }
+        }
+    } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot make the shims: ${kind.message()}" } }
+    folder
+}
+
+/// Puts the project's tools into the kit of a run.
+pub fn Kit.tools(mut k: Kit, r: Repo, downloads: bool) needs { Own, std.sys.Stdio } fails { Refused } {
+    let t = match r.toolchains { .Some(t) => t.clone(), .None => return }
+    let want = wanted(r)?
+    for name in t.tools.keys() { let v = t.tools.get(name) ?? ""; if name == "rust" { want.channel = v } else { want.tools.insert(name.clone(), v) } }
+    let dirs: Vec<str> = []
+    if !want.tools.is_empty() && there("mise")? {
+        let names = [n.clone() for n in want.tools.keys()]
+        std.Vec.sort_by(mut names) { a, b => a.cmp(b) }
+        for name in names {
+            let spec = "$name@${want.tools.get(name) ?? ""}"
+            let at = mise(["where", spec.clone()], 120)?
+            if at.code != 0 {
+                if !downloads { std.sys.Stdio.eprintln("toolchain: ${plain(spec)} is not installed and `downloads` is off; the computer's own is used"); continue }
+                let went = mise(["install", spec.clone()], 1_800)?
+                if went.code != 0 { fail Refused { why: "`mise install ${plain(spec)}` failed: ${clip(std.text.trim(went.note), 800)}" } }
+                at = mise(["where", spec.clone()], 120)?
+            }
+            let bins = mise(["bin-paths", spec.clone()], 120)?
+            if at.code != 0 || bins.code != 0 { fail Refused { why: "`mise` does not say where ${plain(spec)} is" } }
+            for line in std.text.lines(bins.text) { let d = std.text.trim(line); if !d.is_empty() { dirs.push(d.clone()) } }
+            k.show.push(std.text.trim(at.text))
+        }
+    }
+    if (t.rustup || !want.channel.is_empty()) && there("rustup")? {
+        if !downloads { k.shop.insert("RUSTUP_AUTO_INSTALL", "0") }
+        else if !want.channel.is_empty() {
+            let words: Vec<str> = ["rustup", "toolchain", "install", want.channel.clone(), "--profile", "minimal"]
+            for p in want.parts { words.push("--component"); words.push(p.clone()) }
+            let went = ran(words, home(), 1_800)?
+            if went.code != 0 { fail Refused { why: "`rustup toolchain install ${want.channel}` failed: ${clip(std.text.trim(went.note), 800)}" } }
+        }
+        // Read by the confined commands, whose home folder is hidden on Linux.
+        let own = std.sys.Env.var("RUSTUP_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".rustup")
+        if std.sys.Fs.exists(own) ?? false { k.show.push(own) }
+    }
+    if !t.prepend_shims.is_empty() { let f = shims(t.prepend_shims, dirs)?; k.prepend.push(f.clone()); k.show.push(f) }
+    for d in dirs { k.prepend.push(d.clone()) }
+    if !t.append_shims.is_empty() {
+        // A name the computer or the toolchain has already is left to it.
+        let missing: Map<str, str> = Map.new()
+        for name in t.append_shims.keys() { if find_in(dirs, name)?.is_empty() { missing.insert(name.clone(), t.append_shims.get(name) ?? "") } }
+        if !missing.is_empty() {
+            let made = try shims(missing, dirs)
+            match made { .Ok(f) => { k.append.push(f.clone()); k.show.push(f) }, .Err(Refused { why }) => std.sys.Stdio.eprintln("toolchain: ${plain(why)}") }
+        }
+    }
+}

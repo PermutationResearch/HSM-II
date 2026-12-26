@@ -6,7 +6,22 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 out=$here/native/guest.inc
-if [[ $# -eq 0 && -f $out && $out -nt $here/native/guest.c && $out -nt $0 ]]; then exit 0; fi
+# On Linux the tests run over the stand-in, and want only their probe.
+if [[ $# -eq 2 && $(uname) == Linux ]]; then exec cc -static -O2 -w "$1" -o "$2"; fi
+# The web page and the code interpreter, as arrays of bytes in the program.
+page=$here/native/page.inc
+for part in "$here"/page/page.* "$here"/template/*.py "$here"/template/*.sh "$here"/template/*.Dockerfile "$here"/template/mcp-gateway "$here"/template/mcp-gateway/* "$here"/template/mcp-gateway/mcp_gateway/*.py "$0"; do
+  if [[ ! $page -nt $part ]]; then
+    # The sources of the template mcp-gateway, packed, as text.
+    packed=$(mktemp -d)
+    tar -czf - --exclude=__pycache__ -C "$here/template" mcp-gateway | base64 >"$packed/mcp_gateway_b64"
+    { (cd "$packed" && xxd -i mcp_gateway_b64) && (cd "$here/page" && xxd -i page.html && xxd -i page.js && xxd -i page.css) && (cd "$here/template" && xxd -i code-interpreter.Dockerfile && xxd -i tls.py && xxd -i uefi.sh && xxd -i desktop.Dockerfile && xxd -i cuda.Dockerfile && xxd -i gpu-check.py); } >"$page.new"
+    rm -r "$packed"
+    mv "$page.new" "$page"
+    break
+  fi
+done
+if [[ $# -eq 0 && -f $out && $out -nt $here/native/guest.c && $out -nt $here/native/zstd.h && $out -nt $0 ]]; then exit 0; fi
 for libs in "${RUSTUP_HOME:-$HOME/.rustup}"/toolchains/*/lib/rustlib; do
   musl=$libs/aarch64-unknown-linux-musl/lib/self-contained
   linker=$libs/aarch64-apple-darwin/bin/gcc-ld/ld.lld

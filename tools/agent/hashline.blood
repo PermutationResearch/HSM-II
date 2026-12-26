@@ -1,0 +1,218 @@
+namespace agent
+
+// The `hashline` edit mode: `read` heads a file `[PATH#TAG]` with numbered
+// lines, and a change names those numbers. The tag says what the file held, and
+// with `edit.enforceSeenLines` only lines that were shown may be changed.
+
+/// Four hexadecimal digits for what a file holds.
+pub fn file_tag(text: str) -> str { std.text.upper(std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.text.replace(text, "\r\n", "\n"))))[0..4]) }
+
+priv fn Shop.seen_file(s: Shop, path: str) -> str { std.path.join(s.desk(), "seen/${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(path)))[0..16]}") }
+
+/// Remembers that lines `from` to `to` of this text were shown.
+pub fn Shop.saw(s: Shop, path: str, text: str, from: u64, to: u64) needs { std.sys.Fs } {
+    let at = s.seen_file(path)
+    let tag = file_tag(text)
+    let had = file_text(at) ?? ""
+    let lines = std.text.lines(had)
+    let kept = if !lines.is_empty() && lines[0] == tag { had } else { "$tag\n" }
+    let _ = try std.sys.Fs.make_dir_all(std.path.join(s.desk(), "seen"))
+    let _ = try std.sys.Fs.write_atomic(at, "$kept$from $to\n")
+}
+
+/// Which lines of this text were shown; none if it was never read.
+priv fn Shop.seen(s: Shop, path: str, tag: str) -> Vec<(u64, u64)> needs { std.sys.Fs } {
+    let out: Vec<(u64, u64)> = []
+    let lines = std.text.lines(file_text(s.seen_file(path)) ?? "")
+    if lines.is_empty() || lines[0] != tag { return out }
+    for k in 1..lines.len() {
+        let p = std.text.split(lines[k], " ")
+        if p.len() == 2 { out.push((std.num.parse_u64(p[0]) ?? 0, std.num.parse_u64(p[1]) ?? 0)) }
+    }
+    out
+}
+
+/// One operation: `lines[from..to]`, counted from 0, becomes `rows`. `anchor`
+/// is what must have been shown, counted from 1.
+priv struct Spot { from: u64, to: u64, rows: Vec<str>, order: u64, anchor: (u64, u64) }
+
+priv struct Section { path: str, tag: str, ops: Vec<(str, Vec<str>)> }
+
+priv fn sections(input: str) -> Vec<Section> fails { Failed } {
+    let out: Vec<Section> = []
+    for line in std.text.split(std.text.trim_matches(input, "\n"), "\n") {
+        let t = std.text.trim(line)
+        if t == "*** Begin Patch" || t == "*** End Patch" { continue }
+        if line.starts_with("[") && t.ends_with("]") {
+            let inner = t[1..t.len() - 1].clone()
+            let cut = std.text.rfind(inner, "#") ?? inner.len()
+            out.push(Section { path: inner[0..cut].clone(), tag: if cut < inner.len() { std.text.upper(inner[cut + 1..inner.len()]) } else { "" }, ops: [] })
+            continue
+        }
+        if t.is_empty() && !line.starts_with("+") { continue }
+        if out.is_empty() { fail Failed { why: "a section begins with [PATH#TAG], as `read` shows it" } }
+        let last = out.len() - 1
+        if line.starts_with("+") {
+            if out[last].ops.is_empty() || !out[last].ops[out[last].ops.len() - 1].0.ends_with(":") { fail Failed { why: "a row with + follows an operation that ends with `:`" } }
+            let k = out[last].ops.len() - 1
+            out[last].ops[k].1.push(line[1..line.len()].clone())
+            continue
+        }
+        out[last].ops.push((t, []))
+    }
+    if out.is_empty() { fail Failed { why: "the input has no [PATH#TAG] section" } }
+    for s in out { if s.ops.is_empty() { fail Failed { why: "${s.path} has a header and no operations" } } }
+    out
+}
+
+/// `4`, `4.=6`, `4-6`, `4..6` or `4*` as first and last line.
+priv fn span(word: str, lines: [str], path: str) -> (u64, u64) fails { Failed } {
+    let bad = Failed { why: "not a line or range of the file: $word" }
+    if word.ends_with("*") {
+        let n = std.num.parse_u64(word[0..word.len() - 1]) ?? fail bad
+        if n == 0 || n > lines.len() { fail bad }
+        return (n, block_end(lines, n, path)?)
+    }
+    let p = std.text.split(std.text.replace(std.text.replace(word, ".=", "-"), "..", "-"), "-")
+    let a = std.num.parse_u64(p[0]) ?? fail bad
+    let b = if p.len() == 2 { std.num.parse_u64(p[1]) ?? fail bad } else { a }
+    if p.len() > 2 || a == 0 || b < a || b > lines.len() { fail bad }
+    (a, b)
+}
+
+/// The gap `<4`, `>4`, `>4*` or `>$`, and the line it is anchored on.
+priv fn gap(word: str, lines: [str], path: str) -> (u64, (u64, u64)) fails { Failed } {
+    let rest = word[1..word.len()].clone()
+    if rest == "$$" { return (lines.len(), (0, 0)) }
+    let (a, b) = span(rest, lines, path)?
+    if word.starts_with("<") { (a - 1, (a, a)) } else { (b, (a, b)) }
+}
+
+priv fn Shop.register_file(s: Shop, name: str) -> str fails { Failed } {
+    if name.contains("/") || name.contains(".") { fail Failed { why: "a register's name has letters, digits, - and _" } }
+    std.path.join(s.desk(), "registers/$name")
+}
+
+priv struct HashMade { path: str, before: str, after: str, to: str, gone: bool }
+
+priv fn Shop.lined(s: Shop, part: Section, mut held: Vec<str>, mut named: Vec<(str, Vec<str>)>) -> HashMade needs { Machine } fails { Failed } {
+    let before = s.editable(part.path)?
+    let tag = file_tag(before)
+    let lines = [l.clone() for l in std.text.split(before, "\n")]
+    let ended = before.ends_with("\n")
+    if ended { lines.truncate(lines.len() - 1) }
+    if part.tag != tag {
+        let shown: str = ""
+        for op in part.ops {
+            for w in std.text.split(op.0, " ") {
+                let n = std.num.parse_u64(w[0..std.text.find(w, ".") ?? w.len()]) ?? continue
+                for k in (if n > 2 { n - 2 } else { 1 })..std.num.min(n + 3, lines.len() + 1) { shown.push("$k:${clip(lines[k - 1], 400)}\n") }
+                s.saw(part.path, before, if n > 2 { n - 2 } else { 1 }, std.num.min(n + 2, lines.len()))
+                break
+            }
+        }
+        let why = if part.tag.is_empty() { "the header has no tag" } else { "${part.path} is not what it was when the tag ${part.tag} was given" }
+        fail Failed { why: "$why. Nothing was changed. It is now:\n[${part.path}#$tag]\n$shown" }
+    }
+    let spots: Vec<Spot> = []
+    let to: str = ""
+    let gone = false
+    let order: u64 = 0
+    for op in part.ops {
+        order += 1
+        let rows = op.1.clone()
+        let body = op.0.ends_with(":")
+        let head = if body { op.0[0..op.0.len() - 1].clone() } else { op.0.clone() }
+        let words = [w.clone() for w in std.text.split(head, " ") if !w.is_empty()]
+        let register = if words.len() == 3 && words[2].starts_with("@") { words[2][1..words[2].len()].clone() } else { "" }
+        if words.len() == 1 && words[0] == "REM" { gone = true; continue }
+        if words.len() >= 2 && words[0] == "MV" { to = std.text.trim_matches(std.text.trim(head[2..head.len()]), "\""); continue }
+        if words.len() < 2 || words.len() > 3 || words.len() == 3 && register.is_empty() || words[0] != "PUT" && words[0] != "CUT" { fail Failed { why: "not an operation: ${op.0}" } }
+        let at = words[1].clone()
+        if words[0] == "CUT" {
+            let (a, b) = span(at, lines, part.path)?
+            let taken = [l.clone() for l in lines[a - 1..b]]
+            if register.is_empty() { held = taken } else {
+                named.push((register.clone(), taken.clone()))
+            }
+            spots.push(Spot { from: a - 1, to: b, rows: [], order, anchor: (a, b) })
+            continue
+        }
+        if !body {
+            if register.is_empty() { rows = held.clone() } else {
+                let found = false
+                for r in named { if r.0 == register { rows = r.1.clone(); found = true } }
+                if !found {
+                    let text = file_text(s.register_file(register)?) ?? fail Failed { why: "there is no register @$register" }
+                    rows = [l.clone() for l in std.text.lines(text)]
+                }
+            }
+            if rows.is_empty() { fail Failed { why: "nothing was cut to be put here" } }
+        } else if rows.is_empty() { fail Failed { why: "${op.0} has no rows with +" } }
+        if at.starts_with("<") || at.starts_with(">") {
+            let (where, anchor) = gap(at, lines, part.path)?
+            spots.push(Spot { from: where, to: where, rows, order, anchor })
+        } else {
+            if !body && register.is_empty() { fail Failed { why: "a range is pasted over only from a named register" } }
+            let (a, b) = span(at, lines, part.path)?
+            spots.push(Spot { from: a - 1, to: b, rows, order, anchor: (a, b) })
+        }
+    }
+    if knob_on(s.root, "edit", "enforceSeenLines", true) {
+        let seen = s.seen(part.path, tag)
+        if !seen.is_empty() {
+            for spot in spots {
+                let (a, b) = spot.anchor
+                if a == 0 { continue }
+                for n in a..b + 1 {
+                    let shown = false
+                    for r in seen { if n >= r.0 && n <= r.1 { shown = true } }
+                    if !shown {
+                        s.saw(part.path, before, a, b)
+                        let rows: str = ""
+                        for k in a..b + 1 { rows.push("$k:${clip(lines[k - 1], 400)}\n") }
+                        fail Failed { why: "line $n of ${part.path} was not shown to you, so it is not changed. These are the lines; send the edit again if they are right:\n$rows" }
+                    }
+                }
+            }
+        }
+    }
+    std.Vec.sort_by(mut spots) { x, y => if x.from != y.from { x.from.cmp(y.from) } else if (x.to - x.from) != (y.to - y.from) { (x.to - x.from).cmp(y.to - y.from) } else { x.order.cmp(y.order) } }
+    for k in 1..spots.len() { if spots[k].from < spots[k - 1].to { fail Failed { why: "two operations touch the same lines of ${part.path}" } } }
+    let out: Vec<str> = []
+    let done: u64 = 0
+    for spot in spots {
+        for l in lines[done..spot.from] { out.push(l.clone()) }
+        for r in spot.rows { out.push(r.clone()) }
+        done = std.num.max(spot.to, done)
+    }
+    for l in lines[done..lines.len()] { out.push(l.clone()) }
+    let after = "${std.text.join(out, "\n")}${if ended && !out.is_empty() { "\n" } else { "" }}"
+    if after == before && !gone && to.is_empty() { fail Failed { why: "the edit changes nothing in ${part.path}" } }
+    HashMade { path: part.path.clone(), before, after, to, gone }
+}
+
+pub fn Shop.line_edit(s: Shop, input: str, mut far: Outside) -> str needs { Machine } fails { Failed } {
+    let held: Vec<str> = []
+    let named: Vec<(str, Vec<str>)> = []
+    let made: Vec<HashMade> = []
+    for part in sections(input)? { made.push(s.lined(part, mut held, mut named)?) }
+    let out: Vec<str> = []
+    for m in made {
+        if m.gone { let _ = s.told(["/bin/rm", "--", m.path.clone()])?; out.push("removed ${m.path}"); continue }
+        let at = if m.to.is_empty() { m.path.clone() } else { m.to.clone() }
+        let faults = s.changed_file(at, m.before, m.after, mut far)?
+        if at != m.path { let _ = s.told(["/bin/rm", "--", m.path.clone()])? }
+        let n = std.text.lines(m.after).len()
+        s.saw(at, m.after, 1, n)
+        out.push("[$at#${file_tag(m.after)}]${if at != m.path { "\nmoved from ${m.path}" } else { "" }}$faults")
+    }
+    // Named registers last, once what was cut into them is written.
+    for r in named {
+        try {
+            std.sys.Fs.make_dir_all(std.path.join(s.desk(), "registers"))?
+            std.sys.Fs.write_atomic(s.register_file(r.0)?, std.text.join(r.1, "\n"))?
+        } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot keep the register: ${kind.message()}" }, Failed { why } => fail Failed { why } }
+    }
+    std.text.join(out, "\n")
+}

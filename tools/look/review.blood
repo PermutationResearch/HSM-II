@@ -1,0 +1,187 @@
+/// Review comments: kept with the repository, following their lines, and sent
+/// to the agent together.
+namespace look
+
+@derive(std.Json)
+priv struct Note {
+    /// The file from the repository's root, or "pull request 7", or "commit ID".
+    file: str = ""
+    line: u64 = 0
+    end: u64 = 0
+    /// The text of the first line, by which it is found again.
+    anchor: str = ""
+    /// The lines commented on; empty for a comment on the whole file.
+    code: str = ""
+    words: str = ""
+}
+
+priv fn notes_file(root: str) -> str needs { Disk } {
+    let got = try git(root, ["rev-parse", "--absolute-git-dir"])
+    match got { .Ok(dir) => std.path.join(std.text.trim_end(dir), "look-comments"), .Err(_) => std.path.join(state_dir(), "comments") }
+}
+
+priv fn read_notes(root: str) -> Vec<Note> needs { Disk } {
+    let got = try std.json.decode<Vec<Note>>(std.sys.Fs.read_text(notes_file(root)) ?? "[]")
+    match got { .Ok(all) => all.clone(), .Err(_) => [] }
+}
+
+priv fn write_notes(root: str, notes: Vec<Note>) -> bool needs { Disk } {
+    let file = notes_file(root)
+    let _ = try std.sys.Fs.make_dir_all(std.path.parent(file) ?? "/")
+    let went = try std.sys.Fs.write_atomic(file, "${std.json.encode(notes)}\n")
+    went is .Ok(_)
+}
+
+priv fn elsewhere(file: str) -> bool { file.starts_with("pull request ") || file.starts_with("commit ") }
+
+priv fn full_name(root: str, file: str) -> str {
+    if elsewhere(file) || file.starts_with("/") { file.clone() } else { std.path.join(root, file) }
+}
+
+/// What a page's comments are about, when it can have any.
+priv fn noted_file(root: str, place: Place) -> Option<str> {
+    match place {
+        .File(path) => .Some(if !root.is_empty() && path.starts_with("$root/") { path[root.len() + 1u64..path.len()].clone() } else { path.clone() }),
+        .Diff { path, .. } | .Range { path, .. } => .Some(path.clone()),
+        .PrDiff(id) => .Some("pull request $id"),
+        .Commit(id) => .Some("commit $id"),
+        _ => .None,
+    }
+}
+
+/// The line a comment is on now; none when its text is gone.
+priv fn line_now(root: str, n: view Note) -> Option<u64> needs { Disk } {
+    // What another holds does not move.
+    if elsewhere(n.file) { return .Some(n.line) }
+    let got: Option<str> = try std.sys.Fs.read_text(full_name(root, n.file))
+    let .Some(text) = got else { return .None }
+    if n.line == 0u64 { return .Some(0u64) }
+    let found: Option<u64> = .None
+    let lines = std.text.split(text, "\n")
+    for i in 0..lines.len() {
+        if plain(lines[i]) != n.anchor { continue }
+        let at = i + 1u64
+        let near = match found {
+            .Some(f) => (if at > n.line { at - n.line } else { n.line - at }) < (if f > n.line { f - n.line } else { n.line - f }),
+            .None => true,
+        }
+        if near { found = .Some(at) }
+    }
+    found
+}
+
+/// Puts each comment beside its line on the page.
+pub fn with_notes(root: str, mut p: Page) needs { Disk } {
+    let .Some(file) = noted_file(root, p.place) else { return }
+    let notes = read_notes(root)
+    if notes.is_empty() || p.rows.is_empty() { return }
+    let whole_text = p.place is .File(_)
+    let numbers: Vec<u64> = []
+    if !whole_text {
+        let text = ""
+        for r in p.rows { text.push("${r.text}\n") }
+        numbers = new_lines(text)
+    }
+    for i in 0..p.rows.len() { p.rows[i].note = "" }
+    for k in 0..notes.len() {
+        if notes[k].file != file { continue }
+        let .Some(line) = line_now(root, notes[k]) else { continue }
+        let at: Option<u64> = .None
+        if notes[k].code.is_empty() { at = .Some(0u64) }
+        else if whole_text { if line > 0u64 && line <= p.rows.len() { at = .Some(line - 1u64) } }
+        else {
+            for i in 0..numbers.len() {
+                let t = p.rows[i].text.clone()
+                if numbers[i] == line && t.len() > 0u64 && t[1u64..t.len()] == notes[k].anchor { at = .Some(i); break }
+            }
+        }
+        if at is .Some(i) {
+            let held = p.rows[i].note.clone()
+            p.rows[i].note = if held.is_empty() { notes[k].words.clone() } else { "$held; ${notes[k].words}" }
+        }
+    }
+}
+
+/// Keeps a comment on the marked lines, or on the whole of `file`.
+pub fn keep_note(mut s: State, root: str, file: str, words: str) needs { Disk } {
+    let n = Note { words: words.clone() }
+    if file.is_empty() {
+        let last = s.pages.len() - 1
+        let .Some(shown) = noted_file(root, s.pages[last].place) else { return }
+        let (from, to, code) = picked_lines(s)
+        let first = std.text.split(code, "\n")[0u64].clone()
+        n.file = shown
+        n.line = from
+        n.end = to
+        n.anchor = if s.pages[last].place is .File(_) || first.is_empty() { first } else { first[1u64..first.len()].clone() }
+        n.code = code
+    } else {
+        n.file = file.clone()
+    }
+    let notes = read_notes(root)
+    notes.push(move n)
+    if !write_notes(root, notes) { s.said = "The comment could not be kept"; return }
+    s.said = "Comment ${notes.len()} kept; A sends them, O lists them"
+    let last = s.pages.len() - 1
+    with_notes(root, mut s.pages[last])
+}
+
+/// The comments, each with where it is now.
+pub fn noted(root: str) -> Vec<Row> needs { Disk } {
+    let out: Vec<Row> = []
+    let notes = read_notes(root)
+    // Where a line has moved to is kept, for when its text is gone.
+    let moved = false
+    for i in 0..notes.len() {
+        let got = line_now(root, notes[i])
+        let .Some(to) = got else { continue }
+        if to == 0u64 || to == notes[i].line { continue }
+        notes[i].end = if notes[i].end > notes[i].line { to + notes[i].end - notes[i].line } else { to }
+        notes[i].line = to
+        moved = true
+    }
+    if moved { let _ = write_notes(root, notes) }
+    for i in 0..notes.len() {
+        let file = notes[i].file.clone()
+        let words = notes[i].words.clone()
+        let now = line_now(root, notes[i])
+        let gone = now is .None
+        let line = now ?? notes[i].line
+        let where_is = if notes[i].code.is_empty() { file.clone() } else { "$file:$line" }
+        out.push(Row { text: plain("${if gone { "Outdated  " } else { "" }}$where_is  $words"), tone: if gone { .Quiet } else { .Plain }, place: .Note { at: i, file: full_name(root, file), line } })
+    }
+    if out.is_empty() { out.push(Row { text: "No comments", tone: .Quiet }) }
+    out
+}
+
+/// Gives a comment other words, or with none takes it away.
+pub fn change_note(root: str, at: u64, words: str) -> bool needs { Disk } {
+    let notes = read_notes(root)
+    if at >= notes.len() { return false }
+    if words.is_empty() { let _ = notes.try_remove(at) } else { notes[at].words = words.clone() }
+    write_notes(root, notes)
+}
+
+pub fn has_notes(root: str) -> bool needs { Disk } { !read_notes(root).is_empty() }
+
+/// Every comment as one message for the agent.
+pub fn review_message(root: str) -> str needs { Disk } {
+    let out: str = "Review comments:\n\n"
+    let notes = read_notes(root)
+    for i in 0..notes.len() {
+        let name = full_name(root, notes[i].file)
+        let words = notes[i].words.clone()
+        if notes[i].code.is_empty() { out.push("$name\n$words\n\n"); continue }
+        let now = line_now(root, notes[i])
+        let gone = now is .None
+        let line = now ?? notes[i].line
+        let span = if notes[i].end > notes[i].line { "$line-${line + notes[i].end - notes[i].line}" } else { "$line" }
+        let code = notes[i].code.clone()
+        out.push("$name:$span${if gone { " (outdated)" } else { "" }}\n```\n$code```\n$words\n\n")
+    }
+    out
+}
+
+pub fn drop_notes(root: str) needs { Disk } {
+    let _ = write_notes(root, [])
+}

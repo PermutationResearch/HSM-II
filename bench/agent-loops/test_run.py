@@ -12,6 +12,7 @@ import re
 import shlex
 import threading
 import unittest
+from unittest.mock import patch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -57,6 +58,14 @@ class Model(BaseHTTPRequestHandler):
 
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/v1/chat/completions" and getattr(self.server, "local", False):
+            self.server.models.append(request["model"])
+            if len(self.server.models) == 1:
+                call = {"name": "bash", "arguments": json.dumps({"command": fix_command(True)})}
+                message = {"content": None, "tool_calls": [{"id": "c1", "type": "function", "function": call}]}
+            else:
+                message = {"content": "Fixed the split."}
+            return self.reply(200, "application/json", json.dumps({"choices": [{"message": message}]}).encode())
         if "input" not in request:  # Ollama's own model lookup
             return self.reply(404, "application/json", b"{}")
         if self.server.refuse:
@@ -115,6 +124,15 @@ class RunTest(unittest.TestCase):
         record = run.run_one(agent, TASK, 1, f"ollama/{MODEL}", keep=False)
         self.assertNotRegex(json.dumps(record), re.escape(str(Path.home())), "a record names the home folder")
         return record
+
+    def test_local_url_with_namespaced_model(self):
+        self.server.local = True
+        self.server.models = []
+        with patch.object(run, "LOCAL_URL", os.environ["OLLAMA_BASE_URL"] + "/v1"):
+            record = run.run_one("code-agent", TASK, 1, "org/model", keep=False)
+        self.assertEqual(set(self.server.models), {"org/model"})
+        self.assertTrue(record["passed"], record["log_tail"] + record["test_output"])
+        self.assertIn("split.py", record["diff"])
 
     def test_a_correct_fix_passes(self):
         for agent in run.AGENTS:

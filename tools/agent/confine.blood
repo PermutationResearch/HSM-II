@@ -3,7 +3,7 @@ namespace agent
 /// Why something could not be done, for the model or the person to read.
 pub struct Failed { pub why: str }
 
-pub bundle Machine = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Posix, Halt }
+pub bundle Machine = { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Posix, Halt, Person, Addons }
 
 /// Whether the person wants what is going on to stop. Only a chat has someone
 /// there to ask for it.
@@ -18,26 +18,76 @@ pub layer Halt.Never: Halt {
     fn rearm() {}
 }
 
+/// Ctrl-C, or whoever ends us, asks. Then what we started is ended too: a model
+/// left alone would go on working, and costing money.
+pub layer Halt.Signal(watch: view std.sys.SignalWatcher, wanted: view std.sync.Shared<std.sync.Atomic<bool>>): Halt needs { std.sys.Signals } {
+    fn asked() -> bool {
+        let got = try std.sys.Signals.try_recv(watch)
+        if got is .Ok(.Some(_)) { std.sync.Shared.with(wanted) { w => std.sync.Atomic.store(w, true, .Release) } }
+        std.sync.Shared.with(wanted) { w => std.sync.Atomic.load(w, .Acquire) }
+    }
+    fn rearm() {}
+}
+
+/// For a helper: its folder has a file `stop`, or the chat it works for is gone.
+pub layer Halt.Told(folder: str, owner: i32): Halt needs { std.sys.Fs, Posix } {
+    fn asked() -> bool { (std.sys.Fs.exists(std.path.join(folder, "stop")) ?? true) || !Posix.alive(owner) }
+    fn rearm() {}
+}
+
 /// Ctrl-C asks. The keyboard must be in raw mode, where it is a key like the
 /// others; those are kept in `typed` for the next prompt.
-pub layer Halt.Key(wanted: view std.sync.Shared<std.sync.Atomic<bool>>, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>): Halt needs { std.os.Libc } {
+pub layer Halt.Key(wanted: view std.sync.Shared<std.sync.Atomic<bool>>, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>, folder: view std.sync.Shared<std.sync.Mutex<str>>, escapes: bool, sure: bool, armed: view std.sync.Shared<std.sync.Atomic<bool>>): Halt needs { std.os.Libc, std.sys.Fs, std.sys.Stdio } {
     fn asked() -> bool {
+        // A guest of a shared chat may ask, too.
+        if stopped_from_afar(folder) { std.sync.Shared.with(wanted) { w => std.sync.Atomic.store(w, true, .Release) } }
         let got = std.bytes.Bytes.new()
         let read = try std.sys.read_fd_within(0, "the terminal", mut got, 0, true)
         if read is .Ok(n) && n > 0 {
             let stop = false
-            std.sync.Shared.with_mutex(typed) { mut t => { for b in got.view_of() { if b == 3 { stop = true } else { t.push(b) } } } }
+            // Escape by itself, not the first byte of an arrow key.
+            if escapes && n == 1 && got.view_of()[0] == 27 {
+                stop = !sure || std.sync.Shared.with(armed) { a => std.sync.Atomic.load(a, .Acquire) }
+                if !stop {
+                    std.sync.Shared.with(armed) { a => std.sync.Atomic.store(a, true, .Release) }
+                    let _ = try std.sys.Stdio.write_out("\r\n\u{1b}[2mEsc again stops the turn\u{1b}[0m\r\n")
+                }
+            } else {
+                std.sync.Shared.with_mutex(typed) { mut t => { for b in got.view_of() { if b == 3 { stop = true } else { t.push(b) } } } }
+            }
             if stop { std.sync.Shared.with(wanted) { w => std.sync.Atomic.store(w, true, .Release) } }
         }
         std.sync.Shared.with(wanted) { w => std.sync.Atomic.load(w, .Acquire) }
     }
-    fn rearm() { std.sync.Shared.with(wanted) { w => std.sync.Atomic.store(w, false, .Release) } }
+    fn rearm() {
+        let _ = stopped_from_afar(folder)
+        std.sync.Shared.with(wanted) { w => std.sync.Atomic.store(w, false, .Release) }
+        std.sync.Shared.with(armed) { a => std.sync.Atomic.store(a, false, .Release) }
+    }
 }
+
+priv fn stopped_from_afar(folder: view std.sync.Shared<std.sync.Mutex<str>>) -> bool needs { std.sys.Fs } {
+    let at = ""
+    std.sync.Shared.with_mutex(folder) { mut f => { at = f.clone() } }
+    !at.is_empty() && (try std.sys.Fs.remove(std.path.join(at, "halt"))) is .Ok(_)
+}
+
+/// Escape stops a turn, unless Vim needs the key to leave insert mode.
+pub fn escape_stops(set: Settings) -> bool { !set.yes("chat", "vim") }
 
 pub extern service Posix {
     fn parent() -> i32 = "getppid";
     fn pid() -> i32 = "getpid";
+    fn kill(pid: i32, signal: i32) -> i32 = "kill";
+    fn copy() -> i32 = "fork";
+    fn ended(pid: i32, status: i64, how: i32, usage: i64) -> i32 = "wait4";
+    fn on_signal(signal: i32, what: u64) -> u64 = "signal";
+    fn group() -> i32 = "getpgrp";
+    fn foreground(fd: i32, group: i32) -> i32 = "tcsetpgrp";
 }
+
+/// Whether a program of ours still runs.
+pub fn Posix.alive(pid: i32) -> bool needs { Posix } { pid > 0 && Posix.kill(pid, 0) == 0 }
 
 @derive(Copy, std.Json)
 pub enum Network { None, Local, All }
@@ -53,6 +103,33 @@ pub struct Shop {
     pub log: str
     /// Only look: the checkout may not be changed either.
     pub looking: bool = false
+    pub helpers: Helpers = Helpers {}
+    /// A file that names MCP servers, out of the agent's reach, or empty.
+    pub servers: str = ""
+    /// Other folders that may be changed too.
+    pub also: Vec<str> = []
+    /// Jobs end when this program does.
+    pub owner: i32 = 0
+    /// Someone is there to answer questions.
+    pub answering: bool = false
+    /// May look things up on the web, outside the limits of commands.
+    pub web: bool = false
+    /// Format a file after each change to it, where its language server can.
+    pub tidy: bool = false
+    /// Only these tools, as `read,glob`, or all but some, as `-bash,-write`.
+    pub tools: str = ""
+    /// Linux UID slot for this task; 0 means none has been taken yet.
+    pub uid: u32 = 0
+}
+
+/// Whether a tool is among those it may use.
+pub fn Shop.may_use(s: Shop, name: str) -> bool {
+    if std.text.trim(s.tools).is_empty() { return true }
+    let named = false
+    let all: Vec<str> = []
+    for w in std.text.split(s.tools, ",") { all.push(std.text.trim(w)) }
+    for w in all { if w == "-$name" { return false }; if !w.is_empty() && !w.starts_with("-") { named = true } }
+    !named || all.contains(name)
 }
 
 pub struct Ran { pub code: i32, pub text: str, pub note: str = "" }
@@ -60,9 +137,32 @@ pub struct Ran { pub code: i32, pub text: str, pub note: str = "" }
 /// More output than this from one command stops it.
 priv const MOST_OUTPUT: u64 = 8_388_608
 
+/// Folders that whoever started us names in a variable, one a line. They are
+/// for caches: `AGENT_SHOP_ALSO` may be written, `AGENT_SHOP_SHOW` only read.
+priv fn named_folders(name: str) -> Vec<str> needs { std.sys.Env } {
+    [p.clone() for p in std.text.split(std.sys.Env.var(name) ?? "", "\n") if p.starts_with("/")]
+}
+
+/// Variables for the commands that whoever started us names in `AGENT_SHOP_ENV`,
+/// as JSON. `$$SCRATCH` in a value stands for the folder of temporary files.
+priv fn shop_variables(scratch: str) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    let v = std.json.Value.parse(std.sys.Env.var("AGENT_SHOP_ENV") ?? "") ?? std.json.Value.Null
+    if v is .Object { keys, .. } {
+        for k in 0..keys.len() {
+            let value = (v.get(keys[k]) ?? std.json.Value.Null).as_str() ?? continue
+            out.push("${keys[k]}=${std.text.replace(value, "$$SCRATCH", scratch)}")
+        }
+    }
+    out
+}
+
 /// What a command may do. The last rule that matches wins.
-priv fn rules(network: Network, looking: bool) -> str {
+priv fn rules(network: Network, looking: bool, also: u64, closed: u64, caches: u64) -> str {
     let own = if looking { "(deny file-write* (subpath (param \"ROOT\")))\n" } else { "" }
+    for k in 0..caches { own.push("(allow file-write* (subpath (param \"CACHE$k\")))\n") }
+    if !looking { for k in 0..also { own.push("(allow file-write* (subpath (param \"ALSO$k\")))\n(deny file-write* (subpath (string-append (param \"ALSO$k\") \"/.git/hooks\")) (literal (string-append (param \"ALSO$k\") \"/.git/config\")))\n") } }
+    for k in 0..closed { own.push("(deny file-read* file-write* (subpath (param \"CLOSED$k\")))\n") }
     let reach = match network {
         .None => "(deny network*)",
         .Local => "(deny network*)\n(allow network* (local ip \"localhost:*\"))\n(allow network-outbound (remote ip \"localhost:*\"))",
@@ -80,14 +180,17 @@ priv fn rules(network: Network, looking: bool) -> str {
   (subpath (string-append (param "HOME") "/.claude"))
   (subpath (string-append (param "HOME") "/.codex"))
   (subpath (string-append (param "HOME") "/.omp"))
+  (subpath (string-append (param "HOME") "/.local/share/agent/secrets"))
   (subpath (string-append (param "HOME") "/Library/Keychains"))
   (literal (string-append (param "HOME") "/.claude.json"))
   (literal (string-append (param "HOME") "/.netrc"))
   (literal (string-append (param "HOME") "/.npmrc"))
-  (literal (string-append (param "HOME") "/.git-credentials"))
-  (regex #"/\.env(\.[^/]*)?$"))
-(allow file-read* (regex #"/\.env\.(example|sample|template)$"))
+  (literal (string-append (param "HOME") "/.git-credentials")))
 (allow file-read* file-write* (subpath (param "ROOT")) (subpath (param "SCRATCH")))
+;; After the rule above, or it would open those of the project. Under another
+;; name it could be read, so it keeps its own.
+(deny file-read-data file-write-unlink file-link file-clone (regex #"/\.env(\.[^/]*)?$"))
+(allow file-read-data (regex #"/\.env\.(example|sample|template)$"))
 ;; Git runs what these say, later and without these rules.
 (deny file-write* (subpath (string-append (param "ROOT") "/.git/hooks")) (literal (string-append (param "ROOT") "/.git/config")))
 (deny file-write-unlink (literal (string-append (param "ROOT") "/.git")))
@@ -103,36 +206,205 @@ priv fn rules(network: Network, looking: bool) -> str {
     "$fixed$own$reach"
 }
 
+/// The same limits on Linux, for bubblewrap. It cannot refuse a file by its
+/// name, so the places people keep private things in are hidden whole, and
+/// only what the work needs is shown again. `.Local` reaches only servers that
+/// the command itself started.
+priv fn Shop.walls(s: Shop, home: str, terminal: bool, shut: [str]) -> Vec<str> needs { Machine } {
+    let out: Vec<str> = ["--die-with-parent", "--unshare-all", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/run"]
+    // Without this a command could type into the terminal we run in. One with a
+    // terminal of its own has only that one to type into, and needs it.
+    if !terminal { out.push("--new-session") }
+    if s.network is .All { for a in ["--share-net", "--ro-bind-try", "/run/systemd/resolve", "/run/systemd/resolve"] { out.push(a.clone()) } }
+    let hidden: Vec<str> = ["/tmp", "/var/tmp"]
+    let own = std.sys.Fs.resolve(home) ?? ""
+    if !own.is_empty() && own != "/" { hidden.push(own) }
+    for h in hidden { out.push("--tmpfs"); out.push(h.clone()) }
+    let shown: Vec<str> = []
+    for p in std.text.split(std.sys.Env.var("PATH") ?? "", ":") {
+        if p.starts_with("/") && under(p, hidden) { shown.push(p.clone()) }
+    }
+    // One the person named that is on no path.
+    if std.sys.Env.var("FCB_BIN") is .Some(p) && p.starts_with("/") && under(p, hidden) { shown.push(p) }
+    // Skills and servers of a pack come with programs.
+    for p in packs(s.root) { shown.push(std.sys.Fs.resolve(p) ?? p.clone()) }
+    // A checkout borrows the objects of its source. Only a folder of Git
+    // objects is shown: an agent may have written this line itself.
+    let lines = std.sys.Fs.read_text(std.path.join(s.root, ".git/objects/info/alternates")) ?? ""
+    for line in std.text.split(lines, "\n") {
+        let real = std.sys.Fs.resolve(line) ?? continue
+        if real.ends_with("/.git/objects") { shown.push(real) }
+    }
+    // The Ghidra and Java we fetched, to read and run.
+    shown.push(desk_of("ghidra"))
+    for p in named_folders("AGENT_SHOP_SHOW") { shown.push(p.clone()) }
+    for p in shown { for a in ["--ro-bind-try", p.clone(), p.clone()] { out.push(a.clone()) } }
+    for p in named_folders("AGENT_SHOP_ALSO") { for a in ["--bind-try", p.clone(), p.clone()] { out.push(a.clone()) } }
+    for a in [if s.looking { "--ro-bind" } else { "--bind" }, s.root.clone(), s.root.clone(), "--bind", s.scratch.clone(), s.scratch.clone()] { out.push(a.clone()) }
+    let changing: Vec<str> = []
+    if !s.looking {
+        for a in s.also { out.push("--bind"); out.push(a.clone()); out.push(a.clone()) }
+        changing.push(s.root.clone())
+        for a in s.also { changing.push(a.clone()) }
+    }
+    for folder in changing {
+        // Git runs what these say, later and without these limits. `.git` is
+        // mounted on itself so that it cannot be swapped for another.
+        let git = std.path.join(folder, ".git")
+        for a in ["--bind-try", git.clone(), git.clone()] { out.push(a.clone()) }
+        for name in ["hooks", "config", "objects/info"] {
+            let p = std.path.join(git, name)
+            for a in ["--ro-bind-try", p.clone(), p] { out.push(a.clone()) }
+        }
+    }
+    // Only there to be seen if the work is in the home folder itself.
+    if std.sys.Fs.exists(secrets_folder()) ?? false { out.push("--tmpfs"); out.push(secrets_folder()) }
+    // Nor the words that open the holders of language servers.
+    if std.sys.Fs.exists(desk_of("lsp-shared")) ?? false { out.push("--tmpfs"); out.push(desk_of("lsp-shared")) }
+    // A device mounted like this cannot be opened, moved or removed.
+    let places = changing.clone()
+    if s.looking { places.push(s.root.clone()) }
+    for p in secrets_in(places) { for a in ["--ro-bind-try", "/dev/null", p.clone()] { out.push(a.clone()) } }
+    for p in shut {
+        let found = try std.sys.Fs.stat(p)
+        let .Ok(f) = found else { continue }
+        let how: Vec<str> = if f.kind is .Dir { ["--tmpfs", p.clone(), "--remount-ro", p.clone()] } else { ["--ro-bind", "/dev/null", p.clone()] }
+        for a in how { out.push(a.clone()) }
+    }
+    for h in hidden { out.push("--remount-ro"); out.push(h.clone()) }
+    out.push("--")
+    out
+}
+
+/// The `.env` files in these folders, but not the examples of one. Nothing is
+/// left out, or a command could move one to where we do not look.
+priv fn secrets_in(folders: [str]) -> Vec<str> needs { Machine } {
+    let cmd = std.sys.command("/usr/bin/find")
+    for f in folders { std.sys.arg(mut cmd, f) }
+    for a in ["-type", "f", "(", "-name", ".env", "-o", "-name", ".env.*", ")", "!", "-name", "*.example", "!", "-name", "*.sample", "!", "-name", "*.template", "-print0"] { std.sys.arg(mut cmd, a) }
+    let got: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let out: Vec<str> = []
+    if got is .Some(o) { for p in std.text.split(o.stdout, "\0") { if !p.is_empty() { out.push(p.clone()) } } }
+    out
+}
+
+priv fn under(path: str, folders: [str]) -> bool {
+    for f in folders { if path == f || path.starts_with("$f/") { return true } }
+    false
+}
+
 /// Runs a program confined to the shop, in it, for at most `seconds`. It gets
 /// none of our environment, which may hold keys.
-pub fn Shop.run(s: Shop, words: [str], seconds: u64) -> Ran needs { Machine } fails { Failed } {
+/// With `keep`, more output than that keeps its beginning and its end, where
+/// else it stops the program.
+pub fn Shop.run(s: Shop, words: [str], seconds: u64, terminal: bool = false, keep: u64 = 0) -> Ran needs { Machine } fails { Failed } {
+    let cmd = s.confined(words, terminal)
+    try { watch(cmd, seconds, keep)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run ${words[0]}: ${kind.message()}" } }
+}
+
+/// The program with its limits around it, and around those a terminal if it
+/// wants one: inside, it could open the terminals of others.
+pub fn Shop.confined(s: Shop, words: [str], terminal: bool) -> std.sys.Command needs { Machine } {
     let home = std.sys.Env.var("HOME") ?? ""
-    let cmd = std.sys.command("/usr/bin/sandbox-exec")
-    for a in ["-p", rules(s.network, s.looking), "-D", "ROOT=${s.root}", "-D", "SCRATCH=${s.scratch}", "-D", "HOME=$home"] { std.sys.arg(mut cmd, a) }
-    for w in words { std.sys.arg(mut cmd, w) }
+    let shut = s.closed()
+    let all: Vec<str> = []
+    if std.os.linux() {
+        all.push("/usr/bin/bwrap")
+        let uid = if s.uid > 0 { s.uid } else { task_uid() }
+        if uid > 0 {
+            all.push("--uid")
+            all.push("$uid")
+            all.push("--gid")
+            all.push("$uid")
+        }
+        for a in s.walls(home, terminal, shut) { all.push(a.clone()) }
+    } else {
+        // Nor the words that open the holders of language servers.
+        let records = std.sys.Fs.resolve(desk_of("lsp-shared")) ?? ""
+        if !records.is_empty() { shut.push(records) }
+        let caches = named_folders("AGENT_SHOP_ALSO")
+        for a in ["/usr/bin/sandbox-exec", "-p", "${rules(s.network, s.looking, s.also.len(), shut.len(), caches.len())}${s.browser_ports_shut()}", "-D", "ROOT=${s.root}", "-D", "SCRATCH=${s.scratch}", "-D", "HOME=$home"] { all.push(a.clone()) }
+        for k in 0..s.also.len() { all.push("-D"); all.push("ALSO$k=${s.also[k]}") }
+        for k in 0..shut.len() { all.push("-D"); all.push("CLOSED$k=${shut[k]}") }
+        for k in 0..caches.len() { all.push("-D"); all.push("CACHE$k=${caches[k]}") }
+    }
+    for w in words { all.push(w.clone()) }
+    if terminal { all = in_terminal(all) }
+    let cmd = std.sys.command(all[0])
+    for k in 1..all.len() { std.sys.arg(mut cmd, all[k]) }
     std.sys.in_dir(mut cmd, s.root)
-    let env: Vec<str> = ["TMPDIR=${s.scratch}", "HOME=$home", "SHELL=/bin/bash", "TERM=dumb", "GIT_TERMINAL_PROMPT=0", "GIT_PAGER=cat", "PAGER=cat", "NO_COLOR=1"]
+    let env: Vec<str> = ["TMPDIR=${s.scratch}", "HOME=$home", "SHELL=/bin/bash", "TERM=dumb", "GIT_TERMINAL_PROMPT=0", "GIT_PAGER=cat", "PAGER=cat", "NO_COLOR=1", "AGENT_INSIDE=1"]
     for name in ["PATH", "USER", "LOGNAME", "LANG", "LC_ALL"] {
         if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
     }
+    for v in shop_variables(s.scratch) { env.push(v.clone()) }
     cmd.env = .Some(env)
-    try { watch(cmd, seconds)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run ${words[0]}: ${kind.message()}" } }
+    cmd
 }
 
-priv fn watch(cmd: std.sys.Command, seconds: u64) -> Ran needs { Machine } fails { std.sys.IoError } {
+/// On a Mac commands share this computer's ports, so they are kept off those of
+/// the browser, which may reach what they may not.
+priv fn Shop.browser_ports_shut(s: Shop) -> str needs { std.sys.Fs } {
+    let lines = std.text.lines(std.sys.Fs.read_text(std.path.join(s.desk(), "browser/ports")) ?? "")
+    let out: str = ""
+    for k in 0..std.num.min(lines.len(), 2) { if (std.num.parse_u64(lines[k]) ?? 0) > 0 { let port = lines[k].clone(); out.push("\n(deny network-outbound (remote ip \"localhost:$port\"))") } }
+    out
+}
+
+/// Words as a shell reads them back.
+pub fn shell_line(words: [str]) -> str { std.text.join([ "'${std.text.replace(w, "'", "'\\''")}'" for w in words ], " ") }
+
+/// `script` gives a program a terminal. On Linux it wants one line for a shell.
+priv fn in_terminal(words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["/usr/bin/script"]
+    if std.os.linux() {
+        for a in ["-qefc", shell_line(words), "/dev/null"] { out.push(a.clone()) }
+    } else {
+        for a in ["-q", "/dev/null"] { out.push(a.clone()) }
+        // Of a program a signal ended, it gives the bare number; a shell adds 128.
+        for a in ["/bin/bash", "-c", "trap : INT TERM HUP; \"$$@\"; exit $$?", "terminal"] { out.push(a.clone()) }
+        for w in words { out.push(w.clone()) }
+    }
+    out
+}
+
+/// What macOS's `script` types itself when nobody gives it keys.
+priv const TYPED_END: str = "^D\x08\x08"
+
+/// The first part of a long output and its latest, in at most `keep` bytes.
+priv const MOST_PRINTED: u64 = 67_108_864
+
+priv fn thinned(all: std.bytes.Bytes, keep: u64) -> std.bytes.Bytes {
+    let head = std.num.min(keep / 4, 3_145_728)
+    let out = std.bytes.Bytes.new()
+    for b in all.view_of()[0..head] { out.push_byte(b) }
+    for b in std.bytes.of_str("\n[... the middle of the output was not kept ...]\n") { out.push_byte(b) }
+    for b in all.view_of()[all.len() - keep / 2..all.len()] { out.push_byte(b) }
+    out
+}
+
+priv fn watch(cmd: std.sys.Command, seconds: u64, keep: u64) -> Ran needs { Machine } fails { std.sys.IoError } {
     let us = Posix.parent()
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true })?
     let out = std.bytes.Bytes.new()
     let until = std.sys.Clock.wall().ns + seconds.to_i64() * 1_000_000_000
     let note: str = ""
     let ended: Option<std.sys.Exit> = .None
+    let dropped: u64 = 0
     while true {
         let got = try child.read_stdout_within(mut out, 200_000_000)
         let quiet = match got {
             .Ok(n) => n == 0,
             .Err(e) => if e.kind is .TimedOut { true } else { child.abort(); fail e },
         }
-        if out.len() > MOST_OUTPUT { note = "stopped: it printed more than 8 MB"; break }
+        if keep > 0 && out.len() > keep {
+            let had = out.len()
+            out = thinned(out, keep)
+            dropped += had - out.len()
+        }
+        // A command that only floods is ended, whatever is kept of it.
+        if keep > 0 && dropped + out.len() > MOST_PRINTED { note = "stopped: it printed more than 64 MB"; break }
+        if keep == 0 && out.len() > MOST_OUTPUT { note = "stopped: it printed more than 8 MB"; break }
         if std.sys.Clock.wall().ns > until { note = "stopped after $seconds seconds"; break }
         if Halt.asked() { note = "stopped by the person"; break }
         // Whoever asked is gone, so nobody will read the answer.
@@ -151,5 +423,7 @@ priv fn watch(cmd: std.sys.Command, seconds: u64) -> Ran needs { Machine } fails
         .Some(.Signal { number }) => 128 + number.to_i32(),
         _ => 124,
     }
-    Ran { code, text: std.text.from_utf8_lossy(out.view_of()), note }
+    let text = std.text.from_utf8_lossy(out.view_of())
+    if text.starts_with(TYPED_END) { text = text[TYPED_END.len()..text.len()].clone() }
+    Ran { code, text, note }
 }

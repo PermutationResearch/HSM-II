@@ -1,0 +1,47 @@
+/// Starting the helper that speaks TLS on this computer (template/tls.py), and
+/// what it calls back.
+namespace microvm
+
+/// Where programs in a sandbox of Debian or Alpine look for the CAs they trust.
+pub const CA_BUNDLE: str = "/etc/ssl/certs/ca-certificates.crt"
+
+/// The socket of a machine's helper, started first if it does not answer.
+/// `words` are what tls.py is given.
+pub fn tls_helper(dir: str, socket: str, words: Vec<str>) -> Option<i32> needs { Stay, Door } fails { Refused, std.sys.IoError } {
+    let at = std.path.join(dir, socket)
+    if call(at) is .Some(fd) { return .Some(fd) }
+    let script = std.path.join(dir, "tls.py")
+    std.sys.Fs.write_atomic(script, std.bytes.of_str(built_in(4i32)))?
+    let all: Vec<str> = [script.clone()]
+    for w in words { all.push(w.clone()) }
+    alone("/usr/bin/python3", all)?
+    for _ in 0..400 {
+        std.sys.Clock.sleep(std.time.millis(50))
+        if call(at) is .Some(fd) { return .Some(fd) }
+    }
+    .None
+}
+
+/// One request that came over HTTPS to a host with header rules, whole on our
+/// input; what the host answers goes to our output.
+pub fn ruled_from_input(name: str, host: str) needs { Out } fails { Refused, std.sys.IoError } {
+    let p = policy_in(named(machines(), name)?)
+    let rule = rule_name(p, host)
+    if rule.is_empty() { fail Refused { why: "there is no rule for $host" } }
+    let read = std.sys.Stdio.read_all_bytes(MOST_ASKED)?
+    let asked = read.view_of()
+    let end = std.bytes.find(asked, 0u64, asked.len(), std.bytes.of_str("\r\n\r\n"))
+    if end == asked.len() { fail Refused { why: "that is not a request" } }
+    let lines = std.text.split(std.text.from_utf8_lossy(asked[0u64..end]), "\r\n")
+    let first = std.text.split(lines[0], " ")
+    if first.len() != 3u64 { fail Refused { why: "that is not a request" } }
+    // Asked with http:// through the proxy, the request names its host, which
+    // must be the one whose rules these are.
+    let path = first[1].clone()
+    if (try std.text.strip_prefix(first[1], "http://")) is .Ok(rest) {
+        let to = target_of(rest, 80u16)
+        path = if to.host == host { to.path.clone() } else { "" }
+    }
+    let out = if path.starts_with("/") { ruled(p, rule, host, first[0], path, lines) } else { refusal("400 ask $host on this connection") }
+    std.sys.Stdio.write_out(out.view_of())?
+}

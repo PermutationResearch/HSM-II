@@ -1,0 +1,193 @@
+namespace agent
+
+// What happens between the requests of one turn: a smaller talk, a larger or a
+// cheaper model, and a model that stands in (contextPromotion, compaction,
+// prewalk, retry.fallbackChains).
+
+/// The models that may stand in: from `retry.fallback_chains`, then those of
+/// `chat.fallback`.
+pub fn Mind.chain_of(m: Mind, usual: [str]) -> Vec<str> needs { Machine } fails { Failed } {
+    if !m.how.retry.models { return [] }
+    let c = m.choice()?
+    let whole = "${c.place.name}/${c.model}"
+    let set = try settings("", "")
+    let roles: Vec<str> = match set {
+        .Ok(s) => [k.clone() for k in names_in(m.how.retry.chains) if !k.contains("/") && k != "default" && (s.role(k) == m.model || s.role(k) == whole)],
+        .Err(_) => [],
+    }
+    let out = stand_ins(m.how.retry.chains, m.model, whole, roles)
+    for x in usual { if x != m.model && !out.contains(x) { out.push(x.clone()) } }
+    out
+}
+
+/// Moves to the larger model that `models` names for this one.
+pub fn Mind.promote(mut m: Mind, v: View) -> bool needs { Machine, std.sys.Stdio } fails { Failed } {
+    if !m.how.room.promote { return false }
+    let all = std.json.Value.parse(std.sys.Fs.read_text(std.path.join(settings_folder(), "config.json")) ?? "{}") ?? std.json.Value.Null
+    let next = text_at(dig(all, ["models", m.model.clone()]), "promote")
+    if next.is_empty() || next == m.model { return false }
+    m.model = next.clone()
+    m.room = m.how.room.limit(next, m.choice()?.room, m.room)
+    m.stay_on(next)
+    v.say("${DIM}the talk outgrew the model; going on with ${plain(next)}$OFF\n")?
+    true
+}
+
+/// Writes a talk that was trimmed, where the last writing stood.
+pub fn Mind.save_talk(m: Mind, messages: [str]) needs { std.sys.Fs } fails { Failed } {
+    let path = std.path.join(m.desk, "talk.jsonl")
+    let lines: Vec<str> = [x.clone() for x in messages[1..messages.len()]]
+    try { std.sys.Fs.write_atomic(path, "${std.text.join(lines, "\n")}\n")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
+}
+
+pub fn Compacting.prune_saves(c: Compacting, mut messages: Vec<str>) -> bool {
+    let before: u64 = 0
+    for x in messages { before += x.len() }
+    c.prune(mut messages)
+    let after: u64 = 0
+    for x in messages { after += x.len() }
+    after < before
+}
+
+/// Goes through `compaction.method_order` until the talk fits. Methods we do
+/// not have are passed over.
+pub fn Mind.make_room(m: Mind, s: Shop, mut messages: Vec<str>, mut v: View) -> bool needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let endpoint_failed = false
+    // With notes-backed windows there is nothing to sum up.
+    if s.window_offer() != "" && m.new_window(mut messages, mut v)? { return true }
+    for method in m.how.room.methods {
+        if method == "shake" {
+            let used = m.used()
+            let freed = shake(mut messages, m.how.room.keep * 4, s.scratch) / 4
+            if freed == 0 { continue }
+            v.say("${DIM}moved old results into files to save room$OFF\n")?
+            m.save_talk(messages)?
+            m.note_used(used - std.num.min(freed, used))
+            if m.used() <= m.room { return true }
+        } else if method == "snapcompact" && m.sees {
+            let got = try m.draw_archive(m.how.room.keep * 4, mut messages, mut v)
+            match got {
+                .Ok(done) => if done { return true },
+                .Err(e) => v.say("${DIM}snapcompact passed over: ${e.why}$OFF\n")?,
+            }
+        } else if method == "soft" || method == "handoff" || method == "remote" {
+            // One that fails leaves the talk as it was, and the next one tries.
+            let own = m.clone()
+            own.how.room.by = method.clone()
+            own.how.room.native = method == "remote" && m.how.room.endpoint.is_empty()
+            if method != "remote" && endpoint_failed { own.how.room.endpoint = "" }
+            if method == "handoff" { own.how.retry.total_seconds = m.how.room.handoff_seconds }
+            if own.how.room.native && m.take_ahead(mut messages, mut v)? { return true }
+            let got = try own.sum_up_alone(mut messages, mut v)
+            match got {
+                .Ok(done) => if done { return true },
+                .Err(e) => {
+                    if Halt.asked() { fail e }
+                    if !own.how.room.endpoint.is_empty() { endpoint_failed = true }
+                    v.say("${DIM}$method could not sum up: ${plain(one_line(e.why, 300))}$OFF\n")?
+                },
+            }
+        }
+    }
+    false
+}
+
+/// Makes room while the chat waits (compaction.idle_method_order).
+pub fn Talk.idle_room(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    for method in t.mind.how.room.idle_methods {
+        if method == "shake" && t.kept.engine is .Local {
+            if shake(mut t.messages, t.mind.how.room.keep * 4, t.shop.scratch) == 0 { continue }
+            v.say("${DIM}moved old results into files to save room$OFF\n")?
+            t.mind.save_talk(t.messages)?
+            return
+        }
+        if method == "snapcompact" && t.kept.engine is .Local && t.mind.sees {
+            let got = try t.mind.draw_archive(t.mind.how.room.keep * 4, mut t.messages, mut v)
+            if got is .Ok(done) && done { return }
+        }
+        if method == "soft" || method == "handoff" { t.compact("", mut v)?; return }
+    }
+}
+
+/// A handoff from the model that plans to a cheaper one that does the work.
+@derive(std.Json)
+priv struct Walk { into: str = "", todo: bool = false, asked: bool = false }
+
+/// What to tell the model, and which model goes on.
+pub struct Handover { pub model: str = "", pub note: str }
+
+pub struct Prewalk {}
+
+priv const PLAN_FIRST: str = "[Before you change anything, write your plan as a list of steps with the `todo` tool, then go on.]"
+priv const NOW_DO_IT: str = "[You now do the work that was planned. Keep to the list of steps: take them one by one, mark each when it is done, and run the check that shows it works before you say so.]"
+
+pub fn Mind.arm_prewalk(m: Mind, into: str) needs { std.sys.Fs } {
+    let path = std.path.join(m.desk, "prewalk")
+    if into.is_empty() { let _ = try std.sys.Fs.remove(path); return }
+    let _ = try std.sys.Fs.write_atomic(path, std.json.encode(Walk { into: into.clone() }))
+}
+
+/// The model a handoff waits to go to.
+pub fn Mind.prewalk_into(m: Mind) -> Option<str> needs { std.sys.Fs } {
+    let w = std.json.decode<Walk>(std.sys.Fs.read_text(std.path.join(m.desk, "prewalk")) ?? return .None) ?? return .None
+    .Some(w.into.clone())
+}
+
+/// After the calls of a turn: ask for a plan first, and hand over at the first
+/// change once there is a list of steps.
+pub fn Prewalk.after(p: Prewalk, m: Mind, called: [(str, str)]) -> Option<Handover> needs { std.sys.Fs } {
+    let path = std.path.join(m.desk, "prewalk")
+    let w = std.json.decode<Walk>(std.sys.Fs.read_text(path) ?? return .None) ?? return .None
+    let changes = false
+    for c in called {
+        if c.0 == "todo" { w.todo = true }
+        if one_of(["edit", "write", "apply_patch"], c.0) { changes = true }
+    }
+    if changes && w.todo {
+        let _ = try std.sys.Fs.remove(path)
+        return .Some(Handover { model: w.into.clone(), note: NOW_DO_IT.clone() })
+    }
+    let nudge = !w.asked && !w.todo
+    w.asked = true
+    let _ = try std.sys.Fs.write_atomic(path, std.json.encode(w))
+    if nudge { .Some(Handover { note: PLAN_FIRST.clone() }) } else { .None }
+}
+
+/// The model `prewalk.into` names: `smol` of `models` unless told otherwise.
+pub fn prewalk_target(s: Settings) -> str {
+    let named = s.word("", "prewalk", "into", "")
+    if !named.is_empty() { return named }
+    if dig(s.value("chat", "models") ?? std.json.Value.Null, ["smol"]) is .Null { "" } else { "smol" }
+}
+
+pub fn Talk.prewalk(mut t: Talk, rest: str, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if !(t.kept.engine is .Local) { fail Failed { why: "this engine keeps to its own model" } }
+    if rest == "off" { t.mind.arm_prewalk(""); v.say("${DIM}no handoff waits$OFF\n")?; return }
+    // Back to the model that plans, and armed again.
+    if rest == "restart" || rest.starts_with("restart ") {
+        let words = std.text.split(std.text.trim(rest[7..rest.len()]), " ")
+        let from = if words[0].is_empty() { t.set.word("", "prewalk", "from", "") } else { words[0].clone() }
+        let into = if words.len() > 1 { words[1].clone() } else { prewalk_target(t.set) }
+        if !from.is_empty() { let _ = choose(from, t.mind.url)?; t.mind.model = from }
+        if into.is_empty() { fail Failed { why: "name the model to hand to, or set prewalk.into" } }
+        let _ = choose(into, t.mind.url)?
+        let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "fallen"))
+        t.mind.arm_prewalk(into)
+        v.say("${DIM}planning with ${plain(t.mind.model)}; ${plain(into)} takes over at the first change$OFF\n")?
+        return
+    }
+    if let_stand(t.mind, rest, v)? { return }
+    let into = if rest.is_empty() { prewalk_target(t.set) } else { rest.clone() }
+    if into.is_empty() { fail Failed { why: "name the model to hand to: /prewalk MODEL, or set prewalk.into or a `smol` of models" } }
+    let _ = choose(into, t.mind.url)?
+    t.mind.arm_prewalk(into)
+    v.say("${DIM}planning with ${plain(t.mind.model)}; ${plain(into)} takes over at the first change$OFF\n")?
+}
+
+/// Says that a handoff waits already, which `/prewalk` alone leaves in place.
+priv fn let_stand(m: Mind, rest: str, v: View) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    if !rest.is_empty() { return false }
+    let into = m.prewalk_into() ?? return false
+    v.say("${DIM}${plain(into)} takes over at the first change$OFF\n")?
+    true
+}

@@ -1,0 +1,45 @@
+namespace agent
+
+// The blocks omp draws of their own, beside the calls: a skill that was asked
+// for, what a background job or helper reports, and diagnostics that came late.
+// Each is offered to the transcript presenters as a `custom` message.
+
+/// Keeps a block to be drawn where the next turn begins.
+pub fn block_waits(kind: str, title: str, text: str) needs { Addons } {
+    Addons.note("blocks", "${Addons.noted("blocks")}{\"kind\":${std.json.encode(kind)},\"title\":${std.json.encode(title)},\"text\":${std.json.encode(text)}}\n")
+}
+
+/// One block: as a presenter says, else a line that names it and what it holds.
+pub fn View.custom_block(v: View, desk: str, root: str, kind: str, title: str, text: str) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if !v.screen || !(v.wire is .None) { return }
+    let at = std.sys.Clock.wall().ns / 1_000_000
+    if v.block_presented(desk, root, "{\"type\":\"message\",\"id\":\"$at\",\"message\":{\"role\":\"custom\",\"customType\":${std.json.encode(kind)},\"content\":${std.json.encode(text)},\"timestamp\":$at}}", title)? { return }
+    v.say("$BLUE●$OFF ${plain(title)}\n")?
+    for line in std.text.lines(clip(text, 600)) { v.say("$DIM  ${plain(line)}$OFF\n")? }
+}
+
+/// The blocks that wait, in the order they came.
+pub fn View.blocks_shown(v: View, desk: str, root: str) needs { Machine, std.sys.Stdio } fails { Failed } {
+    let waiting = Addons.noted("blocks")
+    Addons.note("blocks", "")
+    for line in std.text.lines(waiting) {
+        let b = std.json.Value.parse(line) ?? continue
+        v.custom_block(desk, root, text_at(b, "kind"), text_at(b, "title"), text_at(b, "text"))?
+    }
+}
+
+/// What a `/SKILL` order asks of the model.
+pub fn skill_order(name: str, own: bool, path: str, rest: str) -> str {
+    "${if own { "Read the skill $name with the `skill` tool" } else { "Read $path" }} and work by it.${if rest.is_empty() { "" } else { "\n\n$rest" }}"
+}
+
+/// A question that was never typed, as the kind, title and text of the block it
+/// stood as: a skill that was asked for, or what jobs reported.
+pub fn block_of_question(asked: str) -> Option<(str, str, str)> {
+    if asked.starts_with("[the job ") { return .Some(("async-result", "jobs reported", std.text.trim(asked))) }
+    if !asked.starts_with("Read ") { return .None }
+    let at = std.text.find(asked, " and work by it.") ?? return .None
+    let named = asked[5..at].clone()
+    let name: str = if named.starts_with("the skill ") { std.text.splitn(named[10..named.len()].clone(), " ", 2)[0].clone() } else { std.path.file_name(std.path.parent(named) ?? named) ?? named.clone() }
+    .Some(("skill-prompt", "skill $name", std.text.trim(asked[at + 16..asked.len()])))
+}

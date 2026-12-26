@@ -1,0 +1,1051 @@
+namespace checkout
+
+// NFS version 4.0 (RFC 7530) on the port of version 3, as ovnfs answers it.
+//
+// A client mounts `/NAME/TICKET`, walking that path from a root we make up:
+// the root, a folder for NAME, and under the ticket the checkout itself. The
+// walk is the only way in, and a ticket opens it to one connection.
+
+priv const BADNAME: u32 = 10041
+priv const NOENT: u32 = 2
+priv const ACCES: u32 = 13
+priv const EXIST: u32 = 17
+priv const XDEV: u32 = 18
+priv const NOTDIR: u32 = 20
+priv const ISDIR: u32 = 21
+priv const INVAL: u32 = 22
+priv const FBIG: u32 = 27
+priv const ROFS_4: u32 = 30
+priv const NAMETOOLONG: u32 = 63
+priv const STALE_4: u32 = 70
+priv const BADHANDLE: u32 = 10001
+priv const BAD_COOKIE: u32 = 10003
+priv const NOTSUPP_4: u32 = 10004
+priv const TOOSMALL: u32 = 10005
+priv const BADTYPE: u32 = 10007
+priv const DELAY: u32 = 10008
+priv const SAME: u32 = 10009
+priv const NOFILEHANDLE: u32 = 10020
+priv const MINOR_VERS_MISMATCH: u32 = 10021
+priv const NOT_SAME: u32 = 10027
+priv const SYMLINK_4: u32 = 10029
+priv const NO_GRACE: u32 = 10033
+priv const BADXDR: u32 = 10036
+priv const OPENMODE: u32 = 10038
+priv const OP_ILLEGAL: u32 = 10044
+priv const CB_PATH_DOWN: u32 = 10048
+
+priv const MOST_OPS: u32 = 128
+/// The most one reply holds: a full read and the operations around it.
+priv const REPLY_BUDGET: u64 = 1081344
+/// How long a client that did not answer is left before it is asked again,
+/// and how long a file recalled twice is not delegated.
+priv const AGAIN: i64 = 10_000_000_000
+
+/// A file handle: a mount and a node, or for mount 0 a folder of the root we
+/// make up, by its name.
+struct Fh { set: bool, e: u32, id: u64, name: str }
+
+/// What a COMPOUND carries from operation to operation.
+struct Compound { cur: Fh, saved: Fh, client: u64, conn: u64, limit: u64 }
+
+priv fn no_fh() -> Fh { Fh { set: false, e: 0, id: 0, name: "" } }
+priv fn copy_fh(f: Fh) -> Fh { Fh { set: f.set, e: f.e, id: f.id, name: f.name.clone() } }
+
+priv fn component(name: str) -> u32 {
+    if name.len() > 255 { NAMETOOLONG } else if !plain(name) { BADNAME } else { 0 }
+}
+
+priv fn put_cinfo(mut out: std.bytes.Bytes, before: u64, after: u64) {
+    put_bool(mut out, true)
+    put_u64(mut out, before)
+    put_u64(mut out, after)
+}
+
+priv fn change_at(x: Export, path: str) -> u64 needs { Disk } {
+    match x.find(path) { .Some(n) => node_change(n), .None => 0 }
+}
+
+priv fn handle_bytes(s: Share, f: Fh) -> std.bytes.Bytes {
+    let h = std.bytes.Bytes.new()
+    put_u64(mut h, s.nonce)
+    put_u32(mut h, f.e)
+    if f.e == 0 { h.push_str(f.name) } else { put_u64(mut h, f.id) }
+    h
+}
+
+/// The attributes of one of the folders we make up.
+pub fn Share.made_up(s: Share, f: Fh) -> Facts needs { Disk } {
+    let id = if f.name.is_empty() { 1 } else { 2 + f.name.len() }
+    // The folder of all checkouts changes when one comes or goes, which a
+    // client has to see to read it again.
+    let at: i64 = if f.name.starts_with("$ALL/") { modified(s.state) ?? 0 } else { 0 }
+    Facts { kind: DIR, mode: 493, size: 0, mtime: at, ctime: at, fsid: 0, id, handle: handle_bytes(s, f).view_of().to_vec(), uid: s.uid, gid: s.gid }
+}
+
+priv fn Share.facts(s: Share, e: u32, id: u64, n: Node, links: u32) -> Facts {
+    let h = handle_bytes(s, Fh { set: true, e, id, name: "" })
+    Facts { kind: n.kind, mode: n.mode, size: n.size, mtime: n.mtime, ctime: n.ctime, fsid: e.to_u64(), id, handle: h.view_of().to_vec(), uid: s.uid, gid: s.gid, links }
+}
+
+/// Answers a COMPOUND. `client` is the client id this connection last showed,
+/// which is who a request that names none comes from.
+pub fn Share.compound(mut s: Share, p: Places, mut a: Xdr, mut out: std.bytes.Bytes, mut client: u64, conn: u64) needs { Disk, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Garbled } {
+    let tag = a.opaque()?
+    let minor = a.u32()?
+    let count = a.u32()?
+    s.cache.held.flush_all()
+    let at = out.len()
+    put_u32(mut out, 0)
+    put_opaque(mut out, tag.view_of())
+    let counted = out.len()
+    put_u32(mut out, 0)
+    if minor != 0 {
+        std.bytes.store_u32_be_slice(mut out.slice_mut(at, at + 4), 0, MINOR_VERS_MISMATCH)
+        return
+    }
+    let c = Compound { cur: no_fh(), saved: no_fh(), client: 0, conn, limit: at + REPLY_BUDGET }
+    let status: u32 = 0
+    let done: u32 = 0
+    while status == 0 && done < count {
+        done += 1
+        let op: u32 = 0
+        let read = try a.u32()
+        match read { .Ok(n) => op = n, .Err(_) => { put_u32(mut out, OP_ILLEGAL); put_u32(mut out, BADXDR); status = BADXDR; break } }
+        if op < 3 || op > 39 { op = OP_ILLEGAL }
+        put_u32(mut out, op)
+        let mark = out.len()
+        put_u32(mut out, 0)
+        // Too many: the first fails before any runs, as on Linux.
+        if count > MOST_OPS || out.len() >= c.limit { status = RESOURCE }
+        else {
+            try { status = s.op4(p, mut c, op, client, mut a, mut out)? } catch {
+                std.sys.IoError { kind, .. } => status = io_status(kind),
+                std.os.Errno { code } => status = status_of(code),
+                Refused { .. } => status = 5,
+                Garbled {} => status = BADXDR,
+            }
+        }
+        if c.client != 0 { client = c.client }
+        std.bytes.store_u32_be_slice(mut out.slice_mut(mark, mark + 4), 0, status)
+        // SETATTR says what it set whatever happened, and a lock that is
+        // denied says whose stands in the way.
+        if status != 0 && op == 34 { out.truncate(mark + 4); put_bits(mut out, 0, 0) }
+        else if status != 0 && !((op == 12 || op == 13) && status == LOCK_DENIED) { out.truncate(mark + 4) }
+    }
+    std.bytes.store_u32_be_slice(mut out.slice_mut(at, at + 4), 0, status)
+    std.bytes.store_u32_be_slice(mut out.slice_mut(counted, counted + 4), 0, done)
+}
+
+/// One operation: reads its arguments, writes what follows its status.
+priv fn Share.op4(mut s: Share, p: Places, mut c: Compound, op: u32, before: u64, mut a: Xdr, mut out: std.bytes.Bytes) -> u32 needs { Disk, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Garbled, Refused, std.sys.IoError, std.os.Errno } {
+    match op {
+        // PUTFH
+        22 => return s.put_fh(mut c, mut a)?,
+        // PUTPUBFH and PUTROOTFH
+        23 | 24 => { c.cur = Fh { set: true, e: 0, id: 1, name: "" }; return 0 },
+        // SAVEFH and RESTOREFH
+        32 => { if !c.cur.set { return NOFILEHANDLE }; c.saved = copy_fh(c.cur); return 0 },
+        31 => { if !c.saved.set { return NOFILEHANDLE }; c.cur = copy_fh(c.saved); return 0 },
+        35 => return s.set_client_id(mut a, mut out)?,
+        36 => {
+            let id = a.u64()?
+            let confirm = a.u64()?
+            let got = s.confirm_client_id(id, confirm)
+            if got == 0 { c.client = id }
+            return got
+        },
+        30 => {
+            let id = a.u64()?
+            let got = s.renew(id)
+            if got == 0 || got == CB_PATH_DOWN { c.client = id }
+            return got
+        },
+        39 => {
+            let id = a.u64()?
+            let owner = a.opaque()?
+            let got = s.v4.check(id, now_ns())
+            if got == 0 { s.v4.release_owner(id, owner.clone()) }
+            return got
+        },
+        // DELEGPURGE and OPENATTR: nothing outlives a restart, and there are
+        // no named attributes.
+        7 | 19 => return NOTSUPP_4,
+        10044 => return OP_ILLEGAL,
+        _ => {},
+    }
+    if !c.cur.set { return NOFILEHANDLE }
+    if op == 10 { put_opaque(mut out, handle_bytes(s, c.cur).view_of()); return 0 }
+    if c.cur.e == 0 { return s.made_up_op(p, mut c, op, mut a, mut out)? }
+    let e = c.cur.e
+    if (op == 29 || op == 11) && (!c.saved.set || c.saved.e != e) { return if c.saved.set { XDEV } else { NOFILEHANDLE } }
+    let held = s.exports.shift_remove(e)
+    let .Some(x) = held else { return STALE_4 }
+    let got: u32 = 0
+    try { got = s.file_op(mut x, mut c, op, before, mut a, mut out)? } catch {
+        std.sys.IoError { kind, .. } => got = io_status(kind),
+        std.os.Errno { code } => got = status_of(code),
+        Refused { .. } => got = 5,
+        Garbled {} => got = BADXDR,
+    }
+    // Before the answer goes out, so that no handle is one we could lose.
+    s.note_ids(e, mut x)
+    s.exports.insert(e, move x)
+    got
+}
+
+priv fn Share.put_fh(mut s: Share, mut c: Compound, mut a: Xdr) -> u32 fails { Garbled } {
+    let h = Xdr { data: a.opaque()?, at: 0 }
+    if h.data.len() < 12 || h.data.len() > 267 { return BADHANDLE }
+    if h.u64()? != s.nonce { return STALE_4 }
+    let e = h.u32()?
+    if e == 0 {
+        let rest = h.data.slice(12, h.data.len())
+        let name: Option<str> = try std.text.from_utf8_slice(rest.view_of())
+        let .Some(n) = name else { return BADHANDLE }
+        c.cur = Fh { set: true, e: 0, id: 1, name: n.clone() }
+        return 0
+    }
+    if h.data.len() != 20 { return BADHANDLE }
+    let id = h.u64()?
+    let known = match s.exports.get_view(e) { .Some(x) => id >= 1 && id <= x.paths.len(), .None => false }
+    if !known { return STALE_4 }
+    c.cur = Fh { set: true, e, id, name: "" }
+    0
+}
+
+/// The export of a ticket, taken on by the first walk to it. Every mount of one
+/// checkout shares it, so that their handles, locks and delegations are one.
+priv fn Share.walk(mut s: Share, p: Places, what: str, ticket: str, conn: u64) -> Option<u32> needs { Disk, std.sys.Stdio } {
+    let path = "$what/$ticket"
+    if s.v4.walked.get_view(path) is .Some(held) {
+        let both = held.to_owned()
+        if both / 4294967296 == conn { return .Some((both % 4294967296).to_u32()) }
+        return .None
+    }
+    try {
+        let x = p.redeem(s.tickets, what, ticket)? ?? return .None
+        let said = x.said()
+        let id = s.keep_export(move x, said)?
+        s.v4.walked.insert(path, conn * 4294967296 + id.to_u64())
+        .Some(id)
+    } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("cannot mount $what: ${kind.message()}"); .None },
+        std.Malformed { .. } => .None,
+        Refused { why, .. } => { std.sys.Stdio.eprintln("cannot mount $what: $why"); .None },
+    }
+}
+
+/// The attributes of the top folder of an export, as a listing shows it.
+pub fn Share.export_root(s: Share, e: u32) -> Facts needs { Disk } {
+    let f = s.made_up(Fh { set: true, e, id: 1, name: "" })
+    Facts { kind: f.kind, mode: f.mode, size: f.size, mtime: f.mtime, ctime: f.ctime, fsid: e.to_u64(), id: 1, handle: f.handle.clone(), uid: f.uid, gid: f.gid }
+}
+
+/// The export every NFSv4 mount of one checkout shares, made if there is none.
+pub fn Share.keep_export(mut s: Share, move x: Export, said: str) -> u32 needs { Disk } fails { std.sys.IoError } {
+    for key in s.exports.keys_view().to_vec() {
+        if s.exports.get_view(key) is .Some(old) && old.name == x.name && old.read_only == x.read_only && old.apart == x.apart && s.v4.shared(key) { return key }
+    }
+    s.next += 1
+    let id = s.next
+    s.remember(id, said)?
+    s.exports.insert(id, x)
+    id
+}
+
+/// Whether this export was made for an NFSv4 mount; one of NFSv3 keeps its
+/// own.
+priv fn V4.shared(v: V4, e: u32) -> bool {
+    for key in v.walked.keys_view().to_vec() {
+        if v.walked.get_view(key) is .Some(held) && (held.to_owned() % 4294967296).to_u32() == e { return true }
+    }
+    false
+}
+
+/// The root and its folders: they only lead on to a checkout.
+priv fn Share.made_up_op(mut s: Share, p: Places, mut c: Compound, op: u32, mut a: Xdr, mut out: std.bytes.Bytes) -> u32 needs { Disk, std.sys.Stdio } fails { Garbled } {
+    match op {
+        9 => { let asked = read_bits(mut a)?; put_fattr(mut out, s.made_up(c.cur), asked) },
+        3 => { let want = a.u32()?; put_u32(mut out, want & 63); put_u32(mut out, want & 35) },
+        15 => {
+            let name = a.text()?
+            let bad = component(name)
+            if bad != 0 { return bad }
+            if c.cur.name.starts_with("$ALL/") {
+                let found = s.listed_child(p, c.cur.name, name, c.conn)
+                let .Some(e) = found else { return NOENT }
+                c.cur = Fh { set: true, e, id: 1, name: "" }
+                return 0
+            }
+            if c.cur.name == ALL {
+                if !s.open_listing(name, c.conn) { return NOENT }
+                c.cur = Fh { set: true, e: 0, id: 1, name: "$ALL/$name" }
+                return 0
+            }
+            if c.cur.name.is_empty() {
+                c.cur = Fh { set: true, e: 0, id: 1, name: name.clone() }
+                return 0
+            }
+            let found = s.walk(p, c.cur.name, name, c.conn)
+            let .Some(e) = found else { return NOENT }
+            c.cur = Fh { set: true, e, id: 1, name: "" }
+        },
+        16 => { if c.cur.name.is_empty() { return NOENT }; c.cur = Fh { set: true, e: 0, id: 1, name: "" } },
+        26 => return s.list_made_up(p, c.cur, c.conn, c.limit, mut a, mut out)?,
+        33 => return secinfo(mut a, mut out)?,
+        25 | 38 => return ISDIR,
+        27 => return INVAL,
+        _ => return ROFS_4,
+    }
+    0
+}
+
+priv fn secinfo(mut a: Xdr, mut out: std.bytes.Bytes) -> u32 fails { Garbled } {
+    let bad = component(a.text()?)
+    if bad != 0 { return bad }
+    // AUTH_SYS, then AUTH_NONE.
+    for word in [2u32, 1, 0] { put_u32(mut out, word) }
+    0
+}
+
+/// SETCLIENTID: a client says who it is and where it can be called.
+priv fn Share.set_client_id(mut s: Share, mut a: Xdr, mut out: std.bytes.Bytes) -> u32 needs { Disk, std.sys.Random } fails { Garbled, Refused } {
+    let verf = a.u64()?
+    let name = a.opaque()?
+    let program = a.u32()?
+    let netid = a.text()?
+    let uaddr = a.text()?
+    let ident = a.u32()?
+    let now = now_ns()
+    s.v4.sweep(now)
+    let id = s.v4.client_id(name.clone(), verf)
+    let confirm = random_u64()?
+    for key in s.v4.unconfirmed.keys_view().to_vec() {
+        if s.v4.unconfirmed.get_view(key) is .Some(u) && u.name == name { let _ = s.v4.unconfirmed.remove(key) }
+    }
+    let at = callback_at(netid, uaddr)
+    s.v4.unconfirmed.insert(id, V4Client { id, name: name.clone(), verf, confirm, renewed: now, host: at.0.clone(), port: at.1, program, ident, up: false, down: false, probed: 0 })
+    put_u64(mut out, id)
+    put_u64(mut out, confirm)
+    0
+}
+
+priv fn Share.confirm_client_id(mut s: Share, id: u64, confirm: u64) -> u32 needs { Disk, std.sys.Net, std.sys.Poll } {
+    let now = now_ns()
+    s.v4.sweep(now)
+    let waiting = match s.v4.unconfirmed.get_view(id) { .Some(u) => u.confirm == confirm, .None => false }
+    if waiting {
+        let held = s.v4.unconfirmed.shift_remove(id)
+        let .Some(u) = held else { return STALE_CLIENTID }
+        // The same client, started again: what it held is gone.
+        for key in s.v4.clients.keys_view().to_vec() {
+            if key != id && s.v4.clients.get_view(key) is .Some(old) && old.name == u.name { s.v4.drop_client(key) }
+        }
+        u.renewed = now
+        s.probe(mut u)
+        s.v4.clients.insert(id, u)
+        return 0
+    }
+    if s.v4.clients.shift_remove(id) is .Some(known) {
+        let same = known.confirm == confirm
+        if same { known.renewed = now }
+        s.v4.clients.insert(id, known)
+        if same { return 0 }
+    }
+    STALE_CLIENTID
+}
+
+/// Sees whether a client can be called; until then it gets no delegation.
+priv fn Share.probe(mut s: Share, mut c: V4Client) needs { Disk, std.sys.Net, std.sys.Poll } {
+    if c.port == 0 { return }
+    s.v4.xid += 1
+    c.probed = now_ns()
+    let answer = call_back("${c.host}:${c.port}", c.program, s.v4.xid, 0, std.bytes.Bytes.new())
+    c.up = answer is .Some(_)
+    if c.up { c.down = false }
+}
+
+priv fn Share.renew(mut s: Share, id: u64) -> u32 needs { Disk, std.sys.Net, std.sys.Poll } {
+    let got = s.v4.check(id, now_ns())
+    if got != 0 { return got }
+    let held = s.v4.clients.shift_remove(id)
+    let .Some(c) = held else { return STALE_CLIENTID }
+    if !c.up && now_ns() - c.probed >= AGAIN { s.probe(mut c) }
+    let down = c.down
+    s.v4.clients.insert(id, c)
+    if down { CB_PATH_DOWN } else { 0 }
+}
+
+/// Asks one delegation back.
+priv fn Share.recall_one(mut s: Share, key: u64) needs { Disk, std.sys.Net, std.sys.Poll } {
+    let held = s.v4.holds.shift_remove(key)
+    let .Some(h) = held else { return }
+    let client = s.v4.clients.shift_remove(h.client)
+    let .Some(c) = client else { return }
+    if c.port == 0 || c.down { s.v4.clients.insert(h.client, c); return }
+    let args = std.bytes.Bytes.new()
+    put_opaque(mut args, std.bytes.of_str("recall").view_of())
+    for word in [0u32, c.ident, 1, 4] { put_u32(mut args, word) }
+    s.v4.put_stateid(key, h.seq, mut args)
+    put_bool(mut args, false)
+    put_opaque(mut args, handle_bytes(s, Fh { set: true, e: h.e, id: h.file, name: "" }).view_of())
+    s.v4.xid += 1
+    let answer = call_back("${c.host}:${c.port}", c.program, s.v4.xid, 1, args)
+    match answer {
+        .Some(body) => {
+            // A client that has not yet seen what it was given says no: it is
+            // asked again by the next request that needs the file.
+            if body.len() >= 4 && std.bytes.load_u32_be(body.view_of(), 0) != 0 {
+                h.tries += 1
+                h.recalled = 0
+            } else { h.recalled = now_ns() }
+            if h.tries < 5 { s.v4.holds.insert(key, h) }
+        },
+        // Unreachable: it is taken away.
+        .None => { c.up = false; c.down = true },
+    }
+    s.v4.clients.insert(c.id, c)
+}
+
+/// Asks back the delegations of a file that are not `who`'s.
+priv fn Share.recall(mut s: Share, who: u64, e: u32, file: u64) needs { Disk, std.sys.Net, std.sys.Poll } {
+    let asked = false
+    for key in s.v4.holds.keys_view().to_vec() {
+        let wanted = match s.v4.holds.get_view(key) { .Some(h) => h.kind == DELEG && h.e == e && h.file == file && h.client != who && h.recalled == 0, .None => false }
+        if wanted {
+            s.recall_one(key)
+            asked = true
+        }
+    }
+    if asked { s.note_recall(e, file) }
+}
+
+priv fn Share.note_recall(mut s: Share, e: u32, file: u64) needs { Disk } {
+    let key = "$e/$file"
+    let now = now_ns()
+    let thrash = match s.v4.recalls.get_view(key) { .Some(r) => now - r.last <= AGAIN, .None => false }
+    s.v4.recalls.insert(key, Recalled { last: now, thrash })
+}
+
+/// Before a file is changed: DELAY while another client holds a delegation.
+priv fn Share.busy(mut s: Share, who: u64, e: u32, file: u64) -> u32 needs { Disk, std.sys.Net, std.sys.Poll } {
+    s.v4.sweep(now_ns())
+    s.recall(who, e, file)
+    for key in s.v4.holds.keys_view().to_vec() {
+        if s.v4.holds.get_view(key) is .Some(h) && h.kind == DELEG && h.e == e && h.file == file && h.client != who { return DELAY }
+    }
+    0
+}
+
+/// Asks back the delegations of files that changed by some other way: NFSv3,
+/// FUSE or a command.
+pub fn Share.look(mut s: Share) needs { Disk, std.sys.Net, std.sys.Poll } {
+    s.v4.sweep(now_ns())
+    for key in s.v4.holds.keys_view().to_vec() {
+        let found: Option<(u32, u64, u64)> = match s.v4.holds.get_view(key) { .Some(h) => if h.kind == DELEG && h.recalled == 0 { .Some((h.e, h.file, h.was)) } else { .None }, .None => .None }
+        let .Some(d) = found else { continue }
+        let now: u64 = 0
+        if s.exports.get_view(d.0) is .Some(x) && d.1 <= x.paths.len() { now = change_at(x.to_owned(), x.paths[d.1 - 1]) }
+        if now != d.2 {
+            s.recall_one(key)
+            s.note_recall(d.0, d.1)
+        }
+    }
+}
+
+/// What follows a change `who` made: others are asked for their delegations,
+/// and its own stand for the file as it is now.
+priv fn Share.changed(mut s: Share, x: Export, who: u64, e: u32, file: u64) needs { Disk, std.sys.Net, std.sys.Poll } {
+    if file == 0 || file > x.paths.len() { return }
+    s.recall(who, e, file)
+    let now = change_at(x, x.paths[file - 1])
+    for key in s.v4.holds.keys_view().to_vec() {
+        if s.v4.holds.shift_remove(key) is .Some(h) {
+            if h.kind == DELEG && h.client == who && h.e == e && h.file == file { h.was = now }
+            s.v4.holds.insert(key, h)
+        }
+    }
+}
+
+/// Whether `client` may be given a delegation of this file.
+priv fn Share.may_delegate(s: Share, client: u64, e: u32, file: u64) -> bool needs { Disk } {
+    let up = match s.v4.clients.get_view(client) { .Some(c) => c.up && !c.down, .None => false }
+    if !up { return false }
+    if s.v4.recalls.get_view("$e/$file") is .Some(r) && r.thrash && now_ns() - r.last <= AGAIN { return false }
+    for key in s.v4.holds.keys_view().to_vec() {
+        if s.v4.holds.get_view(key) is .Some(h) && h.e == e && h.file == file {
+            if h.kind == DELEG && h.client == client { return false }
+            if h.kind == OPEN && h.client != client && h.access & 2 != 0 { return false }
+        }
+    }
+    true
+}
+
+/// The rights a file's mode gives its owner, of those asked about.
+priv fn rights(n: Node, closed: bool, want: u32) -> u32 {
+    let read = n.mode & 256 != 0
+    let write = n.mode & 128 != 0 && !closed
+    let run = n.mode & 64 != 0
+    let has: u32 = 0
+    if read { has += 1 }
+    if n.kind == DIR {
+        if run { has += 2 }
+        if write && run { has += 4 + 8 + 16 }
+    } else {
+        if write { has += 4 + 8 }
+        if run { has += 32 }
+    }
+    want & has
+}
+
+/// An operation on the current file of a checkout.
+priv fn Share.file_op(mut s: Share, mut x: Export, mut c: Compound, op: u32, before: u64, mut a: Xdr, mut out: std.bytes.Bytes) -> u32 needs { Disk, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Garbled, Refused, std.sys.IoError, std.os.Errno } {
+    let e = c.cur.e
+    let id = c.cur.id
+    if id == 0 || id > x.paths.len() { return STALE_4 }
+    let path = x.paths[id - 1].clone()
+    let found = x.find(path)
+    let .Some(n) = found else { return STALE_4 }
+    let who = if c.client != 0 { c.client } else { before }
+    match op {
+        // ACCESS
+        3 => {
+            let want = a.u32()?
+            put_u32(mut out, want & 63)
+            put_u32(mut out, rights(n, x.closed(), want))
+        },
+        // GETATTR
+        9 => {
+            let asked = read_bits(mut a)?
+            put_fattr(mut out, s.facts(e, id, n, x.links(id)), asked)
+        },
+        // VERIFY and NVERIFY
+        37 | 17 => {
+            let asked = read_bits(mut a)?
+            let theirs = a.opaque()?
+            let bad = comparable(asked)
+            if bad != 0 { return bad }
+            let ours = std.bytes.Bytes.new()
+            put_values(mut ours, s.facts(e, id, n, x.links(id)), asked.a, asked.b)
+            let equal = ours.view_of().to_vec() == theirs
+            if op == 37 && !equal { return NOT_SAME }
+            if op == 17 && equal { return SAME }
+        },
+        // LOOKUP
+        15 => {
+            let name = a.text()?
+            let bad = component(name)
+            if bad != 0 { return bad }
+            let to = join(path, name)
+            if x.find(to) is .None { return if n.kind == DIR { NOENT } else if n.kind == LINK { SYMLINK_4 } else { NOTDIR } }
+            c.cur = Fh { set: true, e, id: x.node_id(to), name: "" }
+        },
+        // LOOKUPP
+        16 => {
+            if path.is_empty() { return NOENT }
+            c.cur = Fh { set: true, e, id: x.node_id(parent_of(path)), name: "" }
+        },
+        // SECINFO
+        33 => return secinfo(mut a, mut out)?,
+        // READLINK
+        27 => {
+            if n.kind != LINK { return INVAL }
+            let target = if n.disk.is_empty() { s.cache.content(x.store, n.oid)? } else { std.bytes.of_str(std.sys.Fs.read_link(n.disk)?).view_of().to_vec() }
+            put_opaque(mut out, target.view_of())
+        },
+        // READ
+        25 => {
+            let state = read_stateid(mut a)?
+            let at = a.u64()?
+            let want = a.u32()?.to_u64()
+            let got = s.check_io(state, e, id, false)
+            if got.0 != 0 { return got.0 }
+            if got.1 != 0 { c.client = got.1 }
+            if n.kind == DIR { return ISDIR }
+            if n.kind != FILE { return INVAL }
+            let room = if c.limit > out.len() + 12 { c.limit - out.len() - 12 } else { 0 }
+            let most = std.num.min(std.num.min(want, 1048576), room)
+            if want > 0 && most == 0 { return RESOURCE }
+            let data = s.read_bytes(x, path, n, at, most)?
+            put_bool(mut out, at + data.len() >= n.size)
+            put_opaque(mut out, data.view_of())
+        },
+        // WRITE
+        38 => {
+            let state = read_stateid(mut a)?
+            let at = a.u64()?
+            let stable = a.u32()?
+            let data = a.opaque()?
+            if stable > 2 { return INVAL }
+            let got = s.check_io(state, e, id, true)
+            if got.0 != 0 { return got.0 }
+            if got.1 != 0 { c.client = got.1 }
+            if x.closed() { return ROFS_4 }
+            let busy = s.busy(if c.client != 0 { c.client } else { who }, e, id)
+            if busy != 0 { return busy }
+            if n.kind == DIR { return ISDIR }
+            if n.kind != FILE { return INVAL }
+            // Only who has it open for writing may write a file made
+            // read-only since.
+            if n.mode & 128 == 0 && !got.2 { return ACCES }
+            if at > 9223372036854775807 - data.len() { return FBIG }
+            x.own(path, mut s.cache)?
+            let owned = x.find(path) ?? return STALE_4
+            write_file(owned, at, data.view_of(), .None)?
+            if s.fsync { sync_disk(owned.disk)? }
+            s.changed(x, who, e, id)
+            put_u32(mut out, data.len().to_u32())
+            // It is written before we answer.
+            put_u32(mut out, 2)
+            put_u64(mut out, s.verifier)
+        },
+        // COMMIT
+        5 => {
+            let _ = a.u64()?
+            let _ = a.u32()?
+            if s.fsync && n.kind == FILE && !n.disk.is_empty() { sync_disk(n.disk)? }
+            put_u64(mut out, s.verifier)
+        },
+        // SETATTR
+        34 => {
+            let state = read_stateid(mut a)?
+            let set = read_set(mut a)?
+            if set.status != 0 { return set.status }
+            let got = s.check_io(state, e, id, set.attr.size.is_some())
+            if got.0 != 0 { return got.0 }
+            if got.1 != 0 { c.client = got.1 }
+            if x.closed() { return ROFS_4 }
+            let busy = s.busy(who, e, id)
+            if busy != 0 { return busy }
+            if set.attr.size is .Some(len) {
+                if n.kind == DIR { return ISDIR }
+                if n.kind != FILE { return INVAL }
+                if len > 9223372036854775807 { return FBIG }
+                if n.mode & 128 == 0 && !got.2 { return ACCES }
+            }
+            // Who owns a file stays as it is.
+            if (set.uid is .Some(u) && u != s.uid) || (set.gid is .Some(g) && g != s.gid) { return 1 }
+            apply_sattr(x, path, set.attr, mut s.cache)?
+            s.changed(x, who, e, id)
+            put_bits(mut out, set.a, set.b)
+        },
+        // CREATE
+        6 => {
+            let kind = a.u32()?
+            let target: str = if kind == LINK { a.text()? } else { "" }
+            if kind == 3 || kind == 4 { let _ = a.u64()? }
+            let name = a.text()?
+            let set = read_set(mut a)?
+            // Devices are refused.
+            if kind == 3 || kind == 4 { return NOTSUPP_4 }
+            if kind != DIR && kind != LINK && kind != SOCK && kind != FIFO { return BADTYPE }
+            let bad = component(name)
+            if bad != 0 { return bad }
+            if kind == LINK && (target.is_empty() || target.len() > 1024) { return INVAL }
+            if set.status != 0 { return set.status }
+            if n.kind != DIR { return NOTDIR }
+            if x.closed() { return ROFS_4 }
+            if x.find(join(path, name)) is .Some(_) { return EXIST }
+            let was = change_at(x, path)
+            let made = make(mut x, path, name, kind, set.attr.mode ?? 493, target, true)?
+            if set.attr.atime.is_some() || set.attr.mtime.is_some() {
+                apply_sattr(x, made, Sattr { mode: .None, size: .None, atime: set.attr.atime, mtime: set.attr.mtime }, mut s.cache)?
+            }
+            c.cur = Fh { set: true, e, id: x.node_id(made), name: "" }
+            put_cinfo(mut out, was, change_at(x, path))
+            put_bits(mut out, set.a, set.b)
+        },
+        // REMOVE
+        28 => {
+            let name = a.text()?
+            let bad = component(name)
+            if bad != 0 { return bad }
+            if n.kind != DIR { return NOTDIR }
+            if x.closed() { return ROFS_4 }
+            let target = join(path, name)
+            let old = x.find(target) ?? return NOENT
+            let file = x.node_id(target)
+            if old.kind == FILE {
+                let busy = s.busy(who, e, file)
+                if busy != 0 { return busy }
+            }
+            let was = change_at(x, path)
+            x.erase(target, old.kind == DIR)?
+            s.changed(x, who, e, file)
+            put_cinfo(mut out, was, change_at(x, path))
+        },
+        // RENAME
+        29 => {
+            let name = a.text()?
+            let to_name = a.text()?
+            let bad = component(name)
+            if bad != 0 { return bad }
+            let bad_too = component(to_name)
+            if bad_too != 0 { return bad_too }
+            // Here the current folder is where it goes; the saved one is where
+            // it was.
+            if c.saved.id == 0 || c.saved.id > x.paths.len() { return STALE_4 }
+            let from_dir = x.paths[c.saved.id - 1].clone()
+            let from_node = x.find(from_dir) ?? return STALE_4
+            if from_node.kind != DIR || n.kind != DIR { return NOTDIR }
+            if x.closed() { return ROFS_4 }
+            let from = join(from_dir, name)
+            let to = join(path, to_name)
+            if x.find(from) is .None { return NOENT }
+            let moved = x.node_id(from)
+            let busy = s.busy(who, e, moved)
+            if busy != 0 { return busy }
+            let replaced: u64 = 0
+            if x.find(to) is .Some(_) {
+                replaced = x.node_id(to)
+                let taken = s.busy(who, e, replaced)
+                if taken != 0 { return taken }
+            }
+            let source_was = change_at(x, from_dir)
+            let dest_was = change_at(x, path)
+            x.rename(from, to, mut s.cache)?
+            s.changed(x, who, e, moved)
+            put_cinfo(mut out, source_was, change_at(x, x.paths[c.saved.id - 1]))
+            put_cinfo(mut out, dest_was, change_at(x, x.paths[id - 1]))
+        },
+        // LINK
+        11 => {
+            let name = a.text()?
+            let bad = component(name)
+            if bad != 0 { return bad }
+            // The saved handle is the file; the current one is the folder.
+            if c.saved.id == 0 || c.saved.id > x.paths.len() { return STALE_4 }
+            let from = x.paths[c.saved.id - 1].clone()
+            let from_node = x.find(from) ?? return STALE_4
+            if from_node.kind == DIR { return ISDIR }
+            if n.kind != DIR { return NOTDIR }
+            if x.closed() { return ROFS_4 }
+            if x.find(join(path, name)) is .Some(_) { return EXIST }
+            let was = change_at(x, path)
+            x.link(from, join(path, name), mut s.cache)?
+            put_cinfo(mut out, was, change_at(x, path))
+        },
+        // READDIR
+        26 => {
+            let cookie = a.u64()?
+            let _ = a.u64()?
+            let _ = a.u32()?
+            let most = a.u32()?.to_u64()
+            let asked = read_bits(mut a)?
+            if n.kind != DIR { return NOTDIR }
+            let names = x.names(path)
+            if cookie == 1 || cookie == 2 || cookie > names.len() + 2 { return BAD_COOKIE }
+            let k = if cookie == 0 { 0 } else { cookie - 2 }
+            put_u64(mut out, 0)
+            let start = out.len()
+            let whole = true
+            while k < names.len() {
+                let name = names[k].clone()
+                let child = join(path, name)
+                let child_node = x.find(child)
+                let mark = out.len()
+                if child_node is .Some(found_child) {
+                    put_bool(mut out, true)
+                    put_u64(mut out, k + 3)
+                    put_opaque(mut out, std.bytes.of_str(name).view_of())
+                    put_fattr(mut out, { let at = x.node_id(child); s.facts(e, at, found_child, x.links(at)) }, Bits { a: asked.a, b: asked.b, more: false })
+                }
+                if 8 + out.len() - start + 8 > most || out.len() > c.limit {
+                    out.truncate(mark)
+                    if mark == start { return TOOSMALL }
+                    whole = false
+                    break
+                }
+                k += 1
+            }
+            put_bool(mut out, false)
+            put_bool(mut out, whole)
+        },
+        // OPEN
+        18 => return s.open(mut x, mut c, mut a, mut out)?,
+        // OPEN_CONFIRM, OPEN_DOWNGRADE and CLOSE
+        20 | 21 | 4 => {
+            if op == 4 { let _ = a.u32()? }
+            let state = read_stateid(mut a)?
+            let access: u32 = 0
+            if op == 20 { let _ = a.u32()? }
+            if op == 21 {
+                let _ = a.u32()?
+                access = a.u32()?
+                let _ = a.u32()?
+                if access & 3 == 0 || access & 3 != access { return INVAL }
+            }
+            let got = s.v4.find(OPEN, state, now_ns())
+            if got != 0 { return got }
+            let held = s.v4.holds.shift_remove(state.key)
+            let .Some(h) = held else { return BAD_STATEID }
+            if access != 0 {
+                if access & h.access != access { s.v4.holds.insert(state.key, h); return INVAL }
+                h.access = access
+            }
+            s.v4.holds.insert(state.key, h)
+            s.v4.put_next(state.key, mut out)
+            if op == 4 { let _ = s.v4.holds.remove(state.key) }
+        },
+        // LOCK
+        12 => return s.lock(mut c, mut a, mut out)?,
+        // LOCKT
+        13 => {
+            let kind = a.u32()?
+            let start = a.u64()?
+            let length = a.u64()?
+            let owner_client = a.u64()?
+            let owner = a.opaque()?
+            let range = range_of(kind, start, length)
+            let .Some(r) = range else { return INVAL }
+            let got = s.v4.check(owner_client, now_ns())
+            if got != 0 { return got }
+            let want = LockRange { client: owner_client, owner: owner.clone(), e, file: id, start: r.0, end: r.1, excl: r.2 }
+            if s.v4.conflict(want) is .Some(i) {
+                s.put_denied(i, mut out)
+                return LOCK_DENIED
+            }
+        },
+        // LOCKU
+        14 => {
+            let kind = a.u32()?
+            let _ = a.u32()?
+            let state = read_stateid(mut a)?
+            let start = a.u64()?
+            let length = a.u64()?
+            let range = range_of(kind, start, length)
+            let .Some(r) = range else { return INVAL }
+            let got = s.lock_state(state, e, id)
+            let .Some(mine) = got.1 else { return got.0 }
+            s.v4.unlock(LockRange { client: mine.0, owner: mine.1.clone(), e, file: id, start: r.0, end: r.1, excl: r.2 })
+            s.v4.put_next(state.key, mut out)
+        },
+        // DELEGRETURN
+        8 => {
+            let state = read_stateid(mut a)?
+            let got = s.v4.find(DELEG, state, now_ns())
+            if got != 0 { return got }
+            let _ = s.v4.holds.remove(state.key)
+        },
+        _ => return NOTSUPP_4,
+    }
+    0
+}
+
+/// Checks the stateid of a READ, WRITE or change of size: a status, the client
+/// it shows, and whether it holds the file open for writing.
+priv fn Share.check_io(mut s: Share, state: StateId, e: u32, file: u64, write: bool) -> (u32, u64, bool) needs { Disk } {
+    if state.special() { return (0, 0, false) }
+    if state.boot != s.v4.boot { return (STALE_STATEID, 0, false) }
+    let found: Option<(u32, u64, u32)> = match s.v4.holds.get_view(state.key) { .Some(h) => if h.e == e && h.file == file { .Some((h.kind, h.client, h.access)) } else { .None }, .None => .None }
+    let .Some(h) = found else { return (BAD_STATEID, 0, false) }
+    let got = s.v4.check(h.1, now_ns())
+    if got != 0 { return (got, 0, false) }
+    if h.0 == DELEG && write { return (OPENMODE, 0, false) }
+    let writes = h.0 == OPEN && h.2 & 2 != 0
+    // A client writes with its lock stateid while it holds locks.
+    if h.0 == LOCK {
+        for key in s.v4.holds.keys_view().to_vec() {
+            if s.v4.holds.get_view(key) is .Some(o) && o.kind == OPEN && o.client == h.1 && o.e == e && o.file == file && o.access & 2 != 0 { writes = true }
+        }
+    }
+    (0, h.1, writes)
+}
+
+priv fn Share.open(mut s: Share, mut x: Export, mut c: Compound, mut a: Xdr, mut out: std.bytes.Bytes) -> u32 needs { Disk, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Garbled, Refused, std.sys.IoError, std.os.Errno } {
+    let _ = a.u32()?
+    let access = a.u32()?
+    let deny = a.u32()?
+    let client = a.u64()?
+    let owner = a.opaque()?
+    let create = false
+    let how: u32 = 0
+    let set = Set { attr: Sattr { mode: .None, size: .None, atime: .None, mtime: .None }, a: 0, b: 0, uid: .None, gid: .None, status: 0 }
+    let opening = a.u32()?
+    if opening == 1 {
+        create = true
+        how = a.u32()?
+        if how == 0 || how == 1 { set = read_set(mut a)? }
+        // An exclusive create would keep a number with the file; with nowhere
+        // to keep it, it is a guarded one.
+        else if how == 2 { let _ = a.u64()? }
+        else { return INVAL }
+    } else if opening != 0 { return INVAL }
+    let claim = a.u32()?
+    let name: str = ""
+    let kept: u32 = 0
+    let given = StateId { seq: 0, boot: 0, key: 0 }
+    if claim == 0 || claim == 3 { name = a.text()? }
+    else if claim == 1 { kept = a.u32()? }
+    else if claim == 2 {
+        given = read_stateid(mut a)?
+        name = a.text()?
+    } else { return NOTSUPP_4 }
+    if set.status != 0 { return set.status }
+    if deny != 0 { return NOTSUPP_4 }
+    if access & 3 == 0 { return INVAL }
+    let write = access & 2 != 0
+    let e = c.cur.e
+    let parent = c.cur.id
+    let dir = x.paths[parent - 1].clone()
+    let path: str = ""
+    let now = now_ns()
+    let was: u64 = 0
+    if claim == 0 || claim == 2 {
+        let bad = component(name)
+        if bad != 0 { return bad }
+        let node = x.find(dir) ?? return STALE_4
+        if node.kind != DIR { return NOTDIR }
+        was = node_change(node)
+        path = join(dir, name)
+    } else if claim == 1 {
+        // What was open before a restart. Nothing of it was kept, so while
+        // clients may take it back it is given afresh.
+        if now >= s.v4.grace || kept != 0 { return NO_GRACE }
+        if create { return INVAL }
+        path = dir.clone()
+    } else { return NOTSUPP_4 }
+    let checked = s.v4.check(client, now)
+    if checked != 0 { return checked }
+    c.client = client
+    let old = x.find(path)
+    let exists = old is .Some(_)
+    if create && exists && how != 0 { return EXIST }
+    if !exists && !create { return NOENT }
+    if old is .Some(o) {
+        if o.kind == DIR { return ISDIR }
+        if o.kind == LINK { return SYMLINK_4 }
+        if o.kind != FILE { return INVAL }
+    }
+    if x.closed() && (write || (create && !exists)) { return ROFS_4 }
+    if claim == 2 {
+        if !exists { return BAD_STATEID }
+        let found = s.v4.find(DELEG, given, now)
+        if found != 0 { return found }
+        let theirs = match s.v4.holds.get_view(given.key) { .Some(h) => h.client == client && h.e == e && h.file == x.node_id(path), .None => false }
+        if !theirs { return BAD_STATEID }
+    }
+    if exists && (write || create) {
+        let busy = s.busy(client, e, x.node_id(path))
+        if busy != 0 { return busy }
+    }
+    let set_a: u32 = 0
+    let set_b: u32 = 0
+    if create && !exists {
+        let _ = make(mut x, dir, name, FILE, set.attr.mode ?? 420, "", how != 0)?
+        apply_sattr(x, path, Sattr { mode: .None, size: set.attr.size, atime: set.attr.atime, mtime: set.attr.mtime }, mut s.cache)?
+        set_a = set.a
+        set_b = set.b
+    } else if create && set.attr.size is .Some(len) && len == 0 {
+        // An existing file keeps its mode; only emptying it counts.
+        apply_sattr(x, path, Sattr { mode: .None, size: .Some(0), atime: .None, mtime: .None }, mut s.cache)?
+        set_a = 0x10
+    }
+    let now_dir = if claim == 1 { 0 } else { change_at(x, dir) }
+    if claim == 1 { was = change_at(x, path); now_dir = was }
+    let id = x.node_id(path)
+    c.cur = Fh { set: true, e, id, name: "" }
+    if exists && (write || create) { s.changed(x, client, e, id) }
+    let key = s.v4.hold_of(OPEN, client, owner.clone(), e, id)
+    if s.v4.holds.shift_remove(key) is .Some(h) {
+        h.access = h.access | (access & 3)
+        s.v4.holds.insert(key, h)
+    }
+    // Only one who reads, and only what nothing but this server changes.
+    let delegate = access == 1 && (claim == 0 || claim == 2) && x.lent(path) is .None && s.may_delegate(client, e, id)
+    s.v4.put_next(key, mut out)
+    put_cinfo(mut out, was, now_dir)
+    // POSIX locks, and no OPEN_CONFIRM needed.
+    put_u32(mut out, 4)
+    put_bits(mut out, set_a, set_b)
+    if !delegate { put_u32(mut out, 0); return 0 }
+    let held = s.v4.make_hold(DELEG, client, owner.clone(), e, id)
+    if s.v4.holds.shift_remove(held) is .Some(h) {
+        h.seq = 1
+        h.was = change_at(x, path)
+        s.v4.holds.insert(held, h)
+    }
+    put_u32(mut out, 1)
+    s.v4.put_stateid(held, 1, mut out)
+    put_bool(mut out, false)
+    // An entry that allows nothing, so the client asks ACCESS itself.
+    for _ in 0..3 { put_u32(mut out, 0) }
+    put_opaque(mut out, std.bytes.Bytes.new().view_of())
+    0
+}
+
+/// Where a lock starts and ends, and whether it keeps others out.
+priv fn range_of(kind: u32, start: u64, length: u64) -> Option<(u64, u64, bool)> {
+    let all: u64 = 18446744073709551615
+    if length == 0 || kind < 1 || kind > 4 { return .None }
+    if length != all && start > all - length { return .None }
+    let end = if length == all { all } else { start + length }
+    .Some((start, end, kind == 2 || kind == 4))
+}
+
+/// The conflicting lock, as a denied LOCK or LOCKT tells it.
+priv fn Share.put_denied(s: Share, i: u64, mut out: std.bytes.Bytes) {
+    let r = s.v4.locks[i]
+    put_u64(mut out, r.start)
+    put_u64(mut out, if r.end == 18446744073709551615 { r.end } else { r.end - r.start })
+    put_u32(mut out, if r.excl { 2 } else { 1 })
+    put_u64(mut out, r.client)
+    put_opaque(mut out, r.owner.view_of())
+}
+
+/// The client and owner of a lock stateid of this file, or why there is none.
+priv fn Share.lock_state(mut s: Share, state: StateId, e: u32, file: u64) -> (u32, Option<(u64, Vec<u8>)>) needs { Disk } {
+    let got = s.v4.find(LOCK, state, now_ns())
+    if got != 0 { return (got, .None) }
+    let found: Option<(u64, Vec<u8>)> = match s.v4.holds.get_view(state.key) { .Some(h) => if h.e == e && h.file == file { .Some((h.client, h.owner.clone())) } else { .None }, .None => .None }
+    match found { .Some(h) => (0, .Some(h)), .None => (BAD_STATEID, .None) }
+}
+
+priv fn Share.lock(mut s: Share, mut c: Compound, mut a: Xdr, mut out: std.bytes.Bytes) -> u32 needs { Disk } fails { Garbled } {
+    let kind = a.u32()?
+    let reclaim = a.u32()? != 0
+    let start = a.u64()?
+    let length = a.u64()?
+    let fresh = a.u32()? != 0
+    let open = StateId { seq: 0, boot: 0, key: 0 }
+    let held = StateId { seq: 0, boot: 0, key: 0 }
+    let owner_client: u64 = 0
+    let owner: Vec<u8> = []
+    if fresh {
+        let _ = a.u32()?
+        open = read_stateid(mut a)?
+        let _ = a.u32()?
+        owner_client = a.u64()?
+        owner = a.opaque()?
+    } else {
+        held = read_stateid(mut a)?
+        let _ = a.u32()?
+    }
+    if reclaim && now_ns() >= s.v4.grace { return NO_GRACE }
+    let range = range_of(kind, start, length)
+    let .Some(r) = range else { return INVAL }
+    let e = c.cur.e
+    let file = c.cur.id
+    if fresh {
+        let got = s.v4.find(OPEN, open, now_ns())
+        if got != 0 { return got }
+        let theirs = match s.v4.holds.get_view(open.key) { .Some(h) => h.client == owner_client && h.e == e && h.file == file, .None => false }
+        if !theirs { return BAD_STATEID }
+    } else {
+        let got = s.lock_state(held, e, file)
+        let .Some(mine) = got.1 else { return got.0 }
+        owner_client = mine.0
+        owner = mine.1.clone()
+    }
+    let want = LockRange { client: owner_client, owner: owner.clone(), e, file, start: r.0, end: r.1, excl: r.2 }
+    if s.v4.conflict(want) is .Some(i) {
+        s.put_denied(i, mut out)
+        return LOCK_DENIED
+    }
+    let got = s.v4.lock(want)
+    if got != 0 { return got }
+    let key = s.v4.hold_of(LOCK, owner_client, owner.clone(), e, file)
+    s.v4.put_next(key, mut out)
+    0
+}

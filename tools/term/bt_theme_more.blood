@@ -1,0 +1,29 @@
+/// CSS themes may set colours, fonts and chrome variables. A pane can follow
+/// its own omp profile without changing the window theme.
+namespace bterm
+
+priv fn bt_css_complete(source: str) -> bool {
+    let vars = bt_css_vars(source)
+    let bg = false
+    let fg = false
+    for (name, _) in vars {
+        if name == "--tv-bg" || name == "--background" { bg = true }
+        if name == "--tv-fg" || name == "--foreground" { fg = true }
+    }
+    bg && fg
+}
+
+priv fn bt_pane_theme_file(pane: str) -> str needs { std.sys.Env } {
+    std.path.join(bt_state_dir(), "pane-theme-$pane")
+}
+
+priv fn bt_pane_theme_set(pane: str, name: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let made = try std.sys.Fs.make_dir_all(bt_state_dir())
+    if made is .Err(_) { return false }
+    let wrote = try std.sys.Fs.write(bt_pane_theme_file(pane), std.bytes.of_str("$name\n"))
+    wrote is .Ok(_)
+}
+
+priv fn bt_pane_theme_get(pane: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    std.text.trim(std.sys.Fs.read_text(bt_pane_theme_file(pane)) ?? "").clone()
+}

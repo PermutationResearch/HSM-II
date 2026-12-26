@@ -1,0 +1,373 @@
+/// Colour schemes of one's own: files in the `themes` folder beside the settings,
+/// as Ghostty writes a theme or as Alacritty does.
+namespace bterm
+
+/// The built-in theme a CSS theme builds on: `@import "dark-gruvbox";`.
+priv fn bt_css_base(source: str) -> str {
+    for raw in std.text.lines(source) {
+        let line: str = raw.trim().clone()
+        if !line.starts_with("@import") { continue }
+        let from: u64 = std.text.find_byte_in(line, 0u64, line.len(), '"')
+        if from >= line.len() { continue }
+        let to: u64 = std.text.find_byte_in(line, from + 1u64, line.len(), '"')
+        return line[from + 1u64..to].clone().replace("-", " ")
+    }
+    ""
+}
+
+priv fn bt_parse_hex_color(raw: str) -> Option<ui.terminal.Srgb> {
+    let start: u64 = if raw.starts_with("#") { 1 } else { 0 }
+    if raw.len() != start + 6 { return .None }
+    let rgb: u32 = 0
+    for i in start..raw.len() {
+        let digit = std.enc.HEX_VALUES[raw.byte(i).to_u64()]
+        if digit >= 16 { return .None }
+        rgb = (rgb << 4) | digit.to_u32()
+    }
+    .Some(bt_hex(rgb))
+}
+
+/// `#rrggbb`, `0xrrggbb` or `rrggbb`, quoted or not.
+priv fn bt_theme_color(raw: str) -> Option<ui.terminal.Srgb> {
+    let t: str = raw.trim()
+    if t.len() >= 2u64 && (t.byte(0u64) == '"' || t.byte(0u64) == '\'') {
+        let end: u64 = std.text.find_byte_in(t, 1u64, t.len(), t.byte(0u64))
+        return bt_theme_color(t[1u64..end])
+    }
+    if t.starts_with("0x") { return bt_parse_hex_color(t[2u64..t.len()]) }
+    bt_parse_hex_color(t)
+}
+
+priv const BT_ANSI_NAMES: [str; 8] = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"]
+
+/// The last colour a file gave `want`.
+priv fn bt_said(names: [str], colors: [ui.terminal.Srgb], want: str) -> Option<ui.terminal.Srgb> {
+    let i: u64 = names.len()
+    while i > 0u64 {
+        i -= 1u64
+        if names[i] == want { return .Some(colors[i]) }
+    }
+    .None
+}
+
+/// The variables of a CSS theme, in the order it sets them. Rules and selectors
+/// around them are not read.
+priv fn bt_css_vars(source: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let flat: str = source.clone().replace(";", "\n").replace("{", "\n").replace("}", "\n")
+    for raw in std.text.lines(flat) {
+        let line: str = raw.trim().clone()
+        if !line.starts_with("--") { continue }
+        let mid: u64 = std.text.find_byte_in(line, 0u64, line.len(), ':')
+        if mid >= line.len() { continue }
+        let value: str = line[mid + 1u64..line.len()].trim().clone()
+        let noted: u64 = std.text.find(value, "/*") ?? value.len()
+        out.push((line[0u64..mid].trim().clone(), value[0u64..noted].trim().clone()))
+    }
+    out
+}
+
+/// What stands between `open` and the closing bracket.
+priv fn bt_css_inside(value: str, open: str) -> str {
+    value[open.len()..value.len() - std.num.min(1u64, value.len() - open.len())].trim().clone()
+}
+
+/// A colour as a sheet writes it: `#rrggbb`, `#rgb`, `rgb()`, `rgba()` (its
+/// opacity is dropped), `var()` of one set here, or the dark half of `light-dark()`.
+priv fn bt_css_color(value: str, vars: [(str, str)], depth: u64) -> Option<ui.terminal.Srgb> {
+    if depth > 4u64 { return .None }
+    if value.starts_with("var(") {
+        let parts: Vec<str> = std.text.split(bt_css_inside(value, "var("), ",")
+        for i in 0u64..vars.len() {
+            let (name, said) = vars[vars.len() - 1u64 - i].clone()
+            if name == parts[0u64].trim() { return bt_css_color(said, vars, depth + 1u64) }
+        }
+        return if parts.len() > 1u64 { bt_css_color(parts[1u64].trim().clone(), vars, depth + 1u64) } else { .None }
+    }
+    if value.starts_with("light-dark(") {
+        let both: str = bt_css_inside(value, "light-dark(")
+        let at: u64 = std.text.find(both, ",") ?? return .None
+        return bt_css_color(both[at + 1u64..both.len()].trim().clone(), vars, depth + 1u64)
+    }
+    if value.starts_with("rgb(") || value.starts_with("rgba(") {
+        let said: str = bt_css_inside(value, if value.starts_with("rgba(") { "rgba(" } else { "rgb(" }).replace(",", " ").replace("/", " ")
+        let parts: Vec<str> = []
+        for p in std.text.split(said, " ") { if !p.is_empty() { parts.push(p.clone()) } }
+        if parts.len() < 3u64 { return .None }
+        let r: u64 = bt_number(parts[0u64]) ?? return .None
+        let g: u64 = bt_number(parts[1u64]) ?? return .None
+        let b: u64 = bt_number(parts[2u64]) ?? return .None
+        return .Some(ui.terminal.Srgb { r: std.num.min(r, 255u64).to_u8(), g: std.num.min(g, 255u64).to_u8(), b: std.num.min(b, 255u64).to_u8() })
+    }
+    if value.len() == 4u64 && value.starts_with("#") {
+        return bt_theme_color("#${value[1u64..2u64]}${value[1u64..2u64]}${value[2u64..3u64]}${value[2u64..3u64]}${value[3u64..4u64]}${value[3u64..4u64]}")
+    }
+    bt_theme_color(value)
+}
+
+/// The variables of Tern's sheets that name a colour the terminal has.
+priv fn bt_css_name(name: str) -> str {
+    match name {
+        "--tv-bg" | "--bg-3" => "background", "--tv-fg" | "--t1" => "foreground", "--tv-cur" => "cursor-color",
+        "--tv-cur-ink" => "cursor-text", "--tv-sel" | "--tv-sel-a" => "selection-background",
+        _ => if name.starts_with("--ansi") { "ansi ${name[6u64..name.len()]}" } else { "" },
+    }
+}
+
+/// How a sheet shapes the tabs and the widget bar. 400, 500 and 600 are the weights.
+@derive(Copy)
+priv struct BtLook {
+    radius: f32 = 7.0f32,
+    weight: u64 = 400u64,
+    bg: Option<ui.terminal.Srgb> = .None,
+    color: Option<ui.terminal.Srgb> = .None,
+    on_radius: f32 = 7.0f32,
+    on_weight: u64 = 500u64,
+    on_bg: Option<ui.terminal.Srgb> = .None,
+    on_color: Option<ui.terminal.Srgb> = .None,
+    widget_radius: f32 = 5.0f32,
+    widget_color: Option<ui.terminal.Srgb> = .None,
+}
+
+/// `12px`, or a variable that holds one.
+priv fn bt_css_px(value: str, vars: [(str, str)], depth: u64) -> Option<f32> {
+    if depth > 4u64 { return .None }
+    if value.starts_with("var(") {
+        let name: str = bt_css_inside(value, "var(")
+        for i in 0u64..vars.len() {
+            let (said, held) = vars[vars.len() - 1u64 - i].clone()
+            if said == name { return bt_css_px(held, vars, depth + 1u64) }
+        }
+        return .None
+    }
+    let n: u64 = bt_number(value.replace("px", "").trim()) ?? return .None
+    .Some(std.num.min(n, 40u64).to_f32())
+}
+
+/// The rules that are read: a tab, the tab in use (`[role='tab']`, with
+/// `[aria-selected='true']`) and a widget (`.wg`); their radius, weight, colour
+/// and background. `--r-ctl` and `--r-chip` set the radii on their own.
+priv fn bt_css_look(source: str) -> BtLook {
+    let vars: Vec<(str, str)> = bt_css_vars(source)
+    let out: BtLook = BtLook {}
+    for i in 0u64..vars.len() {
+        let (name, value) = vars[i].clone()
+        let px: f32 = bt_css_px(value, vars.view_of(), 0u64) ?? continue
+        if name == "--r-ctl" { out.radius = px; out.on_radius = px }
+        if name == "--r-chip" { out.widget_radius = px }
+    }
+    for rule in std.text.split(source.clone().replace("\"", "'"), "}") {
+        let parts: Vec<str> = std.text.split(rule, "{")
+        if parts.len() < 2u64 { continue }
+        for raw in std.text.split(parts[parts.len() - 2u64], ",") {
+            // Comments and `@import` lines may stand before a selector.
+            let lines: Vec<str> = []
+            for l in std.text.lines(raw) { if !l.trim().is_empty() { lines.push(l.trim().clone()) } }
+            if lines.is_empty() { continue }
+            let selector: str = lines[lines.len() - 1u64].replace("#widgetbar ", "")
+            let tab: bool = selector == "[role='tab']"
+            let on: bool = selector == "[role='tab'][aria-selected='true']"
+            let widget: bool = selector == ".wg"
+            if !(tab || on || widget) { continue }
+            for said in std.text.split(parts[parts.len() - 1u64], ";") {
+                let at: u64 = std.text.find(said, ":") ?? continue
+                let key: str = said[0u64..at].trim().clone()
+                let value: str = said[at + 1u64..said.len()].trim().clone()
+                let px: Option<f32> = bt_css_px(value, vars.view_of(), 0u64)
+                let color: Option<ui.terminal.Srgb> = bt_css_color(value, vars.view_of(), 0u64)
+                let weight: u64 = if value == "bold" { 600u64 } else if value == "normal" { 400u64 } else { bt_number(value) ?? 0u64 }
+                if key == "border-radius" && px is .Some(r) {
+                    if widget { out.widget_radius = r } else { out.on_radius = r; if tab { out.radius = r } }
+                } else if key == "font-weight" && weight > 0u64 {
+                    if tab { out.weight = weight; out.on_weight = weight } else if on { out.on_weight = weight }
+                } else if key == "color" && color is .Some(c) {
+                    if widget { out.widget_color = .Some(c) } else if on { out.on_color = .Some(c) } else { out.color = .Some(c) }
+                } else if (key == "background" || key == "background-color") && color is .Some(c) {
+                    if on { out.on_bg = .Some(c) } else if tab { out.bg = .Some(c) }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The plugins' sheets and then the theme, which wins.
+priv fn bt_css_of(cfg: BtConfig) -> str { "${cfg.plugin_css}\n${cfg.theme_colors}" }
+
+/// `ctl theme look`.
+priv fn bt_look_said(l: BtLook) -> str {
+    "tab radius ${l.radius.to_u64()} weight ${l.weight} color ${bt_rgb_said(l.color)} background ${bt_rgb_said(l.bg)}\ntab in use radius ${l.on_radius.to_u64()} weight ${l.on_weight} color ${bt_rgb_said(l.on_color)} background ${bt_rgb_said(l.on_bg)}\nwidget radius ${l.widget_radius.to_u64()} color ${bt_rgb_said(l.widget_color)}\n"
+}
+
+priv fn bt_rgb_said(c: Option<ui.terminal.Srgb>) -> str {
+    match c { .Some(s) => "${s.r},${s.g},${s.b}", .None => "-" }
+}
+
+/// The colour a CSS theme gives one of the interface's own: `--accent`, `--ok`,
+/// `--warn` or `--bad`; else `otherwise`.
+priv fn bt_css_chrome(vars: [(str, str)], name: str, otherwise: ui.terminal.Srgb) -> ui.terminal.Srgb {
+    for i in 0u64..vars.len() {
+        let (said, value) = vars[vars.len() - 1u64 - i].clone()
+        if said == name && bt_css_color(value, vars, 0u64) is .Some(c) { return c }
+    }
+    otherwise
+}
+
+/// The theme a file describes. It has to say its background and text; what it
+/// leaves out comes from the built-in dark or light theme, after its background.
+priv fn bt_parse_theme(source: str) -> Option<ui.terminal.Theme> {
+    let names: Vec<str> = Vec.new<str>()
+    let colors: Vec<ui.terminal.Srgb> = Vec.new<ui.terminal.Srgb>()
+    let section: str = ""
+    for raw in std.text.lines(source) {
+        let line: str = raw.trim().clone()
+        if line.starts_with("#") { continue }
+        // A sheet's variables are read below, however its lines fall.
+        if line.starts_with("--") { continue }
+        if line.starts_with("[") {
+            let end: u64 = std.text.find_byte_in(line, 0u64, line.len(), ']')
+            section = line[1u64..end].trim().clone()
+            continue
+        }
+        let eq: u64 = std.text.find_byte_in(line, 0u64, line.len(), '=')
+        if eq >= line.len() { continue }
+        let key: str = line[0u64..eq].trim().clone()
+        let value: str = line[eq + 1u64..line.len()].trim().clone()
+        let name: str = key.clone()
+        if section == "colors.primary" { name = if key == "background" { "background" } else if key == "foreground" { "foreground" } else { "" } }
+        else if section == "colors.cursor" { name = if key == "cursor" { "cursor-color" } else if key == "text" { "cursor-text" } else { "" } }
+        else if section == "colors.selection" { name = if key == "background" { "selection-background" } else { "" } }
+        else if section == "colors.normal" || section == "colors.bright" {
+            name = ""
+            for i in 0u64..8u64 { if key == BT_ANSI_NAMES[i] { name = "ansi ${if section == "colors.bright" { i + 8u64 } else { i }}" } }
+        } else if key == "palette" {
+            // Ghostty: `palette = 4=#81a2be`.
+            let mid: u64 = std.text.find_byte_in(value, 0u64, value.len(), '=')
+            if mid >= value.len() { continue }
+            name = "ansi ${value[0u64..mid].trim()}"
+            value = value[mid + 1u64..value.len()].clone()
+        } else if !section.is_empty() { continue }
+        if name.is_empty() { continue }
+        if bt_theme_color(value) is .Some(c) { names.push(name); colors.push(c) }
+    }
+    let vars: Vec<(str, str)> = bt_css_vars(source)
+    for i in 0u64..vars.len() {
+        let (said, value) = vars[i].clone()
+        let name: str = bt_css_name(said)
+        if !name.is_empty() && bt_css_color(value, vars.view_of(), 0u64) is .Some(c) { names.push(name); colors.push(c) }
+    }
+    // A CSS theme may change a few colours of another and leave the rest.
+    let base: Option<ui.terminal.Theme> = bt_theme_by_name(bt_css_base(source))
+    let bg: ui.terminal.Srgb = bt_said(names.view_of(), colors.view_of(), "background") ?? { if base is .Some(b) { b.bg } else { return .None } }
+    let fg: ui.terminal.Srgb = bt_said(names.view_of(), colors.view_of(), "foreground") ?? { if base is .Some(b) { b.fg } else { return .None } }
+    let out: ui.terminal.Theme = base ?? ui.terminal.Theme.for_kind(if bt_srgb_is_dark(bg) { ui.terminal.ThemeKind.Dark } else { ui.terminal.ThemeKind.Light })
+    out.bg = bg
+    out.fg = fg
+    out.cursor = bt_said(names.view_of(), colors.view_of(), "cursor-color") ?? fg
+    out.cursor_text = bt_said(names.view_of(), colors.view_of(), "cursor-text") ?? bg
+    if bt_said(names.view_of(), colors.view_of(), "selection-background") is .Some(c) { out.selection_bg = c; out.selection_alpha = 0.5 }
+    for i in 0u64..16u64 { if bt_said(names.view_of(), colors.view_of(), "ansi $i") is .Some(c) { out.ansi[i] = c } }
+    .Some(out)
+}
+
+/// A theme's name is the name of its file.
+priv fn bt_theme_name_ok(name: str) -> bool {
+    !name.is_empty() && !name.starts_with(".") && !name.contains("/") && !name.contains("\"") && !name.contains(",") && !name.contains(":")
+}
+
+priv fn bt_themes_dir(config_path: str) -> str {
+    std.path.join(std.path.parent(config_path) ?? ".", "themes")
+}
+
+/// The colours of the theme the agent is set to, as our theme files write them.
+/// The agent reads `themes/NAME.json` beside its settings or in omp's folder.
+priv fn bt_agent_theme() -> str needs { std.sys.Env, std.sys.Fs } {
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    let beside: str = std.sys.Env.var("AGENT_CONFIG") ?? std.path.join(std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? std.path.join(home, ".config"), "agent")
+    let set: std.json.Value = std.json.Value.parse(std.sys.Fs.read_text(std.path.join(beside, "config.json")) ?? "{}") ?? std.json.Value.Null
+    let name: str = bt_json_text(set, ["theme", "dark"]) ?? bt_json_text(set, ["chat", "theme"]) ?? bt_json_text(set, ["theme"]) ?? ""
+    if !bt_theme_name_ok(name) { return "" }
+    let text: str = std.sys.Fs.read_text(std.path.join(beside, "themes/$name.json")) ?? std.sys.Fs.read_text(std.path.join(home, ".omp/agent/themes/$name.json")) ?? return ""
+    let theme: std.json.Value = std.json.Value.parse(text) ?? return ""
+    let out: str = ""
+    let asked: [(str, str, str); 8] = [("background", "export", "pageBg"), ("foreground", "colors", "text"), ("cursor-color", "colors", "accent"), ("palette = 1", "colors", "error"), ("palette = 2", "colors", "success"), ("palette = 3", "colors", "warning"), ("palette = 4", "colors", "accent"), ("palette = 8", "colors", "dim")]
+    for (key, group, token) in asked {
+        let said: str = bt_json_text(theme, [group.clone(), token.clone()]) ?? ""
+        // A name stands for one of the theme's variables.
+        let colour: str = if said.starts_with("#") { said.clone() } else { bt_json_text(theme, ["vars", said.clone()]) ?? "" }
+        if !colour.starts_with("#") { continue }
+        out.push(if key.starts_with("palette") { "$key=$colour\n" } else { "$key = $colour\n" })
+    }
+    // What it leaves unsaid comes from a dark ground.
+    if !out.contains("background = ") { out.push("background = #1e1e2e\n") }
+    if !out.contains("foreground = ") { out.push("foreground = #cdd6f4\n") }
+    out
+}
+
+priv fn bt_json_text(v: std.json.Value, path: [str]) -> Option<str> {
+    let at: std.json.Value = v.clone()
+    for key in path { at = at.get(key) ?? return .None }
+    at.as_str()
+}
+
+/// Reads the file of the theme that the settings name, when it is none of ours.
+priv fn bt_load_theme(mut cfg: BtConfig, config_path: str) needs { std.sys.Env, std.sys.Fs } {
+    cfg.theme_colors = ""
+    let named: str = cfg.theme.trim().clone()
+    if named == "agent" { cfg.theme_colors = bt_agent_theme(); return }
+    if bt_follows_omp(named) { cfg.theme_colors = bt_omp_theme(config_path, named == "omp-light"); return }
+    if named.starts_with("plugin.") {
+        for (name, dir, p) in bt_plugins() {
+            if "plugin.$name" == named && !p.theme.is_empty() { cfg.theme_colors = std.sys.Fs.read_text(std.path.join(dir, p.theme)) ?? "" }
+        }
+        return
+    }
+    if config_path.is_empty() || bt_theme_index(cfg.theme) is .Some(_) || !bt_theme_name_ok(cfg.theme.trim()) { return }
+    cfg.theme_colors = std.sys.Fs.read_text(std.path.join(bt_themes_dir(config_path), cfg.theme.trim())) ?? ""
+}
+
+priv fn bt_custom_themes(config_path: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = ["agent", "omp", "omp-auto", "omp-dark", "omp-light"]
+    if config_path.is_empty() { return out }
+    for e in std.sys.Fs.list(bt_themes_dir(config_path)) ?? [] { if !e.name.starts_with(".") { out.push(e.name.clone()) } }
+    out.sort_by { a, b => std.Ord.cmp(a, b) }
+    out
+}
+
+/// Where to fetch a scheme from, given what a person pastes: a theme page of
+/// terminalcolors.com, a file page on GitHub, or the file itself.
+priv fn bt_theme_url(source: str) -> str {
+    let page: str = "https://terminalcolors.com/themes/"
+    if source.starts_with(page) {
+        let slug: str = ""
+        for part in std.text.split(source[page.len()..source.len()].clone(), "/") {
+            if part.is_empty() { continue }
+            if !slug.is_empty() { slug.push("-") }
+            slug.push(part)
+        }
+        return "https://terminalcolors.com/downloads/ghostty/$slug"
+    }
+    if source.starts_with("https://github.com/") {
+        let parts: Vec<str> = std.text.split(source["https://github.com/".len()..source.len()].clone(), "/")
+        if parts.len() > 4u64 && parts[2u64] == "blob" {
+            let out: str = "https://raw.githubusercontent.com/${parts[0u64]}/${parts[1u64]}"
+            for i in 3u64..parts.len() { out.push("/"); out.push(parts[i]) }
+            return out
+        }
+    }
+    source.clone()
+}
+
+/// The name a scheme is saved under when none is given.
+priv fn bt_theme_name_of(source: str) -> str {
+    let parts: Vec<str> = std.text.split(source, "/")
+    let kept: Vec<str> = Vec.new<str>()
+    for p in parts { if !p.is_empty() { kept.push(p.clone()) } }
+    if kept.is_empty() { return "" }
+    let last: str = kept[kept.len() - 1u64].clone()
+    let name: str = if source.starts_with("https://terminalcolors.com/themes/") && kept.len() >= 2u64 { "${kept[kept.len() - 2u64]}-$last" } else { last }
+    for end in [".toml", ".conf", ".txt", ".ghostty", ".css"] {
+        if name.ends_with(end) { return name[0u64..name.len() - end.len()].clone() }
+    }
+    name
+}

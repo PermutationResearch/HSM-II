@@ -1,0 +1,403 @@
+namespace agent
+
+// Help with writing, while the person types: the word that may come next, words
+// that are misspelt, and what they may want to ask next. A program of its own
+// thinks about it, so that no key waits for it.
+
+/// Common words, for one who has not written anything yet.
+priv const COMMON: str = "the and that this with from have what when where which there their they then than would could should about after again also another any are because been before being between both but can change changes check code command commit config could create data delete does don't each either error errors every example explain failed failing file files find first fix folder for function get give good has have here how into just keep know last like line list look make many maybe message more most much name need never new next not now number of off old only open option other our out output over page part people please problem project question read really remove rename replace request result return right run running same script search second see server set should show simple since some something start still stop such sure take test tests text than thank thanks that them these thing things think those through time tree try type under until update use used using user value version very wait want was way were while will without word work works working write wrong yes yet you your"
+
+/// Whether the word just before the end of `text` is only begun.
+priv fn begun_word(text: str) -> str {
+    let k = text.len()
+    while k > 0 && in_word(text.byte(k - 1)) { k -= 1 }
+    // A path, a name with a dot, or a command is not prose.
+    if k > 0 && text.byte(k - 1) > 32 && !one_of(["(", "\"", "'"], text[k - 1..k].clone()) { return "" }
+    text[k..text.len()].clone()
+}
+
+priv fn in_word(b: u8) -> bool { b >= 97 && b <= 122 || b >= 65 && b <= 90 || b >= 128 || b == 39 }
+
+/// The words of `text`, small and in order.
+priv fn written_words(text: str) -> Vec<str> {
+    let low = std.text.lower(text)
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..low.len() + 1 {
+        if i < low.len() && in_word(low.byte(i)) { continue }
+        if i > from { out.push(low[from..i].clone()) }
+        from = i + 1
+    }
+    out
+}
+
+/// What was written so far, counted.
+pub struct Habits { pub words: std.Map<str, u64>, pub pairs: std.Map<str, std.Map<str, u64>> }
+
+pub fn Habits.of(texts: [str]) -> Habits {
+    let h = Habits { words: std.Map.new(), pairs: std.Map.new() }
+    for t in texts { h.learn(t) }
+    h
+}
+
+pub fn Habits.learn(mut h: Habits, text: str) {
+    let before: str = ""
+    for w in written_words(text) {
+        h.words.insert(w.clone(), (h.words.get(w) ?? 0) + 1)
+        if !before.is_empty() {
+            let after = h.pairs.get(before) ?? std.Map.new()
+            after.insert(w.clone(), (after.get(w) ?? 0) + 1)
+            h.pairs.insert(before.clone(), after)
+        }
+        before = w.clone()
+    }
+}
+
+/// What the text goes on with, by the person's own habits: the rest of the word
+/// that is begun, or the next word if it followed the last one before.
+pub fn Habits.next(h: Habits, text: str) -> str {
+    let begun = begun_word(text)
+    let low = std.text.lower(begun)
+    let head = text[0..text.len() - begun.len()].clone()
+    if begun.is_empty() && (text.is_empty() || text.byte(text.len() - 1) != 32) { return "" }
+    if !begun.is_empty() && begun.len() < 2 { return "" }
+    let last: str = ""
+    // Only a word of the same sentence.
+    let trimmed = std.text.trim(head)
+    if !trimmed.is_empty() && in_word(trimmed.byte(trimmed.len() - 1)) { let w = written_words(trimmed); if !w.is_empty() { last = w[w.len() - 1].clone() } }
+    let best: str = ""
+    let most: u64 = 0
+    if (try h.pairs.get(last)) is .Ok(after) {
+        for w in after.keys() { let n = after.get(w) ?? 0; if w.len() > low.len() && w.starts_with(low) && (n > most || n == most && w < best) && (n > 1 || !low.is_empty()) { best = w.clone(); most = n } }
+    }
+    if best.is_empty() && !low.is_empty() {
+        for w in h.words.keys() { let n = h.words.get(w) ?? 0; if w.len() > low.len() && w.starts_with(low) && (n > most || n == most && (best.is_empty() || w < best)) { best = w.clone(); most = n } }
+        if best.is_empty() { for w in std.text.split(COMMON, " ") { if w.len() > low.len() && w.starts_with(low) { best = w.clone(); break } } }
+    }
+    if best.is_empty() { "" } else { best[low.len()..best.len()].clone() }
+}
+
+/// The words that a speller should look at: plain prose, without names, paths,
+/// code and what is still being written.
+pub fn prose(text: str, at: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let quoted = false
+    for i in 0..text.len() + 1 {
+        if i < text.len() && text.byte(i) > 32 { if text.byte(i) == 96 { quoted = !quoted }; continue }
+        let raw = text[from..i].clone()
+        from = i + 1
+        if raw.is_empty() || quoted || raw.contains("`") || i == at && i == text.len() { continue }
+        let a: u64 = 0
+        let b = raw.len()
+        while a < b && !in_word(raw.byte(a)) { a += 1 }
+        while b > a && !in_word(raw.byte(b - 1)) { b -= 1 }
+        while b > a && raw.byte(b - 1) == 39 { b -= 1 }
+        while a < b && raw.byte(a) == 39 { a += 1 }
+        if a > 0 && one_of(["/", "@", "-", "$", "#", "~", "\\"], raw[a - 1..a].clone()) { continue }
+        let w = raw[a..b].clone()
+        if w.len() < 3 { continue }
+        let plain_word = true
+        for k in 0..w.len() { if !in_word(w.byte(k)) || k > 0 && w.byte(k) >= 65 && w.byte(k) <= 90 { plain_word = false } }
+        if plain_word && !out.contains(w) { out.push(w) }
+    }
+    out
+}
+
+/// macOS's own speller, asked line by line.
+priv const MAC_SPELLER: str = r#"ObjC.import('AppKit');
+const c=$.NSSpellChecker.sharedSpellChecker,h=$.NSFileHandle.fileHandleWithStandardInput,o=$.NSFileHandle.fileHandleWithStandardOutput;let b='';
+for(;;){const d=h.availableData;if(d.length==0)break;b+=ObjC.unwrap($.NSString.alloc.initWithDataEncoding(d,4));let k;while((k=b.indexOf('\n'))>=0){const q=JSON.parse(b.slice(0,k));b=b.slice(k+1);let r=[];if(q.op=='more'){const t=q.text,l=$(t).length,n=q.word.length;r=(ObjC.deepUnwrap(c.completionsForPartialWordRangeInStringLanguageInSpellDocumentWithTag($.NSMakeRange(l-n,n),t,$(),0))||[]).slice(0,6)}else for(const w of q.words){const g=c.checkSpellingOfStringStartingAt(w,0);if(g.length>0&&g.location<w.length)r.push([w].concat((ObjC.deepUnwrap(c.guessesForWordRangeInStringLanguageInSpellDocumentWithTag($.NSMakeRange(0,w.length),w,$(),0))||[]).slice(0,5)))}
+o.writeData($(JSON.stringify(r)+'\n').dataUsingEncoding(4))}}"#
+
+/// Which speller there is: `mac`, `ispell` for programs that speak as ispell
+/// did, or none.
+priv fn speller_command() -> (str, Vec<str>) needs { std.sys.Fs, std.sys.Env } {
+    let given = std.sys.Env.var("AGENT_SPELLER") ?? ""
+    if given == "none" { return ("none", ["/bin/cat"]) }
+    if !given.is_empty() { return ("ispell", [given, "-a"]) }
+    if !std.os.linux() { return ("mac", ["/usr/bin/osascript", "-l", "JavaScript", "-e", MAC_SPELLER]) }
+    for p in ["/usr/bin/aspell", "/usr/bin/hunspell", "/usr/local/bin/aspell", "/usr/local/bin/hunspell"] { if std.sys.Fs.exists(p) ?? false { return ("ispell", [p.clone(), "-a"]) } }
+    ("none", ["/bin/cat"])
+}
+
+/// A line from a program that is asked one thing at a time.
+priv fn line_from(mut c: std.sys.IoChild, mut got: std.bytes.Bytes, ms: i64) -> str needs { Machine } {
+    let until = std.sys.Clock.wall().ns + ms * 1_000_000
+    while true {
+        for k in 0..got.len() { if got.view_of()[k] == 10 { let l = std.text.from_utf8_lossy(got.view_of()[0..k]); got.consume(k + 1); return l } }
+        let left = until - std.sys.Clock.wall().ns
+        if left <= 0 { return "" }
+        let n = try c.read_stdout_within(mut got, left.to_u64())
+        match n { .Ok(k) => if k == 0 { return "" }, .Err(_) => return "" }
+    }
+    ""
+}
+
+/// The misspelt ones of `words`, each with what it may have been.
+priv fn misspelt(mut c: std.sys.IoChild, mut got: std.bytes.Bytes, kind: str, words: [str]) -> Vec<Vec<str>> needs { Machine } {
+    let out: Vec<Vec<str>> = []
+    if words.is_empty() || kind == "none" { return out }
+    if kind == "mac" {
+        if (try c.write_all(std.bytes.of_str("{\"op\":\"check\",\"words\":[${std.text.join([std.json.encode(w) for w in words], ",")}]}\n"))) is .Err(_) { return out }
+        return std.json.decode<Vec<Vec<str>>>(line_from(mut c, mut got, 3_000)) ?? out
+    }
+    for w in words {
+        // `^` keeps a word from being taken as an order.
+        if (try c.write_all(std.bytes.of_str("^$w\n"))) is .Err(_) { return out }
+        let bad: Vec<str> = []
+        while true {
+            let l = line_from(mut c, mut got, 3_000)
+            if l.is_empty() { break }
+            if l.starts_with("#") { bad = [w.clone()] }
+            if l.starts_with("&") && place(l, ": ", 0) is .Some(k) { bad = [w.clone()]; for g in std.text.split(l[k + 2..l.len()].clone(), ", ") { if bad.len() < 6 { bad.push(g.clone()) } } }
+        }
+        if !bad.is_empty() { out.push(bad) }
+    }
+    out
+}
+
+@derive(std.Json)
+pub struct Typing { n: u64, text: str, at: u64 }
+@derive(std.Json)
+pub struct Helped { pub n: u64, pub ghost: str = "", pub by: str = "", pub wrong: Vec<Vec<str>> = [] }
+
+/// How words are proposed: `own` by what the person wrote before, `mac` by
+/// macOS, `model` by a small model, `auto` by the first two. omp calls them
+/// `ngram`, `apple` and `smollm`.
+priv fn word_way(set: Settings) -> str {
+    let w: str = match set.word("", "chat", "words", "auto") { "ngram" => "own", "apple" => "mac", "smollm" => "model", x => x.clone() }
+    if one_of(["off", "auto", "own", "mac", "model"], w) { w } else { "auto" }
+}
+
+/// The next words by a small model.
+priv fn word_by_model(set: Settings, text: str) -> str needs { Machine } fails { Failed } {
+    let c = choose(set.word("", "chat", "words_model", "ollama/smollm2:135m"), "")?
+    if !(c.place.tongue is .Chat) || !(c.place.cloud is .Nobody) { fail Failed { why: "${c.place.name} cannot go on with a text; name an OpenAI-like place in chat.words_model" } }
+    let tail = if text.len() > 1_000 { let k = text.len() - 1_000; while !std.text.is_char_boundary(text, k) { k += 1 }; text[k..text.len()].clone() } else { text.clone() }
+    let v = far_json("${c.place.url}/completions", "POST", "{\"model\":${std.json.encode(c.model)},\"prompt\":${std.json.encode(tail)},\"max_tokens\":6,\"temperature\":0,\"stop\":[\"\\n\"]}", c.place.signs(c.place.keys()?[0]), 5)?
+    let rows = parts_of(dig(v, ["choices"]))
+    if rows.is_empty() { return "" }
+    let said = text_at(rows[0], "text")
+    if text.ends_with(" ") { said = std.text.trim_start(said) }
+    // The last word may not be whole.
+    let cut = std.text.rfind(said, " ") ?? said.len()
+    if cut == 0 { said } else { said[0..cut].clone() }
+}
+
+priv fn word_by_mac(mut c: std.sys.IoChild, mut got: std.bytes.Bytes, text: str) -> str needs { Machine } {
+    let begun = begun_word(text)
+    if begun.len() < 2 { return "" }
+    if (try c.write_all(std.bytes.of_str("{\"op\":\"more\",\"text\":${std.json.encode(text)},\"word\":${std.json.encode(begun)}}\n"))) is .Err(_) { return "" }
+    for w in std.json.decode<Vec<str>>(line_from(mut c, mut got, 3_000)) ?? [] { if w.len() > begun.len() && w.starts_with(begun) { return w[begun.len()..w.len()].clone() } }
+    ""
+}
+
+/// The program beside the line. The chat writes what is typed into `typing`,
+/// this answers in `typed`, and ends when the first is gone or the chat is.
+pub fn words_keep(name: str, root: str, owner: i32) -> u8 needs { Machine } fails { Failed, std.sys.IoError } {
+    let set = settings(root, "")?
+    let desk = desk_of(name)
+    let way = word_way(set)
+    let spell = (set.value("chat", "spelling") ?? std.json.Value.Bool(true)).as_bool() ?? true
+    let (kind, words) = speller_command()
+    let cmd = std.sys.command(words[0])
+    for w in words[1..words.len()] { std.sys.arg(mut cmd, w) }
+    let c = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true })?
+    defer std.sys.IoChild.abort(move c)
+    let got = std.bytes.Bytes.new()
+    // It says who it is first.
+    if kind == "ispell" { let _ = line_from(mut c, mut got, 3_000) }
+    let habits = Habits.of(asked_before(root))
+    let known: std.Map<str, Vec<str>> = std.Map.new()
+    let last: str = ""
+    let quiet: u64 = 0
+    while Posix.alive(owner) {
+        let now = file_text(std.path.join(desk, "typing")) ?? break
+        if now == last { quiet += 1; std.sys.Clock.sleep(std.time.millis(if quiet > 200 { 200 } else { 20 })); continue }
+        last = now
+        quiet = 0
+        let read = try std.json.decode<Typing>(last)
+        let .Ok(t) = read else { continue }
+        let help = Helped { n: t.n }
+        if t.at == t.text.len() && way != "off" {
+            if way == "auto" || way == "own" { help.ghost = habits.next(t.text); help.by = "own" }
+            if help.ghost.is_empty() && kind == "mac" && (way == "auto" || way == "mac") { help.ghost = word_by_mac(mut c, mut got, t.text); help.by = "mac" }
+            if way == "model" { help.ghost = word_by_model(set, t.text) ?? ""; help.by = "model" }
+        }
+        if spell {
+            // What the person writes again and again is a word of theirs.
+            let all = [w.clone() for w in prose(t.text, t.at) if (habits.words.get(std.text.lower(w)) ?? 0) < 3]
+            let new = [w.clone() for w in all if (try known.get(w)) is .Err(_)]
+            let bad = misspelt(mut c, mut got, kind, new)
+            for w in new { known.insert(w.clone(), []) }
+            for b in bad { known.insert(b[0].clone(), b.clone()) }
+            for w in all { let b = known.get(w) ?? []; if !b.is_empty() { help.wrong.push(b.clone()) } }
+        }
+        std.sys.Fs.write_atomic(std.path.join(desk, "typed"), std.json.encode(help))?
+    }
+    0
+}
+
+/// Starts it, at the first key of a line.
+pub fn words_begin(me: str, name: str, root: str) needs { Machine } { memory_begin(me, ["words", name.clone(), "${Posix.pid()}"]) }
+
+priv fn next_ask_rules(how_many: str) -> str { "You are shown the end of a talk between a person and a coding agent. Write what the person may well ask next, as they would type it: short, concrete, in their language. Give $how_many, one on each line, and nothing else. If nothing suggests itself, answer NONE." }
+
+/// What the person may ask next, by a small model, for the empty line.
+pub fn next_asks(name: str, root: str, w: Worker) needs { Machine } fails { Failed } {
+    let all = exchanges(name)
+    if all.is_empty() { return }
+    let from = if all.len() > 3 { all.len() - 3 } else { 0 }
+    let text = std.text.join(["[person]\n${clip(x.asked, 2_000)}\n\n[agent]\n${clip(x.said, 4_000)}" for x in all[from..all.len()]], "\n\n")
+    let s = settings(root, "")?
+    let predictions = s.yes("composer", "predictions")
+    let most: u64 = if !predictions { 3 } else if s.yes("composer", "predictionAlternatives") { 4 } else { 1 }
+    let patience = s.number(-1.0, "composer", "predictionTimeoutMs", 15000.0).to_i64() * 1_000_000
+    let began = std.sys.Clock.wall().ns
+    let said = w.asked(root, next_ask_rules(if most == 1 { "the single likeliest one" } else { "up to $most, the likeliest first" }), "The talk:\n\n${hidden(text)}")?
+    if predictions && std.sys.Clock.wall().ns - began > patience { return }
+    let out: Vec<str> = []
+    for l in std.text.lines(said) { let x = plain(std.text.trim(std.text.trim_matches(std.text.trim(l), "-"))); if !x.is_empty() && x != "NONE" && out.len() < most { out.push(one_line(x, 200)) } }
+    // Too late if they asked something else meanwhile.
+    if !out.is_empty() && exchanges(name).len() == all.len() { let _ = try std.sys.Fs.write_atomic(std.path.join(desk_of(name), "next"), std.json.encode(out)) }
+}
+
+/// Whether `new` is so near `old` that it may take its place unasked: one
+/// letter more, less or other, or two that changed places.
+pub fn near_enough(old: str, new: str) -> bool {
+    let (a, b) = (std.text.lower(old), std.text.lower(new))
+    if a.len() < 3 || b.contains(" ") { return false }
+    let k: u64 = 0
+    while k < a.len() && k < b.len() && a.byte(k) == b.byte(k) { k += 1 }
+    let e: u64 = 0
+    while e < a.len() - k && e < b.len() - k && a.byte(a.len() - 1 - e) == b.byte(b.len() - 1 - e) { e += 1 }
+    let (x, y) = (a.len() - k - e, b.len() - k - e)
+    x <= 1 && y <= 1 || x == 2 && y == 2 && a.byte(k) == b.byte(k + 1) && a.byte(k + 1) == b.byte(k)
+}
+
+/// The rows of `agent predict`: each way by itself, with how long it took.
+priv fn ways_shown(root: str, text: str, past: [str]) -> Vec<str> needs { Machine } fails { Failed } {
+    let set = settings(root, "")?
+    let out: Vec<str> = []
+    let from = std.sys.Clock.wall().ns
+    let own = Habits.of(past).next(text)
+    out.push("own    ${plain(text)}\x1b[2m${plain(own)}\x1b[22m  ${(std.sys.Clock.wall().ns - from) / 1_000_000} ms")
+    if !std.os.linux() {
+        let (_, words) = speller_command()
+        let cmd = std.sys.command(words[0])
+        for w in words[1..words.len()] { std.sys.arg(mut cmd, w) }
+        let made = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true })
+        match move made {
+            .Ok(c) => {
+                let got = std.bytes.Bytes.new()
+                let at = std.sys.Clock.wall().ns
+                let word = word_by_mac(mut c, mut got, text)
+                std.sys.IoChild.abort(move c)
+                out.push("mac    ${plain(text)}\x1b[2m${plain(word)}\x1b[22m  ${(std.sys.Clock.wall().ns - at) / 1_000_000} ms")
+            },
+            .Err(e) => out.push("mac    ${e.kind.message()}"),
+        }
+    }
+    let at = std.sys.Clock.wall().ns
+    match (try word_by_model(set, text)) { .Ok(w) => out.push("model  ${plain(text)}\x1b[2m${plain(w)}\x1b[22m  ${(std.sys.Clock.wall().ns - at) / 1_000_000} ms"), .Err(e) => out.push("model  ${plain(one_line(e.why, 200))}") }
+    out
+}
+
+/// `agent predict`: what each way would go on with, for one text or while typing.
+pub fn predict(root: str, text: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed, std.sys.IoError } {
+    let past = asked_before(root)
+    if !text.is_empty() || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
+        if text.is_empty() { fail Failed { why: "agent predict TEXT, or without a text in a terminal" } }
+        for l in ways_shown(root, text, past)? { std.sys.Stdio.write_out("$l\n")? }
+        return 0
+    }
+    let tty: std.os.Fd = std.os.from_raw(0i32)
+    defer { let _ = std.os.into_raw(move tty) }
+    let before = std.sys.Tty.raw_mode(tty)?
+    let went: Result<(), Failed> = try predict_live(root, past)
+    std.sys.Tty.restore(tty, before)?
+    std.sys.Stdio.write_out("\n")?
+    went?
+    0
+}
+
+priv fn predict_live(root: str, past: [str]) needs { Machine, std.sys.Stdio, std.os.Libc } fails { Failed } {
+    let line = Line.with([])
+    let shown = false
+    while true {
+        let rows: Vec<str> = []
+        if line.text.is_empty() { rows.push("type; Ctrl-C ends") } else { rows = ways_shown(root, line.text, past)? }
+        let _ = try std.sys.Stdio.write_out("${if shown { "\r" } else { "" }}\x1b[J› ${plain(std.text.replace(line.text, "\n", " "))}\r\n${std.text.join(rows, "\r\n")}\x1b[${rows.len()}A\r")
+        shown = true
+        let bytes = std.bytes.Bytes.new()
+        if (try std.sys.read_fd_within(0, "the terminal", mut bytes, 3_600_000_000_000, true)) is .Err(_) | .Ok(0) { return }
+        let asked = line.take(bytes.view_of())
+        line.settle()
+        if asked is .Quit { return }
+        if asked is .Drop | .Send { line = Line.with([]) }
+    }
+}
+
+/// Small models that run here, by the names Ollama has for them.
+priv const TINY: [(str, str, str); 6] = [
+    ("smollm", "smollm2:135m", "word completion"),
+    ("smollm2-360m", "smollm2:360m", "word completion"),
+    ("gemma-3-1b", "gemma3:1b", "titles, memory"),
+    ("qwen2.5-1.5b", "qwen2.5:1.5b", "titles, memory"),
+    ("qwen3-1.7b", "qwen3:1.7b", "titles, memory"),
+    ("llama3.2:3b", "llama3.2:3b", "titles, memory"),
+]
+
+/// `agent tiny-models`: which small models there are, and getting one.
+pub fn tiny_models(what: str, model: str, json: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let base = "http://127.0.0.1:11434"
+    for p in places()? { if p.name == "ollama" { base = std.text.trim_matches(std.text.replace(p.url, "/v1", ""), "/") } }
+    let have: Vec<str> = []
+    let up = try far_json("$base/api/tags", "GET", "", "", 5)
+    if up is .Ok(v) { for m in parts_of(dig(v, ["models"])) { have.push(text_at(m, "name")) } }
+    match what {
+        "" | "list" => {
+            let rows: Vec<str> = []
+            for t in TINY {
+                let here = have.contains(t.1) || have.contains("${t.1}:latest")
+                if json { rows.push("{\"key\":\"${t.0}\",\"model\":\"ollama/${t.1}\",\"for\":\"${t.2}\",\"here\":$here}") } else { rows.push("${if here { "✓" } else { " " }} ${padded(t.0, 14)} ollama/${padded(t.1, 14)} ${t.2}") }
+            }
+            std.sys.Stdio.write_out(if json { "[${std.text.join(rows, ",")}]\n" } else { "${std.text.join(rows, "\n")}\n" })?
+            if up is .Err(_) && !json { std.sys.Stdio.write_out("Ollama does not answer at $base\n")? }
+        },
+        "download" => {
+            if model.is_empty() { fail Failed { why: "agent tiny-models download NAME, or all" } }
+            if up is .Err(e) { fail Failed { why: "Ollama does not answer at $base: ${e.why}" } }
+            let get = [t.1.clone() for t in TINY if model == "all" || t.0 == model || t.1 == model]
+            if get.is_empty() { fail Failed { why: "there is no small model `$model`; agent tiny-models list" } }
+            for m in get {
+                let _ = far_json("$base/api/pull", "POST", "{\"model\":${std.json.encode(m)},\"stream\":false}", "", 3_600)?
+                std.sys.Stdio.write_out(if json { "{\"downloaded\":\"ollama/$m\"}\n" } else { "ollama/$m is here\n" })?
+            }
+        },
+        _ => fail Failed { why: "agent tiny-models list or download NAME" },
+    }
+    0
+}
+
+/// `:smile` and others.
+pub const EMOJI: [str; 72] = [":smile 😄", ":grin 😁", ":joy 😂", ":laughing 😆", ":wink 😉", ":blush 😊", ":heart_eyes 😍", ":thinking 🤔", ":neutral_face 😐", ":sweat_smile 😅", ":cry 😢", ":sob 😭", ":angry 😠", ":scream 😱", ":sunglasses 😎", ":shrug 🤷", ":facepalm 🤦", ":wave 👋", ":thumbsup 👍", ":+1 👍", ":thumbsdown 👎", ":-1 👎", ":ok_hand 👌", ":clap 👏", ":pray 🙏", ":muscle 💪", ":eyes 👀", ":point_right 👉", ":point_left 👈", ":raised_hands 🙌", ":heart ❤️", ":broken_heart 💔", ":fire 🔥", ":star ⭐", ":sparkles ✨", ":zap ⚡", ":boom 💥", ":tada 🎉", ":rocket 🚀", ":100 💯", ":white_check_mark ✅", ":check ✔️", ":x ❌", ":warning ⚠️", ":no_entry ⛔", ":question ❓", ":exclamation ❗", ":bulb 💡", ":bug 🐛", ":wrench 🔧", ":hammer 🔨", ":gear ⚙️", ":lock 🔒", ":unlock 🔓", ":key 🔑", ":mag 🔍", ":link 🔗", ":memo 📝", ":book 📖", ":package 📦", ":computer 💻", ":robot 🤖", ":clock 🕐", ":hourglass ⏳", ":recycle ♻️", ":construction 🚧", ":art 🎨", ":coffee ☕", ":beer 🍺", ":sun ☀️", ":moon 🌙", ":globe 🌍"]
+
+
+/// Puts the likeliest word in place of a misspelt one that was just finished.
+pub fn Line.correct(mut l: Line) {
+    if l.at != l.text.len() || l.text.len() < 3 { return }
+    let end = l.text.len() - 1
+    if l.text.byte(end) != 32 || !in_word(l.text.byte(end - 1)) { return }
+    let from = end
+    while from > 0 && l.text.byte(from - 1) > 32 { from -= 1 }
+    for w in l.wrong {
+        if w.len() < 2 || w[0] != l.text[from..end] || !near_enough(w[0], w[1]) { continue }
+        l.remember()
+        l.cut(from, end)
+        l.insert(w[1])
+        l.at = l.text.len()
+        return
+    }
+}

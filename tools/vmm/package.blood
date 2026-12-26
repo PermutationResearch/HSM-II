@@ -1,0 +1,11 @@
+/// Our own machine on Hypervisor.framework, stage 1: a kernel's console. See README.md.
+Package {
+    name: "vmm"
+    version: "0.1.0"
+    toolchain: "0.0.23"
+    entry: "vmm.main"
+    ffi: Ffi {
+        symbols: ["hv_*", "vmm_*"]
+        macos: Link { c_sources: ["shim.c"], frameworks: ["Hypervisor"] }
+    }
+}

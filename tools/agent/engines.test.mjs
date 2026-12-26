@@ -1,0 +1,142 @@
+// Codex and omp in a chat, played by small programs that speak as they do.
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { lab } from "./chat-bench.mjs";
+
+const CODEX = `#!/usr/bin/env python3
+import json,os,sys
+log=open(os.environ["TOLD"],"a")
+log.write(json.dumps({"argv":sys.argv[1:]})+"\\n");log.flush()
+if sys.argv[1]=="mcp":
+    if os.path.exists(os.environ["TOLD"]+".old"): sys.exit(2)
+    print(json.dumps([{"name":os.environ.get("SERVER","my notes"),"enabled":True}]));sys.exit(0)
+def out(x): print(json.dumps(x),flush=True)
+if sys.argv[1]=="exec":
+    out({"type":"thread.started","thread_id":"t-old"})
+    out({"type":"item.completed","item":{"type":"agent_message","text":"all at once"}})
+    out({"type":"turn.completed"});sys.exit(0)
+for l in sys.stdin:
+    m=json.loads(l);log.write(l);log.flush()
+    if m.get("method")=="initialize": out({"id":m["id"],"result":{}})
+    elif m.get("method") in("thread/start","thread/resume"): out({"id":m["id"],"result":{"thread":{"id":"t-9"}}})
+    elif m.get("method")=="turn/start":
+        p={"threadId":"t-9","turnId":"u"}
+        out({"id":m["id"],"result":{"turn":{"id":"u"}}})
+        out({"id":77,"method":"item/permissions/requestApproval","params":p})
+        if "fail" in m["params"]["input"][0]["text"]:
+            out({"method":"turn/completed","params":{"threadId":"t-9","turn":{"id":"u","status":"failed","error":{"message":"no more quota"}}}});continue
+        call={"type":"mcpToolCall","id":"c","server":"agent","tool":"read","arguments":{"path":"greet.txt"},"status":"inProgress"}
+        out({"method":"item/started","params":{**p,"item":call}})
+        out({"method":"item/completed","params":{**p,"item":{**call,"result":{"content":[{"type":"text","text":"hello"}]}}}})
+        out({"method":"item/agentMessage/delta","params":{"threadId":"someone else","itemId":"x","delta":"NOT OURS"}})
+        for d in ["It ","says ","hello."]: out({"method":"item/agentMessage/delta","params":{**p,"itemId":"a","delta":d}})
+        out({"method":"item/completed","params":{**p,"item":{"type":"agentMessage","id":"a","text":"It says hello."}}})
+        out({"method":"turn/completed","params":{"threadId":"t-9","turn":{"id":"u","status":"completed"}}})
+`;
+const OMP = `#!/usr/bin/env python3
+import json,os,sys
+open(os.environ["TOLD"],"a").write(json.dumps({"argv":sys.argv[1:]})+"\\n")
+def out(x): print(json.dumps(x),flush=True)
+def d(kind,text=""): out({"type":"message_update","message":{"role":"assistant","content":[]},"assistantMessageEvent":{"type":kind,"delta":text}})
+out({"type":"agent_start"})
+out({"type":"tool_execution_start","toolCallId":"1","toolName":"mcp__agent_read","args":{"path":"greet.txt"}})
+out({"type":"tool_execution_end","toolCallId":"1","toolName":"mcp__agent_read","result":{"content":[{"type":"text","text":"hello"}]}})
+for x in ["One ","two."]: d("text_delta",x)
+d("text_end")
+out({"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"One two."}],"usage":{"cost":{"total":0.25}}}})
+`;
+
+/** A chat with an engine of someone else, and what that was told. */
+async function with_engine(t, name, body) {
+  const l = await lab(t, []);
+  const bin = join(l.root, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, name), body);
+  chmodSync(join(bin, name), 0o755);
+  l.env.PATH = `${bin}:${process.env.PATH}`;
+  l.env.TOLD = join(l.root, "told");
+  l.told = () => {
+    const text = existsSync(l.env.TOLD) ? readFileSync(l.env.TOLD, "utf8").trim() : "";
+    return text ? text.split("\n").map((x) => JSON.parse(x)) : [];
+  };
+  return l;
+}
+
+test("Codex answers word by word, with only our tools", async (t) => {
+  const l = await with_engine(t, "codex", CODEX);
+  const r = await l.pipe("what does it say?\nand again\n", "--engine", "codex");
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /read[^]*greet\.txt[^]*It says hello\./u);
+  assert.equal(r.out.match(/It says hello\./gu).length, 2, "said once for each question");
+  assert.ok(!r.out.includes("NOT OURS"));
+  const told = l.told();
+  const server = told.find((x) => x.argv?.[0] === "app-server").argv.join(" ");
+  assert.match(server, /--disable shell_tool --disable unified_exec/);
+  assert.match(server, /mcp_servers\.my notes\.enabled=false/);
+  assert.match(server, /sandbox_mode="read-only"/);
+  const asked = told.filter((x) => x.method);
+  assert.deepEqual(
+    asked.map((x) => x.method).filter((m) => m.startsWith("t")),
+    ["thread/start", "turn/start", "thread/resume", "turn/start"],
+  );
+  assert.equal(asked.find((x) => x.method === "thread/resume").params.threadId, "t-9");
+  assert.equal(told.find((x) => x.id === 77).error.code, -32601, "it may not ask for more");
+  const bad = await l.pipe("fail now\n", "--engine", "codex");
+  assert.match(bad.out, /no more quota/);
+});
+
+test("a Codex whose own servers cannot be turned off is used the older way", async (t) => {
+  const l = await with_engine(t, "codex", CODEX);
+  writeFileSync(`${l.env.TOLD}.old`, "");
+  const r = await l.pipe("hi\n", "--engine", "codex");
+  assert.match(r.out, /all at once/);
+  assert.ok(l.told().some((x) => x.argv?.includes("--ignore-user-config")));
+  rmSync(`${l.env.TOLD}.old`);
+  l.env.SERVER = "a.b";
+  assert.match((await l.pipe("hi\n", "--engine", "codex")).out, /all at once/);
+  assert.ok(!l.told().some((x) => x.argv?.[0] === "app-server"));
+});
+
+test("omp answers word by word", async (t) => {
+  const l = await with_engine(t, "omp", OMP);
+  const r = await l.pipe("count\nagain\n", "--engine", "omp");
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /read[^]*greet\.txt[^]*One two\./u);
+  assert.equal(r.out.match(/One two\./gu).length, 2);
+  assert.match(r.out, /\$0\.250/);
+  assert.ok(l.told()[1].argv.includes("--continue"));
+});
+
+// Claude only has to say what it was asked: the words are what is looked at.
+const CLAUDE_TOLD = `#!/usr/bin/env python3
+import json,os,sys
+open(os.environ["TOLD"],"a").write(json.dumps({"argv":sys.argv[1:]})+"\\n")
+`;
+
+test("no engine is sent `off` or `persistent` as a word it refuses", async (t) => {
+  for (const [word, claude, codex, pi] of [
+    ["off", undefined, "none", "off"],
+    ["persistent", "high", "high", "high"],
+  ]) {
+    for (const [name, body] of [
+      ["claude", CLAUDE_TOLD],
+      ["codex", CODEX],
+      ["omp", OMP],
+    ]) {
+      const l = await with_engine(t, name, body);
+      await l.pipe("hi\n", "--engine", name, "--think", word);
+      const told = l.told();
+      const argv = told.flatMap((x) => x.argv ?? []);
+      const after = (flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined);
+      assert.ok(told.length, `${name} ${word}`);
+      if (name === "claude") assert.equal(after("--effort"), claude, word);
+      if (name === "omp") assert.equal(after("--thinking"), pi, word);
+      if (name === "codex") {
+        const turn = told.find((x) => x.method === "turn/start");
+        assert.equal(turn?.params.effort, codex, word);
+      }
+    }
+  }
+});

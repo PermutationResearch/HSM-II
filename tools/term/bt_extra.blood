@@ -1,0 +1,245 @@
+/// Hibernating a pane, tab names suggested by the agent, starting at login and
+/// the widgets under the side list.
+namespace bterm
+
+/// Stops or continues the pane's program and everything it started.
+priv fn bt_hibernate(app: BtApp, win_id: u64, wake: bool) -> Result<str, str> needs { std.sys.Process } {
+    let wi: u64 = bt_find_win_idx(app.wins.view_of(), win_id) ?? return .Err("there is no window")
+    let pi: u64 = bt_active_index(app, wi) ?? return .Err("there is no pane")
+    let kept: str = app.wins[wi].model.panes[pi].kept.clone()
+    bt_signal_kept(app, kept, wake)
+}
+
+priv fn bt_signal_kept(app: BtApp, kept: str, wake: bool) -> Result<str, str> needs { std.sys.Process } {
+    if kept.is_empty() { return .Err("the pane has no kept program") }
+    let pid: u64 = 0u64
+    for p in bt_programs(app) { if p.name == kept { pid = p.pid } }
+    if pid == 0u64 { return .Err("its program cannot be found; hibernating needs keep") }
+    let cmd: std.sys.Command = std.sys.command("/bin/sh")
+    cmd.args = ["-c", r##"walk() {
+    for c in $(pgrep -P "$1"); do walk "$c" "$2"; done
+    kill -"$2" "$1" 2>/dev/null
+}
+walk "$0" "$1""##, "$pid", if wake { "CONT" } else { "STOP" }]
+    cmd.timeout_ns = 5_000_000_000u64
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    if ran is .None { return .Err("its processes could not be signalled") }
+    .Ok(if wake { "awake\n" } else { "asleep\n" })
+}
+
+/// Only an explicit idle report from an unfocused agent starts the clock.
+/// Silence from an ordinary program does not mean it is safe to suspend.
+priv struct BtIdlePane { name: str, since: u64, asleep: bool = false }
+
+priv fn bt_toggle_awake(mut app: BtApp, win_id: u64) -> Result<str, str> {
+    let wi = bt_find_win_idx(app.wins.view_of(), win_id) ?? return .Err("there is no window")
+    let pi = bt_active_index(app, wi) ?? return .Err("there is no pane")
+    let name = app.wins[wi].model.panes[pi].kept.clone()
+    if name.is_empty() { return .Err("the pane has no kept program") }
+    let old = std.mem.replace(mut app.extra.awake, Vec.new<str>())
+    for k in old { if k != name { app.extra.awake.push(k.clone()) } }
+    if old.len() != app.extra.awake.len() { return .Ok("automatic\n") }
+    app.extra.awake.push(name)
+    .Ok("keep awake\n")
+}
+
+priv fn bt_idle_tick(mut app: BtApp, now: u64) needs { std.sys.Process } {
+    let delay = app.extra.hibernate_ns
+    if delay == 0u64 && app.extra.idle_panes.is_empty() { return }
+    let next: Vec<BtIdlePane> = []
+    if delay > 0u64 && !app.quitting {
+        for w in app.wins {
+            let focused = ly_active_pane(w.model.ws)
+            for p in w.model.panes {
+                if p.kept.is_empty() || focused == .Some(p.id) || bt_has_name(app.extra.awake.view_of(), p.kept) { continue }
+                let .Some(r) = keep.most_urgent(p.reports) else { continue }
+                if r.mood != .Idle { continue }
+                let idle = BtIdlePane { name: p.kept.clone(), since: now }
+                for old in app.extra.idle_panes { if old.name == p.kept { idle = old.clone(); break } }
+                if !idle.asleep && now >= idle.since.saturating_add(delay) {
+                    idle.asleep = bt_signal_kept(app, idle.name, false) is .Ok(_)
+                    idle.since = now
+                }
+                next.push(idle)
+            }
+        }
+    }
+    // Resume on focus, exemption, parking, disabling the option or closing the app.
+    for old in app.extra.idle_panes {
+        if !old.asleep { continue }
+        let remains = false
+        for idle in next { if idle.name == old.name { remains = true; break } }
+        if !remains { let _ = bt_signal_kept(app, old.name, true) }
+    }
+    app.extra.idle_panes = next
+}
+
+/// Runs `script` by itself, so that the app does not wait for it.
+priv fn bt_in_background(script: str, args: [str]) needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("/bin/sh")
+    cmd.args = ["-c", script.clone()]
+    for a in args { cmd.args.push(a.clone()) }
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })?
+        match child.detach() {
+            .Ok(_) => {},
+            .Err(std.sys.IoDetachError { child: still, .. }) => std.sys.IoChild.abort(move still),
+        }
+    } catch { _ => {} }
+}
+
+priv const BT_TIDY: str = r##"n=$("${CODE_AGENT_BIN:-code-agent}" ask "Suggest a tab name of at most three words for a terminal in $1 named $2. Reply with only the name." | head -n 1)
+[ -n "$n" ] && exec "$0" ctl rename-tab "$n""##
+
+/// Asks the agent for a clean name of the tab with the keyboard.
+priv fn bt_tidy_title(mut app: BtApp, win_id: u64) needs { std.sys.Process, std.sys.Env, std.os.Libc } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    let .Some(pi) = bt_active_index(app, wi) else { return }
+    let at: u64 = app.wins[wi].model.ws.active
+    let now: str = bt_tab_label(app.wins[wi].model, app.wins[wi].model.ws.tabs[at], at)
+    bt_in_background(BT_TIDY, [bt_myself(), app.wins[wi].model.panes[pi].cwd.clone(), now])
+}
+
+// Starting at login -----------------------------------------------------------------
+
+priv fn bt_login_item(app: BtApp, verb: str) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.Log } {
+    let dir: str = std.path.join(app.home, "Library/LaunchAgents")
+    let path: str = std.path.join(dir, "dev.hsm.bterm.plist")
+    if verb == "status" { return .Ok(if std.sys.Fs.exists(path) ?? false { "on\n" } else { "off\n" }) }
+    if verb == "off" { bt_remove_file(path); return .Ok("off\n") }
+    if verb != "on" { return .Err("login-item on|off|status") }
+    let program: str = bt_myself().replace("&", "&amp;").replace("<", "&lt;")
+    let made = try std.sys.Fs.make_dir_all(dir)
+    if made is .Err(_) { return .Err("$dir cannot be made") }
+    // Headless: the daemon restores sessions and reattaches to keepers that
+    // still hold their in-memory screens. A window is opened later by the person.
+    bt_write_file(path, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>dev.hsm.bterm</string>\n<key>ProgramArguments</key><array><string>$program</string><string>--headless</string></array>\n<key>RunAtLoad</key><true/>\n</dict></plist>\n")
+    .Ok("on\n")
+}
+
+// Widgets ---------------------------------------------------------------------------
+
+/// The branch checked out in `dir` or above it, read from Git's own file.
+priv fn bt_branch_of(dir: str) -> str needs { std.sys.Fs } {
+    let at: str = dir.clone()
+    for _ in 0u64..32u64 {
+        let head: Option<str> = try std.sys.Fs.read_text(std.path.join(at, ".git/HEAD"))
+        if head is .Some(text) {
+            let line: str = text.trim().clone()
+            return if line.starts_with("ref: refs/heads/") { line[16u64..line.len()].clone() } else { line[0u64..std.num.min(line.len(), 8u64)].clone() }
+        }
+        let up: str = std.path.parent(at) ?? return ""
+        if up == at { return "" }
+        at = up
+    }
+    ""
+}
+
+priv fn bt_output_of(program: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.timeout_ns = 5_000_000_000u64
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    match ran { .Some(out) => out.stdout.trim().clone(), .None => "" }
+}
+
+priv const BT_SHOW_HOTKEY_ID: u64 = 2u64
+
+/// Registers `show_hotkey` with macOS, and takes it back when it changes or its
+/// window goes.
+priv fn bt_sync_show_hotkey(mut app: BtApp) needs { ui.WindowHost } {
+    if app.is_headless || !(app.platform is ui.terminal.HostPlatform.MacOs) { return }
+    let want: str = app.cfg.show_hotkey.trim().clone()
+    let alive: bool = app.extra.show_hotkey_win != 0u64 && bt_find_win_idx(app.wins.view_of(), app.extra.show_hotkey_win) is .Some(_)
+    if want == app.extra.show_hotkey && (want.is_empty() || alive) { return }
+    if bt_find_win_idx(app.wins.view_of(), app.extra.show_hotkey_win) is .Some(wi) { let _ = app.wins[wi].sh.unregister_hotkey(BT_SHOW_HOTKEY_ID.to_u32()) }
+    app.extra.show_hotkey = want.clone()
+    app.extra.show_hotkey_win = 0u64
+    if want.is_empty() { return }
+    let .Some((vk, mods)) = km_to_macos_hotkey(want) else { return }
+    for i in 0u64..app.wins.len() {
+        if app.wins[i].model.is_quick || !app.wins[i].sh.has_cap(ui.CAP_HOTKEYS) { continue }
+        if app.wins[i].sh.register_hotkey(BT_SHOW_HOTKEY_ID.to_u32(), vk, mods) { app.extra.show_hotkey_win = app.wins[i].model.win_id }
+        break
+    }
+}
+
+/// Tells the system what the settings and the agents ask of it, when that changes.
+priv fn bt_system_tick(mut app: BtApp) needs { web.Web, ui.WindowHost, std.sys.Fs } {
+    bt_sync_show_hotkey(mut app)
+    let needs: u64 = 0
+    let working: u64 = 0
+    for w in app.wins {
+        for p in w.model.panes {
+            let .Some(r) = keep.most_urgent(p.reports) else { continue }
+            if r.mood == .Blocked { needs += 1u64 } else if r.mood == .Working { working += 1u64 }
+        }
+    }
+    let title: str = if !app.cfg.menu_bar { "" } else if needs > 0u64 { "❯ $needs needs you" } else if working > 0u64 { "❯ $working working" } else { "❯" }
+    let secure: str = if app.cfg.secure_keyboard_entry { "1" } else { "0" }
+    let menu: str = if title.is_empty() { "" } else { bt_closed_menu(app) }
+    let told: str = "$secure $title $menu"
+    if told == app.extra.system_told { return }
+    app.extra.system_told = told
+    web.tell(0u64, "secure\t$secure")
+    web.tell(0u64, "status\t${web.word(title)}\t${web.word(menu)}")
+}
+
+/// The lines under the side list, as `widgets` names them. What takes a program
+/// to find out is found out every ten seconds; the agent's usage every five minutes.
+priv fn bt_refresh_widgets(mut app: BtApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    bt_log(std.mem.replace(mut app.extra.unlogged, Vec.new<str>()).view_of())
+    bt_update_watch(mut app)
+    // A bar with nothing named shows what Tern's does.
+    let wanted: str = if app.cfg.widgets.trim().is_empty() && app.cfg.widget_bar { "dir branch cpu memory clock usage" } else { app.cfg.widgets.clone() }
+    if wanted.trim().is_empty() && !app.cfg.secure_keyboard_entry {
+        for i in 0u64..app.wins.len() { if !app.wins[i].model.side_widgets.is_empty() { app.wins[i].model.side_widgets = Vec.new<str>(); app.wins[i].model.dirty = true } }
+        return
+    }
+    let now: u64 = std.sys.Clock.now()
+    let slow: bool = now >= app.extra.widgets_ns
+    if slow {
+        app.extra.widgets_ns = now.saturating_add(10_000_000_000u64)
+        app.extra.clock = bt_output_of("date", ["+%H:%M"])
+        let up: str = bt_output_of("uptime", [])
+        let at: u64 = std.text.find(up, "average") ?? up.len()
+        app.extra.load = up[at..up.len()].clone()
+        // All processes' share of the processor and the memory they hold.
+        app.extra.cpu = bt_output_of("/bin/sh", ["-c", "ps -A -o %cpu= | awk '{s+=$$1} END {printf \"cpu %.0f%%\", s}'"])
+        app.extra.memory = bt_output_of("/bin/sh", ["-c", "ps -A -o rss= | awk '{s+=$$1} END {printf \"mem %.1fG\", s/1048576}'"])
+        app.extra.plugin_lines = bt_plugin_widgets()
+        app.extra.plugin_buttons = bt_plugin_buttons()
+    }
+    let usage_file: str = std.path.join(app.extra.dir, "usage.txt")
+    if now >= app.extra.usage_ns && wanted.contains("usage") {
+        app.extra.usage_ns = now.saturating_add(300_000_000_000u64)
+        bt_in_background(r##""${CODE_AGENT_BIN:-code-agent}" usage > "$0".new && mv "$0".new "$0""##, [usage_file.clone()])
+    }
+    for i in 0u64..app.wins.len() {
+        let cwd: str = match ly_active_pane(app.wins[i].model.ws) {
+            .Some(pane) => match bt_find_pane_idx(app.wins[i].model.panes.view_of(), pane) { .Some(pi) => app.wins[i].model.panes[pi].cwd.clone(), .None => "" },
+            .None => "",
+        }
+        let lines: Vec<str> = Vec.new<str>()
+        for name in std.text.split(wanted, " ") {
+            match name {
+                "dir" => if !cwd.is_empty() { lines.push(bt_short_cwd(cwd, app.home)) },
+                "branch" => { let b: str = bt_branch_of(cwd); if !b.is_empty() { lines.push("⎇ $b") } },
+                "clock" => lines.push(app.extra.clock.clone()),
+                "load" => lines.push(app.extra.load.clone()),
+                "cpu" => lines.push(app.extra.cpu.clone()),
+                "memory" => lines.push(app.extra.memory.clone()),
+                "usage" => {
+                    let said: Option<str> = try std.sys.Fs.read_text(usage_file)
+                    if said is .Some(text) { for l in std.text.split(text, "\n") { if !l.trim().is_empty() { lines.push(l.clone()) } } }
+                    for l in bt_usage_lines() { lines.push(l.clone()) }
+                },
+                _ => {},
+            }
+        }
+        for l in app.extra.plugin_lines { lines.push(l.clone()) }
+        if app.cfg.secure_keyboard_entry { lines.push("🔒 secure input") }
+        if app.wins[i].model.buttons != app.extra.plugin_buttons { app.wins[i].model.buttons = app.extra.plugin_buttons.clone(); app.wins[i].model.dirty = true }
+        if lines != app.wins[i].model.side_widgets { app.wins[i].model.side_widgets = move lines; app.wins[i].model.dirty = true }
+    }
+}

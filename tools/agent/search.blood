@@ -1,0 +1,410 @@
+namespace agent
+
+// Web search and page reading: who is asked, in which order, and how.
+//
+// The settings are in the parts `web`, `searxng` and `exa` of the person's own
+// settings; a project cannot choose where our questions go.
+
+/// Those we ask with a key or an address of the person's, best first.
+priv const ENGINES: [str; 23] = ["searxng", "brave", "tavily", "exa", "perplexity", "tinyfish", "sofya", "firecrawl", "keenable", "jina", "kagi", "parallel", "anthropic", "ollama", "zai", "synthetic", "mojeek", "deepseek", "moonshot", "openai", "gemini", "hackernews", "duckduckgo"]
+/// Those that answer without one.
+priv const KEYLESS: [str; 6] = ["duckduckgo", "exa", "parallel", "firecrawl", "keenable", "hackernews"]
+
+pub struct WebReply { said: str = "", hits: Vec<WebHit> = [] }
+
+/// What one search was asked, and how.
+pub struct WebAsk { query: str, n: u64, seconds: u64, set: Settings, tune: WebTune = WebTune {} }
+
+pub fn env_key(names: [str]) -> str needs { std.sys.Env } {
+    for n in names { if std.sys.Env.var(n) is .Some(v) && !v.is_empty() { return v } }
+    ""
+}
+
+pub fn head(name: str, value: str) -> str fails { Failed } { "header = \"$name: ${key_only(value)?}\"\n" }
+
+pub const AS_JSON: str = "header = \"Content-Type: application/json\"\n"
+
+/// The key or address that `engine` would be asked with; empty if there is none.
+priv fn WebAsk.has(a: WebAsk, engine: str) -> str needs { std.sys.Env } {
+    match engine {
+        "searxng" => a.set.word("", "searxng", "endpoint", env_key(["SEARXNG_ENDPOINT", "SEARXNG_URL"])),
+        "brave" => env_key(["BRAVE_API_KEY"]),
+        "tavily" => env_key(["TAVILY_API_KEY"]),
+        "exa" => env_key(["EXA_API_KEY"]),
+        "perplexity" => env_key(["PERPLEXITY_API_KEY"]),
+        "tinyfish" => env_key(["TINYFISH_API_KEY"]),
+        "sofya" => env_key(["SOFYA_API_KEY"]),
+        "firecrawl" => env_key(["FIRECRAWL_API_KEY"]),
+        "keenable" => env_key(["KEENABLE_API_KEY"]),
+        "jina" => env_key(["JINA_API_KEY"]),
+        "kagi" => env_key(["KAGI_API_KEY"]),
+        "parallel" => env_key(["PARALLEL_API_KEY"]),
+        "anthropic" => env_key(["ANTHROPIC_SEARCH_API_KEY"]),
+        "ollama" => env_key(["OLLAMA_API_KEY"]),
+        "zai" => env_key(["ZAI_API_KEY"]),
+        "synthetic" => env_key(["SYNTHETIC_API_KEY"]),
+        "mojeek" => env_key(["MOJEEK_API_KEY"]),
+        // As with Anthropic: a chat's key is used for searching only when the engine is named.
+        "deepseek" => env_key(["DEEPSEEK_SEARCH_API_KEY"]),
+        "moonshot" => env_key(["MOONSHOT_SEARCH_API_KEY"]),
+        "openai" => env_key(["OPENAI_SEARCH_API_KEY"]),
+        "gemini" => env_key(["GEMINI_SEARCH_API_KEY"]),
+        _ => "",
+    }
+}
+
+priv fn texts_of(v: Option<std.json.Value>) -> Vec<str> {
+    let out: Vec<str> = []
+    let v = match v { .Some(x) => x.clone(), .None => std.json.Value.Null }
+    if v.as_str() is .Some(s) { for w in std.text.split(s, ",") { if !std.text.trim(w).is_empty() { out.push(std.text.trim(w)) } } }
+    for x in parts_of(v) { if x.as_str() is .Some(s) { out.push(s.clone()) } }
+    out
+}
+
+/// `web/exa` and `exa` are the same.
+priv fn bare_engine(word: str) -> str { if word.starts_with("web/") { word[4..word.len()].clone() } else { word.clone() } }
+
+/// Who is asked, in turn. A list of the person's own is kept to as it stands.
+priv fn WebAsk.chain(a: WebAsk, keyless: bool) -> Vec<str> needs { std.sys.Env } fails { Failed } {
+    let chosen = [bare_engine(w) for w in texts_of(a.set.value("web", "provider"))]
+    for w in chosen { if !one_of(ENGINES, w) { fail Failed { why: "there is no search provider $w; there are ${std.text.join([e.clone() for e in ENGINES], ", ")}" } } }
+    let off = [bare_engine(w) for w in texts_of(a.set.value("web", "exclude"))]
+    if a.set.value("exa", "enabled") is .Some(v) && !(v.as_bool() ?? true) { off.push("exa") }
+    let out: Vec<str> = []
+    if !chosen.is_empty() && chosen[0] != "auto" {
+        for w in chosen { out.push(w.clone()) }
+    } else {
+        for e in ENGINES { if e != "duckduckgo" && !a.has(e).is_empty() { out.push(e.clone()) } }
+        // Keenable without a key, and Hacker News, which knows only its own
+        // posts, are asked only when named.
+        if keyless { for e in KEYLESS { if e != "keenable" && e != "hackernews" && !out.contains(e) { out.push(e.clone()) } } }
+    }
+    [e.clone() for e in out if !off.contains(e)]
+}
+
+/// Where a service is: ours, unless the person put another address in its place.
+pub fn WebAsk.at(a: WebAsk, engine: str, usual: str) -> (str, bool) {
+    if a.set.value("web", "urls") is .Some(v) {
+        let given = text_at(v, engine)
+        if !given.is_empty() { return (std.text.trim_matches(given, "/").clone(), true) }
+    }
+    (usual.clone(), false)
+}
+
+priv fn hits_from(text: str, way: [str], mut out: Vec<WebHit>) {
+    let v = std.json.Value.parse(text) ?? std.json.Value.Null
+    for w in way { v = v.get(w) ?? std.json.Value.Null }
+    for h in parts_of(v) {
+        let url = text_at(h, "url")
+        if url.is_empty() { url = text_at(h, "link") }
+        if url.is_empty() { continue }
+        let about: str = ""
+        for key in ["snippet", "description", "content", "summary", "desc", "text", "page_age"] { if about.is_empty() { about = text_at(h, key) } }
+        if about.is_empty() { for x in parts_of(dig(h, ["excerpts"])) { about = x.as_str() ?? ""; break } }
+        out.push(WebHit { title: without_tags(text_at(h, "title")), url, about: without_tags(about) })
+    }
+}
+
+/// The first line of data in a stream of events, or the body itself.
+priv fn event_data(text: str) -> str {
+    for l in std.text.lines(text) { if l.starts_with("data:") { return std.text.trim(l[5..l.len()]) } }
+    text.clone()
+}
+
+/// A search through a server of the Model Context Protocol that asks no key.
+priv fn Shop.mcp_search(s: Shop, url: str, near: bool, tool: str, arguments: str, seconds: u64) -> str needs { Machine } fails { Failed } {
+    let body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$arguments}}"
+    let (_, text) = s.fetch(url, "${AS_JSON}header = \"Accept: application/json, text/event-stream\"\n", body, near, seconds)?
+    let v = std.json.Value.parse(event_data(text)) ?? std.json.Value.Null
+    let out: str = ""
+    for part in parts_of(dig(v, ["result", "content"])) { out.push(text_at(part, "text")) }
+    if out.is_empty() || (dig(v, ["result", "isError"]).as_bool() ?? false) { fail Failed { why: "it answered ${clip(std.text.trim(if out.is_empty() { text } else { out }), 300)}" } }
+    out
+}
+
+/// Exa asks us not to hurry: the time of the last request is kept beside the chat.
+priv fn Shop.pace(s: Shop, a: WebAsk) needs { Machine } fails { Failed } {
+    let ms = a.set.number(-1.0, "exa", "searchDelayMs", 1000.0).to_i64()
+    if ms <= 0 { return }
+    let file = std.path.join(s.desk(), "exa-at")
+    let last = std.num.parse_u64(std.sys.Fs.read_text(file) ?? "") ?? 0
+    let wait = last.to_i64() + ms * 1_000_000 - std.sys.Clock.wall().ns
+    if last > 0 && wait > 0 { std.sys.Clock.sleep(std.time.millis(wait / 1_000_000)) }
+    let _ = try std.sys.Fs.write_atomic(file, "${std.sys.Clock.wall().ns}")
+}
+
+priv fn Shop.searxng(s: Shop, a: WebAsk, mut f: WebReply) needs { Machine } fails { Failed } {
+    let base = std.text.trim_matches(a.has("searxng"), "/").clone()
+    let url = "$base/search?format=json&q=${web_quoted(a.query)}${tool_web_since("searxng", a.tune.recency)}"
+    for key in ["categories", "engines", "language", "safesearch"] {
+        let v = a.set.word("", "searxng", key, "")
+        if !v.is_empty() { url.push("&$key=${web_quoted(v)}") }
+    }
+    let token = a.set.word("", "searxng", "token", env_key(["SEARXNG_TOKEN"]))
+    let user = a.set.word("", "searxng", "basicUsername", env_key(["SEARXNG_BASIC_USERNAME"]))
+    let password = a.set.word("", "searxng", "basicPassword", env_key(["SEARXNG_BASIC_PASSWORD"]))
+    let headers: str = ""
+    if !user.is_empty() || !password.is_empty() { headers = "user = \"${key_only(user)?}:${key_only(password)?}\"\n" } else if !token.is_empty() { headers = head("Authorization", "Bearer $token")? }
+    let (_, text) = s.fetch(url, headers, "", true, a.seconds)?
+    hits_from(text, ["results"], mut f.hits)
+}
+
+priv fn Shop.perplexity(s: Shop, a: WebAsk, key: str, mut f: WebReply) needs { Machine } fails { Failed } {
+    let model = start_search_model("perplexity")?.1
+    if model.is_empty() { model = env_key(["PI_PERPLEXITY_API_MODEL"]) }
+    if model.is_empty() { model = "sonar-pro" }
+    let responses = env_key(["PI_PERPLEXITY_RESPONSES"]) == "1"
+    let (base, near) = a.at("perplexity", "https://api.perplexity.ai")
+    let url = if responses { "$base/v1/responses" } else { "$base/chat/completions" }
+    let body = if responses { "{\"model\":${std.json.encode(model)},\"input\":${std.json.encode(a.query)},\"tools\":[{\"type\":\"web_search\"}]${tool_web_sampling(a.tune, "max_output_tokens", 0)}}" } else { "{\"model\":${std.json.encode(model)},\"messages\":[{\"role\":\"user\",\"content\":${std.json.encode(a.query)}}]${tool_web_since("perplexity", a.tune.recency)}${tool_web_sampling(a.tune, "max_tokens", 0)}}" }
+    let (_, text) = s.fetch(url, "$AS_JSON${head("Authorization", "Bearer $key")?}", body, near, a.seconds)?
+    let v = std.json.Value.parse(text) ?? std.json.Value.Null
+    if responses {
+        for item in parts_of(dig(v, ["output"])) {
+            if text_at(item, "type") == "search_results" { hits_from(item.encode(), ["results"], mut f.hits) }
+            for part in parts_of(dig(item, ["content"])) { f.said.push(text_at(part, "text")) }
+        }
+    } else {
+        for c in parts_of(dig(v, ["choices"])) { f.said.push(text_at(dig(c, ["message"]), "content")); break }
+        hits_from(text, ["search_results"], mut f.hits)
+        if f.hits.is_empty() { for c in parts_of(dig(v, ["citations"])) { if c.as_str() is .Some(u) { f.hits.push(WebHit { title: u.clone(), url: u.clone(), about: "" }) } } }
+    }
+}
+
+priv fn Shop.claude_search(s: Shop, a: WebAsk, key: str, mut f: WebReply) needs { Machine } fails { Failed } {
+    let (base, near) = a.at("anthropic", "https://api.anthropic.com/v1")
+    let model = start_search_model("anthropic")?.1
+    if model.is_empty() { model = a.set.word("", "web", "model", "claude-haiku-5-5") }
+    let body = "{\"model\":${std.json.encode(model)},\"messages\":[{\"role\":\"user\",\"content\":${std.json.encode(a.query)}}],\"tools\":[{\"type\":\"web_search_20250305\",\"name\":\"web_search\",\"max_uses\":3}]${tool_web_sampling(a.tune, "max_tokens", 4096)}}"
+    let (_, text) = s.fetch("$base/messages", "$AS_JSON${head("x-api-key", key)?}header = \"anthropic-version: 2023-06-01\"\n", body, near, a.seconds)?
+    let v = std.json.Value.parse(text) ?? std.json.Value.Null
+    for part in parts_of(dig(v, ["content"])) {
+        if text_at(part, "type") == "text" { f.said.push(text_at(part, "text")) }
+        if text_at(part, "type") == "web_search_tool_result" { hits_from(part.encode(), ["content"], mut f.hits) }
+    }
+}
+
+/// Asks one of them. `keyless` says whether it may be asked without a key.
+priv fn Shop.ask_engine(s: Shop, a: WebAsk, engine: str, keyless: bool) -> WebReply needs { Machine } fails { Failed } {
+    let f = WebReply {}
+    let key = a.has(engine)
+    if engine == "anthropic" && key.is_empty() { key = env_key(["ANTHROPIC_API_KEY"]) }
+    if key.is_empty() { key = start_search_key(engine) }
+    if key.is_empty() && !(keyless && one_of(KEYLESS, engine)) { fail Failed { why: if engine == "searxng" { "set searxng.endpoint to its address" } else if one_of(KEYLESS, engine) { "it has no key, and web.keyless is off" } else { "it has no key" } } }
+    let q = std.json.encode(a.query)
+    let (words, filters) = web_sifted(engine, a.query)
+    let sifted = std.json.encode(words)
+    let n = a.n
+    let bearer = if key.is_empty() || engine == "searxng" { "" } else { head("Authorization", "Bearer $key")? }
+    match engine {
+        "searxng" => s.searxng(a, mut f)?,
+        "brave" => {
+            let (base, near) = a.at(engine, "https://api.search.brave.com/res/v1")
+            hits_from((s.fetch("$base/web/search?count=$n&q=${web_quoted(a.query)}${tool_web_since(engine, a.tune.recency)}", head("X-Subscription-Token", key)?, "", near, a.seconds)?).1, ["web", "results"], mut f.hits)
+        },
+        "tavily" => {
+            let (base, near) = a.at(engine, "https://api.tavily.com")
+            hits_from((s.fetch("$base/search", "$AS_JSON$bearer", "{\"query\":$sifted,\"max_results\":$n$filters${tool_web_since(engine, a.tune.recency)}}", near, a.seconds)?).1, ["results"], mut f.hits)
+        },
+        "exa" => {
+            s.pace(a)?
+            if key.is_empty() {
+                let (url, near) = a.at("exa-mcp", "https://mcp.exa.ai/mcp")
+                f.said = s.mcp_search(url, near, "web_search_exa", "{\"query\":$q,\"numResults\":$n}", a.seconds)?
+            } else {
+                let (base, near) = a.at(engine, "https://api.exa.ai")
+                let mode = a.set.word("", "exa", "searchMode", "lite")
+                let how = if mode.is_empty() { "" } else { ",\"type\":${std.json.encode(mode)}" }
+                hits_from((s.fetch("$base/search", "$AS_JSON${head("x-api-key", key)?}", "{\"query\":$sifted,\"numResults\":$n$how$filters,\"contents\":{\"summary\":true}}", near, a.seconds)?).1, ["results"], mut f.hits)
+            }
+        },
+        "perplexity" => s.perplexity(a, key, mut f)?,
+        "tinyfish" => {
+            let (base, near) = a.at(engine, "https://api.search.tinyfish.ai")
+            hits_from((s.fetch("$base?query=${web_quoted(a.query)}${tool_web_since(engine, a.tune.recency)}", head("X-API-Key", key)?, "", near, a.seconds)?).1, ["results"], mut f.hits)
+        },
+        "sofya" => {
+            let (base, near) = a.at(engine, "https://sofya.co/v1")
+            hits_from((s.fetch("$base/search", "$AS_JSON$bearer", "{\"query\":$sifted,\"max_results\":$n$filters}", near, a.seconds)?).1, ["results"], mut f.hits)
+        },
+        "firecrawl" => {
+            let (base, near) = a.at(engine, firecrawl_base())
+            hits_from((s.fetch("$base/v2/search", "$AS_JSON$bearer", "{\"query\":$q,\"limit\":$n${tool_web_since(engine, a.tune.recency)}}", near, a.seconds)?).1, ["data", "web"], mut f.hits)
+        },
+        "keenable" => {
+            let (base, near) = a.at(engine, "https://api.keenable.ai/v1")
+            let (url, headers) = if key.is_empty() { ("$base/search/public", "${AS_JSON}header = \"X-Keenable-Title: code-agent\"\n") } else { ("$base/search", "$AS_JSON${head("X-API-Key", key)?}") }
+            hits_from((s.fetch(url, headers, "{\"query\":$sifted$filters}", near, a.seconds)?).1, ["results"], mut f.hits)
+        },
+        "jina" => {
+            let (base, near) = a.at(engine, "https://s.jina.ai")
+            hits_from((s.fetch("$base/?q=${web_quoted(a.query)}", "${bearer}header = \"Accept: application/json\"\n", "", near, a.seconds)?).1, ["data"], mut f.hits)
+        },
+        "kagi" => {
+            let (base, near) = a.at(engine, "https://kagi.com/api/v0")
+            hits_from((s.fetch("$base/search?limit=$n&q=${web_quoted(a.query)}", head("Authorization", "Bot $key")?, "", near, a.seconds)?).1, ["data"], mut f.hits)
+        },
+        "parallel" => {
+            if key.is_empty() {
+                let (url, near) = a.at("parallel-mcp", "https://search.parallel.ai/mcp")
+                f.said = s.mcp_search(url, near, "web_search", "{\"objective\":$q,\"search_queries\":[$q]}", a.seconds)?
+            } else {
+                let (base, near) = a.at(engine, "https://api.parallel.ai")
+                hits_from((s.fetch("$base/v1beta/search", "$AS_JSON${head("x-api-key", key)?}", "{\"objective\":$q,\"search_queries\":[$q],\"max_results\":$n}", near, a.seconds)?).1, ["results"], mut f.hits)
+            }
+        },
+        "anthropic" => s.claude_search(a, key, mut f)?,
+        "deepseek" => s.start_deepseek_search(a, key, mut f)?,
+        "moonshot" => s.start_moonshot_search(a, key, mut f)?,
+        "openai" => s.start_openai_search(a, key, mut f)?,
+        "gemini" => s.start_gemini_search(a, key, mut f)?,
+        "ollama" => {
+            let (base, near) = a.at(engine, "https://ollama.com/api")
+            hits_from((s.fetch("$base/web_search", "$AS_JSON$bearer", "{\"query\":$q,\"max_results\":${std.num.min(n, 10)}}", near, a.seconds)?).1, ["results"], mut f.hits)
+        },
+        "zai" => {
+            let (base, near) = a.at(engine, "https://api.z.ai/api/paas/v4")
+            hits_from((s.fetch("$base/web_search", "$AS_JSON$bearer", "{\"search_engine\":\"search-prime\",\"search_query\":$q,\"count\":$n}", near, a.seconds)?).1, ["search_result"], mut f.hits)
+        },
+        "synthetic" => {
+            let (base, near) = a.at(engine, "https://api.synthetic.new/v2")
+            hits_from((s.fetch("$base/search", "$AS_JSON$bearer", "{\"query\":$q}", near, a.seconds)?).1, ["results"], mut f.hits)
+        },
+        "mojeek" => {
+            // Its key goes in the address, as it asks.
+            let (base, near) = a.at(engine, "https://api.mojeek.com")
+            hits_from((s.fetch("$base/search?fmt=json&t=$n&q=${web_quoted(a.query)}&api_key=${web_quoted(key)}", "", "", near, a.seconds)?).1, ["response", "results"], mut f.hits)
+        },
+        "hackernews" => {
+            let (base, near) = a.at(engine, "https://hn.algolia.com/api/v1")
+            let (_, text) = s.fetch("$base/search?tags=story&hitsPerPage=$n&query=${web_quoted(a.query)}${tool_web_since(engine, a.tune.recency)}", "", "", near, a.seconds)?
+            for h in parts_of(dig(std.json.Value.parse(text) ?? std.json.Value.Null, ["hits"])) {
+                // A post without a link of its own is its own page.
+                let url = text_at(h, "url")
+                if url.is_empty() { url = "https://news.ycombinator.com/item?id=${text_at(h, "objectID")}" }
+                f.hits.push(WebHit { title: without_tags(text_at(h, "title")), url, about: without_tags(text_at(h, "story_text")) })
+            }
+        },
+        _ => {
+            let at = std.sys.Env.var("AGENT_SEARCH_URL") ?? "https://html.duckduckgo.com/html/"
+            let (_, text) = s.fetch("$at?q=${web_quoted(a.query)}${tool_web_since("duckduckgo", a.tune.recency)}", "", "", at.starts_with("http://127.0.0.1"), a.seconds)?
+            duck_hits(text, mut f.hits)
+            if f.hits.is_empty() && text.contains("anomaly") { fail Failed { why: "it wants to know that a person asks. Set the key of another provider, such as BRAVE_API_KEY or EXA_API_KEY, or searxng.endpoint" } }
+        },
+    }
+    f
+}
+
+priv fn firecrawl_base() -> str needs { std.sys.Env } {
+    let given = env_key(["FIRECRAWL_BASE_URL", "FIRECRAWL_API_URL"])
+    if given.is_empty() { "https://api.firecrawl.dev" } else { std.text.trim_matches(given, "/").clone() }
+}
+
+priv fn Shop.web_ask(s: Shop, query: str, n: u64, provider: str) -> WebAsk needs { Machine } fails { Failed } {
+    let set = settings(s.root, "")?
+    let seconds = std.num.clamp(set.number(-1.0, "web", "timeout", 60.0).to_u64(), 1, 300)
+    let set = if provider.is_empty() { set } else { set.with("web", "provider", provider) }
+    WebAsk { query: query.clone(), n, seconds, set }
+}
+
+/// Searches with the first of the chain that answers.
+pub fn Shop.search_with(s: Shop, query: str, limit: u64, provider: str, tune: WebTune = WebTune {}, shown: u64 = 20) -> str needs { Machine } fails { Failed } {
+    let a = s.web_ask(query, std.num.clamp(limit, 1, 20), provider)?
+    a.tune = tune.clone()
+    let keyless = match a.set.value("web", "keyless") { .Some(v) => v.as_bool() ?? true, .None => true }
+    let chain = a.chain(keyless)?
+    let went: Vec<str> = []
+    for engine in chain {
+        match (try s.ask_engine(a, engine, keyless)) {
+            .Ok(f) => {
+                let out: str = if f.said.is_empty() { "" } else { "${std.text.trim(f.said)}\n\n" }
+                for k in 0..std.num.min(f.hits.len(), std.num.min(a.n, shown)) { let h: view WebHit = f.hits[k]; out.push("${k + 1}. ${h.title}\n   ${h.url}\n   ${one_line(h.about, 400)}\n") }
+                return "${if out.is_empty() { "Nothing found." } else { std.text.trim_end(out) }}${tool_web_unused(engine, a.tune)}"
+            },
+            .Err(e) => went.push("$engine: ${e.why}"),
+        }
+    }
+    fail Failed { why: if went.is_empty() { "no search provider is left to ask; see web.provider and web.exclude" } else { std.text.join(went, "\n") } }
+}
+
+/// A page for `read`: with the person's choice of reader, `native` if none.
+/// A reader of someone else's gets the address, so only `web.fetch` turns it on.
+pub fn Shop.web_page(s: Shop, url: str) -> str needs { Machine } fails { Failed } {
+    let set = settings(s.root, "")?
+    if set.value("fetch", "enabled") is .Some(v) && !(v.as_bool() ?? true) { fail Failed { why: "reading pages is turned off (fetch.enabled)" } }
+    let readers = start_readers(texts_of(set.value("web", "fetch")))
+    if readers.is_empty() { return s.page(url)? }
+    let a = s.web_ask("", 1, "")?
+    let went: Vec<str> = []
+    for reader in readers {
+        let got: Result<str, Failed> = match reader {
+            "native" | "local" => try s.page(url),
+            "firecrawl" => try s.scraped(a, url),
+            "jina" => try s.jina_page(a, url),
+            "parallel" => try s.parallel_page(a, url),
+            _ => fail Failed { why: "web.fetch is auto, native, local, firecrawl, parallel or jina, not $reader" },
+        }
+        match got { .Ok(text) => return text, .Err(e) => went.push("$reader: ${e.why}") }
+    }
+    fail Failed { why: std.text.join(went, "\n") }
+}
+
+priv fn Shop.scraped(s: Shop, a: WebAsk, url: str) -> str needs { Machine } fails { Failed } {
+    let key = env_key(["FIRECRAWL_API_KEY"])
+    if key.is_empty() { fail Failed { why: "it needs FIRECRAWL_API_KEY" } }
+    let (base, near) = a.at("firecrawl", firecrawl_base())
+    let (_, text) = s.fetch("$base/v2/scrape", "$AS_JSON${head("Authorization", "Bearer $key")?}", "{\"url\":${std.json.encode(url)},\"formats\":[\"markdown\"]}", near, a.seconds)?
+    let out = text_at(dig(std.json.Value.parse(text) ?? std.json.Value.Null, ["data"]), "markdown")
+    if out.is_empty() { fail Failed { why: "it gave no text" } }
+    out
+}
+
+/// omp's `auto`: this computer first, then each service that has its key.
+priv fn start_readers(named: Vec<str>) -> Vec<str> needs { Machine } {
+    let out: Vec<str> = []
+    for reader in named {
+        if reader != "auto" { out.push(reader.clone()); continue }
+        out.push("native".clone())
+        if !env_key(["PARALLEL_API_KEY"]).is_empty() { out.push("parallel".clone()) }
+        if !env_key(["FIRECRAWL_API_KEY"]).is_empty() { out.push("firecrawl".clone()) }
+        if !env_key(["JINA_API_KEY"]).is_empty() { out.push("jina".clone()) }
+    }
+    out
+}
+
+priv fn Shop.parallel_page(s: Shop, a: WebAsk, url: str) -> str needs { Machine } fails { Failed } {
+    let key = env_key(["PARALLEL_API_KEY"])
+    if key.is_empty() { fail Failed { why: "it needs PARALLEL_API_KEY" } }
+    let (base, near) = a.at("parallel", "https://api.parallel.ai")
+    let (_, text) = s.fetch("$base/v1/extract", "$AS_JSON${head("x-api-key", key)?}", "{\"urls\":[${std.json.encode(url)}],\"advanced_settings\":{\"full_content\":true}}", near, a.seconds)?
+    let out: str = ""
+    for page in parts_of(dig(std.json.Value.parse(text) ?? std.json.Value.Null, ["results"])) { out = text_at(page, "full_content") }
+    if out.is_empty() { fail Failed { why: "it gave no text" } }
+    out
+}
+
+priv fn Shop.jina_page(s: Shop, a: WebAsk, url: str) -> str needs { Machine } fails { Failed } {
+    let key = env_key(["JINA_API_KEY"])
+    let (base, near) = a.at("jina-reader", "https://r.jina.ai")
+    let (_, text) = s.fetch("$base/$url", if key.is_empty() { "" } else { head("Authorization", "Bearer $key")? }, "", near, a.seconds)?
+    if std.text.trim(text).is_empty() { fail Failed { why: "it gave no text" } }
+    text
+}
+
+/// `agent search`: tries the search as the model would have it.
+pub fn search_cli(query: str, limit: u64, provider: str, dir: str, compact: bool, recency: str = "") -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let folder = std.path.join(settings_folder(), ".search-${std.sys.Clock.wall().ns}")
+    std.sys.Fs.make_dir_all(settings_folder())?
+    std.sys.Fs.create_dir_mode(folder, 448)?
+    defer { let _ = try std.sys.Fs.remove_tree(folder) }
+    let s = Shop { root: std.sys.Fs.resolve(dir)?, scratch: std.sys.Fs.resolve(folder)?, network: .None, log: std.path.join(folder, "log"), looking: true, web: true }
+    if !one_of(["", "day", "week", "month", "year"], recency) { fail Failed { why: "--recency is day, week, month or year" } }
+    let (who, _) = start_search_model(provider)?
+    let found = s.search_with(query, limit, who, WebTune { recency: recency.clone() })?
+    for line in std.text.lines(found) {
+        // What a page says of itself is the indented line without an address.
+        if compact && line.starts_with("   ") && !line.starts_with("   http") { continue }
+        std.sys.Stdio.write_out("${plain(line)}\n")?
+    }
+    0
+}

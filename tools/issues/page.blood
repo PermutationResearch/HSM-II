@@ -1,0 +1,316 @@
+/// The page. All it shows it asks for with the key, which stays behind the `#`.
+namespace issues
+
+pub const PAGE: str = r##"<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Issues</title>
+<link rel="stylesheet" href="/page.css">
+<header>
+  <h1>Issues</h1>
+  <nav id="tabs" aria-label="Pages"></nav>
+  <button type="button" id="menu">Commands <kbd>⌘K</kbd></button>
+</header>
+<p id="note" role="status"></p>
+<main>
+  <section id="p-overview">
+    <div id="tiles"></div>
+    <figure><figcaption>Finished each day, last 14 days</figcaption><div id="bars"></div>
+      <details><summary>As a table</summary><table id="daily"></table></details></figure>
+    <h2>Ready for you</h2><div id="drafts"></div>
+    <h2>Failed lately</h2><div id="failed"></div>
+  </section>
+  <section id="p-work" hidden>
+    <form id="filter">
+      <label>State <select name="state"><option value="">all</option><option>running</option><option>waiting</option><option>failed</option><option>done</option><option>stopped</option><option>skipped</option></select></label>
+      <label>Kind <select name="kind"><option value="">all</option><option>triage</option><option>comment</option><option>note</option><option>review</option><option>release</option><option>quiet</option><option>clean</option></select></label>
+      <label>Repository <select name="repo"></select></label>
+      <label>Words <input name="words" type="search"></label>
+    </form>
+    <div id="events"></div><button type="button" id="older">Show older</button>
+  </section>
+  <section id="p-repos" hidden>
+    <form id="shelf">
+      <label>Repository <select name="repo"></select></label>
+      <label>Words or number <input name="words" type="search"></label>
+      <label><input name="closed" type="checkbox"> Closed too</label>
+      <button type="button" id="backlog">Take in what is open</button>
+    </form>
+    <p id="count"></p><div id="items"></div>
+    <details><summary>How it is worked on</summary><pre id="config"></pre></details>
+  </section>
+  <section id="p-logs" hidden>
+    <form id="search"><label>Words <input name="words" type="search" required></label><button>Search the logs</button></form>
+    <div id="hits"></div>
+  </section>
+  <section id="p-setup" hidden><button type="button" id="check">Check again</button><div id="checks"></div></section>
+</main>
+<dialog id="more"><h2 id="about"></h2><div id="steps"></div><pre id="text"></pre><form method="dialog"><button>Close</button></form></dialog>
+<dialog id="commands"><label>Command, or owner/name#12 <input id="command" autocomplete="off"></label><div id="found"></div></dialog>
+<div id="tip" role="tooltip" hidden></div>
+<script src="/page.js"></script>
+</html>
+"##
+
+pub const SCRIPT: str = r##""use strict";
+const [key] = location.hash.slice(1).split("/").map(decodeURIComponent);
+const $ = (id) => document.getElementById(id);
+const make = (tag, text, more = {}) => Object.assign(document.createElement(tag), { textContent: text }, more);
+const note = (text) => { $("note").textContent = text; };
+
+async function call(path, body) {
+  const r = await fetch(path, body === undefined ? { headers: { "x-key": key } } : { method: "POST", headers: { "x-key": key }, body: JSON.stringify(body) });
+  const answer = await r.json();
+  if (!r.ok) throw new Error(answer.said);
+  return answer;
+}
+const safely = (run) => async (...a) => { try { await run(...a); } catch (e) { note(e.message); } };
+const act = (label, run) => make("button", label, { type: "button", onclick: safely(async () => { const r = await run(); if (r && r.said) note(r.said); await show(true); }) });
+
+function link(repo, number, pull) {
+  // The thread of a release is named after its run.
+  if (!number || number > 1e9) return make("span", repo);
+  const forge = state.repos.find((r) => r.name === repo)?.forgejo;
+  const section = pull ? (forge ? "/pulls/" : "/pull/") : "/issues/";
+  return make("a", repo + "#" + number, { href: "https://" + (forge || "github.com") + "/" + repo + section + number, target: "_blank", rel: "noreferrer" });
+}
+function row(first, title, detail, buttons) {
+  const el = make("article", "");
+  const head = make("div", "", { className: "head" });
+  head.append(...first);
+  el.append(head);
+  if (title) el.append(make("h3", title));
+  if (detail) el.append(make("p", detail));
+  const line = make("div", "", { className: "buttons" });
+  line.append(...buttons);
+  el.append(line);
+  return el;
+}
+const fill = (id, all, none) => $(id).replaceChildren(...(all.length ? all : [make("p", none)]));
+function age(at, now) {
+  const s = Math.max(0, now - at);
+  return s < 60 ? s + " s ago" : s < 3600 ? Math.floor(s / 60) + " min ago" : s < 86400 ? Math.floor(s / 3600) + " h ago" : Math.floor(s / 86400) + " days ago";
+}
+const stop = (id) => () => call("/api/stop", { id });
+const again = (id) => () => call("/api/retry", { id });
+
+// The log and the steps of one piece of work, followed while it runs.
+let open = "";
+async function follow(id, about) {
+  open = id;
+  $("about").textContent = about;
+  await refresh();
+  if (!$("more").open) $("more").showModal();
+}
+async function refresh() {
+  const id = open;
+  if (!id) return;
+  const [log, steps] = await Promise.all([call("/api/log", { id }), call("/api/steps", { id })]);
+  if (id !== open) return;
+  $("text").textContent = log.said || "Nothing yet.";
+  const seen = new Set([...$("steps").querySelectorAll("details[open]")].map((d) => d.dataset.n));
+  $("steps").replaceChildren(...steps.map((s, n) => {
+    const { at, ...rest } = s;
+    const names = Object.keys(rest);
+    const el = make("details", "", { open: seen.has(String(n)) });
+    el.dataset.n = n;
+    const main = rest.tool || rest.command || rest.said || rest.trouble || rest[names[0]] || "";
+    el.append(make("summary", (at ? at.slice(11, 19) + "  " : "") + main.replaceAll("\n", " ").slice(0, 140)), make("pre", names.map((k) => k + ": " + rest[k]).join("\n")));
+    return el;
+  }));
+}
+$("more").onclose = () => { open = ""; };
+function read(id, about) {
+  return async () => { open = ""; $("about").textContent = about; $("steps").replaceChildren(); $("text").textContent = (await call("/api/draft", { id })).said; $("more").showModal(); };
+}
+
+let state = { events: [], drafts: [], repos: [], at: 0, parallel: 0 };
+function event(e) {
+  const about = e.repo + " " + e.kind;
+  const buttons = [make("button", "Log", { type: "button", onclick: safely(() => follow(e.id, about)) })];
+  if (e.state === "waiting") buttons.push(act("Do it first", () => call("/api/first", { id: e.id })));
+  buttons.push(e.state === "waiting" || e.state === "running" ? act("Stop", stop(e.id)) : act("Again", again(e.id)));
+  return row([make("span", e.state, { className: "state " + e.state }), link(e.repo, e.pr || e.number, e.pr > 0), make("span", e.kind), make("span", e.who), make("span", age(e.ended || e.begun || e.made, state.at))], "", e.why, buttons);
+}
+
+function overview() {
+  const since = state.at - 86400;
+  const lately = state.events.filter((e) => e.ended > since);
+  const ready = state.drafts.filter((d) => d.state === "ready").sort((a, b) => b.made - a.made);
+  const count = (s) => state.events.filter((e) => e.state === s).length;
+  $("tiles").replaceChildren(...[[ready.length, "ready for you"], [count("running") + " of " + state.parallel, "at work"], [count("waiting"), "waiting"], [lately.filter((e) => e.state === "done").length, "done in 24 hours"], [lately.filter((e) => e.state === "failed").length, "failed in 24 hours"]].map(([n, what]) => {
+    const el = make("div", "", { className: "tile" });
+    el.append(make("strong", n), make("span", what));
+    return el;
+  }));
+  const day = (t) => new Date(t * 1000).toLocaleDateString("en-CA");
+  const days = Array.from({ length: 14 }, (_, k) => day(state.at - (13 - k) * 86400));
+  const by = new Map(days.map((d) => [d, 0]));
+  for (const e of state.events) if (e.state === "done" && by.has(day(e.ended))) by.set(day(e.ended), by.get(day(e.ended)) + 1);
+  const most = Math.max(1, ...by.values());
+  $("bars").replaceChildren(...[...by].map(([d, n]) => {
+    const hit = make("button", "", { type: "button", className: "bar" });
+    hit.setAttribute("aria-label", d + ": " + n + " finished");
+    const mark = make("span", "");
+    mark.style.height = (100 * n) / most + "%";
+    hit.append(mark);
+    hit.onpointerenter = hit.onfocus = () => {
+      $("tip").replaceChildren(make("strong", n), make("span", " finished on " + d));
+      $("tip").hidden = false;
+      const at = hit.getBoundingClientRect();
+      $("tip").style.left = Math.max(8, Math.min(at.left, innerWidth - 220)) + "px";
+      $("tip").style.top = at.top - 40 + "px";
+    };
+    hit.onpointerleave = hit.onblur = () => { $("tip").hidden = true; };
+    return hit;
+  }));
+  $("daily").replaceChildren(...[...by].map(([d, n]) => { const tr = make("tr", ""); tr.append(make("th", d, { scope: "row" }), make("td", n)); return tr; }));
+  fill("drafts", ready.map((d) => {
+    const what = { run: "a change", review: "a review", tag: "a release", eyes: "a sign that it was seen" }[d.kind] || "a comment";
+    const el = row([link(d.repo, d.number, d.kind === "review"), make("span", what), make("span", age(d.made, state.at))], d.title, d.why,
+      [make("button", "Read it", { type: "button", onclick: safely(read(d.id, d.title)) }), act("Drop it", () => call("/api/drop", { id: d.id }))]);
+    el.append(make("p", "To post it, type this in a terminal:"), make("code", "issues post " + d.id));
+    return el;
+  }), "Nothing waits for you.");
+  fill("failed", state.events.filter((e) => e.state === "failed").sort((a, b) => b.ended - a.ended).slice(0, 5).map(event), "Nothing failed.");
+}
+
+let shown = 50;
+function work() {
+  const f = Object.fromEntries(new FormData($("filter")));
+  const words = f.words.toLowerCase();
+  const order = { running: 0, waiting: 1 };
+  const all = state.events.filter((e) => (!f.state || e.state === f.state) && (!f.kind || e.kind === f.kind) && (!f.repo || e.repo === f.repo) && [e.id, e.who, e.why, e.said].join(" ").toLowerCase().includes(words))
+    .sort((a, b) => (order[a.state] ?? 2) - (order[b.state] ?? 2) || (b.ended || b.made) - (a.ended || a.made));
+  fill("events", all.slice(0, shown).map(event), "Nothing like this has come in.");
+  $("older").hidden = all.length <= shown;
+}
+$("filter").oninput = () => { shown = 50; work(); };
+$("filter").onsubmit = (ev) => ev.preventDefault();
+$("older").onclick = () => { shown += 50; work(); };
+
+let holding = null;
+function repos() {
+  if (!holding) return;
+  const f = $("shelf").elements;
+  const words = f.words.value.toLowerCase().replace(/^#/, "");
+  const all = holding.items.filter((i) => (f.closed.checked || i.open) && (!words || String(i.number) === words || i.title.toLowerCase().includes(words)));
+  $("count").textContent = all.length + " found; " + holding.fresh + " open ones were never looked at.";
+  fill("items", all.slice(0, 200).map((i) => row([link(holding.repo.name, i.number, i.pull), make("span", i.pull ? "pull request" : "issue"), make("span", i.open ? "open" : "closed"), make("span", i.class), make("span", i.state)], i.title, i.pr ? "Our pull request is #" + i.pr : "",
+    [...(i.pull ? [] : [act("Work on it", () => call("/api/do", { repo: holding.repo.name, number: i.number }))]), ...(i.event ? [make("button", "Log", { type: "button", onclick: safely(() => follow(i.event, i.title)) })] : [])])), "Nothing is known yet. It fills when the first issue is sorted.");
+  $("config").textContent = holding.home + "\n\n" + JSON.stringify(holding.repo, null, 2);
+}
+const load = async () => { const repo = $("shelf").elements.repo.value; if (!repo) return; holding = await call("/api/repo", { repo }); repos(); };
+$("shelf").oninput = safely(async (ev) => { if (ev.target.name === "repo") await load(); else repos(); });
+$("shelf").onsubmit = (ev) => ev.preventDefault();
+$("backlog").onclick = safely(async () => {
+  if (!holding || !confirm("Every open issue and pull request of " + holding.repo.name + " that was not looked at yet is taken in, " + holding.fresh + " that we know of. Each costs up to $" + holding.repo.budget + ". Go on?")) return;
+  note((await call("/api/look", { repo: holding.repo.name })).said);
+});
+
+$("search").onsubmit = safely(async (ev) => {
+  ev.preventDefault();
+  const all = await call("/api/find", { words: ev.target.elements.words.value });
+  fill("hits", all.map((h) => row([make("span", h.id)], "", h.line, [make("button", "Log", { type: "button", onclick: safely(() => follow(h.id, h.id)) })])), "No log says this.");
+});
+async function setup() {
+  $("checks").replaceChildren(make("p", "Looking..."));
+  const all = await call("/api/setup", {});
+  $("checks").replaceChildren(...all.map((c) => { const el = row([make("span", c.ok ? "✓ good" : "✕ wrong", { className: "state " + (c.ok ? "running" : "failed") })], c.what, c.trouble, []); if (c.help) el.append(make("code", c.help)); return el; }));
+}
+$("check").onclick = safely(setup);
+
+const pages = { overview: ["Overview", overview], work: ["Work", work], repos: ["Repositories", load], logs: ["Logs", () => {}], setup: ["Setup", setup] };
+let page = "overview";
+async function go(to) {
+  page = pages[to] ? to : "overview";
+  history.replaceState(null, "", "#" + encodeURIComponent(key) + "/" + page);
+  for (const [name, [label]] of Object.entries(pages)) {
+    $("p-" + name).hidden = name !== page;
+    $("t-" + name).setAttribute("aria-current", name === page ? "page" : "false");
+    if (name === page) document.title = label + " · Issues";
+  }
+  await pages[page][1]();
+}
+$("tabs").append(...Object.entries(pages).map(([name, [label]]) => make("button", label, { type: "button", id: "t-" + name, onclick: safely(() => go(name)) })));
+
+let last = "";
+async function show(always) {
+  state = await call("/api/state");
+  const same = JSON.stringify([state.events, state.drafts, state.repos, Math.floor(state.at / 60)]);
+  if (same === last && !always) return;
+  last = same;
+  for (const [el, first] of [[$("shelf").elements.repo, []], [$("filter").elements.repo, [make("option", "all", { value: "" })]]]) {
+    const had = el.value;
+    el.replaceChildren(...first, ...state.repos.map((r) => make("option", r.name)));
+    if (had) el.value = had;
+  }
+  if (page === "overview") overview();
+  if (page === "work") work();
+}
+
+function commands() {
+  const words = $("command").value.trim();
+  const all = Object.entries(pages).map(([name, [label]]) => ["Go to " + label, () => go(name)]);
+  all.push(["Look at GitHub now", async () => note((await call("/api/look", {})).said)]);
+  for (const e of state.events) if (e.state === "failed") all.push(["Try again: " + e.id, () => again(e.id)()]);
+  for (const e of state.events) if (e.state === "running") all.push(["Stop: " + e.id, () => stop(e.id)()]);
+  for (const d of state.drafts) if (d.state === "ready") all.push(["Read: " + (d.title || d.id), read(d.id, d.title)]);
+  const one = /^(\S+)?#(\d+)$/.exec(words);
+  const repo = one && (one[1] || state.repos[0]?.name);
+  const some = repo ? [["Work on " + repo + "#" + one[2], async () => note((await call("/api/do", { repo, number: Number(one[2]) })).said)]] : all.filter(([l]) => l.toLowerCase().includes(words.toLowerCase())).slice(0, 12);
+  $("found").replaceChildren(...some.map(([label, run]) => make("button", label, { type: "button", onclick: safely(async () => { $("commands").close(); await run(); await show(true); }) })));
+}
+const ask = () => { $("command").value = ""; commands(); $("commands").showModal(); };
+$("menu").onclick = ask;
+$("command").oninput = commands;
+$("command").onkeydown = (ev) => { if (ev.key === "Enter") { ev.preventDefault(); $("found").querySelector("button")?.click(); } };
+addEventListener("keydown", (ev) => { if ((ev.metaKey || ev.ctrlKey) && ev.key === "k") { ev.preventDefault(); if (!$("commands").open) ask(); } });
+
+safely(async () => { await show(); await go(location.hash.split("/")[1] || "overview"); })();
+const turn = safely(async () => { await show(); if (open && $("more").open) await refresh(); });
+setInterval(() => { if (!document.hidden) turn(); }, 2000);
+"##
+
+pub const STYLE: str = r##":root { color-scheme: light dark; --line: light-dark(#ddd, #3a3a3a); --quiet: light-dark(#595959, #a6a6a6); --series: light-dark(#257de0, #338ced); --back: light-dark(#fff, #191919); }
+* { box-sizing: border-box; }
+body { font: 15px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 1100px; padding: 16px; background: var(--back); }
+[hidden] { display: none !important; }
+header { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: center; }
+nav { display: flex; flex-wrap: wrap; gap: 4px; flex: 1; }
+nav button { border: 0; border-bottom: 2px solid transparent; background: none; }
+nav button[aria-current="page"] { border-color: var(--series); font-weight: 600; }
+h1 { font-size: 22px; margin: 0; }
+h2 { font-size: 17px; margin: 28px 0 8px; }
+h3 { font-size: 15px; margin: 4px 0; overflow-wrap: anywhere; }
+form { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 16px 0; }
+button, input, select { font: inherit; padding: 4px 10px; min-height: 32px; }
+kbd { color: var(--quiet); font: inherit; }
+article { border-top: 1px solid var(--line); padding: 12px 0; }
+article p { margin: 4px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.head { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--quiet); }
+.state { font-weight: 600; }
+.state.failed { color: light-dark(#a11, #ff8a80); }
+.state.running { color: light-dark(#066b34, #6fdc9a); }
+.buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.buttons:empty { display: none; }
+code { display: block; border: 1px solid var(--line); padding: 6px 10px; overflow-x: auto; user-select: all; }
+#note:empty { display: none; }
+#tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 16px; margin: 20px 0; }
+.tile strong { display: block; font-size: 28px; line-height: 1.2; font-weight: 600; }
+.tile span { color: var(--quiet); }
+figure { margin: 0; }
+#bars { display: flex; gap: 2px; height: 120px; align-items: stretch; border-bottom: 1px solid var(--line); margin-top: 8px; }
+.bar { flex: 1; min-width: 0; padding: 0; border: 0; background: none; display: flex; align-items: flex-end; justify-content: center; }
+.bar span { display: block; width: min(24px, 100%); background: var(--series); border-radius: 4px 4px 0 0; }
+.bar:hover span, .bar:focus span { filter: brightness(1.15); }
+#tip { position: fixed; background: var(--back); border: 1px solid var(--line); padding: 4px 10px; pointer-events: none; }
+th { text-align: left; font-weight: 400; padding-right: 24px; }
+td { text-align: right; font-variant-numeric: tabular-nums; }
+dialog { width: min(900px, 95vw); max-height: 90vh; background: var(--back); border: 1px solid var(--line); }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+#found { display: grid; gap: 4px; margin-top: 8px; }
+#found button { text-align: left; }
+#command { width: 100%; }
+"##

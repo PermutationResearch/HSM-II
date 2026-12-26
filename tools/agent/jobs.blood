@@ -1,0 +1,602 @@
+namespace agent
+
+/// What a command line keeps for the next one: the folder it is in, variables,
+/// functions and aliases. Written when it ends, and read by the next.
+priv const SHELL: str = r#"shopt -s expand_aliases
+s="$TMPDIR/.shell"; [ -f "$s" ] && . "$s" >/dev/null 2>&1
+trap '__shell_end=$?; trap - DEBUG; unset -f __trace; { export -p; declare -f; alias; printf "cd %q\n" "$PWD"; } > "$s" 2>/dev/null; exit $__shell_end' EXIT
+# `display.shellVisualization`: bash 5 or later tells each command to the file $2.
+if [ -n "$2" ] && [ "${BASH_VERSINFO:-0}" -ge 5 ] 2>/dev/null; then eval "$3"; fi
+eval "$1"
+{ __shell_end=$?; (exit "$__shell_end"); } 2>/dev/null"#
+
+/// Told to bash only, since another shell may not read it: a `DEBUG` trap that
+/// keeps `$?` and `$_` as the command before left them.
+priv const TRACE: str = r#"if exec {__t}>"$2"; then
+  __trace() { printf '%s\t%s\t%s\t%s\t%s\n' "$EPOCHREALTIME" "$1" "$BASHPID" "$((${#FUNCNAME[@]}-1))" "${BASH_COMMAND//$'\n'/ }" >&"$__t"; : "$2"; }
+  set -T; trap '{ __trace "$?" "$_"; } 2>/dev/null' DEBUG
+fi"#
+
+pub fn shell_words(command: str) -> Vec<str> { ["/bin/bash", "-c", SHELL.clone(), "bash", command.clone()] }
+
+/// Loads what an allowed `.envrc` of the project sets, with a limit on how long
+/// that may take. It runs inside the limits of the command.
+priv const DIRENV: str = r#"if [ -f .envrc ] && command -v direnv >/dev/null 2>&1; then
+  direnv export bash > "$TMPDIR/.direnv" 2>/dev/null & p=$!
+  (sleep LIMIT; kill $p) >/dev/null 2>&1 & w=$!
+  wait $p 2>/dev/null && . "$TMPDIR/.direnv"
+  kill $w 2>/dev/null
+fi
+"#
+
+/// The words for a command of the model: with `bash.direnv`, in the project's
+/// environment.
+pub fn Shop.shell_call(s: Shop, command: str, trace: str = "") -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    // `shellCommandPrefix` goes before the command as it runs, not before what
+    // is approved: the person's setting only.
+    let prefix = knob_word(s.root, "shellCommandPrefix", "shellCommandPrefix", "")
+    let words = shell_words(if prefix.is_empty() { command.clone() } else { "$prefix $command" })
+    if !trace.is_empty() { words.push(trace.clone()); words.push(TRACE.clone()) }
+    // `shellPath`: a shell that reads bash, by its full path.
+    let other = knob_word(s.root, "shellPath", "shellPath", "")
+    if other.starts_with("/") { words[0] = other }
+    if knob_word(s.root, "bash", "direnv", "auto") == "off" || !(std.sys.Fs.exists(std.path.join(s.root, ".envrc")) ?? false) { return words }
+    let limit = std.num.clamp(knob_number(s.root, "bash", "direnvLoadTimeoutMs", 30_000.0).to_u64() / 1_000, 1, 600)
+    words[2] = "${std.text.replace(DIRENV, "LIMIT", "$limit")}${words[2]}"
+    words
+}
+
+/// The chat's or run's own folder, which the agent can read but not write.
+pub fn Shop.desk(s: Shop) -> str { std.path.parent(s.log) ?? "." }
+
+pub fn Shop.jobs_folder(s: Shop) -> str { std.path.join(s.desk(), "jobs") }
+
+/// A command that goes on by itself. `NAME.json` says what it is; beside it are
+/// `NAME.log`, `NAME.mode`, `NAME.state` with what runs now, `NAME.told` with
+/// lines it was to report, `NAME.exit` once it has ended, and what it is asked:
+/// `NAME.stop`, `NAME.signal` and `NAME.in-N`, text for it to read.
+@derive(std.Json)
+pub struct Errand { name: str, command: str, at: i64, root: str = "", words: Vec<str> = [] }
+@derive(std.Json)
+pub struct Going { pid: u64 = 0, since: i64 = 0, again: u64 = 0, keeper: u64 = 0 }
+/// When one is ready: a line it prints, a port that answers, or both.
+@derive(std.Json)
+pub struct Ready { log: str = "", port: u64 = 0, host: str = "127.0.0.1", timeout: f64 = 30.0 }
+@derive(std.Json)
+priv struct Known { id: str, base: str, root: str, name: str }
+
+priv const MOST_LOG: u64 = 67_108_864
+priv const MOST_TOLD: u64 = 30
+priv const MODES: [str; 3] = ["session", "detached", "persist"]
+
+/// All the jobs of all chats are listed here, so that others find them.
+priv fn listed() -> str needs { Machine } { desk_of("services") }
+
+pub fn matcher_of(pattern: str) -> Option<regex.Matcher> {
+    let parsed = regex.parse_runtime(pattern) ?? return .None
+    .Some(regex.Matcher.from_parsed(parsed, regex.CompileOptions { budget: .Runtime }) ?? return .None)
+}
+
+priv fn letters_only(name: str) -> bool {
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !(b >= 48 && b <= 57 || b >= 97 && b <= 122 || b >= 65 && b <= 90 || i > 0 && (b == 45 || b == 46 || b == 95)) { return false }
+    }
+    name.len() <= 48
+}
+
+/// Starts one in a program of its own, which watches over it. `stays` is
+/// `session` (it ends with the chat), `detached` (it goes on until it ends) or
+/// `persist` (it is also started again when it fails).
+pub fn Shop.begin_job(s: Shop, command: str, wanted: str, terminal: bool, stays: str = "session", ready: Ready = Ready {}, notify: str = "") -> str needs { Machine } fails { Failed } {
+    if !letters_only(wanted) { fail Failed { why: "a job's name has at most 48 letters, digits, dots, - and _" } }
+    if !one_of(MODES, stays) { fail Failed { why: "stays is session, detached or persist" } }
+    if !ready.log.is_empty() && matcher_of(ready.log) is .None { fail Failed { why: "not a pattern: ${ready.log}" } }
+    // The kernels of eval are no jobs of the person's.
+    if !wanted.starts_with("cells-") {
+        let most = knob_number(s.root, "async", "maxJobs", 100.0).to_u64()
+        let going: u64 = 0
+        for j in s.jobs() { if j.contains("  running ") { going += 1 } }
+        if going >= most { fail Failed { why: "$going background jobs run already, the most async.maxJobs allows; stop one with `job`" } }
+    }
+    let folder = s.jobs_folder()
+    let name = wanted.clone()
+    let n: u64 = 1
+    while name.is_empty() || wanted.is_empty() && (std.sys.Fs.exists(std.path.join(folder, "$name.json")) ?? false) { name = "job-$n"; n += 1 }
+    let base = std.path.join(folder, name)
+    // A name stands for one service in a project; the new one replaces it. What
+    // ends with another chat is left alone.
+    for k in known_jobs(s.root) { if k.name == name && job_goes(k.base) && (k.base == base || (file_text("${k.base}.mode") ?? "session") != "session") { stop_job(k.base, 5) } }
+    let scratch = s.scratch.clone()
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        if stays != "session" {
+            // The chat's own goes away with it.
+            scratch = "$base.tmp"
+            std.sys.Fs.make_dir_all(scratch)?
+            if file_text(std.path.join(s.scratch, ".shell")) is .Some(text) { std.sys.Fs.write_atomic(std.path.join(scratch, ".shell"), text)? }
+        }
+        let _ = try std.sys.Fs.remove(std.path.join(scratch, ".ready-$name"))
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot start a job: ${kind.message()}" } }
+    let words: Vec<str> = ["job", "--root", s.root.clone(), "--scratch", scratch.clone(), "--log", s.log.clone(), "--network", network_word(s.network), "--owner", "${s.owner}", "--name", name.clone()]
+    if s.looking { words.push("--looking") }
+    if terminal { words.push("--terminal") }
+    if !notify.is_empty() { words.push("--notify=$notify") }
+    for x in s.also { words.push("--also"); words.push(x.clone()) }
+    words.push("--")
+    // Asked from inside, where the port is: it may be on a network of its own.
+    let wait = if ready.port == 0 { "" } else { "(for i in {1..${(ready.timeout * 5.0).to_i64()}}; do if (exec 3<>/dev/tcp/${shell_line([ready.host.clone()])}/${ready.port}) 2>/dev/null; then : > \"$$TMPDIR/.ready-$name\"; exit; fi; sleep 0.2; done) &\n" }
+    words.push("$wait$command")
+    let _ = try std.sys.Fs.write_atomic("$base.mode", stays)
+    launch_job(s.helpers.me, base, Errand { name: name.clone(), command: command.clone(), at: 0, root: s.root.clone(), words })?
+    if ready.port > 0 || !ready.log.is_empty() { return "$name is ${job_ready(base, "$scratch/.ready-$name", ready)}\n${clip(file_text("$base.log") ?? "", 4_000)}" }
+    name
+}
+
+/// What came first: it is ready, it ended, or the time was up.
+priv fn job_ready(base: str, mark: str, ready: Ready) -> str needs { Machine } {
+    let until = std.sys.Clock.wall().ns + (ready.timeout * 1_000_000_000.0).to_i64()
+    let sees = matcher_of("(?m)${ready.log}")
+    while !Halt.asked() {
+        let log = ready.log.is_empty() || (match sees { .Some(m) => regex.is_match(m, file_text("$base.log") ?? ""), .None => false })
+        if log && (ready.port == 0 || (std.sys.Fs.exists(mark) ?? false)) { return "ready" }
+        if !job_goes(base) { return "not ready: it ended with ${file_text("$base.exit") ?? "?"}" }
+        if std.sys.Clock.wall().ns > until { return "still running, but not ready after ${ready.timeout.to_i64()} seconds" }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    "not waited for"
+}
+
+/// Starts what is written down, the first time or again.
+pub fn launch_job(me: str, base: str, e: Errand) needs { Machine } fails { Failed } {
+    let id = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(base)))[0..8].clone()
+    // What is written down names secrets; the program itself gets them.
+    let veil = veil_of(e.root)
+    let held = secrets_held()
+    let written = Errand { at: std.sys.Clock.wall().ns, command: veil.hide(e.command), words: [veil.hide(w) for w in e.words], ..e.clone() }
+    try {
+        for end in ["exit", "stop", "log", "signal", "sent", "state", "told", "heard"] { let _ = try std.sys.Fs.remove("$base.$end") }
+        std.sys.Fs.write_atomic("$base.json", std.json.encode(written))?
+        std.sys.Fs.write_atomic("$base.log", "")?
+        std.sys.Fs.make_dir_all(listed())?
+        std.sys.Fs.write_atomic(std.path.join(listed(), "$id.json"), std.json.encode(Known { id, base: base.clone(), root: e.root.clone(), name: e.name.clone() }))?
+        let cmd = std.sys.command(me)
+        for w in e.words { std.sys.arg(mut cmd, w) }
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
+        // Those held for this chat only go by a pipe: no file, no list of programs.
+        let _ = try child.write_all(std.bytes.of_str(held))
+        child.close_stdin()
+        match child.detach() {
+            .Ok(_) => {},
+            .Err(std.sys.IoDetachError { child: still, .. }) => { std.sys.IoChild.abort(move still); fail Failed { why: "cannot let the job go on by itself" } },
+        }
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot start a job: ${kind.message()}" }, Failed { why } => fail Failed { why } }
+}
+
+pub fn network_word(n: Network) -> str { match n { .None => "none", .Local => "local", .All => "all" } }
+
+/// Started, and not ended. One whose keeper was killed has ended too.
+pub fn job_goes(base: str) -> bool needs { Machine } {
+    if !(std.sys.Fs.exists("$base.json") ?? false) || (std.sys.Fs.exists("$base.exit") ?? false) { return false }
+    let keeper = job_state(base).keeper
+    if keeper > 0 && !Posix.alive(keeper.to_i32()) {
+        let _ = try std.sys.Fs.write_atomic("$base.exit", "137")
+        return false
+    }
+    true
+}
+
+pub fn job_state(base: str) -> Going needs { Machine } { std.json.decode<Going>(file_text("$base.state") ?? "") ?? Going {} }
+
+/// Those of one project, or of all with an empty `root`; the newest first.
+pub fn known_jobs(root: str) -> Vec<Known> needs { Machine } {
+    let out: Vec<(i64, Known)> = []
+    for e in std.sys.Fs.list(listed()) ?? [] {
+        let path = std.path.join(listed(), e.name)
+        let k = std.json.decode<Known>(file_text(path) ?? "") ?? continue
+        // Its chat was deleted.
+        let what = std.json.decode<Errand>(file_text("${k.base}.json") ?? "") ?? { let _ = try std.sys.Fs.remove(path); continue }
+        if root.is_empty() || k.root == root { out.push((0 - what.at, k)) }
+    }
+    out.sort_by_key(|x| x.0)
+    [ x.1.clone() for x in out ]
+}
+
+/// Asks it to end, and ends it after `seconds`.
+pub fn stop_job(base: str, seconds: u64) needs { Machine } {
+    if !job_goes(base) { return }
+    let _ = try std.sys.Fs.write_atomic("$base.stop", "$seconds")
+    job_wait(base, seconds + 5)
+}
+
+/// Tells the programs inside, and not the ones that confine them: if those
+/// ended first, the others would have no time to tidy up.
+priv fn signal_inside(pid: u64, signal: i32) needs { Machine } {
+    let cmd = std.sys.command("/bin/ps")
+    for a in ["-axo", "pid=,ppid=,comm="] { std.sys.arg(mut cmd, a) }
+    let got: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let kin: Vec<(u64, bool)> = [(pid, !std.os.linux())]
+    let all: Vec<(u64, u64, str)> = []
+    if got is .Some(o) {
+        for line in std.text.lines(o.stdout) {
+            let w = [ x.clone() for x in std.text.split(std.text.trim(line), " ") if !x.is_empty() ]
+            if w.len() > 2 { all.push((std.num.parse_u64(w[0]) ?? continue, std.num.parse_u64(w[1]) ?? continue, std.path.file_name(w[2]) ?? "")) }
+        }
+    }
+    let k: u64 = 0
+    while k < kin.len() {
+        let (one, inside) = kin[k]
+        let name: str = ""
+        for a in all { if a.0 == one { name = a.2.clone() } }
+        let wall = name == "bwrap"
+        if inside && !wall && name != "script" { let _ = Posix.kill(one.to_i32(), signal) }
+        for a in all { if a.1 == one { kin.push((a.0, inside || wall)) } }
+        k += 1
+    }
+}
+
+/// The program that watches over a job: until it ends, is stopped, or its chat
+/// is gone and it was not to outlive it.
+pub fn Shop.hold_job(s: Shop, name: str, command: str, terminal: bool, notify: str, held: str) -> u8 needs { Machine } fails { Failed, std.sys.IoError } {
+    let base = std.path.join(s.jobs_folder(), name)
+    // What the job prints is kept with its secrets masked.
+    let veil = veil_of(s.root)
+    veil.handed(held)
+    let pending: str = ""
+    let sees: Option<regex.Matcher> = if notify.is_empty() { .None } else { matcher_of(notify) }
+    let wrote: u64 = 0
+    let given: u64 = 0
+    let told: u64 = 0
+    let code: i32 = 143
+    let again: u64 = 0
+    let quick: u64 = 0
+    while true {
+        let cmd = s.confined(shell_words(command), terminal)
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true })?
+        let since = std.sys.Clock.wall().ns
+        let pid = child.pid().to_u64()
+        let _ = try std.sys.Fs.write_atomic("$base.state", std.json.encode(Going { pid, since, again, keeper: Posix.pid().to_u64() }))
+        let out = std.bytes.Bytes.new()
+        let part: str = ""
+        let over = false
+        let kill_at: i64 = 0
+        code = 143
+        while true {
+            let got = try child.read_stdout_within(mut out, if terminal { 20_000_000 } else { 100_000_000 })
+            if out.len() > 0 {
+                wrote += out.len()
+                let text = std.text.from_utf8_lossy(out.view_of())
+                if wrote <= MOST_LOG {
+                    pending.push(text)
+                    let cut = pending.len() - veil.unfinished(pending)
+                    let _ = try append("$base.log", veil.hide(pending[0..cut].clone()))
+                    pending = pending[cut..pending.len()].clone()
+                }
+                if sees is .Some(m) {
+                    part.push(text)
+                    let lines = std.text.split(part, "\n")
+                    for k in 0..lines.len() - 1 {
+                        if told < MOST_TOLD && regex.is_match(m, lines[k]) { told += 1; let _ = try append("$base.told", "${clip(veil.hide(lines[k]), 500)}\n") }
+                    }
+                    part = clip(lines[lines.len() - 1], 8_000)
+                }
+                out.clear()
+            }
+            let text: std.Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read("$base.in-$given")
+            if text is .Ok(keys) {
+                let _ = try std.sys.Fs.remove("$base.in-$given")
+                given += 1
+                let _ = try child.write_all(keys)
+            }
+            if file_text("$base.signal") is .Some(which) {
+                let _ = try std.sys.Fs.remove("$base.signal")
+                signal_inside(pid, (std.num.parse_i64(which) ?? 15).to_i32())
+            }
+            if !over && (std.sys.Fs.exists("$base.stop") ?? true) {
+                over = true
+                let grace = std.num.parse_i64(file_text("$base.stop") ?? "") ?? 0
+                if grace == 0 { break }
+                kill_at = std.sys.Clock.wall().ns + grace * 1_000_000_000
+                signal_inside(pid, 15)
+            }
+            if over && std.sys.Clock.wall().ns > kill_at { code = 137; break }
+            if !Posix.alive(s.owner) && (file_text("$base.mode") ?? "session") == "session" { over = true; break }
+            if !(std.sys.Fs.exists("$base.json") ?? true) { over = true; break }
+            if got is .Ok(n) && n > 0 { continue }
+            let done = try child.try_wait()
+            if done is .Ok(.Some(exit)) { code = match exit { .Code { code } => code.to_i32(), .Signal { number } => 128 + number.to_i32(), _ => 255 }; break }
+            std.sys.Clock.sleep(std.time.millis(20))
+        }
+        child.abort()
+        if !pending.is_empty() { let _ = try append("$base.log", veil.hide(pending)); pending = "" }
+        if over || code == 0 || (file_text("$base.mode") ?? "") != "persist" { break }
+        // One that fails at once waits longer and longer.
+        quick = if std.sys.Clock.wall().ns - since > 60_000_000_000 { 0 } else { std.num.min(quick + 1, 6) }
+        again += 1
+        let _ = try append("$base.log", "[ended with $code; started again]\n")
+        let until = std.sys.Clock.wall().ns + 250_000_000 * (quick * quick).to_i64()
+        while std.sys.Clock.wall().ns < until && !(std.sys.Fs.exists("$base.stop") ?? true) { std.sys.Clock.sleep(std.time.millis(50)) }
+        if std.sys.Fs.exists("$base.stop") ?? true { break }
+    }
+    std.sys.Fs.write_atomic("$base.exit", "$code")?
+    0
+}
+
+/// A command that wants a person: it runs in a terminal on their screen, and
+/// their keys go to it until it ends.
+pub fn Shop.with_person(s: Shop, command: str) -> str needs { Machine } fails { Failed } {
+    let name = s.begin_job("export TERM=xterm-256color; unset NO_COLOR; read -r r c < \"$$TMPDIR/.size\" && stty rows $$r cols $$c 2>/dev/null; $command", "", true)?
+    let base = std.path.join(s.jobs_folder(), name)
+    let _ = Person.ask(Ask { kind: "keys", text: veil_of(s.root).hide(command), job: base.clone(), quiet: knob_word(s.root, "pty", "notify", "on") == "off" })
+    // Nobody was there to answer after all.
+    stop_job(base, 2)
+    let text = no_escapes(file_text("$base.log") ?? "")
+    let _ = try std.sys.Fs.write_atomic("$base.heard", "0!")
+    let code = file_text("$base.exit") ?? "?"
+    let out = "${s.shown(text, SHOWN)?}\n[the person had the keyboard; exit $code]"
+    if code != "0" { fail Failed { why: out } }
+    out
+}
+
+/// One line for each job of this chat, and for what others left running here.
+pub fn Shop.jobs(s: Shop) -> Vec<str> needs { Machine } {
+    let own = s.jobs_folder()
+    [ job_line(k) for k in known_jobs(s.root) if k.base.starts_with("$own/") || job_goes(k.base) ]
+}
+
+priv fn job_line(k: Known) -> str needs { Machine } {
+    let j = std.json.decode<Errand>(file_text("${k.base}.json") ?? "") ?? return k.name.clone()
+    let mode = file_text("${k.base}.mode") ?? "session"
+    let state = if job_goes(k.base) { "running ${(std.sys.Clock.wall().ns - j.at) / 1_000_000_000}s${if mode == "session" { "" } else { " ($mode)" }}" } else { "ended with ${file_text("${k.base}.exit") ?? "?"}" }
+    "${k.name}  $state  ${one_line(j.command, 100)}"
+}
+
+/// Stops those that are not to outlive the chat or run, at its end.
+pub fn Shop.end_jobs(s: Shop) needs { Machine } {
+    for e in std.sys.Fs.list(s.jobs_folder()) ?? [] {
+        if !e.name.ends_with(".json") { continue }
+        let base = std.path.join(s.jobs_folder(), e.name[0..e.name.len() - 5].clone())
+        if (file_text("$base.mode") ?? "session") == "session" { let _ = try std.sys.Fs.write_atomic("$base.stop", "") }
+    }
+}
+
+/// For a chat that waits: what others wrote to it, or what its jobs report.
+pub fn something_new(desk: str) -> Option<str> needs { Machine } {
+    // What a timer of an extension sent in the meantime.
+    let _ = try ext_drain(desk)
+    if next_post(desk) is .Some(text) { return .Some(text) }
+    let news = std.text.trim(news_in(desk))
+    if news.is_empty() { .None } else { .Some(news) }
+}
+
+/// What the chat's jobs had to report since it was last asked, and which ended.
+pub fn Shop.job_news(s: Shop) -> str needs { Machine } { news_in(s.desk()) }
+
+pub fn news_in(desk: str) -> str needs { Machine } {
+    let folder = std.path.join(desk, "jobs")
+    let out: str = ""
+    for e in std.sys.Fs.list(folder) ?? [] {
+        if !e.name.ends_with(".json") { continue }
+        let name = e.name[0..e.name.len() - 5].clone()
+        let base = std.path.join(folder, name)
+        let told = file_text("$base.told") ?? ""
+        let ended = if job_goes(base) { "" } else { file_text("$base.exit") ?? "" }
+        let heard = file_text("$base.heard") ?? "0"
+        let from = std.num.min(std.num.parse_u64(std.text.trim_matches(heard, "!")) ?? 0, told.len())
+        let new = told[from..told.len()].clone()
+        let over = !ended.is_empty() && !heard.ends_with("!")
+        if new.is_empty() && !over { continue }
+        if !new.is_empty() {
+            out.push("[the job $name printed: ${std.text.trim(new)}]\n")
+            block_waits("async-notify", "job $name printed", std.text.trim(new))
+        }
+        // A service that outlives the chat says it ended only where its owner
+        // is to be told (`launch.ownerNotifications`).
+        let mode = file_text("$base.mode") ?? "session"
+        if over && (mode == "session" || knob_on("", "launch", "ownerNotifications", true)) {
+            out.push("[the job $name ended with $ended]\n")
+            // One that outlives the chat is a supervised process to omp.
+            block_waits(if mode == "session" { "async-result" } else { "launch-completion" }, "job $name ended with $ended", "")
+        }
+        let _ = try std.sys.Fs.write_atomic("$base.heard", "${told.len()}${if ended.is_empty() { "" } else { "!" }}")
+    }
+    out
+}
+
+/// `async.printWake`: where nobody will type any more, waits for the chat's
+/// own jobs and says whether one has something to tell.
+pub fn Shop.job_owed(s: Shop) -> bool needs { Machine } {
+    if !knob_on("", "async", "printWake", true) { return false }
+    let folder = std.path.join(s.desk(), "jobs")
+    let bases: Vec<str> = []
+    for e in std.sys.Fs.list(folder) ?? [] {
+        // A named job is a service or a kernel of eval, which would never end.
+        if e.name.starts_with("job-") && e.name.ends_with(".json") { bases.push(std.path.join(folder, e.name[0..e.name.len() - 5].clone())) }
+    }
+    // A job has its own deadline; this is the most.
+    let until = std.sys.Clock.wall().ns + 3_600_000_000_000
+    for base in bases {
+        while (file_text("$base.mode") ?? "session") == "session" && job_goes(base) && std.sys.Clock.wall().ns < until { std.sys.Clock.sleep(std.time.millis(200)) }
+    }
+    for base in bases {
+        let heard = file_text("$base.heard") ?? "0"
+        let told = (file_text("$base.told") ?? "").len()
+        if !job_goes(base) && (file_text("$base.exit") ?? "") != "" && !heard.ends_with("!") || told > (std.num.parse_u64(std.text.trim_matches(heard, "!")) ?? 0) { return true }
+    }
+    false
+}
+
+@derive(std.Json)
+priv struct JobCall { action: str, name: str = "", text: str = "", seconds: u64 = 30, from: u64 = 0, signal: str = "", mode: str = "" }
+
+/// By name, among this chat's own and then all of the project; one that runs
+/// comes before one that has ended.
+priv fn job_named(name: str, root: str, own: str) -> Known needs { Machine } fails { Failed } {
+    let best: Option<(u64, Known)> = .None
+    for k in known_jobs(root) {
+        if k.name != name && k.id != name { continue }
+        let rank: u64 = (if job_goes(k.base) { 2 } else { 0 }) + (if !own.is_empty() && k.base.starts_with("$own/") { 3 } else { 0 })
+        if match best { .Some(b) => rank > b.0, .None => true } { best = .Some((rank, k.clone())) }
+    }
+    match best { .Some(b) => b.1.clone(), .None => fail Failed { why: "there is no job $name" } }
+}
+
+priv const SIGNALS: [(str, i32); 5] = [("HUP", 1), ("INT", 2), ("QUIT", 3), ("KILL", 9), ("TERM", 15)]
+
+/// Asks something of one that is there: stop, kill, restart, send, signal, mode.
+pub fn ask_job(me: str, k: Known, action: str, text: str, seconds: u64) needs { Machine } fails { Failed } {
+    let base = k.base.clone()
+    if one_of(["send", "signal"], action) && !job_goes(base) { fail Failed { why: "${k.name} has ended" } }
+    match action {
+        "stop" => stop_job(base, seconds),
+        "kill" => stop_job(base, 0),
+        "restart" => {
+            let e = std.json.decode<Errand>(file_text("$base.json") ?? "") ?? fail Failed { why: "${k.name} is not written down any more" }
+            let owner: i32 = 0
+            for i in 1..e.words.len() { if e.words[i - 1] == "--owner" { owner = (std.num.parse_i64(e.words[i]) ?? 0).to_i32(); break } }
+            if (file_text("$base.mode") ?? "session") == "session" && !Posix.alive(owner) { fail Failed { why: "its chat is over; first: agent ps mode ${k.name} detached" } }
+            stop_job(base, 5)
+            let veil = veil_of(e.root)
+            launch_job(me, base, Errand { command: veil.back(e.command, false), words: [veil.back(w, false) for w in e.words], ..e.clone() })?
+        },
+        "send" => {
+            // The keeper takes them in order and removes each one.
+            let n = std.num.parse_u64(file_text("$base.sent") ?? "0") ?? 0
+            try { std.sys.Fs.write_atomic("$base.in-$n", text)?; std.sys.Fs.write_atomic("$base.sent", "${n + 1}")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot send: ${kind.message()}" } }
+        },
+        "signal" => {
+            let name = if text.starts_with("SIG") { text[3..text.len()].clone() } else { text.clone() }
+            let number: i32 = 0
+            for x in SIGNALS { if x.0 == name { number = x.1 } }
+            if number == 0 { fail Failed { why: "signal is SIGINT, SIGTERM, SIGHUP, SIGQUIT or SIGKILL" } }
+            let _ = try std.sys.Fs.write_atomic("$base.signal", "$number")
+        },
+        "mode" => {
+            if !one_of(MODES, text) { fail Failed { why: "mode is persist, session or detached" } }
+            let _ = try std.sys.Fs.write_atomic("$base.mode", text)
+        },
+        _ => fail Failed { why: "action is list, output, send, signal, wait, stop, kill, restart or mode" },
+    }
+}
+
+pub fn Shop.job(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    let a = given<JobCall>("job", input)?
+    if a.action == "list" { let all = s.jobs(); return if all.is_empty() { "no jobs" } else { std.text.join(all, "\n") } }
+    let k = job_named(a.name, s.root, s.jobs_folder())?
+    match a.action {
+        "output" => {},
+        "wait" => job_wait(k.base, std.num.min(a.seconds, LONGEST)),
+        "mode" => ask_job(s.helpers.me, k, "mode", a.mode, 0)?,
+        "signal" => { ask_job(s.helpers.me, k, "signal", a.signal, 0)?; std.sys.Clock.sleep(std.time.millis(500)) },
+        "send" => { ask_job(s.helpers.me, k, "send", a.text, 0)?; std.sys.Clock.sleep(std.time.millis(std.num.min(a.seconds, 2).to_i64() * 500)) },
+        _ => ask_job(s.helpers.me, k, a.action, "", std.num.min(a.seconds, 5))?,
+    }
+    s.widget_author(k.base)
+    let text = file_text("${k.base}.log") ?? ""
+    // It is told here, and need not be told again.
+    if !job_goes(k.base) { let _ = try std.sys.Fs.write_atomic("${k.base}.heard", "${(file_text("${k.base}.told") ?? "").len()}!") }
+    let from = std.num.min(a.from, text.len())
+    while from < text.len() && !std.text.is_char_boundary(text, from) { from += 1 }
+    "${clip(text[from..text.len()].clone(), SHOWN)}\n[${if job_goes(k.base) { "still running" } else { "ended with ${file_text("${k.base}.exit") ?? "?"}" }}; next output from ${text.len()}]"
+}
+
+/// Waits until it ends, for at most `seconds`.
+pub fn job_wait(base: str, seconds: u64) needs { Machine } {
+    let until = std.sys.Clock.wall().ns + seconds.to_i64() * 1_000_000_000
+    while job_goes(base) && std.sys.Clock.wall().ns < until && !Halt.asked() { std.sys.Clock.sleep(std.time.millis(50)) }
+}
+
+pub struct PsWords { action: str, name: str, value: str, all: bool, json: bool, plain: bool, dir: str, follow: bool, head: bool, lines: u64, grep: str, timeout: u64, signal: str, me: str }
+
+/// `agent ps`: what goes on by itself, in this project or in all.
+pub fn services(w: PsWords) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let root = if w.all { "" } else { std.sys.Fs.resolve(w.dir) ?? fail Failed { why: "there is no folder ${w.dir}" } }
+    if w.action == "list" {
+        while true {
+            let rows: Vec<str> = []
+            let table: Vec<Vec<str>> = [["ID", "NAME", "STATE", "PID", "UPTIME", "MODE", "RESTARTS", "COMMAND"]]
+            for k in known_jobs(root) {
+                let one = job_facts(k)
+                rows.push(one.0)
+                table.push(one.1)
+            }
+            if w.json { std.sys.Stdio.write_out("[${std.text.join(rows, ",")}]\n")?; return 0 }
+            let live = !w.plain && std.sys.Stdio.is_tty(1)
+            if live { std.sys.Stdio.write_out("\x1b[H\x1b[2J")? }
+            if rows.is_empty() { std.sys.Stdio.write_out("nothing goes on by itself${if w.all { "" } else { " here; --all shows other projects" }}\n")? } else { std.sys.Stdio.write_out(in_columns(table))? }
+            if !live { return 0 }
+            for _ in 0..20 { if Halt.asked() { return 0 }; std.sys.Clock.sleep(std.time.millis(50)) }
+        }
+    }
+    if w.name.is_empty() { fail Failed { why: "which one? agent ps ${w.action} NAME" } }
+    let k = job_named(w.name, root, "")?
+    match w.action {
+        "info" => { std.sys.Stdio.write_out("${job_facts(k).0}\n")?; return 0 },
+        "logs" => return job_logs(k, w)?,
+        "send" => {
+            if !w.signal.is_empty() { ask_job(w.me, k, "signal", w.signal, 0)?; return 0 }
+            ask_job(w.me, k, "send", unescaped(w.value), 0)?
+            return 0
+        },
+        "mode" => ask_job(w.me, k, "mode", w.value, 0)?,
+        "stop" | "kill" | "restart" => ask_job(w.me, k, w.action, "", w.timeout)?,
+        _ => fail Failed { why: "action is list, info, logs, stop, kill, restart, send or mode" },
+    }
+    std.sys.Stdio.write_out("${job_line(k)}\n")?
+    0
+}
+
+/// `\n`, `\r`, `\t` and `\e` as they are typed in a shell.
+priv fn unescaped(text: str) -> str {
+    let out = text.clone()
+    for (from, to) in [("\\n", "\n"), ("\\r", "\r"), ("\\t", "\t"), ("\\e", "\x1b")] { out = std.text.replace(out, from, to) }
+    out
+}
+
+priv fn job_facts(k: Known) -> (str, Vec<str>) needs { Machine } {
+    let e = std.json.decode<Errand>(file_text("${k.base}.json") ?? "") ?? Errand { name: k.name.clone(), command: "", at: 0 }
+    let goes = job_goes(k.base)
+    let now = job_state(k.base)
+    let mode = file_text("${k.base}.mode") ?? "session"
+    let code = if goes { "" } else { file_text("${k.base}.exit") ?? "?" }
+    let up = if goes { (std.sys.Clock.wall().ns - now.since) / 1_000_000_000 } else { 0 }
+    let state = if goes { "running" } else { "exit $code" }
+    let json = "{\"id\":\"${k.id}\",\"name\":${std.json.encode(k.name)},\"state\":\"${if goes { "running" } else { "exited" }}\",\"exitCode\":${if code.is_empty() { "null" } else { std.json.encode(code) }},\"pid\":${if goes { "${now.pid}" } else { "null" }},\"uptimeSeconds\":$up,\"mode\":\"$mode\",\"restarts\":${now.again},\"project\":${std.json.encode(k.root)},\"command\":${std.json.encode(e.command)},\"log\":${std.json.encode("${k.base}.log")}}"
+    (json, [k.id.clone(), k.name.clone(), state, if goes { "${now.pid}" } else { "-" }, if goes { "${up}s" } else { "-" }, mode, "${now.again}", one_line(e.command, 60)])
+}
+
+priv fn in_columns(rows: Vec<Vec<str>>) -> str {
+    let out: str = ""
+    for r in rows {
+        for c in 0..r.len() {
+            let wide: u64 = 0
+            for x in rows { wide = std.num.max(wide, x[c].len()) }
+            out.push(if c + 1 == r.len() { "${r[c]}\n" } else { "${padded(r[c], wide)}  " })
+        }
+    }
+    out
+}
+
+priv fn job_logs(k: Known, w: PsWords) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let sees: Option<regex.Matcher> = if w.grep.is_empty() { .None } else { .Some(matcher_of(w.grep) ?? fail Failed { why: "not a pattern: ${w.grep}" }) }
+    let text = file_text("${k.base}.log") ?? ""
+    let lines = std.text.lines(text)
+    if sees is .Some(m) { lines = [ l.clone() for l in lines if regex.is_match(m, l) ] }
+    let most = std.num.clamp(w.lines, 1, 1000)
+    let from = if w.head || lines.len() <= most { 0 } else { lines.len() - most }
+    for i in from..std.num.min(from + most, lines.len()) { std.sys.Stdio.write_out("${lines[i]}\n")? }
+    let at = text.len()
+    while w.follow && !Halt.asked() {
+        let goes = job_goes(k.base)
+        let now = file_text("${k.base}.log") ?? ""
+        if now.len() < at { at = 0 }
+        // Only whole lines, so that a pattern sees all of each.
+        let end = now.len()
+        while goes && end > at && now.byte(end - 1) != 10 { end -= 1 }
+        for l in std.text.lines(now[at..end]) { if match sees { .Some(m) => regex.is_match(m, l), .None => true } { std.sys.Stdio.write_out("$l\n")? } }
+        at = end
+        if !goes { break }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    0
+}

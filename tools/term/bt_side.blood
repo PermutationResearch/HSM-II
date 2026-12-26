@@ -1,0 +1,169 @@
+/// Tabs down the side, with the tabs of every session, and what agents say
+/// they are doing under a tab's name.
+namespace bterm
+
+priv const BT_SIDE_W_PT: f32 = 200.0
+/// What shows of a list that hides until the pointer rests on it.
+priv const BT_SIDE_STRIP_PT: f32 = 6.0
+
+priv fn bt_side_w(m: BtWinModel) -> f32 {
+    if m.cfg.tabs != "side" || m.cfg.side_hidden || m.is_quick { return 0.0 }
+    if m.cfg.side_auto_hide && !m.side_peek { BT_SIDE_STRIP_PT } else { BT_SIDE_W_PT }
+}
+
+/// A line of the side list: a session's name, or one of its tabs.
+priv struct BtSideRow {
+    session: str,
+    /// The tab, counted from 0; none for the session's own line.
+    tab: Option<u64> = .None,
+    title: str,
+    /// What an agent in the tab last reported doing.
+    note: str = "",
+    mood: Option<keep.Mood> = .None,
+    active: bool = false,
+}
+
+/// A tab that is in a file has no program to ask; its name or its folder will do.
+priv fn bt_saved_tab_name(tab: BtSavedTab, idx: u64, home: str) -> str {
+    if !tab.name.is_empty() { return tab.name.clone() }
+    for i in 0u64..tab.nodes.len() {
+        if !tab.nodes[i].cwd.is_empty() { return bt_short_cwd(tab.nodes[i].cwd, home) }
+    }
+    "Tab ${idx + 1u64}"
+}
+
+/// Counts the tabs through every session, when the settings ask for that.
+priv fn bt_numbered(cfg: BtConfig, mut number: u64, title: str) -> str {
+    number += 1u64
+    if cfg.side_numbers { "$number $title" } else { title.clone() }
+}
+
+/// This window's session first, then the others by name.
+priv fn bt_side_rows(m: BtWinModel) -> Vec<BtSideRow> {
+    let out: Vec<BtSideRow> = Vec.new<BtSideRow>()
+    let number: u64 = 0u64
+    out.push(BtSideRow { session: m.session.clone(), title: m.session.clone() })
+    for i in 0u64..m.ws.tabs.len() {
+        let report: Option<keep.Report> = bt_tab_report(m, m.ws.tabs[i])
+        let note: str = if m.cfg.agent_activity { match report { .Some(r) => r.said.clone(), .None => "" } } else { "" }
+        out.push(BtSideRow {
+            session: m.session.clone(),
+            tab: .Some(i),
+            title: bt_numbered(m.cfg, mut number, bt_tab_label(m, m.ws.tabs[i], i)),
+            note,
+            mood: match report { .Some(r) => .Some(r.mood), .None => .None },
+            active: i == m.ws.active,
+        })
+    }
+    for s in m.side_others {
+        if s.session == m.session { continue }
+        out.push(BtSideRow { session: s.session.clone(), title: s.session.clone() })
+        for i in 0u64..s.tabs.len() {
+            out.push(BtSideRow { session: s.session.clone(), tab: .Some(i), title: bt_numbered(m.cfg, mut number, bt_saved_tab_name(s.tabs[i], i, m.home)) })
+        }
+    }
+    for line in m.side_widgets { out.push(BtSideRow { session: m.session.clone(), title: line.clone() }) }
+    out
+}
+
+/// Reads the sessions that the side list shows and no window has open.
+priv fn bt_refresh_side(mut app: BtApp) needs { std.sys.Fs } {
+    if app.cfg.tabs != "side" { return }
+    let others: Vec<BtSavedWindow> = Vec.new<BtSavedWindow>()
+    for name in bt_stored_sessions(app.extra.dir) {
+        if bt_read_session(app.extra.dir, name) is .Some(saved) { others.push(saved.clone()) }
+    }
+    for i in 0u64..app.wins.len() {
+        if app.wins[i].model.side_others.len() != others.len() { app.wins[i].model.dirty = true }
+        app.wins[i].model.side_others = others.clone()
+    }
+}
+
+priv fn bt_draw_side(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
+    let rows: Vec<BtSideRow> = bt_side_rows(m)
+    let pad: ui.Insets = ui.Insets { left: 10.0, top: 3.0, right: 8.0, bottom: 3.0 }
+    let head_st: ui.StyleId = v.style(ui.Style { color: .Some(ch_fg(pal, 0.45)), font: ui.Font.aligned(11.0, ui.FACE_MEDIUM, .Left), text_align: .Some(.Left), pad, text_trim: .Cap })
+    let name_st: ui.StyleId = v.style(ui.Style { color: .Some(ch_fg(pal, 0.9)), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Left), text_align: .Some(.Left), text_trim: .Cap })
+    let note_st: ui.StyleId = v.style(ui.Style { color: .Some(ch_fg(pal, 0.5)), font: ui.Font.aligned(11.0, ui.FACE_REGULAR, .Left), text_align: .Some(.Left), text_trim: .Cap })
+    let active_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_fg(pal, 0.08)), radius: 7.0, pad, clip_children: true })
+    let idle_st: ui.StyleId = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ch_fg(pal, 0.05)), radius: 7.0, pad, clip_children: true })
+    let list_st: ui.StyleId = v.style(ui.Style { clip_children: true })
+    v.col("bt_side", ui.Box { style: list_st, w: .Fixed { pt: BT_SIDE_W_PT }, h: .Fill }) { mut v =>
+        for i in 0u64..rows.len() {
+            let box: ui.Box = ui.Box { style: if rows[i].active { active_st } else { idle_st }, w: .Fill, h: .Hug, gap: 2.0 }
+            v.col_ix(i, box) { mut v =>
+                let mine: bool = rows[i].session == m.session
+                match rows[i].tab {
+                    .None => {
+                        v.text_box("side_session", rows[i].title.clone(), .Fill, .Hug, head_st)
+                        v.decorative()
+                    },
+                    .Some(tab) => {
+                        v.on_click(if mine { BtMsg.SelectTab(tab) } else { BtMsg.SideSession(i) })
+                        v.describe(0u8, if rows[i].note.is_empty() { rows[i].title.clone() } else { "${rows[i].title}, ${rows[i].note}" })
+                        let mark: Option<ui.terminal.Srgb> = match rows[i].mood { .Some(mood) => ch_mood_color(pal, mood), .None => .None }
+                        v.row("side_name", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                            if mark is .Some(c) {
+                                v.rect("side_mood", ui.Box { style: v.style(ui.Style { bg: .Some(ui.terminal.srgb_to_ui(c, 1.0)), radius: 3.5 }), w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
+                                v.decorative()
+                            }
+                            v.text_box("side_lbl", ch_truncate_utf8(rows[i].title, 24u64), .Fill, .Hug, name_st)
+                            v.decorative()
+                        }
+                        if !rows[i].note.is_empty() {
+                            v.text_box("side_note", ch_truncate_utf8(rows[i].note, 28u64), .Fill, .Hug, note_st)
+                            v.decorative()
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+/// The pointer over the side list: the wheel steps through the tabs, and a list
+/// that hides comes out while the pointer is on it. True when the event is done.
+priv fn bt_side_event(mut app: BtApp, win_id: u64, ev: ui.engine.HostEvent, mux: view BtMux, now_ns: u64) -> bool needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let wi: u64 = bt_find_win_idx(app.wins.view_of(), win_id) ?? return false
+    if ev.kind == ui.engine.EV_MOVE {
+        let px: f32 = ev.a.to_f32() / 16.0
+        let peek: bool = app.wins[wi].model.cfg.side_auto_hide && px < bt_side_w(app.wins[wi].model)
+        if peek != app.wins[wi].model.side_peek {
+            app.wins[wi].model.side_peek = peek
+            app.wins[wi].model.dirty = true
+            bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
+        }
+        return false
+    }
+    if ev.kind != ui.engine.EV_SCROLL || !app.wins[wi].has_ptr || app.wins[wi].pointer_x >= bt_side_w(app.wins[wi].model) { return false }
+    // A trackpad sends many small moves for what a wheel says in one click.
+    app.extra.side_scroll += if ui.engine.wheel_precise(ev.mods) { ev.b } else { if ev.b < 0i32 { -BT_SIDE_STEP } else { BT_SIDE_STEP } }
+    let tabs: u64 = app.wins[wi].model.ws.tabs.len()
+    if tabs == 0u64 || app.extra.side_scroll.abs() < BT_SIDE_STEP { return true }
+    let down: bool = app.extra.side_scroll < 0i32
+    app.extra.side_scroll = 0i32
+    let at: u64 = app.wins[wi].model.ws.active
+    bt_handle_msg(mut app, win_id, BtMsg.SelectTab(if down { (at + 1u64) % tabs } else { (at + tabs - 1u64) % tabs }), mux, now_ns)
+    true
+}
+
+/// Sixteenths of a point of trackpad travel that are one tab.
+priv const BT_SIDE_STEP: i32 = 640
+
+/// The side list in words, for `bterm ctl side`.
+priv fn bt_side_text(m: BtWinModel) -> str {
+    let out: str = ""
+    for row in bt_side_rows(m) {
+        match row.tab {
+            .None => out.push("${row.title}\n"),
+            .Some(_) => out.push("  ${if row.active { "* " } else { "" }}${row.title}${if row.note.is_empty() { "" } else { " — ${row.note}" }}\n"),
+        }
+    }
+    out
+}
+
+/// `block`, `bar` or `underline` as programs ask a terminal for it.
+priv fn bt_cursor_sequence(style: str, blink: bool) -> str {
+    let n: u64 = match style { "block" => 2u64, "underline" => 4u64, "bar" => 6u64, _ => return "" }
+    "\x1b[${if blink { n - 1u64 } else { n }} q"
+}

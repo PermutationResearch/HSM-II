@@ -1,0 +1,7 @@
+namespace bterm
+
+test "Lua projects skip comments and films count frames and audio" {
+    assert bt_lua_project("-- hi\nready\n\nshot a\n") == ["ready", "shot a"]
+    assert bt_film_frames(2, 10) == 20
+    assert bt_film_audio_name("out.mp4") == "out.wav"
+}

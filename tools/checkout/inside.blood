@@ -1,0 +1,82 @@
+namespace checkout
+
+// What lies in one of our own checkouts or mounts is known from our records.
+// Reading it to find out asks our server, and the server must never read
+// through its own mount: it would wait for itself, and every mount with it.
+
+/// A folder of ours that a path leads into, and what is below it there.
+pub struct Within { pub what: str, pub rest: str }
+
+struct Ours { pub at: str, pub what: str }
+
+/// Every place where a checkout is, or something of ours is mounted.
+priv fn Places.ours(p: Places) -> Vec<Ours> needs { Disk } fails { Refused, std.sys.IoError } {
+    // The folder of all checkouts is never a mount itself, unless all are one.
+    let work: Option<str> = try std.sys.Fs.resolve(std.path.parent(p.work) ?? "/")
+    let real = match work { .Some(above) => std.path.join(above, std.path.file_name(p.work) ?? ""), .None => p.work.clone() }
+    let out: Vec<Ours> = [Ours { at: m.dir.clone(), what: m.what.clone() } for m in p.kept_mounts()?]
+    for h in p.records()? {
+        if !h.open { continue }
+        out.push(Ours { at: h.record.path.clone(), what: h.record.name.clone() })
+        out.push(Ours { at: std.path.join(real, h.record.name), what: h.record.name.clone() })
+    }
+    out
+}
+
+/// `path`, with its links followed as far as the first folder of ours.
+pub fn Places.within(p: Places, path: str) -> Option<Within> needs { Disk } fails { Refused, std.sys.IoError } {
+    let ours = p.ours()?
+    let whole = if path.starts_with("/") { path.clone() } else { std.path.join(std.sys.Fs.resolve(".")?, path) }
+    let parts = [part.clone() for part in std.text.split(whole, "/") if !part.is_empty()]
+    let at: str = ""
+    let followed: u64 = 0
+    let i: u64 = 0
+    while i < parts.len() {
+        let part = parts[i].clone()
+        i += 1
+        if part == "." { continue }
+        if part == ".." { at = std.path.parent(at) ?? ""; if at == "/" { at = "" }; continue }
+        let next = "$at/$part"
+        for o in ours {
+            if o.at != next { continue }
+            let below = [parts[k].clone() for k in i..parts.len()]
+            return .Some(Within { what: o.what.clone(), rest: std.text.join(below, "/") })
+        }
+        if kind_of(next) is .Some(k) && k is .Symlink {
+            followed += 1
+            if followed > 40 { fail Refused { why: "too many links in $path" } }
+            let target = std.sys.Fs.read_link(next)?
+            let rest = [piece.clone() for piece in std.text.split(target, "/") if !piece.is_empty()]
+            for k in i..parts.len() { rest.push(parts[k].clone()) }
+            if target.starts_with("/") { at = "" }
+            parts = rest
+            i = 0
+            continue
+        }
+        at = next
+    }
+    .None
+}
+
+/// The checkout that `path` is in, or is.
+pub fn Places.checkout_at(p: Places, path: str) -> Option<str> needs { Disk } fails { Refused, std.sys.IoError } {
+    let found = p.within(path)?
+    let .Some(inside) = found else { return .None }
+    if inside.what == ALL {
+        let first = std.text.split(inside.rest, "/")[0].clone()
+        if first.is_empty() { fail Refused { why: "$path holds every checkout; name one" } }
+        return .Some(first)
+    }
+    .Some(inside.what.clone())
+}
+
+/// Why the server must not read `dir`, going by its name alone.
+pub fn Places.unsafe_to_read(p: Places, dir: str) -> Option<str> needs { Disk } fails { Refused, std.sys.IoError } {
+    for o in p.ours()? {
+        if dir == o.at || dir.starts_with("${o.at}/") { return .Some("$dir is in a folder of ours, ${o.at}") }
+    }
+    for m in p.kept_mounts()? {
+        if m.dir.starts_with("$dir/") { return .Some("${m.dir}, mounted by us, is inside $dir; `checkout unmount` it first") }
+    }
+    .None
+}

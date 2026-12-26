@@ -1,0 +1,96 @@
+namespace checkout
+
+/// Where one record lives: the folder of a checkout that is open, or of one
+/// that was removed and left its snapshots behind.
+pub struct Held { pub dir: str, pub open: bool, pub record: Record }
+
+/// No checkout can have such a name.
+priv const KEPT: str = ".kept-"
+
+/// Every record there is, the open checkouts first.
+pub fn Places.records(p: Places) -> Vec<Held> needs { Disk } fails { Refused, std.sys.IoError } {
+    let open: Vec<Held> = []
+    let gone: Vec<Held> = []
+    for e in std.sys.Fs.list(p.state)? {
+        let is_kept = e.name.starts_with(KEPT)
+        if !is_kept && !is_name(e.name) { continue }
+        let dir = std.path.join(p.state, e.name)
+        let file = std.path.join(dir, "record.json")
+        if kind_of(file) is .None { continue }
+        let held = Held { dir, open: !is_kept, record: decode_record(file)? }
+        if is_kept { gone.push(held) } else { open.push(held) }
+    }
+    for h in gone { open.push(h.clone()) }
+    open
+}
+
+/// The first record that has snapshot `id`; an open checkout comes first.
+pub fn Places.holder(p: Places, id: u64) -> (Held, Snap) needs { Disk } fails { Refused, std.sys.IoError } {
+    for h in p.records()? {
+        for s in h.record.snaps { if s.id == id { return (h.clone(), s.clone()) } }
+    }
+    fail Refused { why: "there is no snapshot $id", exit: 1 }
+}
+
+/// A number no snapshot has had, so that one can be named after its checkout
+/// is gone.
+pub fn Places.next_snap(p: Places) -> u64 needs { Disk } fails { Refused, std.sys.IoError } {
+    let lock = hold(std.path.join(p.state, "snap.lock"))?
+    defer std.sys.Fs.close_quiet(move lock)
+    let file = std.path.join(p.state, "snaps")
+    let last: u64 = 0
+    if kind_of(file) is .Some(_) {
+        let text = std.text.trim(read(file)?)
+        let number: Option<u64> = try std.num.parse_u64(text)
+        if number is .Some(n) { last = n } else { fail Refused { why: "$file is damaged" } }
+    } else {
+        // Checkouts from before the count was kept numbered their own.
+        for h in p.records()? { for s in h.record.snaps { if s.id > last { last = s.id } } }
+    }
+    write(file, "${last + 1}")?
+    last + 1
+}
+
+/// Deletes a checkout. Its snapshots stay, with the store that holds them. The
+/// record goes last, so that a stopped removal can be repeated.
+pub fn Places.retire(p: Places, r: Record) needs { Disk } fails { Refused, std.sys.IoError } {
+    let own = std.path.join(p.state, r.name)
+    p.unlink_git(r)?
+    p.forget_jj(r)
+    if r.lazy { p.detach_lazy(r)? }
+    if r.snaps.is_empty() {
+        discard(p.work, r.path)?
+        std.sys.Fs.remove_tree(own)?
+        p.note("rm", r.name)?
+        return
+    }
+    // What the snapshots hold is borrowed from the source repository, which may
+    // throw it away later, so they get their own copy.
+    let store = p.store(r.name)
+    let wanted = std.path.join(store, "input")
+    write(wanted, "${std.text.join([s.tree.clone() for s in r.snaps], "\n")}\n")?
+    let done = call(["--git-dir=$store", "pack-objects", "-q", "--revs", std.path.join(store, "objects/pack/kept")], "", wanted, false)?
+    if done.0 != 0 { fail Refused { why: "cannot keep the snapshots of ${r.name}: ${std.text.trim(done.2)}" } }
+    discard(p.work, r.path)?
+    if r.lazy { std.sys.Fs.remove_tree(p.upper(r.name))? }
+    std.sys.Fs.rename(own, std.path.join(p.state, "$KEPT${std.sys.Clock.wall().ns}"))?
+    p.note("rm", r.name)?
+}
+
+/// Releases a snapshot, wherever it is: a fork has the same ones.
+pub fn Places.release(p: Places, id: u64) needs { Disk } fails { Refused, std.sys.IoError } {
+    let found = false
+    for h in p.records()? {
+        let record = h.record.clone()
+        let left = [s.clone() for s in record.snaps if s.id != id]
+        if left.len() == record.snaps.len() { continue }
+        found = true
+        if left.is_empty() && !h.open { std.sys.Fs.remove_tree(h.dir)?; continue }
+        let lock = hold(std.path.join(h.dir, "lock"))?
+        defer std.sys.Fs.close_quiet(move lock)
+        record.snaps = left
+        write(std.path.join(h.dir, "record.json"), std.json.encode(record))?
+    }
+    if !found { fail Refused { why: "there is no snapshot $id", exit: 1 } }
+    p.note("drop", "", "$id")?
+}

@@ -1,0 +1,170 @@
+namespace agent
+
+// A QR code of a link, for a phone's camera: bytes, the weakest correction,
+// always the first mask, up to 271 bytes.
+
+priv const SPARE: [u64; 10] = [7, 10, 15, 20, 26, 18, 20, 24, 30, 18]
+priv const PARTS: [u64; 10] = [1, 1, 1, 1, 1, 2, 2, 2, 2, 4]
+
+priv struct Grid { size: u64, dark: Vec<bool>, fixed: Vec<bool> }
+
+priv fn Grid.put(mut g: Grid, x: u64, y: u64, on: bool) {
+    g.dark[y * g.size + x] = on
+    g.fixed[y * g.size + x] = true
+}
+
+/// How many bytes a code of this version holds, those for correction included.
+priv fn whole_bytes(v: u64) -> u64 {
+    let n = (16 * v + 128) * v + 64
+    if v >= 2 { let a = v / 7 + 2; n -= (25 * a - 10) * a - 55; if v >= 7 { n -= 36 } }
+    n / 8
+}
+
+priv fn field_mul(a: u64, b: u64) -> u64 {
+    let z: u64 = 0
+    let bit: u64 = 128
+    while bit > 0 {
+        z = z * 2
+        if z > 255 { z = z ^ 285 }
+        if b / bit % 2 == 1 { z = z ^ a }
+        bit = bit / 2
+    }
+    z
+}
+
+priv fn spare_bytes(data: [u64], n: u64) -> Vec<u64> {
+    let by: Vec<u64> = []
+    for k in 0..n { by.push(if k + 1 == n { 1 } else { 0 }) }
+    let root: u64 = 1
+    for _ in 0..n {
+        for j in 0..n {
+            by[j] = field_mul(by[j], root)
+            if j + 1 < n { by[j] = by[j] ^ by[j + 1] }
+        }
+        root = field_mul(root, 2)
+    }
+    let out: Vec<u64> = []
+    for _ in 0..n { out.push(0) }
+    for d in data {
+        let f = d ^ out[0]
+        for j in 0..n { out[j] = (if j + 1 < n { out[j + 1] } else { 0 }) ^ field_mul(by[j], f) }
+    }
+    out
+}
+
+/// The rows of the code, true for dark; none if the text is too long.
+pub fn qr_rows(text: str) -> Option<Vec<Vec<bool>>> {
+    let v: u64 = 1
+    let long = std.bytes.of_str(text)
+    while v <= 10 && whole_bytes(v) - SPARE[v - 1] * PARTS[v - 1] < long.len() + (if v < 10 { 2 } else { 3 }) { v += 1 }
+    if v > 10 { return .None }
+    let room = whole_bytes(v) - SPARE[v - 1] * PARTS[v - 1]
+    // Four bits say that bytes follow, then how many.
+    let bits: Vec<bool> = []
+    push_bits(mut bits, 4, 4)
+    push_bits(mut bits, long.len(), if v < 10 { 8 } else { 16 })
+    for b in long { push_bits(mut bits, b.to_u64(), 8) }
+    for _ in 0u64..std.num.min(4u64, room * 8 - bits.len()) { bits.push(false) }
+    while bits.len() % 8 > 0 { bits.push(false) }
+    let data: Vec<u64> = []
+    for k in 0..bits.len() / 8 { let b: u64 = 0; for i in 0..8 { b = b * 2 + (if bits[k * 8 + i] { 1 } else { 0 }) }; data.push(b) }
+    let fill: u64 = 236
+    while data.len() < room { data.push(fill); fill = 253 - fill }
+
+    // The parts are woven into each other; the last ones are longer by one.
+    let parts = PARTS[v - 1]
+    let spare = SPARE[v - 1]
+    let short = room / parts
+    let few = parts - room % parts
+    let blocks: Vec<Vec<u64>> = []
+    let extra: Vec<Vec<u64>> = []
+    let from: u64 = 0
+    for p in 0..parts {
+        let n = if p < few { short } else { short + 1 }
+        let one: Vec<u64> = [ d for d in data[from..from + n] ]
+        extra.push(spare_bytes(one, spare))
+        blocks.push(one)
+        from += n
+    }
+    let all: Vec<bool> = []
+    for k in 0..short + 1 { for b in blocks { if k < b.len() { push_bits(mut all, b[k], 8) } } }
+    for k in 0..spare { for b in extra { push_bits(mut all, b[k], 8) } }
+
+    let size = v * 4 + 17
+    let g = Grid { size, dark: [ false for _ in 0..size * size ], fixed: [ false for _ in 0..size * size ] }
+    for k in 0..size { g.put(6, k, k % 2 == 0); g.put(k, 6, k % 2 == 0) }
+    let corners: [(u64, u64); 3] = [(3, 3), (size - 4, 3), (3, size - 4)]
+    for c in corners {
+        for y in 0..size { for x in 0..size {
+            let d = std.num.max(apart(x, c.0), apart(y, c.1))
+            if d <= 4 { g.put(x, y, d != 2 && d != 4) }
+        } }
+    }
+    if v >= 2 {
+        let at: Vec<u64> = [6]
+        // From version 7 on there is one in the middle as well.
+        if v >= 7 { at.push(v * 2 + 8) }
+        at.push(size - 7)
+        for i in 0..at.len() { for j in 0..at.len() {
+            if i == 0 && j == 0 || i == 0 && j + 1 == at.len() || j == 0 && i + 1 == at.len() { continue }
+            for y in 0..5 { for x in 0..5 { g.put(at[i] + x - 2, at[j] + y - 2, std.num.max(apart(x, 2), apart(y, 2)) != 1) } }
+        } }
+    }
+    // Which correction and mask: always the same fifteen bits, for L and 0.
+    let form: u64 = 0b111011111000100
+    for i in 0..15 {
+        let on = form / power(i) % 2 == 1
+        if i < 6 { g.put(8, i, on) } else if i < 8 { g.put(8, i + 1, on) } else if i == 8 { g.put(7, 8, on) } else { g.put(14 - i, 8, on) }
+        if i < 8 { g.put(size - 1 - i, 8, on) } else { g.put(8, size - 15 + i, on) }
+    }
+    g.put(8, size - 8, true)
+    if v >= 7 {
+        let rest = v
+        for _ in 0..12 { rest = (rest * 2) ^ (rest / 2048 * 7973) }
+        let word = v * 4096 + rest
+        for i in 0..18 { let on = word / power(i) % 2 == 1; g.put(size - 11 + i % 3, i / 3, on); g.put(i / 3, size - 11 + i % 3, on) }
+    }
+    let k: u64 = 0
+    let right = size - 1
+    let up = true
+    while true {
+        for n in 0..size { for j in 0..2 {
+            let x = right - j
+            let y = if up { size - 1 - n } else { n }
+            if g.fixed[y * size + x] { continue }
+            let on = k < all.len() && all[k]
+            k += 1
+            g.dark[y * size + x] = if (x + y) % 2 == 0 { !on } else { on }
+        } }
+        up = !up
+        if right < 2 { break }
+        right -= 2
+        if right == 6 { right = 5 }
+    }
+    let out: Vec<Vec<bool>> = []
+    for y in 0..size { out.push([ d for d in g.dark[y * size..(y + 1) * size] ]) }
+    .Some(out)
+}
+
+priv fn apart(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+priv fn power(n: u64) -> u64 { let p: u64 = 1; for _ in 0..n { p = p * 2 }; p }
+priv fn push_bits(mut out: Vec<bool>, value: u64, n: u64) { for i in 0..n { out.push(value / power(n - 1 - i) % 2 == 1) } }
+
+/// Two rows of the code in one of the terminal, dark on light whatever its colours.
+pub fn qr_text(text: str) -> Option<str> {
+    let rows = qr_rows(text) ?? return .None
+    let size = rows.len()
+    let out: str = ""
+    let y: u64 = 0
+    while y < size + 4 {
+        out.push("\x1b[30;107m")
+        for x in 0..size + 4 {
+            let a = y >= 2 && y < size + 2 && x >= 2 && x < size + 2 && rows[y - 2][x - 2]
+            let b = y + 1 >= 2 && y + 1 < size + 2 && x >= 2 && x < size + 2 && rows[y - 1][x - 2]
+            out.push(if a && b { "█" } else if a { "▀" } else if b { "▄" } else { " " })
+        }
+        out.push("\x1b[0m\n")
+        y += 2
+    }
+    .Some(out)
+}
