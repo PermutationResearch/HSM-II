@@ -95,6 +95,8 @@ test("independent deltas resume against the original base across processes", (t)
   put("base.ts", "let n: number = 40; const next = () => ++n");
   put("work.js", "print(next(), pause());");
   put("check.js", "print(next())");
+  put("pause.js", "pause()");
+  assert.match(run("run", "pause.js", "--make-base", "--save", "base").stderr, /idle heap/);
   ok("run", "base.ts", "--make-base", "--save", "base");
   const original = read("base");
   ok("run", "work.js", "--base", "base", "--save", "waiting");

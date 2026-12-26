@@ -62,7 +62,8 @@ stacks supported by dquickts can suspend.
 
 ## Incremental checkpoints
 
-Use a fresh base file for the common initialization. Each delta contains the
+Use a fresh base file for the common initialization. Initialization must
+finish without suspending. Each delta contains the
 changes since that base. To restore a delta, provide the original base and
 the single delta you need.
 

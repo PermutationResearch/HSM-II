@@ -28,6 +28,11 @@ run() {
   printf '%q ' "$@" >"$logs/$name.log"
   printf '\n' >>"$logs/$name.log"
   timeout -k 10 "${BLOOD_TEST_SECONDS:-$limit}" "$@" >>"$logs/$name.log" 2>&1 || status=$?
+  if [[ $name == checkout-options && $status == 0 ]] &&
+      ! grep -Eq '^ok [0-9]+ - with --fsync, a sync through nfs reaches the disk$' "$logs/$name.log"; then
+    echo "No passing NFS fsync test. Check strace and NFS support." >>"$logs/$name.log"
+    status=1
+  fi
   echo "$status" >"$logs/$name.exit"
   if (( status != 0 )); then
     echo "failed ($status), see $logs/$name.log" >&2
@@ -89,10 +94,6 @@ suite() {
           (cd checkout && run checkout node --test --test-concurrency=1 "${files[@]}") || failed=1
           (cd checkout && run checkout-options sudo -n env PATH="$PATH" USER=root \
             "$(command -v node)" --test --test-reporter=tap ./options.test.mjs) || failed=1
-          if ! grep -Eq '^ok [0-9]+ - with --fsync, a sync through nfs reaches the disk$' "$logs/checkout-options.log"; then
-            echo "No passing NFS fsync test in checkout-options.log. Check strace and NFS support." >&2
-            failed=1
-          fi
         else
           (cd checkout && run checkout node --test --test-concurrency=1 ./*.test.mjs) || failed=1
         fi

@@ -88,6 +88,7 @@ priv fn open(path: Option<str>, base: Option<str>) -> Machine needs { Engine, st
 
 priv fn finish(m: Machine, save: Option<str>, make_base: bool, delta: bool) -> u8 needs { Engine, std.os.Libc, std.sys.Stdio } fails { Failed } {
     let paused = Engine.suspended(m) != 0
+    if make_base && paused { fail Failed { why: "--make-base needs an idle heap. Finish initialization without pausing." } }
     if save is .Some(path) {
         let size = Engine.snapshot(m, if make_base { 1 } else { 0 }, if delta { 1 } else { 0 })
         if size == 0 { fail Failed { why: "cannot serialize runtime" } }
