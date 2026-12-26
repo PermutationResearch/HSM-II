@@ -138,7 +138,11 @@ export function createIdeaDesk({ home, scanners, price, priceAt = async () => nu
   async function gradeOf(idea) {
     const d = idea.decision;
     if (!d || idea.grade) return idea.grade;
-    const t = sec(), tr = idea.tracking, store = g => { db.prepare('UPDATE ideas SET grade=? WHERE id=?').run(JSON.stringify(g), idea.id); return g; };
+    const t = sec(), tr = idea.tracking, store = g => {
+      db.prepare('UPDATE ideas SET grade=? WHERE id=?').run(JSON.stringify(g), idea.id);
+      idea.grade = g;
+      return g;
+    };
     if (t < d.review_at) return { status: 'pending' };
     if (!tr || tr.entry_at >= d.review_at) return store({ status: 'ungradeable', graded_at: t });
     const [histEntry, histExit] = await Promise.all([priceAt(tr, tr.entry_at), priceAt(tr, d.review_at)]).catch(() => [null, null]);
