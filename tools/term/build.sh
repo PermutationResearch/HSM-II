@@ -78,6 +78,16 @@ for p in term keep widget; do
   sed 's/Dep { name: "vt", source: .Blood,/Dep { name: "vt",/' "$work/$p/package.blood" >"$work/$p/package.new" && mv "$work/$p/package.new" "$work/$p/package.blood"
 done
 
+# Build the Linux GPU host from the same tag when wgpu-native is installed.
+# The distributed host emits inline assembly that the 0.0.23 compiler rejects.
+if [ "$(uname -s)" = Linux ] && [ -f /usr/local/include/webgpu/wgpu.h ]; then
+  rm -rf "${work:?}/ui"
+  git -C "$source_repo" archive "$commit" ':(glob)pkg/ui/*.blood' ':(glob)pkg/ui/*.h' pkg/ui/linux ':(glob)pkg/ui/mac/*.h' | tar -x -C "$work"
+  mv "$work/pkg/ui" "$work/ui"
+  rmdir "$work/pkg"
+  rm "$work"/ui/*_tests.blood
+  (cd "$work" && python3 "$here/linux-ui.py")
+fi
 cd "$work"
 "$blood" pkg lock
 if [ "$prepare" = yes ]; then exit 0; fi
