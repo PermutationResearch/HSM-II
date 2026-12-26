@@ -1,0 +1,384 @@
+/// Webhooks: each event is sent to the addresses that asked for it, signed with
+/// their secret. A program of its own sends, so that nothing waits for it.
+namespace microvm
+
+@derive(std.Json)
+pub struct Hook {
+    pub id: str = ""
+    pub name: str = ""
+    pub url: str = ""
+    pub events: Vec<str> = []
+    pub enabled: bool = true
+    pub signatureSecret: str = ""
+    pub createdAt: str = ""
+    pub teamId: str = "local"
+}
+
+/// One try at sending an event, as E2B describes it.
+@derive(std.Json)
+pub struct Delivery {
+    pub id: str = ""
+    pub teamId: str = ""
+    pub webhookId: str = ""
+    pub eventId: str = ""
+    pub sandboxId: str = ""
+    pub eventType: str = ""
+    pub status: str = ""
+    pub durationMs: u64 = 0u64
+    pub requestBody: str = ""
+    pub requestHeaders: str = ""
+    pub requestUrl: str = ""
+    pub responseBody: Option<str> = .None
+    pub responseHeaders: Option<str> = .None
+    pub responseHttpStatusCode: Option<u64> = .None
+    pub errorClass: Option<str> = .None
+    pub errorMessage: Option<str> = .None
+    pub timestamp: str = ""
+}
+
+priv fn hooks_file() -> str needs { std.sys.Env } { std.path.join(home(), "webhooks.json") }
+priv fn deliveries_file() -> str needs { std.sys.Env } { std.path.join(home(), "deliveries.jsonl") }
+
+pub fn hooks() -> Vec<Hook> needs { Stay } {
+    let read: Option<str> = try std.sys.Fs.read_text(hooks_file())
+    hooks_in(read ?? "")
+}
+
+priv fn hooks_in(text: str) -> Vec<Hook> needs { std.sys.Fs, std.sys.Env } {
+    let made = try std.json.decode<Vec<Hook>>(if text.is_empty() { "[]" } else { text.clone() })
+    let .Ok(all) = made else { return [] }
+    let out: Vec<Hook> = []
+    for h in all {
+        let one = h.clone()
+        one.signatureSecret = unsealed(h.signatureSecret)
+        out.push(one)
+    }
+    out
+}
+
+/// The secrets are in the file, so only the owner reads it.
+priv fn note_private(path: str, text: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let new = "$path.${std.sys.Clock.wall().ns}"
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(new), .CreateNew, 384u32)?
+    let went = try std.sys.Fs.write_at(fd, 0u64, std.bytes.of_str(text))
+    std.sys.Fs.close(move fd)?
+    let _ = went?
+    std.sys.Fs.rename(new, path)?
+}
+
+priv fn hooks_note(held: Shared, all: Vec<Hook>) needs { Stay } fails { Refused, std.sys.IoError } {
+    // The secrets are sealed on the disk, as vibemon keeps them.
+    let kept: Vec<Hook> = []
+    for h in all {
+        let one = h.clone()
+        one.signatureSecret = seal(h.signatureSecret)?
+        kept.push(one)
+    }
+    put_shared(held, std.json.encode(kept))?
+}
+
+priv fn good_url(url: str) -> bool {
+    if url.len() > 2000 || !(url.starts_with("http://") || url.starts_with("https://")) { return false }
+    for b in std.bytes.of_str(url) { if b <= 32u8 || b == 34u8 || b == 127u8 { return false } }
+    true
+}
+
+pub fn add_hook(mut h: Hook) -> Hook needs { Stay } fails { Refused, std.sys.IoError } {
+    if !good_url(h.url) { fail Refused { why: "a webhook needs an http or https address" } }
+    h.id = random_hex(16)
+    h.createdAt = time_text()
+    if h.signatureSecret.is_empty() { h.signatureSecret = random_hex(32) }
+    let held = hold_shared(team_rel("webhooks.json"))?
+    defer { release_shared(held) }
+    let all = hooks_in(held.text)
+    if all.len() >= 32 { fail Refused { why: "there are 32 webhooks already" } }
+    all.push(h.clone())
+    hooks_note(held, all)?
+    h.clone()
+}
+
+pub fn change_hook(h: Hook) needs { Stay } fails { Refused, std.sys.IoError } {
+    if !good_url(h.url) { fail Refused { why: "a webhook needs an http or https address" } }
+    let all: Vec<Hook> = []
+    let held = hold_shared(team_rel("webhooks.json"))?
+    defer { release_shared(held) }
+    for o in hooks_in(held.text) { all.push(if o.id == h.id { h.clone() } else { o.clone() }) }
+    hooks_note(held, all)?
+}
+
+pub fn remove_hook(id: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let all: Vec<Hook> = []
+    let found = false
+    let held = hold_shared(team_rel("webhooks.json"))?
+    defer { release_shared(held) }
+    for o in hooks_in(held.text) { if o.id == id { found = true } else { all.push(o.clone()) } }
+    if !found { fail Refused { why: "there is no webhook $id" } }
+    hooks_note(held, all)?
+}
+
+pub fn deliveries_of(hook: str) -> Vec<Delivery> needs { Stay } {
+    let out: Vec<Delivery> = []
+    for l in lines_in(deliveries_file()) {
+        let made = try std.json.decode<Delivery>(l)
+        if made is .Ok(d) && d.webhookId == hook { out.push(d.clone()) }
+    }
+    out
+}
+
+/// Starts the program that sends one event to one webhook.
+priv fn send_to_hook(event: str, hook: str) needs { Stay } {
+    let me = std.os.self_path() ?? return
+    let went: Option<()> = try alone(me, ["deliver", event.clone(), hook.clone()])
+}
+
+/// Starts a program that nothing waits for. A shell starts it and is waited
+/// for, so that it is not our child: a dead child would stay until we are gone.
+pub fn alone(program: str, words: Vec<str>) needs { std.sys.Process } fails { Refused, std.sys.IoError } {
+    let cmd = std.sys.command("/bin/sh")
+    for w in ["-c", "\"$$0\" \"$$@\" </dev/null >/dev/null 2>&1 &", program.clone()] { std.sys.arg(mut cmd, w) }
+    for w in words { std.sys.arg(mut cmd, w) }
+    let ran = std.sys.run_bytes(cmd, 4096)?
+    if !(ran.status is .Code { code } && code == 0u8) { fail Refused { why: "cannot start ${words[0]}" } }
+}
+
+/// As E2B signs them: SHA-256 of the secret and the body, in base64 without `=`.
+pub fn signature(secret: str, body: str) -> str {
+    let h = std.crypto.Sha256.new()
+    h.update(std.bytes.of_str(secret))
+    h.update(std.bytes.of_str(body))
+    let out: Vec<u8> = zeros(32)
+    h.finish_into(mut out)
+    std.enc.base64_str(out.view_of(), .StandardNoPad)
+}
+
+/// Sends one event: up to three tries, half a second and a second apart, each
+/// kept as a delivery of its own, as vibemon does.
+pub fn deliver(event: str, hook: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let found: Option<Event> = .None
+    for e in events_of("") { if e.id == event { found = .Some(e.clone()) } }
+    let .Some(e) = found else { return }
+    for h in hooks() {
+        if h.id != hook { continue }
+        let body = std.json.encode(e)
+        for n in 0..3u64 {
+            if n > 0u64 { std.sys.Clock.sleep(std.time.millis(500i64 * n.to_i64())) }
+            let d = send_once(h.clone(), e.clone(), body.clone())?
+            append_line(deliveries_file(), std.json.encode(d))
+            if d.status == "success" { break }
+        }
+    }
+}
+
+priv const MOST_ANSWER_KEPT: u64 = 4096u64
+
+priv fn send_once(h: Hook, e: Event, body: str) -> Delivery needs { Stay } fails { Refused, std.sys.IoError } {
+    let id = random_hex(16)
+    let sent: std.Map<str, str> = std.Map.new()
+    sent.insert("content-type", "application/json")
+    sent.insert("e2b-webhook-id", h.id.clone())
+    sent.insert("e2b-delivery-id", id.clone())
+    sent.insert("e2b-signature-version", "v1")
+    sent.insert("e2b-signature", "[REDACTED]")
+    let d = Delivery {
+        id: id.clone(), teamId: h.teamId.clone(), webhookId: h.id.clone(), eventId: e.id.clone(), sandboxId: e.sandboxId.clone(), eventType: e.r#type.clone(),
+        status: "failed", requestBody: body.clone(), requestHeaders: std.json.encode(sent), requestUrl: h.url.clone(), timestamp: time_text(),
+    }
+    let cmd = std.sys.command("/usr/bin/curl")
+    for a in [
+        "-sSg", "--max-time", "10", "--max-filesize", "65536", "--proto", "=http,https", "-D", "-", "-w", "\n%{http_code}",
+        "-H", "Content-Type: application/json", "-H", "e2b-webhook-id: ${h.id}", "-H", "e2b-delivery-id: $id",
+        "-H", "e2b-signature-version: v1", "-H", "e2b-signature: ${signature(h.signatureSecret, body)}", "-H", "Expect:",
+        "--data-binary", "@-", "--url", h.url.clone(),
+    ] { std.sys.arg(mut cmd, a) }
+    // Looked at each time: a name may stand for something else by now.
+    let held: Option<Vec<str>> = try outward(h.url)
+    let .Some(held) = held else {
+        d.errorClass = .Some("request_error")
+        d.errorMessage = .Some("the address is not one that a webhook may be sent to")
+        return d
+    }
+    for a in held { std.sys.arg(mut cmd, a) }
+    let began = std.sys.Clock.wall().ns
+    let ran = with_input(cmd, body)?
+    d.durationMs = ((std.sys.Clock.wall().ns - began) / 1_000_000).to_u64()
+    read_answer(mut d, ran.stdout)
+    let code = d.responseHttpStatusCode ?? 0u64
+    if code >= 200u64 && code < 300u64 {
+        d.status = "success"
+    } else if code > 0u64 {
+        d.errorClass = .Some("http_error")
+    } else {
+        let exit = match ran.status { .Code { code: c } => c, _ => 255u8 }
+        d.errorClass = .Some(if exit == 28u8 { "timeout" } else if exit == 6u8 { "dns_error" } else { "transport_error" })
+        d.errorMessage = .Some(std.text.trim(ran.stderr).clone())
+    }
+    d
+}
+
+/// What curl printed: the answer's headers, its body, and on the last line the
+/// status.
+priv fn read_answer(mut d: Delivery, said: str) {
+    let lines = std.text.split(said, "\n")
+    if lines.is_empty() { return }
+    let code = std.num.parse_u64(std.text.trim(lines[lines.len() - 1u64])) ?? 0u64
+    if code == 0u64 { return }
+    d.responseHttpStatusCode = .Some(code)
+    let headers: std.Map<str, str> = std.Map.new()
+    let body = ""
+    let in_body = false
+    for i in 0..lines.len() - 1u64 {
+        let line = lines[i].clone()
+        if in_body {
+            body = "$body$line${if i + 2u64 < lines.len() { "\n" } else { "" }}"
+        } else if std.text.trim(line).is_empty() {
+            in_body = true
+        } else {
+            // The status line has no colon, and is passed over.
+            let part: Option<std.text.Pair> = try std.text.split_once(line, ":")
+            if part is .Some(p) {
+                let name = std.text.lower(p.before)
+                let value = if name == "set-cookie" { "[REDACTED]" } else { std.text.trim(p.after).clone() }
+                headers.insert(name, value)
+            }
+        }
+    }
+    d.responseHeaders = .Some(std.json.encode(headers))
+    let bytes = std.bytes.of_str(body)
+    d.responseBody = .Some(if bytes.len() <= MOST_ANSWER_KEPT { body.clone() } else { std.text.from_utf8_lossy(bytes[0..MOST_ANSWER_KEPT]) })
+}
+
+// What was sent, as E2B lists and counts it ------------------------------------
+
+@derive(std.Json)
+priv struct Sent { eventId: str, eventType: str, sandboxId: str, attempts: Vec<Delivery> }
+
+@derive(std.Json)
+priv struct SentPage { data: Vec<Sent>, nextCursor: Option<str> = .None }
+
+@derive(std.Json)
+priv struct Spread { minimum: f64 = 0.0f64, average: f64 = 0.0f64, maximum: f64 = 0.0f64 }
+
+@derive(std.Json)
+priv struct Bucket { timestamp: str, total: u64, failed: u64, durationMs: Spread }
+
+@derive(std.Json)
+priv struct SentStats { buckets: Vec<Bucket>, total: u64, failed: u64, durationMs: Spread }
+
+/// The sends of a webhook that a query asks for, oldest first. `from` and `to`
+/// are in milliseconds.
+priv struct SendsAsked { from: i64, to: i64, deliveries: Vec<Delivery> }
+
+priv fn asked_time(r: Request, name: str) -> Option<i64> fails { Wrong } {
+    let said = r.param(name)
+    if said.is_empty() { return .None }
+    let made = try std.time.parse_rfc3339(said)
+    match made { .Ok(t) => .Some(t.ns / 1_000_000i64), .Err(_) => fail wrong("$name must be an RFC 3339 timestamp") }
+}
+
+priv fn sent_at(text: str) -> i64 {
+    let made = try std.time.parse_rfc3339(text)
+    match made { .Ok(t) => t.ns / 1_000_000i64, .Err(_) => 0i64 }
+}
+
+priv fn asked_of(r: Request, hook: str) -> SendsAsked needs { Stay } fails { Wrong } {
+    let from = asked_time(r, "start")?
+    let to = asked_time(r, "end")?
+    if from is .Some(a) && to is .Some(b) && a > b { fail wrong("start must not be after end") }
+    let statuses: Vec<str> = []
+    for name in ["deliveryStatus", "deliveryStatus[]"] {
+        let said = r.param(name)
+        for one in std.text.split(said, ",") {
+            let status = std.text.trim(one).clone()
+            if status.is_empty() { continue }
+            if status != "success" && status != "failed" { fail wrong("deliveryStatus must be 'success' or 'failed'") }
+            statuses.push(status)
+        }
+    }
+    let kinds: Vec<str> = []
+    for name in ["eventType", "eventType[]"] {
+        let said = r.param(name)
+        for one in std.text.split(said, ",") { if !std.text.trim(one).is_empty() { kinds.push(std.text.trim(one).clone()) } }
+    }
+    let out: Vec<Delivery> = []
+    for d in deliveries_of(hook) {
+        let at = sent_at(d.timestamp)
+        if from is .Some(a) && at < a { continue }
+        if to is .Some(b) && at > b { continue }
+        if !statuses.is_empty() && !statuses.contains(d.status) { continue }
+        if !kinds.is_empty() && !kinds.contains(d.eventType) { continue }
+        out.push(d.clone())
+    }
+    SendsAsked { from: from ?? -1i64, to: to ?? -1i64, deliveries: out }
+}
+
+/// The page of events that were sent, each with its tries: newest first unless
+/// `orderAsc=true`.
+pub fn delivery_page(r: Request, hook: str) -> str needs { Stay } fails { Wrong } {
+    let limit_said = r.param("limit")
+    let limit = if limit_said.is_empty() { 25u64 } else { std.num.parse_u64(limit_said) ?? fail wrong("limit must be an integer") }
+    if limit < 1u64 || limit > 100u64 { fail wrong("limit must be between 1 and 100") }
+    let oldest_first = match r.param("orderAsc") { "true" => true, "" => false, "false" => false, _ => fail wrong("orderAsc must be a boolean") }
+    let asked = asked_of(r, hook)?
+    let events: Vec<str> = []
+    for d in asked.deliveries { if !events.contains(d.eventId) { events.push(d.eventId.clone()) } }
+    let cursor = r.param("cursor")
+    let past = cursor.is_empty()
+    let data: Vec<Sent> = []
+    let more = false
+    for i in 0..events.len() {
+        let event = events[if oldest_first { i } else { events.len() - 1u64 - i }].clone()
+        if !past { past = event == cursor; continue }
+        if data.len() == limit { more = true; break }
+        let attempts: Vec<Delivery> = []
+        for d in asked.deliveries { if d.eventId == event { attempts.push(d.clone()) } }
+        data.push(Sent { eventId: event.clone(), eventType: attempts[0].eventType.clone(), sandboxId: attempts[0].sandboxId.clone(), attempts })
+    }
+    if !past { fail wrong("Invalid cursor") }
+    let next: Option<str> = if more { .Some(data[data.len() - 1u64].eventId.clone()) } else { .None }
+    std.json.encode(SentPage { data, nextCursor: next })
+}
+
+priv fn spread_of(all: Vec<Delivery>) -> Spread {
+    let s = Spread {}
+    if all.is_empty() { return s }
+    let total = 0u64
+    let least = all[0].durationMs
+    let most = 0u64
+    for d in all { total += d.durationMs; least = std.num.min(least, d.durationMs); most = std.num.max(most, d.durationMs) }
+    s.minimum = least.to_f64()
+    s.average = total.to_f64() / all.len().to_f64()
+    s.maximum = most.to_f64()
+    s
+}
+
+priv fn failures_in(all: Vec<Delivery>) -> u64 {
+    let n = 0u64
+    for d in all { if d.status == "failed" { n += 1u64 } }
+    n
+}
+
+/// The counts and durations of the sends of the last day, or of `start` to
+/// `end`, in at most 100 stretches of a minute or more.
+pub fn delivery_stats(r: Request, hook: str) -> str needs { Stay } fails { Wrong } {
+    let asked = asked_of(r, hook)?
+    let to = if asked.to < 0i64 { std.sys.Clock.wall().ns / 1_000_000i64 } else { asked.to }
+    let from = if asked.from < 0i64 { to - 86_400_000i64 } else { asked.from }
+    let step = std.num.max((std.num.max((to - from) / 1000i64, 1i64) + 99i64) / 100i64, 60i64)
+    let within: Vec<Delivery> = []
+    let starts: Vec<i64> = []
+    for d in asked.deliveries {
+        let at = sent_at(d.timestamp)
+        if at < from || at > to { continue }
+        within.push(d.clone())
+        let bucket = at / 1000i64 - at / 1000i64 % step
+        if !starts.contains(bucket) { starts.push(bucket) }
+    }
+    starts.sort_by { a, b => std.Ord.cmp(a, b) }
+    let buckets: Vec<Bucket> = []
+    for start in starts {
+        let in_it: Vec<Delivery> = []
+        for d in within { let at = sent_at(d.timestamp) / 1000i64; if at - at % step == start { in_it.push(d.clone()) } }
+        buckets.push(Bucket { timestamp: rfc(start), total: in_it.len(), failed: failures_in(in_it), durationMs: spread_of(in_it) })
+    }
+    std.json.encode(SentStats { buckets, total: within.len(), failed: failures_in(within), durationMs: spread_of(within) })
+}

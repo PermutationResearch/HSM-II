@@ -1,0 +1,337 @@
+namespace agent
+
+// `tui.renderMermaid`: a fenced Mermaid block drawn in characters. Flowcharts
+// are laid out rank under rank and sequence diagrams as lifelines. What is not
+// understood, or does not fit, is shown as it was written.
+
+priv const UP: u64 = 1
+priv const DOWN: u64 = 2
+priv const LEFT: u64 = 4
+priv const RIGHT: u64 = 8
+/// What stands where lines meet, by the sum of the ways they leave.
+priv const JOINTS: [str; 16] = [" ", "│", "│", "│", "─", "┘", "┐", "┤", "─", "└", "┌", "├", "─", "┴", "┬", "┼"]
+
+priv struct Canvas {
+    wide: u64
+    ways: Vec<u64> = []
+    /// Text laid over the lines; "-" where the cell is the second of a wide one.
+    text: Vec<str> = []
+}
+
+priv fn blank(wide: u64, high: u64) -> Canvas {
+    let c = Canvas { wide }
+    for _ in 0..wide * high { c.ways.push(0); c.text.push("") }
+    c
+}
+
+priv fn Canvas.put(mut c: Canvas, x: u64, y: u64, text: str) {
+    let at = x
+    let k: u64 = 0
+    while k < text.len() {
+        let to = k + 1
+        while !std.text.is_char_boundary(text, to) { to += 1 }
+        let one = text[k..to].clone()
+        let wide = std.text.str_width(one)
+        if at + wide > c.wide || y * c.wide + at >= c.text.len() { return }
+        c.text[y * c.wide + at] = one
+        if wide == 2 { c.text[y * c.wide + at + 1] = "-" }
+        at += wide
+        k = to
+    }
+}
+
+priv fn Canvas.join(mut c: Canvas, x: u64, y: u64, way: u64) {
+    let at = y * c.wide + x
+    if x >= c.wide || at >= c.ways.len() { return }
+    let had = c.ways[at]
+    for bit in [UP, DOWN, LEFT, RIGHT] { if way / bit % 2 == 1 && had / bit % 2 == 0 { had += bit } }
+    c.ways[at] = had
+}
+
+priv fn Canvas.across(mut c: Canvas, y: u64, from: u64, to: u64) {
+    let (a, b) = (std.num.min(from, to), std.num.max(from, to))
+    for x in a..b { c.join(x, y, RIGHT); c.join(x + 1, y, LEFT) }
+}
+
+priv fn Canvas.down(mut c: Canvas, x: u64, from: u64, to: u64) {
+    for y in from..to { c.join(x, y, DOWN); c.join(x, y + 1, UP) }
+}
+
+priv fn Canvas.frame(mut c: Canvas, x: u64, y: u64, label: str) {
+    let wide = std.text.str_width(label) + 4
+    c.across(y, x, x + wide - 1)
+    c.across(y + 2, x, x + wide - 1)
+    c.down(x, y, y + 2)
+    c.down(x + wide - 1, y, y + 2)
+    c.put(x + 2, y + 1, label)
+}
+
+priv fn Canvas.rows(c: Canvas) -> Vec<str> {
+    let out: Vec<str> = []
+    let y: u64 = 0
+    while y * c.wide < c.text.len() {
+        let row: str = ""
+        for x in 0..c.wide {
+            let at = y * c.wide + x
+            if c.text[at] == "-" { continue }
+            row.push(if c.text[at].is_empty() { JOINTS[c.ways[at]].clone() } else { c.text[at].clone() })
+        }
+        out.push(std.text.trim_end(row).clone())
+        y += 1
+    }
+    out
+}
+
+/// The drawing of the block's lines, or nothing to show them as they are.
+pub fn mermaid_art(lines: [str], cols: u64) -> Vec<str> {
+    let said: Vec<str> = []
+    for line in lines {
+        for part in std.text.split(line, ";") {
+            let t = std.text.trim(part)
+            if !t.is_empty() && !t.starts_with("%%") { said.push(t.clone()) }
+        }
+    }
+    if said.is_empty() { return [] }
+    let kind = std.text.split(said[0], " ")[0].clone()
+    let rest = [ said[k].clone() for k in 1..said.len() ]
+    if kind == "graph" || kind == "flowchart" { return flow(rest, cols) }
+    if kind == "sequenceDiagram" { return sequence(rest, cols) }
+    []
+}
+
+priv struct Node { id: str, label: str, rank: u64 = 0, x: u64 = 0 }
+priv struct Edge { from: u64, to: u64, label: str }
+
+/// `A`, `A[text]`, `A(text)`, `A{text}` and their doubled forms; the index of
+/// the node, which is added if new.
+priv fn node_of(mut nodes: Vec<Node>, word: str) -> Option<u64> {
+    let t = std.text.trim(word)
+    let end: u64 = 0
+    while end < t.len() && !"[({>".contains(t[end..end + 1]) && t.byte(end) != 32 && t.byte(end) < 128 { end += 1 }
+    let id = t[0..end].clone()
+    if id.is_empty() { return .None }
+    let label: str = std.text.trim(t[end..t.len()]).clone()
+    while label.len() >= 2 && "[({>".contains(label[0..1]) { label = label[1..label.len() - 1].clone() }
+    label = std.text.replace(std.text.trim_matches(label, "\""), "<br/>", " ")
+    for k in 0..nodes.len() {
+        if nodes[k].id != id { continue }
+        if !label.is_empty() { nodes[k].label = label }
+        return .Some(k)
+    }
+    nodes.push(Node { id: id.clone(), label: if label.is_empty() { id } else { label } })
+    .Some(nodes.len() - 1)
+}
+
+/// Where `mark` first stands; the length of the text for nowhere.
+priv fn found_at(text: str, mark: str) -> u64 { std.text.find(text, mark) ?? text.len() }
+
+/// Where the next arrow of a statement starts and ends, and what it says.
+priv fn arrow_in(text: str) -> Option<(u64, u64, str)> {
+    let at: u64 = text.len()
+    for mark in ["-->", "---", "-.->", "==>", "-- ", "-. ", "== "] {
+        at = std.num.min(at, found_at(text, mark))
+    }
+    if at == text.len() { return .None }
+    let rest = text[at..text.len()].clone()
+    let label: str = ""
+    let end: u64 = at
+    if rest.starts_with("-- ") || rest.starts_with("-. ") || rest.starts_with("== ") {
+        // The words stand inside the arrow: `-- yes -->`.
+        let close: u64 = rest.len()
+        for mark in ["-->", "---", ".->", "==>"] {
+            let k = found_at(rest, mark)
+            if k < close { close = k; end = at + k + mark.len() }
+        }
+        if close == rest.len() { return .None }
+        label = std.text.trim(rest[3..close]).clone()
+    } else {
+        while end < text.len() && "-.=>".contains(text[end..end + 1]) { end += 1 }
+    }
+    let after = std.text.trim_start(text[end..text.len()])
+    if after.starts_with("|") {
+        let stop = found_at(after[1..after.len()].clone(), "|")
+        if stop + 1 >= after.len() { return .None }
+        label = after[1..stop + 1].clone()
+        end = text.len() - after.len() + stop + 2
+    }
+    .Some((at, end, label))
+}
+
+priv fn flow(said: [str], cols: u64) -> Vec<str> {
+    let nodes: Vec<Node> = []
+    let edges: Vec<Edge> = []
+    for line in said {
+        let word = std.text.split(line, " ")[0].clone()
+        if one_of(["subgraph", "end", "classDef", "class", "style", "linkStyle", "click", "direction"], word) { continue }
+        let rest = line.clone()
+        let from: Option<u64> = .None
+        let label: str = ""
+        while true {
+            let next = arrow_in(rest)
+            let here: str = match next { .Some(a) => rest[0..a.0].clone(), .None => rest.clone() }
+            let at = node_of(mut nodes, here) ?? return []
+            if from is .Some(f) { edges.push(Edge { from: f, to: at, label: label.clone() }) }
+            let a = next ?? break
+            from = .Some(at)
+            label = a.2.clone()
+            rest = rest[a.1..rest.len()].clone()
+        }
+    }
+    if nodes.is_empty() || nodes.len() > 40 { return [] }
+    // Each node below those that lead to it; an arrow back up does not count.
+    for _ in 0..nodes.len() {
+        for e in edges { if e.to > e.from && nodes[e.to].rank <= nodes[e.from].rank { nodes[e.to].rank = nodes[e.from].rank + 1 } }
+    }
+    let ranks: u64 = 0
+    for n in nodes { ranks = std.num.max(ranks, n.rank + 1) }
+    let widths: Vec<u64> = []
+    let wide: u64 = 0
+    for r in 0..ranks {
+        let w: u64 = 0
+        for n in nodes { if n.rank == r { w += std.text.str_width(n.label) + 7 } }
+        widths.push(w)
+        wide = std.num.max(wide, w)
+    }
+    if wide > cols { return [] }
+    for r in 0..ranks {
+        let x = (wide - widths[r]) / 2
+        for k in 0..nodes.len() {
+            if nodes[k].rank != r { continue }
+            nodes[k].x = x
+            x += std.text.str_width(nodes[k].label) + 7
+        }
+    }
+    // Between two ranks, a row for each node that leads on, then the arrows.
+    let tops: Vec<u64> = []
+    let high: u64 = 0
+    for r in 0..ranks {
+        tops.push(high)
+        let buses: u64 = 0
+        for k in 0..nodes.len() { if nodes[k].rank == r && leads(edges, nodes, k) { buses += 1 } }
+        high += 3 + if r + 1 < ranks { buses + 2 } else { 0 }
+    }
+    let c = blank(std.num.min(wide + 24, cols), high)
+    for n in nodes { c.frame(n.x, tops[n.rank], n.label) }
+    for r in 0..ranks {
+        let bus = tops[r] + 3
+        for k in 0..nodes.len() {
+            if nodes[k].rank != r || !leads(edges, nodes, k) { continue }
+            let start = nodes[k].x + (std.text.str_width(nodes[k].label) + 4) / 2
+            c.down(start, tops[r] + 2, bus)
+            for e in edges {
+                if e.from != k || nodes[e.to].rank != r + 1 { continue }
+                let end = nodes[e.to].x + (std.text.str_width(nodes[e.to].label) + 4) / 2
+                c.across(bus, start, end)
+                c.down(end, bus, tops[r + 1] - 1)
+                c.put(end, tops[r + 1] - 1, "▼")
+                if !e.label.is_empty() { c.put(end + 2, tops[r + 1] - 1, e.label) }
+            }
+            bus += 1
+        }
+    }
+    let out = c.rows()
+    // Arrows that skip a rank or go back are told in words.
+    for e in edges {
+        if nodes[e.to].rank == nodes[e.from].rank + 1 { continue }
+        let with: str = if e.label.is_empty() { "" } else { " (${e.label})" }
+        out.push("${nodes[e.from].label} ──▶ ${nodes[e.to].label}$with")
+    }
+    out
+}
+
+priv fn leads(edges: [Edge], nodes: [Node], k: u64) -> bool {
+    for e in edges { if e.from == k && nodes[e.to].rank == nodes[k].rank + 1 { return true } }
+    false
+}
+
+priv struct SeqSent { from: u64, to: u64, text: str, dashed: bool = false, note: bool = false }
+
+priv fn actor(mut ids: Vec<str>, mut names: Vec<str>, word: str) -> u64 {
+    let id = std.text.trim_matches(std.text.trim_matches(std.text.trim(word), "+"), "-").clone()
+    for k in 0..ids.len() { if ids[k] == id { return k } }
+    ids.push(id.clone())
+    names.push(id)
+    ids.len() - 1
+}
+
+priv fn sequence(said: [str], cols: u64) -> Vec<str> {
+    let ids: Vec<str> = []
+    let names: Vec<str> = []
+    let sent: Vec<SeqSent> = []
+    for line in said {
+        let word = std.text.split(line, " ")[0].clone()
+        if word == "participant" || word == "actor" {
+            let parts = std.text.split(std.text.trim(line[word.len()..line.len()]), " as ")
+            let k = actor(mut ids, mut names, parts[0])
+            if parts.len() > 1 { names[k] = std.text.trim(parts[1]).clone() }
+            continue
+        }
+        if one_of(["autonumber", "activate", "deactivate", "title", "box", "rect"], word) { continue }
+        if word == "end" { sent.push(SeqSent { from: 0, to: 0, text: "end", note: true }); continue }
+        if one_of(["loop", "alt", "else", "opt", "par", "and", "critical", "break"], word) { sent.push(SeqSent { from: 0, to: 0, text: line.clone(), note: true }); continue }
+        if word == "Note" || word == "note" {
+            let parts = std.text.split(line, ":")
+            if parts.len() < 2 { return [] }
+            sent.push(SeqSent { from: 0, to: 0, text: "${std.text.trim(parts[0])}: ${std.text.trim(parts[1])}", note: true })
+            continue
+        }
+        let colon = found_at(line, ":")
+        if colon == line.len() { return [] }
+        let head = line[0..colon].clone()
+        let found: Option<(u64, str)> = .None
+        for mark in ["-->>", "->>", "--x", "-x", "-->", "->", "--)", "-)"] {
+            let k = found_at(head, mark)
+            if k < head.len() { found = .Some((k, mark.clone())); break }
+        }
+        let (at, mark) = found ?? return []
+        let a = actor(mut ids, mut names, head[0..at].clone())
+        let b = actor(mut ids, mut names, head[at + mark.len()..head.len()].clone())
+        sent.push(SeqSent { from: a, to: b, text: std.text.trim(line[colon + 1..line.len()]).clone(), dashed: mark.starts_with("--") })
+    }
+    if names.is_empty() || names.len() > 8 { return [] }
+    // Where each lifeline stands: far enough apart for the names and the words.
+    let gaps: Vec<u64> = []
+    for k in 1..names.len() { gaps.push((std.text.str_width(names[k - 1]) + std.text.str_width(names[k])) / 2 + 6) }
+    for s in sent {
+        if s.note || s.from == s.to { continue }
+        let (a, b) = (std.num.min(s.from, s.to), std.num.max(s.from, s.to))
+        let each = (std.text.str_width(s.text) + 4) / (b - a) + 1
+        for k in a..b { gaps[k] = std.num.max(gaps[k], each) }
+    }
+    let at: Vec<u64> = [std.text.str_width(names[0]) / 2 + 2]
+    for g in gaps { at.push(at[at.len() - 1] + g) }
+    let wide = at[at.len() - 1] + std.text.str_width(names[names.len() - 1]) / 2 + 4
+    for s in sent { if s.note { wide = std.num.max(wide, std.text.str_width(s.text) + 4) } else if s.from == s.to { wide = std.num.max(wide, at[s.from] + std.text.str_width(s.text) + 6) } }
+    if wide > cols { return [] }
+    let high: u64 = 3
+    for s in sent { high += if s.note { 1 } else if s.from == s.to { 3 } else { 2 } }
+    let c = blank(wide, high + 1)
+    for k in 0..names.len() {
+        c.frame(at[k] - std.text.str_width(names[k]) / 2 - 2, 0, names[k])
+        c.down(at[k], 2, high)
+    }
+    let y: u64 = 3
+    for s in sent {
+        if s.note {
+            c.put(1, y, " ${s.text} ")
+            y += 1
+        } else if s.from == s.to {
+            let x = at[s.from]
+            c.across(y, x, x + 3)
+            c.down(x + 3, y, y + 1)
+            c.across(y + 1, x + 1, x + 3)
+            c.put(x + 1, y + 1, "◀")
+            c.put(x + 5, y, s.text)
+            y += 3
+        } else {
+            let (a, b) = (at[s.from], at[s.to])
+            let (low, up) = (std.num.min(a, b), std.num.max(a, b))
+            c.put(low + 2, y, s.text)
+            c.across(y + 1, a, b)
+            if s.dashed { for x in low + 1..up { if (x - low) % 2 == 0 { c.put(x, y + 1, " ") } } }
+            c.put(if b > a { b - 1 } else { b + 1 }, y + 1, if b > a { "▶" } else { "◀" })
+            y += 2
+        }
+    }
+    c.rows()
+}

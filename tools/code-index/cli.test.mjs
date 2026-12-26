@@ -179,3 +179,18 @@ test("commands print what scripts rely on", (t) => {
   assert.equal(f.run("remove").stdout, `forgot ${f.root}\n`);
   assert.equal(f.run("status").stdout, `not indexed: ${f.root}\n`);
 });
+
+test("Company OS search scopes results and sees edits without an explicit sync", (t) => {
+  const f = fixture(t, { "src/a.rs": "fn before() {}\n", "other/b.rs": "fn after() {}\n" });
+  assert.equal(f.run("sync").status, 0);
+  f.write("src/a.rs", "fn after() {}\n");
+  // Match run_code_index in src/company_os/colgrep_bridge.rs, including the option terminator.
+  const result = f.run("search", "--json", "--limit", "5", "--path", "src", "--", "after");
+  assert.equal(result.status, 0, result.stderr);
+  const { hits } = JSON.parse(result.stdout);
+  assert.deepEqual(
+    hits.map(({ path, start_line, end_line }) => [path, start_line, end_line]),
+    [["src/a.rs", 1, 1]],
+  );
+  assert.match(hits[0].text, /fn after/);
+});

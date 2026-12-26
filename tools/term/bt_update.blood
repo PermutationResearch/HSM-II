@@ -1,0 +1,142 @@
+/// Updating from the owner's own Git checkout: off until a folder is named.
+/// What is new is the commits their remote has; applying builds and installs
+/// them, and `back` builds what was there before.
+namespace bterm
+
+@derive(std.Json)
+priv struct BtUpdate { from: str = "", before: str = "" }
+
+priv fn bt_update_file() -> str needs { std.sys.Env } { std.path.join(bt_state_dir(), "update.json") }
+
+priv fn bt_update_read() -> BtUpdate needs { std.sys.Env, std.sys.Fs } {
+    let text = std.sys.Fs.read_text(bt_update_file()) ?? return BtUpdate {}
+    let got = try std.json.decode<BtUpdate>(text)
+    match got { .Ok(u) => u, .Err(_) => BtUpdate {} }
+}
+
+priv fn bt_update_keep(u: BtUpdate) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let kept = try { std.sys.Fs.make_dir_all(bt_state_dir())?; std.sys.Fs.write(bt_update_file(), std.bytes.of_str(std.json.encode(u)))? }
+    kept is .Ok(_)
+}
+
+/// Runs a build where it can be watched.
+priv fn bt_update_run(folder: str, words: [str]) -> bool needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command(words[0u64])
+    for i in 1u64..words.len() { std.sys.arg(mut cmd, words[i]) }
+    std.sys.in_dir(mut cmd, folder)
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    cmd.timeout_ns = 1_800_000_000_000
+    let done = try std.sys.Process.run_status(cmd)
+    let .Ok(out) = done else { return false }
+    out.status is .Code { code } && code == 0u8
+}
+
+/// Builds and installs the terminal of the checkout at `folder`, and our agent
+/// where the checkout has it.
+priv fn bt_update_install(folder: str) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if !bt_update_run(folder, ["bash", "tools/term/build.sh", "--install"]) { return false }
+    let agent: str = std.path.join(folder, "tools/agent")
+    if !(std.sys.Fs.exists(std.path.join(agent, "package.blood")) ?? false) { return true }
+    let bin: str = std.path.join(std.sys.Env.var("HOME") ?? "", ".local/bin")
+    bt_update_run(agent, ["blood", "build", "-o", "agent"]) && bt_update_run(agent, ["mkdir", "-p", bin.clone()]) && bt_update_run(agent, ["cp", "agent", std.path.join(bin, "code-agent")])
+}
+
+/// Asks at the terminal; anything but the word is a no.
+priv fn bt_typed_yes(said: str) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("$said Type yes:")
+    let into: std.bytes.Bytes = std.bytes.Bytes.new()
+    let read = try std.sys.Stdio.read_in(mut into)
+    read is .Ok(_) && std.text.trim(std.text.from_utf8_lossy(into.view_of())) == "yes"
+}
+
+/// An update runs what was fetched as the person, so it takes their yes.
+priv fn bt_update_yes(said: str) -> bool needs { std.sys.Stdio } {
+    if !std.sys.Stdio.is_tty(0i32) {
+        std.sys.Stdio.eprintln("bterm: an update runs as you, so it takes a person at a terminal")
+        return false
+    }
+    bt_typed_yes(said)
+}
+
+/// Writes to `$0` the commit the remote has that the checkout `$1` lacks, asking
+/// only for its name: nothing is downloaded.
+priv const BT_UPDATE_ASK: str = r##"up=$(git -C "$1" rev-parse --abbrev-ref '@{u}') || exit 0
+there=$(GIT_TERMINAL_PROMPT=0 git -C "$1" ls-remote "${up%%/*}" "refs/heads/${up#*/}" | cut -f1)
+[ -n "$there" ] || exit 0
+if git -C "$1" merge-base --is-ancestor "$there" HEAD 2>/dev/null; then there=; fi
+printf '%s' "$there" >"$0"
+"##
+
+/// With `update_check`, asks the remote every hour and says when it has more.
+priv fn bt_update_watch(mut app: BtApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if !app.cfg.update_check || app.wins.is_empty() { return }
+    let file: str = std.path.join(app.extra.dir, "update.there")
+    let now: u64 = std.sys.Clock.now()
+    if now >= app.extra.update_ns {
+        let u: BtUpdate = bt_update_read()
+        if u.from.is_empty() { return }
+        let every: u64 = bt_number(std.sys.Env.var("HSM_UPDATE_SECONDS") ?? "") ?? 3600u64
+        app.extra.update_ns = now.saturating_add(every * 1_000_000_000u64)
+        bt_in_background(BT_UPDATE_ASK, [file.clone(), u.from.clone()])
+    }
+    let there: str = std.sys.Fs.read_text(file) ?? ""
+    if there.is_empty() || there == app.extra.update_told { return }
+    app.extra.update_told = there
+    let .Some(pane) = ly_active_pane(app.wins[0u64].model.ws) else { return }
+    bt_add_notice(mut app, 0u64, pane, "update", "There is a newer version: `bterm ctl update` lists it", std.sys.Clock.now())
+}
+
+/// `bterm ctl update [from FOLDER|off] | [apply|back]`.
+priv fn bt_ctl_update(words: [str]) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let what: str = if words.len() > 1u64 { words[1u64].clone() } else { "" }
+    let u: BtUpdate = bt_update_read()
+    if what == "from" {
+        let folder: str = if words.len() > 2u64 { words[2u64].clone() } else { "" }
+        if folder == "off" { let _ = bt_update_keep(BtUpdate {}); return 0u8 }
+        if bt_over_local(["git", "-C", folder.clone(), "rev-parse", "--verify", "@{u}"]) is .Err(_) {
+            std.sys.Stdio.eprintln("bterm: update from FOLDER, a Git checkout whose branch follows a remote one, or `off`")
+            return 1u8
+        }
+        let full: str = if folder.starts_with("/") { folder.clone() } else { std.path.join(std.sys.Env.var("PWD") ?? ".", folder) }
+        return if bt_update_keep(BtUpdate { from: full }) { 0u8 } else { 1u8 }
+    }
+    if u.from.is_empty() {
+        std.sys.Stdio.eprintln("bterm: updates are off; name your checkout with `bterm ctl update from FOLDER`")
+        return 1u8
+    }
+    let git: Vec<str> = ["git", "-C", u.from.clone()]
+    if what == "back" {
+        if u.before.is_empty() { std.sys.Stdio.eprintln("bterm: there was no update to go back from"); return 1u8 }
+        if !bt_update_yes("This builds and installs ${u.before} again.") { return 1u8 }
+        let aside: str = std.path.join(bt_state_dir(), "before")
+        // The checkout stays as it is: the old commit is unpacked beside it.
+        let script: str = "rm -rf \"$$2\" && mkdir -p \"$$2\" && git -C \"$$1\" archive \"$$3\" | tar -x -C \"$$2\""
+        if bt_over_local(["sh", "-c", script, "sh", u.from.clone(), aside.clone(), u.before.clone()]) is .Err(why) {
+            std.sys.Stdio.eprintln("bterm: $why")
+            return 1u8
+        }
+        return if bt_update_install(aside) { 0u8 } else { 1u8 }
+    }
+    git.push("fetch")
+    git.push("--quiet")
+    if bt_over_local(git.view_of()) is .Err(why) { std.sys.Stdio.eprintln("bterm: $why"); return 1u8 }
+    let new: str = match bt_over_local(["git", "-C", u.from.clone(), "log", "--format=%h %s", "HEAD..@{u}"]) {
+        .Ok(text) => text,
+        .Err(why) => { std.sys.Stdio.eprintln("bterm: $why"); return 1u8 },
+    }
+    if new.is_empty() { let _ = try std.sys.Stdio.write_out("Up to date.\n"); return 0u8 }
+    let _ = try std.sys.Stdio.write_out(new)
+    if what != "apply" { return 0u8 }
+    if !bt_update_yes("This builds and installs the commits above.") { return 1u8 }
+    let was: str = match bt_over_local(["git", "-C", u.from.clone(), "rev-parse", "HEAD"]) {
+        .Ok(text) => std.text.trim(text).clone(),
+        .Err(why) => { std.sys.Stdio.eprintln("bterm: $why"); return 1u8 },
+    }
+    if bt_over_local(["git", "-C", u.from.clone(), "merge", "--ff-only", "--quiet", "@{u}"]) is .Err(why) {
+        std.sys.Stdio.eprintln("bterm: $why")
+        return 1u8
+    }
+    let _ = bt_update_keep(BtUpdate { from: u.from.clone(), before: was })
+    if bt_update_install(u.from) { 0u8 } else { 1u8 }
+}

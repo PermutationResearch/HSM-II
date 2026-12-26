@@ -1,0 +1,96 @@
+namespace agent
+
+// `edit.streamingAbort`: while the arguments of an edit are still arriving, what
+// is already whole of them is checked, and a change that cannot be made is
+// stopped there.
+
+/// The text of a string field of JSON that is still being written, and whether
+/// it has all arrived.
+priv fn preview_field(args: str, key: str) -> Option<(str, bool)> {
+    let mark = "\"$key\""
+    let at = place(args, mark, 0) ?? return .None
+    let k = at + mark.len()
+    while k < args.len() && (args.byte(k) == 32 || args.byte(k) == 58) { k += 1 }
+    if k >= args.len() || args.byte(k) != 34 { return .None }
+    let from = k + 1
+    let end = from
+    let whole = false
+    // Where the last character that is all there ends.
+    let sound = from
+    while end < args.len() {
+        let b = args.byte(end)
+        if b == 34 { whole = true; break }
+        if b == 92 {
+            let size: u64 = if end + 1 < args.len() && args.byte(end + 1) == 117 { 6 } else { 2 }
+            if end + size > args.len() { break }
+            end += size
+        } else { end += 1 }
+        sound = end
+    }
+    let got = try std.json.Value.parse("\"${args[from..sound]}\"")
+    match got { .Ok(v) => .Some((v.as_str() ?? "", whole)), .Err(_) => .None }
+}
+
+/// What is wrong with a line `PUT 3-5:`, `CUT 2` or `PUT <4:` for a file of
+/// `lines` lines.
+priv fn preview_range(op: str, lines: u64) -> Option<str> {
+    let words = [w.clone() for w in std.text.split(op, " ") if !w.is_empty()]
+    if words.len() < 2 || words[0] != "PUT" && words[0] != "CUT" { return .None }
+    let word: str = if words[1].ends_with(":") { words[1][0..words[1].len() - 1].clone() } else { words[1].clone() }
+    while !word.is_empty() && (word.starts_with("<") || word.starts_with(">")) { word = word[1..word.len()].clone() }
+    if word.ends_with("*") { word = word[0..word.len() - 1].clone() }
+    for part in std.text.split(std.text.replace(std.text.replace(word, ".=", "-"), "..", "-"), "-") {
+        let got: Option<u64> = try std.num.parse_u64(part)
+        if got is .Some(n) && n > lines { return .Some("$op: the file has $lines lines") }
+    }
+    .None
+}
+
+priv fn Shop.preview_sections(s: Shop, input: str) -> Option<str> needs { Machine } {
+    // Only whole lines.
+    let last: Option<u64> = try std.text.rfind(input, "\n")
+    let end: u64 = match last { .Some(n) => n, .None => return .None }
+    let lines: u64 = 0
+    let path: str = ""
+    for line in std.text.split(input[0..end].clone(), "\n") {
+        let t: str = std.text.trim(line)
+        if line.starts_with("[") && t.ends_with("]") {
+            let inner: str = t[1..t.len() - 1].clone()
+            let cut = place(inner, "#", 0) ?? continue
+            path = inner[0..cut].clone()
+            let tag: str = std.text.upper(inner[cut + 1..inner.len()])
+            let before = match (try s.editable(path)) { .Ok(x) => x.clone(), .Err(e) => return .Some(e.why.clone()) }
+            if tag != file_tag(before) { return .Some("$path is not what it was when the tag $tag was given; it is now [$path#${file_tag(before)}]") }
+            lines = std.text.lines(before).len()
+        } else if !path.is_empty() && preview_range(t, lines) is .Some(why) { return .Some(why) }
+        if t.starts_with("*** Update File: ") || t.starts_with("*** Delete File: ") {
+            let name: str = t[17..t.len()].clone()
+            let there = try s.editable(name)
+            if there is .Err(e) { return .Some(e.why.clone()) }
+        }
+    }
+    .None
+}
+
+/// Why the call being written cannot succeed, if that is already sure.
+pub fn Shop.stops_edit(s: Shop, name: str, args: str) -> Option<str> needs { Machine } {
+    if name != "edit" && name != "apply_patch" { return .None }
+    if preview_field(args, "input") is .Some(x) { return s.preview_sections(x.0) }
+    if preview_field(args, "patch") is .Some(x) { return s.preview_sections(x.0) }
+    let path = preview_field(args, "path") ?? return .None
+    if !path.1 { return .None }
+    let old = match preview_field(args, "old_string") { .Some(x) => x, .None => preview_field(args, "old") ?? return .None }
+    if !old.1 || old.0.is_empty() { return .None }
+    let before = match (try s.editable(path.0)) { .Ok(x) => x.clone(), .Err(e) => return .Some(e.why.clone()) }
+    let found = try s.replaced(before, old.0, "", true, path.0)
+    match found { .Ok(_) => .None, .Err(e) => .Some(e.why.clone()) }
+}
+
+/// Arguments that are whole again, with what had arrived of the call.
+pub fn stopped_args(args: str) -> str {
+    let out: Vec<str> = []
+    for key in ["path", "old", "old_string", "input", "patch"] {
+        if preview_field(args, key) is .Some(x) { out.push("\"$key\":${std.json.encode(x.0)}") }
+    }
+    "{${std.text.join(out, ",")}}"
+}

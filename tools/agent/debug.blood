@@ -1,0 +1,739 @@
+namespace agent
+
+pub const DEBUG_TOOL: str = r#",{"name":"debug","description":"Run a program under a debugger, to see values where a guess from reading is not enough. `start` runs `program` (Python, Go, JavaScript, TypeScript, C#, Kotlin, Ruby, PHP, a shell script, Dart, Elixir, or a compiled program built with debug information) until it stops at one of `stops` or ends; `attach` goes to one that runs already, by `pid` or `port`, after the person said yes. Then `next`, `step` (into), `out`, `go` (on), `pause`; `vars` and `stack` show where it is, `value` works out `text` there, `stops` puts new ones in the place of all others, `threads` lists the threads, `modules` and `sources` what is loaded, `code` disassembles, `memory` reads `count` bytes at `address`, or writes `data` there, `printed` shows all it printed, `status` what is being debugged, `request` sends the debugger the request `text` with `arguments`, `end` ends it.","inputSchema":{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["start","attach","next","step","out","go","pause","vars","stack","value","stops","threads","modules","sources","code","memory","printed","status","request","end"]},"program":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"},"adapter":{"type":"string","description":"The debugger to use, if not the usual one: gdb, lldb-dap, codelldb, debugpy, dlv, js-debug-adapter, netcoredbg, kotlin-debug-adapter, rdbg, php-debug-adapter, bash-debug-adapter, dart-debug-adapter, flutter-debug-adapter, elixir-ls-debugger, or one of the settings"},"pid":{"type":"integer"},"port":{"type":"integer"},"host":{"type":"string"},"stops":{"type":"array","items":{"type":"object","description":"One of: `path` and `line`; `function`; `address`, of an instruction; `data`, a variable, once the program has stopped","properties":{"path":{"type":"string"},"line":{"type":"integer"},"function":{"type":"string"},"address":{"type":"string"},"data":{"type":"string"},"access":{"type":"string","enum":["read","write","readWrite"]},"when":{"type":"string","description":"Only if this is true"},"hits":{"type":"string","description":"Only after so many times"}}}},"text":{"type":"string"},"arguments":{"type":"object","description":"For `request`; with `start` and `attach`, more settings of the debugger"},"frame":{"type":"integer","description":"0 is the innermost"},"thread":{"type":"integer","description":"From `threads`; the one that stopped if left out"},"address":{"type":"string"},"offset":{"type":"integer"},"count":{"type":"integer"},"data":{"type":"string","description":"In hex"},"seconds":{"type":"integer","description":"How long to wait for a stop; default 60"}}}}"#
+
+/// Where to stop: at a line, a function, an instruction, or when data changes.
+@derive(std.Json)
+pub struct Stop { path: str = "", line: u64 = 0, function: str = "", address: str = "", data: str = "", id: str = "", access: str = "", when: str = "", hits: str = "" }
+@derive(std.Json)
+priv struct DebugCall { action: str, program: str = "", args: Vec<str> = [], cwd: str = "", adapter: str = "", pid: u64 = 0, port: u64 = 0, host: str = "", stops: Vec<Stop> = [], text: str = "", arguments: std.json.Value = .Null, frame: u64 = 0, thread: i64 = -1, address: str = "", offset: i64 = 0, count: u64 = 0, data: str = "", seconds: i64 = 60, context: str = "", variable_ref: u64 = 0 }
+
+/// What is being debugged. A debugger may ask for more connections to itself,
+/// one for each program that the first one starts.
+pub struct Bug {
+    priv id: str = ""
+    priv program: str = ""
+    priv can: std.json.Value = .Null
+    priv stops: Vec<Stop> = []
+    priv printed: str = ""
+    priv attached: bool = false
+    /// When a call last used it, and whether it was ended for not being used.
+    priv used: i64 = 0
+    priv stale: bool = false
+    /// Its folder, for asking its launcher for more.
+    priv dir: str = ""
+    priv more: u64 = 0
+    /// How much of what went to a file was shown.
+    priv seen: u64 = 0
+    /// The peer that has the program.
+    priv at: str = "the debugger"
+}
+
+// Starts the first debugger there is of those wanted, and stays between it and
+// us. One that listens on a port is reached inside the sandbox, where the port
+// is, and so are its further connections: they come in through named pipes.
+priv const DEBUGGERS: str = r#"d=$1 want=$2 program=$3; shift 3
+has() { command -v "$1" >/dev/null 2>&1; }
+port=0; for k in 1 2 3 4 5 6 7 8 9; do p=$((20000 + RANDOM % 40000)); (exec 3<>/dev/tcp/127.0.0.1/$p) 2>/dev/null || { port=$p; break; }; done
+mkdir -p "$d" && mkfifo "$d/ask" || exit 3
+export GOCACHE="${TMPDIR:-/tmp}/go-cache"
+asks() { while [ -p "$d/ask" ]; do while read -r what n; do case $what in
+  link) (exec 3<>/dev/tcp/127.0.0.1/$port && { cat <&3 >"$d/out.$n" & exec cat <"$d/in.$n" >&3; }) & ;;
+  run) (. "$d/run.$n") >>"$d/said" 2>&1 & ;;
+esac; done <"$d/ask"; done; }
+stdio() { echo "$id" >"$d/which"; asks </dev/null >/dev/null 2>&1 & exec "$@"; }
+tcp() {
+  echo "$id" >"$d/which"; "$@" </dev/null >>"$d/said" 2>&1 & a=$!
+  until { exec 3<>/dev/tcp/127.0.0.1/$port; } 2>/dev/null; do kill -0 $a 2>/dev/null || { cat "$d/said" >&2; exit 3; }; sleep 0.05; done
+  asks </dev/null >/dev/null 2>&1 &
+  exec 4<&0; cat <&4 >&3 & cat <&3; exit 0
+}
+# One that waits at a port speaks for itself: only the words go to and fro,
+# after those we have heard already.
+there() { echo "$id" >"$d/which"; asks </dev/null >/dev/null 2>&1 & exec 4<&0; cat <&4 >&3 & printf %s "$1"; cat <&3; exit 0; }
+# Who waits at a port? debugpy speaks first. It may not take a second
+# connection after one that was dropped, so the one that heard it is kept.
+# A JavaScript program answers when it is asked for its version.
+at_port() {
+  exec 3<>"/dev/tcp/$1/$2" || exit 3
+  id=debugpy; IFS= read -r -t 3 -n 1 -u 3 x && there "$x"
+  printf 'GET /json/version HTTP/1.1\r\nHost: %s:%s\r\nConnection: close\r\n\r\n' "$1" "$2" >&3
+  js=; while IFS= read -r -t 2 -u 3 x; do case $x in *Protocol-Version*) js=1; break ;; esac; done
+  exec 3>&-
+  [ "$js" ] && { id=js-debug-adapter; has $id && tcp $id $port 127.0.0.1; w="$w, $id (from github.com/microsoft/vscode-js-debug)"; return; }
+  exec 3<>"/dev/tcp/$1/$2" && there; exit 3
+}
+native() { # Without this a password window would open, and nobody may be there.
+  [ -x /usr/sbin/DevToolsSecurity ] && /usr/sbin/DevToolsSecurity -status 2>&1 | grep -q disabled && { echo "this Mac does not let programs be debugged. Its owner can allow that with: sudo DevToolsSecurity -enable" >&2; exit 3; }; }
+w=
+for id in $want; do case $id in
+  own-stdio|own-tcp) id=${id#own-}; how=$id; id=$program; for x; do shift; set -- "$@" "${x//\$\{port\}/$port}"; done; has "$1" && $how "$@"; w="$w, $1" ;;
+  at-port) at_port "$1" "$2" ;;
+  debugpy-there) id=debugpy; exec 3<>"/dev/tcp/$1/$2" && there; exit 3 ;;
+  debugpy) for p in .venv/bin/python python3; do has $p && $p -c 'import debugpy' 2>/dev/null && stdio $p -m debugpy.adapter; done; w="$w, debugpy (pip install debugpy)" ;;
+  lldb-dap) native; for p in lldb-dap lldb-vscode lldb-dap-{22,21,20,19,18} lldb-vscode-{17,16,15,14}; do has $p && stdio $p; done; p=$(xcrun -f lldb-dap 2>/dev/null) && stdio "$p"; w="$w, lldb-dap" ;;
+  gdb) native; has gdb && v=$(gdb --version | sed -n '1s/.* \([0-9]*\)\..*/\1/p') && [ "${v:-0}" -ge 14 ] && stdio gdb --quiet --interpreter=dap; w="$w, gdb 14 or later" ;;
+  codelldb) native; has codelldb && tcp codelldb --port $port; w="$w, codelldb" ;;
+  dlv) has dlv && tcp dlv dap --listen=127.0.0.1:$port; w="$w, dlv (go install github.com/go-delve/delve/cmd/dlv@latest)" ;;
+  js-debug-adapter) has js-debug-adapter && tcp js-debug-adapter $port 127.0.0.1; w="$w, js-debug-adapter (from github.com/microsoft/vscode-js-debug)" ;;
+  netcoredbg) has netcoredbg && stdio netcoredbg --interpreter=vscode; w="$w, netcoredbg" ;;
+  rdbg) has rdbg && tcp rdbg --open --host 127.0.0.1 --port $port -c -- ruby "$program" "$@"; w="$w, rdbg (gem install debug)" ;;
+  dart-debug-adapter) has dart && stdio dart debug_adapter; w="$w, dart" ;;
+  flutter-debug-adapter) has flutter && stdio flutter debug_adapter; w="$w, flutter" ;;
+  *) has $id && stdio $id; w="$w, $id" ;;
+esac; done
+echo "no debugger for this is installed: ${w#, }" >&2; exit 3"#
+
+priv fn has_file(folder: str, name: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(std.path.join(folder, name)) ?? false }
+
+/// Which debuggers know a kind of program, best first.
+priv fn debuggers_for(path: str, root: str) -> str needs { std.sys.Fs } {
+    let full = if path.starts_with("/") { path.clone() } else { std.path.join(root, path) }
+    if has_file(full, "go.mod") { return "dlv" }
+    let flutter = file_text(std.path.join(root, "pubspec.yaml")) is .Some(y) && y.contains("flutter:")
+    if has_file(full, "pubspec.yaml") { return if flutter { "flutter-debug-adapter" } else { "dart-debug-adapter" } }
+    if has_file(full, "mix.exs") { return "elixir-ls-debugger" }
+    let name = std.path.file_name(path) ?? path
+    match std.text.lower(name[(std.text.rfind(name, ".") ?? name.len())..name.len()]) {
+        ".py" => "debugpy",
+        ".go" => "dlv",
+        ".js" | ".mjs" | ".cjs" | ".ts" | ".mts" | ".cts" | ".jsx" | ".tsx" => "js-debug-adapter",
+        ".cs" | ".dll" | ".csproj" => "netcoredbg",
+        ".kt" | ".kts" | ".java" => "kotlin-debug-adapter",
+        ".rb" => "rdbg",
+        ".php" => "php-debug-adapter",
+        ".sh" | ".bash" => "bash-debug-adapter",
+        ".dart" => if flutter { "flutter-debug-adapter dart-debug-adapter" } else { "dart-debug-adapter" },
+        ".ex" | ".exs" => "elixir-ls-debugger",
+        _ => if std.os.linux() { "gdb lldb-dap codelldb" } else { "lldb-dap codelldb gdb" },
+    }
+}
+
+/// A debugger of the settings, a pack or a `dap.json` or `dap.yaml`: by its
+/// name, or for a file or a folder.
+priv fn Shop.own_debugger(s: Shop, name: str, path: str) -> Option<(str, std.json.Value)> needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    let full = if path.starts_with("/") { path.clone() } else { std.path.join(s.root, path) }
+    let folder = !path.is_empty() && (try std.sys.Fs.stat(full)) is .Ok(f) && f.kind is .Dir
+    for set in s.tool_servers("debug")? {
+            let (n, one) = (set.0.clone(), set.1.clone())
+            if (dig(one, ["disabled"]).as_bool() ?? false) || text_at(one, "command").is_empty() { continue }
+            if !name.is_empty() { if n == name { return .Some((n.clone(), one)) }; continue }
+            if folder {
+                if dig(one, ["acceptsDirectoryProgram"]).as_bool() != .Some(true) { continue }
+                for m in parts_of(dig(one, ["rootMarkers"])) { if std.sys.Fs.exists(std.path.join(full, m.as_str() ?? "?")) ?? false { return .Some((n.clone(), one)) } }
+                continue
+            }
+            for k in parts_of(dig(one, ["fileTypes"])) {
+                let end = std.text.lower(k.as_str() ?? "")
+                if !end.is_empty() && !path.is_empty() && std.text.lower(path).ends_with(if end.starts_with(".") { end } else { ".$end" }) { return .Some((n.clone(), one)) }
+            }
+    }
+    .None
+}
+
+/// One of several values laid over another.
+priv fn laid_over(under: str, over: std.json.Value) -> str {
+    let all = under.clone()
+    for k in names_in(over) { all = changed(std.json.Value.parse(all) ?? std.json.Value.Null, k, .Some(dig(over, [k.clone()]).encode())) }
+    all
+}
+
+priv fn debug_peer(name: str) -> bool { name.starts_with("the debugger") }
+
+priv fn Outside.debugged(o: Outside) -> Option<u64> {
+    let first: Option<u64> = .None
+    for k in 0..o.peers.len() {
+        if o.peers[k].name == o.bug.at { return .Some(k) }
+        if first is .None && debug_peer(o.peers[k].name) { first = .Some(k) }
+    }
+    first
+}
+
+priv fn Outside.dismiss(mut o: Outside, k: u64) needs { Machine } {
+    let gone = try o.peers.remove(k)
+    match move gone { .Ok(p) => p.end(), .Err(_) => {} }
+}
+
+/// Ends all of it: what we started is ended too, what we came to goes on.
+priv fn Shop.debug_end(s: Shop, mut o: Outside) needs { Machine } {
+    let k = o.peers.len()
+    while k > 0 {
+        k -= 1
+        if !debug_peer(o.peers[k].name) { continue }
+        let n = try o.peers[k].order("disconnect", "{\"restart\":false,\"terminateDebuggee\":${!o.bug.attached}}")
+        if n is .Ok(id) { let _ = try o.peers[k].reply(id, 3) }
+        o.dismiss(k)
+    }
+    if !o.bug.dir.is_empty() { let _ = try s.by_debugger(o.bug, ["/bin/rm", "-rf", o.bug.dir.clone()]) }
+    o.bug = Bug {}
+}
+
+/// Ends a debugger nobody has used for ten minutes, with the program it
+/// started. One that only went to a program that ran before is left alone.
+pub fn Shop.debug_idle(s: Shop, mut o: Outside) needs { Machine } {
+    if o.debugged() is .None || o.bug.attached { return }
+    let limit = knob_number(s.root, "debug", "idleTimeout", 600.0).to_i64()
+    if limit <= 0 || std.sys.Clock.wall().ns - o.bug.used < limit * 1_000_000_000 { return }
+    s.debug_end(mut o)
+    o.bug.stale = true
+}
+
+/// A call of the debugger is over: the ten minutes start again.
+pub fn Outside.debug_used(mut o: Outside) needs { std.sys.Clock } { o.bug.used = std.sys.Clock.wall().ns }
+
+/// Runs a command where the debugger is: in the sandbox, or for a program that
+/// ran before, outside of it.
+priv fn Shop.by_debugger(s: Shop, b: Bug, words: [str]) -> Ran needs { Machine } fails { Failed } {
+    if !b.attached { return s.run(words, 20)? }
+    let all: Vec<str> = []
+    for w in words { all.push(w.clone()) }
+    try { hear_all(std.sys.argv_command(all), 20)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run ${words[0]}: ${kind.message()}" } }
+}
+
+/// What went past the debugger into a file, and was not shown yet.
+priv fn Shop.debug_said(s: Shop, mut b: Bug) needs { Machine } {
+    let got = try s.by_debugger(b, ["/usr/bin/tail", "-c", "+${b.seen + 1}", std.path.join(b.dir, "said")])
+    if got is .Ok(r) && r.code == 0 && !r.text.is_empty() { b.seen += r.text.len(); b.printed.push(r.text) }
+    if b.printed.len() > 131_072 { b.printed = clip(b.printed, 120_000) }
+}
+
+priv fn stop_rest(x: Stop) -> str { "${if x.when.is_empty() { "" } else { ",\"condition\":${std.json.encode(x.when)}" }}${if x.hits.is_empty() { "" } else { ",\"hitCondition\":${std.json.encode(x.hits)}" }}}" }
+
+/// Tells a debugger where to stop, in the place of what it was told before.
+priv fn Shop.set_stops(s: Shop, mut p: Peer, can: std.json.Value, before: [Stop], stops: [Stop]) -> str needs { Machine } fails { Failed } {
+    let out: str = ""
+    let files: Vec<str> = []
+    for all in [before, stops] { for x in all { if !x.path.is_empty() && !files.contains(x.path) { files.push(x.path.clone()) } } }
+    for file in files {
+        let lines: Vec<str> = []
+        for x in stops { if x.path == file { lines.push("{\"line\":${x.line}${stop_rest(x)}") } }
+        let path = if file.starts_with("/") { file.clone() } else { std.path.join(s.root, file) }
+        let n = p.order("setBreakpoints", "{\"source\":{\"path\":${std.json.encode(path)}},\"breakpoints\":[${std.text.join(lines, ",")}]}")?
+        out.push(not_set(p.reply(n)?, file))
+    }
+    let named: Vec<str> = []
+    let codes: Vec<str> = []
+    let datas: Vec<str> = []
+    let had_named = false
+    let had_codes = false
+    let had_datas = false
+    for x in before { if !x.function.is_empty() { had_named = true }; if !x.address.is_empty() { had_codes = true }; if !x.data.is_empty() || !x.id.is_empty() { had_datas = true } }
+    for x in stops {
+        if !x.function.is_empty() { named.push("{\"name\":${std.json.encode(x.function)}${stop_rest(x)}") }
+        if !x.address.is_empty() { codes.push("{\"instructionReference\":${std.json.encode(x.address)}${stop_rest(x)}") }
+        if !x.data.is_empty() || !x.id.is_empty() {
+            able(can, "supportsDataBreakpoints", "watch data")?
+            if p.thread is .None && x.id.is_empty() { out.push("a stop on ${x.data} can be set once the program has stopped\n"); continue }
+            datas.push("{\"dataId\":${std.json.encode(if x.id.is_empty() { s.data_id(mut p, x)? } else { x.id.clone() })},\"accessType\":${std.json.encode(if x.access.is_empty() { "write" } else { x.access })}${stop_rest(x)}")
+        }
+    }
+    if had_named || !named.is_empty() {
+        if !named.is_empty() { able(can, "supportsFunctionBreakpoints", "stop at a function")? }
+        let n = p.order("setFunctionBreakpoints", "{\"breakpoints\":[${std.text.join(named, ",")}]}")?
+        out.push(not_set(p.reply(n)?, "a function"))
+    }
+    if had_codes || !codes.is_empty() {
+        if !codes.is_empty() { able(can, "supportsInstructionBreakpoints", "stop at an instruction")? }
+        let n = p.order("setInstructionBreakpoints", "{\"breakpoints\":[${std.text.join(codes, ",")}]}")?
+        out.push(not_set(p.reply(n)?, "an instruction"))
+    }
+    if !datas.is_empty() || had_datas && p.thread is .Some(_) {
+        let n = p.order("setDataBreakpoints", "{\"breakpoints\":[${std.text.join(datas, ",")}]}")?
+        out.push(not_set(p.reply(n)?, "data"))
+    }
+    out
+}
+
+priv fn not_set(answer: std.json.Value, what: str) -> str {
+    let out: str = ""
+    for b in parts_of(dig(answer, ["breakpoints"])) {
+        if dig(b, ["verified"]).as_bool() != .Some(true) && !text_at(b, "message").is_empty() { out.push("a stop in $what is not set yet: ${text_at(b, "message")}\n") }
+    }
+    out
+}
+
+/// What a debugger calls a variable that is to be watched.
+priv fn Shop.data_id(s: Shop, mut p: Peer, x: Stop) -> str needs { Machine } fails { Failed } {
+    let _ = s.frames(mut p, 30)?
+    let frame = if p.frames.is_empty() { 0 } else { p.frames[0] }
+    let tries: Vec<str> = []
+    let n = p.order("scopes", "{\"frameId\":$frame}")?
+    for scope in parts_of(dig(p.reply(n)?, ["scopes"])) { tries.push("\"variablesReference\":${dig(scope, ["variablesReference"]).as_u64() ?? 0},") }
+    tries.push("\"frameId\":$frame,")
+    let why = "it is not known here"
+    for t in tries {
+        let n = p.order("dataBreakpointInfo", "{$t\"name\":${std.json.encode(x.data)}}")?
+        let got = try p.reply(n)
+        match got { .Ok(v) => { if !text_at(v, "dataId").is_empty() { return text_at(v, "dataId") }; if !text_at(v, "description").is_empty() { why = text_at(v, "description") } }, .Err(e) => why = e.why.clone() }
+    }
+    fail Failed { why: "cannot watch ${x.data}: $why" }
+}
+
+priv fn able(can: std.json.Value, what: str, words: str) fails { Failed } {
+    if dig(can, [what.clone()]).as_bool() != .Some(true) { fail Failed { why: "this debugger cannot $words" } }
+}
+
+/// Waits until the program stops or ends, and says where, and what it printed.
+priv fn Shop.until_stop(s: Shop, mut o: Outside, seconds: i64) -> (str, bool) needs { Machine } fails { Failed } {
+    let until = std.sys.Clock.wall().ns + std.num.clamp(seconds, 1, 600) * 1_000_000_000
+    let from = o.bug.printed.len()
+    let code: Option<i64> = .None
+    while true {
+        let k = o.peers.len()
+        let heard: Option<std.json.Value> = .None
+        let root: u64 = 0
+        for n in 0..o.peers.len() { if o.peers[n].name == "the debugger" { root = n } }
+        for n in 0..o.peers.len() {
+            if !debug_peer(o.peers[n].name) || heard is .Some(_) { continue }
+            if o.peers[n].events.is_empty() {
+                let next = try o.peers[n].next(0)
+                match next {
+                    .Ok(.Some(m)) => o.peers[n].events.push(m.clone()),
+                    .Ok(.None) => {},
+                    .Err(e) => {
+                        if Halt.asked() { fail Failed { why: e.why.clone() } }
+                        o.peers[n].events.push(std.json.Value.parse("{\"type\":\"event\",\"event\":\"gone\",\"body\":{\"text\":${std.json.encode(e.why)}}}") ?? std.json.Value.Null)
+                    },
+                }
+            }
+            if !o.peers[n].events.is_empty() { heard = .Some(o.peers[n].events[0].clone()); let _ = try o.peers[n].events.remove(0); k = n }
+        }
+        let e = match heard { .Some(x) => x.clone(), .None => {
+            if std.sys.Clock.wall().ns < until { continue }
+            s.debug_said(mut o.bug)
+            return ("${s.since(o.bug, from)}\n[still running after $seconds seconds; `pause` it, or `go` to wait on]", false)
+        } }
+        let body = dig(e, ["body"])
+        if text_at(e, "type") == "request" { s.oblige(mut o, k, e)?; continue }
+        if text_at(e, "type") == "response" {
+            if dig(e, ["request_seq"]).as_u64() == .Some(o.peers[k].began) && dig(e, ["success"]).as_bool() == .Some(false) { fail Failed { why: "the debugger cannot start ${o.bug.program}: ${refusal(e)}" } }
+            continue
+        }
+        match text_at(e, "event") {
+            "output" => if !one_of(["telemetry", "console"], text_at(body, "category")) { o.bug.printed.push(text_at(body, "output")) },
+            "exited" => code = dig(body, ["exitCode"]).as_i64(),
+            "capabilities" => o.bug.can = std.json.Value.parse(laid_over(o.bug.can.encode(), dig(body, ["capabilities"]))) ?? o.bug.can.clone(),
+            "continued" => o.peers[k].thread = .None,
+            "terminated" | "gone" => {
+                if k != root { o.dismiss(k); o.bug.at = "the debugger"; continue }
+                s.debug_said(mut o.bug)
+                let why = if text_at(e, "event") == "gone" && code is .None { "\n[${text_at(body, "text")}]" } else { "" }
+                return ("${s.since(o.bug, from)}$why\n[the program ended${match code { .Some(c) => " with $c", .None => "" }}]", true)
+            },
+            "stopped" => {
+                o.bug.at = o.peers[k].name.clone()
+                let thread = dig(body, ["threadId"]).as_u64()
+                if thread is .None { thread = s.threads(mut o.peers[k])?.first() }
+                o.peers[k].thread = .Some(thread ?? 0)
+                let why = if text_at(body, "text").is_empty() { text_at(body, "description") } else { text_at(body, "text") }
+                s.debug_said(mut o.bug)
+                return ("${s.since(o.bug, from)}\n[stopped: ${text_at(body, "reason")}${if why.is_empty() { "" } else { ", $why" }}]\n${s.frames(mut o.peers[k], 5)?}", false)
+            },
+            _ => {},
+        }
+    }
+    ("", true)
+}
+
+priv fn Shop.since(s: Shop, b: Bug, from: u64) -> str { if from > b.printed.len() { clip(b.printed, SHOWN) } else { clip(b.printed[from..b.printed.len()].clone(), SHOWN) } }
+
+priv fn refusal(m: std.json.Value) -> str {
+    let more = text_at(dig(m, ["body", "error"]), "format")
+    if more.is_empty() { text_at(m, "message") } else { more }
+}
+
+/// Does what a debugger asks of us: another connection to it, or a program to
+/// be run for it.
+priv fn Shop.oblige(s: Shop, mut o: Outside, k: u64, m: std.json.Value) needs { Machine } fails { Failed } {
+    let with = dig(m, ["arguments"])
+    o.bug.more += 1
+    let n = o.bug.more
+    let ask = std.path.join(o.bug.dir, "ask")
+    if text_at(m, "command") == "startDebugging" {
+        o.peers[k].agree(m)?
+        let made = s.by_debugger(o.bug, ["/bin/bash", "-c", "mkfifo \"$$1/in.$$2\" \"$$1/out.$$2\" && echo \"link $$2\" >\"$$1/ask\"", "ask", o.bug.dir.clone(), "$n"])?
+        if made.code != 0 { fail Failed { why: "cannot connect to the debugger again: ${made.text}" } }
+        let words: Vec<str> = ["/bin/bash", "-c", "exec 4<&0; cat <&4 >\"$$1/in.$$2\" & exec cat <\"$$1/out.$$2\"", "peer", o.bug.dir.clone(), "$n"]
+        let name = "the debugger ($n)"
+        let p = peer_of(name, if o.bug.attached { std.sys.argv_command(words) } else { s.confined(words, false) })?
+        let went = try s.handshake(mut p, o.bug.id, if text_at(with, "request") == "attach" { "attach" } else { "launch" }, dig(with, ["configuration"]).encode(), o.bug.stops)
+        match move went {
+            .Ok(r) => { let (can, _) = move r; o.bug.can = can; o.bug.at = name; o.peers.push(move p) },
+            .Err(e) => { p.end(); fail e },
+        }
+        return
+    }
+    if text_at(m, "command") == "runInTerminal" && !o.bug.attached {
+        let line = "cd ${shell_line([text_at(with, "cwd")])} || exit\n"
+        let env = dig(with, ["env"])
+        for name in names_in(env) { line.push("${if dig(env, [name.clone()]) is .Null { "unset $name" } else { "export $name=${shell_line([text_at(env, name)])}" }}\n") }
+        let words: Vec<str> = []
+        for a in parts_of(dig(with, ["args"])) { words.push(a.as_str() ?? "") }
+        s.put(std.path.join(o.bug.dir, "run.$n"), "${line}exec ${shell_line(words)}\n")?
+        let _ = s.by_debugger(o.bug, ["/bin/bash", "-c", "echo \"run $$2\" >\"$$1\"", "ask", ask, "$n"])?
+        o.peers[k].agree(m)?
+    }
+}
+
+/// Names and numbers of the threads.
+priv struct Threads { shown: str, ids: Vec<u64> }
+priv fn Threads.first(t: Threads) -> Option<u64> { if t.ids.is_empty() { .None } else { .Some(t.ids[0]) } }
+
+priv fn Shop.threads(s: Shop, mut p: Peer) -> Threads needs { Machine } fails { Failed } {
+    let n = p.order("threads", "{}")?
+    let t = Threads { shown: "", ids: [] }
+    for x in parts_of(dig(p.reply(n)?, ["threads"])) {
+        let id = dig(x, ["id"]).as_u64() ?? continue
+        t.ids.push(id)
+        t.shown.push("${if p.thread == .Some(id) { "*" } else { " " }} $id ${text_at(x, "name")}\n")
+    }
+    t
+}
+
+priv fn Shop.frames(s: Shop, mut p: Peer, most: u64) -> str needs { Machine } fails { Failed } {
+    let n = p.order("stackTrace", "{\"threadId\":${p.thread ?? 0},\"startFrame\":0,\"levels\":$most}")?
+    let out: str = ""
+    let k: u64 = 0
+    p.frames.clear()
+    p.codes.clear()
+    for f in parts_of(dig(p.reply(n)?, ["stackFrames"])) {
+        if k >= most { break }
+        p.frames.push(dig(f, ["id"]).as_u64() ?? 0)
+        p.codes.push(text_at(f, "instructionPointerReference"))
+        let path = s.inside(text_at(dig(f, ["source"]), "path"))
+        let line = dig(f, ["line"]).as_u64() ?? 0
+        let near = k == 0 && !path.is_empty() && !path.starts_with("/")
+        let all = if near { std.text.lines(s.text_of(path) ?? "") } else { [] }
+        let code = if line > 0 && line <= all.len() { "  ${std.text.trim(all[line - 1])}" } else { "" }
+        out.push("$k ${text_at(f, "name")} $path:$line$code\n")
+        k += 1
+    }
+    out
+}
+
+/// Puts these stops in the place of all others, on every connection.
+priv fn Shop.put_stops(s: Shop, mut o: Outside, k: u64, stops: Vec<Stop>) -> str needs { Machine } fails { Failed } {
+    let said: str = ""
+    for n in 0..o.peers.len() { if debug_peer(o.peers[n].name) { let one = s.set_stops(mut o.peers[n], o.bug.can, o.bug.stops, stops)?; if n == k { said = one } } }
+    o.bug.stops = stops.clone()
+    if said.is_empty() { "set" } else { said }
+}
+
+pub fn Shop.debug(s: Shop, input: str, mut o: Outside) -> str needs { Machine } fails { Failed } {
+    let a = given<DebugCall>("debug", input)?
+    if one_of(["start", "attach", "end"], a.action) {
+        let had = o.debugged() is .Some(_)
+        s.debug_end(mut o)
+        if a.action == "end" { return if had { "ended" } else { "nothing was being debugged" } }
+        let went = try s.begin_debug(a, mut o)
+        match went {
+            .Ok(r) => { if r.1 { s.debug_end(mut o) }; return std.text.trim(r.0) },
+            .Err(e) => { let why = e.why.clone(); s.debug_end(mut o); fail Failed { why } },
+        }
+    }
+    let k = o.debugged() ?? fail Failed { why: if o.bug.stale { "the debugger was not used for some time and was ended, with its program; use start" } else { "nothing is being debugged; use start" } }
+    if a.thread >= 0 && o.peers[k].thread is .Some(_) { o.peers[k].thread = .Some(a.thread.to_u64()) }
+    match a.action {
+        "next" | "step" | "out" | "go" | "pause" => return s.debug_go(a, mut o, k)?,
+        "stops" => return s.put_stops(mut o, k, a.stops.clone())?,
+        "add_stop" | "drop_stop" => {
+            if a.stops.is_empty() { fail Failed { why: "say where in `stops`" } }
+            let at = a.stops[0].clone()
+            if at.path.is_empty() && at.function.is_empty() && at.address.is_empty() && at.id.is_empty() { fail Failed { why: "say where: `file` and `line`, `function`, `instruction_reference` or `data_id`" } }
+            let kept: Vec<Stop> = []
+            for x in o.bug.stops { if x.path != at.path || x.line != at.line || x.function != at.function || x.address != at.address || x.id != at.id { kept.push(x.clone()) } }
+            if a.action == "add_stop" { kept.push(at.clone()) }
+            return s.put_stops(mut o, k, kept)?
+        },
+        "printed" => { s.debug_said(mut o.bug); return if o.bug.printed.is_empty() { "[nothing]" } else { clip(o.bug.printed, SHOWN) } },
+        "status" => {
+            let count: u64 = 0
+            for p in o.peers { if debug_peer(p.name) { count += 1 } }
+            return "${o.bug.program}, ${if o.bug.attached { "which ran before," } else { "started here," }} in ${o.bug.id}: ${match o.peers[k].thread { .Some(t) => "stopped in thread $t", .None => "running" }}; ${o.bug.stops.len()} stops${if count > 1 { "; $count connections" } else { "" }}"
+        },
+        "threads" => return s.threads(mut o.peers[k])?.shown,
+        "request" => {
+            if a.text.is_empty() { fail Failed { why: "say which request in `text`" } }
+            let n = o.peers[k].order(a.text, if a.arguments is .Null { "{}" } else { a.arguments.encode() })?
+            return clip(o.peers[k].reply(n)?.encode(), SHOWN)
+        },
+        "modules" | "sources" => return s.debug_loaded(a, mut o.peers[k], o.bug.can)?,
+        "memory" => return s.debug_memory(a, mut o.peers[k], o.bug.can)?,
+        _ => {},
+    }
+    if o.peers[k].thread is .None { fail Failed { why: "the program is running; `pause` it first" } }
+    let all = s.frames(mut o.peers[k], if a.action == "stack" { std.num.clamp(if a.count == 0 { 30 } else { a.count }, 1, 1_000) } else { std.num.max(a.frame + 1, 30) })?
+    if a.action == "stack" { return clip(all, SHOWN) }
+    if a.frame >= o.peers[k].frames.len() { fail Failed { why: "there is no frame ${a.frame}" } }
+    let frame = o.peers[k].frames[a.frame]
+    if a.action == "code" {
+        able(o.bug.can, "supportsDisassembleRequest", "show machine code")?
+        let at = if a.address.is_empty() { o.peers[k].codes[a.frame].clone() } else { a.address.clone() }
+        if at.is_empty() { fail Failed { why: "give an `address`" } }
+        let n = o.peers[k].order("disassemble", "{\"memoryReference\":${std.json.encode(at)},\"offset\":0,\"instructionOffset\":${a.offset},\"instructionCount\":${std.num.clamp(if a.count == 0 { 20 } else { a.count }, 1, 1_000)},\"resolveSymbols\":true}")?
+        let out: str = ""
+        for i in parts_of(dig(o.peers[k].reply(n)?, ["instructions"])) { out.push("${text_at(i, "address")} ${text_at(i, "instruction")}${if text_at(i, "symbol").is_empty() { "" } else { "  <${text_at(i, "symbol")}>" }}\n") }
+        return clip(out, SHOWN)
+    }
+    if a.action == "value" {
+        // Some work out only plain names as a `watch`, others mix up commands
+        // and expressions in a `repl`.
+        let n = o.peers[k].order("evaluate", "{\"expression\":${std.json.encode(a.text)},\"frameId\":$frame,\"context\":${std.json.encode(if a.context.is_empty() { "watch" } else { a.context })}}")?
+        let v = o.peers[k].reply(n)?
+        let at = text_at(v, "memoryReference")
+        return "${text_at(v, "result")}${if at.is_empty() { "" } else { " @$at" }}${deeper(mut o.peers[k], v, 2)?}"
+    }
+    if a.action == "vars" && a.variable_ref > 0 {
+        let one = std.json.Value.parse("{\"variablesReference\":${a.variable_ref}}") ?? std.json.Value.Null
+        return clip(deeper(mut o.peers[k], one, 2)?, SHOWN)
+    }
+    if a.action != "vars" { fail Failed { why: "there is no action ${a.action}" } }
+    let n = o.peers[k].order("scopes", "{\"frameId\":$frame}")?
+    let out: str = ""
+    for scope in parts_of(dig(o.peers[k].reply(n)?, ["scopes"])) {
+        if dig(scope, ["expensive"]).as_bool() == .Some(true) || std.text.lower(text_at(scope, "name")).contains("regist") { continue }
+        out.push("${text_at(scope, "name")}:${deeper(mut o.peers[k], scope, 2)?}\n")
+    }
+    clip(out, SHOWN)
+}
+
+priv fn Shop.debug_go(s: Shop, a: DebugCall, mut o: Outside, k: u64) -> str needs { Machine } fails { Failed } {
+    let command = match a.action { "next" => "next", "step" => "stepIn", "out" => "stepOut", "go" => "continue", _ => "pause" }
+    let thread = o.peers[k].thread
+    if a.action == "pause" {
+        if thread is .Some(_) { return "[stopped already]\n${s.frames(mut o.peers[k], 5)?}" }
+        // Some do not list threads of a program that runs.
+        let some: Option<Threads> = try s.threads(mut o.peers[k])
+        thread = .Some(match some { .Some(t) => t.first() ?? 1, .None => 1 })
+    } else if thread is .None && a.action != "go" { fail Failed { why: "the program is running; `pause` it first" } }
+    if thread is .Some(t) {
+        o.peers[k].thread = .None
+        let n = o.peers[k].order(command, "{\"threadId\":$t}")?
+        let _ = o.peers[k].reply(n)?
+    }
+    let (text, over) = s.until_stop(mut o, a.seconds)?
+    if over { s.debug_end(mut o) }
+    std.text.trim(text)
+}
+
+/// What a program has loaded: its libraries, or its source files.
+priv fn Shop.debug_loaded(s: Shop, a: DebugCall, mut p: Peer, can: std.json.Value) -> str needs { Machine } fails { Failed } {
+    let out: str = ""
+    if a.action == "sources" {
+        able(can, "supportsLoadedSourcesRequest", "list its sources")?
+        let n = p.order("loadedSources", "{}")?
+        for x in parts_of(dig(p.reply(n)?, ["sources"])) { out.push("${s.inside(if text_at(x, "path").is_empty() { text_at(x, "name") } else { text_at(x, "path") })}\n") }
+        return clip(out, SHOWN)
+    }
+    able(can, "supportsModulesRequest", "list modules")?
+    let n = p.order("modules", "{\"startModule\":${std.num.max(a.offset, 0)},\"moduleCount\":${if a.count == 0 { 200 } else { a.count }}}")?
+    let got = p.reply(n)?
+    for x in parts_of(dig(got, ["modules"])) { out.push("${text_at(x, "name")} ${text_at(x, "path")}${if text_at(x, "symbolStatus").is_empty() { "" } else { " (${text_at(x, "symbolStatus")})" }}\n") }
+    if dig(got, ["totalModules"]).as_i64() is .Some(all) && a.count > 0 { out.push("[of $all]\n") }
+    clip(out, SHOWN)
+}
+
+/// Reads bytes of the program, or writes them.
+priv fn Shop.debug_memory(s: Shop, a: DebugCall, mut p: Peer, can: std.json.Value) -> str needs { Machine } fails { Failed } {
+    if a.address.is_empty() { fail Failed { why: "give an `address`; `value` shows one behind @" } }
+    let at = "\"memoryReference\":${std.json.encode(a.address)},\"offset\":${a.offset}"
+    if !a.data.is_empty() {
+        able(can, "supportsWriteMemoryRequest", "write memory")?
+        let bytes = std.enc.hex_decode_vec(std.text.replace(a.data, " ", "")) ?? fail Failed { why: "`data` is not hex" }
+        let n = p.order("writeMemory", "{$at,\"data\":\"${std.enc.base64_str(bytes, .Standard)}\"}")?
+        let _ = p.reply(n)?
+        return "wrote ${bytes.len()} bytes"
+    }
+    able(can, "supportsReadMemoryRequest", "read memory")?
+    let n = p.order("readMemory", "{$at,\"count\":${std.num.clamp(if a.count == 0 { 64 } else { a.count }, 1, 4_096)}}")?
+    let got = p.reply(n)?
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(text_at(got, "data")), .Standard) ?? []
+    let out = "from ${text_at(got, "address")}"
+    let k: u64 = 0
+    while k < bytes.len() {
+        let row = bytes[k..std.num.min(k + 16, bytes.len())]
+        let plain_row: str = ""
+        for b in row { plain_row.push(if b >= 32 && b < 127 { std.text.from_utf8_lossy([b]) } else { "." }) }
+        out.push("\n+$k  ${std.enc.hex_str(row)}  $plain_row")
+        k += 16
+    }
+    let lost = dig(got, ["unreadableBytes"]).as_u64() ?? 0
+    if lost > 0 { out.push("\n[$lost more bytes cannot be read]") }
+    out
+}
+
+/// What is inside a value, some levels down.
+priv fn deeper(mut p: Peer, v: std.json.Value, levels: u64) -> str needs { Machine } fails { Failed } {
+    let at = dig(v, ["variablesReference"]).as_u64() ?? 0
+    if at == 0 || levels == 0 { return "" }
+    let n = p.order("variables", "{\"variablesReference\":$at,\"count\":100}")?
+    let out: str = ""
+    let k: u64 = 0
+    for x in parts_of(dig(p.reply(n)?, ["variables"])) {
+        k += 1
+        if k > 100 { out.push("\n  ..."); break }
+        // What Python and JavaScript add to everything is of no use here.
+        if text_at(x, "name").ends_with("variables") && text_at(x, "value").is_empty() || text_at(x, "name") == "[[Prototype]]" { continue }
+        let more = deeper(mut p, x, levels - 1)?
+        out.push("\n  ${text_at(x, "name")} = ${clip(text_at(x, "value"), 300)}${std.text.replace(more, "\n", "\n  ")}")
+    }
+    out
+}
+
+/// Whether the program behind a number is Python or JavaScript, by what it is
+/// and not by what it calls itself.
+priv fn debugger_of(pid: u64) -> str needs { Machine } {
+    let real: Option<str> = try std.sys.Fs.resolve("/proc/$pid/exe")
+    let path = match real { .Some(p) => p.clone(), .None => {
+        let r = try hear_all(std.sys.argv_command(["/bin/ps", "-o", "comm=", "-p", "$pid"]), 5)
+        match r { .Ok(x) => std.text.trim(x.text).clone(), .Err(_) => "" }
+    } }
+    let name = std.text.lower(std.path.file_name(path) ?? "")
+    if name.starts_with("python") { "debugpy" } else if name == "node" || name == "bun" || name == "deno" { "js-debug-adapter" } else if name == "dotnet" { "netcoredbg" } else if std.os.linux() { "gdb lldb-dap codelldb" } else { "lldb-dap codelldb gdb" }
+}
+
+/// Starts a debugger, and with it the program, or takes it to one that runs.
+priv fn Shop.begin_debug(s: Shop, a: DebugCall, mut o: Outside) -> (str, bool) needs { Machine } fails { Failed } {
+    let attach = a.action == "attach"
+    if !attach && a.program.is_empty() { fail Failed { why: "say which `program`" } }
+    let own = s.own_debugger(a.adapter, a.program)?
+    if attach && a.pid == 0 && a.port == 0 && own is .None { fail Failed { why: "say which `pid` or `port`" } }
+    if a.port > 65_535 { fail Failed { why: "there is no port ${a.port}" } }
+    let host = if a.host.is_empty() { "127.0.0.1" } else { a.host.clone() }
+    let want = if own is .Some(_) { "" } else if !a.adapter.is_empty() { a.adapter.clone() } else if !attach { debuggers_for(a.program, s.root) } else if a.pid > 0 { debugger_of(a.pid) } else { "at-port" }
+    let words: Vec<str> = ["/bin/bash", "-c", DEBUGGERS.clone(), "debugger"]
+    let dir = std.path.join(if attach { s.desk() } else { s.scratch }, "debug-${std.sys.Clock.wall().ns}")
+    let program = if a.program.starts_with("/") || a.program.is_empty() { a.program.clone() } else { std.path.join(s.root, a.program) }
+    words.push(dir.clone())
+    match own {
+        .Some(x) => {
+            words.push(if one_of(["tcp", "socket"], text_at(x.1, "connectMode")) { "own-tcp" } else { "own-stdio" })
+            words.push(x.0.clone())
+            words.push(text_at(x.1, "command"))
+            for w in parts_of(dig(x.1, ["args"])) { words.push(w.as_str() ?? "") }
+            // As Delve is told where to listen.
+            if text_at(x.1, "connectMode") == "socket" { words.push("--listen=127.0.0.1:$${port}") }
+        },
+        .None => {
+            if !std.text.trim_matches(want, "abcdefghijklmnopqrstuvwxyz- ").is_empty() { fail Failed { why: "there is no debugger $want" } }
+            let there = attach && a.port > 0 && want == "debugpy"
+            words.push(if there { "debugpy-there" } else { want.clone() })
+            words.push(program.clone())
+            if there || want == "at-port" { words.push(host.clone()); words.push("${a.port}") }
+            for w in a.args { words.push(w.clone()) }
+        },
+    }
+    if attach {
+        if s.looking { fail Failed { why: "this is plan mode: nothing may be changed" } }
+        // It reaches a program outside of the sandbox, so it is never without
+        // a yes, whatever the settings say.
+        let what = if a.pid > 0 { "the running program ${a.pid}${named(a.pid)}" } else if a.port > 0 { "what listens at $host:${a.port}" } else { "what its settings name" }
+        let with = match own { .Some(x) => "${text_at(x.1, "command")} (${x.0})", .None => if want == "at-port" { "the debugger that fits it" } else { want } }
+        let said = Person.ask(Ask { kind: "allow", text: "Debug $what with $with, outside of the sandbox: read and change it" }) ?? fail Failed { why: "Not done: this needs the person's leave, and there is nobody to give it" }
+        if !one_of(["y", "yes", "a", "always"], std.text.lower(std.text.trim(said))) { fail Failed { why: "The person did not allow this" } }
+    }
+    o.bug = Bug { program: if attach { if a.pid > 0 { "program ${a.pid}" } else { "$host:${a.port}" } } else { a.program.clone() }, attached: attach, dir: dir.clone(), stops: a.stops.clone() }
+    o.peers.push(peer_of("the debugger", if attach { s.unconfined(words) } else { s.confined(words, false) })?)
+    let k = o.peers.len() - 1
+    let hello = o.peers[k].order("initialize", HELLO)?
+    let can = o.peers[k].reply(hello)?
+    let id = std.text.trim(s.by_debugger(o.bug, ["/bin/cat", std.path.join(dir, "which")])?.text).clone()
+    o.bug.id = id.clone()
+    let usual = match own { .Some(x) => dig(x.1, [if attach { "attachDefaults" } else { "launchDefaults" }]), .None => std.json.Value.Null }
+    let how = if attach || id == "rdbg" { "attach" } else { "launch" }
+    if match own { .Some(x) => attach && dig(x.1, ["skipAttachRequest"]).as_bool() == .Some(true), .None => false } { how = "" }
+    let base = if attach { attach_words(a, id, host) } else { s.launch_words(a, id, program) }
+    // What the settings of a debugger say comes before what we would say, and
+    // what was asked for now before both.
+    let with = laid_over(laid_over(base, usual), a.arguments)
+    let (more, said) = s.settled(mut o.peers[k], can, how, with, a.stops)?
+    o.bug.can = more
+    let (text, over) = s.until_stop(mut o, a.seconds)?
+    ("$said$text", over)
+}
+
+priv const HELLO: str = "{\"adapterID\":\"agent\",\"clientID\":\"agent\",\"clientName\":\"agent\",\"locale\":\"en-US\",\"linesStartAt1\":true,\"columnsStartAt1\":true,\"pathFormat\":\"path\",\"supportsRunInTerminalRequest\":true,\"supportsStartDebuggingRequest\":true,\"supportsMemoryReferences\":true,\"supportsVariableType\":true}"
+
+priv fn Shop.handshake(s: Shop, mut p: Peer, id: str, how: str, with: str, stops: [Stop]) -> (std.json.Value, str) needs { Machine } fails { Failed } {
+    let hello = p.order("initialize", HELLO)?
+    let can = p.reply(hello)?
+    s.settled(mut p, can, how, with, stops)?
+}
+
+/// The rest of the greeting: what to debug, where to stop, and go.
+priv fn Shop.settled(s: Shop, mut p: Peer, can: std.json.Value, how: str, with: str, stops: [Stop]) -> (std.json.Value, str) needs { Machine } fails { Failed } {
+    if !how.is_empty() { p.began = p.order(how, with)? }
+    // It says when it wants to know the stops: at once, or only when it has
+    // the program.
+    let until = std.sys.Clock.wall().ns + 60_000_000_000
+    let ready = false
+    let seen: u64 = 0
+    while !ready {
+        while seen < p.events.len() {
+            let m = p.events[seen].clone()
+            if text_at(m, "event") == "initialized" { let _ = try p.events.remove(seen); ready = true; break }
+            if text_at(m, "type") == "response" && dig(m, ["request_seq"]).as_u64() == .Some(p.began) && dig(m, ["success"]).as_bool() == .Some(false) { fail Failed { why: "the debugger cannot start this: ${refusal(m)}" } }
+            seen += 1
+        }
+        if ready { break }
+        let m = p.next(until - std.sys.Clock.wall().ns)? ?? fail Failed { why: "the debugger did not get ready in 60 seconds" }
+        p.events.push(m)
+    }
+    let said = s.set_stops(mut p, can, [], stops)?
+    if dig(can, ["supportsConfigurationDoneRequest"]).as_bool() == .Some(true) {
+        let n = p.order("configurationDone", "{}")?
+        let _ = p.reply(n)?
+    }
+    (can.clone(), said)
+}
+
+/// What a debugger needs to start a program. Each calls some of it otherwise.
+priv fn Shop.launch_words(s: Shop, a: DebugCall, id: str, program: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let folder = (try std.sys.Fs.stat(program)) is .Ok(f) && f.kind is .Dir
+    let cwd = if a.cwd.is_empty() { if folder { program.clone() } else { s.root.clone() } } else if a.cwd.starts_with("/") { a.cwd.clone() } else { std.path.join(s.root, a.cwd) }
+    let first = a.stops.is_empty()
+    let more = match id {
+        "debugpy" => ",\"console\":\"internalConsole\",\"justMyCode\":true",
+        "dlv" => ",\"mode\":\"${if program.ends_with("_test.go") { "test" } else if folder || program.ends_with(".go") { "debug" } else { "exec" }}\",\"output\":${std.json.encode(std.path.join(s.scratch, "debugged"))}",
+        "js-debug-adapter" => ",\"type\":\"pwa-node\",\"name\":\"agent\",\"console\":\"internalConsole\",\"outputCapture\":\"std\"",
+        "gdb" => ",\"stopAtBeginningOfMainSubprogram\":$first",
+        "netcoredbg" => ",\"stopAtEntry\":$first",
+        "rdbg" => ",\"localfs\":true",
+        "php-debug-adapter" => ",\"port\":0,\"runtimeArgs\":[\"-dxdebug.mode=debug\",\"-dxdebug.start_with_request=yes\",\"-dxdebug.client_port=$${port}\"]",
+        "bash-debug-adapter" => ",\"pathBash\":\"bash\",\"pathCat\":\"cat\",\"pathMkfifo\":\"mkfifo\",\"pathPkill\":\"pkill\",\"pathBashdb\":\"bashdb\",\"terminalKind\":\"debugConsole\",\"env\":{}",
+        "kotlin-debug-adapter" => ",\"projectRoot\":${std.json.encode(s.root)}",
+        "elixir-ls-debugger" => ",\"task\":\"run\",\"taskArgs\":[${std.json.encode(program)}],\"projectDir\":${std.json.encode(s.root)}",
+        _ => "",
+    }
+    "{\"request\":\"launch\",\"program\":${std.json.encode(program)},\"args\":${std.json.encode(a.args)},\"cwd\":${std.json.encode(cwd)},\"stopOnEntry\":$first$more}"
+}
+
+/// And to go to one that runs.
+priv fn attach_words(a: DebugCall, id: str, host: str) -> str {
+    let pid = a.pid > 0
+    let at = std.json.encode(host)
+    let more = match id {
+        "debugpy" => if pid { "\"processId\":${a.pid}" } else { "\"connect\":{\"host\":$at,\"port\":${a.port}}" },
+        "dlv" => if pid { "\"mode\":\"local\",\"processId\":${a.pid}" } else { "\"mode\":\"remote\",\"host\":$at,\"port\":${a.port}" },
+        "js-debug-adapter" => "\"type\":\"pwa-node\",\"name\":\"agent\",${if pid { "\"processId\":\"${a.pid}\"" } else { "\"address\":$at,\"port\":${a.port}" }}",
+        "gdb" => if pid { "\"pid\":${a.pid}" } else { "\"target\":${std.json.encode("$host:${a.port}")}" },
+        "lldb-dap" | "codelldb" => if pid { "\"pid\":${a.pid}" } else { "\"gdb-remote-hostname\":$at,\"gdb-remote-port\":${a.port}" },
+        _ => if pid { "\"pid\":${a.pid},\"processId\":${a.pid}" } else if a.port > 0 { "\"host\":$at,\"port\":${a.port}" } else { "\"name\":\"agent\"" },
+    }
+    "{\"request\":\"attach\",$more}"
+}
+
+/// A program outside of the sandbox, but with none of our keys around it.
+priv fn Shop.unconfined(s: Shop, words: [str]) -> std.sys.Command needs { Machine } {
+    let all: Vec<str> = ["/usr/bin/env", "-i"]
+    for name in ["PATH", "HOME", "USER", "LANG", "TMPDIR"] { if std.sys.Env.var(name) is .Some(v) { all.push("$name=$v") } }
+    for w in words { all.push(w.clone()) }
+    let cmd = std.sys.argv_command(all)
+    std.sys.in_dir(mut cmd, s.root)
+    cmd
+}
+
+priv fn named(pid: u64) -> str needs { Machine } {
+    let r = try hear_all(std.sys.argv_command(["/bin/ps", "-o", "args=", "-p", "$pid"]), 5)
+    match r { .Ok(x) => " (${clip(one_line(x.text, 200), 200)})", .Err(_) => "" }
+}

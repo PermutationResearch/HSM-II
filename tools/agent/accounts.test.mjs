@@ -1,0 +1,213 @@
+// Keys and accounts: what `token`, `models`, `key list` and `bench` do with them.
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import { test } from "node:test";
+import { promisify } from "node:util";
+import { BIN, lab } from "./chat-bench.mjs";
+
+// Not the blocking kind: the stand-in model server lives in this process.
+const run = promisify(execFile);
+
+/** A lab whose provider `p` has a key in the environment and two stored accounts. */
+async function held(t, steps) {
+  const l = await lab(t, steps);
+  const env = { ...l.env, AGENT_KEYCHAIN: join(import.meta.dirname, "keychain-bench.pl") };
+  delete env.AGENT_API_KEY;
+  env.HELD = "k-env-1";
+  mkdirSync(env.AGENT_CONFIG, { recursive: true });
+  const provider = { url: l.url, key_env: "HELD", accounts: ["a", "b"] };
+  writeFileSync(
+    join(env.AGENT_CONFIG, "config.json"),
+    JSON.stringify({ providers: { p: provider } }),
+  );
+  const host = new URL(l.url).host;
+  writeFileSync(
+    join(env.AGENT_CONFIG, "bench-keychain"),
+    `agent-chat/${host}#a\tk-a\nagent-chat/${host}#b\tk-b\n`,
+  );
+  const agent = async (...more) => (await run(BIN, more, { env })).stdout;
+  const log = () => readFileSync(join(env.AGENT_CONFIG, "bench-keychain.log"), "utf8").trim();
+  return { ...l, env, agent, log };
+}
+
+test("token says when there is no such provider, and prints the key that is asked for", async (t) => {
+  const g = await held(t, []);
+  assert.equal(await g.agent("token", "p"), "k-env-1\n");
+  assert.equal(await g.agent("token", "p", "--force-refresh", "--raw"), "k-env-1\n");
+  assert.equal(await g.agent("token", "p", "--account", "3"), "k-b\n");
+  assert.match(await g.agent("token", "p", "--list"), /^2 {2}a /mu);
+  await assert.rejects(g.agent("token", "nobody"), /there is no provider nobody/u);
+});
+
+test("models and key list ask the keychain for a listing once", async (t) => {
+  const g = await held(t, []);
+  await g.agent("key", "list");
+  assert.equal(g.log(), "dump-keychain");
+  await g.agent("models", "p");
+  const asked = g.log().split("\n").slice(1);
+  assert.equal(asked[0], "dump-keychain");
+  // After the listing, only the two accounts that are there are read.
+  assert.ok(asked.length <= 5, asked.join(" "));
+});
+
+test("bench --account asks with that key, and --cache-pairs runs that many pairs", async (t) => {
+  const g = await held(t, [{ say: "a" }, { say: "b" }, { say: "c" }, { say: "d" }, { say: "e" }]);
+  await g.agent("bench", "p/m", "--url", g.url, "--account", "2", "--runs", "1");
+  assert.equal(g.asked[0].auth, "Bearer k-a");
+  const pairs = ["--cache", "--cache-pairs", "2", "--cache-concurrency", "2", "--json"];
+  const out = await g.agent(
+    "bench",
+    "p/m",
+    "--url",
+    g.url,
+    ...pairs,
+    "--cache-prefix-bytes",
+    "200",
+  );
+  assert.deepEqual(
+    JSON.parse(out)
+      .map((s) => s.work)
+      .sort(),
+    ["cold", "cold", "warm", "warm"],
+  );
+  await assert.rejects(g.agent("bench", "p/m", "--url", g.url, "--account", "9"));
+});
+
+test("usage accounts, --redact and invalidate", async (t) => {
+  const g = await held(t, []);
+  // A server that is not this computer, so that its accounts are listed.
+  const provider = { url: "https://far.test/v1", accounts: ["alice", "albert"] };
+  writeFileSync(
+    join(g.env.AGENT_CONFIG, "config.json"),
+    JSON.stringify({ providers: { far: provider } }),
+  );
+  writeFileSync(
+    join(g.env.AGENT_CONFIG, "bench-keychain"),
+    "agent-chat/far.test#alice\tk-1\nagent-chat/far.test#albert\tk-2\n",
+  );
+  const all = JSON.parse(await g.agent("usage", "accounts", "-p", "far", "--json"));
+  assert.deepEqual(
+    all.map((a) => [a.identityKey, a.from]),
+    [
+      ["alice", "stored"],
+      ["albert", "stored"],
+    ],
+  );
+  const short = await g.agent("usage", "accounts", "--provider", "far", "--redact");
+  assert.match(short, /ali… {2}\(stored\)/u);
+  assert.doesNotMatch(short, /alice|k-1/u);
+  assert.match(await g.agent("usage", "invalidate", "far"), /asked for anew/u);
+  await assert.rejects(g.agent("usage", "reset"), /ChatGPT's private service/u);
+});
+
+test("a key whose account is not ASCII is found in the listing, and a locked keychain is asked per key", async (t) => {
+  const g = await held(t, []);
+  const provider = { url: "https://far.test/v1", accounts: ["wörk"] };
+  writeFileSync(
+    join(g.env.AGENT_CONFIG, "config.json"),
+    JSON.stringify({ providers: { far: provider } }),
+  );
+  writeFileSync(join(g.env.AGENT_CONFIG, "bench-keychain"), "agent-chat/far.test#wörk\tk-1\n");
+  assert.match(await g.agent("key", "list"), /^far: the keychain, as wörk$/mu);
+  writeFileSync(join(g.env.AGENT_CONFIG, "bench-keychain-locked"), "");
+  assert.match(await g.agent("key", "list"), /^far: the keychain, as wörk$/mu);
+  assert.match(g.log(), /find-generic-password/u);
+});
+
+test("bench --account on a used-up key says no other was tried", async (t) => {
+  const used = { status: 402, body: '{"error":{"message":"insufficient_quota"}}' };
+  const g = await held(t, Array(12).fill(used));
+  await assert.rejects(
+    g.agent("bench", "p/m", "--url", g.url, "--account", "2", "--runs", "1"),
+    (e) => /--account 2 holds to that key; no other was tried/u.test(e.stdout),
+  );
+  assert.ok(g.asked.every((a) => a.auth === "Bearer k-a"));
+});
+
+test("task.agent_account_pools holds a helper to its stored accounts", async (t) => {
+  const step = (body) => {
+    const rounds = body.messages.filter((m) => m.role === "assistant").length;
+    if (!body.messages[1].content.startsWith("go")) return { say: "found it" };
+    if (rounds === 1) return { calls: [["wait", {}]] };
+    if (rounds > 1) return { say: "All done." };
+    const task = { context: "Count.", tasks: [{ name: "Look", agent: "scout", task: "two" }] };
+    return { calls: [["task", task]] };
+  };
+  const g = await held(t, Array(8).fill(step));
+  const file = join(g.env.AGENT_CONFIG, "config.json");
+  const config = JSON.parse(readFileSync(file, "utf8"));
+  config.task = { agent_account_pools: { scout: { p: ["b"] } } };
+  writeFileSync(file, JSON.stringify(config));
+  const words = ["chat", "--fleeting", "--helpers", "2", "--model", "p/m", "--say", "go", g.src];
+  const chat = run(BIN, words, { env: g.env });
+  chat.child.stdin.end();
+  await chat;
+  const helpers = g.asked.filter((a) => !a.body.messages[1].content.startsWith("go"));
+  assert.ok(helpers.length > 0);
+  assert.deepEqual([...new Set(helpers.map((a) => a.auth))], ["Bearer k-b"]);
+});
+
+// A stand-in for OpenRouter's published PKCE flow, and for the person's browser.
+test("login openrouter gets a key with PKCE and keeps it", async (t) => {
+  const g = await held(t, []);
+  const traded = [];
+  const server = createServer(async (req, res) => {
+    const body = JSON.parse(Buffer.concat(await req.toArray()).toString());
+    traded.push({ url: req.url, body });
+    res.end(JSON.stringify({ key: "or-signed-in" }));
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const url = `http://127.0.0.1:${server.address().port}/api/v1`;
+  writeFileSync(
+    join(g.env.AGENT_CONFIG, "config.json"),
+    JSON.stringify({ providers: { openrouter: { url } } }),
+  );
+  const seen = join(g.root, "page");
+  // An opener that is the browser itself: it follows the page and never returns.
+  const browser = join(g.root, "browser.mjs");
+  writeFileSync(
+    browser,
+    `#!${process.execPath}
+import { writeFileSync } from "node:fs";
+const page = new URL(process.argv[2]);
+writeFileSync(${JSON.stringify(seen)}, page.href);
+const back = new URL(page.searchParams.get("callback_url"));
+back.hostname = "127.0.0.1";
+back.search = "?code=c-1&state=" + page.searchParams.get("state");
+await fetch(back);
+writeFileSync(${JSON.stringify(join(g.root, "pid"))}, String(process.pid));
+setInterval(() => {}, 1000);
+`,
+    { mode: 0o755 },
+  );
+  t.after(() => {
+    try {
+      process.kill(Number(readFileSync(join(g.root, "pid"), "utf8")));
+    } catch {}
+  });
+  const env = { ...g.env, BROWSER: browser };
+  const { stdout } = await run(BIN, ["login", "openrouter"], { env });
+  assert.match(stdout, /signed in to openrouter/);
+  const page = new URL(readFileSync(seen, "utf8"));
+  assert.equal(page.pathname, "/auth");
+  assert.equal(page.searchParams.get("code_challenge_method"), "S256");
+  assert.match(page.searchParams.get("callback_url"), /^http:\/\/localhost:\d+\/callback$/);
+  const [{ url: path, body }] = traded;
+  assert.equal(path, "/api/v1/auth/keys");
+  assert.equal(body.code, "c-1");
+  assert.equal(
+    createHash("sha256").update(body.code_verifier).digest("base64url"),
+    page.searchParams.get("code_challenge"),
+  );
+  // A server on this computer is never sent a stored key, so the store is read.
+  assert.match(
+    readFileSync(join(g.env.AGENT_CONFIG, "bench-keychain"), "utf8"),
+    new RegExp(`^agent-chat/127\\.0\\.0\\.1:${server.address().port}\\tor-signed-in$`, "m"),
+  );
+});

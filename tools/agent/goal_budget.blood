@@ -1,0 +1,229 @@
+namespace agent
+
+// `/goal`: a goal can be shown, paused, taken up again, given a budget of tokens
+// and dropped. The budget counts the tokens of every request made after the goal
+// was set; a paused goal is kept and not worked at. The goal is kept beside the
+// chat, where the model's `goal` tool reads and writes it too.
+
+/// The goal as it is kept with the chat.
+@derive(std.Json)
+pub struct GoalSaved {
+    objective: str = "",
+    proof: str = "",
+    budget: u64 = 0,
+    used: u64 = 0,
+    paused: bool = false,
+    /// The model made it, or says it is reached: the chat has yet to act on that.
+    made: bool = false,
+    claimed: bool = false,
+    /// `/guided-goal` is at it: the tool is offered though there is no goal yet.
+    guided: bool = false,
+}
+
+priv const GOAL_TOOL: str = r#",{"type":"function","function":{"name":"goal","description":"The goal of this chat, which you work at until it is reached. `get` shows it; `create` sets one from `objective`, with a `token_budget` if the person named one; `complete` says it is reached, after you have checked that; `drop` gives it up, only when the person asks.","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["get","create","complete","drop"]},"objective":{"type":"string"},"token_budget":{"type":"integer"}},"required":["op"]}}}"#
+
+@derive(std.Json)
+priv struct GoalCall { op: str, objective: str = "", token_budget: i64 = 0 }
+
+pub fn Shop.goal_saved(s: Shop) -> GoalSaved needs { std.sys.Fs } {
+    std.json.decode<GoalSaved>(std.sys.Fs.read_text(std.path.join(s.desk(), "goal.json")) ?? "{}") ?? GoalSaved {}
+}
+
+/// omp's `goal` tool: there while there is a goal, or `/guided-goal` asks for one.
+pub fn Shop.goal_offer(s: Shop) -> str needs { std.sys.Fs } {
+    let g = s.goal_saved()
+    if g.objective.is_empty() && !g.guided || s.no_tools() { "" } else { GOAL_TOOL.clone() }
+}
+
+pub fn Shop.no_tools(s: Shop) -> bool { s.tools == "none" || s.tools.starts_with("none,") }
+
+pub fn Shop.goal_act(s: Shop, input: str) -> str needs { std.sys.Fs } fails { Failed } {
+    let c = given<GoalCall>("goal", input)?
+    let g = s.goal_saved()
+    if c.op == "get" {
+        return if g.objective.is_empty() { "there is no goal" } else { goal_object(g.objective, g.paused, g.budget, g.used) }
+    }
+    if c.op == "create" {
+        if !g.objective.is_empty() { fail Failed { why: "there is a goal already; it is completed or dropped first" } }
+        if s.looking { fail Failed { why: "there is no goal in plan mode" } }
+        if std.text.trim(c.objective).is_empty() { fail Failed { why: "say the `objective`" } }
+        if c.token_budget < 0 { fail Failed { why: "`token_budget` must be a positive integer" } }
+        s.keep_file("goal.json", std.json.encode(GoalSaved { objective: std.text.trim(c.objective).clone(), budget: std.num.max(c.token_budget, 0).to_u64(), made: true }))?
+        return "goal set; work until it is reached"
+    }
+    if g.objective.is_empty() { fail Failed { why: "there is no goal" } }
+    if c.op == "drop" {
+        s.keep_file("goal.json", std.json.encode(GoalSaved {}))?
+        return "goal dropped"
+    }
+    if c.op != "complete" { fail Failed { why: "op is get, create, complete or drop" } }
+    g.claimed = true
+    s.keep_file("goal.json", std.json.encode(g))?
+    "noted; it is checked when this answer ends"
+}
+
+/// Why no goal can be worked at here, or nothing.
+pub fn Talk.goal_refusal(t: Talk) -> str {
+    if !memory_yes(t.set, "goal", "enabled") { "goals are turned off (goal.enabled)" } else if t.shop.looking { "there is no goal in plan mode; /go ends it" } else if t.shop.no_tools() { "a goal needs tools, and this chat has none (--no-tools)" } else { "" }
+}
+
+fn Talk.goal_allowed(t: Talk) fails { Failed } {
+    let why = t.goal_refusal()
+    if !why.is_empty() { fail Failed { why } }
+}
+
+/// Keeps the goal, and tells the modules and the host of the change.
+pub fn Talk.goal_changed(t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    t.goal_keep()?
+    ext_tell(t.mind.desk, "goal_updated", "{\"goal\":${if t.goal.is_empty() { "null" } else { std.json.encode(t.goal) }}}")?
+    if !(v.wire is .None) { v.event("goal", "", ",\"goal\":${if t.goal.is_empty() { "null" } else { goal_object(t.goal, t.goal_paused, t.goal_limit, t.goal_used()) }}")? }
+}
+
+pub fn Talk.goal_keep(t: Talk) needs { std.sys.Fs } fails { Failed } {
+    t.shop.keep_file("goal.json", std.json.encode(GoalSaved { objective: t.goal.clone(), proof: t.proof.clone(), budget: t.goal_limit, used: t.goal_used(), paused: t.goal_paused }))?
+}
+
+/// The goal of the chat that was opened. One found when the program starts waits
+/// for `/goal resume`; one found on going to another chat goes on as it was.
+pub fn Talk.goal_restore(mut t: Talk, moved: bool) needs { std.sys.Fs } fails { Failed } {
+    let g = t.shop.goal_saved()
+    if g.objective.is_empty() { return }
+    t.goal = g.objective.clone()
+    t.proof = g.proof.clone()
+    t.goal_begins(g.budget)
+    t.goal_carried = g.used
+    t.goal_paused = g.paused || !moved || !t.goal_refusal().is_empty()
+    t.goal_moved = moved
+    t.goal_keep()?
+}
+
+/// What the `goal` tool did in the turn that just ended.
+pub fn Talk.goal_taken(mut t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    let g = t.shop.goal_saved()
+    if g.made {
+        t.goal = g.objective.clone()
+        t.proof = ""
+        t.goal_begins(g.budget)
+        t.goal_changed(v)?
+    } else if g.objective.is_empty() && !t.goal.is_empty() {
+        t.goal_clear(v)?
+    } else if g.claimed {
+        t.goal_claimed = true
+        t.goal_keep()?
+    }
+}
+
+pub fn Talk.goal_clear(mut t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    t.goal = ""
+    t.goal_paused = false
+    t.goal_limit = 0
+    t.goal_claimed = false
+    t.goal_changed(v)?
+}
+
+/// A turn that goes on toward the goal by itself. One that uses no tool is the
+/// last: the next turn that the person asks for arms it again.
+pub fn Talk.goal_turn(mut t: Talk, prompt: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let had = v.calls
+    t.turn(prompt, mut v)?
+    t.goal_idle = v.calls == had
+}
+
+/// What of the words after `/goal` is a new goal, or none when they were about
+/// the goal that there is and were dealt with here.
+pub fn Talk.goal_words(mut t: Talk, rest: str, mut v: View) -> Option<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let at = std.text.find(rest, " ") ?? rest.len()
+    let word: str = rest[0..at].clone()
+    let more: str = if at < rest.len() { std.text.trim(rest[at + 1..rest.len()]).clone() } else { "" }
+    if rest.is_empty() || rest == "off" || rest == "drop" {
+        v.say("$DIM${if t.goal.is_empty() { "no goal" } else { "goal dropped: ${plain(t.goal)}" }}$OFF\n")?
+        t.goal_clear(v)?
+        return .None
+    }
+    if rest == "show" {
+        v.say("$DIM${if t.goal.is_empty() { "no goal" } else { "goal${if t.goal_paused { " (paused)" } else { "" }}: ${plain(t.goal)} · ${t.goal_used()} tokens${if t.goal_limit > 0 { " of ${t.goal_limit}" } else { "" }}" }}$OFF\n")?
+        return .None
+    }
+    if rest == "pause" || rest == "resume" {
+        if t.goal.is_empty() { fail Failed { why: "there is no goal" } }
+        if rest == "resume" {
+            t.goal_allowed()?
+            if t.goal_spent() { fail Failed { why: "the goal's budget is spent; give it more with /goal budget N" } }
+        }
+        t.goal_paused = rest == "pause"
+        t.goal_moved = false
+        t.goal_changed(v)?
+        if t.goal_paused { v.say("${DIM}goal paused; /goal resume goes on with it$OFF\n")?; return .None }
+        t.broke = false
+        t.goal_turn("Go on toward the goal, without asking: ${t.goal}\n\nWhen it is reached, and you have checked it, end with the words GOAL REACHED.", mut v)?
+        t.follow(mut v)?
+        return .None
+    }
+    let goal: str = if word == "set" { more.clone() } else { rest.clone() }
+    let n: u64 = 0
+    if word == "budget" {
+        let next = std.text.find(more, " ") ?? more.len()
+        let count: str = more[0..next].clone()
+        if count != "off" {
+            let got: Option<u64> = try std.num.parse_u64(count)
+            n = got ?? fail Failed { why: "it is /goal budget TOKENS or /goal budget off" }
+            if n == 0 { fail Failed { why: "a budget is a positive number of tokens" } }
+        }
+        goal = if next < more.len() { std.text.trim(more[next + 1..more.len()]).clone() } else { "" }
+        if goal.is_empty() {
+            if t.goal.is_empty() { fail Failed { why: "there is no goal" } }
+            t.goal_limit = n
+            t.goal_changed(v)?
+            v.say("${DIM}goal budget: ${if n == 0 { "none" } else { "$n tokens" }}$OFF\n")?
+            return .None
+        }
+    }
+    if goal.is_empty() { fail Failed { why: "it is /goal set GOAL" } }
+    t.goal_allowed()?
+    t.goal_begins(n)
+    .Some(goal)
+}
+
+/// A new goal starts its count afresh, with this budget, none for 0.
+pub fn Talk.goal_begins(mut t: Talk, limit: u64) needs { std.sys.Fs } {
+    t.goal_from = t.tokens().0 + t.tokens().1
+    t.limit_from = t.mind.tokens()
+    t.goal_limit = limit
+    t.goal_carried = 0
+    t.goal_paused = false
+    t.goal_claimed = false
+}
+
+/// The tokens of every request since the goal was set.
+pub fn Talk.goal_used(t: Talk) -> u64 needs { std.sys.Fs } { t.goal_carried + t.mind.tokens() - std.num.min(t.limit_from, t.mind.tokens()) }
+
+pub fn Talk.goal_spent(t: Talk) -> bool needs { std.sys.Fs } { t.goal_limit > 0 && t.goal_used() >= t.goal_limit }
+
+/// The goal as the two protocols give it, from the chat's state.
+pub fn goal_json(state: std.json.Value) -> str {
+    let goal = text_at(state, "goal")
+    if goal.is_empty() { "null" } else { goal_object(goal, dig(state, ["goalPaused"]).as_bool() ?? false, number_at(state, "goalBudget"), number_at(state, "goalUsed")) }
+}
+
+pub fn goal_object(objective: str, paused: bool, budget: u64, used: u64) -> str {
+    "{\"objective\":${std.json.encode(objective)},\"status\":\"${if paused { "paused" } else { "active" }}\"${if budget > 0 { ",\"tokenBudget\":$budget" } else { "" }},\"tokensUsed\":$used}"
+}
+
+/// The two fields the protocols give a goal in: it, and the state of goal mode.
+/// omp's manual names the state but not its shape.
+pub fn goal_answer(goal: str) -> str {
+    let state: str = if goal == "null" { "null" } else { "{\"enabled\":${goal.contains("\"status\":\"active\"")},\"goal\":$goal}" }
+    "\"goal\":$goal,\"state\":$state"
+}
+
+/// `goal.continuation_modes`: whether a goal goes on by itself in `mode`.
+pub fn Talk.goal_goes(t: Talk, mode: str) -> bool {
+    let modes: Vec<str> = match t.set.value("goal", "continuation_modes") { .Some(_) => t.set.list("goal", "continuation_modes"), .None => ["interactive"] }
+    modes.contains(mode)
+}
+
+/// A chat gone to with an active goal takes it up at once, as omp does.
+pub fn Talk.goal_moved_on(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    if !t.goal_moved || t.goal_paused || !t.goal_goes("interactive") { return }
+    let _ = t.goal_words("resume", mut v)?
+}

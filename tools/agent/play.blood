@@ -1,0 +1,147 @@
+namespace agent
+
+// omp's `omp play`: a recording of a chat shown again as it was written, at a
+// chosen speed, with long quiet stretches cut short. Space pauses, q quits.
+// Both forms `sessions record` leaves are read: that of the BSD `script`, and
+// that of util-linux, which keeps the times in FILE.times.
+
+pub struct PlayAsked { file: str = "", speed: f64 = 1.0, idle: f64 = 0.0 }
+
+/// A piece of the recording, and the seconds to wait before it.
+priv struct PlayPiece { wait: f64, from: u64, to: u64 }
+
+/// `sessions play [FILE] [-s SPEED] [-i SECONDS]`.
+pub fn play_asked(words: [str]) -> Option<PlayAsked> fails { Failed } {
+    if words.len() < 2 || words[0] != "sessions" || words[1] != "play" { return .None }
+    for w in words { if w == "--help" || w == "-h" { return .None } }
+    let (rest, got) = start_split("sessions", words)?
+    let a = PlayAsked {}
+    for g in got {
+        let value = seconds_of(g.1) ?? fail Failed { why: "${g.0} takes a number above nought" }
+        if g.0 == "--speed" { a.speed = value } else if g.0 == "--idle-limit" { a.idle = value }
+    }
+    if rest.len() > 3 { fail Failed { why: "it is `play [FILE] [-s SPEED] [-i SECONDS]`" } }
+    if rest.len() == 3 { a.file = rest[2].clone() }
+    .Some(a)
+}
+
+/// `2`, `0.5`: a number above nought.
+priv fn seconds_of(text: str) -> Option<f64> {
+    let parts = std.text.split(text, ".")
+    if parts.len() > 2 { return .None }
+    let value = (std.num.parse_u64(parts[0]) ?? return .None).to_f64()
+    if parts.len() == 2 && !parts[1].is_empty() {
+        let part = (std.num.parse_u64(parts[1]) ?? return .None).to_f64()
+        let scale: f64 = 1.0
+        for _ in 0..parts[1].len() { scale *= 10.0 }
+        value += part / scale
+    }
+    if value > 0.0 { .Some(value) } else { .None }
+}
+
+/// util-linux: a first line that says when, then the output; FILE.times has a
+/// line of seconds and length for each piece.
+priv fn play_timed(data: [u8], times: str) -> Vec<PlayPiece> {
+    let at: u64 = 0
+    while at < data.len() && data[at] != 10 { at += 1 }
+    at += 1
+    let out: Vec<PlayPiece> = []
+    for line in std.text.lines(times) {
+        let parts = std.text.split(std.text.trim(line), " ")
+        if parts.len() != 2 || at >= data.len() { continue }
+        let wait = seconds_of(parts[0]) ?? 0.0
+        let n = std.num.parse_u64(parts[1]) ?? 0
+        let to = std.num.min(at + n, data.len())
+        out.push(PlayPiece { wait, from: at, to })
+        at = to
+    }
+    out
+}
+
+priv fn number_be(data: [u8], at: u64, bytes: u64) -> u64 {
+    let n: u64 = 0
+    for k in 0..bytes { n = n * 256 + data[at + k].to_u64() }
+    n
+}
+
+priv fn number_le(data: [u8], at: u64, bytes: u64) -> u64 {
+    let n: u64 = 0
+    for k in 0..bytes { n = n * 256 + data[at + bytes - 1 - k].to_u64() }
+    n
+}
+
+/// BSD: before each piece its length, seconds, microseconds and which way it
+/// went, in either byte order. Only what was shown is played.
+priv fn play_stamped(data: [u8]) -> Vec<PlayPiece> {
+    let out: Vec<PlayPiece> = []
+    // The first piece may be empty, so the order is told from its time.
+    let big = data.len() >= 16 && number_le(data, 8, 8) > 4_294_967_295
+    let at: u64 = 0
+    let last: f64 = 0.0
+    while at + 24 <= data.len() {
+        let n = if big { number_be(data, at, 8) } else { number_le(data, at, 8) }
+        let secs = if big { number_be(data, at + 8, 8) } else { number_le(data, at + 8, 8) }
+        let micros = if big { number_be(data, at + 16, 4) } else { number_le(data, at + 16, 4) }
+        let way = if big { number_be(data, at + 20, 4) } else { number_le(data, at + 20, 4) }
+        let from = at + 24
+        if n > data.len() - from { break }
+        let now = secs.to_f64() + micros.to_f64() / 1_000_000.0
+        // 'o' is what the program wrote.
+        if way == 111 { out.push(PlayPiece { wait: if last == 0.0 { 0.0 } else { std.num.max(now - last, 0.0) }, from, to: from + n }); last = now }
+        at = from + n
+    }
+    out
+}
+
+/// Waits, unless a key says otherwise: false ends the playing. Space holds it.
+priv fn play_wait(seconds: f64, keys: bool) -> bool needs { std.sys.Clock, std.os.Libc } {
+    let left = (seconds * 1_000_000_000.0).to_u64()
+    if !keys { if left > 0 { std.sys.Clock.sleep(std.time.nanos(left)) }; return true }
+    let held = false
+    while true {
+        let started = std.sys.Clock.now()
+        let bytes = std.bytes.Bytes.new()
+        let got = try std.sys.read_fd_within(0, "the terminal", mut bytes, if held { 1_000_000_000 } else { std.num.max(left, 1) }, true)
+        match got {
+            .Ok(n) => {
+                if n == 0 { return true }
+                for b in bytes.view_of() {
+                    if b == 113 || b == 3 { return false }
+                    if b == 32 { held = !held }
+                }
+                let spent = std.sys.Clock.now() - started
+                left = if spent >= left { 0 } else { left - spent }
+            },
+            .Err(e) => if e.kind is .TimedOut { if !held { return true } } else { return true },
+        }
+    }
+    true
+}
+
+priv fn play_pieces(data: [u8], pieces: [PlayPiece], a: PlayAsked, keys: bool) needs { std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    for p in pieces {
+        let gap: f64 = if a.idle > 0.0 { std.num.min(p.wait, a.idle) } else { p.wait }
+        if !play_wait(gap / a.speed, keys) { return }
+        if !std.sys.Stdio.write_out_or_broken_pipe(data[p.from..p.to])? { return }
+    }
+}
+
+/// `agent play`: the named recording, else the newest.
+pub fn play_run(a: PlayAsked) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed, std.sys.IoError } {
+    let file: str = if a.file.is_empty() { std.text.trim(std.sys.Fs.read_text(start_last_clip()) ?? "").clone() } else { a.file.clone() }
+    if file.is_empty() { fail Failed { why: "nothing is recorded yet: `agent sessions record FILE` records, or name a FILE" } }
+    let data = std.sys.Fs.read(file) ?? fail Failed { why: "cannot read $file" }
+    let pieces: Vec<PlayPiece> = if std.sys.Fs.exists("$file.times") ?? false { play_timed(data, std.sys.Fs.read_text("$file.times") ?? "") } else { play_stamped(data) }
+    if pieces.is_empty() { fail Failed { why: "$file is not a recording" } }
+    if !std.sys.Stdio.is_tty(0) { play_pieces(data, pieces, a, false)?; return 0 }
+    let tty: std.os.Fd = std.os.from_raw(0i32)
+    defer { let _ = std.os.into_raw(move tty) }
+    let guard = guard_terminal()
+    let before = match (try std.sys.Tty.raw_mode(tty)) { .Ok(b) => b, .Err(e) => { guard_done(move guard); fail Failed { why: "the terminal: ${e.kind.message()}" } } }
+    let went = try play_pieces(data, pieces, a, true)
+    let back = try std.sys.Tty.restore(tty, before)
+    guard_done(move guard)
+    back?
+    went?
+    0
+}

@@ -1,0 +1,814 @@
+namespace agent
+
+/// `@oh-my-pi/pi-tui` for extensions, drawn as rows of text: the width helpers,
+/// the theme, signals, JSX, the node kinds, and pi-tui's older component
+/// classes. Written from omp's manual and the classes' public interface.
+pub const TUI_HOST: str = r#"export const screenSize = { columns: 80, rows: 24, color: true };
+
+// Width of text in terminal cells, seeing past escape sequences.
+const ESCAPE = /\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b_[^\x1b]*\x1b\\|\x1b./g;
+const PIECE = /\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b_[^\x1b]*\x1b\\|\x1b.|[^]/gu;
+export const stripAnsi = (s) => String(s).replace(ESCAPE, "");
+const wide = (n) =>
+  (n >= 0x1100 && n <= 0x115f) || (n >= 0x2e80 && n <= 0xa4cf) || (n >= 0xac00 && n <= 0xd7a3) ||
+  (n >= 0xf900 && n <= 0xfaff) || (n >= 0xfe30 && n <= 0xfe4f) || (n >= 0xff00 && n <= 0xff60) ||
+  (n >= 0xffe0 && n <= 0xffe6) || (n >= 0x1f300 && n <= 0x1faff) || (n >= 0x20000 && n <= 0x3fffd);
+const cells = (c) => (/[\p{Mn}\p{Me}\p{Cf}]/u.test(c) ? 0 : wide(c.codePointAt(0)) ? 2 : 1);
+export const replaceTabs = (s) => String(s).replace(/\t/g, "   ");
+export const visibleWidth = (s) => [...stripAnsi(replaceTabs(s))].reduce((n, c) => n + cells(c), 0);
+const clip = (s, width) => {
+  let out = "",
+    used = 0,
+    full = false,
+    styled = false;
+  for (const [piece] of replaceTabs(s).matchAll(PIECE)) {
+    if (piece.length > 1 && piece.startsWith("\x1b")) {
+      out += piece;
+      styled = true;
+    } else if (!full && used + cells(piece) <= width) {
+      out += piece;
+      used += cells(piece);
+    } else full = true;
+  }
+  return styled && full ? `${out}\x1b[0m` : out;
+};
+export const truncate = (s, width, more = "…") => {
+  const line = replaceTabs(s);
+  if (visibleWidth(line) <= width) return line;
+  return width <= visibleWidth(more) ? clip(line, width) : clip(line, width - visibleWidth(more)) + more;
+};
+export const truncateToWidth = truncate;
+export const padToWidth = (s, width) => s + " ".repeat(Math.max(width - visibleWidth(s), 0));
+/** Breaks text into rows at spaces, carrying its colours from row to row. */
+export const wrap = (s, width) => {
+  const room = Math.max(width, 1);
+  const rows = [];
+  for (const paragraph of replaceTabs(s).split("\n")) {
+    let row = "",
+      used = 0,
+      open = "";
+    const next = () => {
+      rows.push(open ? `${row}\x1b[0m` : row);
+      row = open;
+      used = 0;
+    };
+    for (const [token] of paragraph.matchAll(/(?:\x1b\[[0-9;]*m|[^\s\x1b])+|\s+/g)) {
+      const size = visibleWidth(token);
+      if (/^\s+$/.test(token)) {
+        if (used + size <= room) (row += token), (used += size);
+        continue;
+      }
+      if (used && used + size > room) (row = row.trimEnd()), next();
+      for (const [piece] of token.matchAll(PIECE)) {
+        if (piece.length > 1) {
+          open = /\[0?m$/.test(piece) ? "" : open + piece;
+          row += piece;
+          continue;
+        }
+        if (used + cells(piece) > room) next();
+        row += piece;
+        used += cells(piece);
+      }
+    }
+    rows.push(open ? `${row}\x1b[0m` : row);
+  }
+  return rows;
+};
+export const wrapTextWithAnsi = wrap;
+
+// The theme, for a dark terminal and for a light one.
+const THEMES = {
+  dark: {
+    COLOR: {
+      accent: 36, border: 90, borderAccent: 36, borderMuted: 90, success: 32, error: 31, warning: 33,
+      muted: 90, dim: 90, text: 39, thinkingText: 90, toolTitle: 39, toolOutput: 90, mdHeading: 33,
+      mdLink: 34, mdLinkUrl: 90, mdCode: 36, mdCodeBlock: 32, mdQuote: 90, userMessageText: 39,
+      customMessageText: 39, customMessageLabel: 35,
+    },
+    BACK: { selectedBg: 7, userMessageBg: 100, customMessageBg: 100, toolPendingBg: 100, toolSuccessBg: 42, toolErrorBg: 41 },
+  },
+  light: {
+    COLOR: {
+      accent: "38;5;30", border: "38;5;245", borderAccent: "38;5;30", borderMuted: "38;5;250", success: "38;5;28",
+      error: "38;5;160", warning: "38;5;130", muted: "38;5;242", dim: "38;5;242", text: 39, thinkingText: "38;5;242",
+      toolTitle: 39, toolOutput: "38;5;242", mdHeading: "38;5;130", mdLink: "38;5;25", mdLinkUrl: "38;5;242",
+      mdCode: "38;5;30", mdCodeBlock: "38;5;28", mdQuote: "38;5;242", userMessageText: 39,
+      customMessageText: 39, customMessageLabel: "38;5;90",
+    },
+    BACK: {
+      selectedBg: "48;5;153", userMessageBg: "48;5;254", customMessageBg: "48;5;254", toolPendingBg: "48;5;254",
+      toolSuccessBg: "48;5;194", toolErrorBg: "48;5;224",
+    },
+  },
+};
+let { COLOR, BACK } = THEMES.dark;
+export const setTheme = (name) => {
+  if (!THEMES[name]) return { success: false, error: `no theme ${name}` };
+  ({ COLOR, BACK } = THEMES[name]);
+  theme.name = name;
+  return { success: true };
+};
+const sgr = (on, off) => (text) => (screenSize.color && on !== undefined ? `\x1b[${on}m${text}\x1b[${off}m` : String(text));
+export const bold = (t) => sgr(1, 22)(t);
+export const faint = (t) => sgr(2, 22)(t);
+export const italic = (t) => sgr(3, 23)(t);
+export const underline = (t) => sgr(4, 24)(t);
+export const inverse = (t) => sgr(7, 27)(t);
+export const strikethrough = (t) => sgr(9, 29)(t);
+const MARKS = { strong: bold, bold, em: italic, italic, dim: faint, underline, inverse, strikethrough };
+export const theme = {
+  name: "dark",
+  fg: (token, text) => sgr(COLOR[token], 39)(text),
+  bg: (token, text) => sgr(BACK[token], 49)(text),
+  style: (tokens, text) =>
+    String(tokens ?? "").split(/\s+/).reduce((t, k) => (MARKS[k] ? MARKS[k](t) : k in COLOR ? sgr(COLOR[k], 39)(t) : t), String(text)),
+  getFgAnsi: (token) => (screenSize.color && token in COLOR ? `\x1b[${COLOR[token]}m` : ""),
+  getBgAnsi: (token) => (screenSize.color && token in BACK ? `\x1b[${BACK[token]}m` : ""),
+  bold, italic, underline, inverse, strikethrough, faint,
+  symbols: { bullet: "•", cursor: "›", check: "✓", cross: "✗", ellipsis: "…", horizontal: "─", vertical: "│" },
+};
+export const currentTheme = () => theme;
+export const getThemeByName = (name) => (THEMES[name] ? theme : undefined);
+export const getAvailableThemes = () => Object.keys(THEMES);
+export const onThemeChange = () => () => {};
+export const thinkingColor = (level) => `thinking${String(level).replace(/^./, (c) => c.toUpperCase())}`;
+export const getMarkdownTheme = () => ({});
+export const getSelectListTheme = () => ({});
+export const getSettingsListTheme = () => ({});
+
+// Signals, synchronous.
+let current;
+let painting = () => {};
+export const onChange = (fn) => (painting = fn);
+const run = (effect) => {
+  if (effect.gone || effect.running) return;
+  for (const clean of effect.cleanups.splice(0)) clean();
+  const before = current;
+  current = effect;
+  effect.running = true;
+  try {
+    effect.fn();
+  } finally {
+    effect.running = false;
+    current = before;
+  }
+};
+export const signal = (initial) => {
+  let value = initial;
+  const readers = new Set();
+  const get = () => {
+    if (current) readers.add(current);
+    return value;
+  };
+  get.peek = () => value;
+  get.set = (next) => {
+    if (Object.is(next, value)) return value;
+    value = next;
+    for (const effect of [...readers]) run(effect);
+    painting();
+    return value;
+  };
+  get.update = (fn) => get.set(fn(value));
+  return get;
+};
+export const effect = (fn) => {
+  const made = { fn, cleanups: [] };
+  run(made);
+  return () => {
+    made.gone = true;
+    for (const clean of made.cleanups.splice(0)) clean();
+  };
+};
+export const computed = (fn) => {
+  const out = signal(undefined);
+  effect(() => out.set(fn()));
+  return out;
+};
+export const batch = (fn) => fn();
+export const untrack = (fn) => {
+  const before = current;
+  current = undefined;
+  try {
+    return fn();
+  } finally {
+    current = before;
+  }
+};
+export const onCleanup = (fn) => current?.cleanups.push(fn);
+/** Runs `fn`, keeping what it registers with `onCleanup` for the second result. */
+export const scope = (fn) => {
+  const owner = { cleanups: [], gone: true };
+  const before = current;
+  current = owner;
+  try {
+    return [fn(), () => owner.cleanups.splice(0).forEach((clean) => clean())];
+  } finally {
+    current = before;
+  }
+};
+
+// Nodes, as JSX makes them.
+export const Fragment = (props) => props?.children;
+// Once there is a context, a component's body waits until it is drawn, so that
+// it runs inside its providers. It runs once.
+let deferring = false;
+const deferred = (type, props) => {
+  const owner = current;
+  let made, done;
+  return () => {
+    if (!done) {
+      const before = current;
+      current = owner;
+      try {
+        (made = type(props)), (done = true);
+      } finally {
+        current = before;
+      }
+    }
+    return made;
+  };
+};
+const make = (type, props, key) =>
+  typeof type !== "function" ? { tag: type, props, key } : deferring && !type.eager ? deferred(type, props) : type(props);
+const provided = new Map();
+export const createContext = (initial) => {
+  deferring = true;
+  const context = { initial };
+  context.Provider = (p) => ({ provide: context, value: p.value, children: p.children });
+  context.Provider.eager = true;
+  return context;
+};
+export const useContext = (context) => (provided.has(context) ? provided.get(context) : context.initial);
+export const jsx = (type, props, key) => make(type, props ?? {}, key);
+export const jsxs = jsx;
+export const jsxDEV = jsx;
+export const h = (type, props, ...children) =>
+  make(type, { ...props, ...(children.length ? { children: children.length > 1 ? children : children[0] } : {}) }, props?.key);
+const value = (x) => (typeof x === "function" && x.length === 0 ? x() : x);
+const all = (x) => {
+  x = value(x);
+  return Array.isArray(x) ? x.flatMap(all) : x === undefined || x === null || typeof x === "boolean" ? [] : [x];
+};
+export const Show = (p) => () => {
+  const on = value(p.when);
+  if (!on) return value(p.fallback);
+  return typeof p.children === "function" && p.children.length ? p.children(() => value(p.when)) : p.children;
+};
+export const For = (p) => () => (value(p.each) ?? []).map((item, i) => p.children(item, () => i));
+export const Index = (p) => () => (value(p.each) ?? []).map((_, i) => p.children(() => value(p.each)[i], i));
+export const Match = (p) => ({ match: p });
+export const Switch = (p) => () => {
+  const found = [p.children].flat().find((c) => c?.match && value(c.match.when));
+  return found ? found.match.children : p.fallback;
+};
+export const Dynamic = ({ component, ...rest }) => () => h(value(component), rest);
+for (const part of [Fragment, Show, For, Index, Match, Switch, Dynamic]) part.eager = true;
+
+// Keys.
+const NAMED = {
+  "\x1b": "escape", "\r": "enter", "\n": "enter", "\t": "tab", " ": "space", "\x7f": "backspace", "\b": "backspace",
+  "\x1b[A": "up", "\x1b[B": "down", "\x1b[C": "right", "\x1b[D": "left", "\x1bOA": "up", "\x1bOB": "down",
+  "\x1bOC": "right", "\x1bOD": "left", "\x1b[H": "home", "\x1b[F": "end", "\x1bOH": "home", "\x1bOF": "end",
+  "\x1b[1~": "home", "\x1b[4~": "end", "\x1b[2~": "insert", "\x1b[3~": "delete", "\x1b[5~": "pageUp",
+  "\x1b[6~": "pageDown", "\x1b[Z": "shift+tab", "\x1b\r": "alt+enter", "\x1b[13;2u": "shift+enter",
+  "\x1b[1;5A": "ctrl+up", "\x1b[1;5B": "ctrl+down", "\x1b[1;5C": "ctrl+right", "\x1b[1;5D": "ctrl+left",
+  "\x1b[1;2A": "shift+up", "\x1b[1;2B": "shift+down",
+};
+const PASTE = /^\x1b\[200~([^]*)\x1b\[201~$/;
+const MOUSE = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/;
+/** What the terminal sent, one key at a time. */
+export const split = (raw) =>
+  String(raw).match(/\x1b\[200~[^]*?\x1b\[201~|\x1b\[<\d+;\d+;\d+[Mm]|\x1b\[[0-9;]*[~A-Za-z]|\x1bO[A-Z]|\x1b[^\[O]|\x1b|[^]/gu) ?? [];
+export const keyId = (raw) => {
+  if (NAMED[raw]) return NAMED[raw];
+  if (MOUSE.test(raw)) return "mouse";
+  if (raw.length === 1 && raw.charCodeAt(0) < 27) return `ctrl+${String.fromCharCode(raw.charCodeAt(0) + 96)}`;
+  if (raw.length === 2 && raw[0] === "\x1b") return `alt+${raw[1]}`;
+  return raw;
+};
+const SAME = { esc: "escape", return: "enter" };
+export const matchesKey = (data, key) => {
+  const id = typeof data === "object" ? data.id : keyId(data);
+  const want = String(key);
+  return id === (SAME[want] ?? want) || data === want;
+};
+export const parseKey = keyId;
+export const Key = new Proxy(
+  { ctrl: (k) => `ctrl+${k}`, alt: (k) => `alt+${k}`, shift: (k) => `shift+${k}` },
+  { get: (made, name) => made[name] ?? String(name) },
+);
+const BINDINGS = {
+  "app.interrupt": ["escape", "ctrl+c"], "app.exit": ["ctrl+d"], "app.clear": ["ctrl+c"],
+  "tui.select.up": ["up"], "tui.select.down": ["down"], "tui.select.pageUp": ["pageUp"],
+  "tui.select.pageDown": ["pageDown"], "tui.select.confirm": ["enter"], "tui.select.cancel": ["escape", "ctrl+c"],
+  "tui.input.submit": ["enter"], "tui.input.newLine": ["shift+enter", "alt+enter", "ctrl+j"],
+  "tui.input.tab": ["tab"], "tui.editor.cursorUp": ["up"], "tui.editor.cursorDown": ["down"],
+  "tui.editor.cursorLeft": ["left"], "tui.editor.cursorRight": ["right"],
+  "tui.editor.cursorLineStart": ["home", "ctrl+a"], "tui.editor.cursorLineEnd": ["end", "ctrl+e"],
+  "tui.editor.deleteCharBackward": ["backspace"], "tui.editor.deleteCharForward": ["delete"],
+  "tui.editor.deleteToLineEnd": ["ctrl+k"], "tui.editor.deleteToLineStart": ["ctrl+u"],
+};
+export const keybindings = {
+  matches: (key, action) => (BINDINGS[action] ?? []).some((k) => matchesKey(key, k)),
+  getKeys: (action) => [...(BINDINGS[action] ?? [])],
+};
+export const getKeybindings = () => keybindings;
+export const formatKeyHint = (key) => String(key).replace(/(^|\+)(.)/g, (_, plus, c) => plus + c.toUpperCase());
+export const formatKeyHints = (keys) => [keys].flat().map(formatKeyHint).join(" / ");
+
+// Markdown as rows.
+const inline = (s) =>
+  s
+    .replace(/`([^`]+)`/g, (_, t) => theme.fg("mdCode", t))
+    .replace(/\*\*([^*]+)\*\*/g, (_, t) => bold(t))
+    .replace(/(^|[^*\w])\*([^*\s][^*]*)\*/g, (_, b, t) => b + italic(t))
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, t, u) => `${underline(t)} (${theme.fg("mdLinkUrl", u)})`);
+export const markdown = (text, width) => {
+  const rows = [];
+  let code = false;
+  for (const line of String(text).split("\n")) {
+    if (/^\s*```/.test(line)) {
+      code = !code;
+      continue;
+    }
+    if (code) {
+      rows.push(truncate(`  ${theme.fg("mdCodeBlock", line)}`, width));
+      continue;
+    }
+    const head = /^(#{1,6})\s+(.*)$/.exec(line);
+    const item = /^(\s*)[-*+]\s+(.*)$/.exec(line);
+    const quote = /^>\s?(.*)$/.exec(line);
+    if (head) rows.push(...wrap(bold(theme.fg("mdHeading", inline(head[2]))), width));
+    else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) rows.push(theme.fg("border", "─".repeat(width)));
+    else if (item) wrap(inline(item[2]), width - item[1].length - 2).forEach((r, i) => rows.push(`${item[1]}${i ? "  " : "• "}${r}`));
+    else if (quote) rows.push(...wrap(inline(quote[1]), width - 2).map((r) => theme.fg("mdQuote", `│ ${r}`)));
+    else rows.push(...wrap(inline(line), width));
+  }
+  return rows;
+};
+
+// Editing a text with keys, for inputs and editors. True if the key was taken.
+const edit = (field, raw, many) => {
+  const id = keyId(raw);
+  const { text } = field;
+  const at = Math.min(field.at ?? text.length, text.length);
+  const put = (next, to) => ((field.text = next), (field.at = to), true);
+  if (many && keybindings.matches(raw, "tui.input.newLine")) return put(`${text.slice(0, at)}\n${text.slice(at)}`, at + 1);
+  if (id === "left") return put(text, Math.max(at - 1, 0));
+  if (id === "right") return put(text, Math.min(at + 1, text.length));
+  if (id === "home" || id === "ctrl+a") return put(text, text.lastIndexOf("\n", at - 1) + 1);
+  if (id === "end" || id === "ctrl+e") return put(text, (text + "\n").indexOf("\n", at));
+  if (id === "backspace") return at ? put(text.slice(0, at - 1) + text.slice(at), at - 1) : true;
+  if (id === "delete") return put(text.slice(0, at) + text.slice(at + 1), at);
+  if (id === "ctrl+u") return put(text.slice(at), 0);
+  if (id === "ctrl+k") return put(text.slice(0, at), at);
+  if (raw.startsWith("\x1b") || (raw.length === 1 && raw.charCodeAt(0) < 32)) return false;
+  return put(text.slice(0, at) + raw + text.slice(at), at + raw.length);
+};
+const cursorIn = (field) => {
+  const at = Math.min(field.at ?? field.text.length, field.text.length);
+  const here = field.text[at];
+  return field.text.slice(0, at) + inverse(here && here !== "\n" ? here : " ") + (here === "\n" ? "\n" : "") + field.text.slice(at + 1);
+};
+
+// Nodes as rows. `view` keeps the state of widgets between paintings, and the
+// widgets that take keys in the painting just made.
+const spans = (list) => [list].flat().map((s) => (typeof s === "string" ? s : theme.style(s.s, s.t))).join("");
+const textOf = (p) => (p.spans !== undefined ? spans(value(p.spans)) : String(value(p.text) ?? all(p.children).join("")));
+const label = (item) => (typeof item === "string" ? item : (item.label ?? item.name ?? item.id ?? item.value ?? ""));
+const id = (item) => (typeof item === "string" ? item : (item.id ?? item.value ?? item.label));
+export const newView = () => ({ state: new Map(), focus: 0, focusables: [] });
+const draw = (node, width, view, path, above) => {
+  if (typeof node === "function" && node.length === 0) return draw(node(), width, view, path, above);
+  if (node === undefined || node === null || typeof node === "boolean") return [];
+  if (typeof node !== "object") return wrap(String(node), width);
+  if (Array.isArray(node)) return node.flatMap((n, i) => draw(n, width, view, `${path}.${n?.key ?? i}`, above));
+  if (node.provide) {
+    const had = provided.has(node.provide);
+    const before = provided.get(node.provide);
+    provided.set(node.provide, value(node.value));
+    try {
+      return draw(node.children, width, view, path, above);
+    } finally {
+      had ? provided.set(node.provide, before) : provided.delete(node.provide);
+    }
+  }
+  if (typeof node.render === "function") {
+    if (node.handleInput) view.focusables.push({ path, above, key: (raw) => node.handleInput(raw), node });
+    return node.render(width);
+  }
+  const p = node.props ?? {};
+  const chain = p.onKey ? [p.onKey, ...above] : above;
+  // A child that is not shown keeps its place, so the others keep their state.
+  const children = () => [p.children].flat();
+  const inside = (w, extra = 0) => children().flatMap((c, i) => draw(c, w - extra, view, `${path}.${c?.key ?? i}`, chain));
+  /** Takes keys; true if it has the focus now. */
+  const takes = (key) => {
+    view.focusables.push({ path, above: chain, key, node });
+    return view.focusables.length - 1 === view.focus;
+  };
+  const state = () => {
+    if (!view.state.has(path)) view.state.set(path, {});
+    return view.state.get(path);
+  };
+  switch (node.tag) {
+    case "row": {
+      const parts = children().map((c, i) => draw(c, width, view, `${path}.${i}`, chain)).filter((r) => r.length);
+      if (parts.every((r) => r.length <= 1)) return [truncate(parts.flat().join(" ".repeat(value(p.gap) ?? 1)), width)];
+      const share = Math.max(Math.floor((width - parts.length + 1) / parts.length), 1);
+      const tall = Math.max(...parts.map((r) => r.length));
+      return Array.from({ length: tall }, (_, k) => parts.map((r) => padToWidth(truncate(r[k] ?? "", share), share)).join(" "));
+    }
+    case "text":
+      return wrap(textOf(p), width);
+    case "md":
+      return markdown(textOf(p), width);
+    case "code":
+      return String(value(p.code ?? p.text) ?? all(p.children).join("")).split("\n").map((l) => truncate(`  ${theme.fg("mdCodeBlock", l)}`, width));
+    case "spinner":
+      return [truncate(`⠋ ${value(p.label) ?? textOf(p)}`, width)];
+    case "card": {
+      const title = value(p.title);
+      const body = inside(width, 2).map((l) => `${theme.fg("border", "│")} ${l}`);
+      return [...(title ? [truncate(bold(String(title)), width)] : []), ...body];
+    }
+    case "list":
+      return [...(value(p.items) ?? []).map((x) => truncate(`• ${label(x)}`, width)), ...inside(width)];
+    case "picker":
+    case "menu": {
+      const items = value(p.items) ?? [];
+      const mine = state();
+      const chosen = () => {
+        const given = value(p.selected);
+        const found = items.findIndex((x) => id(x) === given);
+        return found >= 0 ? found : (mine.at ?? 0);
+      };
+      const go = (to) => {
+        mine.at = (to + items.length) % Math.max(items.length, 1);
+        if (items[mine.at] !== undefined) p.onSelect?.(id(items[mine.at]));
+      };
+      const focused = takes((raw) => {
+        if (keybindings.matches(raw, "tui.select.up")) go(chosen() - 1);
+        else if (keybindings.matches(raw, "tui.select.down")) go(chosen() + 1);
+        else if (keybindings.matches(raw, "tui.select.confirm") && items.length) p.onActivate?.(id(items[chosen()]));
+        else return false;
+        return true;
+      });
+      const at = chosen();
+      return items.map((x, i) => {
+        const about = typeof x === "object" && x.description ? `  ${theme.fg("muted", x.description)}` : "";
+        const line = `${i === at ? "›" : " "} ${label(x)}${about}`;
+        return truncate(i === at && focused ? theme.fg("accent", line) : line, width);
+      });
+    }
+    case "editor":
+    case "input": {
+      const many = node.tag === "editor";
+      const mine = state();
+      const given = value(p.value ?? p.text);
+      if (mine.text === undefined || (given !== undefined && given !== mine.given)) (mine.text = String(given ?? "")), (mine.at = mine.text.length);
+      mine.given = given;
+      const focused = takes((raw) => {
+        if (keybindings.matches(raw, "tui.input.submit")) return (p.onSend ?? p.onSubmit)?.(mine.text), Boolean(p.onSend ?? p.onSubmit);
+        const before = mine.text;
+        if (!edit(mine, raw, many)) return false;
+        if (before !== mine.text) (p.onChange ?? p.onEdit)?.(mine.text);
+        return true;
+      });
+      const shown = focused ? cursorIn(mine) : mine.text || theme.fg("muted", String(value(p.placeholder) ?? ""));
+      return shown.split("\n").flatMap((l) => wrap(l, width - 2)).map((l, i) => `${i ? "  " : "> "}${l}`);
+    }
+    case "button": {
+      const focused = takes((raw) => keybindings.matches(raw, "tui.select.confirm") && (p.onAction?.(value(p.id)), true));
+      const face = `[ ${value(p.label) ?? textOf(p)} ]`;
+      return [focused ? inverse(face) : face];
+    }
+    case "canvas": {
+      const rows = p.render ? p : all(p.children)[0];
+      if (p.onKey || rows?.handleInput) takes((raw) => (rows?.handleInput ? (rows.handleInput(raw), true) : false));
+      const made = rows?.render?.(width) ?? [];
+      if (p.onMouse) view.mouse = { from: path, rows: made.length, on: p.onMouse };
+      return made;
+    }
+    default:
+      return inside(width);
+  }
+};
+/** The rows of anything a module may hand over: nodes, rows, or a component. */
+export const paint = (node, width, view = newView()) => {
+  const once = () => {
+    view.focusables = [];
+    view.mouse = undefined;
+    return draw(node, width, view, "0", []).map((l) => truncate(String(l), width));
+  };
+  let rows = once();
+  if (view.focus >= view.focusables.length && view.focusables.length) (view.focus = 0), (rows = once());
+  return rows;
+};
+/** Hands one key to the focused widget: `onKey` up from it first. */
+export const press = (view, raw) => {
+  const mouse = MOUSE.exec(raw);
+  if (mouse) {
+    const b = Number(mouse[1]);
+    const button = b >= 64 ? `wheel-${["up", "down", "left", "right"][b & 3]}` : ["left", "middle", "right"][b & 3];
+    view.mouse?.on({ row: Number(mouse[3]) - 1, col: Number(mouse[2]) - 1, button, action: mouse[4] === "M" ? (b & 32 ? "move" : "press") : "release" });
+    return;
+  }
+  const focused = view.focusables[view.focus];
+  const pasted = PASTE.exec(raw);
+  if (pasted) {
+    const text = pasted[1].replace(/\r\n?/g, "\n");
+    const own = focused?.node?.props?.onPaste;
+    if (own) own(text);
+    else for (const piece of text) focused?.key(piece === "\n" ? "\x1b\r" : piece);
+    return;
+  }
+  const event = { id: keyId(raw), kind: "press", raw };
+  for (const handler of focused?.above ?? []) if (handler(event) === true) return;
+  if (focused?.key(raw)) return;
+  if (event.id === "tab" && view.focusables.length > 1) view.focus = (view.focus + 1) % view.focusables.length;
+};
+
+// pi-tui's classes, which older modules are made of.
+const margin = (rows, x, y, width, back) => {
+  const made = [...Array(y).fill(""), ...rows.map((r) => " ".repeat(x) + r), ...Array(y).fill("")];
+  return back ? made.map((r) => back(padToWidth(r, width))) : made;
+};
+export class Text {
+  constructor(text = "", paddingX = 0, paddingY = 0, background) {
+    Object.assign(this, { text: String(text), paddingX, paddingY, background });
+  }
+  setText(text) {
+    this.text = String(text);
+  }
+  render(width) {
+    return margin(wrap(this.text, width - 2 * this.paddingX), this.paddingX, this.paddingY, width, this.background);
+  }
+  invalidate() {}
+}
+export class TruncatedText extends Text {
+  render(width) {
+    return margin([truncate(this.text.split("\n")[0], width - 2 * this.paddingX)], this.paddingX, this.paddingY, width, this.background);
+  }
+}
+export class Spacer {
+  constructor(lines = 1) {
+    this.lines = lines;
+  }
+  setLines(lines) {
+    this.lines = lines;
+  }
+  render() {
+    return Array(this.lines).fill("");
+  }
+  invalidate() {}
+}
+export class Container {
+  children = [];
+  addChild(child) {
+    this.children.push(child);
+  }
+  removeChild(child) {
+    this.children = this.children.filter((c) => c !== child);
+  }
+  clear() {
+    this.children = [];
+  }
+  render(width) {
+    return this.children.flatMap((c) => c.render(width));
+  }
+  invalidate() {
+    for (const c of this.children) c.invalidate?.();
+  }
+}
+export class Box extends Container {
+  constructor(paddingX = 1, paddingY = 1, background) {
+    super();
+    Object.assign(this, { paddingX, paddingY, background });
+  }
+  render(width) {
+    return margin(super.render(width - 2 * this.paddingX), this.paddingX, this.paddingY, width, this.background);
+  }
+}
+export class Markdown extends Text {
+  constructor(text = "", paddingX = 0, paddingY = 0) {
+    super(text, paddingX, paddingY);
+  }
+  render(width) {
+    return margin(markdown(this.text, width - 2 * this.paddingX), this.paddingX, this.paddingY, width);
+  }
+}
+export class DynamicBorder {
+  constructor(color = (s) => theme.fg("border", s)) {
+    this.color = color;
+  }
+  render(width) {
+    return [this.color("─".repeat(width))];
+  }
+  invalidate() {}
+}
+export class SelectList {
+  constructor(items, maxVisible = 10) {
+    Object.assign(this, { items, filtered: items, maxVisible, at: 0 });
+  }
+  setFilter(prefix) {
+    this.filtered = this.items.filter((x) => String(x.value).toLowerCase().startsWith(prefix.toLowerCase()));
+    this.at = 0;
+  }
+  setSelectedIndex(i) {
+    this.at = Math.max(0, Math.min(i, this.filtered.length - 1));
+  }
+  getSelectedItem() {
+    return this.filtered[this.at] ?? null;
+  }
+  handleInput(data) {
+    const n = this.filtered.length;
+    if (keybindings.matches(data, "tui.select.cancel")) return this.onCancel?.();
+    if (!n) return;
+    if (keybindings.matches(data, "tui.select.confirm")) return this.onSelect?.(this.filtered[this.at]);
+    const step = keybindings.matches(data, "tui.select.up") ? -1 : keybindings.matches(data, "tui.select.down") ? 1 : 0;
+    if (!step) return;
+    this.at = (this.at + step + n) % n;
+    this.onSelectionChange?.(this.filtered[this.at]);
+  }
+  render(width) {
+    const from = Math.max(0, Math.min(this.at - Math.floor(this.maxVisible / 2), this.filtered.length - this.maxVisible));
+    const rows = this.filtered.slice(from, from + this.maxVisible).map((x, i) => {
+      const here = from + i === this.at;
+      const about = x.description ? `  ${theme.fg("muted", x.description)}` : "";
+      const line = truncate(`${here ? "›" : " "} ${x.label ?? x.value}${about}`, width);
+      return here ? theme.fg("accent", line) : line;
+    });
+    if (!rows.length) return [theme.fg("muted", "  nothing matches")];
+    return this.filtered.length > this.maxVisible ? [...rows, theme.fg("muted", `  (${this.at + 1}/${this.filtered.length})`)] : rows;
+  }
+  invalidate() {}
+}
+export class SettingsList {
+  constructor(items, maxVisible = 10, _theme, onChange, onCancel) {
+    Object.assign(this, { items, maxVisible, at: 0, onChange, onCancel });
+  }
+  updateValue(id, next) {
+    const item = this.items.find((x) => x.id === id);
+    if (item) item.currentValue = next;
+  }
+  handleInput(data) {
+    if (this.inner) return this.inner.handleInput?.(data);
+    if (keybindings.matches(data, "tui.select.cancel")) return this.onCancel?.();
+    const n = this.items.length;
+    const item = this.items[this.at];
+    if (keybindings.matches(data, "tui.select.up")) this.at = (this.at - 1 + n) % n;
+    else if (keybindings.matches(data, "tui.select.down")) this.at = (this.at + 1) % n;
+    else if (keybindings.matches(data, "tui.select.confirm") || matchesKey(data, "space")) {
+      if (item?.submenu)
+        this.inner = item.submenu(item.currentValue, (chosen) => {
+          this.inner = undefined;
+          if (chosen !== undefined) this.change(item, chosen);
+        });
+      else if (item?.values?.length)
+        this.change(item, item.values[(item.values.indexOf(item.currentValue) + 1) % item.values.length]);
+    }
+  }
+  change(item, next) {
+    item.currentValue = next;
+    this.onChange?.(item.id, next);
+  }
+  render(width) {
+    if (this.inner) return this.inner.render(width);
+    const from = Math.max(0, Math.min(this.at - Math.floor(this.maxVisible / 2), this.items.length - this.maxVisible));
+    const rows = this.items.slice(from, from + this.maxVisible).map((x, i) => {
+      const line = truncate(`${from + i === this.at ? "›" : " "} ${x.label}: ${x.currentValue}`, width);
+      return from + i === this.at ? theme.fg("accent", line) : line;
+    });
+    const about = this.items[this.at]?.description;
+    return about ? [...rows, truncate(theme.fg("muted", `  ${about}`), width)] : rows;
+  }
+  invalidate() {}
+}
+export class Input {
+  field = { text: "", at: 0 };
+  focused = true;
+  getValue() {
+    return this.field.text;
+  }
+  setValue(text) {
+    this.field = { text: String(text), at: String(text).length };
+  }
+  handleInput(data) {
+    if (keybindings.matches(data, "tui.input.submit")) return this.onSubmit?.(this.field.text);
+    if (keybindings.matches(data, "tui.select.cancel")) return this.onEscape?.();
+    edit(this.field, data, false);
+  }
+  render(width) {
+    return [truncate(`> ${this.focused ? cursorIn(this.field) : this.field.text}`, width)];
+  }
+  invalidate() {}
+}
+export class Editor {
+  field = { text: "", at: 0 };
+  focused = true;
+  getText() {
+    return this.field.text;
+  }
+  setText(text) {
+    this.field = { text: String(text), at: String(text).length };
+    this.onChange?.(this.field.text);
+  }
+  handleInput(data) {
+    if (keybindings.matches(data, "tui.input.newLine")) edit(this.field, data, true);
+    else if (keybindings.matches(data, "tui.input.submit")) return this.onSubmit?.(this.field.text);
+    else {
+      const before = this.field.text;
+      edit(this.field, data, true);
+      if (before === this.field.text) return;
+    }
+    this.onChange?.(this.field.text);
+  }
+  render(width) {
+    const edge = theme.fg("border", "─".repeat(width));
+    const body = (this.focused ? cursorIn(this.field) : this.field.text).split("\n").flatMap((l) => wrap(l, width));
+    return [edge, ...body, edge];
+  }
+  invalidate() {}
+}
+export class Loader {
+  frame = 0;
+  constructor(ui, spinnerColor = (s) => s, messageColor = (s) => s, message = "Loading...") {
+    Object.assign(this, { ui, spinnerColor, messageColor, message });
+    this.start();
+  }
+  start() {
+    this.stop();
+    this.timer = setInterval(() => {
+      this.frame++;
+      this.ui?.requestRender?.();
+    }, 100);
+    this.timer.unref?.();
+  }
+  stop() {
+    clearInterval(this.timer);
+  }
+  setMessage(message) {
+    this.message = message;
+    this.ui?.requestRender?.();
+  }
+  render(width) {
+    return [truncate(`${this.spinnerColor("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[this.frame % 10])} ${this.messageColor(this.message)}`, width)];
+  }
+  dispose() {
+    this.stop();
+  }
+  invalidate() {}
+}
+export class CancellableLoader extends Loader {
+  abort = new AbortController();
+  get signal() {
+    return this.abort.signal;
+  }
+  get aborted() {
+    return this.abort.signal.aborted;
+  }
+  handleInput(data) {
+    if (!keybindings.matches(data, "tui.select.cancel")) return;
+    this.abort.abort();
+    this.onAbort?.();
+  }
+}
+// Which way of showing pictures the terminal has, if any.
+const graphics = () => {
+  const env = process.env;
+  if (env.KITTY_WINDOW_ID || /kitty|ghostty/.test(env.TERM ?? "") || /^(ghostty|WezTerm)$/.test(env.TERM_PROGRAM ?? "")) return "kitty";
+  return env.TERM_PROGRAM === "iTerm.app" ? "iterm" : undefined;
+};
+export class Image {
+  constructor(data, mimeType, _theme, options = {}) {
+    Object.assign(this, { data, mimeType, options });
+  }
+  render(width) {
+    const way = screenSize.color && graphics();
+    const png = this.mimeType === "image/png";
+    if (!way || (way === "kitty" && !png) || !/^[A-Za-z0-9+/=]+$/.test(this.data))
+      return [truncate(theme.fg("muted", `[image ${this.options.filename ?? this.mimeType}, ${Math.round((this.data.length * 3) / 4096)} KB]`), width)];
+    const columns = Math.min(width, this.options.maxWidthCells ?? 40);
+    const tallest = Math.min(this.options.maxHeightCells ?? 12, Math.max(screenSize.rows - 4, 1));
+    let rows = Math.min(10, tallest);
+    if (png) {
+      const head = Buffer.from(this.data.slice(0, 32), "base64");
+      const shape = head.length >= 24 ? head.readUInt32BE(20) / (head.readUInt32BE(16) || 1) : 0;
+      // A cell is about twice as tall as it is wide.
+      if (shape) rows = Math.max(Math.min(Math.round((columns * shape) / 2), tallest), 1);
+    }
+    const blank = Array(rows - 1).fill("");
+    if (way === "iterm") {
+      const up = rows > 1 ? `\x1b[${rows - 1}A` : "";
+      return [...blank, `${up}\x1b]1337;File=inline=1;width=${columns};height=${rows};preserveAspectRatio=1:${this.data}\x07`];
+    }
+    const parts = this.data.match(/.{1,4096}/g) ?? [];
+    const sent = parts
+      .map((part, i) => `\x1b_G${i ? "" : `a=T,f=100,c=${columns},r=${rows},C=1,q=2,`}m=${i + 1 < parts.length ? 1 : 0};${part}\x1b\\`)
+      .join("");
+    return [sent, ...blank];
+  }
+  invalidate() {}
+}
+"#

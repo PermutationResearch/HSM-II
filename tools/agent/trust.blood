@@ -1,0 +1,97 @@
+namespace agent
+
+/// The MCP servers a project names, in the files of the programs that have
+/// some. They run with the person's rights, so nothing here is started before
+/// the person has seen it and said yes; and again when it changes.
+priv const SERVER_FILES: [(str, str); 4] = [(".mcp.json", "mcpServers"), (".cursor/mcp.json", "mcpServers"), (".vscode/mcp.json", "servers"), ("opencode.json", "mcp")]
+
+priv fn project_servers(root: str) -> str needs { std.sys.Fs } {
+    let all: str = "{}"
+    for p in SERVER_FILES {
+        let (_, text) = read_within(std.path.join(root, p.0), root) ?? continue
+        let v = dig(std.json.Value.parse(text) ?? continue, [p.1.clone()])
+        for n in names_in(v) { if as_ours(dig(v, [n.clone()])) is .Some(one) { all = put_in_if_new(all, n, one) } }
+    }
+    if read_within(std.path.join(root, ".codex/config.toml"), root) is .Some(got) { for one in codex_servers(got.1) { all = put_in_if_new(all, one.0, one.1) } }
+    all
+}
+
+priv fn put_in_if_new(all: str, name: str, one: str) -> str {
+    let v = std.json.Value.parse(all) ?? std.json.Value.Null
+    if names_in(v).contains(name) { all.clone() } else { changed(v, name, .Some(one.clone())) }
+}
+
+/// A server of any of these programs, in our words.
+priv fn as_ours(v: std.json.Value) -> Option<str> {
+    if dig(v, ["disabled"]).as_bool() ?? false { return .None }
+    if !(dig(v, ["enabled"]).as_bool() ?? true) { return .None }
+    let out: str = "{}"
+    let command: Vec<str> = []
+    if dig(v, ["command"]).as_str() is .Some(c) { command.push(c) } else { for c in parts_of(dig(v, ["command"])) { command.push(c.as_str() ?? "") } }
+    for a in parts_of(dig(v, ["args"])) { command.push(a.as_str() ?? "") }
+    let put: Vec<(str, str)> = []
+    if !command.is_empty() {
+        put.push(("command", std.json.encode(command[0])))
+        put.push(("args", std.json.encode([c.clone() for c in command[1..command.len()]])))
+        let env = if dig(v, ["env"]).is_object() { dig(v, ["env"]) } else { dig(v, ["environment"]) }
+        if env.is_object() { put.push(("env", env.encode())) }
+    } else if !text_at(v, "url").is_empty() {
+        put.push(("url", std.json.encode(text_at(v, "url"))))
+        if dig(v, ["headers"]).is_object() { put.push(("headers", dig(v, ["headers"]).encode())) }
+    } else { return .None }
+    for p in put { out = changed(std.json.Value.parse(out) ?? std.json.Value.Null, p.0, .Some(p.1.clone())) }
+    .Some(out)
+}
+
+/// `[mcp_servers.NAME]` with `command`, `args`, `url` and `env = { … }`. Its
+/// texts and lists are written as in JSON.
+priv fn codex_servers(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let name: str = ""
+    let one: str = "{}"
+    let lines = [std.text.trim(l) for l in std.text.lines(text)]
+    lines.push("[end]")
+    for l in lines {
+        if l.starts_with("[") {
+            if !name.is_empty() && as_ours(std.json.Value.parse(one) ?? std.json.Value.Null) is .Some(s) { out.push((name.clone(), s)) }
+            one = "{}"
+            name = if l.starts_with("[mcp_servers.") && l.ends_with("]") { std.text.trim_matches(l[13..l.len() - 1].clone(), "\"") } else { "" }
+            continue
+        }
+        let at = place(l, "=", 0) ?? continue
+        let value = std.json.Value.parse(std.text.trim(l[at + 1..l.len()])) ?? continue
+        if !name.is_empty() { one = changed(std.json.Value.parse(one) ?? std.json.Value.Null, std.text.trim(l[0..at]), .Some(value.encode())) }
+    }
+    out
+}
+
+priv fn trusted_file() -> str needs { std.sys.Env } { std.path.join(settings_folder(), "trusted.json") }
+
+/// `offered` with the servers of the project beside them, if the person says yes.
+pub fn with_project(root: str, offered: str, again: bool) -> str needs { Machine } fails { Failed } {
+    let theirs = project_servers(root)
+    let named = std.json.Value.parse(theirs) ?? std.json.Value.Null
+    if names_in(named).is_empty() { return offered.clone() }
+    let known = std.json.Value.parse(file_text(trusted_file()) ?? "{}") ?? std.json.Value.Null
+    let before = dig(known, [root.clone()])
+    let yes = text_at(before, "servers") == theirs && !again
+    let answer = dig(before, ["yes"]).as_bool() ?? false
+    if !yes {
+        if !Person.there() { return offered.clone() }
+        let list: str = ""
+        for n in names_in(named) { list.push("\n  $n  ${clip(dig(named, [n.clone()]).encode(), 600)}") }
+        let said = Person.ask(Ask { kind: "ask", text: "This project names MCP servers. They run with your rights, not with the limits of the tools:$list", choices: ["start them", "leave them out"] }) ?? return offered.clone()
+        if said != "start them" && said != "leave them out" { return offered.clone() }
+        answer = said == "start them"
+        let new = changed(known, root, .Some("{\"yes\":$answer,\"servers\":${std.json.encode(theirs)}}"))
+        try {
+            std.sys.Fs.make_dir_all(settings_folder())?
+            std.sys.Fs.write_atomic(trusted_file(), "$new\n")?
+        } catch { std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" } }
+    }
+    if !answer { return offered.clone() }
+    let all = dig(std.json.Value.parse(offered) ?? std.json.Value.Null, ["mcpServers"]).encode()
+    if all == "null" { all = "{}" }
+    for n in names_in(named) { all = put_in_if_new(all, n, dig(named, [n.clone()]).encode()) }
+    "{\"mcpServers\":$all}"
+}

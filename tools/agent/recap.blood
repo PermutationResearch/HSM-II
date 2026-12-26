@@ -1,0 +1,24 @@
+namespace agent
+
+// `recap.enabled` and `recap.idleSeconds`: after a chat has waited a while for
+// the person, a short account of where it stands. Each is a request to the
+// model, so ours is off unless set, or omp's choices are taken.
+
+priv const RECAP_ASK: str = "The person has been away. In one or two sentences and no more than 60 words, say where this work stands and what would come next. Do nothing else."
+
+/// When the next recap is due, if the person wants one and there is something to
+/// tell; 0 for none.
+pub fn recap_due(t: Talk) -> i64 needs { std.sys.Clock } {
+    if !t.set.yes("recap", "enabled") || t.messages.len() < 3 { return 0 }
+    let after = std.num.max(t.set.number(-1.0, "recap", "idleSeconds", 240.0), 1.0)
+    std.sys.Clock.wall().ns + after.to_i64() * 1_000_000_000
+}
+
+pub fn Talk.recap(mut t: Talk, v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let quiet = v.hushed()
+    let said = std.text.trim(t.beside(RECAP_ASK, mut quiet)?)
+    if !said.is_empty() {
+        v.say("${DIM}recap: ${plain(said)}$OFF\n")?
+        start_keep_recap(t.mind.desk, t.kept.root, said)
+    }
+}

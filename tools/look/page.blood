@@ -1,0 +1,269 @@
+/// What is shown: pages of rows, one on top of the other, and how keys move in them.
+namespace look
+
+@derive(Eq, Show, Copy)
+pub enum Tone { Plain, Strong, Quiet, Good, Bad, Warn, Blue }
+
+@derive(Eq, Show, Copy)
+pub enum Part { Staged, Changed, New }
+
+/// Where a page or a row leads.
+@derive(Eq, Show)
+pub enum Place {
+    Nowhere, Folder(str), File(str), Changes, Diff { path: str, part: Part }, Log, Commit(str), Branches, Branch(str),
+    /// A line of a file.
+    At { path: str, line: u64 },
+    /// Files whose names, or lines that, fit what was asked.
+    Names(str), Matches(str),
+    Review(str), Range { base: str, path: str },
+    /// The lists of GitHub and one thing of them.
+    Hub(str), Item { kind: str, id: str },
+    /// What can be done with one of them, and one such thing.
+    Actions { kind: str, id: str }, Do { kind: str, id: str, what: str },
+    /// The review comments, and one of them: which, and where it is.
+    Notes, Note { at: u64, file: str, line: u64 },
+    Processes, Proc(u64), Board(str), Db(str), Table { db: str, name: str }, Records(str),
+    /// What a filter leaves of a file of records, and one value in them.
+    Picked { path: str, query: str }, Field { path: str, line: u64, at: str },
+    /// Panes as cards, and one of them.
+    Cards(str), Card { kind: str, pane: str },
+    PrDiff(str), Settings, Setting(str), Prefs, Pref(str), Choose, Choice(str),
+    Notebook(str), Cell(u64), Flame { file: str, under: str },
+    /// A folder of another machine, and a file there.
+    Remote { host: str, path: str }, RemoteFile { host: str, path: str },
+    /// The assistant's schedules and memory, one of each.
+    Assistant, Plan(str), Fact { file: str, line: u64 },
+}
+
+@derive(Eq, Show)
+pub struct Row { pub text: str, pub tone: Tone = .Plain, pub place: Place = .Nowhere, pub marked: bool = false, pub inks: Vec<Ink> = [],
+    /// A review comment on this line.
+    pub note: str = "" }
+
+pub struct Page {
+    pub place: Place
+    pub title: str
+    pub rows: Vec<Row> = []
+    /// Text is read; in a list, one row is chosen.
+    pub text: bool = false
+    pub at: u64 = 0
+    pub top: u64 = 0
+}
+
+@derive(Eq, Show)
+pub enum Key { Up, Down, PageUp, PageDown, Home, End, Enter, Back, Char(str), Rub, Click(u64), Other }
+
+/// What is typed at the bottom, and what for.
+@derive(Eq, Show, Copy)
+pub enum Asking {
+    Nothing, Find, Discard, NewBranch,
+    /// Words for `then`, or a yes to it.
+    Say, Sure,
+}
+
+pub struct State {
+    /// The last one is shown.
+    pub pages: Vec<Page>
+    pub height: u64 = 24
+    pub width: u64 = 80
+    pub said: str = ""
+    /// Comments kept to be sent to the agent together.
+    pub asking: Asking = .Nothing
+    pub words: str = ""
+    /// The question at the bottom, what its answer does, and to what.
+    pub label: str = ""
+    pub then: str = ""
+    pub about: str = ""
+    /// What a yes would discard.
+    pub pending: Vec<Step> = []
+    /// How to take back the changes made here, the last one first out.
+    pub done: Vec<Step> = []
+    pub undone: Vec<Step> = []
+}
+
+/// The rows a page has room for, between its title and the line at the bottom.
+pub fn State.room(s: State) -> u64 { if s.height > 3 { s.height - 2 } else { 1 } }
+
+pub fn State.chosen(s: State) -> Option<Row> {
+    let p: view Page = s.pages[s.pages.len() - 1]
+    if p.text || p.at >= p.rows.len() { .None } else { .Some(p.rows[p.at].clone()) }
+}
+
+pub fn State.move_by(mut s: State, by: i64) {
+    let room = s.room()
+    let last = s.pages.len() - 1
+    let n = s.pages[last].rows.len()
+    if s.pages[last].text {
+        let most: i64 = if n > room { (n - room).to_i64() } else { 0 }
+        s.pages[last].top = std.num.clamp(s.pages[last].top.to_i64() + by, 0, most).to_u64()
+        return
+    }
+    if n == 0 { s.pages[last].at = 0; s.pages[last].top = 0; return }
+    s.pages[last].at = std.num.clamp(s.pages[last].at.to_i64() + by, 0, n.to_i64() - 1).to_u64()
+    s.keep_in_sight()
+}
+
+pub fn State.keep_in_sight(mut s: State) {
+    let room = s.room()
+    let last = s.pages.len() - 1
+    if s.pages[last].at < s.pages[last].top { s.pages[last].top = s.pages[last].at }
+    if s.pages[last].at >= s.pages[last].top + room { s.pages[last].top = s.pages[last].at + 1 - room }
+}
+
+/// Goes to the next row with the words typed, around the end if need be.
+pub fn State.find_next(mut s: State) {
+    let last = s.pages.len() - 1
+    let n = s.pages[last].rows.len()
+    if s.words.is_empty() || n == 0 { return }
+    let from = if s.pages[last].text { s.pages[last].top } else { s.pages[last].at }
+    let want = std.text.lower(s.words)
+    for step in 1..n + 1 {
+        let i = (from + step) % n
+        if !std.text.lower(s.pages[last].rows[i].text).contains(want) { continue }
+        if s.pages[last].text { s.pages[last].top = i } else { s.pages[last].at = i; s.keep_in_sight() }
+        s.said = ""
+        return
+    }
+    s.said = "“${s.words}” is not here"
+}
+
+/// Puts new rows in the page that is shown, keeping the choice on the same thing.
+pub fn State.refill(mut s: State, move rows: Vec<Row>) {
+    let last = s.pages.len() - 1
+    if s.chosen() is .Some(was) && was.place != .Nowhere {
+        for i in 0..rows.len() { if rows[i].place == was.place { s.pages[last].at = i; break } }
+    }
+    s.pages[last].rows = move rows
+    s.move_by(0)
+}
+
+// Keys ------------------------------------------------------------------------
+
+/// What a terminal sends for the keys and the mouse.
+pub fn keys(bytes: [u8]) -> Vec<Key> {
+    let out: Vec<Key> = []
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == 27u8 && i + 1 < bytes.len() && (bytes[i + 1] == 91u8 || bytes[i + 1] == 79u8) {
+            let end = i + 2
+            while end < bytes.len() && (bytes[end] < 64u8 || bytes[end] > 126u8) { end += 1 }
+            if end >= bytes.len() { return out }
+            out.push(long_key(bytes[i + 2..end], bytes[end]))
+            i = end + 1
+            continue
+        }
+        if b < 128u8 {
+            out.push(match b { 27u8 => .Back, 13u8 | 10u8 => .Enter, 127u8 | 8u8 => .Rub, 3u8 => .Char("q"), 4u8 => .PageDown, 21u8 => .PageUp, _ if b >= 32u8 => .Char(std.text.from_utf8_lossy(bytes[i..i + 1])), _ => .Other })
+            i += 1
+            continue
+        }
+        let n = std.num.min(std.text.scalar_len(b), bytes.len() - i)
+        out.push(.Char(std.text.from_utf8_lossy(bytes[i..i + n])))
+        i += n
+    }
+    out
+}
+
+priv fn long_key(inside: [u8], last: u8) -> Key {
+    let words = std.text.from_utf8_lossy(inside)
+    if last == 77u8 && words.starts_with("<") {
+        // <button;column;line
+        let parts = std.text.split(words[1..words.len()].clone(), ";")
+        if parts.len() != 3 { return .Other }
+        return match parts[0] { "0" => .Click(std.num.parse_u64(parts[2]) ?? 0), "64" => .Up, "65" => .Down, _ => .Other }
+    }
+    match last {
+        65u8 => .Up, 66u8 => .Down, 67u8 => .Enter, 68u8 => .Back, 72u8 => .Home, 70u8 => .End,
+        126u8 => match words { "5" => .PageUp, "6" => .PageDown, "1" | "7" => .Home, "4" | "8" => .End, _ => .Other },
+        _ => .Other,
+    }
+}
+
+// Drawing ---------------------------------------------------------------------
+
+/// Text that cannot steer the terminal: a file or its name may hold anything.
+pub fn plain(text: str) -> str {
+    let out: str = ""
+    let cols: u64 = 0
+    for c in std.text.chars(text) {
+        let n: u32 = c
+        if n == 9u32 { let more = 4 - cols % 4; for _ in 0..more { out.push(" ") }; cols += more; continue }
+        // Controls, and the marks that turn the direction of writing around.
+        if n < 32u32 || (n >= 127u32 && n < 160u32) || (n >= 0x202Au32 && n <= 0x202Eu32) || (n >= 0x2066u32 && n <= 0x2069u32) { out.push("·") } else { std.text.push_char(mut out, c) }
+        cols += 1
+    }
+    out
+}
+
+/// At most `most` characters of `t`.
+priv fn cut(t: str, most: u64) -> str {
+    let n: u64 = 0
+    for i in 0..t.len() {
+        if (t.byte(i) & 0xC0) == 0x80 { continue }
+        if n == most { return t[0..i].clone() }
+        n += 1
+    }
+    t.clone()
+}
+
+priv fn color(t: Tone) -> str {
+    match t { .Plain => "", .Strong => "\u{1b}[1m", .Quiet => "\u{1b}[2m", .Good => "\u{1b}[32m", .Bad => "\u{1b}[31m", .Warn => "\u{1b}[33m", .Blue => "\u{1b}[34m" }
+}
+
+priv fn line(mut to: str, width: u64, at: u64, style: str, text: str) { to.push("\u{1b}[$at;1H\u{1b}[0m$style\u{1b}[K${cut(text, width)}\u{1b}[0m") }
+
+/// The whole screen. Lines do not wrap, so what is too wide is cut by the terminal.
+pub fn draw(s: State) -> str {
+    let p: view Page = s.pages[s.pages.len() - 1]
+    let out: str = "\u{1b}[?2026h\u{1b}[?7l"
+    line(mut out, s.width, 1, "\u{1b}[1m", plain(p.title))
+    let room = s.room()
+    for i in 0..room {
+        let at = p.top + i
+        if at >= p.rows.len() { line(mut out, s.width, i + 2, "", ""); continue }
+        let r: view Row = p.rows[at]
+        let mark = if r.marked { "▌" } else if (p.place is .Diff { .. } || p.place is .File(_)) && !p.text { " " } else { "" }
+        let style = "${color(r.tone)}${if !p.text && at == p.at { "\u{1b}[7m" } else { "" }}"
+        if r.inks.is_empty() {
+            line(mut out, s.width, i + 2, style, "$mark${r.text}")
+        } else {
+            // A colored line of a file, already without controls.
+            let text = "$mark${r.text}"
+            let inks: Vec<Ink> = []
+            for x in r.inks { inks.push(Ink { lo: x.lo + mark.len(), hi: x.hi + mark.len(), scope: x.scope.clone() }) }
+            out.push("\u{1b}[${i + 2};1H\u{1b}[0m\u{1b}[K${painted(text, inks, [], s.width)}")
+        }
+        if !r.note.is_empty() { out.push("\u{1b}[0;33m  ● ${plain(r.note)}\u{1b}[0m") }
+    }
+    let foot = if s.asking == .Say { "${s.label}: ${s.words}▏" } else if s.asking == .Sure { "${s.label}?  y does it" } else if s.asking == .Find { "/${s.words}▏" } else if s.asking == .NewBranch { "New branch: ${s.words}▏" } else if !s.said.is_empty() { plain(s.said) } else { help(p) }
+    line(mut out, s.width, s.height, if s.asking != .Nothing || !s.said.is_empty() { "\u{1b}[33m" } else { "\u{1b}[2m" }, foot)
+    out.push("\u{1b}[?2026l")
+    out
+}
+
+priv fn help(p: Page) -> str {
+    match p.place {
+        .Changes => "↩ show   s stage   x discard   u undo   c commit   M agent's message   z stash   d difftool   h GitHub",
+        .Diff { part, .. } if !p.text => if part == .Staged { "space mark   s unstage marked or hunk   a to agent   u undo   ← back" } else { "space mark   s stage marked or hunk   x discard   a to agent   ← back" },
+        .Branches => "↩ switch   a new branch   v review against   d delete   ← back   q quit",
+        .Folder(_) => "↩ open   ← up   e edit   N folder   r rename   o sort   t only   f by name   F search   g changes",
+        .File(_) if !p.text => "space mark   a to agent   ← back",
+        .File(_) | .Diff { .. } | .Range { .. } => "↑↓ scroll   space mark lines   a to agent   e edit   L line ends   E UTF-8   ← back",
+        .Matches(_) => "↩ show   R replace in these files   ← back   q quit",
+        .Review(_) => "↩ show   v mark as read   ← back   q quit",
+        .Log => "↩ show   z take the last commit back   ← back   q quit",
+        .Commit(_) => "a ask the agent to explain   ← back   q quit",
+        .Hub(kind) if !kind.is_empty() => "↩ show   ← back   q quit",
+        .Item { kind, .. } => if kind == "pr" { "m actions   c comment   d diff   ← back" } else if kind == "issue" { "m actions   c comment   ← back" } else { "m actions   r run again   ← back" },
+        .Actions { .. } => "↩ do it   ← back   q quit",
+        .Notes => "↩ show   w edit   d delete   A send to agent   ← back",
+        .Processes => "x end the process   ← back   q quit",
+        .Assistant => "r run now   p pause or resume   x delete   q quit",
+        .Board(_) => "space done or not   a new card   e edit   q quit",
+        .Db(_) | .Table { .. } => "↩ show   : SQL   ← back   q quit",
+        .Records(_) => "↩ show the record   : filter   e edit   ← back   q quit",
+        .Picked { .. } => "↩ show the record   w change   u undo   : filter   ← back   q quit",
+        _ => "↩ show   ← back   / find   n next   q quit",
+    }
+}

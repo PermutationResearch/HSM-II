@@ -1,0 +1,162 @@
+namespace agent
+
+// omp's `token`, `render-system` and `auth export` and `import`.
+
+/// `agent token PROVIDER`: the key that would be sent, for a program of the
+/// person's own.
+pub fn token_cli(provider: str, account: u64, list: bool, force_refresh: bool = false) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let known: Vec<str> = []
+    for p in places()? { known.push(p.name.clone()) }
+    if !known.contains(provider) {
+        // A sign-in to an MCP server, kept here or by a broker, has a token that
+        // is renewed, as omp's OAuth ones are. The model makers' own sign-ins
+        // stay with their programs.
+        if one_of(["claude", "codex", "openai-codex", "vertex", "bedrock"], provider) {
+            fail Failed { why: "the sign-in of $provider is kept by its maker's own program and is for that program only; there is no token of ours to print" }
+        }
+        let url = signed_address(provider)?
+        if url.is_empty() { fail Failed { why: "there is no provider $provider, nor an MCP server of that name; the providers are ${std.text.join(known, ", ")}" } }
+        let token = if force_refresh { token_fresh(url)? } else { token_for(url)? }
+        if token.is_empty() { fail Failed { why: "there is no sign-in to $provider; `agent mcp login $provider` makes one" } }
+        if account > 1 { fail Failed { why: "there is one sign-in to $provider" } }
+        std.sys.Stdio.write_out(if list { "1  $url\n" } else { "$token\n" })?
+        return 0
+    }
+    let place = choose("$provider/x", "")?.place
+    // A sign-in that a broker keeps is renewed there; a plain key has no end.
+    if force_refresh { let _ = lent_token(place.url, true)? }
+    let keys = place.keys()?
+    if list {
+        // Only the ends of a key are shown in a list.
+        for k in 0..keys.len() { let key = keys[k].clone(); std.sys.Stdio.write_out("${k + 1}  ${start_account(place, keys.len(), k)}  ${if key.len() > 8 { "…${key[key.len() - 4..key.len()]}" } else { "set" }}\n")? }
+        return 0
+    }
+    let n = if account == 0 { 1 } else { account }
+    if n > keys.len() { fail Failed { why: "there are ${keys.len()} keys for $provider" } }
+    let key = keys[n - 1].clone()
+    if key.is_empty() { fail Failed { why: "$provider takes no key" } }
+    std.sys.Stdio.write_out("$key\n")?
+    0
+}
+
+/// The address of an MCP server of that name, or the address itself.
+priv fn signed_address(name: str) -> str needs { Machine } fails { Failed } {
+    // As a broker names the sign-ins it keeps.
+    if name.starts_with("mcp:") { return name[4..name.len()].clone() }
+    if name.starts_with("https://") || name.starts_with("http://") { return name.clone() }
+    let root = std.sys.Fs.resolve(".") ?? "."
+    text_at(dig(std.json.Value.parse(usual_servers(root)?) ?? std.json.Value.Null, ["mcpServers", name.clone()]), "url")
+}
+
+/// `agent render-system`: what a new chat in this folder sends first.
+pub fn render_system(dir: str, tool: Vec<str>, tool_prompts: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let root = std.sys.Fs.resolve(dir)?
+    if tool_prompts || !tool.is_empty() {
+        let folder = std.path.join(settings_folder(), ".render-${std.sys.Clock.wall().ns}")
+        std.sys.Fs.make_dir_all(settings_folder())?
+        std.sys.Fs.create_dir_mode(folder, 448)?
+        defer { let _ = try std.sys.Fs.remove_tree(folder) }
+        let s = Shop { root, scratch: std.sys.Fs.resolve(folder)?, network: .None, log: std.path.join(folder, "log"), looking: false, web: settings(root, "")?.yes("chat", "web") }
+        let far = Outside.none()
+        let all = parts_of(std.json.Value.parse(s.offers(far)) ?? std.json.Value.Null)
+        far.close()
+        for t in all {
+            let name = text_at(t, "name")
+            if !tool.is_empty() && !tool.contains(name) { continue }
+            std.sys.Stdio.write_out("## $name\n\n${text_at(t, "description")}\n\n${dig(t, ["inputSchema"]).encode()}\n\n")?
+            let example = start_example(name, dig(t, ["inputSchema"]))
+            if !example.is_empty() { std.sys.Stdio.write_out("Example call (not sent to the model): $example\n\n")? }
+        }
+        return 0
+    }
+    let k = knows_of(root)
+    let set = settings(root, "")?
+    // The model a chat started here would have.
+    let model = set.word("", "chat", "model", "")
+    if model.is_empty() { model = set.role("default") }
+    if model.is_empty() && set.word("", "chat", "engine", "local") == "local" { model = "deepseek-flash" }
+    let text = manners(set, k.clone(), "", k.skills(), model, "", usual_servers(root)?)?
+    std.sys.Stdio.write_out("$text\n")?
+    0
+}
+
+@derive(std.Json)
+priv struct CarriedKey { host: str, account: str = "", key: str }
+@derive(std.Json)
+priv struct Carried { version: u64 = 1, credentials: Vec<CarriedKey> = [], signins: Vec<CarriedSign> = [] }
+@derive(std.Json)
+priv struct CarriedSign { url: str, signed: str }
+
+/// Every key we hold in this computer's store, for the providers there are.
+priv fn stored_keys() -> Carried needs { Machine } fails { Failed } {
+    let out = Carried {}
+    let seen: Vec<str> = []
+    for p in places()? {
+        if p.url.is_empty() || on_this_mac(p.url) { continue }
+        let host = host_of(p.url)
+        let accounts: Vec<str> = [""]
+        for a in p.accounts { accounts.push(a.clone()) }
+        for a in accounts {
+            let full = if a.is_empty() { host.clone() } else { "$host#$a" }
+            if seen.contains(full) { continue }
+            seen.push(full.clone())
+            let key = secret_get("agent-chat", full)
+            if !key.is_empty() { out.credentials.push(CarriedKey { host: host.clone(), account: a.clone(), key }) }
+        }
+    }
+    out
+}
+
+/// What an export holds, said wherever one goes.
+priv fn start_warning(n: u64) -> str { "agent: this holds $n keys as they are; keep it private, and delete it once it is imported" }
+
+/// `agent auth export FILE` and `import FILE`: keys from one computer to
+/// another. The file is the owner's alone; a terminal shows keys only with
+/// `--show`.
+pub fn auth_cli(what: str, file: str, show: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    match what {
+        "export" => {
+            let to_screen = file.is_empty() || file == "-"
+            if to_screen && std.sys.Stdio.is_tty(1) && !show { fail Failed { why: "that would show your keys on the screen: give a file, as `auth export keys.json`, or say --show" } }
+            if file.is_empty() && !show { fail Failed { why: "say where to: `auth export FILE`, or `auth export -` to hand it to another program" } }
+            let all = stored_keys()?
+            for s in signins_kept() { all.signins.push(CarriedSign { url: s.0.clone(), signed: s.1.clone() }) }
+            let text = "${std.json.encode(all)}\n"
+            if to_screen { std.sys.Stdio.write_out(text)? } else { write_secret(file, std.bytes.of_str(text))? }
+            std.sys.Stdio.eprintln(start_warning(all.credentials.len() + all.signins.len()))
+        },
+        "import" => {
+            if file.is_empty() { fail Failed { why: "say what to read: `auth import FILE`, or `auth import -` for standard input" } }
+            let text: str = ""
+            if file == "-" {
+                let got = std.bytes.Bytes.new()
+                while (std.sys.Stdio.read_in(mut got) ?? 0) > 0 {}
+                text = std.text.from_utf8_lossy(got.view_range(0, got.len()))
+            } else { text = std.sys.Fs.read_text(file) ?? fail Failed { why: "there is no file $file" } }
+            // Nothing is said of what is in it: it holds keys.
+            let all = std.json.decode<Carried>(text) ?? fail Failed { why: "that is not what `auth export` writes" }
+            for c in all.credentials {
+                if c.host.contains("#") || c.account.contains("#") { fail Failed { why: "that is not what `auth export` writes" } }
+                secret_put("agent-chat", if c.account.is_empty() { c.host.clone() } else { "${c.host}#${c.account}" }, sound_key(c.key)?)?
+            }
+            for s in all.signins { signin_put(s.url, s.signed)? }
+            std.sys.Stdio.write_out("imported ${all.credentials.len() + all.signins.len()}\n")?
+        },
+        "key" => {
+            if file.is_empty() {
+                if std.sys.Stdio.is_tty(1) && !show { fail Failed { why: "that would show the master key on the screen: say --show, or hand it on, as `agent auth key | ssh HOST agent auth key -`" } }
+                std.sys.Stdio.write_out("${start_master_hex()?}\n")?
+            } else {
+                let new: str = file.clone()
+                if file == "-" {
+                    let got = std.bytes.Bytes.new()
+                    while (std.sys.Stdio.read_in(mut got) ?? 0) > 0 {}
+                    new = std.text.from_utf8_lossy(got.view_range(0, got.len()))
+                }
+                std.sys.Stdio.write_out("the master key is set; ${start_rekey(std.text.trim(new))?} stored keys were sealed again\n")?
+            }
+        },
+        _ => fail Failed { why: "it is auth export, auth import FILE (- for standard input), or auth key [NEW]" },
+    }
+    0
+}

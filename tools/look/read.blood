@@ -1,0 +1,171 @@
+/// Fills pages from the disk and from Git. Nothing here changes a file.
+namespace look
+
+pub struct Failed { pub why: str }
+
+pub bundle Disk = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process }
+
+/// A larger file is not for reading here.
+priv const MOST_BYTES: u64 = 8_388_608
+priv const MOST_ROWS: u64 = 200_000
+priv const COLORED_ROWS: u64 = 3000
+priv const COMMITS: str = "200"
+
+/// The outcome of git in `dir`. Locks are left alone, since others may work in
+/// the same folder, and no program that the folder names for showing is started.
+pub fn git(dir: str, args: [str]) -> str needs { Disk } fails { Failed } {
+    let cmd = std.sys.command("git")
+    for a in ["--no-optional-locks", "--literal-pathspecs", "-c", "core.quotePath=false", "-C", dir.clone()] { std.sys.arg(mut cmd, a) }
+    for a in args { std.sys.arg(mut cmd, a) }
+    try {
+        let done = std.sys.Process.run_status(cmd)?
+        if done.status is .Code { code } && code == 0 { return done.stdout.clone() }
+        let why = std.text.lines(std.text.trim(done.stderr))
+        fail Failed { why: if why.is_empty() { "git ${args[0]} did not work" } else { why[0].clone() } }
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run git: ${kind.message()}" }, Failed { why } => fail Failed { why } }
+}
+
+/// The folder that holds the whole repository.
+pub fn root_of(dir: str) -> str needs { Disk } fails { Failed } { std.text.trim_end(git(dir, ["rev-parse", "--show-toplevel"])?) }
+
+/// Whether there is a folder, following links.
+pub fn is_folder(path: str) -> bool needs { Disk } {
+    let real = std.sys.Fs.resolve(path) ?? return false
+    let got = try std.sys.Fs.stat(real)
+    got is .Ok(s) && s.kind is .Dir
+}
+
+pub fn folder(dir: str, hidden: bool) -> Vec<Row> needs { Disk } fails { Failed } {
+    let all = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "$dir: ${kind.message()}" } }
+    let folders: Vec<Row> = []
+    let files: Vec<Row> = []
+    all.sort_by { a, b => std.Ord.cmp(std.text.lower(a.name), std.text.lower(b.name)) }
+    for e in all {
+        if e.name == ".git" || (!hidden && e.name.starts_with(".")) { continue }
+        let path = std.path.join(dir, e.name)
+        // A link is what it points to.
+        let opens = e.kind is .Dir || (e.kind is .Symlink && (is_folder(path)))
+        if opens { folders.push(Row { text: "${plain(e.name)}/", tone: .Blue, place: .Folder(path) }) } else { files.push(Row { text: plain(e.name), place: .File(path) }) }
+    }
+    folders.append_move(files)
+    folders
+}
+
+pub fn file(path: str) -> Vec<Row> needs { Disk } fails { Failed } {
+    let bytes = try { std.sys.Fs.read_regular_bounded(path, MOST_BYTES)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "${std.path.file_name(path) ?? path}: ${kind.message()}" } }
+    for b in bytes.view_of() { if b == 0u8 { fail Failed { why: "${std.path.file_name(path) ?? path} is not text" } } }
+    let lines = std.text.lines(std.text.from_utf8_lossy(bytes.view_of()))
+    let wide = "${lines.len()}".len()
+    let out: Vec<Row> = []
+    let syntax = syntax_for(path)
+    let stack: Vec<u64> = []
+    for i in 0..std.num.min(lines.len(), MOST_ROWS) {
+        let n = "${i + 1}"
+        while n.len() < wide { n = " $n" }
+        let shown = plain(lines[i])
+        let inks: Vec<Ink> = []
+        // Past this the colors would make a large file slow to open.
+        if syntax is .Some(sx) && i < COLORED_ROWS {
+            for x in highlight(sx, shown, mut stack) { inks.push(Ink { lo: x.lo + n.len() + 2, hi: x.hi + n.len() + 2, scope: x.scope.clone() }) }
+        }
+        out.push(Row { text: "$n  $shown", inks })
+    }
+    out
+}
+
+/// The text of `path` with its colors, for a pipe or a script.
+pub fn highlighted(path: str) -> str needs { Disk } fails { Failed } {
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => fail Failed { why: "$path cannot be read" } }
+    let syntax = syntax_for(path)
+    let stack: Vec<u64> = []
+    let out: str = ""
+    for l in std.text.lines(text) {
+        let shown = plain(l)
+        let inks: Vec<Ink> = []
+        if syntax is .Some(sx) { inks = highlight(sx, shown, mut stack) }
+        out.push(painted(shown, inks, [], shown.len()))
+        out.push("\n")
+    }
+    out
+}
+
+priv fn part_word(p: Part) -> str { match p { .Staged => "staged", .Changed => "changed", .New => "new" } }
+
+/// Reads `git status --porcelain -z`: two letters, a space and a path, each
+/// ended by a zero byte. After a rename or copy comes the old path.
+pub fn changes_in(status: str) -> Vec<Row> {
+    let staged: Vec<Row> = []
+    let changed: Vec<Row> = []
+    let fresh: Vec<Row> = []
+    let all = std.text.split(status, "\u{0}")
+    let i: u64 = 0
+    while i < all.len() {
+        let e = all[i].clone()
+        i += 1
+        if e.len() < 4 { continue }
+        let (x, y) = (e[0..1].clone(), e[1..2].clone())
+        let path = e[3..e.len()].clone()
+        let from = ""
+        if (x == "R" || x == "C" || y == "R" || y == "C") && i < all.len() { from = " (was ${plain(all[i])})"; i += 1 }
+        if x == "?" { fresh.push(Row { text: "  new       ${plain(path)}", tone: .Warn, place: .Diff { path, part: .New } }); continue }
+        if x == "U" || y == "U" || (x == "A" && y == "A") || (x == "D" && y == "D") { changed.push(Row { text: "  conflict  ${plain(path)}", tone: .Bad, place: .Diff { path, part: .Changed } }); continue }
+        if x != " " { staged.push(Row { text: "  ${verb(x)}${plain(path)}$from", tone: .Good, place: .Diff { path: path.clone(), part: .Staged } }) }
+        if y != " " { changed.push(Row { text: "  ${verb(y)}${plain(path)}$from", place: .Diff { path, part: .Changed } }) }
+    }
+    let out: Vec<Row> = []
+    for (name, rows) in [("Staged", staged), ("Changed", changed), ("New", fresh)] {
+        if rows.is_empty() { continue }
+        out.push(Row { text: "$name · ${rows.len()}", tone: .Quiet })
+        for r in rows { out.push(r.clone()) }
+    }
+    if out.is_empty() { out.push(Row { text: "Nothing has changed", tone: .Quiet }) }
+    out
+}
+
+priv fn verb(letter: str) -> str {
+    match letter { "A" => "added     ", "D" => "deleted   ", "R" => "renamed   ", "C" => "copied    ", "T" => "new kind  ", _ => "edited    " }
+}
+
+pub fn changes(root: str) -> Vec<Row> needs { Disk } fails { Failed } { changes_in(git(root, ["status", "--porcelain", "-z", "--untracked-files=all"])?) }
+
+/// Which branch, and how far from the one it follows.
+pub fn standing(root: str) -> str needs { Disk } {
+    let first = std.text.lines(git(root, ["status", "--porcelain", "--branch", "--untracked-files=no"]) ?? "")
+    if first.is_empty() { return root.clone() }
+    let line = first[0].clone()
+    if line.starts_with("## ") { line = line[3..line.len()].clone() }
+    "${std.path.file_name(root) ?? root} · $line"
+}
+
+pub fn colored(diff: str) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for l in std.text.lines(diff) {
+        if out.len() >= MOST_ROWS { out.push(Row { text: "… and more", tone: .Quiet }); break }
+        let tone: Tone = if l.starts_with("+++") || l.starts_with("---") || l.starts_with("diff ") || l.starts_with("index ") { .Quiet } else if l.starts_with("+") { .Good } else if l.starts_with("-") { .Bad } else if l.starts_with("@@") { .Blue } else { .Plain }
+        out.push(Row { text: plain(l), tone })
+    }
+    out
+}
+
+pub fn diff(root: str, path: str, part: Part) -> Vec<Row> needs { Disk } fails { Failed } {
+    if part == .New { return file(std.path.join(root, path))? }
+    let args: Vec<str> = ["diff", "--no-ext-diff", "--no-textconv", "--no-color"]
+    if part == .Staged { args.push("--cached") }
+    args.push("--")
+    args.push(path.clone())
+    let rows = colored(git(root, args)?)
+    if rows.is_empty() { rows.push(Row { text: "No longer ${part_word(part)}", tone: .Quiet }) }
+    rows
+}
+
+pub fn log(root: str) -> Vec<Row> needs { Disk } fails { Failed } {
+    let out: Vec<Row> = []
+    // What stands before the first tab is the graph.
+    for l in std.text.lines(git(root, ["log", "--graph", "--all", "-n", COMMITS, "--no-color", "--format=%x09%h%x09%cr%x09%an%x09%s"])?) {
+        let p = std.text.splitn(l, "\t", 5)
+        if p.len() == 5 { out.push(Row { text: plain("${p[0]}${p[1]}  ${p[4]}  · ${p[3]}, ${p[2]}"), place: .Commit(p[1].clone()) }) } else { out.push(Row { text: plain(l), tone: .Quiet }) }
+    }
+    out
+}
+
+pub fn commit(root: str, id: str) -> Vec<Row> needs { Disk } fails { Failed } { colored(git(root, ["show", "--no-ext-diff", "--no-textconv", "--no-color", "--stat", "--patch", id.clone()])?) }

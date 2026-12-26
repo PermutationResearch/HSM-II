@@ -1,0 +1,48 @@
+namespace agent
+
+// What a terminal's composer bar shows (`composer.bar`, `composer.providerIcon`):
+// sent in the Program Status Protocol as a report of its own, which leaves the
+// tab's state alone. The terminal draws it; Send is Enter typed in the pane.
+
+priv const BAR_ITEMS: str = "mode path git pr collab stream cost"
+
+/// The bar as `name TAB text` lines: the provider if asked, the model, the
+/// effort, the folder, branch and pull request, the rest as listed, the cost.
+/// A terminal that lacks room drops from the end.
+priv fn Talk.bar_lines(t: Talk, branch: str) -> Vec<str> needs { Machine } {
+    let out: Vec<str> = []
+    if t.set.yes("composer", "providerIcon") && t.kept.engine is .Local {
+        let chosen = try choose(t.mind.model, t.mind.url)
+        match chosen { .Ok(c) => out.push("provider\t${c.place.name}"), .Err(_) => {} }
+    }
+    out.push("model\t${if t.kept.model.is_empty() { "own model" } else { t.kept.model }}")
+    if !t.kept.think.is_empty() { out.push("effort\t${t.kept.think}") }
+    let named: Vec<str> = []
+    if t.set.value("composer", "bar") is .Some(_) { named = t.set.list("composer", "bar") } else { for n in std.text.split(BAR_ITEMS, " ") { named.push(n.clone()) } }
+    let order: Vec<str> = []
+    for first in ["path", "git", "pr"] { if named.contains(first) { order.push(first.clone()) } }
+    for n in named { if !order.contains(n) && n != "cost" { order.push(n.clone()) } }
+    if named.contains("cost") { order.push("cost") }
+    for n in order {
+        let text: str = match n {
+            "collab" => match file_text(std.path.join(t.mind.desk, "viewers")) { .Some(v) => "● LIVE $v", .None => "" },
+            "stream" => { let r = t.tokens().3; if r == 0 { "" } else { "$r tok/s" } },
+            _ => t.segment(n, branch, false),
+        }
+        if !text.is_empty() { out.push("$n\t${one_line(plain(text), 80)}") }
+    }
+    out
+}
+
+/// Sends the bar where OSC 7501 is read and it is new, to a terminal that knows
+/// ours or when asked for.
+pub fn Talk.tell_bar(t: Talk) needs { Machine, std.sys.Stdio } {
+    let status = Addons.noted("program_status")
+    let ours = (std.sys.Env.var("TERM_PROGRAM") ?? "") == "BloodTerminal"
+    if status == "off" || !ours && status != "on" || !std.sys.Stdio.is_tty(2) { return }
+    let lines = t.bar_lines(t.branch_line())
+    let report = "\u{1b}]7501;state=idle:id=composer:bar=${std.enc.base64_str(std.text.join(lines, "\n"), .Standard)}\u{1b}\\"
+    if Addons.noted("bar_sent") == report { return }
+    Addons.note("bar_sent", report)
+    let _ = try std.sys.Stdio.write_err_bytes(report)
+}

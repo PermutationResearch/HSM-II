@@ -1,0 +1,52 @@
+namespace agent
+
+// `speech.enhanced`, `speech.cloud`, and what a live call asks of this
+// machine's sound: `live.outputDevice`, `noiseSuppression`, `autoGain` and
+// `sleepPrevention`.
+
+priv const SPOKEN_ASK: str = "Rewrite this as natural spoken prose, to be read aloud: say what code does and do not read it, leave out links and Markdown, keep it as short. Answer with the prose only.\n\n"
+
+/// `speech.enhanced`: a sentence as somebody would say it, by the tiny model,
+/// else the small one, else the chat's; as it is where none can be asked.
+pub fn spoken_prose(set: Settings, name: str, words: str, me: str) -> str needs { Machine } {
+    if !set.yes("speech", "enhanced") { return words.clone() }
+    let k = kept_of(name) ?? return words.clone()
+    if !(k.engine is .Local) { return words.clone() }
+    let tiny = set.role("tiny")
+    let small: str = if tiny.is_empty() { set.role("smol") } else { tiny }
+    let w = Worker { engine: k.engine, model: if small.is_empty() { k.model.clone() } else { small }, url: k.url.clone(), me: me.clone() }
+    let got = try w.asked(k.root, "", "$SPOKEN_ASK${clip(words, 8_000)}")
+    match got { .Ok(said) if !std.text.trim(said).is_empty() => std.text.trim(said).clone(), _ => words.clone() }
+}
+
+/// The server that reads aloud: with `speech.cloud`, the model of the role
+/// `speech`; else `voice.speaker`.
+pub fn speaking_model(set: Settings) -> str needs { std.sys.Env } {
+    let role: str = if set.yes("speech", "cloud") { set.role("speech") } else { "" }
+    if role.is_empty() { set.word("", "voice", "speaker", "") } else { role }
+}
+
+/// What plays a live call on the chosen speaker; nothing where none is chosen
+/// or nothing here can.
+pub fn speaker_command(set: Settings) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let chosen = set.word("", "live", "outputDevice", "")
+    if chosen.is_empty() || !set.word("", "voice", "play", "").is_empty() { return .None }
+    let device = shell_line([chosen])
+    if std.os.linux() && std.sys.which("aplay", .AllowScripts) is .Some(_) { return .Some("exec aplay -q -D $device -t raw -f S16_LE -c 1 -r $$RATE -") }
+    // macOS names the speaker by its number among the outputs.
+    if !std.os.linux() && std.sys.which("ffmpeg", .AllowScripts) is .Some(_) { return .Some("exec ffmpeg -nostdin -loglevel error -f s16le -ar $$RATE -ac 1 -i - -f audiotoolbox -audio_device_index $device -") }
+    if std.sys.which("play", .AllowScripts) is .Some(_) { return .Some("AUDIODEV=$device exec play -q -t raw -b 16 -e signed -c 1 -r $$RATE -") }
+    .None
+}
+
+/// What records a live call with the noise taken out and the loudness levelled,
+/// where the settings ask and ffmpeg is here to do it.
+pub fn filtered_recorder(set: Settings) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !set.word("", "voice", "record", "").is_empty() { return .None }
+    let filters: Vec<str> = []
+    if set.yes("live", "noiseSuppression") { filters.push("afftdn") }
+    if set.yes("live", "autoGain") { filters.push("dynaudnorm") }
+    if filters.is_empty() || std.sys.which("ffmpeg", .AllowScripts) is .None { return .None }
+    let device = shell_line([set.word("", "voice", "input", "default")])
+    .Some("exec ffmpeg -nostdin -loglevel error -f ${if std.os.linux() { "pulse -i $device" } else { "avfoundation -i :$device" }} -af ${std.text.join(filters, ",")} -ac 1 -ar $$RATE -f s16le -flush_packets 1 -")
+}

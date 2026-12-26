@@ -1,0 +1,1006 @@
+namespace agent
+
+// omp's `omp git`: the changes of a repository on the whole screen, with the
+// files at the side, the difference beside them, and a field to commit from.
+
+/// What `agent git` was asked for.
+pub struct GuAsked { pub rev: str, pub dir: str }
+
+/// The words of `agent git [REVISION] [-C DIR]`. They are read here and not by
+/// the parser of the other commands, which is as large as the compiler reads;
+/// `--help` is that parser's.
+pub fn git_asked(words: [str]) -> Option<GuAsked> fails { Failed } {
+    if words.is_empty() || words[0] != "git" { return .None }
+    for w in words { if w == "--help" || w == "-h" { return .None } }
+    let (rest, got) = start_split("git", words)?
+    let a = GuAsked { rev: "", dir: "." }
+    for g in got { a.dir = g.1.clone() }
+    if rest.len() > 2 || rest.len() == 2 && rest[1].starts_with("-") { fail Failed { why: "it is `git [REVISION] [-C DIR]`" } }
+    if rest.len() == 2 { a.rev = rest[1].clone() }
+    .Some(a)
+}
+
+priv struct GuFile { path: str, mark: str, added: u64 = 0, removed: u64 = 0, staged: bool = false }
+
+/// One line of a difference.
+priv struct GuLine { kind: u8, old: u64 = 0, new: u64 = 0, text: str, hunk: u64 = 0, at: u64 = 0 }
+
+priv struct GuHunk { head: str, lines: Vec<str> = [] }
+
+priv struct GuDiff { top: Vec<str> = [], hunks: Vec<GuHunk> = [] }
+
+/// A part of the screen that a click reaches, and the key it stands for.
+priv struct GuSpot { row: u64, from: u64, to: u64, key: str }
+
+/// One row of the list at the side: a file, a folder or a heading.
+priv struct GuItem { text: str, file: Option<u64> = .None, folder: str = "", staged: bool = false }
+
+priv struct Gu {
+    root: str
+    rev: str
+    branch: str = ""
+    /// Of a commit that is shown: its subject, author, date and parents.
+    about: Vec<str> = []
+    files: Vec<GuFile> = []
+    items: Vec<GuItem> = []
+    chosen: u64 = 0
+    diff: GuDiff = GuDiff {}
+    rows: Vec<GuLine> = []
+    /// The row of the difference the keys act on, and where the screen begins.
+    cursor: u64 = 0
+    scroll: u64 = 0
+    picked_from: Option<u64> = .None
+    in_diff: bool = false
+    /// 0 split, 1 inline, 2 hunks, 3 the file.
+    view: u64 = 0
+    wrap: bool = false
+    /// 0 none, 1 white space, 2 formatting too.
+    ignore: u64 = 0
+    tree: bool = false
+    folded: Vec<str> = []
+    /// 0 not writing, 1 the summary, 2 the description, 3 what to stage.
+    field: u64 = 0
+    summary: str = ""
+    body: str = ""
+    amend: bool = false
+    note: str = ""
+    armed: str = ""
+    help: bool = false
+    spots: Vec<GuSpot> = []
+    shown_rows: u64 = 0
+    /// What the model is asked to stage.
+    wanted: str = ""
+    /// The two sides of a picture that changed, and whether the file has no lines.
+    before: GuPicture = GuPicture {}
+    after: GuPicture = GuPicture {}
+    binary: bool = false
+    graphics: str = ""
+}
+
+priv const GU_VIEWS: [str; 4] = ["split", "inline", "hunk", "file"]
+
+priv const GU_KEYS: [str; 24] = [
+    "Keyboard shortcuts",
+    "Move",
+    "  ↑ ↓      Move the selection",
+    "  ← →      Fold or unfold a folder or section",
+    "  ⏎        Open the file in the diff",
+    "  ⇥        Switch between the diff and the changes",
+    "  ] [      Next or previous file",
+    "  ⌥↓ ⌥↑    Next or previous change",
+    "  g ⇧G     First or last row",
+    "Stage",
+    "  ␣        Stage or unstage the row",
+    "  s u      Stage or unstage (the hunk or selected lines in the diff)",
+    "  ⇧↑ ⇧↓    Select lines in the diff",
+    "  x        Discard the hunk or selected lines (press twice)",
+    "  ⌦        Discard the file or folder (press twice)",
+    "View",
+    "  v        Cycle the diff view",
+    "  1 2 3 4  File, split, inline or hunk view",
+    "  w        Wrap long lines",
+    "  b        Ignore whitespace, then formatting",
+    "  t        Paths or folder tree",
+    "  r        Refresh",
+    "  c        Write the commit message (empty: generate one)",
+    "  ⎋  q     Leave the field; quit",
+]
+
+priv fn Gu.run(g: Gu, words: [str], input: str = "") -> Ran needs { Machine } fails { Failed } {
+    let cmd = std.sys.command("git")
+    for w in ["-C", g.root.clone(), "--no-pager", "-c", "core.quotepath=false", "-c", "color.ui=false"] { std.sys.arg(mut cmd, w.clone()) }
+    for w in words { std.sys.arg(mut cmd, w.clone()) }
+    match (try talk(cmd, input)) { .Ok(r) => r, .Err(e) => fail Failed { why: "git: ${e.kind.message()}" } }
+}
+
+priv fn Gu.must(g: Gu, words: [str], input: str = "") -> str needs { Machine } fails { Failed } {
+    let r = g.run(words, input)?
+    if r.code != 0 { fail Failed { why: one_line(std.text.trim("${r.note} ${r.text}"), 200) } }
+    r.text
+}
+
+/// Lines added and removed by path, from `--numstat`.
+priv fn gu_counts(text: str, mut files: Vec<GuFile>, staged: bool) {
+    for l in std.text.lines(text) {
+        let parts = std.text.split(l, "\t")
+        if parts.len() < 3 { continue }
+        for k in 0..files.len() {
+            if files[k].staged == staged && files[k].path == parts[2] {
+                files[k].added = std.num.parse_u64(parts[0]) ?? 0
+                files[k].removed = std.num.parse_u64(parts[1]) ?? 0
+            }
+        }
+    }
+}
+
+priv fn Gu.load(mut g: Gu) needs { Machine } fails { Failed } {
+    g.files = []
+    // Before the first commit there is no name to give.
+    let head = try g.must(["rev-parse", "--abbrev-ref", "HEAD"])
+    g.branch = match head { .Ok(t) => std.text.trim(t), .Err(_) => "" }
+    if !g.rev.is_empty() {
+        for l in std.text.lines(g.must(["show", "--name-status", "--no-renames", "--format=", g.rev.clone()])?) {
+            let parts = std.text.split(l, "\t")
+            if parts.len() > 1 { g.files.push(GuFile { path: parts[1].clone(), mark: parts[0].clone() }) }
+        }
+        gu_counts(g.must(["show", "--numstat", "--no-renames", "--format=", g.rev.clone()])?, mut g.files, false)
+        g.about = std.text.lines(g.must(["show", "-s", "--format=%s%n%an <%ae>%nauthored %ar%nparent: %p", g.rev.clone()])?)
+    } else {
+        let status = g.must(["status", "--porcelain=v1", "--no-renames", "-uall", "-z"])?
+        for entry in std.text.split(status, "\x00") {
+            if entry.len() < 4 { continue }
+            let x = entry[0..1].clone()
+            let y = entry[1..2].clone()
+            let path = entry[3..entry.len()].clone()
+            if x == "?" {
+                let added = std.text.lines(std.sys.Fs.read_text(std.path.join(g.root, path)) ?? "").len()
+                g.files.push(GuFile { path, mark: "?", added })
+                continue
+            }
+            if x != " " { g.files.push(GuFile { path: path.clone(), mark: x, staged: true }) }
+            if y != " " { g.files.push(GuFile { path, mark: y }) }
+        }
+        gu_counts(g.must(["diff", "--numstat", "--no-renames"])?, mut g.files, false)
+        gu_counts(g.must(["diff", "--cached", "--numstat", "--no-renames"])?, mut g.files, true)
+    }
+    g.list()
+}
+
+priv fn gu_order(path: str) -> str {
+    let parts = std.text.split(path, "/")
+    let out: str = ""
+    for k in 0..parts.len() { out.push("${if k + 1 < parts.len() { "0" } else { "1" }}${parts[k]}\x00") }
+    out
+}
+
+/// The rows of the list at the side.
+priv fn Gu.list(mut g: Gu) {
+    let out: Vec<GuItem> = []
+    let sections: Vec<bool> = if g.rev.is_empty() { [false, true] } else { [false] }
+    for staged in sections {
+        let here: Vec<u64> = [k for k in 0..g.files.len() if g.files[k].staged == staged]
+        let section: str = if staged { "Staged" } else { "Unstaged" }
+        if g.rev.is_empty() { out.push(GuItem { text: "${if g.folded.contains(section) { "▸" } else { "▾" }} $section Files (${here.len()})", folder: section.clone(), staged }) }
+        if g.folded.contains(section) { continue }
+        if staged && here.is_empty() { out.push(GuItem { text: "  no staged files", staged }) }
+        let seen: Vec<str> = []
+        // In a tree a folder's folders come before its files.
+        if g.tree { here.sort_by_key({ k => gu_order(g.files[k].path) }) }
+        for k in here {
+            let path = g.files[k].path.clone()
+            let shown = path.clone()
+            if g.tree {
+                let parts = std.text.split(path, "/")
+                let folder = ""
+                let hidden = false
+                for d in 0..parts.len() - 1 {
+                    folder = if d == 0 { parts[0].clone() } else { "$folder/${parts[d]}" }
+                    let key = "${if staged { "s:" } else { "w:" }}$folder"
+                    if !hidden && !seen.contains(key) { seen.push(key.clone()); out.push(GuItem { text: "${std.text.repeat("  ", d)}${if g.folded.contains(key) { "▸" } else { "▾" }} ${parts[d]}/", folder: key.clone(), staged }) }
+                    if g.folded.contains(key) { hidden = true }
+                }
+                if hidden { continue }
+                shown = "${std.text.repeat("  ", parts.len() - 1)}${parts[parts.len() - 1]}"
+            }
+            out.push(GuItem { text: "${g.files[k].mark} $shown", file: .Some(k), staged })
+        }
+    }
+    g.items = out
+    if g.chosen >= g.items.len() || g.file_at().is_none() && g.items[g.chosen].folder.is_empty() { g.chosen = g.first_file() }
+}
+
+priv fn Gu.first_file(g: Gu) -> u64 {
+    for k in 0..g.items.len() { if g.items[k].file.is_some() { return k } }
+    0
+}
+
+priv fn Gu.file_at(g: Gu) -> Option<u64> { if g.chosen < g.items.len() { g.items[g.chosen].file } else { .None } }
+
+/// The text of the difference of the chosen file, as Git gives it.
+priv fn Gu.read_diff(g: Gu, k: u64, context: str) -> str needs { Machine } fails { Failed } {
+    let path = g.files[k].path.clone()
+    let words: Vec<str> = []
+    if !g.rev.is_empty() { words = ["show", "--format=", "--no-renames", context.clone()] } else if g.files[k].mark == "?" { words = ["diff", "--no-index", context.clone()] } else if g.files[k].staged { words = ["diff", "--cached", "--no-renames", context.clone()] } else { words = ["diff", "--no-renames", context.clone()] }
+    if g.ignore > 0 { words.push("-w") }
+    if g.ignore > 1 { words.push("--ignore-blank-lines") }
+    if !g.rev.is_empty() { words.push(g.rev.clone()) }
+    words.push("--")
+    if g.rev.is_empty() && g.files[k].mark == "?" { words.push("/dev/null") }
+    words.push(path)
+    g.run(words)?.text
+}
+
+priv fn gu_parse(text: str) -> GuDiff {
+    let d = GuDiff {}
+    for l in std.text.lines(text) {
+        if l.starts_with("@@") { d.hunks.push(GuHunk { head: l.clone() }); continue }
+        if d.hunks.is_empty() { d.top.push(l.clone()); continue }
+        let at = d.hunks.len() - 1
+        d.hunks[at].lines.push(l.clone())
+    }
+    d
+}
+
+/// Where a hunk begins, from its `@@ -a,b +c,d @@`.
+priv fn gu_start(head: str, mark: str) -> u64 {
+    let at = place(head, mark, 0) ?? return 0
+    let to = at + 1
+    while to < head.len() && head.byte(to) >= 48 && head.byte(to) <= 57 { to += 1 }
+    std.num.parse_u64(head[at + 1..to]) ?? 0
+}
+
+priv fn Gu.open_diff(mut g: Gu) needs { Machine } fails { Failed } {
+    g.diff = GuDiff {}
+    g.rows = []
+    g.picked_from = .None
+    g.binary = false
+    g.before = GuPicture {}
+    g.after = GuPicture {}
+    let k = g.file_at() ?? return
+    let path = g.files[k].path.clone()
+    if gu_picture_path(path) {
+        g.binary = true
+        let new = g.files[k].mark == "?"
+        if !g.rev.is_empty() {
+            g.before = gu_picture(g.root, "${g.rev}^:$path", true)
+            g.after = gu_picture(g.root, "${g.rev}:$path", true)
+        } else if g.files[k].staged {
+            g.before = gu_picture(g.root, "HEAD:$path", true)
+            g.after = gu_picture(g.root, ":$path", true)
+        } else {
+            if !new { g.before = gu_picture(g.root, ":$path", true) }
+            g.after = gu_picture(g.root, path, false)
+        }
+        return
+    }
+    // Hunks to act on come with little around them; to read, with all of it.
+    g.diff = gu_parse(g.read_diff(k, if g.view == 2 { "-U3" } else { "-U100000" })?)
+    if g.diff.hunks.is_empty() { for l in g.diff.top { if l.starts_with("Binary files ") { g.binary = true } } }
+    for h in 0..g.diff.hunks.len() {
+        let old = gu_start(g.diff.hunks[h].head, "-")
+        let new = gu_start(g.diff.hunks[h].head, "+")
+        if g.view == 2 { g.rows.push(GuLine { kind: 3, text: g.diff.hunks[h].head.clone(), hunk: h }) }
+        for n in 0..g.diff.hunks[h].lines.len() {
+            let l = g.diff.hunks[h].lines[n].clone()
+            if l.starts_with("\\") { continue }
+            let text: str = if l.is_empty() { "" } else { std.text.replace(l[1..l.len()].clone(), "\t", "    ") }
+            if l.starts_with("-") {
+                if g.view != 3 { g.rows.push(GuLine { kind: 1, old, text, hunk: h, at: n }) }
+                old += 1
+            } else if l.starts_with("+") {
+                g.rows.push(GuLine { kind: 2, new, text, hunk: h, at: n })
+                new += 1
+            } else {
+                g.rows.push(GuLine { kind: 0, old, new, text, hunk: h, at: n })
+                old += 1
+                new += 1
+            }
+        }
+    }
+    g.cursor = 0
+    for r in 0..g.rows.len() { if g.rows[r].kind != 0 { g.cursor = r; break } }
+    g.scroll = if g.cursor > 3 { g.cursor - 3 } else { 0 }
+}
+
+/// Text in exactly so many columns.
+priv fn gu_fit(text: str, wide: u64) -> str {
+    let cut = first_columns(plain(text), wide)
+    let has = std.text.str_width(cut)
+    if has < wide { "$cut${std.text.repeat(" ", wide - has)}" } else { cut }
+}
+
+priv fn gu_number(n: u64, kind: u8, none: u8) -> str { if kind == none { "    " } else { gu_fit("$n", 4) } }
+
+/// The number and the text of a line in `wide` columns: the text in the colours
+/// of its language, a line taken out or put in on a red or green ground.
+priv fn gu_cell(number: str, text: str, wide: u64, kind: u8, path: str) -> str {
+    let room = if wide > std.text.str_width(number) + 1 { wide - std.text.str_width(number) - 1 } else { 1 }
+    let cut = first_columns(plain(text), room)
+    let rest = std.text.repeat(" ", room - std.num.min(std.text.str_width(cut), room))
+    let (ground, mark) = match kind { 1 => ("\x1b[48;5;52m", "\x1b[31m"), 2 => ("\x1b[48;5;22m", "\x1b[32m"), _ => ("", "\x1b[2m") }
+    "$ground$mark$number\x1b[22;39m ${gu_coloured(cut, path)}$rest${if ground.is_empty() { "" } else { "\x1b[49m" }}"
+}
+
+/// One line in `wide` columns, on as many rows as it needs where lines wrap.
+priv fn Gu.side_rows(g: Gu, number: str, text: str, wide: u64, kind: u8, path: str) -> Vec<str> {
+    let room = if wide > std.text.str_width(number) + 1 { wide - std.text.str_width(number) - 1 } else { 1 }
+    let out: Vec<str> = []
+    let rest = plain(text)
+    let label = number.clone()
+    while true {
+        let cut = first_columns(rest, room)
+        out.push(gu_cell(label, cut, wide, kind, path))
+        if !g.wrap || cut.len() >= rest.len() || cut.is_empty() { return out }
+        rest = rest[cut.len()..rest.len()].clone()
+        label = std.text.repeat(" ", std.text.str_width(number))
+    }
+    out
+}
+
+/// Two sides of a split view beside each other.
+priv fn gu_pair(mut out: Vec<(str, u64)>, left: [str], right: [str], half: u64, row: u64) {
+    for n in 0..std.num.max(left.len(), right.len()) {
+        let a: str = if n < left.len() { left[n].clone() } else { std.text.repeat(" ", half) }
+        let b: str = if n < right.len() { right[n].clone() } else { std.text.repeat(" ", half) }
+        out.push(("$a │ $b", row))
+    }
+}
+
+/// The rows of the difference as they stand on the screen: the text, and the
+/// row each belongs to.
+priv fn Gu.screen_diff(g: Gu, wide: u64) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    let half = if wide > 3 { (wide - 3) / 2 } else { 1 }
+    let path: str = match g.file_at() { .Some(f) => g.files[f].path.clone(), .None => "" }
+    if g.binary {
+        let kind = std.text.upper(gu_kind(path))
+        if gu_picture_path(path) {
+            out.push(("${gu_fit("Before · $kind", half)} │ ${gu_fit("After · $kind", half)}", 0))
+            out.push(("${gu_fit(gu_picture_words(g.before, path), half)} │ ${gu_fit(gu_picture_words(g.after, path), half)}", 0))
+        } else { out.push((gu_fit("Binary file, not shown", wide), 0)) }
+        return out
+    }
+    let r: u64 = 0
+    while r < g.rows.len() {
+        let kind = g.rows[r].kind
+        if g.view == 0 && (kind == 1 || kind == 2) {
+            // Lines taken out and lines put in stand beside each other.
+            let gone: Vec<u64> = []
+            let come: Vec<u64> = []
+            while r < g.rows.len() && g.rows[r].kind == 1 { gone.push(r); r += 1 }
+            while r < g.rows.len() && g.rows[r].kind == 2 { come.push(r); r += 1 }
+            for n in 0..std.num.max(gone.len(), come.len()) {
+                let left: Vec<str> = if n < gone.len() { g.side_rows(gu_number(g.rows[gone[n]].old, 1, 2), g.rows[gone[n]].text, half, 1, path) } else { [] }
+                let right: Vec<str> = if n < come.len() { g.side_rows(gu_number(g.rows[come[n]].new, 2, 1), g.rows[come[n]].text, half, 2, path) } else { [] }
+                gu_pair(mut out, left, right, half, if n < come.len() { come[n] } else { gone[n] })
+            }
+            continue
+        }
+        let row = g.rows[r].clone()
+        if g.view == 0 {
+            gu_pair(mut out, g.side_rows(gu_number(row.old, kind, 9), row.text, half, kind, path), g.side_rows(gu_number(row.new, kind, 9), row.text, half, kind, path), half, r)
+        } else if kind == 3 {
+            out.push(("\x1b[36m${gu_fit("▶ ${row.text}", wide)}\x1b[39m", r))
+        } else {
+            let numbers: str = if g.view == 3 { gu_number(row.new, kind, 1) } else { "${gu_number(row.old, kind, 2)} ${gu_number(row.new, kind, 1)}" }
+            for line in g.side_rows("$numbers ", row.text, wide, kind, path) { out.push((line.clone(), r)) }
+        }
+        r += 1
+    }
+    out
+}
+
+/// A button: its words, marked, and where a click on it goes.
+priv fn Gu.button(mut g: Gu, row: u64, from: u64, words: str, key: str) -> str {
+    g.spots.push(GuSpot { row, from, to: from + std.text.str_width(words), key: key.clone() })
+    words.clone()
+}
+
+priv fn Gu.staged_count(g: Gu) -> u64 {
+    let n: u64 = 0
+    for f in g.files { if f.staged { n += 1 } }
+    n
+}
+
+/// The list at the side, `tall` rows of `wide` columns, from column `left`.
+priv fn Gu.side(mut g: Gu, wide: u64, tall: u64, left: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let rule = std.text.repeat("─", wide)
+    let staged = g.staged_count()
+    out.push(gu_fit(if g.rev.is_empty() { "${g.files.len()} file changes on ${g.branch}" } else { "${g.files.len()} files in ${g.rev}" }, wide))
+    let paths: str = if g.tree { "  Path " } else { "[☰ Path]" }
+    let tree: str = if g.tree { "[└ Tree]" } else { " └ Tree " }
+    out.push("${gu_fit("", if wide > 17 { wide - 17 } else { 0 })}$paths $tree")
+    let pad = if wide > 17 { wide - 17 } else { 0 }
+    g.spots.push(GuSpot { row: 4, from: left + pad, to: left + pad + 8, key: "t" })
+    g.spots.push(GuSpot { row: 4, from: left + pad + 9, to: left + pad + 17, key: "t" })
+    out.push(rule.clone())
+    if !g.about.is_empty() {
+        for l in g.about { out.push(gu_fit(l, wide)) }
+        out.push(rule.clone())
+    }
+    let foot: u64 = if g.rev.is_empty() { 7 } else { 0 }
+    let room = if tall > foot + out.len() { tall - foot - out.len() } else { 1 }
+    let first = if g.chosen >= room { g.chosen - room + 1 } else { 0 }
+    for k in first..std.num.min(g.items.len(), first + room) {
+        let item = g.items[k].clone()
+        let row = out.len() + 3
+        let mark: str = if k == g.chosen { "▎" } else { " " }
+        match item.file {
+            .Some(f) => {
+                let counts = "+${g.files[f].added}${if g.files[f].removed > 0 { " −${g.files[f].removed}" } else { "" }} "
+                let room_left = if wide > std.text.str_width(counts) + 1 { wide - std.text.str_width(counts) - 1 } else { 1 }
+                out.push("$mark${gu_fit(item.text, room_left)}${if g.files[f].mark == "?" { gu_fit("", std.text.str_width(counts)) } else { counts }}")
+                g.spots.push(GuSpot { row, from: left, to: left + wide, key: "\x01$k" })
+            },
+            .None => {
+                let button: str = ""
+                if item.folder == "Unstaged" || item.folder == "Staged" {
+                    if item.staged { button = g.button(row, left + wide - 11, "Unstage All", "\x01U") }
+                }
+                let more: str = if item.folder == "Unstaged" { g.button(row, left + wide - 1, "…", "\x01m") } else { "" }
+                if !more.is_empty() {
+                    button = g.button(row, left + wide - std.text.str_width("Stage All") - 2, "Stage All", "\x01S")
+                }
+                out.push("$mark${gu_fit(item.text, wide - 1 - std.text.str_width(button) - std.text.str_width(more) - if more.is_empty() { 0 } else { 1 })}$button${if more.is_empty() { "" } else { " " }}$more")
+                if item.folder == "Unstaged" && g.field == 3 { out.push(gu_fit("▎${g.wanted}", wide)) }
+                g.spots.push(GuSpot { row, from: left, to: left + wide - std.text.str_width(button), key: "\x01$k" })
+            },
+        }
+    }
+    while out.len() < tall - foot { out.push(gu_fit("", wide)) }
+    if foot == 0 { return out }
+    out.push(rule)
+    let at = out.len() + 3
+    out.push(gu_fit("${if g.amend { "☑" } else { "☐" }} Amend previous commit", wide))
+    g.spots.push(GuSpot { row: at, from: left, to: left + wide, key: "\x01a" })
+    let length = std.text.str_width(g.summary)
+    out.push(gu_fit("Commit summary ${if length == 0 { "72" } else { "${72 - std.num.min(length, 72)}" }}", wide))
+    out.push(gu_fit("${if g.field == 1 { "▎" } else { "▏" }}${g.summary}", wide))
+    g.spots.push(GuSpot { row: at + 2, from: left, to: left + wide, key: "c" })
+    out.push(gu_fit("${if g.field == 2 { "▎" } else { "▏" }}${if g.body.is_empty() { "Description" } else { std.text.replace(g.body, "\n", " ⏎ ") }}", wide))
+    g.spots.push(GuSpot { row: at + 3, from: left, to: left + wide, key: "\x01d" })
+    out.push(gu_fit("", wide))
+    let button = g.button(at + 5, left, if staged == 0 && !g.amend { "[Stage all & commit]" } else { "[Commit staged changes]" }, "\x01c")
+    out.push(gu_fit(button, wide))
+    out
+}
+
+priv fn Gu.draw(mut g: Gu, columns: u64, tall: u64) -> str {
+    g.spots = []
+    let cols = std.num.max(columns, 60)
+    let side = std.num.clamp(cols / 3, 30, 40)
+    let wide = if cols > side + 11 { cols - side - 1 } else { 10 }
+    let body = if tall > 4 { tall - 2 } else { 2 }
+    let k = g.file_at()
+    let name: str = match k { .Some(f) => "${g.files[f].path}  +${g.files[f].added} −${g.files[f].removed}", .None => if g.files.is_empty() { "Working tree clean" } else { "" } }
+    let hints: str = if !g.rev.is_empty() { "↑/↓ move · ←/→ fold · ⏎ open · ⌥↓/⌥↑ hunk · t tree · ? keys · q quit" } else if g.in_diff { "⌥↓/⌥↑ hunk · ]/[ file · ⇧↑/⇧↓ select · s/u stage · x/⌦ discard · v view · q quit" } else { "↑/↓ move · ←/→ fold · ␣ stage · ⌦ discard · ⏎ open · ⌥↓/⌥↑ hunk · ? keys · q quit" }
+    let whole: str = match k { .Some(f) => if !g.rev.is_empty() { "" } else if g.files[f].staged { "[Unstage File]" } else { "[Stage File]" }, .None => "" }
+    let room = cols - 4 - if whole.is_empty() { 0 } else { std.text.str_width(whole) + 1 }
+    let top = gu_fit(" $name  ${if g.note.is_empty() { hints } else { g.note.clone() }}", room)
+    let button: str = if whole.is_empty() { "" } else { " ${g.button(1, room + 2, whole, "\x01f")}" }
+    g.spots.push(GuSpot { row: 1, from: cols - 3, to: cols, key: "q" })
+    let rows: Vec<str> = ["\x1b[1m$top\x1b[22m$button ✕ "]
+    let section: str = if !g.rev.is_empty() { g.rev.clone() } else { match k { .Some(f) => if g.files[f].mark == "?" { "Untracked" } else if g.files[f].staged { "Staged" } else { "Unstaged" }, .None => "" } }
+    let head = " $section  · ${GU_VIEWS[g.view]} view${if g.wrap { " · wrapped" } else { "" }}${match g.ignore { 1 => " · Ignoring whitespace-only line changes", 2 => " · formatting ignored", _ => "" }}"
+    rows.push("\x1b[2m${gu_fit(head, cols)}\x1b[22m")
+    let right = g.side(side, body, wide + 2)
+    let left: Vec<str> = []
+    if g.help {
+        for l in GU_KEYS { left.push(gu_fit(l, wide)) }
+    } else {
+        let all = g.screen_diff(wide - 1)
+        g.shown_rows = body
+        // The row the keys act on stays in sight.
+        let at: u64 = 0
+        for n in 0..all.len() { if all[n].1 <= g.cursor { at = n } }
+        if at < g.scroll { g.scroll = at }
+        if at >= g.scroll + body { g.scroll = at - body + 1 }
+        let low = match g.picked_from { .Some(p) => std.num.min(p, g.cursor), .None => g.cursor }
+        let high = match g.picked_from { .Some(p) => std.num.max(p, g.cursor), .None => g.cursor }
+        for n in g.scroll..std.num.min(all.len(), g.scroll + body) {
+            let row = all[n].1
+            let mark: str = if g.in_diff && row >= low && row <= high { "▌" } else { " " }
+            let line = all[n].0.clone()
+            if g.view == 2 && g.rows[row].kind == 3 && g.rev.is_empty() && k.is_some() {
+                let words: str = if g.files[k ?? 0].staged { "[Unstage Hunk]" } else { "[Stage Hunk]" }
+                let taken = std.text.str_width(words) + 18
+                let room = if wide > taken { wide - taken } else { 0 }
+                let before = gu_fit("▶ ${g.rows[row].text}", room)
+                let discard = g.button(n - g.scroll + 3, room + 3, "[Discard Hunk]", "\x01x$row")
+                let stage = g.button(n - g.scroll + 3, room + 18, words, "\x01s$row")
+                line = "$before $discard $stage"
+            } else {
+                g.spots.push(GuSpot { row: n - g.scroll + 3, from: 1, to: wide, key: "\x01r$row" })
+            }
+            left.push("$mark$line")
+        }
+    }
+    while left.len() < body { left.push(gu_fit("", wide)) }
+    for n in 0..body { rows.push("${left[n]}\x1b[0m│${if n < right.len() { right[n].clone() } else { gu_fit("", side) }}") }
+    let lines: Vec<str> = ["$r\x1b[K" for r in rows]
+    let drawn: str = if g.graphics == "kitty" { "\x1b_Ga=d,q=2\x1b\\" } else { "" }
+    if g.binary && !g.help {
+        let half = (wide - 4) / 2
+        drawn.push(gu_drawn(g.before, g.graphics, 5, 2, half))
+        drawn.push(gu_drawn(g.after, g.graphics, 5, half + 5, half))
+    }
+    "\x1b[H${std.text.join(lines, "\r\n")}$drawn"
+}
+
+/// The patch that holds only the chosen lines of one hunk. Left out of an
+/// addition: not there. Left out of a removal: still there, as context. Applied
+/// backwards it is the other way round.
+priv fn Gu.part(g: Gu, h: u64, low: u64, high: u64, whole: bool, back: bool) -> str {
+    let out = g.diff.top.clone()
+    let lines: Vec<str> = []
+    let old: u64 = 0
+    let new: u64 = 0
+    let taken: u64 = 0
+    let chosen: Vec<u64> = []
+    for r in low..high + 1 { if r < g.rows.len() && g.rows[r].hunk == h && g.rows[r].kind != 3 && g.rows[r].kind != 0 { chosen.push(g.rows[r].at) } }
+    let kept_last = false
+    for n in 0..g.diff.hunks[h].lines.len() {
+        let l = g.diff.hunks[h].lines[n].clone()
+        if l.starts_with("\\") { if kept_last { lines.push(l) }; continue }
+        let take = whole || chosen.contains(n)
+        kept_last = true
+        if l.starts_with("+") {
+            if take { new += 1; taken += 1; lines.push(l) } else if back { old += 1; new += 1; lines.push(" ${l[1..l.len()]}") } else { kept_last = false }
+        } else if l.starts_with("-") {
+            if take { old += 1; taken += 1; lines.push(l) } else if !back { old += 1; new += 1; lines.push(" ${l[1..l.len()]}") } else { kept_last = false }
+        } else {
+            old += 1
+            new += 1
+            lines.push(l)
+        }
+    }
+    if taken == 0 { return "" }
+    let start = gu_start(g.diff.hunks[h].head, "-")
+    let to = gu_start(g.diff.hunks[h].head, "+")
+    out.push("@@ -$start,$old +$to,$new @@")
+    for l in lines { out.push(l.clone()) }
+    "${std.text.join(out, "\n")}\n"
+}
+
+/// Stages, unstages or discards the hunk or the chosen lines.
+priv fn Gu.act_on_lines(mut g: Gu, what: str) needs { Machine } fails { Failed } {
+    if !g.rev.is_empty() { fail Failed { why: "a commit is only shown" } }
+    let k = g.file_at() ?? return
+    let staged = g.files[k].staged
+    if what == "s" && staged { fail Failed { why: "it is staged already" } }
+    if what == "u" && !staged { fail Failed { why: "it is not staged" } }
+    if what == "x" && staged { fail Failed { why: "unstage it first" } }
+    if g.rows.is_empty() { fail Failed { why: "there is no change to act on" } }
+    let low = match g.picked_from { .Some(p) => std.num.min(p, g.cursor), .None => g.cursor }
+    let high = match g.picked_from { .Some(p) => std.num.max(p, g.cursor), .None => g.cursor }
+    let h = g.rows[g.cursor].hunk
+    // With nothing chosen line by line the whole hunk is meant.
+    let whole = g.picked_from.is_none()
+    let path = g.files[k].path.clone()
+    if g.files[k].mark == "?" {
+        if what == "x" { fail Failed { why: "a new file is discarded whole, with Delete" } }
+        let _ = g.must(["add", "-N", "--", path.clone()])?
+    }
+    // In the other views all of a file is one hunk: one change of it is meant.
+    let from = low
+    let to = high
+    if whole && g.view != 2 {
+        while from > 0 && g.rows[from - 1].kind != 0 && g.rows[from - 1].hunk == h && g.rows[from].kind != 0 { from -= 1 }
+        while to + 1 < g.rows.len() && g.rows[to + 1].kind != 0 && g.rows[to + 1].hunk == h && g.rows[to].kind != 0 { to += 1 }
+        whole = false
+    }
+    let back = what != "s"
+    let patch = g.part(h, from, to, whole, back)
+    if patch.is_empty() { fail Failed { why: "there is no change on these lines" } }
+    let words: Vec<str> = ["apply", "--recount"]
+    if what != "x" { words.push("--cached") }
+    if back { words.push("--reverse") }
+    words.push("-")
+    let _ = g.must(words, patch)?
+    g.note = match what { "s" => "Staged ${if g.picked_from.is_none() { "hunk" } else { "lines" }}", "u" => "Unstaged ${if g.picked_from.is_none() { "hunk" } else { "lines" }}", _ => "Discarded ${if g.picked_from.is_none() { "hunk" } else { "lines" }}" }
+    g.again()?
+}
+
+/// The row of the list with this file; `staged` when it is in both sections.
+priv fn Gu.row_of(g: Gu, path: str, staged: bool) -> Option<u64> {
+    let other: Option<u64> = .None
+    for n in 0..g.items.len() {
+        let f = g.items[n].file ?? continue
+        if g.files[f].path != path { continue }
+        if g.files[f].staged == staged { return .Some(n) }
+        other = .Some(n)
+    }
+    other
+}
+
+/// Reads the files again and stays with the chosen one, which may have gone to
+/// the other section; if it has gone altogether, the next file is shown.
+priv fn Gu.again(mut g: Gu) needs { Machine } fails { Failed } {
+    let k = g.file_at()
+    let path: str = match k { .Some(f) => g.files[f].path.clone(), .None => "" }
+    let staged = match k { .Some(f) => g.files[f].staged, .None => false }
+    let was = g.chosen
+    g.load()?
+    if g.row_of(path, staged) is .Some(n) { g.chosen = n } else if g.file_at().is_none() && !g.files.is_empty() {
+        g.chosen = g.first_file()
+        for n in was..g.items.len() { if g.items[n].file.is_some() { g.chosen = n; break } }
+    }
+    g.open_diff()?
+}
+
+priv fn Gu.under_words(g: Gu) -> str {
+    let files = g.under()
+    if files.len() == 1 { g.files[files[0]].path.clone() } else { "${files.len()} files" }
+}
+
+/// The files a row of the list stands for.
+priv fn Gu.under(g: Gu) -> Vec<u64> {
+    if g.file_at() is .Some(k) { return [k] }
+    if g.chosen >= g.items.len() { return [] }
+    let item = g.items[g.chosen].clone()
+    if item.folder == "Staged" || item.folder == "Unstaged" { return [n for n in 0..g.files.len() if g.files[n].staged == item.staged] }
+    if item.folder.len() < 2 { return [] }
+    let folder = "${item.folder[2..item.folder.len()]}/"
+    [n for n in 0..g.files.len() if g.files[n].staged == item.staged && g.files[n].path.starts_with(folder)]
+}
+
+priv fn Gu.stage(mut g: Gu, files: [u64], on: bool) needs { Machine } fails { Failed } {
+    if !g.rev.is_empty() { fail Failed { why: "a commit is only shown" } }
+    let paths: Vec<str> = [g.files[k].path.clone() for k in files if g.files[k].staged != on]
+    if paths.is_empty() { return }
+    let born = g.run(["rev-parse", "--verify", "-q", "HEAD"])?.code == 0
+    let words: Vec<str> = if on { ["add", "-A", "--"] } else if born { ["reset", "-q", "HEAD", "--"] } else { ["rm", "-q", "--cached", "--"] }
+    for p in paths { words.push(p.clone()) }
+    let _ = g.must(words)?
+    g.note = "${if on { "Staged" } else { "Unstaged" }} ${if paths.len() == 1 { paths[0].clone() } else { "${paths.len()} files" }}"
+    g.again()?
+}
+
+priv fn Gu.discard(mut g: Gu, files: [u64]) needs { Machine } fails { Failed } {
+    if !g.rev.is_empty() { fail Failed { why: "a commit is only shown" } }
+    let n: u64 = 0
+    let first: str = if files.is_empty() { "" } else { g.files[files[0]].path.clone() }
+    for k in files {
+        let path = g.files[k].path.clone()
+        if g.files[k].staged {
+            // Of a staged file both the staged and the further change go.
+            if g.run(["cat-file", "-e", "HEAD:$path"])?.code == 0 { let _ = g.must(["restore", "--source=HEAD", "--staged", "--worktree", "--", path.clone()])? } else { let _ = g.must(["rm", "-qf", "--", path.clone()])? }
+        } else if g.files[k].mark == "?" {
+            if (try std.sys.Fs.remove(std.path.join(g.root, path))) is .Err(e) { fail Failed { why: "$path: ${e.kind.message()}" } }
+        } else { let _ = g.must(["restore", "--worktree", "--", path])? }
+        n += 1
+    }
+    g.note = "Discarded ${if n == 1 { first } else { "$n files" }}"
+    g.again()?
+}
+
+/// Writes a message for what would be committed, by the model for commits.
+priv fn Gu.suggest(mut g: Gu) needs { Machine } fails { Failed } {
+    let diff = g.run(["diff", "--cached"])?.text
+    if diff.is_empty() { diff = g.run(["diff"])?.text }
+    if diff.is_empty() { fail Failed { why: "there is nothing to write about" } }
+    let set = settings(g.root, "")?
+    let model = set.role("commit")
+    let a = aside("git", g.root, .Local, if model.is_empty() { set.word("", "chat", "model", "deepseek-flash") } else { model }, set.word("", "chat", "url", DEEPSEEK), "")?
+    a.mind.rules = "You write the message of a Git commit: a summary line of at most 72 characters in the imperative, then, if it helps, a blank line and why. Answer with the message only."
+    let went = try a.mind.turn(a.shop, clip(diff, 60_000), "", 0.25, 120)
+    a.end()
+    let turn = went?
+    if !turn.trouble.is_empty() { fail Failed { why: turn.trouble.clone() } }
+    let said = std.text.trim(turn.said)
+    let at = place(said, "\n", 0) ?? said.len()
+    g.summary = said[0..at].clone()
+    g.body = std.text.trim(said[at..said.len()])
+    g.note = "Message written; ⏎ commits"
+}
+
+priv fn Gu.commit(mut g: Gu) needs { Machine } fails { Failed } {
+    if !g.rev.is_empty() { fail Failed { why: "a commit is only shown" } }
+    if std.text.trim(g.summary).is_empty() { g.suggest()?; return }
+    if g.staged_count() == 0 && !g.amend {
+        if g.files.is_empty() { fail Failed { why: "there is nothing to commit" } }
+        let _ = g.must(["add", "-A"])?
+    }
+    let words: Vec<str> = ["commit", "-q", "-F", "-"]
+    if g.amend { words.push("--amend") }
+    let message: str = if g.body.is_empty() { g.summary.clone() } else { "${g.summary}\n\n${g.body}" }
+    let _ = g.must(words, "$message\n")?
+    g.note = "Committed: ${g.summary}"
+    g.summary = ""
+    g.body = ""
+    g.amend = false
+    g.field = 0
+    g.again()?
+}
+
+/// Stages the changes the model takes the request to mean.
+priv fn Gu.stage_wanted(mut g: Gu) needs { Machine } fails { Failed } {
+    if std.text.trim(g.wanted).is_empty() { fail Failed { why: "say what to stage" } }
+    // One change is a hunk, or a whole file that has none to show: new or binary.
+    let changes: Vec<str> = []
+    let whose: Vec<(u64, u64)> = []
+    let parsed: Vec<GuDiff> = []
+    let paths: Vec<str> = []
+    for k in 0..g.files.len() {
+        if g.files[k].staged { continue }
+        let path = g.files[k].path.clone()
+        let d = gu_parse(g.read_diff(k, "-U3")?)
+        let at = paths.len()
+        paths.push(path.clone())
+        if g.files[k].mark == "?" || d.hunks.is_empty() {
+            let first: str = if d.hunks.is_empty() { "" } else { clip(std.text.join(d.hunks[0].lines, "\n"), 2_000) }
+            changes.push("$path (${if g.files[k].mark == "?" { "new file" } else { "whole file" }})\n$first")
+            whose.push((at, 1_000_000_000))
+        } else {
+            for h in 0..d.hunks.len() {
+                changes.push("$path ${d.hunks[h].head}\n${clip(std.text.join(d.hunks[h].lines, "\n"), 2_000)}")
+                whose.push((at, h))
+            }
+        }
+        parsed.push(d)
+    }
+    if changes.is_empty() { fail Failed { why: "there is nothing to stage" } }
+    let picked = gu_pick(g.root, g.wanted, changes)?
+    let staged: u64 = 0
+    for at in 0..paths.len() {
+        let mine: Vec<u64> = [whose[n].1 for n in picked if whose[n].0 == at]
+        if mine.is_empty() { continue }
+        if mine.contains(1_000_000_000) || mine.len() == parsed[at].hunks.len() {
+            let _ = g.must(["add", "-A", "--", paths[at].clone()])?
+            staged += mine.len()
+            continue
+        }
+        let out: Vec<str> = [l.clone() for l in parsed[at].top]
+        for h in 0..parsed[at].hunks.len() {
+            if !mine.contains(h) { continue }
+            out.push(parsed[at].hunks[h].head.clone())
+            for l in parsed[at].hunks[h].lines { out.push(l.clone()) }
+            staged += 1
+        }
+        let _ = g.must(["apply", "--cached", "--recount", "-"], "${std.text.join(out, "\n")}\n")?
+    }
+    g.field = 0
+    g.wanted = ""
+    g.again()?
+    g.note = if staged == 0 { "Nothing matched; nothing was staged" } else { "Staged $staged change${if staged == 1 { "" } else { "s" }}" }
+}
+
+priv fn Gu.move_list(mut g: Gu, down: bool) needs { Machine } fails { Failed } {
+    if g.items.is_empty() { return }
+    let k = g.chosen
+    while true {
+        if down { if k + 1 >= g.items.len() { return }; k += 1 } else { if k == 0 { return }; k -= 1 }
+        if g.items[k].file.is_some() || !g.items[k].folder.is_empty() { break }
+    }
+    g.chosen = k
+    g.open_diff()?
+}
+
+priv fn Gu.next_change(mut g: Gu, down: bool) needs { Machine } fails { Failed } {
+    let before = g.cursor
+    g.step_change(down)
+    if g.cursor != before { return }
+    let was = g.chosen
+    g.next_file(down)?
+    if g.chosen == was || down { return }
+    // Going back, the last change of the file before is meant.
+    if !g.rows.is_empty() {
+        g.cursor = g.rows.len() - 1
+        if g.rows[g.cursor].kind == 0 { g.step_change(false) }
+    }
+}
+
+priv fn Gu.next_file(mut g: Gu, down: bool) needs { Machine } fails { Failed } {
+    let k = g.chosen
+    while true {
+        if down { if k + 1 >= g.items.len() { return }; k += 1 } else { if k == 0 { return }; k -= 1 }
+        if g.items[k].file.is_some() { break }
+    }
+    g.chosen = k
+    g.open_diff()?
+}
+
+priv fn Gu.step_change(mut g: Gu, down: bool) {
+    let r = g.cursor
+    // Out of the change the cursor is in, then on to the next.
+    let inside = r < g.rows.len() && g.rows[r].kind != 0
+    let left = !inside
+    while true {
+        if down { if r + 1 >= g.rows.len() { return }; r += 1 } else { if r == 0 { return }; r -= 1 }
+        let changed = g.rows[r].kind != 0
+        if !changed { left = true } else if left { break }
+    }
+    if !down { while r > 0 && g.rows[r - 1].kind != 0 { r -= 1 } }
+    g.cursor = r
+}
+
+/// One key or click. False ends the program.
+priv fn Gu.press(mut g: Gu, key: str) -> bool needs { Machine } fails { Failed } {
+    let armed = g.armed.clone()
+    g.armed = ""
+    g.note = ""
+    if g.field > 0 && !key.starts_with("\x01") {
+        if key == "\x1b" { g.field = 0; return true }
+        if key == "\r" { if g.field == 3 { g.stage_wanted()? } else { g.commit()? }; return true }
+        if key == "\t" && g.field != 3 { g.field = if g.field == 1 { 2 } else { 1 }; return true }
+        let text: str = match g.field { 1 => g.summary.clone(), 2 => g.body.clone(), _ => g.wanted.clone() }
+        if key == "\x7f" || key == "\x08" {
+            let to = text.len()
+            if to > 0 { to -= 1 }
+            while to > 0 && !std.text.is_char_boundary(text, to) { to -= 1 }
+            text = text[0..to].clone()
+        } else if key == "\n" && g.field == 2 { text.push("\n") } else if !key.starts_with("\x1b") && key.byte(0) >= 32 { text.push(key) }
+        match g.field { 1 => g.summary = text, 2 => g.body = text, _ => g.wanted = text }
+        return true
+    }
+    if g.help { g.help = false; return true }
+    if key.starts_with("\x01") {
+        let rest = key[2..key.len()].clone()
+        match key[1..2].clone() {
+            "S" | "U" => {
+                let every: Vec<u64> = [n for n in 0..g.files.len()]
+                g.stage(every, key[1..2] == "S")?
+            },
+            "a" => g.amend = !g.amend,
+            "d" => g.field = 2,
+            "f" => g.stage(g.under(), !g.files[g.file_at() ?? 0].staged)?,
+            "m" => { if g.rev.is_empty() { g.field = 3; g.wanted = "" } },
+            "c" => g.commit()?,
+            "r" => { g.cursor = std.num.parse_u64(rest) ?? 0; g.in_diff = true },
+            "s" => { g.cursor = std.num.parse_u64(rest) ?? 0; g.picked_from = .None; g.act_on_lines(if g.files[g.file_at() ?? 0].staged { "u" } else { "s" })? },
+            "x" => { g.cursor = std.num.parse_u64(rest) ?? 0; g.picked_from = .None; return g.press("x")? },
+            _ => {
+                let at = std.num.parse_u64(key[1..key.len()]) ?? 0
+                if at < g.items.len() {
+                    g.chosen = at
+                    g.in_diff = false
+                    let folder = g.items[at].folder.clone()
+                    if !folder.is_empty() { g.toggle(folder) }
+                    g.open_diff()?
+                }
+            },
+        }
+        return true
+    }
+    match key {
+        "q" | "\x03" => return false,
+        "\x1b" => { if g.picked_from.is_some() { g.picked_from = .None } else if g.in_diff { g.in_diff = false } },
+        "?" => g.help = true,
+        "\x1b[A" | "\x1bOA" => if g.in_diff { g.picked_from = .None; if g.cursor > 0 { g.cursor -= 1 } } else { g.move_list(false)? },
+        "\x1b[B" | "\x1bOB" => if g.in_diff { g.picked_from = .None; if g.cursor + 1 < g.rows.len() { g.cursor += 1 } } else { g.move_list(true)? },
+        "\x1b[1;2A" => { g.in_diff = true; if g.picked_from.is_none() { g.picked_from = .Some(g.cursor) }; if g.cursor > 0 { g.cursor -= 1 } },
+        "\x1b[1;2B" => { g.in_diff = true; if g.picked_from.is_none() { g.picked_from = .Some(g.cursor) }; if g.cursor + 1 < g.rows.len() { g.cursor += 1 } },
+        "\x1b[D" | "\x1b[C" => if g.chosen < g.items.len() && !g.items[g.chosen].folder.is_empty() {
+            let folder = g.items[g.chosen].folder.clone()
+            if g.folded.contains(folder) == (key == "\x1b[C") { g.toggle(folder) }
+        },
+        "\r" => if g.file_at().is_some() { g.in_diff = true },
+        "\t" => g.in_diff = !g.in_diff,
+        "]" | "[" => g.next_file(key == "]")?,
+        "\x1b[1;3B" | "\x1b\x1b[B" => g.next_change(true)?,
+        "\x1b[1;3A" | "\x1b\x1b[A" => g.next_change(false)?,
+        "g" => { if g.in_diff { g.cursor = 0 } else { g.chosen = g.first_file(); g.open_diff()? } },
+        "G" => { if g.in_diff { if !g.rows.is_empty() { g.cursor = g.rows.len() - 1 } } else if !g.items.is_empty() {
+            let k = g.items.len() - 1
+            while k > 0 && g.items[k].file.is_none() { k -= 1 }
+            g.chosen = k
+            g.open_diff()?
+        } },
+        "\x1b[5~" => g.cursor = if g.cursor > g.shown_rows { g.cursor - g.shown_rows } else { 0 },
+        "\x1b[6~" => if !g.rows.is_empty() { g.cursor = std.num.min(g.cursor + g.shown_rows, g.rows.len() - 1) },
+        " " => {
+            let files = g.under()
+            if !files.is_empty() { g.stage(files, !g.files[files[0]].staged)? }
+        },
+        "s" | "u" => if g.in_diff { g.act_on_lines(key)? } else { g.stage(g.under(), key == "s")? },
+        "x" => if armed == "x${g.cursor}" { g.act_on_lines("x")? } else { g.armed = "x${g.cursor}"; g.note = "Discard the ${if g.picked_from.is_none() { "hunk" } else { "lines" }}? Press x again to confirm" },
+        "\x1b[3~" => if armed == "d${g.chosen}" { g.discard(g.under())? } else { g.armed = "d${g.chosen}"; g.note = "Discard changes to ${g.under_words()}? Press ⌦ again to confirm" },
+        "v" => { g.view = (g.view + 1) % 4; g.open_diff()? },
+        "1" | "2" | "3" | "4" => { g.view = match key { "1" => 3, "2" => 0, "3" => 1, _ => 2 }; g.open_diff()? },
+        "w" => g.wrap = !g.wrap,
+        "b" => { g.ignore = (g.ignore + 1) % 3; g.open_diff()? },
+        "t" => {
+            let k = g.file_at()
+            g.tree = !g.tree
+            g.list()
+            if k is .Some(f) && g.row_of(g.files[f].path, g.files[f].staged) is .Some(n) { g.chosen = n }
+            g.open_diff()?
+        },
+        "r" => { g.again()?; g.note = "Refreshed" },
+        "c" => { if g.rev.is_empty() { g.field = 1 } },
+        _ => {},
+    }
+    true
+}
+
+priv fn Gu.toggle(mut g: Gu, folder: str) {
+    let kept: Vec<str> = [f.clone() for f in g.folded if f != folder]
+    if kept.len() == g.folded.len() { kept.push(folder.clone()) }
+    g.folded = kept
+    g.list()
+}
+
+/// What was typed, one key or click at a time.
+priv fn gu_keys(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let k: u64 = 0
+    while k < text.len() {
+        let to = k + 1
+        if text.byte(k) == 27 && to < text.len() {
+            if text.byte(to) == 27 { to += 1 }
+            if to < text.len() && (text.byte(to) == 91 || text.byte(to) == 79) {
+                to += 1
+                while to < text.len() && (text.byte(to) < 64 || text.byte(to) > 126) { to += 1 }
+                if to < text.len() { to += 1 }
+            }
+        } else {
+            while to < text.len() && !std.text.is_char_boundary(text, to) { to += 1 }
+        }
+        out.push(text[k..to].clone())
+        k = to
+    }
+    out
+}
+
+/// A report of the mouse, `ESC [ < button ; column ; row M`, as the key it
+/// stands for; "" for what stands for none.
+priv fn Gu.clicked(g: Gu, key: str) -> str {
+    if !key.ends_with("M") { return "" }
+    let parts = std.text.split(key[3..key.len() - 1].clone(), ";")
+    if parts.len() != 3 { return "" }
+    if parts[0] == "64" { return "\x1b[A" }
+    if parts[0] == "65" { return "\x1b[B" }
+    if parts[0] != "0" { return "" }
+    let col = std.num.parse_u64(parts[1]) ?? 0
+    let row = std.num.parse_u64(parts[2]) ?? 0
+    for s in g.spots { if s.row == row && col >= s.from && col < s.to { return s.key.clone() } }
+    ""
+}
+
+/// `agent git`: the program itself.
+pub fn git_ui(a: GuAsked) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed, std.sys.IoError } {
+    let g = Gu { root: a.dir.clone(), rev: "", graphics: graphics_kind() }
+    g.root = std.text.trim(g.must(["rev-parse", "--show-toplevel"])?)
+    if !a.rev.is_empty() { g.rev = std.text.trim(g.must(["rev-parse", "--short=8", "--verify", "${a.rev}^{commit}"])?) }
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { fail Failed { why: "agent git needs a terminal" } }
+    g.tree = true
+    g.again()?
+    g.chosen = g.first_file()
+    g.open_diff()?
+    let tty: std.os.Fd = std.os.from_raw(0i32)
+    defer { let _ = std.os.into_raw(move tty) }
+    let guard = guard_terminal()
+    let before = match (try std.sys.Tty.raw_mode(tty)) { .Ok(b) => b, .Err(e) => { guard_done(move guard); fail e } }
+    let went: Result<(), Failed> = try gu_live(mut g)
+    let _ = try std.sys.Stdio.write_out("\x1b[?1000l\x1b[?1006l\x1b[?25h\x1b[?1049l")
+    let back = try std.sys.Tty.restore(tty, before)
+    guard_done(move guard)
+    back?
+    went?
+    0
+}
+
+priv fn gu_live(mut g: Gu) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
+    try {
+        std.sys.Stdio.write_out("\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[2J")?
+        let ascii = knob_word("", "chat", "symbolPreset", "unicode") == "ascii"
+        while true {
+            let drawn = g.draw(columns(), screen_rows())
+            std.sys.Stdio.write_out(if ascii { ascii_marks(drawn) } else { drawn })?
+            let bytes = std.bytes.Bytes.new()
+            // Without a key the screen is drawn again, as after it changed size.
+            let got = try std.sys.read_fd_within(0, "the terminal", mut bytes, 1_000_000_000, true)
+            match got {
+                .Ok(n) => if n == 0 { break },
+                .Err(e) => if e.kind is .TimedOut { continue } else { break },
+            }
+            for one in gu_keys(std.text.from_utf8_lossy(bytes.view_of())) {
+                let key = if one.starts_with("\x1b[<") { g.clicked(one) } else { one.clone() }
+                if key.is_empty() { continue }
+                let done = try g.press(key)
+                match done { .Ok(more) => if !more { return }, .Err(e) => g.note = e.why.clone() }
+            }
+        }
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "the terminal: ${kind.message()}" } }
+}

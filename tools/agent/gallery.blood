@@ -1,0 +1,289 @@
+namespace agent
+
+// omp's `omp gallery`: every way a tool call, the line one types in and a
+// segment of the status line are drawn, one after another, with made-up input,
+// so that a change to any of them can be seen without a model. They are drawn by
+// the chat's own code.
+
+/// Name, what has arrived while the model still writes, the whole input, what
+/// comes back, and what a failure looks like.
+priv const SAMPLES: [(str, str, str, str, str); 8] = [
+    ("bash", r#"{"command":"npm te"}"#, r#"{"command":"npm test"}"#, "ok 1 - adds\nok 2 - takes away\n# pass 2", "Failed: exit 1\nnot ok 2 - takes away"),
+    ("read", r#"{"path":"src/ma"}"#, r#"{"path":"src/main.rs"}"#, "1\tfn main() {\n2\t    run();\n3\t}", "Failed: there is no file src/main.rs"),
+    ("write", r#"{"path":"notes.md"}"#, r##"{"path":"notes.md","content":"# Notes\n\nOne line.\nAnother line."}"##, "wrote 3 lines", "Failed: the folder is read-only"),
+    ("edit", r#"{"path":"src/main.rs"}"#, r#"{"path":"src/main.rs","old":"    run();","new":"    run()?;\n    Ok(())"}"#, "changed 1 place", "Failed: the old text is not in the file"),
+    ("code_grep", r#"{"pattern":"fn ma"}"#, r#"{"pattern":"fn main","path":"src"}"#, "src/main.rs:1:fn main() {", "Failed: that is no pattern"),
+    ("code_search", r#"{"query":"where is"}"#, r#"{"query":"where the program starts"}"#, r#"{"hits":[{"path":"src/main.rs","start_line":1,"end_line":3}]}"#, "Failed: the index cannot be read"),
+    ("glob", r#"{"pattern":"**/*"}"#, r#"{"pattern":"**/*.rs"}"#, "src/main.rs\nsrc/lib.rs", "Failed: no such folder"),
+    ("task", r#"{"summary":"Look for"}"#, r#"{"summary":"Look for unused code"}"#, "Two functions are never called.", "Failed: the helper ran out of turns"),
+]
+
+priv const SURFACES: [str; 3] = ["tool", "composer", "segment"]
+priv const STATES: [str; 4] = ["streaming", "progress", "success", "error"]
+
+pub struct GalleryAsked {
+    surfaces: Vec<str> = [],
+    tool: str = "",
+    composer: str = "",
+    segment: str = "",
+    states: Vec<str> = [],
+    wide: u64 = 0,
+    expanded: bool = false,
+    plain_text: bool = false,
+    shot: bool = false,
+    out: str = "",
+    /// Only draws, for the run that asked for it to cut and colour.
+    draw: bool = false,
+    font: str = "JetBrainsMono Nerd Font",
+    size: u64 = 18,
+}
+
+priv fn gallery_state(name: str) -> str fails { Failed } {
+    match name {
+        "streaming" | "streaming args" => "streaming",
+        "progress" | "in progress" => "progress",
+        "success" | "done" => "success",
+        "error" | "failed" => "error",
+        _ => fail Failed { why: "Invalid --state '$name'. Valid values: streaming, streaming args, progress, in progress, success, done, error, failed" },
+    }
+}
+
+/// The words of `agent gallery`.
+pub fn gallery_asked(words: [str]) -> Option<GalleryAsked> fails { Failed } {
+    if words.is_empty() || words[0] != "gallery" { return .None }
+    // Its help is the parser's.
+    for w in words { if w == "--help" || w == "-h" { return .None } }
+    let a = GalleryAsked {}
+    let k: u64 = 1
+    while k < words.len() {
+        let w = words[k].clone()
+        k += 1
+        let cut = place(w, "=", 0) ?? w.len()
+        let name: str = w[0..cut].clone()
+        if name == "-e" || name == "--expanded" { a.expanded = true; continue }
+        if name == "--plain" { a.plain_text = true; continue }
+        if name == "--screenshot" { a.shot = true; continue }
+        if name == "--draw" { a.draw = true; continue }
+        let value: str = if cut < w.len() { w[cut + 1..w.len()].clone() } else {
+            if k >= words.len() { fail Failed { why: "$name needs a value, or is not a word of gallery" } }
+            k += 1
+            words[k - 1].clone()
+        }
+        match name {
+            "--surface" => {
+                if !one_of(SURFACES, value) { fail Failed { why: "Invalid --surface '$value'. Valid values: tool, composer, segment" } }
+                a.surfaces.push(value.clone())
+            },
+            "--composer" => {
+                if !one_of(SHAPES, value) { fail Failed { why: "there is no composer shape $value; there is ${std.text.join([s.clone() for s in SHAPES], ", ")}" } }
+                a.composer = value
+            },
+            "--segment" => {
+                if !gallery_segments().contains(value) { fail Failed { why: "there is no status-line segment $value; there is ${std.text.join(gallery_segments(), ", ")}" } }
+                a.segment = value
+            },
+            "-t" | "--tool" => a.tool = value,
+            "-s" | "--state" => a.states.push(gallery_state(value)?),
+            "-w" | "--width" => a.wide = std.num.parse_u64(value) ?? fail Failed { why: "--width takes a number of columns" },
+            "-o" | "--out" => a.out = value,
+            "--font" => a.font = value,
+            "--font-size" => a.size = std.num.parse_u64(value) ?? fail Failed { why: "--font-size takes a number of points" },
+            _ => fail Failed { why: "gallery has no $name" },
+        }
+    }
+    // Naming one thing shows its kind alone.
+    if a.surfaces.is_empty() {
+        for one in [(a.tool.clone(), "tool"), (a.composer.clone(), "composer"), (a.segment.clone(), "segment")] { if !one.0.is_empty() { a.surfaces.push(one.1.clone()) } }
+    }
+    if a.surfaces.is_empty() { for x in SURFACES { a.surfaces.push(x.clone()) } }
+    .Some(a)
+}
+
+priv fn gallery_segments() -> Vec<str> { [n.clone() for n in std.text.split(SEGMENTS, " ") if !n.is_empty()] }
+
+/// The smallest input a schema takes.
+priv fn gallery_value(schema: std.json.Value) -> str {
+    let choices = parts_of(dig(schema, ["enum"]))
+    if !choices.is_empty() { return choices[0].encode() }
+    match text_at(schema, "type") {
+        "integer" | "number" => "1",
+        "boolean" => "true",
+        "array" => "[]",
+        "object" => "{}",
+        _ => "\"example\"",
+    }
+}
+
+/// Every tool a chat in this folder is offered, with an input for it: ours for
+/// the usual ones, else what its schema asks for.
+priv fn gallery_tools(root: str) -> Vec<(str, str, str, str, str)> needs { Machine } fails { Failed } {
+    let set = settings(root, "")?
+    let s = Shop { root: root.clone(), scratch: root.clone(), network: .None, log: "", looking: false, web: set.yes("chat", "web"), tools: tools_left(set, "") }
+    let far = Outside.none()
+    let offered = s.tool_offered(far).0
+    far.close()
+    let out: Vec<(str, str, str, str, str)> = []
+    let had: Vec<str> = []
+    for x in SAMPLES {
+        out.push((x.0.clone(), x.1.clone(), x.2.clone(), x.3.clone(), x.4.clone()))
+        had.push(x.0.clone())
+    }
+    for t in offered {
+        let name = text_at(t, "name")
+        if name.is_empty() || had.contains(name) { continue }
+        had.push(name.clone())
+        let takes = dig(t, ["inputSchema"])
+        let fields: Vec<str> = []
+        for r in parts_of(dig(takes, ["required"])) {
+            let field: str = "${r.as_str() ?? ""}"
+            fields.push("${std.json.encode(field)}:${gallery_value(dig(takes, ["properties", field.clone()]))}")
+        }
+        let input = "{${std.text.join(fields, ",")}}"
+        out.push((name.clone(), "{}", input, "done", "Failed: it could not be done"))
+    }
+    out
+}
+
+/// Draws the cards as the chat does, with its colours.
+priv fn draw_cards(a: GalleryAsked, root: str) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let found = a.tool.is_empty()
+    let tools = gallery_tools(root)?
+    for s in tools {
+        if !a.tool.is_empty() && s.0 != a.tool { continue }
+        found = true
+        for state in STATES {
+            if !a.states.is_empty() && !a.states.contains(state.clone()) { continue }
+            std.sys.Stdio.write_out("── ${s.0} · $state\n")?
+            let v = View { screen: true, activity: if a.expanded { "detailed" } else { "" } }
+            v.call(s.0, if state == "streaming" { s.1 } else { s.2 })?
+            if state == "success" { v.result(s.0, s.3)? }
+            if state == "error" { v.result(s.0, s.4)? }
+        }
+    }
+    if !found { fail Failed { why: "there is no tool ${a.tool}; there is ${std.text.join([s.0.clone() for s in tools], ", ")}" } }
+}
+
+/// A chat with made-up figures, for what the status line says of one. Its
+/// folder of its own is `desk`.
+priv fn gallery_talk(root: str, desk: str) -> Talk needs { Machine } fails { Failed, std.sys.IoError } {
+    let set = settings(root, "")?
+    std.sys.Fs.write(std.path.join(desk, "tokens"), std.bytes.of_str("12400 3100 8000 42"))?
+    std.sys.Fs.write(std.path.join(desk, "paid"), std.bytes.of_str("0.42\n"))?
+    std.sys.Fs.write(std.path.join(desk, "pull-request"), std.bytes.of_str("main\nPR #128"))?
+    let shop = Shop { root: "/home/you/project", scratch: desk.clone(), network: .None, log: std.path.join(desk, "log.jsonl"), looking: true }
+    let mind = Mind { engine: .Local, model: "gallery-model", url: "", rules: "", desk: desk.clone(), me: "" }
+    let kept = Kept { root: "/home/you/project", network: .None, engine: .Local, model: "gallery-model", url: "", think: "high", title: "gallery" }
+    Talk { name: "gallery-chat", kept, shop, mind, messages: [], skills: [], again: false, budget: 0.0, set }
+}
+
+priv fn draw_composers(a: GalleryAsked, t: Talk, cols: u64) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let status = t.status_line("main", cols - 8)
+    for shape in SHAPES {
+        if !a.composer.is_empty() && shape != a.composer { continue }
+        std.sys.Stdio.write_out("── composer · $shape\n")?
+        // Padded to the frame, whose right side is otherwise put by a cursor move.
+        let line = Rows { rows: ["› Ask anything, edit files, run tools${std.text.repeat(" ", if cols > 40 { cols - 40 } else { 0 })}"], row: 0, col: 2 }
+        let drawn = framed(shape, line, cols, status)
+        for x in drawn.rows.rows { std.sys.Stdio.write_out("$x\n")? }
+        // As in the chat: under the line, unless the shape has it.
+        if !drawn.holds_status { std.sys.Stdio.write_out("$DIM$status$OFF\n")? }
+    }
+}
+
+priv fn draw_segments(a: GalleryAsked, t: Talk) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    for name in gallery_segments() {
+        if !a.segment.is_empty() && name != a.segment { continue }
+        let said = if name == "vim" { "NORMAL" } else { t.segment(name, "main", false) }
+        std.sys.Stdio.write_out("── segment · $name\n${if said.is_empty() { "(nothing to show)" } else { said }}\n")?
+    }
+}
+
+priv fn draw_all(a: GalleryAsked) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let root = std.sys.Fs.resolve(".")?
+    if a.surfaces.contains("tool") { draw_cards(a, root)? }
+    if !a.surfaces.contains("composer") && !a.surfaces.contains("segment") { return }
+    let desk = std.path.join(settings_folder(), ".gallery-${std.sys.Clock.wall().ns}")
+    std.sys.Fs.make_dir_all(desk)?
+    defer { let _ = try std.sys.Fs.remove_tree(desk) }
+    let t = gallery_talk(root, desk)?
+    let cols = if a.wide == 0 { 80 } else { std.num.max(a.wide, 20) }
+    if a.surfaces.contains("composer") { draw_composers(a, t, cols)? }
+    if a.surfaces.contains("segment") { draw_segments(a, t)? }
+}
+
+/// A line cut to `wide` columns, its colours left whole.
+priv fn narrowed(line: str, wide: u64) -> str {
+    let out: str = ""
+    let used: u64 = 0
+    let k: u64 = 0
+    while k < line.len() {
+        if line.byte(k) == 27 {
+            let from = k
+            while k < line.len() && line.byte(k) != 109 { k += 1 }
+            k = std.num.min(k + 1, line.len())
+            out.push(line[from..k])
+            continue
+        }
+        let d = std.text.decode_char(line, k)
+        let one = line[k..k + d.len]
+        used += std.text.str_width(one.clone())
+        if used <= wide { out.push(one.clone()) }
+        k += d.len
+    }
+    out
+}
+
+priv fn shell_word(w: str) -> str { "'${std.text.replace(w, "'", "'\\''")}'" }
+
+/// What says which things to draw, for a run of ourselves.
+priv fn gallery_words(a: GalleryAsked) -> Vec<str> {
+    let out: Vec<str> = ["--surface=$x" for x in a.surfaces]
+    for one in [("--tool", a.tool.clone()), ("--composer", a.composer.clone()), ("--segment", a.segment.clone())] { if !one.1.is_empty() { out.push("${one.0}=${one.1}") } }
+    for s in a.states { out.push("--state=$s") }
+    out
+}
+
+/// A picture of the cards, taken by VHS from a script we write for it.
+priv fn screenshot(a: GalleryAsked, me: str) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let missing = "--screenshot needs vhs (https://github.com/charmbracelet/vhs), which is not on the PATH"
+    let probe = std.sys.command("vhs")
+    std.sys.arg(mut probe, "--version")
+    let found = try { hear_all(probe, 30)? } catch { std.sys.IoError { .. } => fail Failed { why: missing } }
+    if found.code != 0 { fail Failed { why: missing } }
+    let out: str = if a.out.is_empty() { "gallery.png" } else { a.out.clone() }
+    let run: str = "${shell_word(me)} gallery"
+    for w in gallery_words(a) { run.push(" ${shell_word(w)}") }
+    if a.wide > 0 { run.push(" -w ${a.wide}") }
+    if a.expanded { run.push(" -e") }
+    let tape = "Set FontFamily ${std.json.encode(a.font)}\nSet FontSize ${a.size}\nSet Width 1400\nSet Height 900\nHide\nType ${std.json.encode("clear; $run")}\nEnter\nSleep 2s\nShow\nScreenshot ${std.json.encode(out)}\nSleep 1s\n"
+    let file = "$out.tape"
+    std.sys.Fs.write(file, std.bytes.of_str(tape))?
+    defer { let _ = try std.sys.Fs.remove(file) }
+    let cmd = std.sys.command("vhs")
+    std.sys.arg(mut cmd, file.clone())
+    let ran = hear_all(cmd, 300)?
+    if ran.code != 0 { fail Failed { why: "vhs: ${clip(std.text.trim(ran.note), 300)}" } }
+    std.sys.Stdio.write_out("$out\n")?
+}
+
+/// `agent gallery`.
+pub fn gallery_run(a: GalleryAsked, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if a.shot { screenshot(a, me)?; return 0 }
+    // The cards are drawn by a second run of ourselves, so that what it writes
+    // can be cut to the width and stripped of colour.
+    if a.draw { draw_all(a)?; return 0 }
+    let cmd = std.sys.command(me)
+    std.sys.arg(mut cmd, "gallery")
+    for w in gallery_words(a) { std.sys.arg(mut cmd, w) }
+    if a.expanded { std.sys.arg(mut cmd, "-e") }
+    if a.wide > 0 { std.sys.arg(mut cmd, "--width=${a.wide}") }
+    std.sys.arg(mut cmd, "--draw")
+    let ran = hear_all(cmd, 60)?
+    if ran.code != 0 { fail Failed { why: "cannot draw: ${clip(std.text.trim(ran.note), 300)}" } }
+    for line in std.text.lines(ran.text) {
+        let one: str = std.text.replace(line, "\r", "")
+        if a.plain_text { one = bare(one) }
+        std.sys.Stdio.write_out("${if a.wide > 0 { narrowed(one, a.wide) } else { one }}\n")?
+    }
+    0
+}

@@ -1,0 +1,132 @@
+namespace checkout
+
+// The relay: where two machines that cannot reach each other meet. One waits
+// under its mesh and name, the other dials that, and the two are joined. What
+// passes is an ssh connection, so the relay can read none of it.
+
+priv const DOOR: u64 = 1000000001
+
+/// `HOST:PORT`, with a number for the host: names are not looked up.
+pub fn address(given: str) -> std.sys.SocketAddr fails { Refused } {
+    let parts = std.text.split(given, ":")
+    if parts.len() == 2 {
+        let host = if parts[0] == "localhost" { "127.0.0.1" } else { parts[0] }
+        let ip: Option<std.sys.Ipv4Addr> = try std.sys.Ipv4Addr.parse(host)
+        let port: Option<u32> = try std.num.parse_u32(parts[1])
+        if ip is .Some(a) && port is .Some(p) && p < 65536 { return std.sys.SocketAddr.v4(a, p.to_u16()) }
+    }
+    fail Refused { why: "a relay is ADDRESS:PORT, such as 203.0.113.7:4400, not $given" }
+}
+
+/// Those waiting, by `mesh name`, and the first line of those not yet known.
+struct Hall {
+    pub waiting: Map<str, Vec<i32>>
+    pub lines: Map<i32, std.bytes.Bytes>
+}
+
+priv fn Hall.forget(mut h: Hall, fd: i32) {
+    let _ = h.lines.shift_remove(fd)
+    for key in h.waiting.keys_view().to_vec() {
+        let list = h.waiting.shift_remove(key) ?? continue
+        let left = [x for x in list if x != fd]
+        if !left.is_empty() { h.waiting.insert(key.clone(), left) }
+    }
+}
+
+priv fn send_line(fd: i32, mut poll: std.sys.Poller, mut sides: Map<i32, Side>, line: str) needs { std.sys.Net, std.sys.Poll } {
+    let f = std.os.from_raw(fd)
+    let sent = try std.sys.Net.send(f, "$line\n")
+    let _ = std.os.into_raw(move f)
+    if sent is .Err(_) { drop_side(fd, mut poll, mut sides) }
+}
+
+/// What the first line of a connection asks for.
+priv fn Hall.asked(mut h: Hall, fd: i32, line: str, rest: std.bytes.Bytes, mut poll: std.sys.Poller, mut sides: Map<i32, Side>) needs { std.sys.Net, std.sys.Poll, std.os.Libc } fails { std.sys.IoError } {
+    let words = std.text.split(line, " ")
+    if words.len() == 3 && words[0] == "wait" {
+        let key = "${words[1]} ${words[2]}"
+        let list = h.waiting.shift_remove(key) ?? Vec.new<i32>()
+        list.push(fd)
+        h.waiting.insert(key.clone(), list)
+        return
+    }
+    // `punch` is `dial` that first tells each where the other was seen.
+    if words.len() == 3 && (words[0] == "dial" || words[0] == "punch") {
+        let key = "${words[1]} ${words[2]}"
+        let list = h.waiting.shift_remove(key) ?? Vec.new<i32>()
+        let found: Option<i32> = try list.pop()
+        if found is .Some(other) {
+            if !list.is_empty() { h.waiting.insert(key.clone(), list) }
+            let from = try seen_at(fd)
+            let to = try seen_at(other)
+            if words[0] == "punch" && from is .Ok(mine) && to is .Ok(theirs) {
+                send_line(fd, mut poll, mut sides, "at $theirs")
+                send_line(other, mut poll, mut sides, "go $mine")
+            } else {
+                send_line(other, mut poll, mut sides, "go")
+            }
+            join_sides(fd, other, rest, mut poll, mut sides)?
+            return
+        }
+    }
+    if words.len() == 2 && words[0] == "who" {
+        let names = [key[words[1].len() + 1..key.len()].clone() for key in h.waiting.keys_view().to_vec() if key.starts_with("${words[1]} ")]
+        send_line(fd, mut poll, mut sides, std.text.join(names, " "))
+    }
+    drop_side(fd, mut poll, mut sides)
+}
+
+/// `checkout mesh relay`: serves until stopped.
+pub fn relay(listen: str) needs { Disk, std.sys.Poll, std.sys.Stdio, std.os.Libc } fails { Refused, std.sys.IoError } {
+    let tcp = std.sys.Net.listen(address(listen)?, std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move tcp)
+    let poll = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poll) }
+    std.sys.Poll.register_fd(mut poll, tcp.borrow(), std.sys.Token { raw: DOOR }, std.sys.Interest.of(.Readable))?
+    std.sys.Stdio.eprintln("relaying on $listen (port ${std.sys.Net.local_port(tcp)?})")
+    let sides: Map<i32, Side> = Map.new()
+    let hall = Hall { waiting: Map.new(), lines: Map.new() }
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    while true {
+        let _ = std.sys.Poll.wait(mut poll, mut ready, .None)?
+        for i in 0..ready.len() {
+            let token = ready[i].token.raw
+            if token == DOOR {
+                let .Some(client) = accepted(try std.sys.Net.accept(tcp)) else { continue }
+                let got = try {
+                    let fd = adopt(move client, mut poll, mut sides)?
+                    hall.lines.insert(fd, std.bytes.Bytes.new())
+                }
+                if got is .Err(_) { std.sys.Stdio.eprintln("a connection was lost") }
+                continue
+            }
+            let fd = token.to_i32()
+            let got = try {
+                if hall.lines.shift_remove(fd) is .Some(line) {
+                    let state = take(fd, mut line)
+                    let end: Option<u64> = .None
+                    for k in 0..line.len() { if line.view_of()[k] == '\n' { end = .Some(k); break } }
+                    if end is .Some(k) {
+                        let text = std.text.from_utf8_slice(line.view_of()[0..k]) catch { std.Malformed { .. } => "" }
+                        line.consume(k + 1)
+                        hall.asked(fd, text, line, mut poll, mut sides)?
+                    } else if !state.0 || state.1 || line.len() > 512 {
+                        drop_side(fd, mut poll, mut sides)
+                    } else {
+                        hall.lines.insert(fd, line)
+                    }
+                } else {
+                    let paired: bool = match sides.get_view(fd) { .Some(s) => s.peer >= 0, .None => false }
+                    if paired {
+                        pump(fd, mut poll, mut sides)?
+                    } else {
+                        // One that waits has nothing to say: it has gone.
+                        hall.forget(fd)
+                        drop_side(fd, mut poll, mut sides)
+                    }
+                }
+            }
+            if got is .Err(_) { hall.forget(fd); drop_pair(fd, mut poll, mut sides) }
+        }
+    }
+}

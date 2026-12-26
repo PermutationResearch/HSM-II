@@ -1,0 +1,306 @@
+/// Shortcuts of several presses (`ctrl+b>c`), the keys of other terminals, and
+/// recording a shortcut by pressing it.
+namespace bterm
+
+/// A modifier pressed and let go with nothing else: `tap:cmd`. Its key is one no
+/// keyboard sends.
+priv fn bt_tap_key(word: str) -> Option<i32> {
+    match word { "tap:ctrl" => .Some(-1i32), "tap:alt" => .Some(-2i32), "tap:shift" => .Some(-3i32), "tap:cmd" => .Some(-4i32), _ => .None }
+}
+
+/// The tap that a change of the held modifiers finishes. `held` remembers the one
+/// modifier that went down alone, until another key or modifier spoils it.
+priv fn bt_tapped(mut held: str, mods: vt.KeyMods) -> str {
+    let down: Vec<str> = Vec.new<str>()
+    if mods.ctrl { down.push("tap:ctrl") }
+    if mods.alt { down.push("tap:alt") }
+    if mods.shift { down.push("tap:shift") }
+    if mods.super_key { down.push("tap:cmd") }
+    if down.is_empty() {
+        let was: str = held.clone()
+        held = ""
+        return if was == "spoiled" { "" } else { was }
+    }
+    held = if down.len() == 1u64 && (held.is_empty() || held == down[0u64]) { down[0u64].clone() } else { "spoiled" }
+    ""
+}
+
+/// The key of one press, as a binding names it.
+priv fn bt_chord_of(ev: ui.engine.HostEvent, platform: ui.terminal.HostPlatform) -> Option<BtChord> {
+    if ev.kind != ui.engine.EV_KEY { return .None }
+    let mods: vt.KeyMods = ui.terminal.mods_from_host_for(ev.mods, platform)
+    let key: i32 = km_normalize_host_key(ev.a, mods) ?? return .None
+    .Some(BtChord { key, ctrl: mods.ctrl, alt: mods.alt, shift: mods.shift, super_key: mods.super_key })
+}
+
+priv fn bt_key_names() -> Vec<(str, i32)> {
+    [
+        ("tab", ui.engine.HOST_KEY_TAB), ("enter", ui.engine.HOST_KEY_ENTER), ("escape", ui.engine.HOST_KEY_ESCAPE),
+        ("backspace", ui.engine.HOST_KEY_BACKSPACE), ("delete", ui.engine.HOST_KEY_DELETE), ("space", ui.engine.HOST_KEY_SPACE),
+        ("up", ui.engine.HOST_KEY_UP), ("down", ui.engine.HOST_KEY_DOWN), ("left", ui.engine.HOST_KEY_LEFT),
+        ("right", ui.engine.HOST_KEY_RIGHT), ("home", ui.engine.HOST_KEY_HOME), ("end", ui.engine.HOST_KEY_END),
+        ("pageup", ui.engine.HOST_KEY_PAGE_UP), ("pagedown", ui.engine.HOST_KEY_PAGE_DOWN),
+        ("f1", ui.engine.HOST_KEY_F1), ("f2", ui.engine.HOST_KEY_F2), ("f3", ui.engine.HOST_KEY_F3), ("f4", ui.engine.HOST_KEY_F4),
+        ("f5", ui.engine.HOST_KEY_F5), ("f6", ui.engine.HOST_KEY_F6), ("f7", ui.engine.HOST_KEY_F7), ("f8", ui.engine.HOST_KEY_F8),
+        ("f9", ui.engine.HOST_KEY_F9), ("f10", ui.engine.HOST_KEY_F10), ("f11", ui.engine.HOST_KEY_F11), ("f12", ui.engine.HOST_KEY_F12),
+    ]
+}
+
+/// `chord` written as the settings file takes it.
+priv fn bt_chord_word(chord: BtChord) -> str {
+    for word in ["tap:ctrl", "tap:alt", "tap:shift", "tap:cmd"] { if bt_tap_key(word) == .Some(chord.key) { return word.clone() } }
+    let out: str = "${if chord.ctrl { "ctrl+" } else { "" }}${if chord.alt { "alt+" } else { "" }}${if chord.shift { "shift+" } else { "" }}${if chord.super_key { "cmd+" } else { "" }}"
+    for (name, key) in bt_key_names() { if key == chord.key { out.push(name); return out } }
+    std.text.push_scalar(mut out, chord.key.to_u32())
+    out
+}
+
+/// The presses of a binding: `>` parts them, but not the `>` that is itself a key.
+priv fn bt_sequence_parts(raw: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let from: u64 = 0u64
+    let n: u64 = raw.len()
+    for i in 0u64..n {
+        if raw.byte(i) != '>' || i == from || i + 1u64 >= n || raw.byte(i - 1u64) == '+' { continue }
+        out.push(raw[from..i].clone())
+        from = i + 1u64
+    }
+    out.push(raw[from..n].clone())
+    out
+}
+
+priv struct BtSequence { keys: Vec<BtChord>, action: BtAction }
+
+priv enum BtStep { Nothing, More, Done(BtAction) }
+
+/// What `chord` does after the presses in `pending`.
+priv fn bt_sequence_step(all: [BtSequence], pending: [BtChord], chord: BtChord) -> BtStep {
+    let more: bool = false
+    for s in all {
+        if s.keys.len() <= pending.len() || s.keys[pending.len()] != chord { continue }
+        let same: bool = true
+        for i in 0u64..pending.len() { if s.keys[i] != pending[i] { same = false } }
+        if !same { continue }
+        if s.keys.len() == pending.len() + 1u64 { return .Done(s.action) }
+        more = true
+    }
+    if more { .More } else { .Nothing }
+}
+
+/// Tern's shortcuts, as its settings guide and pages list them: the chord on a
+/// Mac, the chord elsewhere, the action. They are what a new user gets.
+priv const BT_TERN_KEYS: [(str, str, str); 65] = [
+    ("cmd+k", "ctrl+shift+p", "toggle_command_palette"), ("cmd+shift+p", "ctrl+shift+f1", "toggle_command_palette"),
+    ("cmd+shift+k", "ctrl+shift+k", "clear_screen"), ("cmd+,", "ctrl+,", "open_settings"),
+    ("cmd+n", "ctrl+shift+n", "new_window"), ("cmd+shift+i", "ctrl+shift+i", "notification_center"),
+    ("ctrl+cmd+e", "ctrl+shift+e", "show_files"), ("cmd+shift+e", "ctrl+0", "show_files"),
+    ("cmd+shift+s", "ctrl+shift+\\", "toggle_tab_orientation"), ("cmd+b", "ctrl+alt+shift+\\", "toggle_sidebar"),
+    ("ctrl+alt+up", "ctrl+alt+up", "mission_control"), ("cmd+q", "alt+f4", "quit"),
+    ("cmd+t", "ctrl+shift+t", "new_tab"), ("cmd+shift+t", "ctrl+shift+`", "new_block"),
+    ("cmd+shift+a", "ctrl+shift+a", "agent_chat"), ("cmd+shift+b", "ctrl+shift+b", "browser_block"),
+    ("opt+cmd+g", "ctrl+alt+shift+g", "show_changes"), ("opt+cmd+e", "ctrl+alt+shift+e", "canvas_block"),
+    ("cmd+d", "ctrl+shift+enter", "new_split:right"), ("cmd+shift+d", "ctrl+shift+o", "new_split:down"),
+    ("cmd+w", "ctrl+shift+w", "close_surface"), ("opt+cmd+w", "ctrl+shift+q", "close_tab"),
+    ("opt+shift+cmd+t", "ctrl+alt+shift+u", "reopen_closed"), ("cmd+shift+enter", "ctrl+shift+r", "toggle_split_zoom"),
+    ("ctrl+cmd+b", "ctrl+alt+shift+b", "type_together"), ("cmd+shift+]", "ctrl+shift+right", "next_tab"),
+    ("cmd+shift+[", "ctrl+shift+left", "previous_tab"), ("ctrl+shift+tab", "ctrl+shift+tab", "previous_used_tab"),
+    ("cmd+1", "ctrl+shift+1", "goto_tab:1"), ("cmd+2", "ctrl+shift+2", "goto_tab:2"), ("cmd+3", "ctrl+shift+3", "goto_tab:3"),
+    ("cmd+4", "ctrl+shift+4", "goto_tab:4"), ("cmd+5", "ctrl+shift+5", "goto_tab:5"), ("cmd+6", "ctrl+shift+6", "goto_tab:6"),
+    ("cmd+7", "ctrl+shift+7", "goto_tab:7"), ("cmd+8", "ctrl+shift+8", "goto_tab:8"), ("cmd+9", "ctrl+shift+9", "goto_tab:9"),
+    ("cmd+]", "ctrl+shift+]", "goto_split:next"), ("cmd+[", "ctrl+shift+[", "goto_split:previous"),
+    ("cmd+shift+n", "ctrl+shift+f9", "new_session"), ("cmd+shift+r", "ctrl+alt+shift+t", "rename_tab"),
+    ("opt+cmd+p", "ctrl+shift+/", "insert_path"), ("cmd+p", "ctrl+f12", "open_file"),
+    ("opt+cmd+l", "ctrl+alt+shift+l", "send_to_agent"),
+    ("cmd+c", "ctrl+shift+c", "copy_to_clipboard"), ("cmd+v", "ctrl+shift+v", "paste_from_clipboard"),
+    ("cmd+f", "ctrl+shift+f", "start_search"), ("cmd+up", "ctrl+shift+z", "jump_to_prompt:-1"),
+    ("cmd+down", "ctrl+shift+x", "jump_to_prompt:1"), ("cmd+pageup", "ctrl+shift+pageup", "scroll_page_up"),
+    ("cmd+pagedown", "ctrl+shift+pagedown", "scroll_page_down"), ("cmd+home", "ctrl+shift+home", "scroll_to_top"),
+    ("cmd+end", "ctrl+shift+end", "scroll_to_bottom"), ("ctrl+cmd+=", "alt+shift+=", "equalize_splits"),
+    ("ctrl+shift+down", "ctrl+shift+down", "park_pane"), ("ctrl+shift+up", "ctrl+shift+up", "unpark_pane"),
+    ("ctrl+cmd+p", "ctrl+alt+shift+p", "pip_pane"), ("cmd+shift+u", "ctrl+shift+u", "next_waiting"),
+    ("cmd+=", "ctrl+shift+=", "increase_font_size"), ("cmd+-", "ctrl+shift+-", "decrease_font_size"),
+    ("cmd+0", "ctrl+shift+backspace", "reset_font_size"),
+    ("opt+cmd+left", "ctrl+alt+shift+left", "goto_split:left"), ("opt+cmd+right", "ctrl+alt+shift+right", "goto_split:right"),
+    ("opt+cmd+up", "ctrl+alt+shift+up", "goto_split:up"), ("opt+cmd+down", "ctrl+alt+shift+down", "goto_split:down"),
+]
+
+/// The preset in force. Someone who named none and has no keys of their own gets
+/// Tern's; keys of one's own stay on the ones they were made over.
+priv fn bt_preset_of(cfg: BtConfig) -> str {
+    if cfg.key_preset.is_empty() && cfg.keys.is_empty() { "tern" } else { cfg.key_preset.clone() }
+}
+
+/// The bindings that stand for another terminal's keys; the settings file's own
+/// come after them and win.
+priv fn bt_preset_keys(name: str) -> Vec<BtKeybind> {
+    let pairs: Vec<(str, str)> = match name {
+        "tmux" => [
+            ("ctrl+b>c", "new_tab"), ("ctrl+b>n", "next_tab"), ("ctrl+b>p", "previous_tab"), ("ctrl+b>l", "previous_used_tab"),
+            ("ctrl+b>shift+5", "new_split:right"), ("ctrl+b>shift+'", "new_split:down"), ("ctrl+b>x", "close_surface"),
+            ("ctrl+b>z", "toggle_split_zoom"), ("ctrl+b>o", "goto_split:next"), ("ctrl+b>;", "goto_split:previous"),
+            ("ctrl+b>left", "goto_split:left"), ("ctrl+b>right", "goto_split:right"), ("ctrl+b>up", "goto_split:top"),
+            ("ctrl+b>down", "goto_split:bottom"), ("ctrl+b>1", "goto_tab:1"), ("ctrl+b>2", "goto_tab:2"), ("ctrl+b>3", "goto_tab:3"),
+            ("ctrl+b>4", "goto_tab:4"), ("ctrl+b>5", "goto_tab:5"), ("ctrl+b>6", "goto_tab:6"), ("ctrl+b>7", "goto_tab:7"),
+            ("ctrl+b>8", "goto_tab:8"), ("ctrl+b>9", "goto_tab:9"), ("ctrl+b>,", "rename_tab"), ("ctrl+b>shift+1", "break_pane"),
+            ("ctrl+b>[", "write_scrollback_file"), ("ctrl+b>d", "close_window"),
+        ],
+        "kitty" => [
+            ("ctrl+shift+t", "new_tab"), ("ctrl+shift+q", "close_tab"), ("ctrl+shift+right", "next_tab"),
+            ("ctrl+shift+left", "previous_tab"), ("ctrl+tab", "next_tab"), ("ctrl+shift+enter", "new_split:right"),
+            ("ctrl+shift+w", "close_surface"), ("ctrl+shift+]", "goto_split:next"), ("ctrl+shift+[", "goto_split:previous"),
+            ("ctrl+shift+n", "new_window"), ("ctrl+shift+c", "copy_to_clipboard"), ("ctrl+shift+v", "paste_from_clipboard"),
+            ("ctrl+shift+s", "paste_from_selection"), ("ctrl+shift+=", "increase_font_size"), ("ctrl+shift+-", "decrease_font_size"),
+            ("ctrl+shift+backspace", "reset_font_size"), ("ctrl+shift+pageup", "scroll_page_up"),
+            ("ctrl+shift+pagedown", "scroll_page_down"), ("ctrl+shift+home", "scroll_to_top"), ("ctrl+shift+end", "scroll_to_bottom"),
+            ("ctrl+shift+h", "write_scrollback_file"), ("ctrl+shift+z", "jump_to_prompt:-1"), ("ctrl+shift+x", "jump_to_prompt:1"),
+        ],
+        "cmux" => [
+            ("cmd+n", "new_session"), ("cmd+t", "new_tab"), ("cmd+w", "close_surface"), ("cmd+d", "new_split:right"),
+            ("cmd+shift+d", "new_split:down"), ("cmd+shift+]", "next_tab"), ("cmd+shift+[", "previous_tab"),
+            ("cmd+opt+left", "goto_split:left"), ("cmd+opt+right", "goto_split:right"), ("cmd+opt+up", "goto_split:top"),
+            ("cmd+opt+down", "goto_split:bottom"), ("cmd+shift+u", "answer_waiting"), ("cmd+shift+enter", "toggle_split_zoom"),
+        ],
+        // Ours are Ghostty's already.
+        _ => Vec.new<(str, str)>(),
+    }
+    let out: Vec<BtKeybind> = Vec.new<BtKeybind>()
+    for (chord, action) in pairs { out.push(BtKeybind { chord: chord.clone(), action: action.clone() }) }
+    out
+}
+
+/// Tern's shortcuts over ours. A key Tern uses does what it does there; ours
+/// that Tern has no use for stay. Tern's come first, so they are the ones shown.
+priv fn bt_tern_keymap(platform: ui.terminal.HostPlatform) -> BtKeymap {
+    let tern: Vec<BtKeybind> = Vec.new<BtKeybind>()
+    let chords: Vec<BtChord> = Vec.new<BtChord>()
+    for (mac, other, action) in BT_TERN_KEYS {
+        let chord: str = (if platform is ui.terminal.HostPlatform.MacOs { mac } else { other }).clone()
+        if km_parse_chord(chord, platform) is .Some(c) { chords.push(c) }
+        tern.push(BtKeybind { chord, action: action.clone() })
+    }
+    let km: BtKeymap = km_default(platform)
+    km_apply(mut km, platform, tern.view_of())
+    let shown: Vec<BtBinding> = Vec.new<BtBinding>()
+    for b in km.bindings { if chords.contains(b.chord) { shown.push(b.clone()) } }
+    for b in km.bindings { if !chords.contains(b.chord) { shown.push(b.clone()) } }
+    km.bindings = move shown
+    km
+}
+
+priv fn bt_keymap_for(platform: ui.terminal.HostPlatform, cfg: BtConfig) -> BtKeymap {
+    let preset: str = bt_preset_of(cfg)
+    let km: BtKeymap = if preset == "tern" { bt_tern_keymap(platform) } else { km_default(platform) }
+    let all: Vec<BtKeybind> = bt_preset_keys(preset)
+    for k in cfg.keys { all.push(k.clone()) }
+    km_apply(mut km, platform, all.view_of())
+    km
+}
+
+/// Takes a key that belongs to a sequence or to a recording. A `true` means that
+/// no one else is to see it, nor the text that follows it.
+priv fn bt_take_key(mut app: BtApp, win_id: u64, ev: ui.engine.HostEvent, mux: view BtMux, now_ns: u64) -> bool needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    if ev.kind == ui.engine.EV_TEXT || ev.kind == ui.engine.EV_COMMIT { return app.extra.swallow }
+    let chord: BtChord = BtChord { key: 0i32, ctrl: false, alt: false, shift: false, super_key: false }
+    if ev.kind == ui.engine.EV_MODS {
+        let tap: str = bt_tapped(mut app.extra.tap, ui.terminal.mods_from_host_for(ev.mods, app.platform))
+        chord.key = bt_tap_key(tap) ?? return false
+        // A tap nothing is bound to is not a press that ends a sequence.
+        if app.extra.recording.is_empty() && app.extra.pending.is_empty() && bt_sequence_step(app.keymap.sequences.view_of(), app.extra.pending.view_of(), chord) is .Nothing { return false }
+    } else {
+        if ev.kind != ui.engine.EV_KEY { return false }
+        if !app.extra.tap.is_empty() { app.extra.tap = "spoiled" }
+        app.extra.swallow = false
+        chord = bt_chord_of(ev, app.platform) ?? return false
+    }
+    let bare: bool = !chord.ctrl && !chord.alt && !chord.shift && !chord.super_key
+    if !app.extra.recording.is_empty() {
+        app.extra.swallow = true
+        if bare && chord.key == ui.engine.HOST_KEY_ESCAPE {
+            app.extra.recording = ""
+            app.extra.recorded.clear()
+            bt_set_toast(mut app, win_id, "Nothing recorded", now_ns)
+        } else if bare && chord.key == ui.engine.HOST_KEY_ENTER && !app.extra.recorded.is_empty() {
+            let keys: str = std.text.join(app.extra.recorded, ">")
+            let action: str = app.extra.recording.clone()
+            app.extra.recording = ""
+            app.extra.recorded.clear()
+            let went: Result<(), str> = bt_bind(mut app, win_id, keys, action, mux, now_ns)
+            bt_set_toast(mut app, win_id, match went { .Ok(_) => "$keys does $action", .Err(why) => why.clone() }, now_ns)
+        } else {
+            app.extra.recorded.push(bt_chord_word(chord))
+            bt_set_toast(mut app, win_id, "${std.text.join(app.extra.recorded, ">")}   Enter saves, Esc drops", now_ns)
+        }
+        return true
+    }
+    // A plugin's own keys come before ours; a bare or shifted key is for typing.
+    if (chord.ctrl || chord.alt || chord.super_key) && app.extra.pending.is_empty() {
+        if bt_plugin_for_keys(chord, app.platform) is .Some(which) {
+            app.extra.swallow = true
+            let ran: Result<str, str> = bt_plugin_run(mut app, win_id, which, [], mux, now_ns)
+            if ran is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns) }
+            return true
+        }
+    }
+    match bt_sequence_step(app.keymap.sequences.view_of(), app.extra.pending.view_of(), chord) {
+        .More => {
+            app.extra.pending.push(chord)
+            app.extra.swallow = true
+            bt_set_toast(mut app, win_id, "${bt_chord_word(chord)} …", now_ns)
+            true
+        },
+        .Done(action) => {
+            app.extra.pending.clear()
+            app.extra.swallow = true
+            bt_exec_action(mut app, win_id, action, mux, now_ns)
+            true
+        },
+        .Nothing => {
+            if app.extra.pending.is_empty() { return false }
+            // A press that leads nowhere ends the sequence and is dropped with it.
+            app.extra.pending.clear()
+            app.extra.swallow = true
+            true
+        },
+    }
+}
+
+/// Writes one setting to the file and takes it up.
+priv fn bt_set(mut app: BtApp, win_id: u64, key: str, value: str, as_string: bool, mux: view BtMux, now_ns: u64) -> Result<(), str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    if app.cfg_store.path.is_empty() { return .Err("there is no settings file") }
+    if std.path.parent_view(app.cfg_store.path) is .Some(dir) { let _ = try std.sys.Fs.make_dir_all(dir.clone()) }
+    // Without a file, the first save writes the settings in use and takes no edit.
+    if !(std.sys.Fs.exists(app.cfg_store.path) ?? false) { cio_save_field(mut app.cfg_store, app.cfg, key, value, as_string)? }
+    cio_save_field(mut app.cfg_store, app.cfg, key, value, as_string)?
+    app.cfg_store.stamp = cio_empty_stamp()
+    bt_reload_config(mut app, win_id, mux, now_ns, false)
+    .Ok(())
+}
+
+/// Binds `keys` to `action`; `unbind` frees them.
+priv fn bt_bind(mut app: BtApp, win_id: u64, keys: str, action: str, mux: view BtMux, now_ns: u64) -> Result<(), str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    for part in bt_sequence_parts(keys) { if km_parse_chord(part, app.platform) is .None { return .Err("$part is not a key") } }
+    let texts: Vec<str> = Vec.new<str>()
+    if action != "unbind" && km_parse_action(action, mut texts) is .None { return .Err("$action is not an action") }
+    if keys.contains("\"") || keys.contains("\\") { return .Err("that key cannot be written to the file") }
+    // A first key of one's own must not take Tern's keys away.
+    if app.cfg.key_preset.is_empty() && app.cfg.keys.is_empty() { bt_set(mut app, win_id, "key_preset", "tern", true, mux, now_ns)? }
+    bt_set(mut app, win_id, "keys.\"$keys\"", action, true, mux, now_ns)
+}
+
+/// Said once to someone whose keys an update changed under their fingers.
+priv fn bt_keys_note(mac: bool) -> str {
+    if !mac { return "Shortcuts are now Tern's.\nkey_preset = \"ghostty\" keeps the old ones.\nClick to close." }
+    "Shortcuts are now Tern's. These keys changed:\n⌘K  command list (clear is ⇧⌘K)\n⌘⇧E  show files (even out is ⌃⌘=)\n⌘⇧A  new agent chat (what waits is ⇧⌘U)\n⌘⇧T  new block\n⌘⇧B  browser pane\n⌃⇧Tab  the tab used last\nkey_preset = \"ghostty\" keeps the old ones.\nClick to close."
+}
+
+priv fn bt_keys_told(dir: str) -> str { std.path.join(dir, "keys-told") }
+
+/// Whether the note is owed: the terminal was used here before Tern's keys came,
+/// and nothing was said about them yet. Otherwise it never will be.
+priv fn bt_owes_keys_note(dir: str, cfg: BtConfig, settings: str) -> bool needs { std.sys.Fs, std.Log } {
+    if dir.is_empty() || (std.sys.Fs.exists(bt_keys_told(dir)) ?? false) { return false }
+    let used: bool = (std.sys.Fs.exists(std.path.join(dir, "layout.json")) ?? false) || (std.sys.Fs.exists(settings) ?? false)
+    if used && cfg.key_preset.is_empty() && cfg.keys.is_empty() { return true }
+    if bt_make_state_dir(dir) { bt_write_file(bt_keys_told(dir), "") }
+    false
+}

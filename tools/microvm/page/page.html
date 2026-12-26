@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>microvm</title>
+    <link rel="stylesheet" href="/page.css" />
+  </head>
+  <body>
+    <header>
+      <h1>microvm</h1>
+      <nav id="nav" hidden>
+        <a href="#/" class="operator">Overview</a>
+        <a href="#/sandboxes">Sandboxes</a>
+        <a href="#/nodes" class="operator">Nodes</a>
+        <a href="#/teams" class="operator">Teams</a>
+        <button id="sign-out" type="button">Sign out</button>
+      </nav>
+    </header>
+    <form id="key-form">
+      <label>Key <input id="key" type="password" autocomplete="off" /></label>
+      <button>Sign in</button>
+      <p>
+        The operator's key shows everything: <code>microvm key --admin</code> prints it. A team's
+        key (<code>microvm key</code>) shows that team's sandboxes. The key stays in this tab.
+      </p>
+    </form>
+    <p id="trouble" role="alert"></p>
+    <p id="missing" role="status" hidden></p>
+    <main id="view"></main>
+    <script src="/page.js"></script>
+  </body>
+</html>

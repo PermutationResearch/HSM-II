@@ -1,0 +1,328 @@
+/// A hand-made order of a folder, outlines and updates of records and cells,
+/// plots, a pull request's diff, a review of several notes, staging by
+/// description and Git's own settings.
+namespace look
+
+priv const MOST_ASKED: u64 = 20000u64
+
+priv fn order_file() -> str needs { Disk } { std.path.join(std.sys.Env.var("HOME") ?? ".", ".look-order") }
+
+/// The names of `dir` in the order the person gave them.
+priv fn order_of(dir: str) -> Vec<str> needs { Disk } {
+    let text = try read_string(order_file())
+    let .Ok(all) = text else { return [] }
+    for line in std.text.lines(all) {
+        let parts: Vec<str> = []
+        for p in std.text.split(line, "\t") { parts.push(p.clone()) }
+        if parts.len() > 0u64 && parts[0u64] == dir {
+            let _ = parts.try_remove(0u64)
+            return parts
+        }
+    }
+    []
+}
+
+priv fn row_name(r: Row) -> str {
+    match r.place { .File(p) | .Folder(p) => (std.path.file_name(p) ?? "").clone(), _ => "" }
+}
+
+/// The rows as ordered by hand; what was never placed follows.
+pub fn by_hand(dir: str, rows: [Row]) -> Vec<Row> needs { Disk } {
+    let out: Vec<Row> = []
+    let order = order_of(dir)
+    for name in order { for r in rows { if row_name(r) == name { out.push(r.clone()) } } }
+    for r in rows {
+        let placed = false
+        for name in order { if row_name(r) == name { placed = true } }
+        if !placed { out.push(r.clone()) }
+    }
+    out
+}
+
+/// Moves the chosen name one place up or down and writes the order down.
+priv fn shift(mut s: State, here: Here, dir: str, down: bool) needs { Disk } {
+    let last = s.pages.len() - 1
+    let at = s.pages[last].at
+    let names: Vec<str> = []
+    for r in s.pages[last].rows { names.push(row_name(r)) }
+    if at >= names.len() || (down && at + 1u64 >= names.len()) || (!down && at == 0u64) { return }
+    let to: u64 = if down { at + 1u64 } else { at - 1u64 }
+    let order: Vec<str> = [dir.clone()]
+    for i in 0u64..names.len() { order.push(names[if i == at { to } else if i == to { at } else { i }].clone()) }
+    let kept = ""
+    let old = try read_string(order_file())
+    if old is .Ok(all) {
+        for line in std.text.lines(all) { if !line.starts_with("$dir\t") { kept.push("$line\n") } }
+    }
+    kept.push("${std.text.join(order, "\t")}\n")
+    let wrote = try std.sys.Fs.write(order_file(), std.bytes.of_str(kept))
+    if wrote is .Err(_) { s.said = "The order could not be kept"; return }
+    reread(mut s, here)
+    s.pages[last].at = to
+}
+
+/// Every key path of a file of records, with how many records have it.
+priv fn outline(path: str) -> Vec<Row> needs { Disk } fails { Failed } {
+    let said = said_by("/", "jq", ["-r", "[paths | map(if type == \"number\" then \"[]\" else . end) | join(\".\")] | unique[]", path.clone()], 0)?
+    let names: Vec<str> = []
+    let counts: Vec<u64> = []
+    for l in std.text.lines(said) {
+        let found = false
+        for i in 0u64..names.len() { if names[i] == l { counts[i] += 1u64; found = true; break } }
+        if !found { names.push(l.clone()); counts.push(1u64) }
+    }
+    let out: Vec<Row> = []
+    for i in 0u64..names.len() { out.push(Row { text: plain(".${names[i]}  in ${counts[i]}") }) }
+    out
+}
+
+/// The file with line `line` replaced by what `jq` makes of it.
+priv fn updated_record(path: str, line: u64, change: str) -> Vec<u8> needs { Disk } fails { Failed } {
+    let lines = std.text.lines(read_string(path)?)
+    if line == 0u64 || line > lines.len() { fail Failed { why: "that line is gone" } }
+    let made = said_by("/", "jq", ["-nc", "--argjson", "r", lines[line - 1u64].clone(), "$$r | $change"], 0)?
+    let out = ""
+    for i in 0u64..lines.len() { out.push("${if i + 1u64 == line { std.text.trim_end(made).clone() } else { lines[i].clone() }}\n") }
+    std.bytes.of_str(out)
+}
+
+priv fn quoted_name(name: str) -> str { "\"${std.text.replace(name, "\"", "\"\"")}\"" }
+
+/// Sets one cell of the row with this rowid; the database as it was before is
+/// what `u` writes back.
+priv fn updated_cell(db: str, table: str, asked: str) -> Step needs { Disk } fails { Failed } {
+    let gap = std.text.find(asked, " ") ?? asked.len()
+    let rowid: str = asked[0u64..gap].clone()
+    let rest: str = asked[std.num.min(gap + 1u64, asked.len())..asked.len()].clone()
+    let eq = std.text.find(rest, "=") ?? rest.len()
+    if rowid.is_empty() || eq == rest.len() { fail Failed { why: "Write ROWID column=value" } }
+    let digits: Option<u64> = try std.num.parse_u64(rowid)
+    if digits is .None { fail Failed { why: "The rowid is the first number of a row" } }
+    let column: str = rest[0u64..eq].clone()
+    let value: str = rest[eq + 1u64..rest.len()].clone()
+    let before = read_bytes(db)?
+    let _ = said_by("/", "sqlite3", [db.clone(), "update ${quoted_name(table)} set ${quoted_name(column)} = '${value.replace("'", "''")}' where rowid = $rowid"], 0)?
+    .Write { path: db.clone(), bytes: before }
+}
+
+/// Bars for the last column of the rows on screen, which `sqlite3 -column` wrote.
+priv fn plot(rows: [Row]) -> Vec<Row> {
+    let labels: Vec<str> = []
+    let values: Vec<f64> = []
+    let most: f64 = 0.0
+    for r in rows {
+        let words: Vec<str> = []
+        for w in std.text.split(r.text, " ") { if !w.is_empty() { words.push(w.clone()) } }
+        if words.is_empty() { continue }
+        let value = try std.num.parse_f64(words[words.len() - 1u64])
+        let .Ok(v) = value else { continue }
+        let _ = words.try_remove(words.len() - 1u64)
+        labels.push(std.text.join(words, " "))
+        values.push(v)
+        if v > most { most = v }
+    }
+    let out: Vec<Row> = []
+    for i in 0u64..values.len() {
+        let long: u64 = if most > 0.0 && values[i] > 0.0 { (values[i] * 40.0 / most).to_u64() } else { 0u64 }
+        let bar = ""
+        for _ in 0u64..long { bar.push("█") }
+        out.push(Row { text: plain("${labels[i]}  $bar ${values[i]}"), tone: .Blue })
+    }
+    if out.is_empty() { out.push(Row { text: "The last column holds no numbers", tone: .Quiet }) }
+    out
+}
+
+/// A pull request's changes.
+pub fn pr_diff(root: str, id: str) -> Vec<Row> needs { Disk } fails { Failed } {
+    let out: Vec<Row> = []
+    for l in std.text.lines(said_by(root, "gh", ["pr", "diff", id.clone()], 0)?) {
+        out.push(Row { text: plain(l), tone: if l.starts_with("+") { .Good } else if l.starts_with("-") { .Bad } else if l.starts_with("@@") || l.starts_with("diff ") { .Strong } else { .Plain } })
+    }
+    out
+}
+
+/// Asks the agent which changed files fit `words`, and stages those.
+priv fn staged_by(root: str, words: str) -> Step needs { Disk } fails { Failed } {
+    let status = git(root, ["status", "--porcelain", "--no-renames"])?
+    let paths: Vec<str> = []
+    for l in std.text.lines(status) { if l.len() > 3u64 && !l.starts_with("M ") && !l.starts_with("A ") { paths.push(l[3u64..l.len()].clone()) } }
+    if paths.is_empty() { fail Failed { why: "Nothing is left to stage" } }
+    let diff = git(root, ["diff", "--no-ext-diff", "--no-textconv"])?
+    let shown: str = if diff.len() > MOST_ASKED { diff[0u64..std.text.floor_char_boundary(diff, MOST_ASKED)].clone() } else { diff }
+    let agent = std.sys.Env.var("CODE_AGENT_BIN") ?? "code-agent"
+    let answer = said_by(root, agent, ["ask", "Reply with only the paths, one a line, of the changed files that fit this description: $words\nChanged files:\n${std.text.join(paths, "\n")}\nChanges:\n$shown"], 0)?
+    let steps: Vec<Step> = []
+    for l in std.text.lines(answer) {
+        let name = l.trim()
+        for p in paths { if p == name { steps.push(.Stage(p.clone())) } }
+    }
+    if steps.is_empty() { fail Failed { why: "The agent named no changed file" } }
+    .Many(steps)
+}
+
+priv const SETTINGS: [str; 6] = ["commit.gpgsign", "gpg.format", "user.signingkey", "core.sshCommand", "diff.tool", "tag.gpgsign"]
+
+pub fn git_settings(root: str) -> Vec<Row> needs { Disk } {
+    let out: Vec<Row> = []
+    for key in SETTINGS {
+        let got = try git(root, ["config", "--get", key.clone()])
+        let value: str = match got { .Ok(v) => std.text.trim_end(v).clone(), .Err(_) => "" }
+        out.push(Row { text: plain("$key = $value"), place: .Setting(key.clone()) })
+    }
+    out
+}
+
+/// The keys of these pages; true when `c` was one of them.
+pub fn more_keys(mut s: State, mut here: Here, c: str) -> bool needs { All } {
+    let last = s.pages.len() - 1
+    let place = s.pages[last].place.clone()
+    let chosen: Place = match s.chosen() { .Some(r) => r.place.clone(), .None => .Nowhere }
+    match c {
+        "J" | "K" if place is .Folder(_) && here.sort == 3 => { let .Folder(dir) = place else { return true }; shift(mut s, here, dir, c == "J") },
+        "t" if place is .Records(_) => {
+            let .Records(path) = place else { return true }
+            let got = try outline(path)
+            match got { .Ok(rows) => shown_as(mut s, "Keys of $path", rows.clone()), .Err(e) => s.said = e.why.clone() }
+        },
+        "w" if place is .Records(_) || place is .Picked { .. } => match chosen {
+            .At { path, line } => ask(mut s, "jq change, like .name = \"x\"", "record", "$line $path"),
+            .Field { path, line, at } => ask(mut s, "New value", "field", "$line\t$at\t$path"),
+            _ => {},
+        },
+        "w" if place is .Table { .. } => { let .Table { db, name } = place else { return true }; ask(mut s, "ROWID column=value", "cell", "$db\t$name") },
+        "p" if place is .Table { .. } || (place is .Nowhere && s.pages[last].text) => shown_as(mut s, "Plot", plot(s.pages[last].rows.view_of())),
+        "d" if place is .Item { kind: "pr", .. } => {
+            let .Item { id, .. } = place else { return true }
+            let got = try pr_diff(here.root, id)
+            match got {
+                .Ok(rows) => {
+                    let page = Page { place: .PrDiff(id.clone()), title: "Pull request $id", rows: rows.clone() }
+                    with_notes(here.root, mut page)
+                    s.pages.push(move page)
+                },
+                .Err(e) => s.said = e.why.clone(),
+            }
+        },
+        "C" if place is .File(_) || place is .Range { .. } || place is .Diff { .. } || place is .PrDiff(_) || place is .Commit(_) => ask(mut s, "Comment for the review", "comment-kept", ""),
+        "C" if place is .Changes || place is .Review(_) => match chosen {
+            .Diff { path, .. } | .Range { path, .. } => ask(mut s, "Comment on the whole of $path", "comment-kept", path),
+            _ => {},
+        },
+        "O" => s.pages.push(Page { place: .Notes, title: "Review comments", rows: noted(here.root) }),
+        "w" if place is .Notes => if chosen is .Note { at, .. } { ask(mut s, "Comment", "comment-edit", "$at") },
+        "d" if place is .Notes => if chosen is .Note { at, .. } { confirm(mut s, "Delete this comment", "comment-drop", "$at") },
+        "A" => if !has_notes(here.root) { s.said = "No comments to send" } else {
+            let got = try hand_over(review_message(here.root))
+            match got { .Ok(said) => { drop_notes(here.root); reread(mut s, here); s.said = said.clone() }, .Err(e) => s.said = e.why.clone() }
+        },
+        "S" if place is .Changes => ask(mut s, "Stage which changes", "stage-described", ""),
+        "G" if place is .Changes => s.pages.push(Page { place: .Settings, title: "Git settings of ${here.root}", rows: git_settings(here.root) }),
+        _ => return false,
+    }
+    true
+}
+
+/// The answers to this file's questions; true when `then` was one.
+pub fn more_answered(mut s: State, here: Here, then: str, about: str, words: str) -> bool needs { All } {
+    match then {
+        "record" => {
+            let gap = std.text.find(about, " ") ?? about.len()
+            let line: Option<u64> = try std.num.parse_u64(about[0u64..gap].clone())
+            let path: str = about[std.num.min(gap + 1u64, about.len())..about.len()].clone()
+            if line is .Some(n) {
+                let got = try updated_record(path, n, words)
+                match got { .Ok(bytes) => { change(mut s, here, .Write { path: path.clone(), bytes: bytes.clone() }); reread(mut s, here) }, .Err(e) => s.said = e.why.clone() }
+            }
+        },
+        "field" => {
+            let part = std.text.splitn(about, "\t", 3)
+            let line: Option<u64> = try std.num.parse_u64(part[0u64].clone())
+            if line is .Some(n) && part.len() == 3u64 {
+                let got = try updated_record(part[2u64], n, set_field(part[1u64], words))
+                match got { .Ok(bytes) => { change(mut s, here, .Write { path: part[2u64].clone(), bytes: bytes.clone() }); reread(mut s, here) }, .Err(e) => s.said = e.why.clone() }
+            }
+        },
+        "cell" => {
+            let tab = std.text.find(about, "\t") ?? about.len()
+            let db: str = about[0u64..tab].clone()
+            let name: str = about[std.num.min(tab + 1u64, about.len())..about.len()].clone()
+            let got = try updated_cell(db, name, words)
+            match got {
+                .Ok(back) => { s.done.push(back.clone()); s.undone = []; reread(mut s, here); s.said = "Changed" },
+                .Err(e) => s.said = e.why.clone(),
+            }
+        },
+        "comment-kept" => if !words.trim().is_empty() { keep_note(mut s, here.root, about, words) },
+        "comment-edit" | "comment-drop" => {
+            let at: Option<u64> = try std.num.parse_u64(about.clone())
+            let kept = if then == "comment-drop" { "" } else { words.trim().clone() }
+            if at is .Some(i) && (then == "comment-drop" || !kept.is_empty()) && change_note(here.root, i, kept) { reread(mut s, here) }
+        },
+        "stage-described" => {
+            let got = try staged_by(here.root, words)
+            match got { .Ok(step) => change(mut s, here, step.clone()), .Err(e) => s.said = e.why.clone() }
+        },
+        "pref" => {
+            let got = try set_pref(about, words)
+            match got { .Ok(said) => { reread(mut s, here); s.said = said.clone() }, .Err(e) => s.said = e.why.clone() }
+        },
+        "setting" => {
+            let args: Vec<str> = if words.is_empty() { ["config", "--unset", about.clone()] } else { ["config", about.clone(), words.clone()] }
+            let got = try git(here.root, args.view_of())
+            match got { .Ok(_) => reread(mut s, here), .Err(e) => s.said = e.why.clone() }
+        },
+        _ => return false,
+    }
+    true
+}
+
+/// A table's rows, each after its rowid where it has one.
+pub fn with_rowids(db: str, name: str) -> Vec<Row> needs { Disk } fails { Failed } {
+    let numbered = try answer(db, "select rowid, * from ${quoted_name(name)} limit 500")
+    match numbered {
+        .Ok(rows) => rows.clone(),
+        // Views and tables made WITHOUT ROWID have none.
+        .Err(_) => answer(db, "select * from ${quoted_name(name)} limit 500")?,
+    }
+}
+
+pub fn current_branch(root: str) -> str needs { Disk } {
+    let got = try git(root, ["branch", "--show-current"])
+    match got { .Ok(t) => std.text.trim_end(t).clone(), .Err(_) => "" }
+}
+
+pub fn head_of(root: str) -> str needs { Disk } {
+    let got = try git(root, ["rev-parse", "-q", "--verify", "HEAD"])
+    match got { .Ok(t) => std.text.trim_end(t).clone(), .Err(_) => "" }
+}
+
+pub fn remember_switch(mut s: State, was: str, now: str) {
+    if was.is_empty() || now.is_empty() || was == now { return }
+    s.done.push(.Run { go: ["switch", was.clone()], back: ["switch", now.clone()] })
+    s.undone = []
+}
+
+/// Taking a commit back keeps what it held staged.
+pub fn remember_commit(mut s: State, was: str, now: str) {
+    if was.is_empty() || now.is_empty() || was == now { return }
+    s.done.push(.Run { go: ["reset", "--soft", was.clone()], back: ["reset", "--soft", now.clone()] })
+    s.undone = []
+}
+
+/// The kinds of block a person can open: the words `bterm ctl` takes for each.
+pub fn choices() -> Vec<Row> {
+    [Row { text: "Shell", place: .Choice("do new_block") },
+     Row { text: "Files", place: .Choice("look .") },
+     Row { text: "Changes", place: .Choice("look changes") },
+     Row { text: "Find a file", place: .Choice("look find") },
+     Row { text: "Processes", place: .Choice("look processes") },
+     Row { text: "Agent chat", place: .Choice("do agent_chat") },
+     Row { text: "Agent jobs", place: .Choice("do agent_jobs") }]
+}
+
+pub fn choose(words: str) -> str needs { Disk } fails { Failed } {
+    let bterm = std.sys.Env.var("HSM_BTERM") ?? fail Failed { why: "This works inside Blood Terminal" }
+    let args: Vec<str> = ["ctl"]
+    for w in std.text.split(words, " ") { args.push(w.clone()) }
+    said_by("/", bterm, args.view_of(), 0)?
+}

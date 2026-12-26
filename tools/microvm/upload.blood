@@ -1,0 +1,177 @@
+/// Files that are sent to a sandbox: as the whole body, or as the parts of a
+/// form, each written as it comes.
+namespace microvm
+
+/// One file being written in the guest.
+priv struct Putting { c: Running, path: str }
+
+priv fn put_start(id: str, user: str, path: str, metadata: Vec<str>, me: str) -> Putting needs { Stay } fails { Refused, std.sys.IoError } {
+    let words: Vec<str> = ["\x01file-put", path.clone()]
+    for m in metadata { words.push(m.clone()) }
+    Putting { c: command_in(id, Order { words, user: user.clone() }, me)?, path: path.clone() }
+}
+
+/// What `X-Metadata-KEY` headers say of the files, each as KEY=VALUE.
+priv fn metadata_of(r: Request) -> Vec<str> fails { Wrong } {
+    let out: Vec<str> = []
+    let total: u64 = 0
+    for i in 0..r.names.len() {
+        if !r.names[i].starts_with("x-metadata-") { continue }
+        let key = r.names[i][11..r.names[i].len()].clone()
+        let value = r.values[i].clone()
+        if key.is_empty() { fail wrong("metadata key must not be empty") }
+        for b in std.bytes.of_str(key) { if b < 32u8 || b > 126u8 { fail wrong("metadata '$key' must be printable ASCII") } }
+        for b in std.bytes.of_str(value) { if b < 32u8 || b > 126u8 { fail wrong("metadata '$key' must be printable ASCII") } }
+        if key.len() > 246u64 { fail wrong("metadata key '$key' exceeds 246 bytes") }
+        total += key.len() + value.len()
+        if total > 4096u64 { fail wrong("metadata exceeds 4096 bytes in total") }
+        out.push("$key=$value")
+    }
+    out.sort()
+    out
+}
+
+priv fn put_more(mut p: Putting, bytes: [u8]) needs { Stay } fails { Refused } {
+    let at: u64 = 0
+    while at < bytes.len() && !p.c.over {
+        let n = std.num.min(bytes.len() - at, 65_536u64)
+        ahead_of(mut p.c, AHEAD - 65_536)?
+        let _ = give_input(mut p.c, bytes[at..at + n])
+        at += n
+    }
+}
+
+priv fn put_end(mut p: Putting) -> FileEntry needs { Stay } fails { Wrong, Refused } {
+    let _ = send(p.c.line, IN, [])
+    let out: Vec<u8> = []
+    let err: Vec<u8> = []
+    while true {
+        while next_piece(mut p.c)? is .Some(f) { if f.kind == ERR { err.push_bytes(f.body.view_of()) } else { out.push_bytes(f.body.view_of()) } }
+        if p.c.over { break }
+        if wait([p.c.line], [TO_READ], 1000i32)[0] != 0u8 && !hear(p.c.line, mut p.c.box) && p.c.box.at >= p.c.box.held.len() { break }
+    }
+    leave(p.c.line)
+    if p.c.code != 0u8 { fail guest_fault(p.c.code, std.text.from_utf8_lossy(err.view_of())) }
+    let all = entries_of(std.text.from_utf8_lossy(out.view_of()))
+    if all.is_empty() { fail Wrong { status: 500u16, why: "the sandbox said nothing about the file" } }
+    all[0].clone()
+}
+
+/// The value of `name="..."` in a part's head.
+priv fn quoted_value(head: str, name: str) -> str {
+    let p = std.text.split_once(head, " $name=\"") ?? return ""
+    (std.text.split_once(p.after, "\"") ?? std.text.Pair { before: "", after: "" }).before.clone()
+}
+
+/// Takes the next piece of the body into `held`. Refuses at the body's end.
+/// An upload may come packed.
+priv struct Unpacking { on: bool, gzip: std.compress.gzip.Decoder }
+
+priv fn draw(mut c: Conn, mut u: Unpacking, mut held: std.bytes.Bytes, mut taken: u64) needs { std.sys.Net, std.sys.Clock, Machine } fails { Wrong } {
+    if c.body_over { fail wrong("the form is cut short") }
+    let (piece, whole) = body_piece(mut c)
+    if !whole { fail wrong("the upload broke off") }
+    if !u.on {
+        taken += piece.len()
+        if taken > MOST_UPLOAD { fail Wrong { status: 413u16, why: "the upload is too large" } }
+        held.push_bytes(piece.view_of())
+        return
+    }
+    let at: u64 = 0
+    while true {
+        let out: Vec<u8> = []
+        let did = try u.gzip.push_bounded(piece.view_of()[at..piece.len()], 1_048_576u64, mut out)
+        let (used, made) = match did { .Ok((a, b)) => (a, b), .Err(_) => fail wrong("the upload is not gzip as it says") }
+        at += used
+        taken += out.len()
+        if taken > MOST_UPLOAD { fail Wrong { status: 413u16, why: "the upload is too large" } }
+        held.push_bytes(out.view_of())
+        if (used == 0u64 && made == 0u64) || (at >= piece.len() && made == 0u64) { break }
+    }
+    if c.body_over {
+        let rest: Vec<u8> = []
+        let ended = try u.gzip.finish(mut rest)
+        if ended is .Err(_) { fail wrong("the gzip upload is cut short") }
+        taken += rest.len()
+        if taken > MOST_UPLOAD { fail Wrong { status: 413u16, why: "the upload is too large" } }
+        held.push_bytes(rest.view_of())
+    }
+}
+
+priv fn upload(mut c: Conn, r: Request, id: str, user: str, me: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let kind = r.header("content-type")
+    let essence = std.text.lower(std.text.trim((std.text.split(kind, ";"))[0]))
+    let packing = std.text.lower(std.text.trim(r.header("content-encoding")))
+    if !packing.is_empty() && packing != "identity" && packing != "gzip" { fail wrong("unsupported Content-Encoding: $packing") }
+    let metadata = metadata_of(r)?
+    let asked = r.param("path")
+    let written_to: Vec<str> = []
+    let all: Vec<Written> = []
+    let held = std.bytes.Bytes.new()
+    let taken: u64 = 0
+    let u = Unpacking { on: packing == "gzip", gzip: std.compress.gzip.Decoder.new() }
+    if essence == "application/octet-stream" {
+        if asked.is_empty() { fail wrong("path query parameter is required for raw body upload") }
+        let p = put_start(id, user, asked, metadata, me)?
+        while !c.body_over {
+            draw(mut c, mut u, mut held, mut taken)?
+            put_more(mut p, held.view_of())?
+            held.consume(held.len())
+        }
+        all.push(written(put_end(mut p)?))
+        return json_reply(200u16, all)
+    }
+    if !essence.starts_with("multipart/") { fail wrong("unsupported content type: $kind") }
+    let mark = (std.text.split_once(kind, "boundary=") ?? fail wrong("the form has no boundary")).after.clone()
+    let edge = std.text.trim_matches((std.text.split(mark, ";"))[0], "\"")
+    let boundary = "\r\n--$edge"
+    let needle = std.bytes.of_str(boundary)
+    // As if a line end stood before the first boundary, like before the others.
+    held.push_bytes(std.bytes.of_str("\r\n"))
+    while true {
+        // Up to the boundary there is nothing for us.
+        while std.bytes.find(held.view_of(), 0u64, held.len(), needle) == held.len() {
+            if held.len() > MOST_JSON { fail wrong("the form is not as its boundary says") }
+            draw(mut c, mut u, mut held, mut taken)?
+        }
+        held.consume(std.bytes.find(held.view_of(), 0u64, held.len(), needle) + needle.len())
+        while held.len() < 2u64 { draw(mut c, mut u, mut held, mut taken)? }
+        if held.view_of()[0] == 45u8 && held.view_of()[1] == 45u8 { break }
+        let blank = std.bytes.of_str("\r\n\r\n")
+        while std.bytes.find(held.view_of(), 0u64, held.len(), blank) == held.len() {
+            if held.len() > 16_384u64 { fail wrong("a part of the form has too long a head") }
+            draw(mut c, mut u, mut held, mut taken)?
+        }
+        let end = std.bytes.find(held.view_of(), 0u64, held.len(), blank)
+        let head = std.text.from_utf8_lossy(held.view_of()[0u64..end])
+        held.consume(end + 4u64)
+        if quoted_value(head, "name") != "file" { continue }
+        let filename = quoted_value(head, "filename")
+        if filename.is_empty() && asked.is_empty() { fail wrong("file part has no filename and no path query parameter") }
+        // With a path in the address there is one file and that is where it goes.
+        let to = if asked.is_empty() { filename } else { asked.clone() }
+        if written_to.contains(to) { fail wrong("you cannot upload multiple files to the same path '$to' in one upload request, only the last specified one will be uploaded") }
+        written_to.push(to.clone())
+        let p = put_start(id, user, to, metadata.clone(), me)?
+        while true {
+            let at = std.bytes.find(held.view_of(), 0u64, held.len(), needle)
+            if at < held.len() {
+                put_more(mut p, held.view_of()[0u64..at])?
+                held.consume(at)
+                break
+            }
+            // The end of what is held may be the start of the boundary.
+            if held.len() > needle.len() {
+                let sure = held.len() - needle.len()
+                put_more(mut p, held.view_of()[0u64..sure])?
+                held.consume(sure)
+            }
+            draw(mut c, mut u, mut held, mut taken)?
+        }
+        all.push(written(put_end(mut p)?))
+    }
+    // Whatever follows the last boundary is taken in, so the line can be used again.
+    while !c.body_over { held.consume(held.len()); draw(mut c, mut u, mut held, mut taken)? }
+    if all.is_empty() { fail wrong("the form holds no file") }
+    json_reply(200u16, all)
+}

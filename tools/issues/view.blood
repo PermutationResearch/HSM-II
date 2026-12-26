@@ -1,0 +1,115 @@
+/// What the page and `issues setup` show: checks, the steps of a run, the log
+/// search, and what a repository holds.
+namespace issues
+
+@derive(std.Json)
+pub struct Check { pub ok: bool, pub what: str, pub trouble: str = "", pub help: str = "" }
+
+priv fn Check.of(what: str, trouble: str, help: str = "") -> Check { Check { ok: trouble.is_empty(), what: what.clone(), trouble: trouble.clone(), help: if trouble.is_empty() { "" } else { help.clone() } } }
+
+/// Whether everything is there to work. `ask` looks at GitHub too.
+pub fn checks(s: Settings, ask: bool) -> Vec<Check> needs { Own } fails { Refused } {
+    let out: Vec<Check> = []
+    let trials: Vec<Vec<str>> = [["git", "--version"], [agent(), "--version"], [checkout(), "version"]]
+    if ask { trials.push(["gh", "auth", "status"]) }
+    for t in trials {
+        let went = try ran(t)
+        let trouble = match went { .Ok(x) => if x.code == 0 { "" } else { clip(plain(std.text.trim("${x.note}\n${x.text}")), 300) }, .Err(Refused { why }) => why.clone() }
+        out.push(Check.of(std.text.join(t, " "), trouble))
+    }
+    if !proxy_url()?.is_empty() { out.push(Check.of("the proxy's key", if (std.sys.Env.var("ISSUES_PROXY_KEY") ?? "").len() < 16 { "ISSUES_PROXY_KEY is not set" } else { "" }, "give both sides the same long random value")) }
+    let odd = strange(written()?)
+    out.push(Check.of(settings_file(), if odd.is_empty() { "" } else { "these names mean nothing: ${std.text.join(odd, ", ")}" }))
+    out.push(Check.of("parallel", if s.parallel == 0 { "it is 0, so nothing starts" } else { "" }, "raise `parallel` in the settings"))
+    for r in s.repos {
+        let trouble = ""
+        let went = try told(["git", "remote", "get-url", "origin"], r.dir)
+        match went {
+            .Err(Refused { .. }) => trouble = "${r.dir} is not a clone",
+            .Ok(u) => { let at = std.text.lower(std.text.trim(u)); if at.ends_with(".git") { at = at[0..at.len() - 4].clone() }; if !at.ends_with("/${std.text.lower(r.name)}") && !at.ends_with(":${std.text.lower(r.name)}") { trouble = "`origin` of ${r.dir} is another repository" } },
+        }
+        out.push(Check.of("${r.name}: the clone", trouble))
+        out.push(Check.of("${r.name}: what must pass", if r.gate_words(false, []).is_empty() && !r.own { "nothing is set" } else { "" }, "set `check`, `gates` or a `profile`"))
+        if !ask { continue }
+        let may = try gh(["repo", "view", r.name.clone(), "--json", "viewerPermission"])
+        let right = match may { .Ok(v) => text_at(v, ["viewerPermission"]), .Err(Refused { why }) => clip(plain(why), 300) }
+        out.push(Check.of("${r.name}: your rights", if one_of(["ADMIN", "MAINTAIN", "WRITE"], right) { "" } else { "you may not write there: $right" }))
+        let labels = try labels_of(r)
+        match labels {
+            .Ok(all) => { let bad = [w.name.clone() for w in all if !w.same]; out.push(Check.of("${r.name}: labels", if bad.is_empty() { "" } else { "missing or different: ${std.text.join(bad, ", ")}" }, "issues labels ${r.name}")) },
+            .Err(Refused { why }) => out.push(Check.of("${r.name}: labels", clip(plain(why), 300))),
+        }
+        if s.look_minutes > 0 { continue }
+        let hooks = try gh(["api", "repos/${r.name}/hooks?per_page=100"])
+        let there = false
+        if hooks is .Ok(v) { for h in parts_of(v) { if text_at(h, ["config", "url"]).ends_with("/webhook") { there = true } } }
+        out.push(Check.of("${r.name}: news", if there { "" } else { "GitHub does not tell us, and we do not ask" }, "issues hook ${r.name} https://YOUR-NAME/webhook, or set `look_minutes`"))
+    }
+    if s.repos.is_empty() { out.push(Check.of("a repository", "none is watched", "issues watch owner/name --dir CLONE --profile npm")) }
+    out
+}
+
+/// The steps of the run that belongs to an event, the newest 400.
+pub fn steps(id: str) -> str needs { Own } fails { Refused } {
+    let e = event_named(id)?
+    let run = thread(e.repo, e.number).run
+    // While it works, only its own words name the run.
+    if e.state == "running" && e.pid > 0 {
+        let now_run = run_in(std.text.from_utf8_lossy(std.sys.Fs.read(std.path.join(home(), "logs/.${e.pid}.err")) ?? []), "issue-${e.number}-")
+        if !now_run.is_empty() { run = now_run }
+    }
+    if run.is_empty() { return "[]" }
+    let out: Vec<str> = []
+    for l in std.text.lines(std.sys.Fs.read_text(std.path.join(desk_of(run), "log.jsonl")) ?? "") {
+        let v = std.json.Value.parse(l) ?? continue
+        let o = std.json.object()
+        for k in fields(v) {
+            let x = dig(v, [k.clone()])
+            o.push(k.clone(), std.json.Value.Str { value: clip(plain(x.as_str() ?? x.encode()), 4_000) })
+        }
+        out.push(o.finish().encode())
+    }
+    let from = if out.len() > 400 { out.len() - 400 } else { 0 }
+    let some: Vec<str> = []
+    for k in from..out.len() { some.push(out[k].clone()) }
+    "[${std.text.join(some, ",")}]"
+}
+
+@derive(std.Json)
+pub struct Hit { pub id: str, pub line: str }
+
+/// Lines of the logs with these words, the newest logs first; 200 at most.
+pub fn find(words: str) -> Vec<Hit> needs { Own } {
+    let out: Vec<Hit> = []
+    let w = std.text.lower(std.text.trim(words))
+    if w.is_empty() { return out }
+    let all = events()
+    std.Vec.sort_by(mut all) { a, b => b.made.cmp(a.made) }
+    for e in all {
+        for l in std.text.lines(std.sys.Fs.read_text(std.path.join(home(), "logs/${e.id}.log")) ?? "") {
+            if !std.text.lower(l).contains(w) { continue }
+            out.push(Hit { id: e.id.clone(), line: clip(plain(l), 600) })
+            if out.len() >= 200 { return out }
+        }
+    }
+    out
+}
+
+@derive(std.Json)
+pub struct Item { pub number: u64, pub title: str, pub open: bool, pub pull: bool, pub class: str = "", pub pr: u64 = 0, pub state: str = "", pub event: str = "" }
+
+/// What the repository holds as far as we know, with what we did about it.
+pub fn items(r: Repo) -> Vec<Item> needs { Own } {
+    let ours = [e.clone() for e in events() if e.repo == r.name]
+    let talks = [t.clone() for t in threads() if t.repo == std.text.lower(r.name) || t.repo == r.name]
+    let out: Vec<Item> = []
+    for k in shelved(r) {
+        let i = Item { number: k.number, title: plain(k.title), open: k.open, pull: k.pull }
+        for t in talks { if t.number == k.number { i.class = t.class.clone(); i.pr = t.pr } }
+        let last: i64 = 0
+        for e in ours { if (e.number == k.number || e.pr == k.number) && e.made >= last { last = e.made; i.state = e.state.clone(); i.event = e.id.clone() } }
+        out.push(i)
+    }
+    std.Vec.sort_by(mut out) { a, b => b.number.cmp(a.number) }
+    out
+}

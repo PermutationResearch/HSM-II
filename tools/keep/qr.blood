@@ -1,0 +1,158 @@
+/// A QR code of a short text, so that a phone's camera opens an address:
+/// bytes, error correction L, versions 1 to 5 (to 106 bytes), mask 0.
+namespace keep
+
+priv struct Grid { side: u64, dark: Vec<u8>, fixed: Vec<u8> }
+
+priv fn Grid.put(mut g: Grid, x: u64, y: u64, on: bool) {
+    let at = y * g.side + x
+    g.dark[at] = if on { 1u8 } else { 0u8 }
+    g.fixed[at] = 1u8
+}
+
+/// A finder with the light line around it, its corner at `cx`, `cy` of the middle.
+priv fn finder(mut g: Grid, cx: u64, cy: u64) {
+    let side = g.side.to_i64()
+    for dy in 0..9 {
+        for dx in 0..9 {
+            let x = cx.to_i64() + dx.to_i64() - 4
+            let y = cy.to_i64() + dy.to_i64() - 4
+            if x < 0 || y < 0 || x >= side || y >= side { continue }
+            let ax = if dx > 4 { dx - 4 } else { 4 - dx }
+            let ay = if dy > 4 { dy - 4 } else { 4 - dy }
+            let far = if ax > ay { ax } else { ay }
+            g.put(x.to_u64(), y.to_u64(), far != 2 && far != 4)
+        }
+    }
+}
+
+/// a × b in the field QR codes correct errors in.
+priv fn times(a: u64, b: u64) -> u64 {
+    let out: u64 = 0
+    let x = a
+    let y = b
+    while y > 0 {
+        if (y & 1) == 1 { out = out ^ x }
+        x = x << 1
+        if x >= 256 { x = x ^ 285 }
+        y = y >> 1
+    }
+    out
+}
+
+/// The `n` correction bytes of `data`.
+priv fn corrections(data: [u8], n: u64) -> Vec<u8> {
+    // The divisor: (x - a^0)(x - a^1)…, its highest term left out.
+    let divisor: Vec<u64> = []
+    for i in 0..n { divisor.push(if i + 1 == n { 1 } else { 0 }) }
+    let root: u64 = 1
+    for _ in 0..n {
+        for i in 0..n {
+            divisor[i] = times(divisor[i], root)
+            if i + 1 < n { divisor[i] = divisor[i] ^ divisor[i + 1] }
+        }
+        root = times(root, 2)
+    }
+    let rest: Vec<u64> = []
+    for _ in 0..n { rest.push(0) }
+    for byte in data {
+        let lead = byte.to_u64() ^ rest[0]
+        for i in 0..n { rest[i] = if i + 1 < n { rest[i + 1] } else { 0 } }
+        for i in 0..n { rest[i] = rest[i] ^ times(divisor[i], lead) }
+    }
+    let out: Vec<u8> = []
+    for r in rest { out.push(r.to_u8()) }
+    out
+}
+
+/// The squares of the code for `text`, row by row, 1 dark; none when it is too long.
+pub fn qr(text: str) -> Option<(u64, Vec<u8>)> {
+    let sizes = [19u64, 34, 55, 80, 108]
+    let checks = [7u64, 10, 15, 20, 26]
+    let version: u64 = 0
+    for i in 0..5 { if version == 0 && text.len() + 2 <= sizes[i] { version = i + 1 } }
+    if version == 0 { return .None }
+    let room = sizes[version - 1]
+    // Mode "bytes", the length, the bytes, then the fillers.
+    let bits: Vec<u8> = []
+    let put = 4u64 * 16u64 + text.len() / 16
+    bits.push((64 + text.len() / 16).to_u8())
+    let held: u64 = text.len() % 16
+    for i in 0..text.len() {
+        let b = text.byte(i).to_u64()
+        bits.push((held * 16 + b / 16).to_u8())
+        held = b % 16
+    }
+    bits.push((held * 16).to_u8())
+    let pad: u64 = 236
+    while bits.len() < room { bits.push(pad.to_u8()); pad = if pad == 236 { 17 } else { 236 } }
+    let extra = corrections(bits.view_of(), checks[version - 1])
+    for e in extra { bits.push(e) }
+
+    let side = 17 + 4 * version
+    let g = Grid { side, dark: Vec.filled<u8>(side * side, 0u8), fixed: Vec.filled<u8>(side * side, 0u8) }
+    for i in 0..side { g.put(i, 6, i % 2 == 0); g.put(6, i, i % 2 == 0) }
+    finder(mut g, 3, 3)
+    finder(mut g, side - 4, 3)
+    finder(mut g, 3, side - 4)
+    if version > 1 {
+        let c = side - 7
+        for dy in 0..5 {
+            for dx in 0..5 {
+                let edge = dx == 0 || dx == 4 || dy == 0 || dy == 4
+                g.put(c + dx - 2, c + dy - 2, edge || (dx == 2 && dy == 2))
+            }
+        }
+    }
+    // Which correction and mask: L and 0.
+    let format: u64 = 0b111011111000100
+    for i in 0..15 {
+        let on = ((format >> i) & 1) == 1
+        if i < 6 { g.put(8, i, on) } else if i < 8 { g.put(8, i + 1, on) } else if i == 8 { g.put(7, 8, on) } else { g.put(14 - i, 8, on) }
+        if i < 8 { g.put(side - 1 - i, 8, on) } else { g.put(8, side - 15 + i, on) }
+    }
+    g.put(8, side - 8, true)
+    // The bytes go up and down in pairs of columns, from the right.
+    let next: u64 = 0
+    let total = bits.len() * 8
+    let right: u64 = side - 1
+    let upward = true
+    loop {
+        if right == 6 { right = 5 }
+        for k in 0..side {
+            let y = if upward { side - 1 - k } else { k }
+            for dx in 0..2 {
+                let x = right - dx
+                let at = y * side + x
+                if g.fixed[at] == 1u8 { continue }
+                let on = next < total && ((bits[next / 8].to_u64() >> (7 - next % 8)) & 1) == 1
+                next += 1
+                g.dark[at] = if on != ((x + y) % 2 == 0) { 1u8 } else { 0u8 }
+            }
+        }
+        upward = !upward
+        if right < 2 { break }
+        right -= 2
+    }
+    .Some((side, g.dark.clone()))
+}
+
+/// The code drawn with half blocks, black on white, with its light margin.
+pub fn qr_text(text: str) -> Option<str> {
+    let made = qr(text) ?? return .None
+    let (side, dark) = made
+    let quiet: u64 = 4
+    let out: str = ""
+    let y: u64 = 0
+    while y < side + 2 * quiet {
+        out.push("\u{1b}[30;107m")
+        for x in 0..side + 2 * quiet {
+            let top = x >= quiet && x < side + quiet && y >= quiet && y < side + quiet && dark[(y - quiet) * side + x - quiet] == 1u8
+            let low = x >= quiet && x < side + quiet && y + 1 >= quiet && y + 1 < side + quiet && dark[(y + 1 - quiet) * side + x - quiet] == 1u8
+            out.push(if top && low { "█" } else if top { "▀" } else if low { "▄" } else { " " })
+        }
+        out.push("\u{1b}[0m\n")
+        y += 2
+    }
+    .Some(out)
+}

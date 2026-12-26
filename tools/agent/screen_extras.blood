@@ -1,0 +1,120 @@
+namespace agent
+
+// Looks of the working line and the status line: `tui.titleSpinner`,
+// `display.shimmer`, `statusLine.contextLine`, `sessionAccent`, `transparent`.
+// Each is as before until it is set.
+
+/// What moves while the model works.
+pub struct Working {
+    /// The glyphs that turn in the terminal's title; empty leaves it be.
+    pub title: str = ""
+    /// `classic`, `kitt` or nothing.
+    pub shimmer: str = ""
+}
+
+pub fn working_look(s: Settings) -> Working needs { Machine } {
+    let still = one_of(["none", "reduced"], s.word(Addons.noted("motion"), "tui", "motion", "full"))
+    if still { return Working {} }
+    let title: str = match s.word("", "tui", "titleSpinner", "centered") {
+        "braille" => "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏", "centered" => "⠂⠒⠲⠶⠖⠒", "pulse" => "○◔◑◕●◕◑◔", "dots" => "⠁⠂⠄⠂", "line" => "|/-\\", _ => "",
+    }
+    // Only where the title is what shows the state.
+    let tern = !(std.sys.Env.var("TERN_PANE") is .None) || (std.sys.Env.var("TERM_PROGRAM") ?? "") == "BloodTerminal"
+    let titled = Addons.noted("title_state") != "off" && (!tern || Addons.noted("program_status") == "off")
+    let shimmer: str = match s.word("", "display", "shimmer", "classic") { "classic" => "classic", "kitt" => "kitt", _ => "" }
+    Working { title: if titled { title } else { "" }, shimmer }
+}
+
+/// The glyphs of `frames` one at a time.
+priv fn glyph(frames: str, k: u64) -> str {
+    let all: Vec<str> = []
+    let from: u64 = 0
+    while from < frames.len() {
+        let to = from + 1
+        while !std.text.is_char_boundary(frames, to) { to += 1 }
+        all.push(frames[from..to].clone())
+        from = to
+    }
+    if all.is_empty() { "" } else { all[k % all.len()].clone() }
+}
+
+/// The title with its spinner at frame `k`.
+pub fn title_frame(frames: str, k: u64) -> str { "\u{1b}]2;${glyph(frames, k)} Agent\u{1b}\\" }
+
+/// The dim line with a bright stretch at frame `k`: `classic` runs across and
+/// starts again, `kitt` goes there and back.
+pub fn shimmered(line: str, kind: str, k: u64) -> str {
+    if kind.is_empty() { return line.clone() }
+    let marks: Vec<u64> = [0]
+    let at: u64 = 1
+    while at <= line.len() { if std.text.is_char_boundary(line, at) { marks.push(at) }; at += 1 }
+    let n = marks.len() - 1
+    if n < 4 { return line.clone() }
+    let span = n - 3
+    let step = if kind == "kitt" { k % (2 * span) } else { k % span }
+    let start = if step >= span { 2 * span - step - 1 } else { step }
+    let (a, b) = (marks[start], marks[start + 3])
+    "${line[0..a]}\u{1b}[22m\u{1b}[1m${line[a..b]}\u{1b}[22m\u{1b}[2m${line[b..line.len()]}"
+}
+
+/// `statusLine.sessionAccent`: the colour of the chat's name, for the line and
+/// the frame of the prompt.
+pub fn Talk.accent(t: Talk) -> str {
+    if !t.set.on_or("statusLine", "sessionAccent", true) { return "" }
+    let sum: u64 = 0
+    for b in std.bytes.of_str(t.name) { sum += b.to_u64() }
+    "\u{1b}[${31 + sum % 6}m"
+}
+
+/// What fills the gap between the two sides of the status line.
+pub fn Talk.status_gap(t: Talk, wide: u64) -> str needs { std.sys.Fs } {
+    let kind = t.set.word("", "statusLine", "contextLine", "off")
+    let percent = if t.mind.room > 0 { std.num.min(t.mind.used() * 100 / t.mind.room, 100) } else { 0 }
+    if wide < 8 || kind == "off" { return std.text.repeat(" ", wide) }
+    let accent = t.accent()
+    if kind == "percentage" {
+        let said = " $percent% "
+        let left = (wide - said.len()) / 2
+        return "${std.text.repeat(" ", left)}$said${std.text.repeat(" ", wide - said.len() - left)}"
+    }
+    // `annotated` writes the figure into the line, `embedded` shows it as fill.
+    let said: str = if kind == "annotated" { " $percent% " } else { "" }
+    let length = wide - 2 - said.len()
+    let full = length * percent / 100
+    " $accent${std.text.repeat("━", full)}\u{1b}[39m${std.text.repeat("─", length - full)}$said "
+}
+
+/// A background behind the status line, unless `statusLine.transparent`.
+pub fn status_backed(s: Settings, line: str) -> str needs { std.sys.Fs } {
+    match s.value("statusLine", "transparent") {
+        .Some(v) if v.as_bool() == .Some(false) => "\u{1b}[48;5;236m${std.text.replace(line, "\u{1b}[0m", "\u{1b}[0m\u{1b}[48;5;236m")}\u{1b}[49m",
+        _ => line.clone(),
+    }
+}
+
+/// A row of the footer cut to `room` columns: colours stay, every other control
+/// is taken out.
+pub fn coloured_columns(row: str, room: u64) -> str {
+    let out: str = ""
+    let wide: u64 = 0
+    let k: u64 = 0
+    while k < row.len() {
+        if row.byte(k) == 27 && k + 1 < row.len() && row.byte(k + 1) == 91 {
+            let end = k + 2
+            while end < row.len() && (row.byte(end) == 59 || row.byte(end) >= 48 && row.byte(end) <= 57) { end += 1 }
+            if end < row.len() && row.byte(end) == 109 {
+                out.push(row[k..end + 1])
+                k = end + 1
+                continue
+            }
+        }
+        let to = k + 1
+        while !std.text.is_char_boundary(row, to) { to += 1 }
+        let one = plain(row[k..to].clone())
+        wide += std.text.str_width(one)
+        if wide > room { break }
+        out.push(one)
+        k = to
+    }
+    "$out\u{1b}[39m\u{1b}[49m"
+}

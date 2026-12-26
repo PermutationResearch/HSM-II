@@ -1,0 +1,90 @@
+namespace look
+
+priv fn pressed(text: str) -> Vec<Key> { keys(std.bytes.of_str(text).view_of()) }
+priv fn page(n: u64, text: bool) -> State {
+    let rows: Vec<Row> = []
+    for i in 0..n { rows.push(Row { text: "row $i", place: .File("$i") }) }
+    State { pages: [Page { place: .Changes, title: "t", rows, text }], height: 12 }
+}
+
+test "keys and the mouse are told apart" {
+    assert pressed("j\u{1b}[A\u{1b}OB\r\u{1b}[5~é") == [.Char("j"), .Up, .Down, .Enter, .PageUp, .Char("é")]
+    assert pressed("\u{1b}") == [.Back]
+    assert pressed("\u{1b}[<0;5;7M\u{1b}[<0;5;7m\u{1b}[<65;1;1M") == [.Click(7), .Other, .Down]
+}
+
+test "a screen read can contain text, Enter, a mouse report and the exit key" {
+    let input = std.bytes.of_str("hé\r\u{1b}[<0;13;5M\u{1d}")
+    assert screen_events(input.view_of()) == ["hé", "\r", "\u{1b}[<0;13;5M", "\u{1d}"]
+}
+
+test "a file or a name cannot steer the terminal" {
+    let shown = plain("a\u{1b}[2J\u{7}\u{9b}b\u{202e}c\r")
+    assert shown == "a·[2J··b·c·"
+    assert plain("a\tb") == "a   b"
+}
+
+test "the choice stays in sight and inside the list" {
+    let s = page(30, false)
+    s.move_by(15)
+    assert s.pages[0].at == 15 && s.pages[0].top == 6
+    s.move_by(-100)
+    assert s.pages[0].at == 0 && s.pages[0].top == 0
+    s.move_by(100)
+    assert s.pages[0].at == 29 && s.pages[0].top == 20
+    let t = page(30, true)
+    t.move_by(100)
+    assert t.pages[0].top == 20
+    let none = page(0, false)
+    none.move_by(1)
+    assert none.chosen() is .None
+}
+
+test "find goes on, around the end, and says when there is nothing" {
+    let s = page(30, false)
+    s.words = "ROW 2"
+    s.find_next()
+    assert s.pages[0].at == 2
+    s.find_next()
+    assert s.pages[0].at == 20
+    s.pages[0].at = 29
+    s.find_next()
+    assert s.pages[0].at == 2
+    s.words = "nowhere"
+    s.find_next()
+    assert s.said.contains("nowhere") && s.pages[0].at == 2
+}
+
+test "new rows leave the choice on the same thing" {
+    let s = page(5, false)
+    s.move_by(3)
+    let rows: Vec<Row> = [Row { text: "new", place: .File("new") }]
+    for r in s.pages[0].rows { rows.push(r.clone()) }
+    s.refill(rows)
+    assert s.pages[0].at == 4
+    s.refill([])
+    assert s.chosen() is .None
+}
+
+test "a status is read whole: renames, both halves, odd names and conflicts" {
+    let z = "\u{0}"
+    let rows = changes_in("MM a b.txt${z}R  new.txt${z}old.txt${z}?? x\ny${z}UU both${z} D gone$z")
+    let says: Vec<str> = []
+    for r in rows { says.push(r.text.clone()) }
+    assert std.text.join(says, "|") == "Staged · 2|  edited    a b.txt|  renamed   new.txt (was old.txt)|Changed · 3|  edited    a b.txt|  conflict  both|  deleted   gone|New · 1|  new       x·y"
+    assert rows[7].place == .Nowhere && rows[8].place == .Diff { path: "x\ny", part: .New }
+    assert changes_in("").len() == 1
+}
+
+priv const TWO_HUNKS: str = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n@@ -9,2 +9,3 @@\n i\n+new\n+more\n\\ No newline at end of file\n"
+
+test "a patch of chosen lines leaves the others as they are on the side it is applied to" {
+    assert hunk_at(TWO_HUNKS, 6u64) == [5u64, 6u64]
+    assert hunk_at(TWO_HUNKS, 10u64) == [10u64, 11u64]
+    // Staging only the added B: the removed b stays.
+    assert patch_of(TWO_HUNKS, [6u64], false) == .Some("diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n b\n+B\n c\n")
+    // Taking only it back out: the removed b stays gone.
+    assert patch_of(TWO_HUNKS, [6u64], true) == .Some("diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n+B\n c\n")
+    assert patch_of(TWO_HUNKS, [11u64], false) == .Some("diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -9,2 +9,3 @@\n i\n+more\n\\ No newline at end of file\n")
+    assert patch_of(TWO_HUNKS, [4u64], false) is .None
+}

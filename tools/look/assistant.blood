@@ -1,0 +1,148 @@
+/// The assistant's scheduled tasks and what it remembers, seen and changed from
+/// a pane. The agent keeps both; this reads its files and runs its commands.
+namespace look
+
+/// What the agent does not keep about a schedule: who made it, and what a
+/// paused one was.
+@derive(std.Json)
+priv struct Side { name: str = "", by: str = "", paused: bool = false, dir: str = "", say: str = "", every: u64 = 0, at: str = "" }
+
+@derive(std.Json)
+priv struct Plan { dir: str = "", say: str = "", every: u64 = 0, at: str = "" }
+
+/// Where the agent keeps its own things.
+priv fn agent_home() -> str needs { std.sys.Env } {
+    std.sys.Env.var("AGENT_CONFIG") ?? std.path.join(std.sys.Env.var("XDG_CONFIG_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".config"), "agent")
+}
+
+priv fn agent_program() -> str needs { std.sys.Env } { std.sys.Env.var("CODE_AGENT_BIN") ?? "code-agent" }
+
+priv fn sides() -> Vec<Side> needs { Disk } {
+    let text = std.sys.Fs.read_text(std.path.join(agent_home(), "schedule-window.json")) ?? "[]"
+    let read = try std.json.decode<Vec<Side>>(text)
+    match read { .Ok(all) => all.clone(), .Err(_) => [] }
+}
+
+priv fn keep_sides(all: Vec<Side>) needs { Disk } fails { Failed } {
+    let path = std.path.join(agent_home(), "schedule-window.json")
+    try { std.sys.Fs.make_dir_all(agent_home())?; std.sys.Fs.write_atomic(path, "${std.json.encode(all)}\n")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
+}
+
+/// The record of `name` replaced by `new`, or taken out.
+priv fn put_side(name: str, new: Option<Side>) needs { Disk } fails { Failed } {
+    let out: Vec<Side> = []
+    for s in sides() { if s.name != name { out.push(s.clone()) } }
+    if new is .Some(s) { out.push(s.clone()) }
+    keep_sides(out)?
+}
+
+priv fn side_of(name: str) -> Option<Side> needs { Disk } {
+    for s in sides() { if s.name == name { return .Some(s.clone()) } }
+    .None
+}
+
+/// The schedules the agent has now.
+priv fn plans() -> Vec<(str, Plan)> needs { Disk } {
+    let text = std.sys.Fs.read_text(std.path.join(agent_home(), "schedule.json")) ?? "{}"
+    let all = std.json.Value.parse(text) ?? std.json.Value.Null
+    let names: Vec<str> = []
+    match all { .Object { keys, .. } => for i in 0..keys.len() { names.push(keys[i].clone()) }, _ => {} }
+    let out: Vec<(str, Plan)> = []
+    for n in names {
+        let one = all.get(n) ?? std.json.Value.Null
+        let read = try std.json.decode<Plan>(one.encode())
+        if read is .Ok(p) { out.push((n.clone(), p.clone())) }
+    }
+    out
+}
+
+priv fn how_often(every: u64, at: str) -> str { if at.is_empty() { "every $every minutes" } else { "daily at $at" } }
+
+priv fn made_by(name: str) -> str needs { Disk } {
+    match side_of(name) { .Some(s) if !s.by.is_empty() => "by ${s.by}", _ => "made outside the window" }
+}
+
+priv fn schedule_row(name: str, every: u64, at: str, say: str, paused: bool) -> Row needs { Disk } {
+    let state = if paused { "  · paused" } else { "" }
+    Row { text: plain("  $name  · ${how_often(every, at)}  · ${made_by(name)}$state  · $say"), place: .Plan(name.clone()), tone: if paused { .Quiet } else { .Plain } }
+}
+
+priv fn assistant_rows() -> Vec<Row> needs { Disk } {
+    let out: Vec<Row> = [Row { text: "Scheduled tasks", tone: .Strong }]
+    let had: u64 = 0
+    for (name, p) in plans() { out.push(schedule_row(name, p.every, p.at, p.say, false)); had += 1 }
+    for s in sides() { if s.paused { out.push(schedule_row(s.name, s.every, s.at, s.say, true)); had += 1 } }
+    if had == 0 { out.push(Row { text: "  none", tone: .Quiet }) }
+    out.push(Row { text: "Memory", tone: .Strong })
+    let folder = std.path.join(agent_home(), "memory")
+    let files: Vec<str> = []
+    for f in std.sys.Fs.list(folder) ?? [] { if f.name.ends_with(".md") { files.push(f.name.clone()) } }
+    files.sort_by { a, b => std.Ord.cmp(a, b) }
+    let facts: u64 = 0
+    for name in files {
+        let path = std.path.join(folder, name)
+        let text = std.sys.Fs.read_text(path) ?? ""
+        let about = name[0..name.len() - 3].clone()
+        let n: u64 = 0
+        for l in std.text.lines(text) {
+            if l.starts_with("- ") {
+                out.push(Row { text: plain("  $about: ${l[2..l.len()]}"), place: .Fact { file: path.clone(), line: n } })
+                facts += 1
+            }
+            n += 1
+        }
+    }
+    if facts == 0 { out.push(Row { text: "  nothing kept", tone: .Quiet }) }
+    out
+}
+
+/// `agent schedule add`, and the record of who asked for it.
+priv fn schedule_add(name: str, say: str, every: u64, at: str, dir: str, by: str) needs { Disk } fails { Failed } {
+    let words: Vec<str> = ["schedule", "add", name.clone(), "--say", say.clone(), "--dir", dir.clone()]
+    if at.is_empty() { words.push("--every"); words.push("$every") } else { words.push("--at"); words.push(at.clone()) }
+    let _ = said_by("/", agent_program(), words.view_of(), 0)?
+    put_side(name, .Some(Side { name: name.clone(), by: by.clone(), paused: false, dir: dir.clone(), say: say.clone(), every, at: at.clone() }))?
+}
+
+/// Takes a schedule out of the agent's timer, and forgets it.
+priv fn schedule_drop(name: str) needs { Disk } fails { Failed } {
+    for (n, _) in plans() { if n == name { let _ = said_by("/", agent_program(), ["schedule", "remove", name.clone()], 0)? } }
+    put_side(name, .None)?
+}
+
+/// The agent has no pause, so a paused schedule is taken out and kept here, to
+/// be added again as it was.
+priv fn schedule_pause(name: str) -> str needs { Disk } fails { Failed } {
+    if side_of(name) is .Some(s) && s.paused {
+        schedule_add(name, s.say, s.every, s.at, s.dir, s.by)?
+        return "$name runs again"
+    }
+    for (n, p) in plans() {
+        if n != name { continue }
+        let by = match side_of(name) { .Some(s) => s.by.clone(), .None => "" }
+        // Kept first: a failure after it leaves the schedule running and listed.
+        put_side(name, .Some(Side { name: name.clone(), by, paused: true, dir: p.dir.clone(), say: p.say.clone(), every: p.every, at: p.at.clone() }))?
+        let _ = said_by("/", agent_program(), ["schedule", "remove", name.clone()], 0)?
+        return "$name is paused"
+    }
+    fail Failed { why: "nothing is scheduled as $name" }
+}
+
+/// What a plugin scheduled goes when the plugin does.
+priv fn forget_plugin(plugin: str) needs { Disk } fails { Failed } {
+    for s in sides() { if s.by == "plugin $plugin" { schedule_drop(s.name)? } }
+}
+
+/// Takes one fact out of a memory file, if the line is still the one shown.
+priv fn fact_drop(file: str, line: u64, shown: str) needs { Disk } fails { Failed } {
+    let text = std.sys.Fs.read_text(file) ?? fail Failed { why: "cannot read $file" }
+    let out: str = ""
+    let n: u64 = 0
+    let hit = false
+    for l in std.text.lines(text) {
+        if n == line && l.starts_with("- ") && shown.ends_with(plain(l[2..l.len()])) { hit = true } else { out.push("$l\n") }
+        n += 1
+    }
+    if !hit { fail Failed { why: "It changed since it was shown; look again" } }
+    try { std.sys.Fs.write_atomic(file, out)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $file: ${kind.message()}" } }
+}

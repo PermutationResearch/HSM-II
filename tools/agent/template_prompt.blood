@@ -1,0 +1,108 @@
+namespace agent
+
+// Where the system prompt starts: what `--system-prompt` says, a template that
+// was named, a SYSTEM.md or SYSTEM_TEMPLATE.md of the project or the person, a
+// template for the model, or our own words. Templates are filled with what the
+// chat has (`template.blood`).
+
+/// A context file, with how many folders it stands above the chat's.
+priv fn context_listed(path: str, root: str) -> str needs { std.sys.Fs } {
+    let listed = file_listed(path)
+    let folder = std.path.parent(path) ?? return listed
+    if root != folder && !root.starts_with("$folder/") { return listed }
+    let deep: u64 = 0
+    for i in folder.len()..root.len() { if root.byte(i) == 47 { deep += 1 } }
+    "${listed[0..listed.len() - 1]},\"depth\":$deep}"
+}
+
+/// Our internal addresses, a line each, as `read` takes them.
+priv fn url_lines(web: bool) -> Vec<str> {
+    let lines: Vec<str> = [
+        "skill://<name>: instructions; append /<path> for a file.",
+        "local://<name>: a file of this chat's own.",
+        "history://<id>: what an agent of this chat said and did; bare: the list.",
+        "memory://<name>: what is remembered of this project.",
+        "notes://: the notes of this chat.",
+        "vault://<name>/<path>: notes of an Obsidian vault; vault:// lists the vaults.",
+        "security://<path>: scans of this project and what they found.",
+        "omp://<page>: the manual of this program.",
+    ]
+    if web { lines.push("issue://<N> / pr://<N> / mr://<N>: issues and pull requests; pr://<N>/diff is the change.") }
+    lines
+}
+
+/// What a template can name. `named` is the tools asked for with `--tools`;
+/// `servers` the MCP servers of the chat, which are started to name their
+/// tools when the template speaks of tools.
+priv fn template_data(set: Settings, k: Knows, model: str, skills: [Skill], named: str, servers: str, source: str) -> std.json.Value needs { Machine, std.sys.Stdio } fails { Failed } {
+    let folder = std.path.join(settings_folder(), ".render-${std.sys.Clock.wall().ns}")
+    let file = std.path.join(folder, "servers.json")
+    let asked = !servers.is_empty() && source.contains("tool")
+    if asked {
+        try {
+            std.sys.Fs.make_dir_all(settings_folder())?
+            std.sys.Fs.create_dir_mode(folder, 448)?
+            std.sys.Fs.write_atomic(file, servers)?
+        } catch { std.sys.IoError { kind, path } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
+    }
+    defer { if asked { let _ = try std.sys.Fs.remove_tree(folder) } }
+    let s = Shop { root: k.root.clone(), scratch: if asked { folder.clone() } else { k.root.clone() }, network: .None, log: "", looking: false, web: set.yes("chat", "web"), tools: tools_left(set, named), servers: if asked { file.clone() } else { "" } }
+    let started = try s.outside()
+    let far = match move started {
+        .Ok(o) => o,
+        .Err(e) => { std.sys.Stdio.eprintln("the tools of the MCP servers are not named in the system prompt: ${e.why}"); Outside.none() },
+    }
+    let offered = s.tool_offered(far).0
+    let told: str = ""
+    if descriptors_inlined(model) {
+        for t in parts_of(std.json.Value.parse(s.offers(far)) ?? std.json.Value.Null) { told.push(tool_told(text_at(t, "name"), text_at(t, "description"), dig(t, ["inputSchema"]))) }
+    }
+    far.close()
+    let mounted = s.tool_mounted(offered)
+    let names: Vec<str> = [text_at(t, "name").clone() for t in offered]
+    let refs: Vec<str> = ["${std.json.encode(n)}:${std.json.encode(n)}" for n in names]
+    let commands: Vec<str> = []
+    let docs: Vec<str> = []
+    for t in mounted {
+        let name = text_at(t, "name")
+        let summary = tool_first_sentence(text_at(t, "description"))
+        commands.push("{\"name\":${std.json.encode(name)},\"summary\":${std.json.encode(summary)}}")
+        docs.push("- $name: $summary")
+    }
+    let known: Vec<str> = ["{\"name\":${std.json.encode(x.name)},\"description\":${std.json.encode(x.about)},\"path\":${std.json.encode(x.path)}}" for x in skills]
+    let files: Vec<str> = [context_listed(f, k.root) for f in k.guided().1]
+    let rules = k.ruled()
+    let urls: Vec<str> = [std.json.encode(l) for l in url_lines(s.web)]
+    let eager = set.word("", "task", "eager", "default")
+    std.json.Value.parse("{\"tools\":${std.json.encode(names)},\"toolRefs\":{${std.text.join(refs, ",")}},\"mountedCommands\":[${std.text.join(commands, ",")}],\"toolCommandDocs\":${std.json.encode(std.text.join(docs, "\n"))},\"toolInventory\":${std.json.encode(std.text.trim(told))},\"hasDynamicToolCommands\":false,\"skills\":[${std.text.join(known, ",")}],\"rules\":[${std.text.join(rules.0, ",")}],\"alwaysApplyRules\":[${std.text.join(rules.1, ",")}],\"internalUrls\":[${std.text.join(urls, ",")}],\"internalUrlReference\":\"\",\"contextFiles\":[${std.text.join(files, ",")}],\"appendPrompt\":\"\",\"subagent\":false,\"eagerTasks\":${eager == "preferred" || eager == "always"},\"eagerTasksAlways\":${eager == "always"},\"cwd\":${std.json.encode(k.root)},\"model\":${std.json.encode(model)},\"environment\":[{\"label\":\"OS\",\"value\":${std.json.encode(if std.os.linux() { "Linux" } else { "macOS" })}}]}") ?? std.json.Value.Null
+}
+
+/// A template that was only found is left aside, with a word, when it is wrong.
+priv fn template_or_not(k: Knows, file: str, source: str, data: std.json.Value) -> Option<str> needs { std.sys.Stdio } {
+    let got = try template_render(k.filled(source), data)
+    match got {
+        .Ok(text) => if text.is_empty() { .None } else { .Some(text.clone()) },
+        .Err(e) => { std.sys.Stdio.eprintln("$file is not used: ${e.why}"); .None },
+    }
+}
+
+/// The first of those that applies. `given` is `--system-prompt`. The template
+/// named with `--system-prompt-template` must be right; one that was found
+/// gives way to the next.
+pub fn base_prompt(set: Settings, k: Knows, given: str, skills: [Skill], model: str, named: str, servers: str, ours: str) -> str needs { Machine, std.sys.Stdio } fails { Failed } {
+    if !given.is_empty() { return given.clone() }
+    let template: str = match run_setting(k.root, "prompt", "template") { .Some(v) => v.as_str() ?? "", .None => "" }
+    if !template.is_empty() { return template_render(k.filled(template), template_data(set, k, model, skills, named, servers, template)?)? }
+    for pair in [(std.path.join(k.root, ".agent"), k.root.clone()), (k.ours.clone(), k.ours.clone())] {
+        if read_within(std.path.join(pair.0, "SYSTEM.md"), pair.1) is .Some(got) { return k.filled(got.1) }
+        let file = std.path.join(pair.0, "SYSTEM_TEMPLATE.md")
+        if read_within(file, pair.1) is .Some(got) && !std.text.trim(got.1).is_empty() {
+            if template_or_not(k, file, got.1, template_data(set, k, model, skills, named, servers, got.1)?) is .Some(text) { return text.clone() }
+        }
+    }
+    let own = template_for(set, k, model)
+    if !own.is_empty() {
+        if template_or_not(k, "the prompt template for $model", own, template_data(set, k, model, skills, named, servers, own)?) is .Some(text) { return text.clone() }
+    }
+    ours.clone()
+}

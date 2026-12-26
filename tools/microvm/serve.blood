@@ -1,0 +1,449 @@
+/// `microvm serve`: an HTTP server like E2B's, over the machines of this
+/// program. Each connection gets a process of its own.
+namespace microvm
+
+priv extern service Door {
+    fn home(at: [u8], root: [u8]) = "mv_home"
+    fn fork() -> i32 = "mv_fork"
+    fn reap() -> u32 = "mv_reap"
+    fn keep(fd: i32) = "mv_keep"
+    fn watch_stop() = "mv_watch_stop"
+    fn stopped() -> i32 = "mv_stopped"
+    fn open(path: [u8], write: i32) -> i32 = "mv_open"
+    fn change(what: i32, path: [u8], mode: u64) -> i32 = "mv_change"
+    fn look(path: [u8], list: i32, mut out: [u8]) -> i64 = "mv_look"
+    fn page(which: i32, mut out: [u8]) -> u64 = "mv_page"
+}
+
+pub bundle Serving = { Stay, std.sys.Tty, Door }
+
+/// A request that is not done, and the status that says so.
+/// A refusal: the HTTP status, the words, and E2B's name for it where it has one.
+pub struct Wrong { pub status: u16, pub why: str, pub code: str = "" }
+
+/// What a handler answers; status 0 when it has answered itself.
+pub struct Reply { pub status: u16 = 200u16, pub body: str = "", pub kind: str = "application/json", pub headers: Vec<str> = [] }
+
+pub struct Server { pub me: str, pub key: str, pub port: u16, pub listen: str, pub domain: str, pub tls_port: u16, pub log: bool, pub log_json: bool, pub secret: str, pub node_id: str, pub open_ports: bool }
+
+priv fn done_reply() -> Reply { Reply { status: 0u16 } }
+priv fn empty_reply(status: u16) -> Reply { Reply { status } }
+priv fn json_reply<T: std.Json>(status: u16, value: T) -> Reply { Reply { status, body: std.json.encode(value) } }
+priv fn missing(what: str) -> Wrong { Wrong { status: 404u16, why: what.clone() } }
+priv fn wrong(why: str) -> Wrong { Wrong { status: 400u16, why: why.clone() } }
+
+/// The key of this server, made on first use and kept where only the owner reads it.
+pub fn server_key() -> str needs { Stay } fails { Refused, std.sys.IoError } { kept_key("key", "e2b_")? }
+
+/// The operator's, for `/admin` and `/nodes`: apart from the keys that use
+/// sandboxes.
+pub fn admin_key() -> str needs { Stay } fails { Refused, std.sys.IoError } {
+    let given = env_of("ADMIN_TOKEN") ?? ""
+    if given.is_empty() { return kept_key("admin-key", "admin_")? }
+    if given.len() < 20 { fail Refused { why: "MICROVM_ADMIN_TOKEN has 20 characters or more" } }
+    given
+}
+
+priv fn kept_key(file: str, mark: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
+    let path = std.path.join(main_home(), file)
+    let read: Option<str> = try std.sys.Fs.read_text(path)
+    if read is .Some(k) && !k.is_empty() { return std.text.trim(k) }
+    if !there(main_home()) { std.sys.Fs.make_dir_all(main_home())? }
+    let b = std.sys.Random.bytes(20) ?? fail Refused { why: "no random numbers" }
+    let key = "$mark${std.text.to_hex(b)}"
+    note_private(path, "$key\n")?
+    key
+}
+
+priv fn hex_of(bytes: [u8]) -> str {
+    let v: Vec<u8> = []
+    v.push_bytes(bytes)
+    std.text.to_hex(v)
+}
+
+/// A token for one purpose and one thing, which only this server can make.
+priv fn token_for(s: Server, what: str) -> str needs { std.sys.Env } {
+    hex_of(std.crypto.hmac_sha256(std.bytes.of_str(s.key), std.bytes.of_str("${current_team()}:$what")))
+}
+
+/// Without telling how much of it was right.
+priv fn same(a: str, b: str) -> bool {
+    std.crypto.ct_eq(std.crypto.sha256(std.bytes.of_str(a)), std.crypto.sha256(std.bytes.of_str(b)))
+}
+
+/// The host and port of a Host header, without the port.
+priv fn name_of_host(host: str) -> str {
+    if host.starts_with("[") { let p = std.text.split_once(host, "]") ?? std.text.Pair { before: host.clone(), after: "" }; return "${p.before}]" }
+    let p = std.text.split_once(host, ":") ?? std.text.Pair { before: host.clone(), after: "" }
+    p.before.clone()
+}
+
+/// A web page elsewhere must not reach us, whatever name it points at us: the
+/// Host has to be one of ours, and an Origin that is sent has to be that Host.
+priv fn known_caller(s: Server, r: Request, for_sandbox: bool) -> bool {
+    let host = std.text.lower(r.header("host"))
+    let name = name_of_host(host)
+    if !(name == "localhost" || name == "127.0.0.1" || name == "[::1]" || name.ends_with(".localhost") || name == s.listen || name == name_of_host(s.domain) || name.ends_with(".${name_of_host(s.domain)}")) { return false }
+    // What is in a sandbox may be asked from a page of anywhere: it has its own
+    // tokens, and takes nothing from the browser by itself.
+    if for_sandbox { return true }
+    let origin = std.text.lower(r.header("origin"))
+    origin.is_empty() || origin == "${scheme(s, host)}://$host"
+}
+
+/// How a caller that asked for `host` came: by TLS when not by the plain port.
+priv fn scheme(s: Server, host: str) -> str {
+    if s.tls_port > 0u16 && !host.ends_with(":${s.port}") { "https" } else { "http" }
+}
+
+/// The team whose key the request has, if it has a key at all.
+priv fn team_of_request(s: Server, r: Request) -> Option<str> needs { Stay } {
+    // A member that checked the key says for which team it asks, under its proof.
+    let said = r.header("x-microvm-team")
+    if said.starts_with("=") && !s.secret.is_empty() {
+        let proven = try from_peer(s, r)
+        if proven is .Ok(true) { return .Some(said[1..said.len()].clone()) }
+    }
+    let given = r.header("x-api-key")
+    let bearer = r.header("authorization")
+    if given.is_empty() && bearer.starts_with("Bearer ") { given = bearer[7..bearer.len()].clone() }
+    // The operator may act for any team.
+    let admin = r.header("x-admin-token")
+    if given.is_empty() && !admin.is_empty() && !r.header("x-team-id").is_empty() {
+        let asked = r.header("x-team-id")
+        let team = if asked == "local" { "" } else { asked.clone() }
+        let right: Option<str> = try admin_key()
+        let .Some(key) = right else { return .None }
+        return if same(admin, key) && team_ids().contains(team) { .Some(team) } else { .None }
+    }
+    if given.is_empty() { return .None }
+    if team_of_token(s.key, given, r.header("x-team-id")) is .Some(team) { return .Some(team) }
+    if same(given, s.key) { return .Some("") }
+    team_of_key(given)
+}
+
+/// Whether the request has a key of the team in use.
+priv fn has_key(s: Server, r: Request) -> bool needs { Stay } {
+    let .Some(team) = team_of_request(s, r) else { return false }
+    team == current_team()
+}
+
+priv fn not_by_team_key(s: Server, r: Request) needs { Stay } fails { Wrong } {
+    let given = r.header("x-api-key")
+    let bearer = r.header("authorization")
+    if given.is_empty() && bearer.starts_with("Bearer ") { given = bearer[7..bearer.len()].clone() }
+    if !same(given, s.key) && team_of_key(given) is .Some(_) { fail Wrong { status: 401u16, why: "authorization header is missing" } }
+}
+
+/// The signed-in person who asks, if it is one.
+priv fn maker_of(s: Server, r: Request) -> Option<Maker> needs { Stay } {
+    let bearer = r.header("authorization")
+    if !bearer.starts_with("Bearer ") { return .None }
+    let u = user_of_token(s.key, bearer[7..bearer.len()].clone()) ?? return .None
+    .Some(Maker { id: u.id.clone(), email: u.email.clone() })
+}
+
+/// What was wrong with a request that names no team.
+priv fn why_no_team(s: Server, r: Request) -> str needs { Stay } {
+    let key = r.header("x-api-key")
+    if !key.is_empty() {
+        if !key.starts_with("e2b_") { return "API key is malformed: expected the \"e2b_\" prefix, visit https://docs.e2b.dev/api-key for more information" }
+        let whole = key.len() == 44u64 && (try std.enc.hex_decode_vec(key[4..44].clone())) is .Ok(_)
+        return "Invalid API key, please visit https://docs.e2b.dev/api-key for more information.\n${if whole { "Cannot get the team for the given API key" } else { "Invalid API key format" }}"
+    }
+    let bearer = r.header("authorization")
+    if bearer.starts_with("Bearer ") {
+        return if user_of_token(s.key, bearer[7..bearer.len()].clone()) is .Some(_) { "Cannot get the team for the given user and team ID" } else { "Invalid or expired access token" }
+    }
+    let admin = r.header("x-admin-token")
+    if admin.is_empty() { return "authorization header is missing" }
+    let kept: Option<str> = try admin_key()
+    if !(match kept { .Some(k) => same(admin, k), .None => false }) { return "Invalid admin token" }
+    if r.header("x-team-id").is_empty() { return "X-Team-ID header is required with X-Admin-Token" }
+    "Team not found"
+}
+
+/// Goes to the home of the team whose key the request has.
+priv fn need_key(s: Server, r: Request) needs { Serving } fails { Wrong } {
+    let team = team_of_request(s, r) ?? fail Wrong { status: 401u16, why: why_no_team(s, r) }
+    // As vibemon: a blocked team may look, and change nothing.
+    if team_of(team).blocked && !(r.method == "GET" || r.method == "HEAD" || r.method == "OPTIONS") { fail Wrong { status: 403u16, why: "team is blocked" } }
+    enter(team)
+}
+
+/// Goes to the home of the team that has this sandbox.
+priv fn enter_team_of(id: str) needs { Serving } fails { Wrong } {
+    for team in team_ids() {
+        if !there(std.path.join(std.path.join(team_home(team), "machines"), id)) { continue }
+        if team_of(team).blocked { fail Wrong { status: 403u16, why: "team is blocked" } }
+        enter(team)
+        return
+    }
+}
+
+@derive(std.Json)
+priv struct Trouble { code: u16, message: str, @std.Json(omit_empty: true) error_code: str = "" }
+
+/// Runs a handler and turns what fails into an answer in E2B's form.
+priv fn answer_one(s: Server, mut c: Conn, r: Request) needs { Serving } {
+    let status = 500u16
+    let why = ""
+    let code = ""
+    let said: Option<Reply> = .None
+    let came = std.sys.Clock.wall().ns
+    defer { if s.log { log_request(s, r.method, r.path, if said is .Some(x) { x.status } else { status }, (std.sys.Clock.wall().ns - came) / 1_000_000) } }
+    try { said = .Some(route(s, mut c, r)?) } catch {
+        Wrong { status: n, why: w, code: c2 } => { status = n; why = w.clone(); code = c2.clone() },
+        Refused { why: w } => { status = status_of(w); why = w.clone() },
+        std.sys.IoError { kind, path } => why = "$path: ${kind.message()}",
+    }
+    if code.is_empty() && status == 500u16 { code = "internal_server_error" }
+    if said is .Some(reply) {
+        if reply.status == 0u16 { return }
+        let body = std.bytes.of_str(reply.body)
+        let _ = begin_answer(mut c, reply.status, reply.kind, .Some(body.len()), reply.headers)
+        if r.method != "HEAD" { let _ = raw_send(mut c, body) }
+        return
+    }
+    if c.answered { c.open = false; return }
+    let text = std.json.encode(Trouble { code: status, message: why, error_code: code })
+    let _ = begin_answer(mut c, status, "application/json", .Some(std.bytes.of_str(text).len()), [])
+    let _ = raw_send(mut c, std.bytes.of_str(text))
+}
+
+@derive(std.Json)
+priv struct RequestLine { time: str, method: str, path: str, status: u16, ms: i64 }
+
+/// One line for a request. No query and no upload address: they hold tokens.
+priv fn log_request(s: Server, method: str, path: str, status: u16, ms: i64) needs { std.sys.Stdio, std.sys.Clock } {
+    let shown = if path.starts_with("/uploads/") { "/uploads/..." } else { path.clone() }
+    if s.log_json {
+        let now = std.time.format_rfc3339(std.time.Timestamp { ns: std.sys.Clock.wall().ns })
+        std.sys.Stdio.eprintln(std.json.encode(RequestLine { time: now, method: method.clone(), path: shown, status, ms }))
+    } else { std.sys.Stdio.eprintln("$method $shown $status ${ms}ms") }
+}
+
+priv fn status_of(why: str) -> u16 {
+    if why.starts_with("there is no ") { 404u16 } else if std.text.contains(why, " already") || std.text.contains(why, "has the volume") { 409u16 } else { 400u16 }
+}
+
+priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    // A connection may bring several requests, of several teams.
+    enter("")
+    let target = envd_target(r, name_of_host(s.domain))
+    c.any_site = false
+    if !known_caller(s, r, target is .Some(_)) { fail Wrong { status: 403u16, why: "this Host or Origin is not the server's own" } }
+    let amiss = header_fault(r)
+    if !amiss.is_empty() {
+        c.any_site = true
+        return Reply { status: 400u16, body: "$amiss\n", kind: "text/plain; charset=utf-8" }
+    }
+    let parts = std.text.split(r.path[1..r.path.len()].clone(), "/")
+    let seg: Vec<str> = []
+    for p in parts { if !p.is_empty() { seg.push(p.clone()) } }
+    if target is .Some(target) {
+        if !s.secret.is_empty() { if cluster_route(s, mut c, r, seg, target.0)? is .Some(done) { return done } }
+        c.any_site = true
+        // envd's own calls for the server are not to be had by a sandbox's address.
+        if target.1 == ENVD_PORT && is_control_path(seg) { return reserved(r) }
+        let preflight = r.method == "OPTIONS" && !r.header("origin").is_empty() && !r.header("access-control-request-method").is_empty()
+        let _ = named(machines(), target.0)?
+        enter_team_of(target.0)?
+        // Gone, or paused for good: E2B's proxy says the same of both, and its
+        // clients take it for "not running".
+        let dir = std.path.join(machines(), target.0)
+        let lost = !there(dir) || (doing(target.0) is .None && !life_in(dir).auto_resume)
+        if preflight && (lost || target.1 == ENVD_PORT) { return preflight_reply(r) }
+        if lost { return proxy_fault(r, 502u16, target.0, "The sandbox was not found", .None) }
+        if target.1 == ENVD_PORT { return envd_route(s, mut c, r, target.0, seg)? }
+        return proxy(s, mut c, r, target.0, target.1, r.path, false)?
+    }
+    // The page and its script hold nothing; all they show they ask for with the key.
+    if r.method == "GET" && seg.is_empty() { return page_reply(0i32, "text/html; charset=utf-8") }
+    if r.method == "GET" && seg.len() == 1 && seg[0] == "page.js" { return page_reply(1i32, "text/javascript; charset=utf-8") }
+    if r.method == "GET" && seg.len() == 1 && seg[0] == "page.css" { return page_reply(2i32, "text/css; charset=utf-8") }
+    if r.method == "GET" && seg.len() == 1 && seg[0] == "health" {
+        // A member that cannot read the cluster's store cannot serve.
+        if !s.secret.is_empty() { let _ = store_get("health")? }
+        return empty_reply(204u16)
+    }
+    if !seg.is_empty() && (seg[0] == "v2" || seg[0] == "v3") { let _ = try seg.remove(0u64) }
+    if seg.is_empty() { fail missing("there is no such address") }
+    // E2B's older clients write a sandbox's name as ID-CLIENT.
+    if seg.len() >= 2 && seg[0] == "sandboxes" {
+        // E2B's clients may add `-CLIENT` to an ID; an ID of ours holds no `-`.
+        if seg[1].ends_with("-$CLIENT_ID") { seg[1] = seg[1][0..seg[1].len() - CLIENT_ID.len() - 1u64].clone() }
+        for b in std.bytes.of_str(seg[1]) {
+            if !((b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 45u8) { fail wrong("Invalid sandbox ID") }
+        }
+    }
+    if !s.secret.is_empty() { if cluster_route(s, mut c, r, seg, "")? is .Some(done) { return done } }
+    // The address of an upload holds its own token.
+    if seg.len() == 3 && seg[0] == "uploads" && r.method == "PUT" {
+        for team in team_ids() {
+            enter(team)
+            if same(seg[1], upload_token(s, seg[2], r.param("expires"))) { break }
+        }
+        return take_upload(s, mut c, seg[1], seg[2], r.param("expires"))?
+    }
+    // The sandbox, its envd and its ports have their tokens too.
+    if seg[0] == "sandboxes" && seg.len() >= 3 && (seg[2] == "envd" || seg[2] == "ports") {
+        enter_team_of(seg[1])?
+        return sandbox_route(s, mut c, r, seg)?
+    }
+    if seg[0] == "volumecontent" && seg.len() >= 2 {
+        if team_of_request(s, r) is .Some(team) { enter(team) } else {
+            let bearer = r.header("authorization")
+            for team in team_ids() {
+                enter(team)
+                if volume_token_fits(s, seg[1], bearer) { break }
+            }
+        }
+        return content_route(s, mut c, r, seg)?
+    }
+    // A signed address of the E2B client, reaching us without a host or header of
+    // the sandbox: the signature fits only the one it was made for.
+    if seg.len() == 1 && seg[0] == "files" && !r.param("signature").is_empty() {
+        for team in team_ids() {
+            enter(team)
+            for l in listed() {
+                if l.state != "snapshot" && unsigned_why(s, r, l.name, if r.method == "GET" { "read" } else { "write" }).is_empty() { return envd_route(s, mut c, r, l.name, seg)? }
+            }
+        }
+        fail Wrong { status: 401u16, why: "the signature fits no sandbox, or its time is over" }
+    }
+    let top = seg[0].clone()
+    if top == "docs" && seg.len() == 3 && seg[1] == "api" && seg[2] == "cli" { return login_route(s, mut c, r)? }
+    if top == "auth" && seg.len() == 2 { return auth_route(s, mut c, r, seg[1])? }
+    // A sandbox's own token may look at it and keep it alive.
+    let own = !r.header("x-access-token").is_empty() && top == "sandboxes" && seg.len() >= 2 && ((seg.len() == 2 && r.method == "GET") || (seg.len() == 3 && r.method == "POST" && (seg[2] == "timeout" || seg[2] == "refreshes")))
+    if own && team_of_request(s, r) is .None {
+        let _ = named(machines(), seg[1])?
+        enter_team_of(seg[1])?
+        if !same(r.header("x-access-token"), access_of(s, seg[1])) { fail Wrong { status: 401u16, why: "Invalid or expired access token" } }
+        return sandbox_route(s, mut c, r, seg)?
+    }
+    if top == "admin" || top == "nodes" {
+        if !same(r.header("x-admin-token"), admin_key()?) { fail Wrong { status: 401u16, why: if r.header("x-admin-token").is_empty() { "authorization header is missing" } else { "Invalid admin token" } } }
+        return if top == "admin" { admin_route(s, mut c, r, seg)? } else { node_route(s, mut c, r, seg)? }
+    }
+    // Upstream's operations on pools of machines: there are none here, and only
+    // the operator is told so.
+    if top == "clusters" && seg.len() >= 3 && seg[2] == "rigs" {
+        if !same(r.header("x-admin-token"), admin_key()?) { fail Wrong { status: 401u16, why: if r.header("x-admin-token").is_empty() { "authorization header is missing" } else { "Invalid admin token" } } }
+        fail Wrong { status: 501u16, why: "Not implemented by this deployment" }
+    }
+    // As vibemon, whoever asks: there are none any more.
+    if top == "access-tokens" && ((r.method == "POST" && seg.len() == 1) || (r.method == "DELETE" && seg.len() == 2)) { return fault_reply(410u16, "E2B_ACCESS_TOKEN is deprecated and no longer supported. Use an API key (E2B_API_KEY) instead. See https://e2b.dev/docs/migration/access-token-deprecation") }
+    // The teams are a person's, not a team key's.
+    if top == "teams" && seg.len() == 1 && r.method == "GET" { return teams_reply(s, r)? }
+    need_key(s, r)?
+    match top {
+        "sandboxes" => sandbox_route(s, mut c, r, seg)?,
+        "snapshots" => snapshot_route(r)?,
+        "templates" => template_route(s, mut c, r, seg)?,
+        "volumes" => volume_route(s, mut c, r, seg)?,
+        "events" => event_route(mut c, r, seg)?,
+        "teams" => team_route(r, seg)?,
+        "api-keys" => {
+            // As vibemon: keys are not looked after with a key of the team.
+            not_by_team_key(s, r)?
+            if r.method == "POST" && !r.header("x-admin-token").is_empty() { fail Wrong { status: 401u16, why: "authorization header is missing" } }
+            key_route(mut c, r, seg, maker_of(s, r))?
+        },
+        "secrets" => secret_route(mut c, r, seg)?,
+        _ => fail missing("there is no such address"),
+    }
+}
+
+/// The request's JSON body.
+priv fn read_json<T: std.Json + std.Clone>(mut c: Conn) -> T needs { std.sys.Net, std.sys.Clock, Machine } fails { Wrong } {
+    let body = body_all(mut c, MOST_JSON)?
+    let text = std.text.from_utf8_lossy(body.view_of())
+    let made = try std.json.decode<T>(if std.text.trim(text).is_empty() { "{}" } else { text })
+    match made { .Ok(v) => v.clone(), .Err(e) => fail wrong("validation error: ${e.format()}") }
+}
+
+/// Everything one connection asks, and then it is closed.
+priv fn talk(s: Server, sock: i32) needs { Serving } {
+    let c = Conn { sock }
+    while c.open {
+        let .Some(r) = read_request(mut c) else { break }
+        answer_one(s, mut c, r)
+        // What the handler did not read is in the way of the next request.
+        if !c.body_over { c.open = false }
+    }
+    leave(sock)
+}
+
+/// Requests served at a time, each by a process of its own. The output of a
+/// command that runs on is one of them for as long, and a machine runs 253.
+priv const MOST_AT_ONCE: u32 = 1024u32
+
+pub fn serve(listen: str, port: u16, told: ServeSettings, cluster: ClusterOptions, me: str) needs { Serving } fails { Refused, std.sys.IoError } {
+    let ip = std.sys.Ipv4Addr.parse(listen) ?? fail Refused { why: "--listen is an IPv4 address, such as 127.0.0.1" }
+    if !there(main_home()) { std.sys.Fs.make_dir_all(main_home())? }
+    enter("")
+    // What the node tells of itself is counted from here.
+    std.sys.Fs.write_atomic(std.path.join(main_home(), "node-started"), std.bytes.of_str(time_text()))?
+    std.sys.Fs.write_atomic(std.path.join(main_home(), "node-creates"), [])?
+    let door = std.sys.Net.listen(std.sys.SocketAddr.v4(ip, port), std.sys.ListenOptions {})?
+    let real = std.sys.Net.local_port(door) ?? port
+    let sock = std.os.into_raw(move door)
+    Door.keep(sock)
+    if !(told.log.is_empty() || told.log == "off" || told.log == "info") { fail Refused { why: "--log is off or info" } }
+    note_private(std.path.join(main_home(), "boot-concurrency"), "${told.boot_concurrency}")?
+    note_private(std.path.join(main_home(), "max-builds"), "${told.max_builds}")?
+    let tls_port = start_front(told.clone(), real)?
+    let (secret, node_id) = start_member(cluster, listen, real, me)?
+    let key = server_key()?
+    let s = Server {
+        me: me.clone(), key, port: real, listen: listen.clone(), tls_port, log: told.log == "info", log_json: told.log_json, secret, node_id, open_ports: told.open_ports,
+        domain: if told.domain.is_empty() { "localhost:$real" } else { std.text.lower(told.domain) },
+    }
+    // Where the egress proxies send what a sandbox asks about itself.
+    note_private(std.path.join(main_home(), "port"), "$real")?
+    if listen != "127.0.0.1" { std.sys.Stdio.eprintln("microvm: warning: others on your network can reach this server, without encryption") }
+    std.sys.Stdio.write_out("http://$listen:$real\nthe key is in ${std.path.join(main_home(), "key")}; `microvm key` prints it\n")?
+    if !s.secret.is_empty() {
+        if Door.fork() == 0i32 {
+            leave(sock)
+            cluster_upkeep(s)
+            std.sys.Process.exit(0u8)
+        }
+    }
+    let at_once = 0u32
+    let sampled = 0i64
+    // A cluster is told when this server is asked to stop, so that it keeps the
+    // sandboxes for a server that is back soon.
+    if !s.secret.is_empty() { Door.watch_stop() }
+    while true {
+        if Door.stopped() != 0i32 {
+            try { let _ = ask_member(Cmd { op: "leave" })? } catch { Refused { why } => log_line(main_home(), "error", why) }
+            std.sys.Process.exit(0u8)
+        }
+        // A cluster's member samples them all instead.
+        if s.secret.is_empty() && now_s() >= sampled + 5i64 {
+            sampled = now_s()
+            let _ = try sample_alone()
+        }
+        let came = wait([sock], [if at_once < MOST_AT_ONCE { TO_READ } else { 0u8 }], 200i32)
+        let gone = Door.reap()
+        at_once -= std.num.min(gone, at_once)
+        if came[0] == 0u8 { continue }
+        let listening: std.os.Fd = std.os.from_raw(sock)
+        let new = try std.sys.Net.accept(listening)
+        let _ = std.os.into_raw(move listening)
+        let .Ok(fd) = move new else { continue }
+        let line = std.os.into_raw(move fd)
+        Door.keep(line)
+        let child = Door.fork()
+        if child == 0i32 {
+            leave(sock)
+            talk(s, line)
+            std.sys.Process.exit(0u8)
+        }
+        if child > 0i32 { at_once += 1u32 }
+        leave(line)
+    }
+}

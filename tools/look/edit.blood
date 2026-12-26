@@ -1,0 +1,614 @@
+/// The editor's text and what is done to it: typing with one cursor or many,
+/// undo, folding, comments, saving and the drafts that outlive a quit.
+namespace look
+
+/// A place in the text: a line, and a byte in it.
+@derive(Eq, Show)
+pub struct Cur { pub row: u64, pub col: u64 }
+
+priv struct Snap { lines: Vec<str>, curs: Vec<Cur> }
+
+/// A list to choose from at the cursor.
+priv struct Menu { what: str, items: Vec<(str, str)>, at: u64 = 0 }
+
+pub struct Ed {
+    path: str
+    lines: Vec<str>
+    /// The last one is followed by the screen.
+    curs: Vec<Cur>
+    top: u64 = 0
+    /// What the file held when it was read or written last, or when the unsaved
+    /// text was typed.
+    disk: str = ""
+    back: Vec<Snap> = []
+    again: Vec<Snap> = []
+    /// Typing that follows typing is one step to undo.
+    typing: bool = false
+    folded: Vec<u64> = []
+    syntax: Option<Syntax> = .None
+    /// Markdown shown formatted, but for the lines with a cursor.
+    formed: bool = false
+    auto: bool = false
+    /// What the file is read and written as.
+    encoding: str = "utf-8"
+    /// Long lines go on below instead of sliding.
+    wrap: bool = false
+    said: str = ""
+    asks: str = ""
+    words: str = ""
+    menu: Option<Menu> = .None
+    /// Where to return to after following a link or a definition.
+    from: Vec<(str, Cur)> = []
+    height: u64 = 24
+    width: u64 = 80
+    /// What another program left in the file, once a ^S has been refused over it.
+    refused: Option<str> = .None
+}
+
+priv fn state_dir() -> str needs { std.sys.Env } {
+    let state = std.sys.Env.var("XDG_STATE_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/state")
+    std.path.join(state, "look")
+}
+
+/// Where unsaved text of `path` waits.
+priv fn draft_of(path: str) -> str needs { std.sys.Env } {
+    let flat = path.replace("%", "%25").replace("/", "%2F")
+    let from: u64 = if flat.len() > 200 { flat.len() - 200 } else { 0 }
+    while from < flat.len() && (flat.byte(from) & 0xC0) == 0x80 { from += 1 }
+    std.path.join(state_dir(), "drafts/${flat[from..flat.len()]}")
+}
+
+priv fn split_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in std.text.split(text, "\n") { out.push(l.clone()) }
+    // The last newline ends the last line; it does not start another.
+    if out.len() > 1 && out[out.len() - 1].is_empty() { let _ = try out.pop() }
+    out
+}
+
+pub fn Ed.text(e: Ed) -> str {
+    let all = std.text.join(e.lines, "\n")
+    if e.disk.is_empty() || e.disk.ends_with("\n") { "$all\n" } else { all }
+}
+
+pub fn Ed.changed(e: Ed) -> bool {
+    let now = e.text()
+    now != e.disk && !(e.disk.is_empty() && now == "\n")
+}
+
+/// What the file held when the draft of `path` was typed.
+priv fn base_of(path: str) -> str needs { std.sys.Env } { "${draft_of(path)}.base" }
+
+/// The encodings a file can be read and written as.
+priv const ENCODINGS: str = "utf-8, utf-16le, utf-16be, latin-1"
+
+/// The bytes as text, unless they are not of that encoding.
+priv fn read_as(bytes: [u8], encoding: str) -> Option<str> {
+    let out: str = ""
+    if encoding == "utf-8" {
+        let text = std.text.from_utf8_lossy(bytes)
+        return if text.len() == bytes.len() { .Some(text) } else { .None }
+    }
+    if encoding == "latin-1" {
+        for b in bytes { out.push(std.text.from_scalar(b.to_u32())) }
+        return .Some(out)
+    }
+    if bytes.len() % 2 != 0 { return .None }
+    let little = encoding == "utf-16le"
+    let high: u32 = 0u32
+    let i: u64 = 0
+    while i + 1 < bytes.len() {
+        let a: u32 = bytes[i].to_u32()
+        let b: u32 = bytes[i + 1].to_u32()
+        let unit: u32 = if little { b * 256u32 + a } else { a * 256u32 + b }
+        // The mark at the start says the order of bytes and is not text.
+        let mark = i == 0u64 && unit == 0xFEFFu32
+        i += 2
+        if mark { continue }
+        if unit >= 0xD800u32 && unit < 0xDC00u32 { high = unit; continue }
+        let code: u32 = if unit >= 0xDC00u32 && unit < 0xE000u32 {
+            if high == 0u32 { return .None }
+            0x10000u32 + (high - 0xD800u32) * 1024u32 + (unit - 0xDC00u32)
+        } else { unit }
+        high = 0u32
+        out.push(std.text.from_scalar(code))
+    }
+    .Some(out)
+}
+
+/// The text as the bytes of an encoding, unless it has no place for some letter.
+priv fn written_as(text: str, encoding: str) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    if encoding == "utf-8" {
+        for b in std.bytes.of_str(text).view_of() { out.push(b) }
+        return .Some(out)
+    }
+    let little = encoding == "utf-16le"
+    let units: Vec<u32> = []
+    if encoding != "latin-1" { units.push(0xFEFFu32) }
+    for c in std.text.chars(text) {
+        let n: u32 = c
+        if encoding == "latin-1" {
+            if n > 255u32 { return .None }
+            out.push((n & 255u32).to_u8())
+        } else if n >= 0x10000u32 {
+            units.push(0xD800u32 + (n - 0x10000u32) / 1024u32)
+            units.push(0xDC00u32 + (n - 0x10000u32) % 1024u32)
+        } else {
+            units.push(n)
+        }
+    }
+    for u in units {
+        let (hi, lo) = (((u >> 8u32) & 255u32).to_u8(), (u & 255u32).to_u8())
+        out.push(if little { lo } else { hi })
+        out.push(if little { hi } else { lo })
+    }
+    .Some(out)
+}
+
+/// What a file holds: its encoding, and the text.
+priv fn read_file(path: str, asked: str) -> (str, str) needs { Disk } fails { Failed } {
+    let bytes = try { std.sys.Fs.read_regular_bounded(path, MOST_BYTES)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "$path: ${kind.message()}" } }
+    let held = bytes.view_of()
+    let encoding = asked.clone()
+    if encoding.is_empty() {
+        let marked = held.len() >= 2 && ((held[0] == 0xFFu8 && held[1] == 0xFEu8) || (held[0] == 0xFEu8 && held[1] == 0xFFu8))
+        if marked { encoding = if held[0] == 0xFFu8 { "utf-16le" } else { "utf-16be" } }
+        else {
+            for b in held { if b == 0u8 { fail Failed { why: "$path is not text" } } }
+            encoding = if read_as(held, "utf-8") is .Some(_) { "utf-8" } else { "latin-1" }
+        }
+    }
+    match read_as(held, encoding) {
+        .Some(text) => (encoding, text.clone()),
+        .None => fail Failed { why: "It is not $encoding text" },
+    }
+}
+
+/// Opens `path`, which need not exist yet, with what was left unsaved.
+pub fn open_text(path: str, line: u64) -> Ed needs { Disk } fails { Failed } {
+    let (encoding, disk) = if std.sys.Fs.exists(path) ?? false { read_file(path, "")? } else { ("utf-8", "") }
+    let e = Ed { path: path.clone(), lines: split_lines(disk), curs: [Cur { row: 0, col: 0 }], disk: disk.clone(), syntax: syntax_for(path), encoding: encoding.clone() }
+    if encoding != "utf-8" { e.said = "Read as $encoding, and saved so; alt-e reads it another way" }
+    e.formed = path.ends_with(".md") || path.ends_with(".markdown")
+    e.auto = std.sys.Fs.exists(std.path.join(state_dir(), "autosave")) ?? false
+    let draft = std.sys.Fs.read_text(draft_of(path)) ?? ""
+    if !draft.is_empty() && draft != disk {
+        e.keep_step()
+        e.lines = split_lines(draft)
+        // Saving compares with what the draft was typed over, not with what is
+        // there now.
+        e.disk = std.sys.Fs.read_text(base_of(path)) ?? disk.clone()
+        e.said = if e.disk == disk { "Unsaved text from before; ^S saves it, ^Z takes the file's" } else { "Unsaved text from before, and the file has changed on disk since" }
+    }
+    if line > 0 { e.curs[0] = Cur { row: std.num.min(line - 1, e.lines.len() - 1), col: 0 } }
+    e
+}
+
+/// Writes the draft, or takes it away when nothing is unsaved.
+pub fn Ed.remember(mut e: Ed) needs { Disk } {
+    let at = draft_of(e.path)
+    if !e.changed() {
+        let _ = try std.sys.Fs.remove(at)
+        let _ = try std.sys.Fs.remove(base_of(e.path))
+        return
+    }
+    let _ = try std.sys.Fs.make_dir_all(std.path.parent(at) ?? "/")
+    let went = try {
+        std.sys.Fs.write(base_of(e.path), std.bytes.of_str(e.disk))?
+        std.sys.Fs.write(at, std.bytes.of_str(e.text()))?
+    }
+    if went is .Err(_) { e.said = "The unsaved text could not be kept" }
+}
+
+/// Writes the text. A file that another program changed is left alone, unless
+/// `by_hand` is said twice over the same change; auto-save never writes over one.
+pub fn Ed.save(mut e: Ed, by_hand: bool) needs { Disk } {
+    let now = if std.sys.Fs.exists(e.path) ?? false {
+        let got = try read_file(e.path, e.encoding)
+        match got { .Ok(found) => { let (_, t) = found; t.clone() }, .Err(x) => { e.said = "${x.why}; not saved"; return } }
+    } else { "" }
+    if now != e.disk && !(by_hand && e.refused == .Some(now.clone())) {
+        if by_hand { e.refused = .Some(now.clone()) }
+        e.said = if by_hand { "The file changed on disk; ^S again writes over it" } else { "The file changed on disk; not saved over it" }
+        return
+    }
+    let text = e.text()
+    let .Some(bytes) = written_as(text, e.encoding) else { e.said = "Some letters have no place in ${e.encoding}; not saved"; return }
+    let went = try std.sys.Fs.write(e.path, bytes)
+    if went is .Err(_) { e.said = "Could not save"; return }
+    e.disk = text
+    e.refused = .None
+    e.said = "Saved"
+    e.remember()
+}
+
+pub fn Ed.set_auto(mut e: Ed, on: bool) needs { Disk } {
+    let at = std.path.join(state_dir(), "autosave")
+    if on {
+        let _ = try std.sys.Fs.make_dir_all(state_dir())
+        let _ = try std.sys.Fs.write(at, std.bytes.of_str(""))
+    } else {
+        let _ = try std.sys.Fs.remove(at)
+    }
+    e.auto = on
+    e.said = if on { "Auto-save is on" } else { "Auto-save is off" }
+}
+
+/// Saves under another name, beside the file, and goes on with that one.
+pub fn Ed.save_as(mut e: Ed, name: str) needs { Disk } {
+    let path = if name.starts_with("/") { name.clone() } else { std.path.join(std.path.parent(e.path) ?? "/", name) }
+    let there = std.sys.Fs.exists(path) ?? false
+    if there && e.refused != .Some(path.clone()) {
+        e.refused = .Some(path.clone())
+        e.said = "$name is there already; save as $name again to write over it"
+        return
+    }
+    let text = e.text()
+    let .Some(bytes) = written_as(text, e.encoding) else { e.said = "Some letters have no place in ${e.encoding}; not saved"; return }
+    let went = try std.sys.Fs.write(path, bytes)
+    if went is .Err(_) { e.said = "Could not save"; return }
+    let _ = try std.sys.Fs.remove(draft_of(e.path))
+    let _ = try std.sys.Fs.remove(base_of(e.path))
+    e.path = path.clone()
+    e.disk = text
+    e.refused = .None
+    e.syntax = syntax_for(path)
+    e.said = "Saved as $name"
+}
+
+/// Reads the file again, as `encoding` when one is named.
+priv fn Ed.read_again(mut e: Ed, encoding: str) -> bool needs { Disk } {
+    let got = try read_file(e.path, encoding)
+    match got {
+        .Ok(found) => {
+            let (_, text) = found
+            e.keep_step()
+            e.encoding = encoding.clone()
+            e.lines = split_lines(text)
+            e.disk = text.clone()
+            e.folded.clear()
+            e.curs = [e.curs[e.curs.len() - 1].clone()]
+            e.tidy()
+            true
+        },
+        .Err(x) => { e.said = x.why.clone(); false },
+    }
+}
+
+/// Takes what was saved last; ^Z brings the unsaved text back.
+pub fn Ed.revert(mut e: Ed) needs { Disk } {
+    if e.read_again(e.encoding.clone()) { e.said = "Reverted to saved; ^Z brings the changes back" }
+}
+
+pub fn Ed.reopen(mut e: Ed, encoding: str) needs { Disk } {
+    let name = std.text.lower(encoding.trim().clone())
+    if !std.text.split(ENCODINGS, ", ").contains(name) { e.said = "Encodings: $ENCODINGS"; return }
+    if e.changed() { e.said = "Save or revert the changes first"; return }
+    if e.read_again(name) { e.said = "Read as $name, and saved so" }
+}
+
+/// Ends every line the other way; ^S writes it.
+pub fn Ed.line_endings(mut e: Ed) {
+    let crlf = false
+    for l in e.lines { if l.ends_with("\r") { crlf = true } }
+    e.keep_step()
+    for i in 0..e.lines.len() {
+        let l = e.lines[i].clone()
+        e.lines[i] = if !crlf { "$l\r" } else if l.ends_with("\r") { l[0..l.len() - 1].clone() } else { l.clone() }
+    }
+    e.tidy()
+    e.said = if crlf { "Lines now end with LF" } else { "Lines now end with CRLF" }
+}
+
+/// Goes to the next or the previous change since the last commit.
+pub fn Ed.to_change(mut e: Ed, forward: bool) needs { Disk } {
+    let dir = std.path.parent(e.path) ?? "/"
+    let name = std.path.file_name(e.path) ?? e.path.clone()
+    let old = std.path.join(state_dir(), "change-old")
+    let new = std.path.join(state_dir(), "change-new")
+    let got: Option<str> = try {
+        let committed = said_by(dir, "git", ["show", "HEAD:./$name"], 0)?
+        std.sys.Fs.make_dir_all(state_dir())?
+        std.sys.Fs.write(old, std.bytes.of_str(committed))?
+        std.sys.Fs.write(new, std.bytes.of_str(e.text()))?
+        said_by(dir, "git", ["diff", "--no-index", "--no-ext-diff", "--no-textconv", "-U0", old.clone(), new.clone()], 1)?
+    }
+    let diff = match got { .Some(d) => d.clone(), .None => { e.said = "Git has no committed text of this file"; return } }
+    let _ = try std.sys.Fs.remove(old)
+    let _ = try std.sys.Fs.remove(new)
+    let at: Vec<u64> = []
+    for l in std.text.lines(diff) {
+        if !l.starts_with("@@ ") { continue }
+        let plus = found(l, "+") ?? continue
+        let end = plus + 1u64
+        while end < l.len() && l.byte(end) >= 48 && l.byte(end) <= 57 { end += 1 }
+        let n: Option<u64> = try std.num.parse_u64(l[plus + 1u64..end].clone())
+        let line = n ?? continue
+        at.push(std.num.min(if line > 0u64 { line - 1u64 } else { 0u64 }, e.lines.len() - 1u64))
+    }
+    if at.is_empty() { e.said = "No change since the last commit"; return }
+    let row = e.curs[e.curs.len() - 1].row
+    let to: u64 = if forward { at[0u64] } else { at[at.len() - 1u64] }
+    if forward {
+        for k in 0..at.len() { if at[k] > row { to = at[k]; break } }
+    } else {
+        for k in 0..at.len() { if at[k] < row { to = at[k] } }
+    }
+    e.folded.clear()
+    e.curs = [Cur { row: to, col: 0 }]
+    e.tidy()
+}
+
+// Undo ------------------------------------------------------------------------
+
+pub fn Ed.keep_step(mut e: Ed) {
+    e.back.push(Snap { lines: e.lines.clone(), curs: e.curs.clone() })
+    if e.back.len() > 200 { let _ = e.back.try_remove(0) }
+    e.again.clear()
+}
+
+pub fn Ed.undo(mut e: Ed, redo: bool) {
+    let step = if redo { try e.again.pop() } else { try e.back.pop() }
+    let .Ok(s) = step else { e.said = if redo { "Nothing to do again" } else { "Nothing to undo" }; return }
+    let now = Snap { lines: e.lines.clone(), curs: e.curs.clone() }
+    if redo { e.back.push(now) } else { e.again.push(now) }
+    e.lines = s.lines.clone()
+    e.curs = s.curs.clone()
+    e.typing = false
+    e.folded.clear()
+}
+
+// Cursors ---------------------------------------------------------------------
+
+priv fn order(c: Cur) -> u64 { c.row * 4294967296 + c.col }
+
+/// In order, and no two in one place. The one followed stays the last.
+pub fn Ed.tidy(mut e: Ed) {
+    for i in 0..e.curs.len() {
+        e.curs[i].row = std.num.min(e.curs[i].row, e.lines.len() - 1)
+        e.curs[i].col = std.num.min(e.curs[i].col, e.lines[e.curs[i].row].len())
+    }
+    let main = e.curs[e.curs.len() - 1].clone()
+    let out: Vec<Cur> = []
+    for c in e.curs { if c != main && !out.contains(c) { out.push(c.clone()) } }
+    out.push(main)
+    e.curs = out
+}
+
+/// The cursors from the end of the text to its start, so that a change at one
+/// does not move those still to come.
+priv fn Ed.backwards(e: Ed) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..e.curs.len() { out.push(i) }
+    let keys: Vec<u64> = []
+    for c in e.curs { keys.push(order(c)) }
+    out.sort_by { a, b => std.Ord.cmp(keys[b], keys[a]) }
+    out
+}
+
+pub fn Ed.insert(mut e: Ed, text: str) {
+    for i in e.backwards() {
+        let (r, c) = (e.curs[i].row, e.curs[i].col)
+        let line = e.lines[r].clone()
+        e.lines[r] = "${line[0..c]}$text${line[c..line.len()]}"
+        for j in 0..e.curs.len() { if e.curs[j].row == r && e.curs[j].col >= c { e.curs[j].col += text.len() } }
+    }
+}
+
+/// A new line at every cursor, indented as the one it leaves.
+pub fn Ed.newline(mut e: Ed) {
+    for i in e.backwards() {
+        let (r, c) = (e.curs[i].row, e.curs[i].col)
+        let line = e.lines[r].clone()
+        let n: u64 = 0
+        while n < c && (line.byte(n) == 32 || line.byte(n) == 9) { n += 1 }
+        let lead = line[0..n].clone()
+        e.lines[r] = line[0..c].clone()
+        let _ = try e.lines.insert(r + 1, "$lead${line[c..line.len()]}")
+        for j in 0..e.curs.len() {
+            if e.curs[j].row > r { e.curs[j].row += 1 } else if e.curs[j].row == r && e.curs[j].col >= c { e.curs[j] = Cur { row: r + 1, col: e.curs[j].col - c + n } }
+        }
+        e.moved_lines(r, true)
+    }
+}
+
+priv fn Ed.join_up(mut e: Ed, r: u64) {
+    let len = e.lines[r - 1].len()
+    let both = "${e.lines[r - 1]}${e.lines[r]}"
+    e.lines[r - 1] = both
+    let _ = e.lines.try_remove(r)
+    for j in 0..e.curs.len() {
+        if e.curs[j].row == r { e.curs[j] = Cur { row: r - 1, col: e.curs[j].col + len } } else if e.curs[j].row > r { e.curs[j].row -= 1 }
+    }
+    e.moved_lines(r, false)
+}
+
+/// Folds below a line that was added or taken keep their headers.
+priv fn Ed.moved_lines(mut e: Ed, at: u64, added: bool) {
+    for i in 0..e.folded.len() {
+        if e.folded[i] > at { if added { e.folded[i] += 1 } else { e.folded[i] -= 1 } }
+    }
+}
+
+pub fn Ed.rub(mut e: Ed) {
+    for i in e.backwards() {
+        let (r, c) = (e.curs[i].row, e.curs[i].col)
+        if c > 0 {
+            let line = e.lines[r].clone()
+            let from = before(line, c)
+            e.lines[r] = "${line[0..from]}${line[c..line.len()]}"
+            for j in 0..e.curs.len() { if e.curs[j].row == r && e.curs[j].col >= c { e.curs[j].col -= c - from } }
+        } else if r > 0 {
+            e.join_up(r)
+        }
+    }
+}
+
+pub fn Ed.cut_ahead(mut e: Ed) {
+    for i in e.backwards() {
+        let (r, c) = (e.curs[i].row, e.curs[i].col)
+        let line = e.lines[r].clone()
+        if c < line.len() {
+            let to = after(line, c)
+            e.lines[r] = "${line[0..c]}${line[to..line.len()]}"
+            for j in 0..e.curs.len() { if e.curs[j].row == r && e.curs[j].col > c { e.curs[j].col -= to - c } }
+        } else if r + 1 < e.lines.len() {
+            e.join_up(r + 1)
+        }
+    }
+}
+
+// Folding ---------------------------------------------------------------------
+
+priv fn indent_of(line: str) -> u64 {
+    let n: u64 = 0
+    while n < line.len() && (line.byte(n) == 32 || line.byte(n) == 9) { n += 1 }
+    if n == line.len() { 4294967295 } else { n }
+}
+
+/// The first line after the deeper ones that follow `r`.
+pub fn Ed.block_end(e: Ed, r: u64) -> u64 {
+    let base = indent_of(e.lines[r])
+    let i = r + 1
+    let end = r + 1
+    while i < e.lines.len() && indent_of(e.lines[i]) > base {
+        if indent_of(e.lines[i]) != 4294967295 { end = i + 1 }
+        i += 1
+    }
+    end
+}
+
+/// The lines that are shown: those not inside a fold.
+pub fn Ed.shown(e: Ed) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    while i < e.lines.len() {
+        out.push(i)
+        i = if e.folded.contains(i) { e.block_end(i) } else { i + 1 }
+    }
+    out
+}
+
+pub fn Ed.fold(mut e: Ed) {
+    let r = e.curs[e.curs.len() - 1].row
+    for i in 0..e.folded.len() { if e.folded[i] == r { let _ = e.folded.try_remove(i); return } }
+    if e.block_end(r) > r + 1 { e.folded.push(r); e.curs = [Cur { row: r, col: std.num.min(e.curs[e.curs.len() - 1].col, e.lines[r].len()) }] } else { e.said = "Nothing to fold here" }
+}
+
+/// Moves every cursor by lines, over the folded ones.
+pub fn Ed.up_down(mut e: Ed, by: i64) {
+    let shown = e.shown()
+    for i in 0..e.curs.len() {
+        let at: u64 = 0
+        for k in 0..shown.len() { if shown[k] <= e.curs[i].row { at = k } }
+        let to: u64 = if by < 0 { let n = (0 - by).to_u64(); if n > at { 0 } else { at - n } } else { std.num.min(at + by.to_u64(), shown.len() - 1) }
+        let col = e.curs[i].col
+        let line = e.lines[shown[to]].clone()
+        let col2 = std.num.min(col, line.len())
+        while col2 > 0 && col2 < line.len() && (line.byte(col2) & 0xC0) == 0x80 { col2 -= 1 }
+        e.curs[i] = Cur { row: shown[to], col: col2 }
+    }
+}
+
+pub fn Ed.sideways(mut e: Ed, right: bool) {
+    for i in 0..e.curs.len() {
+        let c = e.curs[i].clone()
+        let line = e.lines[c.row].clone()
+        if right {
+            if c.col < line.len() { e.curs[i].col = after(line, c.col) } else if c.row + 1 < e.lines.len() { e.curs[i] = Cur { row: c.row + 1, col: 0 } }
+        } else if c.col > 0 { e.curs[i].col = before(line, c.col) } else if c.row > 0 {
+            e.curs[i] = Cur { row: c.row - 1, col: e.lines[c.row - 1].len() }
+        }
+    }
+}
+
+pub fn Ed.line_end(mut e: Ed, end: bool) {
+    for i in 0..e.curs.len() {
+        let line = e.lines[e.curs[i].row].clone()
+        // Home goes to the first letter first, then to the margin.
+        let first: u64 = 0
+        while first < line.len() && (line.byte(first) == 32 || line.byte(first) == 9) { first += 1 }
+        e.curs[i].col = if end { line.len() } else if e.curs[i].col == first { 0 } else { first }
+    }
+}
+
+priv fn in_word(b: u8) -> bool { (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b >= 128 }
+
+/// The word around a place: where it starts and ends.
+pub fn word_at(line: str, col: u64) -> (u64, u64) {
+    let lo = std.num.min(col, line.len())
+    let hi = lo
+    while lo > 0 && in_word(line.byte(lo - 1)) { lo -= 1 }
+    while hi < line.len() && in_word(line.byte(hi)) { hi += 1 }
+    (lo, hi)
+}
+
+/// One more cursor at the next place the word under the last one stands.
+pub fn Ed.next_same(mut e: Ed) {
+    let main = e.curs[e.curs.len() - 1].clone()
+    let (lo, hi) = word_at(e.lines[main.row], main.col)
+    if hi == lo { e.said = "No word under the cursor"; return }
+    let word = e.lines[main.row][lo..hi].clone()
+    let off = main.col - lo
+    let n = e.lines.len()
+    for k in 0..n + 1 {
+        let r = (main.row + k) % n
+        let line = e.lines[r].clone()
+        let from: u64 = if k == 0 { hi } else { 0 }
+        while from + word.len() <= line.len() {
+            if line[from..from + word.len()] == word && word_at(line, from) == (from, from + word.len()) {
+                let c = Cur { row: r, col: from + off }
+                if !e.curs.contains(c) { e.curs.push(c); return }
+            }
+            from = after(line, from)
+        }
+    }
+    e.said = "No more of $word"
+}
+
+pub fn Ed.cursor_beside(mut e: Ed, below: bool) {
+    let main = e.curs[e.curs.len() - 1].clone()
+    let kept = e.curs.clone()
+    e.curs = [main.clone()]
+    e.up_down(if below { 1 } else { 0 - 1 })
+    let next = e.curs[0].clone()
+    e.curs = kept
+    if next.row != main.row && !e.curs.contains(next) { e.curs.push(next) }
+}
+
+// Comments --------------------------------------------------------------------
+
+priv fn comment_mark(path: str) -> str {
+    let name = std.path.file_name(path) ?? path
+    let end = match rfound(name, ".") { .Some(d) => name[d + 1..name.len()].clone(), .None => "" }
+    match end {
+        "rs" | "blood" | "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "c" | "h" | "m" | "cc" | "cpp" | "hpp" | "go" | "java" | "swift" => "//",
+        "sql" | "lua" | "hs" => "--",
+        "lisp" | "el" | "clj" | "scm" => ";;",
+        "tex" => "%",
+        _ => "#",
+    }
+}
+
+/// Comments the lines with cursors, or takes their comment away.
+pub fn Ed.comment(mut e: Ed) {
+    let mark = comment_mark(e.path)
+    let rows: Vec<u64> = []
+    for c in e.curs { if !rows.contains(c.row) && !std.text.trim(e.lines[c.row]).is_empty() { rows.push(c.row) } }
+    if rows.is_empty() { return }
+    let all = true
+    let least: u64 = 4294967295
+    for r in rows { least = std.num.min(least, indent_of(e.lines[r])); if !std.text.trim_start(e.lines[r]).starts_with(mark) { all = false } }
+    for r in rows {
+        let line = e.lines[r].clone()
+        let at = if all { indent_of(line) } else { least }
+        let takes: u64 = if !all { 0 } else if line[at..line.len()].starts_with("$mark ") { mark.len() + 1 } else { mark.len() }
+        let puts = if all { "" } else { "$mark " }
+        e.lines[r] = "${line[0..at]}$puts${line[at + takes..line.len()]}"
+        for j in 0..e.curs.len() {
+            if e.curs[j].row != r || e.curs[j].col < at { continue }
+            e.curs[j].col = if e.curs[j].col >= at + takes { e.curs[j].col - takes + puts.len() } else { at }
+        }
+    }
+}

@@ -29,6 +29,9 @@ const localSuites = new Map([
   ["node:tools/desk", blood],
   ["node:tools/e2b", blood],
   ["node:tools/flywheel", blood],
+  ["node:tools/issues", `${blood}; also needs CHECKOUT_BIN and AGENT_BIN`],
+  ["node:tools/look", `${blood}; build the terminal workspace first`],
+  ["node:tools/term", `${blood}; built bterm, look and keep in one bundle`],
   ["node:tools/microvm", `${blood}; boots microVMs`],
   ["node:scripts:agent-stack", "macOS sandbox-exec, ovnfs, code-index, oc and omp"],
   ["python:bench/agent-loops:unittest", "The four agents it compares, built from tools/"],
@@ -444,6 +447,7 @@ function inventory(root) {
   }
   for (const [id, { runner, cwd, inputs }] of extraGroups) {
     const args = runner === "bun" ? ["test"] : ["--experimental-strip-types", "--test"];
+    if (id === "node:tools/term") args.push("--test-concurrency=1");
     const notes = [
       "Runner identified from the authored test's explicit node:test or bun:test import; success is not assumed",
     ];

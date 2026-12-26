@@ -1,0 +1,994 @@
+/// The sandboxes of the E2B API: each is a machine of this program.
+namespace microvm
+
+priv const ENVD_VERSION: str = "0.6.6"
+/// The `clientID` that E2B and vibemon give everywhere.
+priv const CLIENT_ID: str = "6532622b"
+
+@derive(std.Json)
+priv struct Resume { enabled: std.json.Value = std.json.Value.Null }
+
+@derive(std.Json)
+priv struct Mount { name: str = "", path: str = "" }
+@derive(std.Json)
+priv struct Network {
+    allowPublicTraffic: Option<bool> = .None
+    maskRequestHost: Option<str> = .None
+    httpsPorts: Vec<u64> = []
+    allowOut: Option<Vec<str>> = .None
+    denyOut: Option<Vec<str>> = .None
+    egressProxy: Option<Upstream> = .None
+    rules: Option<std.Map<str, Vec<Rule>>> = .None
+    allow_internet_access: Option<bool> = .None
+}
+
+/// The rules of a request, or nothing when it has none.
+priv fn policy_of(n: Network, internet: bool) -> Option<Policy> fails { Wrong } {
+    if internet && n.allowOut is .None && n.denyOut is .None && n.egressProxy is .None && n.rules is .None { return .None }
+    let p = Policy { internet, allowOut: n.allowOut.clone() ?? [], denyOut: n.denyOut.clone() ?? [], rules: n.rules.clone() ?? std.Map.new(), egressProxy: n.egressProxy.clone() }
+    rule_sizes(p)?
+    let why = policy_trouble(p)
+    if !why.is_empty() { fail wrong(why) }
+    .Some(normalized(p))
+}
+
+/// How much E2B's header rules may hold.
+priv fn rule_sizes(p: Policy) fails { Wrong } {
+    if p.rules.len() > 10u64 { fail wrong("network rules may target at most 10 domains") }
+    for domain in p.rules.keys_view() {
+        if domain.is_empty() || domain.len() > 128u64 { fail wrong("network rule domain must be 1..=128 characters") }
+        let list = p.rules.get_cloned(domain) ?? []
+        if list.len() > 1u64 { fail wrong("at most 1 rule per domain is allowed ($domain)") }
+        for rule in list {
+            let .Some(t) = rule.transform else { continue }
+            if t.headers.len() > 20u64 { fail wrong("a rule may set at most 20 headers") }
+            for name in t.headers.keys_view() {
+                if name.is_empty() || name.len() > 64u64 { fail wrong("invalid header name \"$name\"") }
+                if (t.headers.get_cloned(name) ?? "").len() > 2048u64 { fail wrong("header $name value exceeds 2048 characters") }
+            }
+        }
+    }
+}
+
+/// What a program in a machine with rules is told, so that it asks the proxy.
+priv fn proxy_vars(mut env: Vec<str>) {
+    for n in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"] { set_in(mut env, "$n=http://127.0.0.1:3128") }
+    for n in ["NO_PROXY", "no_proxy"] { set_in(mut env, "$n=localhost,127.0.0.1,::1") }
+    // Python and Node bring their own CAs; a host with header rules answers with
+    // one of the sandbox, which is put among the system's.
+    for n in ["REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS"] { set_in(mut env, "$n=$CA_BUNDLE") }
+}
+
+/// Takes a machine's network device away and puts it behind the proxy, for
+/// machines that run what a caller of the server gave.
+priv fn guard(mut k: Kind) {
+    k.mac = ""
+    k.egress = std.json.encode(Policy {})
+    proxy_vars(mut k.env)
+}
+
+/// The ports that are spoken to with TLS, checked.
+priv fn https_ports(ports: Vec<u64>) -> Vec<u64> fails { Wrong } {
+    if ports.len() > 128u64 { fail wrong("httpsPorts may list at most 128 ports") }
+    let out: Vec<u64> = []
+    for p in ports {
+        if p == 0u64 || p > 65_535u64 { fail wrong("invalid https port $p") }
+        if p == 49_983u64 { fail wrong("port 49983 cannot be an https port") }
+        if out.contains(p) { fail wrong("duplicate https port $p") }
+        out.push(p)
+    }
+    out
+}
+
+/// The rules as they are told: without the proxy's password and the headers.
+priv fn told_rules(dir: str) -> Option<Policy> needs { std.sys.Env, std.sys.Fs } {
+    if !(std.sys.Fs.exists(std.path.join(dir, "egress.json")) ?? false) { return .None }
+    let p = policy_in(dir)
+    if p.egressProxy is .Some(u) {
+        let shown = u.clone()
+        shown.password = ""
+        if shown.tls is .Some(t) { shown.tls = .Some(UpstreamTls { enabled: t.enabled, serverName: t.serverName.clone() }) }
+        p.egressProxy = .Some(shown)
+    }
+    let bare: std.Map<str, Vec<Rule>> = std.Map.new()
+    for n in p.rules.keys_view() { let none: Vec<Rule> = []; bare.insert(n.clone(), none) }
+    p.rules = bare
+    .Some(p)
+}
+
+/// New rules for a sandbox that has some: they hold from its next connection on.
+priv fn change_rules(id: str, n: Network) needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+    let dir = named(machines(), id)?
+    let k = kind_in(dir) ?? fail unknown(id)
+    if !k.mac.is_empty() {
+        fail Wrong { status: 409u16, why: "$id has a network of its own, which rules cannot reach; it was started from the command line with --net" }
+    }
+    // Nothing named means everything open, as E2B reads it.
+    let internet = n.allow_internet_access ?? true
+    let p = policy_of(n, internet)? ?? Policy { internet }
+    note_private(std.path.join(dir, "egress.json"), seal(std.json.encode(p))?)?
+    let life = life_in(dir)
+    life.internet = n.allow_internet_access
+    note_life(dir, life)?
+}
+
+@derive(std.Json)
+priv struct Identity { tokens: Option<std.Map<str, std.json.Value>> = .None }
+
+@derive(std.Json)
+priv struct NewSandbox {
+    templateID: str = ""
+    timeout: Option<i64> = .None
+    autoPauseMemory: Option<bool> = .None
+    iam: Option<Identity> = .None
+    autoPause: Option<bool> = .None
+    autoResume: Option<Resume> = .None
+    allow_internet_access: Option<bool> = .None
+    network: Option<Network> = .None
+    metadata: Option<std.Map<str, str>> = .None
+    envVars: Option<std.Map<str, str>> = .None
+    volumeMounts: Option<Vec<Mount>> = .None
+    vmonS3Mounts: Option<Vec<BucketMount>> = .None
+}
+
+@derive(std.Json)
+priv struct Change {
+    timeout: Option<i64> = .None
+    duration: Option<i64> = .None
+    autoPause: Option<bool> = .None
+    memory: Option<bool> = .None
+    count: Option<u64> = .None
+    name: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct Sandbox {
+    templateID: str
+    sandboxID: str
+    @std.Json(omit_empty: true) alias: str = ""
+    clientID: str = CLIENT_ID
+    envdVersion: str = ENVD_VERSION
+    envdAccessToken: str
+    @std.Json(omit_empty: true) trafficAccessToken: str = ""
+    @std.Json(omit_empty: true) domain: str = ""
+}
+
+@derive(std.Json)
+priv struct Lifecycle { autoResume: bool, onTimeout: str }
+
+@derive(std.Json)
+priv struct Detail {
+    templateID: str
+    sandboxID: str
+    @std.Json(omit_empty: true) alias: str = ""
+    clientID: str = CLIENT_ID
+    envdVersion: str = ENVD_VERSION
+    startedAt: str
+    endAt: str
+    state: str
+    cpuCount: u32
+    memoryMB: u64
+    diskSizeMB: u64
+    metadata: std.Map<str, str>
+    @std.Json(omit_empty: true) volumeMounts: Vec<Mount> = []
+    envdAccessToken: str
+    @std.Json(omit_empty: true) domain: str = ""
+    allowInternetAccess: Option<bool>
+    network: ShownNetwork
+    lifecycle: Lifecycle
+    /// Always null: a paused sandbox is kept until it is ended. E2B's Python
+    /// package needs the two named.
+    pausedRetentionSeconds: Option<u64> = .None
+    expiresAt: Option<str> = .None
+    /// Whose it is and where it runs, for the operator's list.
+    @std.Json(omit_empty: true) teamID: str = ""
+    @std.Json(omit_empty: true) teamName: str = ""
+    @std.Json(omit_empty: true) nodeID: str = ""
+}
+
+/// A sandbox in a list: without its token, its rules and how it ends.
+@derive(std.Json)
+priv struct Row {
+    templateID: str
+    sandboxID: str
+    @std.Json(omit_empty: true) alias: str = ""
+    clientID: str = CLIENT_ID
+    envdVersion: str = ENVD_VERSION
+    startedAt: str
+    endAt: str
+    state: str
+    cpuCount: u32
+    memoryMB: u64
+    diskSizeMB: u64
+    metadata: std.Map<str, str>
+    volumeMounts: Vec<Mount> = []
+    @std.Json(omit_empty: true) teamID: str = ""
+    @std.Json(omit_empty: true) teamName: str = ""
+    @std.Json(omit_empty: true) nodeID: str = ""
+    @std.Json(omit_empty: true) gpus: Option<u32> = .None
+    /// E2B's Python package needs the two named.
+    pausedRetentionSeconds: Option<u64> = .None
+    expiresAt: Option<str> = .None
+}
+
+priv fn row_of(d: Detail) -> Row {
+    Row {
+        templateID: d.templateID.clone(), sandboxID: d.sandboxID.clone(), alias: d.alias.clone(), startedAt: d.startedAt.clone(), endAt: d.endAt.clone(), state: d.state.clone(),
+        cpuCount: d.cpuCount, memoryMB: d.memoryMB, diskSizeMB: d.diskSizeMB, metadata: d.metadata.clone(), volumeMounts: d.volumeMounts.clone(),
+        teamID: d.teamID.clone(), teamName: d.teamName.clone(), nodeID: d.nodeID.clone(), gpus: if d.teamID.is_empty() { .None } else { .Some(0u32) },
+    }
+}
+
+/// A sandbox's network as it was asked for, without the proxy's password and
+/// certificate. The headers of a rule are not told: they hold tokens.
+@derive(std.Json)
+priv struct ShownNetwork {
+    @std.Json(omit_empty: true) allowPublicTraffic: Option<bool> = .None
+    @std.Json(omit_empty: true) allowOut: Vec<str> = []
+    @std.Json(omit_empty: true) denyOut: Vec<str> = []
+    @std.Json(omit_empty: true) egressProxy: Option<Upstream> = .None
+    @std.Json(omit_empty: true) maskRequestHost: str = ""
+    @std.Json(omit_empty: true) httpsPorts: Vec<u64> = []
+    @std.Json(omit_empty: true) rules: std.Map<str, Vec<Rule>> = std.Map.new()
+}
+
+@derive(std.Json)
+priv struct Snapshot { snapshotID: str, names: Vec<str> }
+
+
+/// The sandbox that a saved machine was made from, as far as it was noted.
+priv fn source_of(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(std.path.join(snapshots(), name), "source"))
+    read ?? ""
+}
+
+/// A mount's place is absolute, clean and not `/`.
+priv fn mount_path(path: str) fails { Wrong } {
+    let clean = path.starts_with("/") && path.len() > 1 && !path.ends_with("/")
+    if clean {
+        let rest = path[1..path.len()].clone()
+        for part in std.text.split(rest, "/") { if part.is_empty() || part == "." || part == ".." { clean = false } }
+    }
+    if !clean { fail wrong("volume mount path \"$path\" must be absolute and clean") }
+}
+
+priv fn domain_of(s: Server) -> str { s.domain.clone() }
+
+pub fn rfc(seconds: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: seconds * 1_000_000_000 }) }
+
+/// A time with its thousandths, as vibemon writes it, from milliseconds since 1970.
+priv fn rfc_ms(ms: i64) -> str {
+    let whole = rfc(ms / 1000i64)
+    let part = ms % 1000i64
+    "${whole[0..19]}.${if part < 100i64 { "0" } else { "" }}${if part < 10i64 { "0" } else { "" }}${part}Z"
+}
+
+priv fn new_id(prefix: str) -> str needs { std.sys.Random, std.sys.Clock } { "$prefix-${random_hex(8)}" }
+priv fn sandbox_id() -> str needs { std.sys.Random, std.sys.Clock } { "i${random_letters(20u64)}" }
+
+priv fn sandbox_of(s: Server, id: str, template: str) -> Sandbox needs { Stay } {
+    let open = life_in(std.path.join(machines(), id)).public_traffic
+    Sandbox {
+        templateID: shown_template(template), alias: shown_alias(template), sandboxID: id.clone(), envdAccessToken: access_of(s, id),
+        trafficAccessToken: if open { "" } else { token_for(s, "traffic:$id") }, domain: domain_of(s),
+    }
+}
+
+/// As E2B words it for one that is not there or is another team's.
+priv fn unknown(id: str) -> Wrong { Wrong { status: 404u16, why: "Sandbox \"$id\" doesn't exist or you don't have access to it" } }
+
+/// The sandbox of a request, or a refusal that says there is none.
+priv fn found(id: str) -> Listed needs { Stay } fails { Wrong } {
+    for l in listed() { if l.name == id && l.state != "snapshot" { return l.clone() } }
+    fail unknown(id)
+}
+
+priv fn tags_map(tags: Vec<str>) -> std.Map<str, str> {
+    let out: std.Map<str, str> = std.Map.new()
+    for t in tags { if tag_of(t) is .Some(kv) { out.insert(std.text.replace(std.text.replace(kv.0, "%3D", "="), "%25", "%"), kv.1.clone()) } }
+    out
+}
+
+priv fn mounts_of(all: Vec<str>) -> Vec<Mount> {
+    let out: Vec<Mount> = []
+    for m in all { if (try std.text.split_once(m, ":")) is .Ok(p) { out.push(Mount { name: p.before.clone(), path: std.text.split(p.after, ":")[0].clone() }) } }
+    out
+}
+
+priv fn detail_of(s: Server, l: Listed) -> Detail needs { Stay } {
+    let dir = std.path.join(machines(), l.name)
+    let life = life_in(dir)
+    let k = kind_in(dir) ?? Kind {}
+    let disk: Option<std.sys.Stat> = if k.disk.is_empty() { .None } else { try std.sys.Fs.stat(if k.own_disk { std.path.join(dir, "disk") } else { k.disk.clone() }) }
+    // A machine without an end is told as one that ends far from now.
+    // A paused one ends, as E2B tells it, when it was paused.
+    let saved: Option<std.sys.Stat> = if l.state == "running" { .None } else { try std.sys.Fs.stat(std.path.join(dir, if there(std.path.join(dir, "state")) { "state" } else { "cold" })) }
+    let ends = match saved { .Some(st) => st.modified.ns / 1_000_000_000i64, .None => if life.ends > 0i64 { life.ends } else { now_s() + 31_536_000i64 } }
+    let told = told_rules(dir)
+    let net = match told {
+        .Some(p) => ShownNetwork { allowOut: p.allowOut.clone(), denyOut: p.denyOut.clone(), egressProxy: p.egressProxy.clone(), rules: p.rules.clone() },
+        .None => ShownNetwork {},
+    }
+    net.allowPublicTraffic = .Some(life.public_traffic)
+    net.maskRequestHost = life.mask_host.clone()
+    net.httpsPorts = life.https_ports.clone()
+    let awake = l.state == "running"
+    Detail {
+        templateID: shown_template(life.template), alias: shown_alias(life.template), sandboxID: l.name.clone(), startedAt: rfc_ms(started_ms(life)), endAt: rfc_ms(ends * 1000i64),
+        state: if l.state == "running" { "running" } else { "paused" }, cpuCount: if life.cpus > 0u32 { life.cpus } else { k.cpus }, memoryMB: k.memory,
+        diskSizeMB: match disk { .Some(d) => d.len / 1_048_576u64, .None => 0u64 }, metadata: tags_map(life.tags),
+        volumeMounts: if awake { mounts_of(life.mounts) } else { [] }, envdAccessToken: access_of(s, l.name), domain: if awake { domain_of(s) } else { "" },
+        network: net, allowInternetAccess: life.internet, lifecycle: Lifecycle { autoResume: life.auto_resume, onTimeout: if life.at_end == "kill" { "kill" } else { "pause" } },
+    }
+}
+
+/// When it was made, in milliseconds. A machine of before knows only the second.
+priv fn started_ms(life: Life) -> i64 {
+    if life.started_ms / 1000i64 == life.started { life.started_ms } else { life.started * 1000i64 }
+}
+
+/// Where a list is to go on from, as its `x-next-token` said it.
+priv fn token_of(r: Request) -> str fails { Wrong } {
+    let said = r.param("nextToken")
+    if said.is_empty() { return "" }
+    let made = try std.enc.base64_decode_vec(std.bytes.of_str(said), .Url)
+    match made { .Ok(v) => std.text.from_utf8_lossy(v.view_of()), .Err(_) => fail wrong("Invalid next token") }
+}
+
+/// The part of a list that a request asks for: up to `limit` entries, of
+/// `fallback` when none is said and at most `most`, after the one that
+/// `nextToken` names, in the order of their keys or `down` from the last. The
+/// header tells where the next part starts.
+priv fn paged<T: std.Json + std.Clone>(r: Request, mut all: Vec<T>, key_of: |T| -> str, fallback: u64, most: u64, down: bool) -> Reply fails { Wrong } {
+    let size = match query_int(r, "limit")? { .Some(n) => std.num.max(n, 0i64).to_u64(), .None => fallback }
+    if size < 1u64 || size > most { fail wrong("limit must be between 1 and $most") }
+    all.sort_by { x, y => if down { std.Ord.cmp(key_of(y.clone()), key_of(x.clone())) } else { std.Ord.cmp(key_of(x.clone()), key_of(y.clone())) } }
+    let said = token_of(r)?
+    let after = if said.ends_with("__asc") { said[0..said.len() - 5u64].clone() } else { said.clone() }
+    let part: Vec<T> = []
+    let more = false
+    let past = if down { std.Ordering.Less } else { std.Ordering.Greater }
+    for one in all {
+        if !after.is_empty() && std.Ord.cmp(key_of(one.clone()), after.clone()) != past { continue }
+        if part.len() == size { more = true; break }
+        part.push(one.clone())
+    }
+    let reply = json_reply(200u16, part)
+    // The next part starts after the last one here: E2B's clients send this back as it is.
+    if more { reply.headers.push("x-next-token: ${std.enc.base64_str(std.bytes.of_str("${key_of(part[part.len() - 1u64].clone())}${if down { "" } else { "__asc" }}"), .Url)}") }
+    reply
+}
+
+/// A list of sandboxes, newest first unless `order=asc` says otherwise. Another
+/// server of the cluster gets them all, as it puts them together itself.
+priv fn sandbox_page(s: Server, r: Request, mut all: Vec<Detail>, fallback: u64, most: u64) -> Reply needs { Serving } fails { Wrong } {
+    if (try from_peer(s, r)) is .Ok(true) { return json_reply(200u16, all) }
+    let down = match r.param("order") { "" => true, "desc" => true, "asc" => false, other => fail wrong("Invalid order: $other") }
+    let after = token_of(r)?
+    // A token made for the other order leads nowhere in this one.
+    if !after.is_empty() && (!std.text.contains(after, "__") || after.ends_with("__asc") == down) { fail wrong("Invalid next token") }
+    let rows: Vec<Row> = []
+    for d in all { rows.push(row_of(d)) }
+    paged(r, mut rows, { d => "${d.startedAt}__${d.sandboxID}" }, fallback, most, down)?
+}
+
+/// The list of `/sandboxes`, which has all that run, and of `/v2/sandboxes`,
+/// which is filtered, ordered and given in parts.
+priv fn sandbox_list(s: Server, r: Request, mut all: Vec<Detail>) -> Reply needs { Serving } fails { Wrong } {
+    if (try from_peer(s, r)) is .Ok(true) { return json_reply(200u16, all) }
+    if !r.path.starts_with("/v2/") {
+        let running: Vec<Row> = []
+        for d in all { if d.state == "running" { running.push(row_of(d)) } }
+        running.sort_by { x, y => std.Ord.cmp("${y.startedAt}__${y.sandboxID}", "${x.startedAt}__${x.sandboxID}") }
+        return json_reply(200u16, running)
+    }
+    let count = 0u64
+    for d in all { if d.state == "running" { count += 1u64 } }
+    let with_running = wanted_states(r)?.contains("running")
+    let reply = sandbox_page(s, r, mut all, 100u64, 100u64)?
+    if with_running { reply.headers.push("x-total-running: $count") }
+    reply
+}
+
+priv fn wanted_states(r: Request) -> Vec<str> fails { Wrong } {
+    let states: Vec<str> = []
+    for given in r.params("state") {
+        for part in std.text.split(given, ",") {
+            let word = std.text.trim(part)
+            if word.is_empty() { continue }
+            if word != "running" && word != "paused" { fail wrong("Invalid state: $word") }
+            states.push(word.clone())
+        }
+    }
+    if states.is_empty() { states.push("running"); states.push("paused") }
+    states
+}
+
+/// Every sandbox that passes the filter of the request.
+priv fn sandboxes(s: Server, r: Request) -> Vec<Detail> needs { Stay } fails { Wrong } {
+    // E2B's clients escape the filter twice: once whole, once each part.
+    let asked: std.Map<str, str> = std.Map.new()
+    for p in std.text.split(query_unescaped(r.param("metadata"))?, "&") {
+        if p.is_empty() { continue }
+        let at = std.text.split_once(p, "=") ?? fail wrong("Invalid metadata filter")
+        let key = query_unescaped(at.before)?
+        if key.is_empty() { fail wrong("Invalid metadata filter") }
+        asked.insert(key, query_unescaped(at.after)?)
+    }
+    let wanted: Vec<str> = []
+    for key in asked.keys_view() { wanted.push("${tag_key(key)}=${asked.get_view(key) ?? ""}") }
+    let older = r.path == "/sandboxes"
+    let states: Vec<str> = []
+    if older { states.push("running") } else { states = wanted_states(r)? }
+    let since = if older { "" } else { r.param("startedAfter") }
+    let after: i64 = if since.is_empty() { 0i64 } else {
+        let made = try std.time.parse_rfc3339(since)
+        match made { .Ok(t) => t.ns / 1_000_000_000i64, .Err(_) => fail wrong("Invalid startedAfter: expected RFC 3339") }
+    }
+    let template = if older { "" } else { r.param("template") }
+    let out: Vec<Detail> = []
+    for l in listed() {
+        if l.state == "snapshot" || l.state == "lost" || !tagged(l.tags, wanted) || !states.contains(l.state) { continue }
+        let d = detail_of(s, l)
+        if !template.is_empty() && d.templateID != shown_template(template) { continue }
+        if after > 0i64 && life_in(std.path.join(machines(), l.name)).started <= after { continue }
+        out.push(d)
+    }
+    out
+}
+
+/// A part of a query as Go reads it: a badly written escape is refused.
+priv fn query_unescaped(text: str) -> str fails { Wrong } {
+    let bytes = std.bytes.of_str(text)
+    for i in 0..bytes.len() {
+        if bytes[i] != 37u8 { continue }
+        if i + 3u64 > bytes.len() || (try std.enc.hex_decode_vec(text[i + 1u64..i + 3u64].clone())) is .Err(_) { fail wrong("Invalid metadata filter") }
+    }
+    unescaped(text)
+}
+
+/// A whole number of the query, or nothing when it is not said.
+priv fn query_int(r: Request, name: str) -> Option<i64> fails { Wrong } {
+    let said = r.param(name)
+    if said.is_empty() { return .None }
+    .Some(std.num.parse_i64(said) ?? fail wrong("$name must be an integer"))
+}
+
+/// A metadata key as a tag holds it: a tag is split at its first `=`.
+priv fn tag_key(key: str) -> str { std.text.replace(std.text.replace(key, "%", "%25"), "=", "%3D") }
+
+/// What a template name stands for: a snapshot, or else an image.
+priv fn template_of(name: str) -> (Option<str>, Option<str>) needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+    let real = usable_template(name)? ?? fail missing("template '$name' not found")
+    if good_name(real) && there(std.path.join(snapshots(), real)) { return (.Some(real), .None) }
+    if good_name(real) && there(std.path.join(images(), real)) { return (.None, .Some(real)) }
+    // One that another Mac published is brought when it is first asked for.
+    if fetch_published(real)? { return (.None, .Some(real)) }
+    fail missing(if !known_template(real) { "template '$name' not found" } else { "there is no template $name yet; build it with: microvm template $name" })
+}
+
+priv fn too_many(most: u64) -> str { "you have reached the maximum number of concurrent E2B sandboxes ($most). If you need more, please visit 'https://e2b.dev/docs/billing'" }
+
+/// E2B's limit on how many of a team's sandboxes run at once, 100 where the team
+/// has none of its own. A paused one does not count.
+priv fn team_has_room(more: u64) needs { Stay } fails { Wrong } {
+    let own = team_of(current_team()).maxSandboxes
+    let most = if own == 0u64 { 100u64 } else { own }
+    let n = 0u64
+    for l in listed() { if l.state == "running" { n += 1u64 } }
+    if n + more > most {
+        fail Wrong { status: 429u16, why: too_many(most), code: "sandbox_concurrency_limit" }
+    }
+}
+
+/// Whether the team in use may have a sandbox this large.
+priv fn within_limits(cpus: u64, memory: u64, disk: u64) needs { Stay } fails { Wrong } {
+    let t = team_of(current_team())
+    if t.maxVcpus > 0u64 && cpus > t.maxVcpus { fail wrong("Template requires $cpus vCPUs, the team limit is ${t.maxVcpus}") }
+    if t.maxMemoryMB > 0u64 && memory > t.maxMemoryMB { fail wrong("Template requires $memory MiB of memory, the team limit is ${t.maxMemoryMB} MiB") }
+    if t.maxDiskMB > 0u64 && disk > t.maxDiskMB { fail wrong("Template requires $disk MiB of disk, the team limit is ${t.maxDiskMB} MiB") }
+}
+
+/// The longest a sandbox of this team may run at a stretch, in hours.
+priv fn most_hours() -> u64 needs { Stay } {
+    let own = team_of(current_team()).maxHours
+    if own == 0u64 { 24u64 } else { own }
+}
+
+/// A lifetime that may be asked for, in seconds.
+priv fn lifetime(seconds: i64) -> u64 needs { Stay } fails { Wrong } {
+    if seconds <= 0i64 { fail wrong("Timeout must be greater than 0") }
+    let hours = most_hours()
+    if seconds.to_u64() > hours * 3600u64 { fail wrong("Timeout cannot be greater than $hours hours") }
+    seconds.to_u64()
+}
+
+/// How long a sandbox may still run: the longest lifetime counts from when it
+/// started, or last went on after a pause.
+priv fn left_of(life: Life) -> i64 needs { Stay } {
+    let began = if life.woke > life.started { life.woke } else { life.started }
+    began + (most_hours() * 3600u64).to_i64() - now_s()
+}
+
+/// `timeout`: the end is this many seconds from now, sooner or later than it was.
+priv fn end_in(id: str, seconds: i64) needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+    let left = left_of(life_in(named(machines(), id)?))
+    if left <= 0i64 { fail wrong("Max instance length exceeded") }
+    // A machine's lifetime of 0 would be one without an end.
+    set_lifetime(id, std.num.max(std.num.min(seconds, left), 1i64).to_u64(), "")?
+}
+
+/// What traffic that wakes a sandbox gives it: the lifetime it was made with,
+/// and 300 s at least. A command from this machine's line leaves it as it was.
+pub fn rouse(id: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let dir = named(machines(), id)?
+    let life = life_in(dir)
+    if life.asked > 0u64 {
+        life.seconds = std.num.min(std.num.max(life.asked, 300u64), most_hours() * 3600u64)
+        life.ends = now_s() + life.seconds.to_i64()
+        note_life(dir, life)?
+    }
+    go_on(id, me)?
+}
+
+priv fn idempotency_key(key: str) -> bool {
+    if key.len() > 255u64 { return false }
+    for b in std.bytes.of_str(key) { if !((b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8)) { return false } }
+    true
+}
+
+/// Takes an Idempotency-Key for this request, or gives the sandbox that the same
+/// request made within a day. The file holds the request's hash, and the
+/// sandbox once there is one.
+priv fn claimed(kept: str, asked: str) -> Option<str> needs { Stay } fails { Wrong, std.sys.IoError } {
+    for _try in 0..2 {
+        let opened: Option<std.os.Fd> = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(kept), .CreateNew, 384u32)
+        if move opened is .Some(fd) {
+            std.sys.Fs.close(move fd)?
+            std.sys.Fs.write_atomic(kept, std.bytes.of_str("$asked -"))?
+            return .None
+        }
+        let found: Option<std.sys.Stat> = try std.sys.Fs.stat(kept)
+        let was: Option<str> = try std.sys.Fs.read_text(kept)
+        let age = match found { .Some(st) => std.sys.Clock.wall().ns - st.modified.ns, .None => 0i64 }
+        let line = was ?? ""
+        let parts = std.text.split(line, " ")
+        let id = parts.get(1u64) ?? "-"
+        if age >= 86_400_000_000_000i64 { let _ = try std.sys.Fs.remove(kept); continue }
+        if !line.is_empty() && parts[0] != asked { fail Wrong { status: 409u16, why: "Idempotency-Key was already used with a different request", code: "idempotency_request_mismatch" } }
+        if id != "-" { return .Some("$id ${parts.get(2u64) ?? ""}") }
+        if age > 600_000_000_000i64 { fail Wrong { status: 422u16, why: "The outcome of the earlier request with this Idempotency-Key is unknown", code: "idempotency_outcome_unknown" } }
+        break
+    }
+    fail Wrong { status: 409u16, why: "A request with this Idempotency-Key is in progress", code: "idempotency_in_progress" }
+}
+
+priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let ask: NewSandbox = read_json(mut c)?
+    if std.text.trim(ask.templateID).is_empty() { fail wrong("templateID is required") }
+    if ask.iam is .Some(identity) && identity.tokens is .Some(tokens) && !tokens.is_empty() { fail wrong("Sandbox workload identity (iam) is not supported by this deployment") }
+    let seconds = lifetime(ask.timeout ?? if r.path.starts_with("/v2/") { 300i64 } else { 15i64 })?
+    let keeps_memory = ask.autoPauseMemory ?? true
+    if !keeps_memory && !(ask.autoPause ?? false) { fail wrong("autoPauseMemory can only be set when autoPause is enabled") }
+    let resumes = match ask.autoResume { .Some(a) => !a.enabled.is_null() && a.enabled.as_bool() != .Some(false) && a.enabled.as_str() != .Some("off"), .None => false }
+    if !keeps_memory && resumes { fail wrong("autoPauseMemory=false cannot be combined with autoResume") }
+    if there(draining()) { fail Wrong { status: 503u16, why: "this node is draining and starts no new sandbox" } }
+    team_has_room(1u64)?
+    // A request that is sent again gets the sandbox that it made the first time.
+    let once = if r.path.starts_with("/v2/") { r.header("idempotency-key") } else { "" }
+    if !once.is_empty() && !idempotency_key(once) { fail wrong("Idempotency-Key must match ^[a-z0-9]{1,255}$$") }
+    let kept = std.path.join(home(), "idem-${hex_of(std.crypto.sha256(std.bytes.of_str(once)))}")
+    let asked = hex_of(std.crypto.sha256(std.bytes.of_str(std.json.encode(ask))))
+    if !once.is_empty() {
+        // The answer is the first one, even if that sandbox has ended since.
+        if claimed(kept, asked)? is .Some(made) {
+            let p = std.text.split(made, " ")
+            let id = p[0].clone()
+            let answer = sandbox_of(s, id, ask.templateID)
+            if p[1] == "open" { answer.trafficAccessToken = "" } else { answer.trafficAccessToken = token_for(s, "traffic:$id") }
+            return json_reply(201u16, answer)
+        }
+    }
+    // A create that fails leaves the key free for another try.
+    let done = false
+    defer { if !done && !once.is_empty() { let _ = try std.sys.Fs.remove(kept) } }
+    let public = s.open_ports
+    let mask = ""
+    let https: Vec<u64> = []
+    let internet = ask.allow_internet_access ?? true
+    // No sandbox gets a network device: what leaves it goes through the proxy,
+    // which keeps the Mac and its network shut and follows the rules. Root in
+    // the sandbox cannot get round that, as there is nothing else to use.
+    let rules: Option<Policy> = if internet { .None } else { .Some(Policy { internet }) }
+    if ask.network is .Some(n) {
+        if n.allowPublicTraffic is .Some(p) { public = p }
+        if n.maskRequestHost is .Some(h) { mask = h.clone() }
+        https = https_ports(n.httpsPorts)?
+        if policy_of(n, internet)? is .Some(p) { rules = .Some(p.clone()) }
+    }
+    let volume: Vec<str> = []
+    let places: Vec<str> = []
+    if ask.volumeMounts is .Some(all) {
+        for m in all {
+            mount_path(m.path)?
+            if places.contains(m.path) { fail wrong("duplicate volume mount path ${m.path}") }
+            places.push(m.path.clone())
+            volume.push("${m.name}:${m.path}")
+        }
+    }
+    let buckets: Vec<RemoteMount> = []
+    if ask.vmonS3Mounts is .Some(all) {
+        if all.len() > 8u64 { fail wrong("at most 8 vmonS3Mounts are supported") }
+        for m in all {
+            mount_path(m.path)?
+            for other in places {
+                if m.path == other || m.path.starts_with("$other/") || other.starts_with("${m.path}/") { fail wrong("vmonS3Mounts path ${m.path} overlaps mount path $other") }
+            }
+            places.push(m.path.clone())
+            buckets.push(asked_mount(m.clone())?)
+        }
+    }
+    let (snapshot, image) = template_of(ask.templateID)?
+    let wish = Wish { from: snapshot.clone(), image: image.clone(), net: false, volume: volume.clone(), mounts: buckets, bare: true }
+    if image is .Some(_) && template_info(image ?? "").cpuCount > 0u32 { let t = template_info(image ?? ""); wish.cpus = t.cpuCount; wish.memory = t.memoryMB }
+    let k = kind_of(wish, s.me)?
+    if !k.mac.is_empty() { fail wrong("this template was saved with a network, which cannot be taken away") }
+    let disk: Option<std.sys.Stat> = if k.disk.is_empty() { .None } else { try std.sys.Fs.stat(k.disk) }
+    within_limits(k.cpus.to_u64(), k.memory, match disk { .Some(d) => d.len / 1_048_576u64, .None => 0u64 })?
+    // A snapshot's own rules hold where the request gives none.
+    let own = match snapshot { .Some(n) => there(std.path.join(std.path.join(snapshots(), n), "egress.json")), .None => false }
+    match rules {
+        .Some(p) => k.egress = std.json.encode(p),
+        .None => if !own { k.egress = std.json.encode(Policy {}) },
+    }
+    proxy_vars(mut k.env)
+    if ask.envVars is .Some(vars) { for n in vars.keys_view() { set_in(mut k.env, "$n=${vars.get_view(n) ?? ""}") } }
+    let tags: Vec<str> = []
+    if ask.metadata is .Some(m) {
+        for n in m.keys_view() {
+            if n.is_empty() { fail wrong("a metadata key is not empty") }
+            tags.push("${tag_key(n)}=${m.get_view(n) ?? ""}")
+        }
+    }
+    let life = life_of(0u64, seconds, if ask.autoPause ?? false { "pause" } else { "kill" }, tags, volume, ask.templateID)?
+    life.public_traffic = public
+    life.internet = ask.allow_internet_access
+    life.mask_host = mask
+    life.https_ports = https
+    life.auto_resume = resumes
+    life.asked = seconds
+    if !keeps_memory {
+        if !k.own_disk { fail wrong("this template has no disk of its own to keep without its memory") }
+        life.at_end = "pause-disk"
+    }
+    let id = sandbox_id()
+    // What this node was asked to start, and what became of it.
+    count_create("a")
+    begin_with(id, k, life, s.me)?
+    // Without a snapshot nothing of the template's service is going yet.
+    let service = std.path.join(std.path.join(images(), snapshot ?? image ?? ""), "service.json")
+    if there(service) { std.sys.Fs.write_atomic(std.path.join(std.path.join(machines(), id), "service.json"), std.sys.Fs.read(service)?)? }
+    if snapshot is .None { start_again(id, s.me)? }
+    count_create("+")
+    if ask.envVars is .Some(vars) { if vars.len() > 0u64 { leave_envs(id, s.me) } }
+    note_spawn(snapshot ?? image ?? "")
+    if !once.is_empty() { std.sys.Fs.write_atomic(kept, std.bytes.of_str("$asked $id ${if public { "open" } else { "closed" }}"))? }
+    done = true
+    json_reply(201u16, sandbox_of(s, id, ask.templateID))
+}
+
+/// Writes a machine to disk, or without its memory only keeps its disk.
+priv fn pause_sandbox(id: str, memory: bool, me: str) needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let l = found(id)?
+    if l.state != "running" { fail Wrong { status: 409u16, why: "Error pausing sandbox - sandbox '$id' is already paused" } }
+    if memory { pause(id)?; return }
+    pause_disk(id, me)?
+}
+
+/// Wakes a paused sandbox, with a new end.
+priv fn wake_sandbox(id: str, seconds: u64, memory: bool, me: str) -> bool needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    team_has_room(1u64)?
+    let dir = named(machines(), id)?
+    let life = life_in(dir)
+    life.seconds = seconds
+    // Set here, so that two that wake it at once do not leave it without an end.
+    life.ends = now_s() + seconds.to_i64()
+    // Without its memory it starts afresh from its disk.
+    let saved = std.path.join(dir, "state")
+    if !memory && there(saved) {
+        let own = match kind_in(dir) { .Some(k) => k.own_disk, .None => false }
+        if !own { fail wrong("$id has no disk of its own to start from") }
+        std.sys.Fs.write_atomic(std.path.join(dir, "cold"), [])?
+        std.sys.Fs.remove(saved)?
+    }
+    note_life(dir, life)?
+    let cold = there(std.path.join(dir, "cold"))
+    let started = woken(id, me)?
+    // Woken from its disk alone, it starts its service again.
+    if cold { start_again(id, me)? }
+    started
+}
+
+/// A running sandbox that is to live longer; never shorter than it would.
+priv fn extend(id: str, seconds: u64) needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+    let life = life_in(named(machines(), id)?)
+    let until = std.num.min(seconds.to_i64(), left_of(life))
+    if life.ends > 0i64 && now_s() + until > life.ends { set_lifetime(id, until.to_u64(), "")? }
+}
+
+/// What only a sandbox that runs can do.
+priv fn awake(l: Listed) fails { Wrong } {
+    if l.state != "running" { fail Wrong { status: 409u16, why: "Sandbox \"${l.name}\" is in paused state" } }
+}
+
+priv fn sandbox_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let get = r.method == "GET"
+    let post = r.method == "POST"
+    if seg.len() == 1 {
+        if post { return create(s, mut c, r)? }
+        if get { let all = sandboxes(s, r)?; return sandbox_list(s, r, mut all)? }
+        fail missing("there is no such address")
+    }
+    if seg.len() == 2 && seg[1] == "metrics" && get { return many_metrics(s, r)? }
+    let id = seg[1].clone()
+    if !good_name(id) { fail wrong("Invalid sandbox ID") }
+    let life = life_in(named(machines(), id)?)
+    // What is under a sandbox's ports and envd goes to its machine.
+    if seg.len() >= 3 && seg[2] == "ports" { return port_route(s, mut c, r, seg)? }
+    if seg.len() >= 3 && seg[2] == "envd" {
+        let rest = seg.clone()
+        for _i in 0..3 { let _ = try rest.remove(0u64) }
+        return envd_route(s, mut c, r, id, rest)?
+    }
+    let l = found(id)?
+    if seg.len() == 2 {
+        if get {
+            let d = detail_of(s, l)
+            if l.state == "running" && life.woke > life.started { d.startedAt = rfc_ms(life.woke * 1000i64) }
+            return json_reply(200u16, d)
+        }
+        if r.method == "DELETE" { stop(id)?; return empty_reply(204u16) }
+        fail missing("there is no such address")
+    }
+    let what = seg[2].clone()
+    // The history that the keeper has kept, from `start` to `end`, and what it
+    // uses now when that time is asked for.
+    if get && what == "metrics" {
+        // From when the sandbox started until now, where nothing else is said.
+        let since = count_param(r, "start", life.started.to_u64())?.to_i64()
+        let until = count_param(r, "end", now_s().to_u64())?.to_i64()
+        if since > until { fail wrong("start must not be after end") }
+        let all = metrics_history(id, since, until)?
+        if l.state == "running" && until >= now_s() { all.push(metrics_of(id, s.me)?) }
+        return json_reply(200u16, thinned(all, since, until))
+    }
+    if get && what == "logs" { return logs_reply(id, r)? }
+    if r.method == "PUT" && what == "network" {
+        let n: Network = read_json(mut c)?
+        awake(l)?
+        change_rules(id, n)?
+        return empty_reply(204u16)
+    }
+    if !post { fail missing("there is no such address") }
+    let ask: Change = read_json(mut c)?
+    match what {
+        "timeout" => {
+            let seconds = ask.timeout ?? fail wrong("timeout is required")
+            if l.state != "running" { fail unknown(id) }
+            end_in(id, seconds)?
+        },
+        "refreshes" => {
+            let duration = ask.duration ?? 0i64
+            if duration < 0i64 || duration > 3600i64 { fail wrong("Duration must be between 0 and 3600 seconds") }
+            awake(l)?
+            extend(id, std.num.max(duration, 15i64).to_u64())?
+        },
+        "pause" => pause_sandbox(id, ask.memory ?? true, s.me)?,
+        "resume" => {
+            let seconds = lifetime(ask.timeout ?? 15i64)?
+            if l.state == "running" { fail Wrong { status: 409u16, why: "Sandbox $id is already running" } }
+            let _ = wake_sandbox(id, seconds, ask.memory ?? true, s.me)?
+            return json_reply(201u16, sandbox_of(s, id, life.template))
+        },
+        "connect" => {
+            // E2B's first form must say a time, and 0 or less leaves the end of
+            // one that runs as it is; the second has 300 s when nothing is said.
+            let older = !r.path.starts_with("/v2/")
+            let said = if older { ask.timeout ?? fail wrong("timeout is required") } else { ask.timeout ?? 300i64 }
+            let seconds = if older && said <= 0i64 { 0u64 } else { lifetime(said)? }
+            let woke = l.state != "running" && wake_sandbox(id, if seconds == 0u64 { 15u64 } else { seconds }, ask.memory ?? true, s.me)?
+            if !woke && seconds > 0u64 { extend(id, seconds)? }
+            return json_reply(if woke { 201u16 } else { 200u16 }, sandbox_of(s, id, life.template))
+        },
+        "fork" => return fork_reply(s, id, ask, life)?,
+        "snapshots" => {
+            awake(l)?
+            let (name, tag) = match ask.name { .Some(n) => snapshot_asked(checked_name(n)?)?, .None => (new_id("snap"), "") }
+            let wanted = if tag.is_empty() { "default" } else { tag.clone() }
+            if ask.memory ?? true {
+                let into = snapshot_under(id, name, wanted, s.me)?
+                std.sys.Fs.write_atomic(std.path.join(std.path.join(snapshots(), into), "source"), std.bytes.of_str(id))?
+                if ask.name is .Some(_) { tag_snapshot(new_key(name), name, wanted, into)? }
+            } else {
+                snapshot_disk(id, name, s.me)?
+                // What the disk alone was kept as may be a name of the team's own.
+                if ask.name is .Some(_) { tag_snapshot(keyed(name), name, wanted, keyed(name))? }
+            }
+            return json_reply(201u16, snapshot_shown(name, tag, ask.name is .Some(_)))
+        },
+        _ => fail missing("there is no such address"),
+    }
+    empty_reply(204u16)
+}
+
+/// The name and tag in `[TEAM/]NAME[:TAG]`, where TEAM can only be one's own.
+priv fn snapshot_asked(whole: str) -> (str, str) needs { Stay } fails { Wrong } {
+    let p = std.text.split_once(whole, ":") ?? std.text.Pair { before: whole.clone(), after: "" }
+    let q = std.text.split_once(p.before, "/") ?? std.text.Pair { before: "", after: p.before.clone() }
+    let own = team_of(current_team()).name
+    if !q.before.is_empty() && q.before != own { fail wrong("namespace '${q.before}' does not match the team slug '$own'") }
+    (if good_name(q.after) { q.after.clone() } else { name_from(q.after) }, p.after.clone())
+}
+
+/// Takes a memory snapshot under `name`, and says which folder it is in. A name
+/// in use gets one more, as in vibemon: what other tags stand for stays, and one
+/// taken under another tag than `default` leaves the name to the default one,
+/// where there is one.
+priv fn snapshot_under(id: str, name: str, tag: str, me: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
+    let into = new_id("snap-was")
+    snapshot(id, into, me)?
+    if there(std.path.join(snapshots(), name)) {
+        let key = new_key(name)
+        let tags = template_info(key).tags
+        let by_default = false
+        for t in tags { if t.tag == "default" { by_default = true } }
+        if tag != "default" && by_default { return into.clone() }
+        let held = false
+        for t in tags { if t.tag != tag && t.target == name { held = true } }
+        if held {
+            let before = new_id("snap-was")
+            move_snapshot(name, before)?
+            retarget(key, name, before)?
+        } else {
+            forget(name)?
+        }
+    }
+    move_snapshot(into, name)?
+    name.clone()
+}
+
+/// The tags that stood for `from` stand for `to`.
+priv fn retarget(key: str, from: str, to: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let held = hold_template(key)?
+    defer { release_shared(held) }
+    let t = template_in(held.text)
+    let tags: Vec<TagMade> = []
+    for o in t.tags {
+        let one = o.clone()
+        if one.target == from { one.target = to.clone() }
+        tags.push(move one)
+    }
+    t.tags = tags
+    note_template(held, t)?
+}
+
+/// Points a tag of the team's template kept as `key` at a snapshot.
+priv fn tag_snapshot(key: str, name: str, tag: str, target: str) needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+    let held = hold_template(key)?
+    defer { release_shared(held) }
+    let t = template_in(held.text)
+    if !t.team.is_empty() && t.team != current_team() { fail Wrong { status: 409u16, why: "Alias '$name' is already used" } }
+    t.team = current_team()
+    if key != name { t.alias = name.clone() }
+    tag_template(mut t, tag, target)
+    note_template(held, t)?
+}
+
+/// A snapshot as the list has it: under each of its tags, and known by the one
+/// that was taken last.
+priv fn listed_snapshot(name: str) -> Snapshot needs { Stay } {
+    // Those that were given no name have one that new_id made.
+    let named = !name.starts_with("snap-")
+    let tags = template_info(keyed(name)).tags
+    if !named || tags.is_empty() { return snapshot_shown(name, "", named) }
+    let last = tags[tags.len() - 1u64].clone()
+    let tag = last.tag.clone()
+    for t in tags { if t.tag == "default" && t.target == last.target { tag = "default" } }
+    let one = snapshot_shown(name.clone(), tag, true)
+    let names: Vec<str> = []
+    for t in tags { names.push(snapshot_shown(name.clone(), t.tag.clone(), true).snapshotID.clone()) }
+    one.names = names
+    one
+}
+
+/// A snapshot as vibemon names it: `TEAM/NAME:TAG` when it was given a name,
+/// else its id with the tag.
+priv fn snapshot_shown(name: str, tag: str, named: bool) -> Snapshot needs { Stay } {
+    let tagged = "$name:${if tag.is_empty() { "default" } else { tag.clone() }}"
+    let id = if named { "${team_of(current_team()).name}/$tagged" } else { tagged }
+    Snapshot { snapshotID: id.clone(), names: if named { [id] } else { [] } }
+}
+
+@derive(std.Json)
+priv struct Forked {
+    @std.Json(omit_empty: true) sandbox: Option<Sandbox> = .None
+    @std.Json(omit_empty: true) error: Option<Trouble> = .None
+}
+
+priv fn fork_reply(s: Server, id: str, ask: Change, life: Life) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let n = ask.count ?? 1u64
+    if n < 1u64 || n > 100u64 { fail wrong("count must be between 1 and 100") }
+    let own = team_of(current_team()).maxSandboxes
+    let most = if own == 0u64 { 100u64 } else { own }
+    if n >= most { fail wrong("count must be lower than the team's concurrent sandbox limit ($most)") }
+    let seconds = lifetime(ask.timeout ?? 15i64)?
+    // Those for which there is room are made; each of the others says why not.
+    let running = 0u64
+    for l in listed() { if l.state == "running" { running += 1u64 } }
+    let made = if running >= most { 0u64 } else { std.num.min(n, most - running) }
+    let ids: Vec<str> = []
+    for _i in 0..made { ids.push(sandbox_id()) }
+    let each = life.clone()
+    each.seconds = seconds
+    each.asked = seconds
+    if made > 0u64 { fork_of(id, ids.clone(), false, each, s.me)? }
+    let out: Vec<Forked> = []
+    for one in ids { out.push(Forked { sandbox: .Some(sandbox_of(s, one.clone(), life.template)) }) }
+    for _i in made..n {
+        out.push(Forked { error: .Some(Trouble { code: 429u16, message: too_many(most), error_code: "sandbox_concurrency_limit" }) })
+    }
+    json_reply(201u16, out)
+}
+
+priv fn snapshot_route(r: Request) -> Reply needs { Stay } fails { Wrong } {
+    if r.method != "GET" { fail missing("there is no such address") }
+    let out: Vec<str> = []
+    let said = r.param("name")
+    let only = if said.is_empty() { "" } else { snapshot_asked(checked_name(said)?)?.0 }
+    let from = r.param("sandboxID")
+    for l in listed() {
+        if l.state == "snapshot" && !l.name.starts_with("snap-was-") && (only.is_empty() || l.name == only) && (from.is_empty() || source_of(l.name) == from) { out.push(l.name.clone()) }
+    }
+    for name in owned_names("snapshot") {
+        if !name.starts_with("snap-was-") && (only.is_empty() || name == only) && from.is_empty() && !there(std.path.join(snapshots(), name)) { out.push(name.clone()) }
+    }
+    // One of the disk alone is kept as an image, which says whose disk it was.
+    let images_of: std.Map<str, str> = std.Map.new()
+    for key in template_names() {
+        let name = alias_of(key)
+        if (!only.is_empty() && name != only) || !may_change(key) || out.contains(name) { continue }
+        let .Some(of) = disk_snapshot_of(key) else { continue }
+        if from.is_empty() || of == from { out.push(name.clone()); images_of.insert(name.clone(), key.clone()) }
+    }
+    // Newest first, as vibemon lists them.
+    let keys: std.Map<str, str> = std.Map.new()
+    let all: Vec<Snapshot> = []
+    for name in out {
+        let found: Option<std.sys.Stat> = try std.sys.Fs.stat(std.path.join(snapshots(), name))
+        let image: Option<std.sys.Stat> = try std.sys.Fs.stat(std.path.join(images(), images_of.get(name) ?? name.clone()))
+        let made: i64 = match found { .Some(st) => st.modified.ns, .None => match image { .Some(st) => st.modified.ns, .None => 0i64 } }
+        let one = listed_snapshot(name)
+        keys.insert(one.snapshotID.clone(), "${made + 1_000_000_000_000_000_000i64}__$name")
+        all.push(move one)
+    }
+    paged(r, mut all, { x => keys.get(x.snapshotID) ?? x.snapshotID.clone() }, 100u64, 100u64, true)?
+}
+
+@derive(std.Json)
+pub struct Many { sandboxes: std.Map<str, Metrics> }
+
+pub fn many_metrics(s: Server, r: Request) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let all: std.Map<str, Metrics> = std.Map.new()
+    let ids: Vec<str> = []
+    for given in r.params("sandbox_ids") {
+        for part in std.text.split(given, ",") {
+            let id = std.text.trim(part)
+            if !id.is_empty() && !ids.contains(id) { ids.push(id.clone()) }
+        }
+    }
+    if ids.len() > 100u64 { fail wrong("at most 100 sandbox IDs are allowed") }
+    for id in ids {
+        if good_name(id) && doing(id) is .Some(_) { all.insert(id.clone(), metrics_of(id, s.me)?) }
+    }
+    json_reply(200u16, Many { sandboxes: all })
+}

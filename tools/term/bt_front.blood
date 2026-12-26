@@ -1,0 +1,76 @@
+/// An agent in another tab that starts waiting comes to the middle of the
+/// window, over the tab in front, with the keys. It goes back to its tab once it
+/// no longer waits, or when it is put off.
+namespace bterm
+
+/// Nothing comes forward under the fingers of someone typing.
+priv const BT_TYPING_NS: u64 = 1_500_000_000u64
+
+priv fn bt_waits(m: BtWinModel, pane: PaneId) -> bool {
+    bt_find_pane_idx(m.panes.view_of(), pane) is .Some(i) && keep.most_urgent(m.panes[i].reports) is .Some(r) && r.mood == keep.Mood.Blocked
+}
+
+priv fn bt_is_put_off(m: BtWinModel, pane: PaneId) -> bool {
+    for p in m.put_off { if p == pane { return true } }
+    false
+}
+
+/// Sends what is in the middle back, not to come again until it waits anew.
+priv fn bt_put_off(mut m: BtWinModel) -> bool {
+    let .Some(p) = m.ws.front else { return false }
+    m.put_off.push(p)
+    m.ws.front = .None
+    m.dirty = true
+    true
+}
+
+/// Gives whether what is in the middle changed.
+priv fn bt_front_step(mut m: BtWinModel, now_ns: u64) -> bool {
+    if m.ws.tabs.is_empty() { return false }
+    // Those that stopped waiting may come again.
+    let still: Vec<PaneId> = []
+    for p in m.put_off { if bt_waits(m, p) { still.push(p) } }
+    m.put_off = still
+    let here: TabId = m.ws.tabs[m.ws.active].id
+    if m.ws.front is .Some(p) {
+        let away: bool = ly_find_pane(m.ws, p) is .Some(at) && at.tab_idx != m.ws.active
+        if away && m.front_over == .Some(here) && bt_waits(m, p) { return false }
+        // Another tab was picked over it: that is putting it off.
+        if m.front_over != .Some(here) { m.put_off.push(p) }
+        m.ws.front = .None
+        m.dirty = true
+        return true
+    }
+    let next: Option<PaneId> = .None
+    for i in 0u64..m.panes.len() {
+        let id: PaneId = m.panes[i].id
+        if !bt_waits(m, id) || bt_is_put_off(m, id) { continue }
+        // One that is in front of the person has been seen where it is.
+        if ly_find_pane(m.ws, id) is .Some(at) && at.tab_idx == m.ws.active { m.put_off.push(id) } else if next is .None { next = .Some(id) }
+    }
+    if !m.cfg.bring_waiting || !(m.overlay is BtOverlay.None) || now_ns < m.typed_ns + BT_TYPING_NS { return false }
+    let .Some(p) = next else { return false }
+    m.ws.front = .Some(p)
+    m.front_over = .Some(here)
+    m.desk_focused = false
+    m.dirty = true
+    true
+}
+
+/// Where the pane in the middle is, within the panes' space.
+priv fn bt_front_rect(bounds: LyRect) -> LyRect {
+    LyRect { x: bounds.x + bounds.w * 0.08, y: bounds.y + bounds.h * 0.1, w: bounds.w * 0.84, h: bounds.h * 0.8 }
+}
+
+/// The pane in the middle, over the tab it interrupts.
+priv fn bt_draw_front(m: BtWinModel, pal: ChPalette, avail_w: f32, avail_h: f32, pane: PaneId, mut v: ui.View<BtMsg>) {
+    let at: LyRect = bt_front_rect(LyRect { x: 0.0, y: 0.0, w: avail_w, h: avail_h })
+    let dim_st: ui.StyleId = v.style(ui.Style { bg: .Some(ui.Color.with_alpha(ch_bg(pal, 1.0), 0.6)), pad: ui.Insets { left: at.x, top: at.y, right: at.x, bottom: at.y }, overlay: true })
+    v.col("bt_front_dim", ui.Box { style: dim_st, w: .Fill, h: .Fill }) { mut v =>
+        v.decorative()
+        let card_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_bg(pal, 1.0)), border: .Some(ch_accent(pal, 0.7)), border_w: 1.0, clip_children: true, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.4 })
+        v.col_ix(ly_pane_raw(pane), ui.Box { style: card_st, w: .Fill, h: .Fill }) { mut v =>
+            bt_draw_pane(m, pal, pane, at.w, at.h, mut v)
+        }
+    }
+}

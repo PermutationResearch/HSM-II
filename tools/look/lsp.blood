@@ -1,0 +1,280 @@
+/// A language server, spoken to as the Language Server Protocol says: started for
+/// the file's kind, told the whole text when it changed, and asked one thing at a
+/// time.
+namespace look
+
+pub struct Lsp {
+    priv child: std.sys.IoChild
+    priv got: std.bytes.Bytes
+    priv id: u64
+    priv version: u64
+    priv uri: str
+    priv told: str
+}
+
+/// A change to a file: from one place to another, and what stands there instead.
+pub struct Change { pub path: str, pub row: u64, pub col: u64, pub end_row: u64, pub end_col: u64, pub text: str }
+
+priv const WAIT_NS: u64 = 4_000_000_000
+
+/// The servers asked for by name when ~/.config/look/languages says nothing else.
+priv fn usual(end: str) -> str {
+    match end {
+        "rs" => "rust-analyzer", "py" => "pylsp", "go" => "gopls", "blood" => "bls",
+        "ts" | "tsx" | "js" | "jsx" => "typescript-language-server --stdio",
+        "c" | "h" | "cc" | "cpp" | "hpp" | "m" => "clangd",
+        _ => "",
+    }
+}
+
+priv fn command_for(path: str) -> str needs { Disk } {
+    let name = std.path.file_name(path) ?? path
+    let dot = rfound(name, ".") ?? return ""
+    let end = name[dot + 1..name.len()].clone()
+    let file = std.path.join(std.sys.Env.var("HOME") ?? "", ".config/look/languages")
+    for l in std.text.lines(std.sys.Fs.read_text(file) ?? "") {
+        if found(l, "=") is .Some(at) && std.text.trim(l[0..at]) == end { return std.text.trim(l[at + 1..l.len()]).clone() }
+    }
+    usual(end)
+}
+
+priv fn uri_of(path: str) -> str { "file://${path.replace("%", "%25").replace(" ", "%20").replace("#", "%23")}" }
+priv fn path_of(uri: str) -> str {
+    let p = if uri.starts_with("file://") { uri[7..uri.len()].clone() } else { uri.clone() }
+    p.replace("%20", " ").replace("%23", "#").replace("%3A", ":").replace("%25", "%")
+}
+
+/// The protocol counts in UTF-16 units.
+priv fn units(line: str, col: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..std.num.min(col, line.len()) {
+        let b = line.byte(i)
+        if (b & 0xC0) != 0x80 { n += if b >= 0xF0 { 2 } else { 1 } }
+    }
+    n
+}
+
+priv fn bytes_at(line: str, unit: u64) -> u64 {
+    let i: u64 = 0
+    let n: u64 = 0
+    while i < line.len() && n < unit { n += if line.byte(i) >= 0xF0 { 2 } else { 1 }; i = after(line, i) }
+    i
+}
+
+priv fn Lsp.send(mut l: Lsp, body: str) fails { std.sys.IoError } {
+    l.child.write_all(std.bytes.of_str("Content-Length: ${body.len()}\r\n\r\n$body").view_of())?
+}
+
+priv fn Lsp.notify(mut l: Lsp, method: str, params: str) fails { std.sys.IoError } {
+    l.send("{\"jsonrpc\":\"2.0\",\"method\":\"$method\",\"params\":$params}")?
+}
+
+/// The next whole message, if one comes in time.
+priv fn Lsp.next(mut l: Lsp) -> Option<std.json.Value> {
+    for _ in 0..4000 {
+        let text = std.text.from_utf8_lossy(l.got.view_of())
+        if found(text, "\r\n\r\n") is .Some(head) {
+            let length: u64 = 0
+            let headers = text[0..head].clone()
+            for h in std.text.split(headers, "\r\n") {
+                if std.text.lower(h).starts_with("content-length:") { length = std.num.parse_u64(std.text.trim(h[15..h.len()])) ?? 0 }
+            }
+            // The head is ASCII, so it is as long in bytes as in the text.
+            let start = head + 4
+            if l.got.len() >= start + length {
+                let body = std.text.from_utf8_lossy(l.got.view_of()[start..start + length])
+                let rest = std.bytes.Bytes.with_capacity(l.got.len() - start - length + 4096)
+                rest.push_bytes(l.got.view_of()[start + length..l.got.len()])
+                l.got = rest
+                let read = try std.json.Value.parse(body)
+                if read is .Ok(v) { return .Some(v) }
+                continue
+            }
+        }
+        let more = try l.child.read_stdout_within(mut l.got, WAIT_NS)
+        let .Ok(n) = more else { return .None }
+        if n == 0 { return .None }
+    }
+    .None
+}
+
+/// Asks and waits for the answer to this question.
+priv fn Lsp.ask(mut l: Lsp, method: str, params: str) -> Option<std.json.Value> {
+    l.id += 1
+    let id = l.id
+    let went = try l.send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\",\"params\":$params}")
+    if went is .Err(_) { return .None }
+    for _ in 0..200 {
+        let .Some(m) = l.next() else { return .None }
+        let called = m.get_view("method")
+        if called is .Some(_) {
+            // The server's own questions get an empty answer, so that it goes on.
+            if m.get_view("id") is .Some(theirs) {
+                let _ = try l.send("{\"jsonrpc\":\"2.0\",\"id\":${std.json.Value.encode(theirs.to_owned())},\"result\":null}")
+            }
+            continue
+        }
+        if m.get_view("id") is .Some(back) && back.as_u64() == .Some(id) {
+            return match m.get_view("result") { .Some(r) => .Some(r.to_owned()), .None => .None }
+        }
+    }
+    .None
+}
+
+/// Starts the server for `path`, when one is named and can be run.
+pub fn lsp_for(path: str, text: str) -> Option<Lsp> needs { Disk } {
+    let words = std.text.split_whitespace(command_for(path))
+    if words.is_empty() { return .None }
+    let cmd = std.sys.command(words[0])
+    for i in 1..words.len() { std.sys.arg(mut cmd, words[i]) }
+    let root = std.path.parent(path) ?? "/"
+    std.sys.in_dir(mut cmd, root)
+    let made = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true })
+    let .Ok(child) = made else { return .None }
+    let l = Lsp { child, got: std.bytes.Bytes.with_capacity(65536), id: 0, version: 1, uri: uri_of(path), told: text.clone() }
+    let hello = l.ask("initialize", "{\"processId\":null,\"rootUri\":${std.json.encode(uri_of(root))},\"capabilities\":{}}")
+    if hello is .None { l.stop(); return .None }
+    let name = std.path.file_name(path) ?? path
+    let kind = match rfound(name, ".") { .Some(d) => name[d + 1..name.len()].clone(), .None => "" }
+    let went = try l.notify("initialized", "{}")
+    let opened = try l.notify("textDocument/didOpen", "{\"textDocument\":{\"uri\":${std.json.encode(l.uri.clone())},\"languageId\":${std.json.encode(kind)},\"version\":1,\"text\":${std.json.encode(text.clone())}}}")
+    .Some(l)
+}
+
+pub fn Lsp.stop(move l: Lsp) needs { std.sys.Process } {
+    let Lsp { child, .. } = l
+    std.sys.IoChild.abort(move child)
+}
+
+priv fn Lsp.tell(mut l: Lsp, text: str) {
+    if text == l.told { return }
+    l.told = text.clone()
+    l.version += 1
+    let went = try l.notify("textDocument/didChange", "{\"textDocument\":{\"uri\":${std.json.encode(l.uri.clone())},\"version\":${l.version}},\"contentChanges\":[{\"text\":${std.json.encode(text.clone())}}]}")
+}
+
+priv fn Lsp.place(l: Lsp, e: Ed) -> str {
+    let c = e.curs[e.curs.len() - 1].clone()
+    "\"textDocument\":{\"uri\":${std.json.encode(l.uri.clone())}},\"position\":{\"line\":${c.row},\"character\":${units(e.lines[c.row], c.col)}}"
+}
+
+priv fn str_at(v: view std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(x) => x.as_str() ?? "", .None => "" }
+}
+
+/// What the server would write here: what to show and what to put in.
+pub fn Lsp.complete(mut l: Lsp, e: Ed) -> Vec<(str, str)> {
+    l.tell(e.text())
+    let out: Vec<(str, str)> = []
+    let .Some(r) = l.ask("textDocument/completion", "{${l.place(e)}}") else { return out }
+    let items = match r.get_view("items") { .Some(i) => i.to_owned(), .None => r.clone() }
+    for i in 0..std.num.min(items.len(), 50) {
+        let .Some(item) = items.at_view(i) else { continue }
+        let label = str_at(item, "label")
+        let insert = str_at(item, "insertText")
+        out.push((label.clone(), if insert.is_empty() { label } else { insert }))
+    }
+    out
+}
+
+priv fn pos_in(v: view std.json.Value, key: str) -> (u64, u64) {
+    let .Some(p) = v.get_view(key) else { return (0, 0) }
+    let line = match p.get_view("line") { .Some(x) => x.as_u64() ?? 0, .None => 0 }
+    let at = match p.get_view("character") { .Some(x) => x.as_u64() ?? 0, .None => 0 }
+    (line, at)
+}
+
+/// The place a location, or a link to one, points at.
+priv fn location(v: view std.json.Value) -> Option<(str, u64, u64)> {
+    let uri = str_at(v, "uri")
+    let range_key = if uri.is_empty() { "targetSelectionRange" } else { "range" }
+    if uri.is_empty() { uri = str_at(v, "targetUri") }
+    let .Some(range) = v.get_view(range_key) else { return .None }
+    let (row, unit) = pos_in(range, "start")
+    .Some((path_of(uri), row, unit))
+}
+
+/// The places the server gives for the word under the cursor: its
+/// `definition`, `typeDefinition` or `references`.
+pub fn Lsp.places(mut l: Lsp, e: Ed, what: str) -> Vec<(str, u64, u64)> {
+    l.tell(e.text())
+    let out: Vec<(str, u64, u64)> = []
+    let context = if what == "references" { ",\"context\":{\"includeDeclaration\":true}" } else { "" }
+    let .Some(r) = l.ask("textDocument/$what", "{${l.place(e)}$context}") else { return out }
+    if !r.is_array() {
+        if location(r) is .Some(at) { out.push(at) }
+        return out
+    }
+    for i in 0..std.num.min(r.len(), 200) {
+        let .Some(one) = r.at_view(i) else { continue }
+        if location(one) is .Some(at) { out.push(at) }
+    }
+    out
+}
+
+priv fn changes_of(edit: view std.json.Value, mut out: Vec<Change>) needs { Disk } {
+    let files: Vec<(str, std.json.Value)> = []
+    if edit.get_view("changes") is .Some(map) && map is .Object { keys, values } {
+        for i in 0..keys.len() { files.push((keys[i].clone(), values[i].clone())) }
+    }
+    if edit.get_view("documentChanges") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(d) = list.at_view(i) else { continue }
+            let .Some(doc) = d.get_view("textDocument") else { continue }
+            let .Some(edits) = d.get_view("edits") else { continue }
+            files.push((str_at(doc, "uri"), edits.to_owned()))
+        }
+    }
+    for (uri, edits) in files {
+        for i in 0..edits.len() {
+            let .Some(c) = edits.at_view(i) else { continue }
+            let .Some(range) = c.get_view("range") else { continue }
+            let (row, col) = pos_in(range, "start")
+            let (end_row, end_col) = pos_in(range, "end")
+            out.push(Change { path: path_of(uri), row, col, end_row, end_col, text: str_at(c, "newText") })
+        }
+    }
+}
+
+/// The changes that give the word under the cursor another name everywhere.
+pub fn Lsp.rename(mut l: Lsp, e: Ed, name: str) -> Vec<Change> needs { Disk } {
+    l.tell(e.text())
+    let out: Vec<Change> = []
+    let .Some(r) = l.ask("textDocument/rename", "{${l.place(e)},\"newName\":${std.json.encode(name.clone())}}") else { return out }
+    changes_of(r, mut out)
+    out
+}
+
+/// What the server offers to do at the cursor, each with its changes.
+pub fn Lsp.actions(mut l: Lsp, e: Ed) -> Vec<(str, Vec<Change>)> needs { Disk } {
+    l.tell(e.text())
+    let out: Vec<(str, Vec<Change>)> = []
+    let c = e.curs[e.curs.len() - 1].clone()
+    let at = "{\"line\":${c.row},\"character\":${units(e.lines[c.row], c.col)}}"
+    let params = "{\"textDocument\":{\"uri\":${std.json.encode(l.uri.clone())}},\"range\":{\"start\":$at,\"end\":$at},\"context\":{\"diagnostics\":[]}}"
+    let .Some(r) = l.ask("textDocument/codeAction", params) else { return out }
+    for i in 0..std.num.min(r.len(), 30) {
+        let .Some(a) = r.at_view(i) else { continue }
+        let changes: Vec<Change> = []
+        if a.get_view("edit") is .Some(edit) { changes_of(edit, mut changes) }
+        if !changes.is_empty() { out.push((str_at(a, "title"), changes)) }
+    }
+    out
+}
+
+/// Makes the changes meant for `path` in `lines`, the last in the text first.
+pub fn apply_changes(mut lines: Vec<str>, changes: Vec<Change>, path: str) {
+    let mine: Vec<Change> = []
+    for c in changes { if c.path == path { mine.push(Change { path: c.path.clone(), row: c.row, col: c.col, end_row: c.end_row, end_col: c.end_col, text: c.text.clone() }) } }
+    mine.sort_by { a, b => std.Ord.cmp(b.row * 4294967296 + b.col, a.row * 4294967296 + a.col) }
+    for c in mine {
+        if c.row >= lines.len() { continue }
+        let last = std.num.min(c.end_row, lines.len() - 1)
+        let head = lines[c.row][0..bytes_at(lines[c.row], c.col)].clone()
+        let tail = if c.end_row > last { "" } else { lines[last][bytes_at(lines[last], c.end_col)..lines[last].len()].clone() }
+        for _ in c.row..last { let _ = lines.try_remove(c.row + 1) }
+        let made = std.text.split("$head${c.text}$tail", "\n")
+        lines[c.row] = made[0].clone()
+        for i in 1..made.len() { let _ = try lines.insert(c.row + i, made[i].clone()) }
+    }
+}

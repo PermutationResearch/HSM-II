@@ -1,0 +1,477 @@
+namespace agent
+
+// `agent skill` against a registry of the person's own: a folder, a Git
+// repository, or (to read only) a web address serving the same files.
+//
+//   index.json                          what there is
+//   packages/SCOPE/NAME/VERSION/...     the files of one version
+
+pub struct SkillWords {
+    what: str
+    words: Vec<str>
+    global: bool = false
+    yes: bool = false
+    json: bool = false
+    scope: str = ""
+    tag: str = ""
+    dry: bool = false
+    allow_secrets: bool = false
+    registry: str = ""
+    undo: bool = false
+}
+
+priv struct Release { files: Vec<str> = [], sha256: str = "", yanked: bool = false, deprecated: str = "" }
+priv struct Package { name: str, about: str = "", updated: i64 = 0, versions: Vec<(str, Release)> = [], tags: Vec<(str, str)> = [] }
+
+/// The registry's files, here: its own folder, or a copy that was fetched.
+priv struct Registry { address: str, at: str = "", git: bool = false, web: bool = false, copy: bool = false }
+
+priv fn web_bytes(url: str, to: str) needs { Machine } fails { Failed, std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/curl")
+    for a in ["-sS", "--fail", "--max-time", "60", "-o", to.clone(), "--", url.clone()] { std.sys.arg(mut cmd, a) }
+    let ran = talk(cmd, "")?
+    if ran.code != 0 { fail Failed { why: "cannot get $url: ${clip(std.text.trim(ran.note), 300)}" } }
+}
+
+priv fn SkillWords.open(w: SkillWords) -> Registry needs { Machine } fails { Failed, std.sys.IoError } {
+    let address = if w.registry.is_empty() { text_at(own_part("skills")?, "registry_url") } else { w.registry.clone() }
+    if address.is_empty() { fail Failed { why: "say which registry: --registry, or skills.registry_url; a folder or a Git address" } }
+    let r = Registry { address: address.clone() }
+    let remote = address.starts_with("git@") || address.starts_with("ssh://") || address.starts_with("file://") || address.ends_with(".git") && address.starts_with("https://")
+    if remote {
+        r.at = std.path.join(settings_folder(), ".registry-${std.sys.Clock.wall().ns}")
+        std.sys.Fs.make_dir_all(settings_folder())?
+        let cmd = std.sys.command("git")
+        for a in ["clone", "--quiet", "--depth", "1", "--", address.clone(), r.at.clone()] { std.sys.arg(mut cmd, a) }
+        let ran = talk(cmd, "")?
+        if ran.code != 0 { fail Failed { why: "cannot get the registry: ${clip(std.text.trim(ran.note), 600)}" } }
+        r.git = true
+        r.copy = true
+    } else if address.starts_with("http://") || address.starts_with("https://") {
+        r.at = std.path.join(settings_folder(), ".registry-${std.sys.Clock.wall().ns}")
+        std.sys.Fs.make_dir_all(r.at)?
+        r.web = true
+        r.copy = true
+        web_bytes("${std.text.trim_matches(address, "/")}/index.json", std.path.join(r.at, "index.json"))?
+    } else {
+        r.at = std.sys.Fs.resolve(address) ?? address.clone()
+    }
+    r
+}
+
+priv fn Registry.done(r: Registry) needs { Machine } { if r.copy { let _ = try std.sys.Fs.remove_tree(r.at) } }
+
+priv fn name_part(name: str) -> bool {
+    let k = std.text.find(name, "/") ?? return false
+    skill_name(name[0..k].clone()) && skill_name(name[k + 1..name.len()].clone())
+}
+
+/// A file of a package stays inside the package.
+priv fn inside(path: str) -> bool {
+    if path.is_empty() || path.starts_with("/") || path.contains("\\") { return false }
+    for part in std.text.split(path, "/") { if part == ".." || part == "." || part.is_empty() || part == ".git" { return false } }
+    true
+}
+
+priv fn number_of(v: str) -> Option<u64> {
+    let p = std.text.split(v, ".")
+    if p.len() != 3 { return .None }
+    let out: u64 = 0
+    for x in p {
+        let n = std.num.parse_u64(x) ?? return .None
+        if n >= 1_000_000 { return .None }
+        out = out * 1_000_000 + n
+    }
+    .Some(out)
+}
+
+priv fn Registry.packages(r: Registry) -> Vec<Package> needs { Machine } fails { Failed } {
+    let text = file_text(std.path.join(r.at, "index.json")) ?? ""
+    if text.is_empty() { return [] }
+    let v = std.json.Value.parse(text) ?? fail Failed { why: "the registry's index.json is not JSON" }
+    let all = dig(v, ["packages"])
+    let out: Vec<Package> = []
+    for name in names_in(all) {
+        if !name_part(name) { continue }
+        let p = all.get(name) ?? continue
+        let pack = Package { name: name.clone(), about: text_at(p, "description"), updated: dig(p, ["updated"]).as_i64() ?? 0 }
+        let versions = dig(p, ["versions"])
+        for n in names_in(versions) {
+            if number_of(n) is .None { continue }
+            let x = versions.get(n) ?? continue
+            pack.versions.push((n.clone(), Release { files: words_in(dig(x, ["files"])), sha256: text_at(x, "sha256"), yanked: dig(x, ["yanked"]).as_bool() ?? false, deprecated: text_at(x, "deprecated") }))
+        }
+        let tags = dig(p, ["tags"])
+        for n in names_in(tags) { pack.tags.push((n.clone(), text_at(tags, n))) }
+        out.push(pack)
+    }
+    out
+}
+
+priv fn Release.json(x: Release) -> str { "{\"files\":${std.json.encode(x.files)},\"sha256\":\"${x.sha256}\",\"yanked\":${x.yanked},\"deprecated\":${std.json.encode(x.deprecated)}}" }
+
+priv fn Package.json(p: Package) -> str {
+    let versions: Vec<str> = ["${std.json.encode(v.0)}:${v.1.json()}" for v in p.versions]
+    let tags: Vec<str> = ["${std.json.encode(t.0)}:${std.json.encode(t.1)}" for t in p.tags]
+    "{\"description\":${std.json.encode(p.about)},\"updated\":${p.updated},\"versions\":{${std.text.join(versions, ",")}},\"tags\":{${std.text.join(tags, ",")}}}"
+}
+
+/// Writes the index, and sends it on if the registry is a Git repository.
+priv fn Registry.save(r: Registry, packs: [Package], what: str) needs { Machine } fails { Failed, std.sys.IoError } {
+    let rows: Vec<str> = ["${std.json.encode(p.name)}:${p.json()}" for p in packs]
+    std.sys.Fs.write_atomic(std.path.join(r.at, "index.json"), "{\"packages\":{${std.text.join(rows, ",")}}}\n")?
+    if !r.git { return }
+    let said = what.clone()
+    let steps: Vec<Vec<str>> = [["add", "--all"], ["commit", "--quiet", "-m", said], ["push", "--quiet"]]
+    for step in steps {
+        let cmd = std.sys.command("git")
+        for a in ["-C", r.at.clone()] { std.sys.arg(mut cmd, a) }
+        for a in step { std.sys.arg(mut cmd, a) }
+        let ran = talk(cmd, "")?
+        if ran.code != 0 { fail Failed { why: "the registry did not take it: ${clip(std.text.trim(ran.note), 600)}" } }
+    }
+}
+
+priv fn Registry.writable(r: Registry) fails { Failed } {
+    if r.web { fail Failed { why: "a registry at a web address is only read; change the folder or repository behind it" } }
+}
+
+/// The files under a folder, in order, as paths from it.
+priv fn files_of(folder: str) -> Vec<str> needs { Machine } fails { Failed, std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/find")
+    for a in [folder.clone(), "-type", "f", "-not", "-path", "*/.git/*"] { std.sys.arg(mut cmd, a) }
+    let out: Vec<str> = []
+    for f in std.text.lines(talk(cmd, "")?.text) { if f.len() > folder.len() + 1 { out.push(f[folder.len() + 1..f.len()].clone()) } }
+    out.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    out
+}
+
+priv fn sum_of(folder: str, files: [str]) -> str needs { Machine } fails { std.sys.IoError } {
+    let all: str = ""
+    for f in files { all.push("$f ${std.enc.hex_str(std.crypto.sha256(std.sys.Fs.read(std.path.join(folder, f))?))}\n") }
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(all)))
+}
+
+priv fn copy_files(from: str, to: str, files: [str]) needs { Machine } fails { Failed, std.sys.IoError } {
+    for f in files {
+        if !inside(f) { fail Failed { why: "a package names a file outside itself: ${plain(f)}" } }
+        let at = std.path.join(to, f)
+        std.sys.Fs.make_dir_all(std.path.parent(at) ?? to)?
+        let cmd = std.sys.command("/bin/cp")
+        for a in ["-p", std.path.join(from, f), at] { std.sys.arg(mut cmd, a) }
+        let ran = talk(cmd, "")?
+        if ran.code != 0 { fail Failed { why: "cannot copy ${plain(f)}: ${clip(std.text.trim(ran.note), 300)}" } }
+    }
+}
+
+/// `scope/name`, then perhaps `@` a version, `^` a version or a tag.
+priv fn spec_of(spec: str) -> (str, str) {
+    let k = std.text.find(spec, "@") ?? return (spec.clone(), "latest")
+    (spec[0..k].clone(), spec[k + 1..spec.len()].clone())
+}
+
+priv fn package_at(packs: [Package], name: str) -> u64 fails { Failed } {
+    for i in 0..packs.len() { if packs[i].name == name || !name.contains("/") && packs[i].name.ends_with("/$name") { return i } }
+    fail Failed { why: "the registry has no $name" }
+}
+
+/// The highest version that `range` allows and that was not taken back.
+priv fn Package.pick(p: Package, range: str) -> (str, Release) fails { Failed } {
+    let want: str = range.clone()
+    for t in p.tags { if t.0 == range { want = t.1.clone() } }
+    let caret = want.starts_with("^")
+    if caret { want = want[1..want.len()].clone() }
+    let low = number_of(want) ?? fail Failed { why: "${p.name} has no tag or version ${plain(range)}" }
+    let best: Option<(str, Release)> = .None
+    let most: u64 = 0
+    for v in p.versions {
+        let n = number_of(v.0) ?? continue
+        // A caret holds the leftmost number that is not zero.
+        let top = if low >= 1_000_000_000_000 { (low / 1_000_000_000_000 + 1) * 1_000_000_000_000 } else if low >= 1_000_000 { (low / 1_000_000 + 1) * 1_000_000 } else { low + 1 }
+        let fits = if caret { n >= low && n < top && !v.1.yanked } else { n == low }
+        if fits && n >= most { most = n; best = .Some((v.0.clone(), v.1.clone())) }
+    }
+    best ?? fail Failed { why: "${p.name} has no version $range" }
+}
+
+/// Where installed skills and their two lists are.
+priv fn SkillWords.places(w: SkillWords) -> (str, str) needs { Machine } fails { std.sys.IoError } {
+    if w.global { return (settings_folder(), std.path.join(settings_folder(), "skills")) }
+    let here = std.sys.Fs.resolve(".")?
+    (here.clone(), std.path.join(here, ".agent/skills"))
+}
+
+priv fn rows_of(file: str) -> Vec<(str, str)> needs { Machine } {
+    let v = dig(std.json.Value.parse(file_text(file) ?? "") ?? std.json.Value.Null, ["skills"])
+    let out: Vec<(str, str)> = []
+    for n in names_in(v) { out.push((n.clone(), (v.get(n) ?? std.json.Value.Null).encode())) }
+    out
+}
+
+priv fn keep_list(file: str, rows: [(str, str)]) needs { Machine } fails { std.sys.IoError } {
+    let out: Vec<str> = ["${std.json.encode(r.0)}:${r.1}" for r in rows]
+    std.sys.Fs.write_atomic(file, "{\"skills\":{${std.text.join(out, ",")}}}\n")?
+}
+
+priv fn put_row(rows: [(str, str)], name: str, value: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [(r.0.clone(), r.1.clone()) for r in rows if r.0 != name]
+    if !value.is_empty() { out.push((name.clone(), value.clone())) }
+    out
+}
+
+priv fn short_of(name: str) -> str {
+    let k = std.text.find(name, "/") ?? return name.clone()
+    name[k + 1..name.len()].clone()
+}
+
+priv fn scripts_in(folder: str, files: [str]) -> Vec<str> needs { Machine } {
+    let out: Vec<str> = []
+    for f in files {
+        let by_name = f.starts_with("scripts/")
+        for e in [".sh", ".py", ".js", ".mjs", ".ts", ".rb", ".pl"] { if f.ends_with(e) { by_name = true } }
+        if by_name || (file_text(std.path.join(folder, f)) ?? "").starts_with("#!") { out.push(f.clone()) }
+    }
+    out
+}
+
+/// Puts one version of a package in place, checked against what the registry
+/// says of it. Gives the row for the lock file.
+priv fn SkillWords.put_in_place(w: SkillWords, r: Registry, p: Package, version: str, x: Release, held: str) -> str needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let (_, into) = w.places()?
+    if x.yanked && held.is_empty() { fail Failed { why: "${p.name} $version was taken back" } }
+    if !x.deprecated.is_empty() { std.sys.Stdio.eprintln("${p.name} $version is deprecated: ${plain(x.deprecated)}") }
+    for f in x.files { if !inside(f) { fail Failed { why: "${p.name} names a file outside itself: ${plain(f)}" } } }
+    std.sys.Fs.make_dir_all(into)?
+    let new = std.path.join(into, ".new-${std.sys.Clock.wall().ns}")
+    defer { let _ = try std.sys.Fs.remove_tree(new) }
+    let from = "packages/${p.name}/$version"
+    if r.web {
+        for f in x.files {
+            let at = std.path.join(new, f)
+            std.sys.Fs.make_dir_all(std.path.parent(at) ?? new)?
+            web_bytes("${std.text.trim_matches(r.address, "/")}/$from/${std.text.join([web_quoted(s) for s in std.text.split(f, "/")], "/")}", at)?
+        }
+    } else { copy_files(std.path.join(r.at, from), new, x.files)? }
+    let sum = sum_of(new, x.files)?
+    if sum != x.sha256 || !held.is_empty() && sum != held { fail Failed { why: "${p.name} $version is not what was published: its sum differs" } }
+    let scripts = scripts_in(new, x.files)
+    if !scripts.is_empty() && !w.yes { fail Failed { why: "${p.name} $version ships scripts (${plain(std.text.join(scripts, ", "))}); look at them, then add -y" } }
+    let to = std.path.join(into, short_of(p.name))
+    if std.sys.Fs.exists(to)? { std.sys.Fs.remove_tree(to)? }
+    std.sys.Fs.rename(new, to)?
+    std.sys.Stdio.write_out("installed ${p.name} $version\n")?
+    "{\"version\":\"$version\",\"sha256\":\"$sum\",\"registry\":${std.json.encode(r.address)}}"
+}
+
+/// `install`: what is named, or else what `skills.json` asks for, held to the
+/// versions of `skills.lock.json`. `newer` moves past them.
+priv fn SkillWords.install(w: SkillWords, r: Registry, newer: bool) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let (root, _) = w.places()?
+    let manifest = std.path.join(root, "skills.json")
+    let lock = std.path.join(root, "skills.lock.json")
+    let wanted = rows_of(manifest)
+    let locked = rows_of(lock)
+    let packs = r.packages()?
+    let asks: Vec<(str, str)> = []
+    if w.words.is_empty() || newer {
+        for row in wanted {
+            if !w.words.is_empty() && !w.words.contains(row.0) && !w.words.contains(short_of(row.0)) { continue }
+            asks.push((row.0.clone(), (std.json.Value.parse(row.1) ?? std.json.Value.Null).as_str() ?? "latest"))
+        }
+    } else { for s in w.words { let (n, range) = spec_of(s); asks.push((n, range)) } }
+    if asks.is_empty() { fail Failed { why: "nothing to install: name a skill, or list it in $manifest" } }
+    for ask in asks {
+        let p = packs[package_at(packs, ask.0)?].clone()
+        let held: Option<std.json.Value> = .None
+        if w.words.is_empty() && !newer { for row in locked { if row.0 == p.name { held = .Some(std.json.Value.parse(row.1) ?? std.json.Value.Null) } } }
+        let (version, x) = p.pick(match held { .Some(h) => text_at(h, "version"), .None => ask.1.clone() })?
+        let row = w.put_in_place(r, p, version, x, match held { .Some(h) => text_at(h, "sha256"), .None => "" })?
+        let range = if number_of(ask.1) is .Some(_) || ask.1.starts_with("^") { ask.1.clone() } else { "^$version" }
+        wanted = put_row(wanted, p.name, std.json.encode(range))
+        locked = put_row(locked, p.name, row)
+        keep_list(manifest, wanted)?
+        keep_list(lock, locked)?
+    }
+}
+
+priv fn SkillWords.uninstall(w: SkillWords) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let (root, into) = w.places()?
+    let lock = std.path.join(root, "skills.lock.json")
+    let manifest = std.path.join(root, "skills.json")
+    if w.words.is_empty() { fail Failed { why: "name the skill to uninstall" } }
+    for word in w.words {
+        let name: str = ""
+        for row in rows_of(lock) { if row.0 == word || short_of(row.0) == word { name = row.0.clone() } }
+        if name.is_empty() || !skill_name(short_of(name)) { fail Failed { why: "${plain(word)} was not installed from a registry here" } }
+        let at = std.path.join(into, short_of(name))
+        if std.sys.Fs.exists(at)? { std.sys.Fs.remove_tree(at)? }
+        keep_list(manifest, put_row(rows_of(manifest), name, ""))?
+        keep_list(lock, put_row(rows_of(lock), name, ""))?
+        std.sys.Stdio.write_out("uninstalled $name\n")?
+    }
+}
+
+/// `publish [FOLDER]`: one new version of the skill in a folder.
+priv fn SkillWords.publish(w: SkillWords) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let folder = std.sys.Fs.resolve(if w.words.is_empty() { "." } else { w.words[0].clone() })?
+    let head = file_text(std.path.join(folder, "SKILL.md")) ?? fail Failed { why: "there is no SKILL.md in $folder" }
+    let name = head_value(head, "name")
+    let version = head_value(head, "version")
+    let about = head_value(head, "description")
+    let scope = if w.scope.is_empty() { std.sys.Env.var("USER") ?? "me" } else { w.scope.clone() }
+    if !skill_name(name) || !skill_name(scope) { fail Failed { why: "the `name` in SKILL.md and the scope are lower-case words with `-`" } }
+    if number_of(version) is .None { fail Failed { why: "SKILL.md needs `version: 1.0.0`; `agent skill version patch` raises it" } }
+    if about.is_empty() { fail Failed { why: "SKILL.md needs a `description`" } }
+    let files = files_of(folder)?
+    for f in files {
+        if !inside(f) { fail Failed { why: "cannot publish a file named ${plain(f)}" } }
+        let text = file_text(std.path.join(folder, f)) ?? ""
+        if !w.allow_secrets && hidden(text) != text { fail Failed { why: "${plain(f)} holds what looks like a key; take it out, or say --allow-secrets" } }
+    }
+    let full = "$scope/$name"
+    let x = Release { files: [f.clone() for f in files], sha256: sum_of(folder, files)? }
+    if w.dry {
+        std.sys.Stdio.write_out("$full $version: ${files.len()} files, ${x.sha256}\n${std.text.join(files, "\n")}\n")?
+        return
+    }
+    let r = w.open()?
+    defer { r.done() }
+    r.writable()?
+    let packs = r.packages()?
+    let at: Option<u64> = .None
+    for i in 0..packs.len() { if packs[i].name == full { at = .Some(i) } }
+    let k = at ?? { packs.push(Package { name: full.clone() }); packs.len() - 1 }
+    for v in packs[k].versions { if v.0 == version { fail Failed { why: "$full $version is there already; a version is never changed" } } }
+    copy_files(folder, std.path.join(r.at, "packages/$full/$version"), files)?
+    let tag = if w.tag.is_empty() { "latest" } else { w.tag.clone() }
+    packs[k].about = about
+    packs[k].updated = std.sys.Clock.wall().ns / 1_000_000_000
+    packs[k].versions.push((version.clone(), x))
+    let tags: Vec<(str, str)> = [(t.0.clone(), t.1.clone()) for t in packs[k].tags if t.0 != tag]
+    tags.push((tag.clone(), version.clone()))
+    packs[k].tags = tags
+    r.save(packs, "publish $full $version")?
+    std.sys.Stdio.write_out("published $full $version as $tag\n")?
+}
+
+/// `version major|minor|patch|X.Y.Z [FOLDER]`.
+priv fn SkillWords.raise(w: SkillWords) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if w.words.is_empty() { fail Failed { why: "it is agent skill version major|minor|patch|X.Y.Z [FOLDER]" } }
+    let how = w.words[0].clone()
+    let file = std.path.join(if w.words.len() > 1 { w.words[1].clone() } else { "." }, "SKILL.md")
+    let text = file_text(file) ?? fail Failed { why: "there is no $file" }
+    let old = head_value(text, "version")
+    let n = number_of(old) ?? 0
+    let major = n / 1_000_000_000_000
+    let minor = n / 1_000_000 % 1_000_000
+    let new: str = match how {
+        "major" => "${major + 1}.0.0",
+        "minor" => "$major.${minor + 1}.0",
+        "patch" => "$major.$minor.${n % 1_000_000 + 1}",
+        _ => if number_of(how) is .Some(_) { how.clone() } else { fail Failed { why: "say major, minor, patch or a version such as 1.2.3" } },
+    }
+    let lines: Vec<str> = []
+    let done = false
+    let fences: u64 = 0
+    for l in std.text.split(text, "\n") {
+        if std.text.trim(l) == "---" {
+            fences += 1
+            if fences == 2 && !done { lines.push("version: $new"); done = true }
+        }
+        if fences == 1 && l.starts_with("version:") { lines.push("version: $new"); done = true } else { lines.push(l.clone()) }
+    }
+    if !done { fail Failed { why: "$file has no front matter to keep a version in" } }
+    std.sys.Fs.write_atomic(file, std.text.join(lines, "\n"))?
+    std.sys.Stdio.write_out("$new\n")?
+}
+
+/// `tag`, `yank` and `deprecate`: what is said of a version after the fact.
+priv fn SkillWords.mark(w: SkillWords) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if w.words.is_empty() || w.what == "tag" && w.words.len() < 2 { fail Failed { why: "it is agent skill tag NAME@VERSION TAG, yank NAME@VERSION, or deprecate NAME@VERSION MESSAGE" } }
+    let (name, range) = spec_of(w.words[0])
+    let r = w.open()?
+    defer { r.done() }
+    r.writable()?
+    let packs = r.packages()?
+    let k = package_at(packs, name)?
+    let (version, _) = packs[k].pick(range)?
+    if w.what == "tag" {
+        let tag = w.words[1].clone()
+        if number_of(tag) is .Some(_) || !skill_name(tag) { fail Failed { why: "a tag is a lower-case word" } }
+        let tags: Vec<(str, str)> = [(t.0.clone(), t.1.clone()) for t in packs[k].tags if t.0 != tag]
+        if !w.undo { tags.push((tag, version.clone())) }
+        packs[k].tags = tags
+    } else {
+        let said = [x.clone() for x in w.words[1..w.words.len()]]
+        for i in 0..packs[k].versions.len() {
+            if packs[k].versions[i].0 != version { continue }
+            let x = packs[k].versions[i].1.clone()
+            if w.what == "yank" { x.yanked = !w.undo } else {
+                if said.is_empty() && !w.undo { fail Failed { why: "say why it is deprecated" } }
+                x.deprecated = if w.undo { "" } else { std.text.join(said, " ") }
+            }
+            packs[k].versions[i] = (version.clone(), x)
+        }
+    }
+    r.save(packs, "${w.what} ${packs[k].name} $version")?
+    std.sys.Stdio.write_out("${w.what}${if w.undo { " undone" } else { "" }}: ${packs[k].name} $version\n")?
+}
+
+/// `search` and `info`.
+priv fn SkillWords.look(w: SkillWords, sort: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if !one_of(["", "name", "updated"], sort) { fail Failed { why: "--sort is name or updated" } }
+    let r = w.open()?
+    defer { r.done() }
+    let packs = r.packages()?
+    if w.what == "info" {
+        if w.words.is_empty() { fail Failed { why: "name the skill" } }
+        let p = packs[package_at(packs, spec_of(w.words[0]).0)?].clone()
+        if w.json { std.sys.Stdio.write_out("{\"name\":${std.json.encode(p.name)},\"package\":${p.json()}}\n")?; return 0 }
+        std.sys.Stdio.write_out("${p.name}  ${plain(p.about)}\n")?
+        for t in p.tags { std.sys.Stdio.write_out("  ${plain(t.0)}: ${t.1}\n")? }
+        for v in p.versions { std.sys.Stdio.write_out("  ${v.0}${if v.1.yanked { "  taken back" } else { "" }}${if v.1.deprecated.is_empty() { "" } else { "  deprecated: ${plain(v.1.deprecated)}" }}\n")? }
+        return 0
+    }
+    let hits: Vec<Package> = []
+    for p in packs {
+        let hay = std.text.lower("${p.name} ${p.about}")
+        let all = true
+        for word in w.words { if !hay.contains(std.text.lower(word)) { all = false } }
+        if all { hits.push(p.clone()) }
+    }
+    if sort == "updated" { hits.sort_by { a, b => if a.updated > b.updated { .Less } else if a.updated < b.updated { .Greater } else { .Equal } } } else { hits.sort_by { a, b => if a.name < b.name { .Less } else if a.name > b.name { .Greater } else { .Equal } } }
+    if w.json {
+        let rows: Vec<str> = ["{\"name\":${std.json.encode(p.name)},\"description\":${std.json.encode(p.about)}}" for p in hits]
+        std.sys.Stdio.write_out("[${std.text.join(rows, ",")}]\n")?
+    } else { for p in hits { std.sys.Stdio.write_out("${p.name}  ${plain(p.about)}\n")? } }
+    if hits.is_empty() { std.sys.Stdio.eprintln("no skill in the registry has those words") }
+    if hits.is_empty() { 1 } else { 0 }
+}
+
+/// `agent skill`, all of it.
+pub fn skill_cli(w: SkillWords, sort: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    match w.what {
+        "list" | "add" | "remove" => {
+            if w.what == "list" && w.json {
+                let rows: Vec<str> = ["{\"name\":${std.json.encode(s.name)},\"description\":${std.json.encode(s.about)},\"own\":${s.own}}" for s in knows_of(std.sys.Fs.resolve(".")?).skills()]
+                std.sys.Stdio.write_out("[${std.text.join(rows, ",")}]\n")?
+                return 0
+            }
+            return manage_skills(w.what, if w.words.is_empty() { "" } else { w.words[0].clone() }, if w.words.len() > 1 { w.words[1].clone() } else { "" })?
+        },
+        "install" | "update" => {
+            let r = w.open()?
+            defer { r.done() }
+            w.install(r, w.what == "update")?
+        },
+        "uninstall" => w.uninstall()?,
+        "publish" => w.publish()?,
+        "version" => w.raise()?,
+        "tag" | "yank" | "deprecate" => w.mark()?,
+        "search" | "info" => return w.look(sort)?,
+        // Folders and repositories say who may write to them themselves.
+        "owner" | "token" => fail Failed { why: "${w.what} belongs to the accounts of the skills.omp.sh service; a folder or Git registry has its own rights" },
+        _ => fail Failed { why: "it is agent skill list, add, remove, install, update, uninstall, search, info, publish, version, tag, yank or deprecate" },
+    }
+    0
+}

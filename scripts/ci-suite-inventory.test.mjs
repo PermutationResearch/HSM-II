@@ -97,6 +97,10 @@ test("suites that need local programs are scenarios and leave the full profile a
       "scripts/a.test.mjs": pass,
       "scripts/agent-stack.test.mjs": pass,
       "tools/checkout/cli.test.mjs": pass,
+      "tools/issues/cli.test.mjs": pass,
+      "tools/look/look.test.mjs": pass,
+      "tools/term/browser.mac.test.mjs": pass,
+      "tools/term/ctl.test.mjs": pass,
       "tools/other/cli.test.mjs": pass,
       "bench/agent-loops/test_run.py": "import unittest\n",
       "bench/binary-triage/lua/test_build.py": "import unittest\n",
@@ -109,6 +113,9 @@ test("suites that need local programs are scenarios and leave the full profile a
     scenario: [
       "node:scripts:agent-stack",
       "node:tools/checkout",
+      "node:tools/issues",
+      "node:tools/look",
+      "node:tools/term",
       "python:bench/agent-loops:unittest",
       "python:bench/binary-triage/lua:unittest",
       "python:tools/keep:pytest",
@@ -117,6 +124,9 @@ test("suites that need local programs are scenarios and leave the full profile a
   assert.deepEqual(suites.find(({ id }) => id === "node:scripts").inputs, ["scripts/a.test.mjs"]);
   const checkout = suites.find(({ id }) => id === "node:tools/checkout");
   assert.match(checkout.requirements.notes.at(-1), /Blood compiler/);
+  const term = suites.find(({ id }) => id === "node:tools/term");
+  assert.ok(term.args.includes("--test-concurrency=1"));
+  assert.deepEqual(term.inputs, ["tools/term/browser.mac.test.mjs", "tools/term/ctl.test.mjs"]);
 });
 
 test("node suite execution preserves a failing test", (t) => {

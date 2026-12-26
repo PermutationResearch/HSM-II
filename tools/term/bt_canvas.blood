@@ -1,0 +1,153 @@
+/// The whiteboard: a page in a browser pane, over a file of shapes. The page
+/// draws and, after each change, sends the whole board back to be written.
+namespace bterm
+
+priv const BT_CANVAS_PAGE: str = r##"<!doctype html><meta charset="utf-8"><title>Canvas</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;font:13px system-ui}
+#bar{position:fixed;top:8px;left:8px;display:flex;gap:4px;background:#8882;border-radius:8px;padding:4px}
+button{border:0;border-radius:6px;background:none;padding:4px 8px;color:inherit}button.on{background:#8885}
+svg{width:100%;height:100%;touch-action:none}
+@media(prefers-color-scheme:dark){body{background:#1b1b1d;color:#eee}}</style>
+<div id="bar"></div><svg id="board"></svg>
+<script>
+const doc = /*DOC*/{"items":[]};
+const svg = document.getElementById("board"), NS = "http://www.w3.org/2000/svg";
+let tool = "pen", color = "currentColor", pan = [0, 0], picked = null, drag = null, done = [];
+const make = (tag, at) => { const e = document.createElementNS(NS, tag); for (const k in at) e.setAttribute(k, at[k]); return e; };
+function shape(it) {
+  const line = { fill: "none", stroke: it.color || "currentColor", "stroke-width": 2, "stroke-linecap": "round" };
+  if (it.kind === "ink") return make("polyline", { ...line, points: it.points.join(" ") });
+  if (it.kind === "rect") return make("rect", { ...line, x: Math.min(it.x, it.x + it.w), y: Math.min(it.y, it.y + it.h), width: Math.abs(it.w), height: Math.abs(it.h) });
+  if (it.kind === "ellipse") return make("ellipse", { ...line, cx: it.x + it.w / 2, cy: it.y + it.h / 2, rx: Math.abs(it.w / 2), ry: Math.abs(it.h / 2) });
+  if (it.kind === "arrow") {
+    const x = it.x + it.w, y = it.y + it.h, a = Math.atan2(it.h, it.w), tip = (d) => (x - 12 * Math.cos(a + d)) + "," + (y - 12 * Math.sin(a + d));
+    return make("path", { ...line, d: "M" + it.x + "," + it.y + " L" + x + "," + y + " M" + tip(0.5) + " L" + x + "," + y + " L" + tip(-0.5) });
+  }
+  if (it.kind === "image") return make("image", { x: it.x, y: it.y, width: it.w, height: it.h, href: it.src });
+  const t = make("text", { x: it.x, y: it.y, fill: it.color || "currentColor", "font-size": 16 });
+  t.textContent = it.text; return t;
+}
+function draw() {
+  svg.textContent = "";
+  const all = make("g", { transform: "translate(" + pan[0] + "," + pan[1] + ")" });
+  doc.items.forEach((it, i) => { const e = shape(it); e.dataset.i = i; if (i === picked) e.setAttribute("opacity", 0.5); all.appendChild(e); });
+  svg.appendChild(all);
+}
+const save = () => window.webkit && window.webkit.messageHandlers.canvas.postMessage(JSON.stringify(doc));
+const keep = () => done.push(JSON.stringify(doc.items));
+const at = (ev) => [Math.round(ev.clientX - pan[0]), Math.round(ev.clientY - pan[1])];
+const under = (ev) => { const e = ev.target.closest && ev.target.closest("[data-i]"); return e ? +e.dataset.i : null; };
+function move(it, dx, dy) {
+  if (it.kind === "ink") it.points = it.points.map((p) => { const [x, y] = p.split(",").map(Number); return (x + dx) + "," + (y + dy); });
+  else { it.x += dx; it.y += dy; }
+}
+svg.addEventListener("pointerdown", (ev) => {
+  const [x, y] = at(ev), i = under(ev);
+  if (tool === "select") { picked = i; if (i === null) drag = { pan: [ev.clientX - pan[0], ev.clientY - pan[1]] }; else { keep(); drag = { x, y }; } }
+  else if (tool === "erase") { if (i !== null) { keep(); doc.items.splice(i, 1); save(); } }
+  else if (tool === "text") { const text = prompt("Text"); if (text) { keep(); doc.items.push({ kind: "text", x, y, text, color }); save(); } }
+  else { keep(); doc.items.push(tool === "pen" ? { kind: "ink", points: [x + "," + y], color } : { kind: tool, x, y, w: 0, h: 0, color }); drag = {}; }
+  draw();
+});
+svg.addEventListener("pointermove", (ev) => {
+  if (!drag) return;
+  const [x, y] = at(ev);
+  if (drag.pan) pan = [ev.clientX - drag.pan[0], ev.clientY - drag.pan[1]];
+  else if (tool === "select") { move(doc.items[picked], x - drag.x, y - drag.y); drag = { x, y }; }
+  else { const it = doc.items[doc.items.length - 1]; if (it.kind === "ink") it.points.push(x + "," + y); else { it.w = x - it.x; it.h = y - it.y; } }
+  draw();
+});
+addEventListener("pointerup", () => { if (drag && !drag.pan) save(); drag = null; });
+addEventListener("wheel", (ev) => { pan = [pan[0] - ev.deltaX, pan[1] - ev.deltaY]; draw(); }, { passive: true });
+addEventListener("keydown", (ev) => {
+  if ((ev.key === "Backspace" || ev.key === "Delete") && picked !== null) { keep(); doc.items.splice(picked, 1); picked = null; save(); draw(); }
+  if (ev.key === "z" && (ev.metaKey || ev.ctrlKey) && done.length) { doc.items = JSON.parse(done.pop()); picked = null; save(); draw(); }
+});
+addEventListener("dragover", (ev) => ev.preventDefault());
+addEventListener("drop", (ev) => {
+  ev.preventDefault();
+  const file = ev.dataTransfer.files[0];
+  if (!file || !file.type.startsWith("image/")) return;
+  const [x, y] = at(ev), read = new FileReader();
+  read.onload = () => { const img = new Image(); img.onload = () => { const by = Math.min(1, 400 / img.width); keep(); doc.items.push({ kind: "image", x, y, w: Math.round(img.width * by), h: Math.round(img.height * by), src: read.result }); save(); draw(); }; img.src = read.result; };
+  read.readAsDataURL(file);
+});
+const bar = document.getElementById("bar");
+for (const [id, name] of [["select", "Select"], ["pen", "Pen"], ["rect", "Box"], ["ellipse", "Ellipse"], ["arrow", "Arrow"], ["text", "Text"], ["erase", "Eraser"]]) {
+  const b = document.createElement("button"); b.id = id; b.textContent = name; b.onclick = () => { tool = id; picked = null; bar.querySelectorAll("button").forEach((o) => o.classList.toggle("on", o === b)); draw(); };
+  if (id === tool) b.className = "on"; bar.appendChild(b);
+}
+for (const c of ["currentColor", "#e5484d", "#30a46c", "#3e63dd", "#f5a623"]) {
+  const b = document.createElement("button"); b.textContent = "●"; b.style.color = c; b.onclick = () => { color = c; }; bar.appendChild(b);
+}
+draw();
+</script>
+"##
+
+/// A board's text, or an empty one; an error for a file that is not a board.
+priv fn bt_canvas_board(file: str) -> Result<str, str> needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(file) ?? false) { return .Ok("{\"items\":[]}") }
+    let text: str = std.sys.Fs.read_text(file) ?? return .Err("$file cannot be read")
+    if !bt_canvas_is_board(text) { return .Err("$file is not a canvas") }
+    .Ok(text.clone())
+}
+
+priv fn bt_canvas_is_board(text: str) -> bool {
+    let parsed = try std.json.Value.parse(text)
+    let .Ok(v) = parsed else { return false }
+    v.get_view("items") is .Some(_)
+}
+
+/// A shape on a board, as the page draws it.
+@derive(std.Json)
+priv struct BtShape { kind: str = "", x: i64 = 0, y: i64 = 0, w: i64 = 0, h: i64 = 0, text: str = "", color: str = "", points: Vec<str> = [], src: str = "" }
+
+@derive(std.Json)
+priv struct BtBoard { items: Vec<BtShape> = [] }
+
+/// Adds `KIND X Y [W H | WORDS]` to the board in `file`.
+priv fn bt_canvas_draw(file: str, words: [str]) -> Result<(), str> needs { std.sys.Fs } {
+    let kind: str = words[0u64].clone()
+    let shape: BtShape = BtShape { kind: kind.clone() }
+    let x: Option<i64> = try std.num.parse_i64(words[1u64])
+    let y: Option<i64> = try std.num.parse_i64(words[2u64])
+    let (.Some(x), .Some(y)) = (x, y) else { return .Err("X and Y are whole numbers") }
+    shape.x = x
+    shape.y = y
+    if kind == "text" {
+        for i in 3u64..words.len() {
+            if i > 3u64 { shape.text.push(" ") }
+            shape.text.push(words[i])
+        }
+        if shape.text.is_empty() { return .Err("there are no words to write") }
+    } else if kind == "rect" || kind == "ellipse" || kind == "arrow" {
+        if words.len() != 5u64 { return .Err("$kind takes X Y W H") }
+        let w: Option<i64> = try std.num.parse_i64(words[3u64])
+        let h: Option<i64> = try std.num.parse_i64(words[4u64])
+        let (.Some(w), .Some(h)) = (w, h) else { return .Err("W and H are whole numbers") }
+        shape.w = w
+        shape.h = h
+    } else {
+        return .Err("$kind is not rect, ellipse, arrow or text")
+    }
+    let text: str = bt_canvas_board(file)?
+    let read: Option<BtBoard> = try std.json.decode<BtBoard>(text)
+    let .Some(board) = read else { return .Err("$file has a shape that is not understood") }
+    board.items.push(move shape)
+    let wrote = try std.sys.Fs.write(file, std.bytes.of_str(std.json.encode(board)))
+    if wrote is .Err(_) { return .Err("$file cannot be written") }
+    .Ok(())
+}
+
+/// Writes the page for the board in `file` into `dir` and gives its address.
+priv fn bt_canvas_page(dir: str, file: str, view: u64) -> Result<str, str> needs { std.sys.Fs } {
+    let board: str = bt_canvas_board(file)?
+    // Inside a script element, only an end tag could close it early.
+    let page: str = BT_CANVAS_PAGE.replace("/*DOC*/{\"items\":[]}", board.replace("</", "<\\/"))
+    let folder: str = std.path.join(dir, "canvas/$view")
+    let made = try std.sys.Fs.make_dir_all(folder)
+    let at: str = std.path.join(folder, "canvas.html")
+    let wrote = try std.sys.Fs.write(at, std.bytes.of_str(page))
+    if wrote is .Err(_) { return .Err("the canvas page could not be written") }
+    .Ok("file://$at")
+}

@@ -1,0 +1,619 @@
+namespace checkout
+
+// Starting and stopping the server, and mounting what it serves into a folder
+// of the user's, as them: with `mount_nfs`, which macOS has, or else by FUSE.
+
+/// How we were run: a path, or a name that the same PATH finds again.
+pub fn program() -> str needs { Disk } fails { Refused } {
+    let given = std.os.argv0_bytes() ?? fail Refused { why: "cannot tell how this program was run" }
+    given.to_str() catch { std.Malformed { .. } => fail Refused { why: "the path of this program is not UTF-8" } }
+}
+
+/// Starts the server if it is not running, and gives its status.
+pub fn Places.start(p: Places) -> Status needs { Disk } fails { Refused, std.sys.IoError } {
+    p.start_with(p.memory)?
+}
+
+/// The same, keeping at most `limit` bytes of what was read.
+pub fn Places.start_with(p: Places, limit: u64) -> Status needs { Disk } fails { Refused, std.sys.IoError } {
+    let asked = p.ask_server("status")
+    if asked.said is .Some(reply) {
+        let found = try std.json.decode<Status>(reply)
+        if found is .Ok(s) {
+            if !p.listen.is_empty() { fail Refused { why: "the server is running already: `checkout serve restart --listen ...`", exit: 1 } }
+            return s.clone()
+        }
+    }
+    if asked.there && asked.said is .None { p.end_stuck()? }
+    // Refused here, where it can be read, not in the server's log.
+    if !p.listen.is_empty() { let _ = listen_at(p.listen, p.allow)? }
+    // Another command, or the watcher, may be starting it this moment. What is
+    // mounted again below finds the server up, and takes no turn.
+    if kind_of(p.serve_dir()) is .None { std.sys.Fs.create_dir_mode(p.serve_dir(), 448)? }
+    let lock = wait_turn(std.path.join(p.serve_dir(), "start.lock"))?
+    defer std.sys.Fs.close_quiet(move lock)
+    if p.status() is .Some(s) { return s.clone() }
+    p.note_start()?
+    let s = p.launch(limit)?
+    p.keep_admin()?
+    // A server that has just started puts back what was mounted before.
+    p.remount()?
+    s
+}
+
+priv fn Places.launch(p: Places, limit: u64) -> Status needs { Disk } fails { Refused, std.sys.IoError } {
+    let dir = p.serve_dir()
+    if kind_of(dir) is .None { std.sys.Fs.create_dir_mode(dir, 448)? }
+    let log = std.path.join(dir, "log")
+    let cmd = std.sys.command(program()?)
+    // `blob_cache` is ovnfs's name for what `memory` is here.
+    let kept = match p.option("blob_cache")? { .Some(size) => size_of(size)?, .None => limit }
+    for a in ["--state", p.state.clone(), "--mount", p.work.clone(), "serve", "run", "--memory", "$kept", "--write-memory", "${p.write_memory}"] { std.sys.arg(mut cmd, a) }
+    if !p.listen.is_empty() {
+        for a in ["--listen", p.listen.clone()] { std.sys.arg(mut cmd, a) }
+        for ip in std.text.split(p.allow, ",") { if !ip.is_empty() { for a in ["--allow", ip.clone()] { std.sys.arg(mut cmd, a) } } }
+    }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: log.clone(), append: true }, stderr: .File { path: log.clone(), append: true }, own_group: true, reset_sigpipe: true, detached: true })?
+    match child.detach() {
+        .Ok(_) => {},
+        .Err(back) => {
+            let std.sys.IoDetachError { child, error } = back
+            let _ = try std.sys.Process.kill(child.pid().to_u64(), 9)
+            let _ = try child.wait()
+            fail error
+        },
+    }
+    for _ in 0..200 {
+        std.sys.Clock.sleep(std.time.millis(50))
+        if p.status() is .Some(s) { return s.clone() }
+    }
+    fail Refused { why: "the server did not start; see $log", exit: 1 }
+}
+
+pub fn Places.status(p: Places) -> Option<Status> needs { Disk } {
+    let reply = p.control("status") ?? return .None
+    let found = try std.json.decode<Status>(reply)
+    match found { .Ok(s) => .Some(s.clone()), .Err(_) => .None }
+}
+
+/// The folders where something is mounted now.
+priv fn mounted() -> Vec<str> needs { Disk } fails { Refused } {
+    let out: Vec<str> = []
+    if kind_of("/sbin/mount") is .Some(_) {
+        let cmd = std.sys.command("/sbin/mount")
+        cmd.stdout = .Capture
+        let done = try std.sys.Process.run_status(cmd)
+        if done is .Ok(found) {
+            for line in std.text.lines(found.stdout) {
+                // `127.0.0.1:/name/ticket on /folder (nfs, ...)`, or for SMB
+                // `//checkout@127.0.0.1:port/share on /folder (smbfs, ...)`
+                if !line.starts_with("127.0.0.1:/") && !line.starts_with("//checkout@127.0.0.1:") { continue }
+                let halves = std.text.split(line, " on ")
+                if halves.len() < 2 { continue }
+                out.push(std.text.split(halves[1], " (")[0].clone())
+            }
+        } else { fail Refused { why: "cannot list the mounts" } }
+    } else {
+        // A Linux without `/sbin/mount` says it in `/proc`.
+        for kind in ["nfs", "cifs"] { for dir in in_table(kind)? { out.push(dir.clone()) } }
+    }
+    for dir in fused()? { if !out.contains(dir) { out.push(dir.clone()) } }
+    out
+}
+
+pub fn is_mounted(dir: str) -> bool needs { Disk } fails { Refused } {
+    for at in mounted()? { if at == dir { return true } }
+    false
+}
+
+/// What is to be mounted and where, until `unmount` or `rm` says otherwise.
+@derive(std.Json)
+pub struct Mounted { pub dir: str, pub what: str, pub proto: str }
+
+/// All of it, mounted now or not.
+pub fn Places.kept_mounts(p: Places) -> Vec<Mounted> needs { Disk } fails { Refused } {
+    let file = std.path.join(p.serve_dir(), "mounts")
+    if kind_of(file) is .None { return [] }
+    let out: Vec<Mounted> = []
+    for line in std.text.lines(read(file)?) {
+        let one = try std.json.decode<Mounted>(line)
+        if one is .Ok(m) { out.push(m.clone()) }
+    }
+    out
+}
+
+/// What is mounted now.
+pub fn Places.mounts(p: Places) -> Vec<Mounted> needs { Disk } fails { Refused } {
+    let now = mounted()?
+    [m.clone() for m in p.kept_mounts()? if now.contains(m.dir)]
+}
+
+pub fn Places.forget_mount(p: Places, dir: str) needs { Disk } fails { Refused } {
+    let kept = p.kept_mounts()?
+    if [m.dir.clone() for m in kept if m.dir == dir].is_empty() { return }
+    p.keep_mounts([m.clone() for m in kept if m.dir != dir])?
+}
+
+/// Mounts again what a stopped or lost server, or a restart of the machine,
+/// left unmounted. What cannot be mounted now stays for the next time.
+priv fn Places.remount(p: Places) needs { Disk } fails { Refused, std.sys.IoError } {
+    // The server may have taken up from the one before: then a mount of what it
+    // serves is left as it is, with what is open in it.
+    let serving: Vec<str> = match p.status() { .Some(s) => s.exports.clone(), .None => [] }
+    for m in p.kept_mounts()? {
+        // An SMB mount has a server of its own, which outlives ours.
+        let served = serving.contains(m.what) || (m.what == ALL && !serving.is_empty())
+        if (m.proto == "smb" || (m.proto != "fuse" && served)) && is_mounted(m.dir)? { continue }
+        let there: Option<()> = try { if m.what != ALL { let _ = p.export(m.what)? } }
+        let done: Option<()> = try {
+            // The server that answered this mount is gone.
+            if is_mounted(m.dir)? { p.detach(m.dir)? }
+            if there is .Some(_) { let _ = p.attach(m.what, m.dir, m.proto)? }
+        }
+        if there is .None { p.forget_mount(m.dir)? }
+    }
+}
+
+priv fn Places.keep_mounts(p: Places, list: Vec<Mounted>) needs { Disk } fails { Refused } {
+    write(std.path.join(p.serve_dir(), "mounts"), std.text.join(["${std.json.encode(m)}\n" for m in list], ""))?
+    // Without one the mounts still work; the next command starts a dead server.
+    for m in list { if m.proto != "fuse" && m.proto != "smb" { let _: Option<()> = try p.keep_guard(); break } }
+}
+
+///
+/// `kept` is how many seconds the client may go by what it was last told of a
+/// file: longer where only what it sends here changes them.
+pub fn mount_options(port: u16, read_only: bool, kept: u32) -> str {
+    "vers=3,tcp,port=$port,mountport=$port,noresvport,locallocks,soft,intr,timeo=100,retrans=5,retrycnt=0,nobrowse,actimeo=$kept,nonegnamecache,rsize=524288,wsize=524288${if read_only { ",rdonly" } else { "" }}"
+}
+
+/// Leaves what lets one mount of `what` through.
+pub fn Places.ticket(p: Places, what: str) -> str needs { Disk } fails { Refused } {
+    let ticket = random_name()?
+    write(std.path.join(std.path.join(p.serve_dir(), "tickets"), ticket), what)?
+    ticket
+}
+
+/// What a listed machine runs to mount `what`, on macOS or on Linux.
+pub fn Places.client_command(p: Places, what: str) -> str needs { Disk } fails { Refused, std.sys.IoError } {
+    if what != ALL { let _ = p.export(what)? }
+    let s = p.status() ?? fail Refused { why: "the server is not running", exit: 1 }
+    if s.listen.is_empty() { fail Refused { why: "the server answers only this machine: `checkout serve restart --listen ADDRESS:PORT --allow IP`", exit: 1 } }
+    let at = address(s.listen)?
+    let parts = std.text.split(s.listen, ":")
+    let host = if parts[0] == "0.0.0.0" { "THIS-MACHINE" } else { parts[0].clone() }
+    let from = "$host:/$what/${p.ticket("far:$what")?} FOLDER"
+    let read_only = what.starts_with("snap:")
+    let ro = if read_only { ",ro" } else { "" }
+    let port = at.port()
+    if what == ALL { return "NFSv4:  mount -t nfs4 -o vers=4.0,port=$port,soft,actimeo=1 $from" }
+    "macOS:  mount_nfs -o ${p.tuned(mount_options(port, read_only, 1))?} $from\nLinux:  mount -t nfs -o vers=3,tcp,port=$port,mountport=$port,nolock,soft$ro $from\nNFSv4:  mount -t nfs4 -o vers=4.0,port=$port,soft$ro $from"
+}
+
+/// Mounts a checkout or `snap:ID` at `dir`, which must be empty.
+pub fn Places.mount(p: Places, what: str, dir: str, proto: str = "") -> str needs { Disk } fails { Refused, std.sys.IoError } {
+    // Asked for anew: what was kept for this folder is not to come back first.
+    if kind_of(dir) is .Some(_) {
+        let at = std.sys.Fs.resolve(dir)?
+        if !is_mounted(at)? { p.forget_mount(at)? }
+    }
+    p.attach(what, dir, proto)?
+}
+
+priv fn Places.attach(p: Places, what: str, dir: str, proto: str) -> str needs { Disk } fails { Refused, std.sys.IoError } {
+    if !proto.is_empty() && !is_proto(proto) { fail Refused { why: "--proto is nfs, fuse or smb, not $proto" } }
+    let how: str = if proto.is_empty() { p.chosen_proto()? } else { proto.clone() }
+    // NFS where the system can mount it for us, else FUSE where there is one.
+    let by_fuse = how == "fuse" || (how.is_empty() && kind_of("/sbin/mount_nfs") is .None && kind_of("/dev/fuse") is .Some(_))
+    let snapshot = what.starts_with("snap:")
+    if what == ALL && !proto.is_empty() && proto != "nfs" { fail Refused { why: "$ALL is one NFSv4 mount; --proto $proto cannot show it" } }
+    // Says now what is wrong with it, not the server.
+    if what != ALL { let _ = p.export(what)? }
+    folder(dir)?
+    let _ = p.start()?
+    let at = std.sys.Fs.resolve(dir)?
+    if is_mounted(at)? { fail Refused { why: "something is mounted at $at already", exit: 1 } }
+    for h in p.records()? {
+        // The server reads the source to serve the checkout.
+        if h.open && (at == h.record.source || at.starts_with("${h.record.source}/")) { fail Refused { why: "$at is inside ${h.record.source}, which ${h.record.name} reads", exit: 1 } }
+    }
+    if !std.sys.Fs.list(at)?.is_empty() { fail Refused { why: "$at is not empty", exit: 1 } }
+    if what == ALL {
+        p.mount_all(at)?
+    } else if by_fuse {
+        p.mount_fused(what, at)?
+    } else if how == "smb" {
+        p.mount_smb(what, at)?
+    } else {
+        // A snapshot never changes, and a lazy checkout in its own place is
+        // written through this mount. A plain folder is written beside it.
+        let own = !snapshot && p.record(what)?.lazy && p.record(what)?.path == at
+        p.mount_nfs(what, at, snapshot, if own || snapshot { 5 } else { 1 })?
+    }
+    let list = [m.clone() for m in p.kept_mounts()? if m.dir != at]
+    list.push(Mounted { dir: at.clone(), what: what.clone(), proto: proto.clone() })
+    p.keep_mounts(list)?
+    at
+}
+
+/// Has the server mount it by FUSE and answer for it.
+priv fn Places.mount_fused(p: Places, what: str, at: str) needs { Disk } fails { Refused, std.sys.IoError } {
+    if kind_of("/dev/fuse") is .None { fail Refused { why: "there is no FUSE here: Linux has it, macOS does not", exit: 1 } }
+    let _ = p.start()?
+    let reply = p.control("fuse\t$what\t$at") ?? fail Refused { why: "the server did not answer", exit: 1 }
+    if reply != "ok" { fail Refused { why: "it was not mounted: $reply", exit: 1 } }
+}
+
+priv fn Places.mount_nfs(p: Places, what: str, at: str, snapshot: bool, kept: u32) needs { Disk } fails { Refused, std.sys.IoError } {
+    let port = p.start()?.port
+    let from = "127.0.0.1:/$what/${p.ticket(what)?}"
+    // Linux has `mount` for this, which only root may run.
+    let mac = kind_of("/sbin/mount_nfs") is .Some(_)
+    let cmd = std.sys.command(if mac { "/sbin/mount_nfs" } else { "mount" })
+    let words: Vec<str> = if mac { ["-o", p.tuned(mount_options(port, snapshot, kept))?, from, at.clone()] }
+    else { ["-t", "nfs", "-o", p.tuned("vers=3,tcp,port=$port,mountport=$port,nolock,soft,actimeo=$kept${if snapshot { ",ro" } else { "" }}")?, from, at.clone()] }
+    for a in words { std.sys.arg(mut cmd, a.clone()) }
+    let trouble = p.mount_within(move cmd)?
+    if !trouble.is_empty() { fail Refused { why: "it was not mounted by NFS: $trouble", exit: 1 } }
+}
+
+/// Runs a mount command and gives what was wrong, if anything. One that hangs is
+/// ended, so that no command waits for a stuck mount for ever.
+priv fn Places.mount_within(p: Places, move cmd: std.sys.Command) -> str needs { Disk } fails { Refused, std.sys.IoError } {
+    let said = std.path.join(p.serve_dir(), "mount-${random_name()?}")
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .File { path: said.clone(), append: false }, own_group: false, reset_sigpipe: true })?
+    let limit = stuck_after()
+    let began = std.sys.Clock.wall().ns
+    // Every way out of the wait has to end the command.
+    let ended: Option<i32> = .None
+    while ended is .None && (std.sys.Clock.wall().ns - began).to_u64() < limit {
+        let state = try child.try_wait()
+        match state {
+            .Ok(.Some(exit)) => { ended = .Some(match exit { .Code { code } => code.to_i32(), .Signal { number } => 128 + number.to_i32(), .Unknown => 255 }) }
+            .Ok(.None) => { std.sys.Clock.sleep(std.time.millis(20)) }
+            .Err(_) => { ended = .Some(255) }
+        }
+    }
+    child.abort()
+    let trouble: str = match ended {
+        .Some(code) => if code == 0 { "" } else { std.text.trim(read(said)?).clone() },
+        .None => "mount did not end in ${limit / 1_000_000_000} seconds",
+    }
+    std.sys.Fs.remove(said)?
+    trouble
+}
+
+/// Mounts the folder of all checkouts, which only NFSv4 can tell apart.
+priv fn Places.mount_all(p: Places, at: str) needs { Disk } fails { Refused, std.sys.IoError } {
+    let port = p.start()?.port
+    let from = "127.0.0.1:/$ALL/${p.ticket(ALL)?}"
+    let mac = kind_of("/proc/self/mounts") is .None
+    let cmd = std.sys.command(if mac { "/sbin/mount_nfs" } else { "mount" })
+    if !mac { std.sys.arg(mut cmd, "-t"); std.sys.arg(mut cmd, "nfs4") }
+    for a in ["-o", "vers=4.0,port=$port,soft,actimeo=1", from, at.clone()] { std.sys.arg(mut cmd, a.clone()) }
+    let trouble = p.mount_within(move cmd)?
+    if !trouble.is_empty() { fail Refused { why: "it was not mounted by NFSv4: $trouble", exit: 1 } }
+}
+
+/// Where each SMB mount has its server's say: it serves while the file is there.
+priv fn Places.smb_dir(p: Places) -> str { std.path.join(p.serve_dir(), "smb-mounts") }
+
+/// Mounts by SMB, with a server of its own for this mount: `mount_smbfs` on a
+/// Mac, and on Linux `mount -t cifs`, which only root may run.
+priv fn Places.mount_smb(p: Places, what: str, at: str) needs { Disk } fails { Refused, std.sys.IoError } {
+    folder(p.smb_dir())?
+    let said = std.path.join(p.smb_dir(), random_name()?)
+    write(said, "")?
+    let cmd = std.sys.command(program()?)
+    for a in ["--state", p.state.clone(), "--mount", p.work.clone(), "smb", what.clone(), "--wanted", said.clone()] { std.sys.arg(mut cmd, a) }
+    let log = std.path.join(p.smb_dir(), "log")
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: said.clone(), append: true }, stderr: .File { path: log.clone(), append: true }, own_group: true, reset_sigpipe: true, detached: true })?
+    match child.detach() {
+        .Ok(_) => {},
+        .Err(back) => {
+            let std.sys.IoDetachError { child, error } = back
+            child.abort()
+            fail error
+        },
+    }
+    let words: Map<str, str> = Map.new()
+    for _ in 0..200 {
+        for line in std.text.lines(read(said)?) {
+            let pair = std.text.split(line, " ")
+            if pair.len() == 2 { words.insert(pair[0].clone(), pair[1].clone()) }
+        }
+        if words.contains("password") { break }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    let share = words.lookup("share") ?? ""
+    let port = words.lookup("port") ?? ""
+    let password = words.lookup("password") ?? ""
+    let trouble: str = ""
+    if password.is_empty() {
+        trouble = "the SMB server did not start; see $log"
+    } else {
+        let mac = run_for(["/bin/sh", "-c", "command -v mount_smbfs"]) is .Some(_)
+        let mounting = std.sys.command(if mac { "mount_smbfs" } else { "mount" })
+        let args: Vec<str> = if mac { ["-N", "//checkout:$password@127.0.0.1:$port/$share", at.clone()] }
+        else { ["-t", "cifs", "//127.0.0.1/$share", at.clone(), "-o", "vers=3.1.1,port=$port,username=checkout,password=$password,uid=${Mac.getuid()},gid=${Mac.getgid()}"] }
+        for a in args { std.sys.arg(mut mounting, a.clone()) }
+        mounting.stderr = .Capture
+        let done = try std.sys.Process.run_status(mounting)
+        if done is .Ok(out) {
+            if !(out.status is .Code(code) && code == 0) { trouble = "it was not mounted by SMB: ${std.text.trim(out.stderr)}" }
+        } else { trouble = "it was not mounted by SMB: cannot run mount" }
+    }
+    if !trouble.is_empty() {
+        std.sys.Fs.remove(said)?
+        fail Refused { why: trouble, exit: 1 }
+    }
+    write(std.path.join(p.smb_dir(), "at-${folder_id(at)}"), said)?
+}
+
+priv fn folder_id(at: str) -> str { hex(std.crypto.sha256(std.bytes.of_str(at))[0..8]) }
+
+/// Ends the server of the SMB mount that was at `at`.
+priv fn Places.end_smb(p: Places, at: str) needs { Disk } fails { Refused, std.sys.IoError } {
+    let note = std.path.join(p.smb_dir(), "at-${folder_id(at)}")
+    if kind_of(note) is .None { return }
+    let said = read(note)?
+    if kind_of(said) is .Some(_) { std.sys.Fs.remove(said)? }
+    std.sys.Fs.remove(note)?
+}
+
+priv fn is_proto(proto: str) -> bool { proto == "nfs" || proto == "fuse" || proto == "smb" }
+
+/// Unmounts a folder we mounted, for good.
+pub fn Places.unmount(p: Places, dir: str) needs { Disk } fails { Refused, std.sys.IoError } {
+    p.after_a_start()?
+    let at = if is_mounted(dir)? { dir.clone() } else { std.sys.Fs.resolve(dir)? }
+    if is_mounted(at)? { p.detach(at)? }
+    else if [m.dir.clone() for m in p.kept_mounts()? if m.dir == at].is_empty() { fail Refused { why: "nothing of ours is mounted at $at", exit: 1 } }
+    p.end_smb(at)?
+    p.forget_mount(at)?
+}
+
+/// The processes with a file or their working folder below `dir`, as `name
+/// (pid)`. Read from what the system says of them, not from the mount itself.
+priv fn holders(dir: str) -> Vec<str> needs { Disk } fails { Refused } {
+    let out: Vec<str> = []
+    let listed = try std.sys.Fs.list("/proc")
+    if listed is .Ok(entries) {
+        for e in entries {
+            let pid: Option<u64> = try std.num.parse_u64(e.name)
+            if pid is .None { continue }
+            let at = "/proc/${e.name}"
+            let held: Vec<str> = ["$at/cwd", "$at/root"]
+            let fds = try std.sys.Fs.list("$at/fd")
+            if fds is .Ok(open) { for f in open { held.push("$at/fd/${f.name}") } }
+            for link in held {
+                let to = try std.sys.Fs.read_link(link)
+                if to is .Ok(target) && (target == dir || target.starts_with("$dir/")) {
+                    let name = try read("$at/comm")
+                    let comm: str = match name { .Ok(n) => std.text.trim(n).clone(), .Err(_) => "?" }
+                    out.push("$comm (${e.name})")
+                    break
+                }
+            }
+        }
+        return out
+    }
+    // macOS has no `/proc`. `-b` keeps lsof from calls a dead mount would hold.
+    let cmd = std.sys.command("lsof")
+    for a in ["-b", "-w", "-n", "-Fpc", "+f", "--", dir.clone()] { std.sys.arg(mut cmd, a.clone()) }
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    std.sys.timeout(mut cmd, 5_000_000_000)
+    let done = try std.sys.Process.run_status(cmd)
+    if done is .Ok(found) {
+        let pid: str = ""
+        for line in std.text.lines(found.stdout) {
+            if line.starts_with("p") { pid = line[1..line.len()].clone() }
+            else if line.starts_with("c") { out.push("${line[1..line.len()]} ($pid)") }
+        }
+    }
+    out
+}
+
+/// Where it is noted that a mount in use stopped a `stop` or `restart`. The
+/// server takes the note away when it starts.
+pub fn Places.refused(p: Places) -> str { std.path.join(p.serve_dir(), "refused") }
+
+/// Waits for a start that is under way: its server answers before it has put
+/// back every mount, and one put back after we took it off would read as in use.
+priv fn Places.after_a_start(p: Places) needs { Disk } fails { Refused } {
+    if kind_of(p.serve_dir()) is .None { return }
+    let lock = wait_turn(std.path.join(p.serve_dir(), "start.lock"))?
+    std.sys.Fs.close_quiet(move lock)
+}
+
+/// Unmounts these before the server ends. As ovnfs does, one in use stops us
+/// the first time it is asked, and is forced the second.
+priv fn Places.let_go(p: Places, dirs: Vec<str>) needs { Disk } fails { Refused, std.sys.IoError } {
+    p.after_a_start()?
+    let forced = kind_of(p.refused()) is .Some(_)
+    let gone: Vec<str> = []
+    for dir in dirs {
+        if forced { p.detach(dir)?; continue }
+        let trouble: str = try { p.detach(dir, false)?; "" } catch {
+            Refused { why, .. } => why.clone(),
+            std.sys.IoError { kind, .. } => kind.message(),
+        }
+        if !trouble.is_empty() {
+            let holding = holders(dir)?
+            let by: str = if holding.is_empty() { "" } else { ", held by ${std.text.join(holding, ", ")}" }
+            // Those already taken off go back.
+            for m in p.kept_mounts()? { if gone.contains(m.dir) { let _ = p.attach(m.what, m.dir, m.proto)? } }
+            write(p.refused(), "")?
+            fail Refused { why: "$dir is in use$by: close what is open there, or give the same command again to force it ($trouble)", exit: 1 }
+        }
+        gone.push(dir.clone())
+    }
+}
+
+priv fn Places.detach(p: Places, at: str, force_too: bool = true) needs { Disk } fails { Refused, std.sys.IoError } {
+    let trouble: str = ""
+    let by_fuse = fused()?.contains(at)
+    for force in [false, true] {
+        if force && !force_too { break }
+        // A Linux keeps `umount` elsewhere.
+        let plain = if kind_of("/sbin/umount") is .Some(_) { "/sbin/umount" } else { "umount" }
+        let cmd = std.sys.command(if by_fuse { "fusermount3" } else { plain })
+        if by_fuse { std.sys.arg(mut cmd, if force { "-uz" } else { "-u" }) } else if force { std.sys.arg(mut cmd, "-f") }
+        std.sys.arg(mut cmd, at.clone())
+        cmd.stderr = .Capture
+        let done = try std.sys.Process.run_status(cmd)
+        trouble = match done {
+            .Ok(out) => if out.stderr.is_empty() { "umount: ${out.status}${if out.timed_out { ", timed out" } else { "" }}" } else { std.text.trim(out.stderr).clone() },
+            .Err(e) => "umount could not be run: ${e.kind.message()}",
+        }
+        if !is_mounted(at)? { trouble = ""; break }
+    }
+    if is_mounted(at)? { fail Refused { why: "cannot unmount $at: $trouble", exit: 1 } }
+    p.end_smb(at)?
+}
+
+/// Unmounts all that is served, then ends the server. The next one mounts it
+/// again.
+pub fn Places.stop(p: Places) -> bool needs { Disk } fails { Refused, std.sys.IoError } {
+    // First, so that the watcher does not start it while it is being stopped.
+    p.let_go([m.dir.clone() for m in p.mounts()?])?
+    p.note_stop()?
+    p.unshare_all()?
+    p.control("stop").is_some()
+}
+
+/// Ends the server for another to take its place. NFS mounts stay; a FUSE
+/// mount ends with its server, and is mounted again by the next one.
+priv fn Places.step_aside(p: Places) needs { Disk } fails { Refused, std.sys.IoError } {
+    let by_fuse = fused()?
+    p.let_go([m.dir.clone() for m in p.mounts()? if by_fuse.contains(m.dir)])?
+    p.note_stop()?
+    p.unshare_all()?
+    if p.control("leave") is .None { return }
+    // Its socket answers until it has let go of the port.
+    for _ in 0..100 {
+        if p.status() is .None { return }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+/// `serve --proto`: kept, for the mounts that do not say how.
+pub fn Places.default_proto(p: Places, proto: str) needs { Disk } fails { Refused, std.sys.IoError } {
+    if !is_proto(proto) { fail Refused { why: "--proto is nfs, fuse or smb, not $proto" } }
+    if kind_of(p.serve_dir()) is .None { std.sys.Fs.create_dir_mode(p.serve_dir(), 448)? }
+    write(std.path.join(p.serve_dir(), "proto"), proto)?
+}
+
+/// Keeps what `serve start` or `restart` was given, for this server and those
+/// started in its place; the next one that names any replaces them all.
+pub fn Places.keep_options(p: Places, given: Vec<(str, str)>) needs { Disk } fails { Refused, std.sys.IoError } {
+    let text: str = ""
+    for (key, value) in given {
+        check_served(key, value)?
+        if key == "idle_exit" && value != "0" { let _ = duration(value)? }
+        text = "$text$key:$value\n"
+    }
+    if kind_of(p.serve_dir()) is .None { std.sys.Fs.create_dir_mode(p.serve_dir(), 448)? }
+    write(std.path.join(p.serve_dir(), "options"), text)?
+}
+
+/// A setting of the server: as `serve` was given it, else `CHECKOUTS_` and its
+/// name, else the settings file.
+pub fn Places.option(p: Places, key: str) -> Option<str> needs { Disk } fails { Refused } {
+    let file = std.path.join(p.serve_dir(), "options")
+    if kind_of(file) is .Some(_) {
+        for line in std.text.lines(read(file)?) {
+            if line.starts_with("$key:") { return .Some(line[key.len() + 1..line.len()].clone()) }
+        }
+    }
+    let name = "CHECKOUTS_${std.text.upper(key)}"
+    if std.sys.Env.var(name) is .Some(v) {
+        let value: str = if v == "1" && key != "nfs_io_size" { "true" } else { v.clone() }
+        check_served(key, value)?
+        return .Some(value)
+    }
+    let set = own_settings()?
+    match set.served.get_view(key) { .Some(v) => .Some(v.to_owned()), .None => .None }
+}
+
+pub fn Places.turned_on(p: Places, key: str) -> bool needs { Disk } fails { Refused } {
+    (p.option(key)? ?? "") == "true"
+}
+
+/// The options of a mount by NFS as the settings have them.
+priv fn Places.tuned(p: Places, options: str) -> str needs { Disk } fails { Refused } {
+    let out = options.clone()
+    if p.turned_on("nfs_nointr")? { out = std.text.replace(out, "soft,intr", "hard,nointr") }
+    let size = size_of(p.option("nfs_io_size")? ?? "0")?
+    if size != 0 { out = std.text.replace(out, "rsize=524288,wsize=524288", "rsize=$size,wsize=$size") }
+    if !p.turned_on("atime")? { out = "$out,noatime" }
+    out
+}
+
+/// How long the server is to stay with no checkout, in nanoseconds; 0 is for
+/// good, as is one that the system keeps running or that other machines mount.
+pub fn Places.idle_limit(p: Places) -> i64 needs { Disk } fails { Refused, std.sys.IoError } {
+    if !p.listen.is_empty() || p.kept()? { return 0 }
+    let text = p.option("idle_exit")? ?? "10m"
+    if text == "0" { 0 } else { duration(text)? }
+}
+
+priv fn Places.chosen_proto(p: Places) -> str needs { Disk } fails { Refused } {
+    let file = std.path.join(p.serve_dir(), "proto")
+    if kind_of(file) is .None { p.option("proto")? ?? "" } else { read(file)? }
+}
+
+/// `checkout serve ACTION`.
+/// `socket` is where a program dials for ovnfs's framed requests.
+priv fn Places.status_json(p: Places, s: Status) -> str needs { Disk } {
+    let rest = std.json.encode(s)
+    "{\"socket\":${std.json.encode(p.admin_socket())},${rest[1..rest.len()]}"
+}
+
+pub fn Places.serve_command(p: Places, action: str, limit: u64, json: bool) -> u8 needs { Disk, std.sys.Stdio, std.sys.Poll, std.os.Libc } fails { Refused, std.sys.IoError } {
+    if action == "run" { p.serve(limit)?; return 0 }
+    if action == "keep" { p.watch_over()?; return 0 }
+    if action == "guard" { p.guard()?; return 0 }
+    if action == "admin" { p.admin_serve()?; return 0 }
+    if action == "install" {
+        say("the server is now kept running, by ${p.install_keeper()?}")?
+        return 0
+    }
+    if action == "uninstall" {
+        if !p.uninstall_keeper()? { std.sys.Stdio.eprintln("it was not installed") }
+        return 0
+    }
+    if action == "start" || action == "restart" {
+        if action == "restart" { p.step_aside()? }
+        let s = p.start_with(limit)?
+        say(if json { p.status_json(s) } else { "serving on 127.0.0.1:${s.port}" })?
+        if !s.listen.is_empty() {
+            if !json { say("and on ${s.listen} for ${s.allow}")? }
+            if !s.listen.starts_with("127.") {
+                std.sys.Stdio.eprintln("warning: NFS has no passwords and encrypts nothing. Whoever is at ${s.allow}, or can pass for it on this network, can read and change what it mounts. Use it only on a network you trust.")
+            }
+        }
+    } else if action == "stop" {
+        if !p.stop()? { std.sys.Stdio.eprintln("the server was not running") }
+    } else if action == "status" {
+        match p.status() {
+            .Some(s) => say(if json { p.status_json(s) } else { "running (pid ${s.pid}) on 127.0.0.1:${s.port}${if s.listen.is_empty() { "" } else { " and ${s.listen} for ${s.allow}" }}, ${s.cached} of ${s.limit} bytes cached\n${std.text.join(["${m.what}  ${m.dir}" for m in p.mounts()?], "\n")}" })?,
+            .None => { say(if json { "null" } else { "not running" })?; return 1 },
+        }
+    } else if action == "logs" {
+        let file = std.path.join(p.serve_dir(), "log")
+        if kind_of(file) is .Some(_) { say(read(file)?)? }
+    } else {
+        fail Refused { why: "checkout serve start|stop|restart|status|logs|install|uninstall" }
+    }
+    0
+}
+
+/// `checkout ctl OP [ARG]`.
+pub fn Places.ctl(p: Places, op: str, arg: Option<str>) -> str needs { Disk } fails { Refused } {
+    let given = match arg { .Some(a) => if op == "limit" { "${size_of(a)?}" } else { a.clone() }, .None => "" }
+    let reply = p.control(std.text.trim("$op $given")) ?? fail Refused { why: "the server is not running", exit: 1 }
+    if reply.starts_with("unknown request") { fail Refused { why: reply.clone() } }
+    reply.clone()
+}

@@ -1,0 +1,292 @@
+/// A plugin's `.luau` program, run by the `luau` program when one is installed.
+/// That program has no files or processes, so a call for one stops it with a
+/// request; the shell around it does what was asked, if the person allowed it,
+/// and runs it again with the answer. Each thing asked for is done once.
+namespace bterm
+
+priv const BT_TERN_LUAU: str = r##"local tern = { log = {}, lens = {}, ui = {}, fs = {}, process = {}, block = {} }
+local commands, lenses, blocks = {}, {}, {}
+-- What the program was given, filled in after these lines.
+local __args, __lines, __env, __events, __results
+local __asked = 0
+local function escaped(s) return (string.gsub(tostring(s), "[\\\n\t]", { ["\\"] = "\\\\", ["\n"] = "\\n", ["\t"] = "\\t" })) end
+local function ask(op, ...)
+  __asked += 1
+  local got = __results[__asked]
+  if got == nil then
+    local words = { "@ask", op }
+    for _, w in { ... } do table.insert(words, escaped(w)) end
+    print(table.concat(words, "\t"))
+    error("@asked", 0)
+  end
+  if type(got) == "table" and got.err then error(got.err, 3) end
+  return got
+end
+function tern.fs.read(path) return ask("read", path) end
+function tern.fs.write(path, text) ask("write", path, text) end
+function tern.fs.list(path) return ask("list", path) end
+function tern.fs.exists(path) return ask("exists", path) end
+function tern.fs.mkdir(path) ask("mkdir", path) end
+function tern.fs.remove(path) ask("remove", path) end
+function tern.process.run(argv, opts, callback)
+  if type(opts) == "function" then opts, callback = nil, opts end
+  opts = opts or {}
+  local result = ask("run", opts.cwd or "", opts.stdin or "", table.unpack(argv))
+  if callback then callback(result) return nil end
+  return { next = function(_, f) f(result, nil) end }
+end
+function tern.block.define(id, def) blocks[id] = def end
+for _, level in { "debug", "info", "warn", "error" } do tern.log[level] = print end
+function tern.command(def) commands[def.id] = def end
+function tern.lens.define(id, def) lenses[id] = def end
+local ui = tern.ui
+function ui.span(t, s) return { t = tostring(t), s = s } end
+function ui.link(t, href, s) return { t = tostring(t), href = href, s = s } end
+function ui.path(p, cwd) return { t = p, s = "path" } end
+local function node(k, p, c) return { k = k, p = p or {}, c = c } end
+-- What a node does when clicked comes with its props.
+local function acts(n, p) if p then n.p.actions = p.actions end return n end
+function ui.text(spans, p) return acts(node("text", { spans = spans }), p) end
+function ui.col(c, p) return acts(node("col", nil, c), p) end
+ui.lines = ui.col
+function ui.row(c, p) return acts(node("row", nil, c), p) end
+function ui.card(head, c, p) return node("card", { head = head }, c) end
+function ui.section(head, c) return node("card", { head = head }, c) end
+function ui.rule(label) return node("rule", { label = label }) end
+function ui.badge(t, tone, p) return acts(node("badge", { t = t, tone = tone }), p) end
+function ui.kv(items) return node("kv", { items = items }) end
+function ui.stats(items) return node("stats", { items = items }) end
+function ui.meter(value, label) return node("meter", { value = math.clamp(value, 0, 1), label = label }) end
+function ui.list(items) return node("list", { items = items }) end
+function ui.table(cols, rows) return node("table", { cols = cols, rows = rows }) end
+function ui.overflow(n) return node("overflow", { n = n }) end
+setmetatable(tern, { __index = function(_, name) error("tern." .. name .. " is not available to a Luau program here: there are commands, lenses, blocks, the log, tern.fs, tern.process and tern.ui", 2) end })
+
+local function flat(spans)
+  if spans == nil then return "" end
+  if type(spans) ~= "table" then return tostring(spans) end
+  if spans.t then return spans.t end
+  local out = {}
+  for _, s in spans do table.insert(out, flat(s)) end
+  return table.concat(out)
+end
+local function cell(c)
+  if type(c) == "table" and c.text then return flat(c.text) end
+  if type(c) == "table" and c.badge then return "[" .. c.badge.text .. "]" end
+  return flat(c)
+end
+local render
+local function draw_node(n, out)
+  local p = n.p or {}
+  if n.k == "text" then table.insert(out, flat(p.spans))
+  elseif n.k == "col" then for _, c in n.c or {} do render(c, out) end
+  elseif n.k == "row" then
+    local parts = {}
+    for _, c in n.c or {} do local sub = {}; render(c, sub); table.insert(parts, table.concat(sub, " ")) end
+    table.insert(out, table.concat(parts, "  "))
+  elseif n.k == "card" then
+    table.insert(out, flat(p.head))
+    local sub = {}
+    for _, c in n.c or {} do render(c, sub) end
+    for _, line in sub do table.insert(out, "  " .. line) end
+  elseif n.k == "rule" then table.insert(out, "--- " .. flat(p.label))
+  elseif n.k == "badge" then table.insert(out, "[" .. p.t .. "]")
+  elseif n.k == "kv" then for _, i in p.items do table.insert(out, flat(i[1]) .. ": " .. flat(i[2])) end
+  elseif n.k == "stats" then for _, i in p.items do table.insert(out, flat(i.label) .. " " .. flat(i.value)) end
+  elseif n.k == "meter" then table.insert(out, flat(p.label) .. " " .. math.floor(p.value * 100 + 0.5) .. "%")
+  elseif n.k == "list" then
+    for _, i in p.items do
+      local line = flat(i.label)
+      if i.detail then line ..= "  " .. flat(i.detail) end
+      if i.value then line ..= "  " .. flat(i.value) end
+      table.insert(out, line)
+    end
+  elseif n.k == "table" then
+    local grid, wide = { {} }, {}
+    for j, col in p.cols do grid[1][j] = col.head end
+    for _, row in p.rows do
+      local cells = row.cells or row
+      local line = {}
+      for j, col in p.cols do line[j] = cell(cells[j] or cells[col.id] or "") end
+      table.insert(grid, line)
+    end
+    for _, line in grid do for j, text in line do wide[j] = math.max(wide[j] or 0, utf8.len(text) or #text) end end
+    for _, line in grid do
+      local parts = {}
+      for j, text in line do
+        local pad = string.rep(" ", wide[j] - (utf8.len(text) or #text))
+        parts[j] = if p.cols[j].align == "end" then pad .. text else text .. pad
+      end
+      table.insert(out, (string.gsub(table.concat(parts, "  "), "%s+$", "")))
+    end
+  elseif n.k == "overflow" then table.insert(out, "… " .. p.n .. " more")
+  else error("tern.ui cannot draw " .. tostring(n.k) .. " here")
+  end
+end
+-- A node that can be clicked marks its first line with the action's name.
+function render(n, out)
+  local before = #out
+  draw_node(n, out)
+  local act = n.p and n.p.actions and n.p.actions.click
+  if act and #out > before and string.sub(out[before + 1], 1, 5) ~= "@act\t" then
+    out[before + 1] = "@act\t" .. act .. "\t" .. out[before + 1]
+  end
+end
+local function happened(event)
+  if string.sub(event, 1, 4) == "key:" then return nil, string.sub(event, 5) end
+  local act, value = string.match(event, "^([^=]*)=(.*)$")
+  return { ev = "action", id = "", act = act or event, value = value }
+end
+
+local __require = require
+local function require(path) if path == "tern" then return tern end return __require(path) end
+
+local function __finish()
+  local kind, id = __args[1], __args[2]
+  local cx = { toast = function(_, level, text) print(level .. ": " .. text) end, render = function() end, save = function() end }
+  if kind == "command" then
+    local def = commands[id] or error("there is no command " .. tostring(id))
+    def.run(cx)
+  elseif kind == "lens" then
+    local def = lenses[id] or error("there is no lens " .. tostring(id))
+    local words = string.split(__env.command, " ")
+    local run = { line = __env.command, typed = __env.command, cwd = __env.cwd, program = table.remove(words, 1), args = words }
+    local state = def.open(run, cx)
+    for _, text in __lines do def.line(state, { text = text, links = {} }) end
+    def.finish(state, __env.exit)
+    for _, event in __events do if def.event then def.event(state, (happened(event)), cx) end end
+    local view = def.view(state)
+    if view then
+      local out = {}
+      render(view, out)
+      for _, line in out do print(line) end
+    end
+  elseif kind == "block" then
+    local def = blocks[id] or error("there is no block " .. tostring(id))
+    local state = def.init(cx, {}, nil)
+    for _, event in __events do
+      local ev, key = happened(event)
+      if ev and def.event then def.event(state, ev, cx) elseif key and def.key then def.key(state, key, cx) end
+    end
+    local view = def.view(state, cx)
+    local out = {}
+    if view and view.main then render(view.main, out) elseif view and view.k then render(view, out) end
+    for _, line in out do print(line) end
+  elseif kind == "list" then
+    for name, def in commands do print(name .. "\t" .. (def.title or name)) end
+  end
+end
+"##
+
+/// `$1` the names above, `$2` the plugin's file, the rest its arguments; what
+/// comes on its input is the output a lens reads. The files are put in one
+/// beside the plugin's, so that its own `require`s are found. `BTERM_CAPS` holds
+/// what the person allowed, `BTERM_EVENTS` what was clicked, a line each.
+priv const BT_LUAU: str = r##"command -v luau >/dev/null 2>&1 || { echo "$2 is written in Luau: install the luau program to run it (brew install luau)" >&2; exit 1; }
+prelude=$1 file=$2
+shift 2
+tmp=$(mktemp -d) || exit 1
+main=.run.$$.luau
+trap 'rm -rf "$tmp" "$main"' EXIT
+esc() { sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
+quoted() { esc | sed -e 's/.*/"&",/'; }
+# A file's whole text as a Luau string, its last line end kept.
+text() {
+  printf '"'
+  esc <"$1" | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }'
+  [ -s "$1" ] && [ -z "$(tail -c 1 "$1")" ] && printf '\\n'
+  printf '"'
+}
+no() { printf '{ err = "%s" }' "$(printf '%s' "$1" | esc)"; }
+allowed() { case " ${BTERM_CAPS-} " in *" $1 "*) return 0 ;; esac; return 1; }
+answer() {
+  op=$1
+  shift
+  cap=fs
+  [ "$op" = run ] && cap=process
+  allowed $cap || { no "tern.$cap was not allowed: the manifest has to declare \"$cap\" in capabilities, and the person to say yes"; return; }
+  a=$(printf '%b.' "${1-}"); a=${a%.}
+  case $op in
+  read) if [ -f "$a" ]; then text "$a"; else no "tern.fs.read $a: no such file"; fi ;;
+  write) if printf '%b' "${2-}" 2>/dev/null >"$a"; then echo true; else no "tern.fs.write $a failed"; fi ;;
+  list) if [ -d "$a" ]; then echo '{'; ls -A1 "$a" | quoted; echo '}'; else no "tern.fs.list $a: not a folder"; fi ;;
+  exists) if [ -e "$a" ]; then echo true; else echo false; fi ;;
+  mkdir) if mkdir -p -- "$a"; then echo true; else no "tern.fs.mkdir $a failed"; fi ;;
+  remove)
+    case $a in '' | / | "$HOME" | "$HOME/") no "tern.fs.remove will not remove $a" ;;
+    *) if rm -rf -- "$a"; then echo true; else no "tern.fs.remove $a failed"; fi ;;
+    esac ;;
+  run)
+    dir=$a
+    printf '%b' "${2-}" >"$tmp/in"
+    shift 2
+    n=$#
+    while [ $n -gt 0 ]; do w=$(printf '%b.' "$1"); shift; set -- "$@" "${w%.}"; n=$((n - 1)); done
+    command -v "$1" >/dev/null 2>&1 || { no "tern.process.run $1: no such program"; return; }
+    (cd "${dir:-.}" && "$@") <"$tmp/in" >"$tmp/out" 2>"$tmp/err"
+    code=$?
+    printf '{ status = %d, timed_out = false, stdout = %s, stderr = %s }' "$code" "$(text "$tmp/out")" "$(text "$tmp/err")" ;;
+  esac
+}
+: >"$tmp/events"
+[ -n "${BTERM_EVENTS-}" ] && printf '%s\n' "$BTERM_EVENTS" >"$tmp/events"
+[ "${1-}" = lens ] && [ ! -t 0 ] && cat >"$tmp/lines"
+# What was asked and answered so far: kept, so that running again does nothing twice.
+results=${BTERM_RESULTS:-$tmp/results}
+[ -f "$results" ] || : >"$results"
+asked=$(grep -c . "$results")
+# One request, its words split at each tab. The dots keep empty ones.
+asks() {
+  old=$IFS
+  IFS='	'
+  set -f
+  set -- $(printf '%s' "$1" | sed 's/	/	./g')
+  set +f
+  IFS=$old
+  n=$#
+  while [ $n -gt 0 ]; do w=${1#.}; shift; set -- "$@" "$w"; n=$((n - 1)); done
+  answer "$@"
+}
+# Runs the program until it needs nothing more, and leaves what it printed.
+once() {
+  round=0
+  while :; do
+    {
+      printf '%s\n' "$prelude"
+      echo '__args = {'; [ $# = 0 ] || printf '%s\n' "$@" | quoted; echo '}'
+      echo '__lines = {'; [ -s "$tmp/lines" ] && quoted <"$tmp/lines"; echo '}'
+      echo '__events = {'; [ -s "$tmp/events" ] && quoted <"$tmp/events"; echo '}'
+      echo '__results = {}'; cat "$results"
+      echo '__env = { command = '; printf '%s\n' "${BTERM_COMMAND-}" | quoted; echo 'cwd = '; printf '%s\n' "${BTERM_CWD-}" | quoted; echo "exit = ${BTERM_EXIT:-0} }"
+      echo ';(function(...)'; cat "$file"; echo; echo 'end)(table.unpack(__args))'
+      echo '__finish()'
+    } >"$main"
+    luau "$main" >"$tmp/said" 2>"$tmp/why"
+    code=$?
+    req=$(grep -m 1 '^@ask	' "$tmp/said") || return $code
+    asked=$((asked + 1))
+    round=$((round + 1))
+    [ $round -le 200 ] || { echo "it asked for more than 200 things" >"$tmp/why"; return 1; }
+    printf '__results[%d] = %s\n' "$asked" "$(asks "${req#*	}")" >>"$results"
+  done
+}
+if [ "${1-}" != block ]; then
+  once "$@"
+  code=$?
+  cat "$tmp/said"
+  cat "$tmp/why" >&2
+  exit $code
+fi
+old=$(stty -g)
+stty -icanon -echo
+trap 'stty "$old"; rm -rf "$tmp" "$main"' EXIT
+while :; do
+  once "$@" || { cat "$tmp/why"; sleep 5; exit 1; }
+  printf '\033[H\033[2J'
+  awk -F '\t' '$1 == "@act" { n++; printf "[%d] %s\n", n, $3; next } { print }' "$tmp/said"
+  key=$(dd bs=1 count=1 2>/dev/null)
+  act=
+  case $key in [1-9]) act=$(awk -F '\t' -v n="$key" '$1 == "@act" { if (++i == n) print $2 }' "$tmp/said") ;; esac
+  if [ -n "$act" ]; then printf '%s\n' "$act" >>"$tmp/events"; else printf 'key:%s\n' "$key" >>"$tmp/events"; fi
+done
+"##

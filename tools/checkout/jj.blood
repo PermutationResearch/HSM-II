@@ -1,0 +1,68 @@
+namespace checkout
+
+// A checkout of a `jj` repository gets a workspace of its own, as with
+// `ovnfs`: the repository and its operations are shared, the working copy is
+// the checkout's.
+
+priv fn run_jj(args: Vec<str>) -> (bool, str) needs { Disk } fails { Refused } {
+    let cmd = std.sys.command("jj")
+    for a in ["--color", "never", "--no-pager"] { std.sys.arg(mut cmd, a.clone()) }
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    let done = try std.sys.Process.run_status(cmd)
+    match done {
+        .Ok(out) => {
+            let ok = out.status is .Code(code) && code == 0
+            (ok, if ok { out.stdout.clone() } else { out.stderr.clone() })
+        },
+        .Err(e) => fail Refused { why: "cannot run jj: ${e.kind.message()}" },
+    }
+}
+
+/// Gives the checkout whose files are at `root` a workspace of the source's
+/// repository. Gives its name; empty where the source is not one of `jj`, or
+/// the workspace could not be made, as where `jj` is not installed.
+pub fn Places.add_jj(p: Places, r: Record, root: str) -> str needs { Disk } {
+    if !(kind_of(std.path.join(r.source, ".jj")) is .Some(.Dir)) { return "" }
+    let made: Option<str> = try p.make_workspace(r, root)
+    made ?? ""
+}
+
+priv fn Places.make_workspace(p: Places, r: Record, root: str) -> str needs { Disk } fails { Refused } {
+    let lock = wait_turn(std.path.join(p.state, "jj.lock"))?
+    defer std.sys.Fs.close_quiet(move lock)
+    let listed = run_jj(["--repository", r.source.clone(), "--ignore-working-copy", "workspace", "list", "--template", "name ++ \"\\n\""])?
+    if !listed.0 { fail Refused { why: std.text.trim(listed.1) } }
+    let taken = [std.text.trim(l) for l in std.text.lines(listed.1)]
+    let name = r.name.clone()
+    let n: u64 = 2
+    while taken.contains(name) { name = "${r.name}-$n"; n += 1 }
+    // Made aside, since it writes the files of the last commit, and ours are
+    // the files of the folder. Only its `.jj` is wanted.
+    let aside = std.path.join(std.path.join(p.state, r.name), "jj")
+    folder(aside)?
+    defer { let _ = try std.sys.Fs.remove_tree(aside) }
+    let added = run_jj(["--repository", r.source.clone(), "workspace", "add", "--no-colocate", "--name", name.clone(), aside.clone()])?
+    if !added.0 { fail Refused { why: std.text.trim(added.1) } }
+    let own = std.path.join(aside, ".jj")
+    let to = std.path.join(root, ".jj")
+    // Where the repository is, is written as a path from where `.jj` was made.
+    let pointer = std.path.join(own, "repo")
+    let at = std.text.trim(read(pointer)?)
+    if !at.starts_with("/") {
+        let full = try std.sys.Fs.resolve(std.path.join(own, at))
+        write(pointer, match full { .Ok(path) => path.clone(), .Err(e) => fail Refused { why: "cannot find $at: ${e.kind.message()}" } })?
+    }
+    write(std.path.join(own, ".gitignore"), "/*\n")?
+    if kind_of(to) is .Some(_) { let _ = try std.sys.Fs.remove_tree(to) }
+    clone(own, to)?
+    name
+}
+
+/// Takes the workspace of a checkout that goes away out of the repository.
+pub fn Places.forget_jj(p: Places, r: Record) needs { Disk } {
+    if r.jj.is_empty() || kind_of(std.path.join(r.source, ".jj")).is_none() { return }
+    // One that stays listed there is harmless, and `jj workspace forget` takes it out.
+    let _: Option<(bool, str)> = try run_jj(["--repository", r.source.clone(), "--ignore-working-copy", "workspace", "forget", r.jj.clone()])
+}

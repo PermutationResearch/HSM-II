@@ -1,0 +1,44 @@
+namespace agent
+
+// Which thinking levels a model takes, as far as its provider's list of models
+// says: Anthropic's `capabilities`, OpenRouter's `reasoning`, the
+// `supported_reasoning_levels` of others, and the specs of a gateway of omp's.
+
+priv fn level_names(list: std.json.Value) -> Vec<str> {
+    [if x.as_str() is .Some(s) { s.clone() } else { text_at(x, "effort") } for x in parts_of(list)]
+}
+
+/// The levels one row of a list says, none if it says the model does not think,
+/// and nothing if it says nothing of it.
+priv fn row_efforts(m: std.json.Value) -> Option<Vec<str>> {
+    let meta = dig(m, ["metadata"])
+    for at in [m.clone(), meta.clone()] {
+        if dig(at, ["reasoning"]).as_bool() == .Some(false) || dig(at, ["thinking"]).as_bool() == .Some(false) { return .Some([]) }
+        for list in [dig(at, ["thinking", "efforts"]), dig(at, ["reasoning", "supported_efforts"]), dig(at, ["supported_reasoning_levels"])] {
+            if list.is_array() { return .Some(level_names(list)) }
+        }
+    }
+    let can = dig(m, ["capabilities"])
+    if dig(can, ["effort", "supported"]).as_bool() == .Some(true) {
+        return .Some([x.clone() for x in THOUGHTS if dig(can, ["effort", x.clone(), "supported"]).as_bool() == .Some(true)])
+    }
+    if dig(can, ["thinking", "supported"]).as_bool() == .Some(false) { return .Some([]) }
+    .None
+}
+
+/// The models of a list that say something of their levels, by the names we
+/// give them, each with those of our levels it takes, in our order.
+pub fn efforts_listed(provider: str, text: str) -> Vec<(str, Vec<str>)> {
+    let v = std.json.Value.parse(text) ?? std.json.Value.Null
+    let out: Vec<(str, Vec<str>)> = []
+    for part in ["data", "models"] {
+        for m in parts_of(dig(v, [part.clone()])) {
+            let said = row_efforts(m) ?? continue
+            let id = if text_at(m, "id").is_empty() { std.text.replace(text_at(m, "name"), "models/", "") } else { text_at(m, "id") }
+            let whose = text_at(m, "provider")
+            let name = "${if whose.is_empty() || whose == provider { provider.clone() } else { whose }}/$id"
+            out.push((name, [x.clone() for x in THOUGHTS if x != "none" && said.contains(x)]))
+        }
+    }
+    out
+}

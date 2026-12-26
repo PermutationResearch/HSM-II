@@ -1,0 +1,552 @@
+/// tmux in control mode (`tmux -CC`): each tmux window is a tab here and each
+/// of its panes a pane, laid out as tmux has them. What is typed in such a pane
+/// is sent to tmux, and what tmux says a program printed is shown in it.
+namespace bterm
+
+/// The words that ask tmux for its windows; its answers start with `@@w`.
+priv const BT_TMUX_LIST: str = "list-windows -F '@@w #{window_id} #{window_active} #{window_layout} #{window_name}'\n"
+
+priv struct BtTmuxPane { id: u64, window: u64, pane: PaneId, mux: u64 }
+
+priv struct BtTmuxWindow { id: u64, layout: str }
+
+/// One program that runs `tmux -CC`, and what is shown for it.
+priv struct BtTmux {
+    win: u64,
+    gate: PaneId,
+    /// What types into tmux itself.
+    gate_mux: u64,
+    /// How big a cell is in that window, for the size tmux is told.
+    cell: ui.terminal.CellMetrics,
+    windows: Vec<BtTmuxWindow> = [],
+    panes: Vec<BtTmuxPane> = [],
+    /// The panes whose earlier screen is asked for, in the order of the asking.
+    /// Each answer of tmux to us takes the first.
+    asked: Vec<Option<u64>> = [],
+    /// Whose earlier screen is coming, and its lines so far.
+    filling: Option<u64> = .None,
+    lines: Vec<str> = [],
+}
+
+priv struct BtTmuxCell { node: u64, w: u64, h: u64 }
+
+priv fn bt_tmux_number(s: [u8], mut at: u64) -> u64 {
+    let n: u64 = 0u64
+    while at < s.len && s[at] >= 48u8 && s[at] <= 57u8 {
+        n = n * 10u64 + (s[at] - 48u8).to_u64()
+        at += 1u64
+    }
+    n
+}
+
+/// Joins the cells from `from` on into splits of two.
+priv fn bt_tmux_join(cells: [BtTmuxCell], from: u64, down: bool, mut nodes: Vec<BtSavedNode>) -> u64 {
+    if from + 1u64 >= cells.len { return cells[from].node }
+    let second: u64 = bt_tmux_join(cells, from + 1u64, down, mut nodes)
+    let total: u64 = 0u64
+    for i in from..cells.len { total += if down { cells[i].h } else { cells[i].w } }
+    let first: u64 = if down { cells[from].h } else { cells[from].w }
+    let at: u64 = nodes.len()
+    nodes.push(BtSavedNode { dir: if down { "down" } else { "right" }, permille: first * 1000u64 / std.num.max(total, 1u64), first: cells[from].node, second })
+    at
+}
+
+/// One cell of tmux's layout, `WxH,X,Y` with its pane's number or the cells in
+/// it: side by side in braces, one above the other in brackets.
+priv fn bt_tmux_cell(s: [u8], mut at: u64, mut nodes: Vec<BtSavedNode>) -> BtTmuxCell {
+    let w: u64 = bt_tmux_number(s, mut at)
+    at += 1u64
+    let h: u64 = bt_tmux_number(s, mut at)
+    at += 1u64
+    let _ = bt_tmux_number(s, mut at)
+    at += 1u64
+    let _ = bt_tmux_number(s, mut at)
+    if at < s.len && (s[at] == 123u8 || s[at] == 91u8) {
+        let down: bool = s[at] == 91u8
+        at += 1u64
+        let cells: Vec<BtTmuxCell> = []
+        while at < s.len {
+            cells.push(bt_tmux_cell(s, mut at, mut nodes))
+            let more: bool = at < s.len && s[at] == 44u8
+            at += 1u64
+            if !more { break }
+        }
+        if !cells.is_empty() { return BtTmuxCell { node: bt_tmux_join(cells.view_of(), 0u64, down, mut nodes), w, h } }
+    }
+    at += 1u64
+    let id: u64 = bt_tmux_number(s, mut at)
+    let node: u64 = nodes.len()
+    nodes.push(BtSavedNode { kept: "$id" })
+    BtTmuxCell { node, w, h }
+}
+
+/// tmux's layout, which starts with a checksum, as a tab to restore.
+priv fn bt_tmux_tab(layout: str, name: str) -> BtSavedTab {
+    let out: BtSavedTab = BtSavedTab { name: name.clone() }
+    let s: [u8] = std.bytes.of_str(layout)
+    let at: u64 = std.bytes.find_byte(s, 0u64, s.len, 44u8) + 1u64
+    if at >= s.len { return out }
+    let cell: BtTmuxCell = bt_tmux_cell(s, mut at, mut out.nodes)
+    out.root = cell.node
+    for i in 0u64..out.nodes.len() { if out.nodes[i].dir.is_empty() { out.focused = i; break } }
+    out
+}
+
+priv fn bt_tmux_send(mut app: BtApp, mux_id: u64, words: str, mux: view BtMux) needs { pty.PtySys, std.os.Libc, std.Log } {
+    let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    bytes.push_str(words)
+    bt_send_pty_bytes(mut app, mux_id, move bytes, mux)
+}
+
+/// What is typed into a pane of tmux, or into the one tmux runs in while its
+/// session shows. True when it was one of those, so that it goes no further.
+priv fn bt_tmux_input(mut app: BtApp, mux_id: u64, bytes: [u8], mux: view BtMux) -> bool needs { pty.PtySys, std.os.Libc, std.Log } {
+    for i in 0u64..app.extra.tmux.len() {
+        // Our own commands go the same way; they end in a newline, keys do not.
+        if app.extra.tmux[i].gate_mux == mux_id {
+            if bytes.len == 1u64 && bytes[0u64] == 27u8 { bt_tmux_send(mut app, mux_id, "detach-client\n", mux); return true }
+            return bytes.len == 0u64 || bytes[bytes.len - 1u64] != 10u8
+        }
+        for j in 0u64..app.extra.tmux[i].panes.len() {
+            if app.extra.tmux[i].panes[j].mux != mux_id { continue }
+            let gate: u64 = app.extra.tmux[i].gate_mux
+            let id: u64 = app.extra.tmux[i].panes[j].id
+            let at: u64 = 0u64
+            while at < bytes.len {
+                let to: u64 = std.num.min(at + 256u64, bytes.len)
+                let words: str = "send-keys -t %$id -H"
+                for k in at..to {
+                    let hex: str = std.enc.hex_str(bytes[k..k + 1u64])
+                    words = "$words $hex"
+                }
+                bt_tmux_send(mut app, gate, "$words\n", mux)
+                at = to
+            }
+            return true
+        }
+    }
+    false
+}
+
+/// A pane closed here: a tmux pane is killed in tmux, and with the pane tmux
+/// runs in go all of its tabs.
+priv fn bt_tmux_closed(mut app: BtApp, mux_id: u64, mux: view BtMux) needs { pty.PtySys, std.os.Libc, std.Log } {
+    for i in 0u64..app.extra.tmux.len() {
+        if app.extra.tmux[i].gate_mux == mux_id {
+            if bt_find_win_idx(app.wins.view_of(), app.extra.tmux[i].win) is .Some(wi) {
+                while !app.extra.tmux[i].windows.is_empty() {
+                    let window: u64 = app.extra.tmux[i].windows[0u64].id
+                    bt_tmux_drop_window(mut app, wi, i, window)
+                }
+            }
+            let _ = app.extra.tmux.try_remove(i)
+            return
+        }
+        for j in 0u64..app.extra.tmux[i].panes.len() {
+            if app.extra.tmux[i].panes[j].mux != mux_id { continue }
+            let id: u64 = app.extra.tmux[i].panes[j].id
+            let gate: u64 = app.extra.tmux[i].gate_mux
+            let _ = app.extra.tmux[i].panes.try_remove(j)
+            bt_tmux_send(mut app, gate, "kill-pane -t %$id\n", mux)
+            return
+        }
+    }
+}
+
+/// The window tmux runs in changed size: its session follows.
+priv fn bt_tmux_resized(mut app: BtApp, mux_id: u64, mux: view BtMux) needs { pty.PtySys, std.os.Libc, std.Log } {
+    for i in 0u64..app.extra.tmux.len() {
+        if app.extra.tmux[i].gate_mux != mux_id { continue }
+        let .Some(wi) = bt_find_win_idx(app.wins.view_of(), app.extra.tmux[i].win) else { return }
+        let room: LyRect = bt_ws_bounds(app.wins[wi].model)
+        let all: vt.GridSize = app.extra.tmux[i].cell.grid_for(room.w, room.h)
+        app.extra.tmux[i].asked.push(.None)
+        bt_tmux_send(mut app, mux_id, "refresh-client -C ${all.cols}x${all.rows}\n", mux)
+        return
+    }
+}
+
+/// Takes a tmux pane off the screen's lists; its tab is the caller's to close.
+priv fn bt_tmux_drop_pane(mut app: BtApp, wi: u64, pane: PaneId) {
+    if bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane) is .Some(pi) { let _ = app.wins[wi].model.panes.try_remove(pi) }
+}
+
+priv fn bt_tmux_drop_window(mut app: BtApp, wi: u64, g: u64, window: u64) {
+    let j: u64 = 0u64
+    while j < app.extra.tmux[g].panes.len() {
+        if app.extra.tmux[g].panes[j].window != window { j += 1u64; continue }
+        let pane: PaneId = app.extra.tmux[g].panes[j].pane
+        let _ = ly_close_pane(mut app.wins[wi].model.ws, pane)
+        bt_tmux_drop_pane(mut app, wi, pane)
+        let _ = app.extra.tmux[g].panes.try_remove(j)
+    }
+    let k: u64 = 0u64
+    while k < app.extra.tmux[g].windows.len() {
+        if app.extra.tmux[g].windows[k].id == window { let _ = app.extra.tmux[g].windows.try_remove(k) } else { k += 1u64 }
+    }
+}
+
+/// Makes the tab of one tmux window match what tmux says of it.
+priv fn bt_tmux_show(mut app: BtApp, wi: u64, g: u64, window: u64, layout: str, name: str, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.Log } {
+    let known: bool = false
+    for k in 0u64..app.extra.tmux[g].windows.len() {
+        if app.extra.tmux[g].windows[k].id != window { continue }
+        if app.extra.tmux[g].windows[k].layout == layout { return }
+        app.extra.tmux[g].windows[k].layout = layout.clone()
+        known = true
+    }
+    if !known { app.extra.tmux[g].windows.push(BtTmuxWindow { id: window, layout: layout.clone() }) }
+    let title: str = name.clone()
+    let shown: TabId = app.wins[wi].model.ws.tabs[app.wins[wi].model.ws.active].id
+    let old: Vec<BtTmuxPane> = []
+    let j: u64 = 0u64
+    while j < app.extra.tmux[g].panes.len() {
+        if app.extra.tmux[g].panes[j].window != window { j += 1u64; continue }
+        if app.extra.tmux[g].panes.try_remove(j) is .Some(p) { old.push(BtTmuxPane { id: p.id, window: p.window, pane: p.pane, mux: p.mux }) }
+    }
+    // The tab is made anew; the panes that stay keep what they show.
+    let again: bool = false
+    for t in 0u64..app.wins[wi].model.ws.tabs.len() {
+        if old.is_empty() || ly_find_pane_in_tab(app.wins[wi].model.ws.tabs[t], old[0u64].pane) is .None { continue }
+        if title.is_empty() && app.wins[wi].model.ws.tabs[t].title is .Some(had) { title = had.clone() }
+        again = app.wins[wi].model.ws.tabs[t].id == shown
+        let _ = ly_close_tab(mut app.wins[wi].model.ws, t)
+        break
+    }
+    let saved: BtSavedTab = bt_tmux_tab(layout, title)
+    let leaves: Vec<BtLeaf> = bt_restore_tab(mut app.wins[wi].model.ws, saved)
+    for leaf in leaves {
+        let id: u64 = std.num.parse_u64(leaf.kept) ?? continue
+        let found: bool = false
+        for p in old {
+            if p.id != id { continue }
+            if bt_find_pane_idx(app.wins[wi].model.panes.view_of(), p.pane) is .Some(pi) {
+                app.wins[wi].model.panes[pi].id = leaf.pane
+                app.extra.tmux[g].panes.push(BtTmuxPane { id, window, pane: leaf.pane, mux: p.mux })
+                found = true
+            }
+        }
+        if found { continue }
+        let mux_id: u64 = app.next_mux_id
+        app.next_mux_id += 1u64
+        let state: ui.terminal.PaneState = bt_blank_state(mut app, wi, vt.GridSize { rows: 24u64, cols: 80u64 })
+        app.wins[wi].model.panes.push(BtPaneEntry {
+            id: leaf.pane, kept: "", mux_id, state: move state, title: "tmux", cwd: "", running: true,
+            exited_banner: false, exit_status: "", is_remote: false,
+            notif_buf: Vec.new<DmNotifPending>(), a11y_tracker: DmA11yTracker {},
+        })
+        app.extra.tmux[g].panes.push(BtTmuxPane { id, window, pane: leaf.pane, mux: mux_id })
+        let gate: u64 = app.extra.tmux[g].gate_mux
+        app.extra.tmux[g].asked.push(.Some(id))
+        bt_tmux_send(mut app, gate, "capture-pane -p -e -t %$id\n", mux)
+        app.extra.tmux[g].asked.push(.None)
+        bt_tmux_send(mut app, gate, "display-message -p -t %$id '@@c $id #{cursor_x} #{cursor_y}'\n", mux)
+    }
+    for p in old {
+        let kept: bool = false
+        for q in app.extra.tmux[g].panes { if q.mux == p.mux { kept = true } }
+        if !kept { bt_tmux_drop_pane(mut app, wi, p.pane) }
+    }
+    if !again {
+        for t in 0u64..app.wins[wi].model.ws.tabs.len() {
+            if app.wins[wi].model.ws.tabs[t].id == shown { let _ = ly_select_tab(mut app.wins[wi].model.ws, t) }
+        }
+    }
+    bt_sync_window_layout(mut app, app.wins[wi].model.win_id, mux, now_ns, false)
+}
+
+/// Whether the earlier screen of a pane is still on its way. What it prints
+/// until then is part of that screen.
+priv fn bt_tmux_waits(of: BtTmux, id: u64) -> bool {
+    if of.filling == .Some(id) { return true }
+    for a in of.asked { if a == .Some(id) { return true } }
+    false
+}
+
+priv fn bt_tmux_feed(mut app: BtApp, wi: u64, g: u64, id: u64, bytes: [u8], now_ns: u64) {
+    for p in app.extra.tmux[g].panes {
+        if p.id != id { continue }
+        if bt_find_pane_idx(app.wins[wi].model.panes.view_of(), p.pane) is .Some(pi) {
+            // tmux itself answers what programs ask a terminal, so no answer of ours goes.
+            let actions: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
+            app.wins[wi].model.panes[pi].state.feed(bytes, now_ns, mut actions)
+            app.wins[wi].model.dirty = true
+        }
+    }
+}
+
+priv fn bt_tmux_line(mut app: BtApp, wi: u64, g: u64, line: str, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.Log } {
+    if app.extra.tmux[g].filling is .Some(_) { app.extra.tmux[g].lines.push(line.clone()); return }
+    let words = std.text.splitn(line, " ", 5u64)
+    if words.len() == 4u64 && words[0u64] == "@@c" {
+        let id: u64 = std.num.parse_u64(words[1u64]) ?? return
+        let col: u64 = std.num.parse_u64(words[2u64]) ?? return
+        let row: u64 = std.num.parse_u64(words[3u64]) ?? return
+        let to: str = "\x1b[${row + 1u64};${col + 1u64}H"
+        bt_tmux_feed(mut app, wi, g, id, std.bytes.of_str(to), now_ns)
+        return
+    }
+    if words.len() < 4u64 || words[0u64] != "@@w" { return }
+    let window: u64 = std.num.parse_u64(words[1u64][1u64..words[1u64].len()]) ?? return
+    bt_tmux_show(mut app, wi, g, window, words[3u64], if words.len() > 4u64 { words[4u64] } else { "" }, mux, now_ns)
+    if words[2u64] == "1" {
+        for p in app.extra.tmux[g].panes {
+            if p.window != window { continue }
+            for t in 0u64..app.wins[wi].model.ws.tabs.len() {
+                if ly_find_pane_in_tab(app.wins[wi].model.ws.tabs[t], p.pane) is .Some(_) { let _ = ly_select_tab(mut app.wins[wi].model.ws, t) }
+            }
+            break
+        }
+        bt_sync_window_layout(mut app, app.wins[wi].model.win_id, mux, now_ns, false)
+    }
+}
+
+/// Closes all that was shown for the program in the `g`th place.
+priv fn bt_tmux_end(mut app: BtApp, wi: u64, g: u64, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.Log } {
+    while !app.extra.tmux[g].windows.is_empty() {
+        let window: u64 = app.extra.tmux[g].windows[0u64].id
+        bt_tmux_drop_window(mut app, wi, g, window)
+    }
+    let gate: PaneId = app.extra.tmux[g].gate
+    let _ = app.extra.tmux.try_remove(g)
+    for t in 0u64..app.wins[wi].model.ws.tabs.len() {
+        if ly_find_pane_in_tab(app.wins[wi].model.ws.tabs[t], gate) is .Some(_) { let _ = ly_select_tab(mut app.wins[wi].model.ws, t) }
+    }
+    bt_sync_window_layout(mut app, app.wins[wi].model.win_id, mux, now_ns, false)
+}
+
+/// What a program in control mode says.
+priv fn bt_tmux_event(mut app: BtApp, win_id: u64, pane: PaneId, event: vt.TmuxCcEvent, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.Log } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    if event is .Enter {
+        let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane) else { return }
+        let gate_mux: u64 = app.wins[wi].model.panes[pi].mux_id
+        let cell: ui.terminal.CellMetrics = bt_measure_metrics(app.wins[wi].sh, app.cfg, app.wins[wi].reg_face, app.is_headless)
+        app.extra.tmux.push(BtTmux { win: win_id, gate: pane, gate_mux, cell })
+        let room: LyRect = bt_ws_bounds(app.wins[wi].model)
+        let size: vt.GridSize = cell.grid_for(room.w, room.h)
+        let g: u64 = app.extra.tmux.len() - 1u64
+        app.extra.tmux[g].asked.push(.None)
+        bt_tmux_send(mut app, gate_mux, "refresh-client -C ${size.cols}x${size.rows}\n", mux)
+        app.extra.tmux[g].asked.push(.None)
+        bt_tmux_send(mut app, gate_mux, BT_TMUX_LIST, mux)
+        return
+    }
+    let g: u64 = app.extra.tmux.len()
+    for i in 0u64..app.extra.tmux.len() { if app.extra.tmux[i].gate == pane && app.extra.tmux[i].win == win_id { g = i } }
+    if g == app.extra.tmux.len() { return }
+    match event {
+        .Output { pane_id, data } | .ExtendedOutput { pane_id, data, .. } => if !bt_tmux_waits(app.extra.tmux[g], pane_id) {
+            bt_tmux_feed(mut app, wi, g, pane_id, data.view_of(), now_ns)
+        },
+        // Flags of 0 mark what tmux does of itself, not an answer to us.
+        .Begin { flags, .. } => if flags != 0u64 && !app.extra.tmux[g].asked.is_empty() {
+            if app.extra.tmux[g].asked.try_remove(0u64) is .Some(of) { app.extra.tmux[g].filling = of }
+        },
+        .End { .. } | .Error { .. } => if app.extra.tmux[g].filling is .Some(id) {
+            app.extra.tmux[g].filling = .None
+            let lines: Vec<str> = std.mem.replace(mut app.extra.tmux[g].lines, Vec.new<str>())
+            while !lines.is_empty() && lines[lines.len() - 1u64].is_empty() { let _ = lines.try_pop() }
+            let text: str = std.text.join(lines, "\r\n")
+            bt_tmux_feed(mut app, wi, g, id, std.bytes.of_str(text), now_ns)
+        },
+        .Line(line) => bt_tmux_line(mut app, wi, g, line, mux, now_ns),
+        .LayoutChange { window_id, layout, .. } => bt_tmux_show(mut app, wi, g, window_id, layout, "", mux, now_ns),
+        .WindowAdd(_) => {
+            let gate: u64 = app.extra.tmux[g].gate_mux
+            app.extra.tmux[g].asked.push(.None)
+            bt_tmux_send(mut app, gate, BT_TMUX_LIST, mux)
+        },
+        .WindowClose(id) | .UnlinkedWindowClose(id) => {
+            bt_tmux_drop_window(mut app, wi, g, id)
+            bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
+        },
+        .WindowRenamed { window_id, name } => for p in app.extra.tmux[g].panes {
+            if p.window != window_id { continue }
+            for t in 0u64..app.wins[wi].model.ws.tabs.len() {
+                if ly_find_pane_in_tab(app.wins[wi].model.ws.tabs[t], p.pane) is .Some(_) { app.wins[wi].model.ws.tabs[t].title = .Some(name.clone()) }
+            }
+            app.wins[wi].model.dirty = true
+            break
+        },
+        .Exit(_) => bt_tmux_end(mut app, wi, g, mux, now_ns),
+        _ => {},
+    }
+}
+
+// The status line -------------------------------------------------------------
+// A pane that runs plain tmux gets a line of that session's windows under it,
+// to click. tmux is asked which client of its own the pane's program is.
+
+priv const BT_TMUX_LINE_PT: f32 = 20.0
+priv const BT_TMUX_GAP_PT: f32 = 12.0
+priv const BT_TMUX_EVERY_NS: u64 = 1_000_000_000u64
+
+priv struct BtTmuxStatus {
+    /// The tmux the pane runs, and the words that say which server.
+    bin: str = "",
+    server: Vec<str> = [],
+    /// Each window's `@` name, whether it shows, and what the line says of it.
+    windows: Vec<(str, bool, str)> = [],
+}
+
+priv fn bt_tmux_line_h(m: BtWinModel, pane: PaneId, h: f32) -> f32 {
+    if !m.cfg.tmux_status || h <= BT_TMUX_LINE_PT * 4.0 { return 0.0 }
+    let .Some(pi) = bt_find_pane_idx(m.panes.view_of(), pane) else { return 0.0 }
+    if m.panes[pi].tmux.windows.is_empty() { 0.0 } else { BT_TMUX_LINE_PT }
+}
+
+/// Each window on the line, with where its middle is from the left and how wide.
+priv fn bt_tmux_items(line: BtTmuxStatus) -> Vec<(str, bool, str, f32, f32)> {
+    let out: Vec<(str, bool, str, f32, f32)> = []
+    let at: f32 = BT_TMUX_GAP_PT
+    for (id, shows, label) in line.windows {
+        let w: f32 = bt_bar_text_w(label)
+        out.push((id.clone(), shows, label.clone(), at + w / 2.0, w))
+        at += w + BT_TMUX_GAP_PT
+    }
+    out
+}
+
+priv fn bt_tmux_ask(bin: str, server: [str], words: [str]) -> Option<str> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command(bin)
+    for w in server { cmd.args.push(w.clone()) }
+    for w in words { cmd.args.push(w.clone()) }
+    cmd.timeout_ns = 2_000_000_000u64
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let .Some(out) = ran else { return .None }
+    .Some(out.stdout.clone())
+}
+
+/// What the tmux client `pid`, started with `words`, shows.
+priv fn bt_tmux_status(pid: u64, words: [str]) -> BtTmuxStatus needs { std.sys.Process, std.sys.Fs } {
+    let out: BtTmuxStatus = BtTmuxStatus {}
+    for i in 1u64..words.len {
+        if words[i] == "-CC" || words[i] == "-C" { return out }
+        if (words[i] == "-L" || words[i] == "-S") && i + 1u64 < words.len { out.server.push(words[i].clone()); out.server.push(words[i + 1u64].clone()) }
+    }
+    out.bin = words[0u64].clone()
+    if !out.bin.starts_with("/") {
+        // Started from the Finder, this program's PATH has no Homebrew.
+        for p in ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"] {
+            if std.sys.Fs.exists(p) ?? false { out.bin = p.clone(); break }
+        }
+    }
+    let clients: str = bt_tmux_ask(out.bin, out.server.view_of(), ["list-clients", "-F", "#{client_pid} #{session_id}"]) ?? return out
+    for line in std.text.lines(clients) {
+        let parts = std.text.splitn(line, " ", 2u64)
+        if parts.len() != 2u64 || (std.num.parse_u64(parts[0u64]) ?? 0u64) != pid { continue }
+        let windows: str = bt_tmux_ask(out.bin, out.server.view_of(), ["list-windows", "-t", parts[1u64].clone(), "-F", "#{window_id} #{window_active} #{window_index}:#{window_name}"]) ?? return out
+        for w in std.text.lines(windows) {
+            let of = std.text.splitn(w, " ", 3u64)
+            if of.len() == 3u64 { out.windows.push((of[0u64].clone(), of[1u64] == "1", of[2u64].clone())) }
+        }
+    }
+    out
+}
+
+/// The first tmux client among what `root` has started, with its words.
+priv fn bt_tmux_under(root: u64, rows: [str]) -> Option<(u64, Vec<str>)> {
+    let under: Vec<u64> = [root]
+    let at: u64 = 0u64
+    while at < under.len() {
+        let parent: u64 = under[at]
+        at += 1u64
+        for row in rows {
+            let words: Vec<str> = std.text.split_whitespace(row)
+            if words.len() < 3u64 || (std.num.parse_u64(words[1u64]) ?? 0u64) != parent { continue }
+            let pid: u64 = std.num.parse_u64(words[0u64]) ?? continue
+            if pid == parent { continue }
+            under.push(pid)
+            if words[2u64] == "tmux" || words[2u64].ends_with("/tmux") {
+                let command: Vec<str> = []
+                for i in 2u64..words.len() { command.push(words[i].clone()) }
+                return .Some((pid, command))
+            }
+        }
+    }
+    .None
+}
+
+/// Looks again, once a second, at the panes whose program has the whole screen.
+priv fn bt_tmux_watch(mut app: BtApp, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Fs, std.sys.Process, std.Log } {
+    if now_ns < app.extra.tmux_next_ns { return }
+    app.extra.tmux_next_ns = now_ns.saturating_add(BT_TMUX_EVERY_NS)
+    let programs: Vec<BtProgram> = []
+    let rows: Vec<str> = []
+    let asked: bool = false
+    for wi in 0u64..app.wins.len() {
+        let changed: bool = false
+        for pi in 0u64..app.wins[wi].model.panes.len() {
+            let full: bool = app.cfg.tmux_status && !app.wins[wi].model.panes[pi].kept.is_empty() && app.wins[wi].model.panes[pi].state.term.is_alt_screen()
+            let now: BtTmuxStatus = BtTmuxStatus {}
+            if full {
+                if !asked {
+                    asked = true
+                    programs = bt_programs(app)
+                    let said: str = bt_tmux_ask("ps", [], ["-A", "-o", "pid=,ppid=,command="]) ?? ""
+                    for l in std.text.lines(said) { rows.push(l.clone()) }
+                }
+                for k in programs {
+                    if k.name != app.wins[wi].model.panes[pi].kept || k.pid == 0u64 { continue }
+                    if bt_tmux_under(k.pid, rows.view_of()) is .Some(found) { now = bt_tmux_status(found.0, found.1.view_of()) }
+                }
+            }
+            let same: bool = now.windows.len() == app.wins[wi].model.panes[pi].tmux.windows.len()
+            if same {
+                for i in 0u64..now.windows.len() {
+                    if now.windows[i].1 != app.wins[wi].model.panes[pi].tmux.windows[i].1 || now.windows[i].2 != app.wins[wi].model.panes[pi].tmux.windows[i].2 { same = false }
+                }
+            }
+            if !same { changed = true; app.wins[wi].model.panes[pi].tmux = now.clone() }
+        }
+        if changed {
+            app.wins[wi].model.dirty = true
+            bt_sync_window_layout(mut app, app.wins[wi].model.win_id, mux, now_ns, false)
+        }
+    }
+}
+
+/// A press on the line shows that window of tmux.
+priv fn bt_tmux_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f32) -> bool needs { std.sys.Process } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return false }
+    let h: f32 = bt_tmux_line_h(app.wins[wi].model, at.pane, at.rect.h)
+    let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), at.pane) else { return false }
+    let top: f32 = at.rect.y + at.rect.h - h - bt_bar_h(app.wins[wi].model.panes[pi].reports, at.rect.w, at.rect.h)
+    if h == 0.0 || y < top || y >= top + h { return false }
+    for (id, _, _, middle, w) in bt_tmux_items(app.wins[wi].model.panes[pi].tmux) {
+        if std.f32.abs(x - at.rect.x - middle) > w / 2.0 { continue }
+        let _ = bt_tmux_ask(app.wins[wi].model.panes[pi].tmux.bin, app.wins[wi].model.panes[pi].tmux.server.view_of(), ["select-window", "-t", id.clone()])
+        app.extra.tmux_next_ns = 0u64
+    }
+    true
+}
+
+priv fn bt_draw_tmux_line(m: BtWinModel, pal: ChPalette, pi: u64, mut v: ui.View<BtMsg>) {
+    let row_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_fg(pal, 0.04)), pad: ui.Insets.xy(BT_TMUX_GAP_PT, 2.0), clip_children: true })
+    let text_st: ui.StyleId = v.style(ui.Style { color: .Some(ch_fg(pal, 0.6)), font: ui.Font.sized(11.0, ui.FACE_REGULAR), text_trim: .Cap })
+    let shown_st: ui.StyleId = v.style(ui.Style { color: .Some(ch_fg(pal, 0.95)), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), text_trim: .Cap })
+    let items = bt_tmux_items(m.panes[pi].tmux)
+    v.row("bt_tmux", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: BT_TMUX_LINE_PT }, gap: BT_TMUX_GAP_PT, align: .Center }) { mut v =>
+        for i in 0u64..items.len() {
+            v.row_ix(i, ui.Box { w: .Fixed { pt: items[i].4 }, h: .Hug }) { mut v =>
+                v.text_box("tmux_window", items[i].2.clone(), .Fill, .Hug, if items[i].1 { shown_st } else { text_st })
+                v.decorative()
+            }
+        }
+    }
+}
+
+/// The line as words, with where to press each window, for `ctl bar`.
+priv fn bt_tmux_told(m: BtWinModel, at: LyPaneRect) -> str {
+    let h: f32 = bt_tmux_line_h(m, at.pane, at.rect.h)
+    let .Some(pi) = bt_find_pane_idx(m.panes.view_of(), at.pane) else { return "" }
+    if h == 0.0 { return "" }
+    let y: f32 = at.rect.y + at.rect.h - bt_bar_h(m.panes[pi].reports, at.rect.w, at.rect.h) - h / 2.0
+    let out: str = ""
+    for (_, shows, label, middle, _) in bt_tmux_items(m.panes[pi].tmux) {
+        let star: str = if shows { "*" } else { "" }
+        out.push("tmux $label$star ${(at.rect.x + middle).to_i32()} ${y.to_i32()}\n")
+    }
+    out
+}

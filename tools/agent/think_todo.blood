@@ -1,0 +1,38 @@
+namespace agent
+
+// The todo list as it stands under the input, where extensions draw theirs. A list of which nothing is left
+// to do goes after `tasks.todoClearDelay` seconds.
+
+priv const PANEL_ROWS: u64 = 8
+
+/// When the closed list is taken off the screen, in nanoseconds of the wall
+/// clock; 0 while steps are left, without a list, or when it stays.
+pub fn Talk.todo_hides(t: Talk) -> i64 needs { Machine } {
+    let items = t.shop.steps().items
+    if items.is_empty() { return 0 }
+    for x in items { if x.state == "open" || x.state == "doing" { return 0 } }
+    let delay = t.set.number(-1.0, "tasks", "todoClearDelay", 60.0)
+    if delay < 0.0 { return 0 }
+    let at = (std.sys.Fs.stat(std.path.join(t.mind.desk, "todo.json")) ?? return 0).modified.ns
+    at + (delay * 1e9).to_i64()
+}
+
+/// The lines of the list, from the first step that is left; empty when there is
+/// nothing to show.
+pub fn Talk.todo_panel(t: Talk) -> str needs { Machine } {
+    let items = t.shop.steps().items
+    let hides = t.todo_hides()
+    if items.is_empty() || hides > 0 && std.sys.Clock.wall().ns >= hides { return "" }
+    let first: u64 = 0
+    while first + 1 < items.len() && items.len() - first > PANEL_ROWS && items[first].state != "open" && items[first].state != "doing" { first += 1 }
+    let end = std.num.min(items.len(), first + PANEL_ROWS)
+    let done: u64 = 0
+    for x in items { if x.state == "done" || x.state == "dropped" { done += 1 } }
+    let out: Vec<str> = ["${DIM}Todo $done/${items.len()}$OFF"]
+    for k in first..end {
+        let mark = match items[k].state { "done" => "x", "doing" => "/", "dropped" => "-", _ => " " }
+        out.push("$DIM  [$mark] ${plain(one_line(items[k].text, 70))}$OFF")
+    }
+    if end < items.len() { out.push("$DIM  … ${items.len() - end} more$OFF") }
+    std.text.join(out, "\n")
+}

@@ -1,0 +1,177 @@
+/// envd's filesystem service and `/files`. The work is done in the guest, by
+/// commands of its own that run as the caller's user.
+namespace microvm
+
+/// An entry as the guest prints it.
+@derive(std.Json)
+priv struct Found {
+    name: str = ""
+    r#type: str = ""
+    path: str = ""
+    size: str = "0"
+    permissions: str = ""
+    owner: str = ""
+    group: str = ""
+    symlinkTarget: str = ""
+    mode: u32 = 0u32
+    mtime: i64 = 0i64
+    isSymlink: bool = false
+    metadata: Option<std.Map<str, str>> = .None
+}
+
+/// The same entry as envd tells it.
+@derive(std.Json)
+priv struct FileEntry {
+    name: str
+    r#type: str
+    path: str
+    size: str
+    mode: u32
+    permissions: str
+    owner: str
+    group: str
+    modifiedTime: str
+    @std.Json(omit_empty: true) symlinkTarget: str = ""
+    isSymlink: bool
+    @std.Json(omit_empty: true) metadata: Option<std.Map<str, str>> = .None
+}
+
+priv fn entry_of(f: Found) -> FileEntry {
+    FileEntry {
+        name: f.name.clone(), r#type: f.r#type.clone(), path: f.path.clone(), size: f.size.clone(), mode: f.mode, permissions: f.permissions.clone(),
+        owner: f.owner.clone(), group: f.group.clone(), modifiedTime: rfc(f.mtime), symlinkTarget: f.symlinkTarget.clone(), isSymlink: f.isSymlink, metadata: f.metadata.clone(),
+    }
+}
+
+priv fn entries_of(text: str) -> Vec<FileEntry> {
+    let out: Vec<FileEntry> = []
+    for line in std.text.split(text, "\n") {
+        if line.is_empty() { continue }
+        let made = try std.json.decode<Found>(line)
+        if made is .Ok(f) { out.push(entry_of(f)) }
+    }
+    out
+}
+
+/// The guest exits with the system's number for what went wrong.
+priv fn guest_fault(code: u8, said: str) -> Wrong {
+    let status = match code { 2u8 => 404u16, 17u8 => 409u16, 1u8 | 13u8 => 403u16, 20u8 | 21u8 | 22u8 | 39u8 => 400u16, 28u8 => 507u16, _ => 500u16 }
+    let why = std.text.trim(said)
+    Wrong { status, why: if why.is_empty() { "system error $code" } else { why } }
+}
+
+/// envd refuses a user that the system on the disk does not know.
+pub fn known_user(id: str, user: str, me: str) needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+    if user.is_empty() || user == "root" { return }
+    let said = capture(id, Order { words: ["\x01file-stat", "/"], user: user.clone() }, me)?
+    if said.code != 0u8 && std.text.contains(std.text.from_utf8_lossy(said.err.view_of()), "find the user") {
+        fail Wrong { status: 401u16, why: "invalid username: '$user'" }
+    }
+}
+
+/// Runs one of the guest's file commands and gives the entries it printed.
+priv fn file_command(id: str, user: str, words: Vec<str>, me: str) -> Vec<FileEntry> needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+    let said = capture(id, Order { words: words.clone(), user: user.clone() }, me)?
+    if said.code != 0u8 { fail guest_fault(said.code, std.text.from_utf8_lossy(said.err.view_of())) }
+    entries_of(std.text.from_utf8_lossy(said.out.view_of()))
+}
+
+@derive(std.Json)
+priv struct FileAsk {
+    path: str = ""
+    source: str = ""
+    destination: str = ""
+    depth: u64 = 1u64
+    watcherId: str = ""
+    recursive: bool = false
+    includeEntry: bool = false
+    allowNetworkMounts: bool = false
+}
+
+@derive(std.Json)
+priv struct One { entry: FileEntry }
+
+@derive(std.Json)
+priv struct All { entries: Vec<FileEntry> }
+
+priv fn one_entry(all: Vec<FileEntry>) -> Reply fails { Wrong } {
+    if all.is_empty() { fail Wrong { status: 500u16, why: "the sandbox said nothing about the file" } }
+    json_reply(200u16, One { entry: all[0].clone() })
+}
+
+priv fn needed(path: str) -> str fails { Wrong } {
+    if path.is_empty() { fail wrong("path is needed") }
+    path.clone()
+}
+
+priv fn filesystem_call(s: Server, mut c: Conn, r: Request, id: str, user: str, method: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let said: Option<Reply> = .None
+    try { said = .Some(filesystem_method(s, mut c, r, id, user, method)?) } catch {
+        Wrong { status, why } => if c.answered { c.open = false; said = .Some(done_reply()) } else { said = .Some(fault_reply(status, why)) },
+        Refused { why } => if c.answered { c.open = false; said = .Some(done_reply()) } else { said = .Some(fault_reply(status_of(why), why)) },
+        _ => ?,
+    }
+    said ?? done_reply()
+}
+
+priv fn filesystem_method(s: Server, mut c: Conn, r: Request, id: str, user: str, method: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    known_user(id, user, s.me)?
+    if method == "WatchDir" {
+        let ask: FileAsk = stream_request(mut c)?
+        watch_stream(mut c, r, id, user, ask, s.me)?
+        return done_reply()
+    }
+    let ask: FileAsk = read_json(mut c)?
+    match method {
+        "Stat" => one_entry(file_command(id, user, ["\x01file-stat", ask.path.clone()], s.me)?)?,
+        "MakeDir" => one_entry(file_command(id, user, ["\x01file-mkdir", ask.path.clone()], s.me)?)?,
+        "Move" => one_entry(file_command(id, user, ["\x01file-move", needed(ask.source)?, needed(ask.destination)?], s.me)?)?,
+        "Remove" => {
+            let _ = file_command(id, user, ["\x01file-remove", needed(ask.path)?], s.me)?
+            json_reply(200u16, Done {})
+        },
+        "ListDir" => {
+            let depth = std.num.min(std.num.max(ask.depth, 1u64), 32u64)
+            let all = file_command(id, user, ["\x01file-list", ask.path.clone(), "$depth"], s.me)?
+            // Each folder's names in order, its own contents right after it.
+            all.sort_by { x, y => std.Ord.cmp(std.text.replace(x.path, "/", "\x01"), std.text.replace(y.path, "/", "\x01")) }
+            json_reply(200u16, All { entries: all })
+        },
+        "CreateWatcher" => create_watcher(id, user, ask, s.me)?,
+        "GetWatcherEvents" => watcher_events(id, user, ask.watcherId, s.me)?,
+        "RemoveWatcher" => remove_watcher(id, ask.watcherId, s.me)?,
+        _ => fail missing("there is no such method"),
+    }
+}
+
+/// `/files`: a file's content, up or down.
+priv fn files_route(s: Server, mut c: Conn, r: Request, id: str, user: str, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    known_user(id, user, s.me)?
+    if seg.len() == 2 && seg[1] == "compose" && r.method == "POST" { return compose(mut c, id, user, s.me)? }
+    if seg.len() == 2 && seg[1] == "compose" { fail Wrong { status: 405u16, why: "method ${r.method} not allowed" } }
+    if seg.len() != 1 { fail missing("there is no such address") }
+    if r.method == "GET" { return download(mut c, r, id, user, s.me)? }
+    if r.method != "POST" { fail Wrong { status: 405u16, why: "method ${r.method} not allowed" } }
+    upload(mut c, r, id, user, s.me)?
+}
+
+@derive(std.Json)
+priv struct Composing { source_paths: Vec<str> = [], destination: str = "", username: Option<str> = .None }
+
+@derive(std.Json)
+priv struct Written { name: str, r#type: str, path: str, @std.Json(omit_empty: true) metadata: Option<std.Map<str, str>> = .None }
+
+priv fn written(e: FileEntry) -> Written { Written { name: e.name.clone(), r#type: "file", path: e.path.clone(), metadata: e.metadata.clone() } }
+
+priv fn compose(mut c: Conn, id: str, user: str, me: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let ask: Composing = read_json(mut c)?
+    if ask.source_paths.is_empty() { fail wrong("source_paths must not be empty") }
+    let words: Vec<str> = ["\x01file-compose", needed(ask.destination)?]
+    for p in ask.source_paths { words.push(p.clone()) }
+    let other = ask.username ?? ""
+    let as_who = if other.is_empty() { user.clone() } else if other == "user" { "" } else { other.clone() }
+    known_user(id, as_who, me)?
+    let all = file_command(id, as_who, words, me)?
+    if all.is_empty() { fail Wrong { status: 500u16, why: "nothing was put together" } }
+    json_reply(200u16, written(all[0]))
+}

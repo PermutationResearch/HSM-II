@@ -1,0 +1,82 @@
+namespace agent
+
+// omp's model roles and presets, and the settings of theirs that a chat starts
+// with.
+
+/// The model for a role: this run's, else the preset's, else `modelRoles`.
+pub fn Settings.role(s: Settings, name: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var("PI_${std.text.upper(name)}_MODEL") is .Some(m) && !m.is_empty() && s.for_run("modelRoles", name) is .None { return m }
+    let all = s.role_list(name)
+    if all.is_empty() { "" } else { all[0].clone() }
+}
+
+/// A role may name one model or a list; the others of a list stand in for the
+/// first.
+pub fn Settings.role_list(s: Settings, name: str) -> Vec<str> {
+    let given = if s.for_run("modelRoles", name) is .Some(v) {
+        v.clone()
+    } else if !(dig(s.preset(), ["modelRoles", name.clone()]) is .Null) {
+        dig(s.preset(), ["modelRoles", name.clone()])
+    } else {
+        s.value("modelRoles", name) ?? std.json.Value.Null
+    }
+    if given.as_str() is .Some(one) { return [one.clone()] }
+    [ x.as_str() ?? "" for x in parts_of(given) ]
+}
+
+/// `retry.fallback_chains` with those of the roles that are lists: for the
+/// first model of each, the others, unless a chain names it already.
+pub fn Settings.role_chains(s: Settings, chains: std.json.Value) -> std.json.Value {
+    let out = chains.clone()
+    for name in ["default", "smol", "slow", "plan", "advisor", "vision", "tiny", "commit", "task"] {
+        let all = s.role_list(name)
+        if all.len() < 2 || !(dig(out, [all[0].clone()]) is .Null) { continue }
+        let rest = std.text.join([std.json.encode(x) for x in all[1..all.len()]], ",")
+        out = std.json.Value.parse(changed(if out is .Object { .. } { out } else { std.json.Value.parse("{}") ?? std.json.Value.Null }, all[0], .Some("[$rest]"))) ?? out.clone()
+    }
+    out
+}
+
+/// The preset in use: `--preset`, else `modelPreset`. Empty if none.
+pub fn Settings.preset(s: Settings) -> std.json.Value {
+    let name: str = s.word("", "modelPreset", "modelPreset", "")
+    if name.is_empty() { return std.json.Value.Null }
+    match s.value("modelPresets", name) { .Some(v) => v.clone(), .None => std.json.Value.Null }
+}
+
+/// A preset that is named but not there is said, not passed over.
+pub fn Settings.preset_found(s: Settings) -> bool {
+    let name: str = s.word("", "modelPreset", "modelPreset", "")
+    name.is_empty() || s.value("modelPresets", name) is .Some(_)
+}
+
+pub fn Settings.names_of(s: Settings, part: str, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.value(part, key) is .Some(v) { for x in parts_of(v) { if x.as_str() is .Some(w) { out.push(w.clone()) } } }
+    out
+}
+
+pub fn Settings.on_or(s: Settings, part: str, key: str, usual: bool) -> bool {
+    match s.value(part, key) { .Some(v) => v.as_bool() ?? usual, .None => usual }
+}
+
+/// The tool servers of the run, as `mcp.allowedServers` and `mcp.only` leave them.
+pub fn chosen_servers(offered: str, set: Settings) -> str {
+    let out = only_servers(offered, set.value("mcp", "only"))
+    let allowed = set.value("mcp", "allowedServers")
+    if allowed is .Some(v) && v.is_array() && v.len() > 0 { out = only_servers(out, allowed) }
+    out
+}
+
+/// The models that may judge, best first: those of `modelRoles.judge`, else the
+/// one `models.judge` describes.
+pub fn start_judges(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let .Ok(set) = try settings(root, "") else { return [] }
+    let named = set.role_list("judge")
+    if !named.is_empty() { return named }
+    let .Ok(models) = try own_part("models") else { return [] }
+    let entry = dig(models, ["judge"])
+    // A decision model is known by its name, which the entry's own would hide.
+    if entry.as_str() is .Some(own) { if start_decides(own) { return [own.clone()] } }
+    if entry is .Null { [] } else { ["judge"] }
+}

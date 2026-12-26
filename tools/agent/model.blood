@@ -1,11 +1,13 @@
 namespace agent
 
 @derive(Copy, Eq, std.Json)
-pub enum Engine { Claude, Codex, Omp, Local }
+pub enum Engine { Claude, Codex, Omp, Local, Acp }
 
 /// How to reach a model, and what it was told.
 pub struct Mind {
     pub engine: Engine
+    /// Where helpers may be launched while their call is still coming.
+    pub early: Option<Shop> = .None
     pub model: str
     /// For `Local`: where an OpenAI-style server listens.
     pub url: str
@@ -16,6 +18,26 @@ pub struct Mind {
     pub me: str
     /// How much to think, in the engine's own words; empty for its default.
     pub think: str = ""
+    /// Sum up the talk beyond this many tokens.
+    pub room: u64 = 100_000
+    /// Models of the same server to try when the first cannot answer.
+    pub others: Vec<str> = []
+    /// Go on with this model after the first change of a turn.
+    pub editor: str = ""
+    /// Which of the provider's keys to use, from 1; 0 for the chat's own.
+    pub account: u64 = 0
+    /// More fields for the request, as JSON without the outer brackets.
+    pub extra: str = ""
+    /// What it must not write, and what it is then told.
+    pub watch: Vec<Watch> = []
+    /// The model takes pictures.
+    pub sees: bool = true
+    /// Dollars it may spend with servers we ask ourselves, and until when; 0 for
+    /// no limit.
+    pub most: f64 = 0.0
+    pub until: i64 = 0
+    /// How it retries, sums up and asks, as the settings say.
+    pub how: Ways = Ways {}
 }
 
 /// One turn: from a prompt until the model stops by itself.
@@ -54,6 +76,17 @@ pub fn claude_program() -> Option<str> needs { Machine } {
 priv fn Shop.server_words(s: Shop) -> Vec<str> {
     let words: Vec<str> = ["tools", "--root", s.root.clone(), "--scratch", s.scratch.clone(), "--log", s.log.clone(), "--network", match s.network { .None => "none", .Local => "local", .All => "all" }]
     if s.looking { words.push("--looking") }
+    if s.answering { words.push("--answering") }
+    if s.web { words.push("--web") }
+    if s.tidy { words.push("--tidy") }
+    if !s.tools.is_empty() { words.push("--tools=${s.tools}") }
+    words.push("--owner")
+    words.push("${s.owner}")
+    for a in s.also { words.push("--also"); words.push(a.clone()) }
+    if !s.servers.is_empty() { words.push("--mcp"); words.push(s.servers.clone()) }
+    let h = s.helpers
+    for a in ["--engine", engine_word(h.engine), "--model=${h.model}", "--url=${h.url}"] { words.push(a.clone()) }
+    if h.most > 0 { for a in ["--helpers", "${h.most}", "--share", std.text.fmt_f64_fixed(h.share, 4)] { words.push(a.clone()) } }
     words
 }
 
@@ -74,6 +107,7 @@ priv fn hear(cmd: std.sys.Command, seconds: u64) -> std.sys.Output needs { Machi
     while true {
         let said = try child.read_stdout_within(mut out, 100_000_000)
         let _ = try child.read_stderr_within(mut err, 1_000_000)
+        Person.attend()
         if Halt.asked() { child.abort(); fail Failed { why: "stopped" } }
         if std.sys.Clock.wall().ns > until { child.abort(); fail Failed { why: "out of time" } }
         if said is .Ok(n) && n > 0 { continue }
@@ -94,7 +128,8 @@ pub fn Mind.turn(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds:
         .Claude => m.claude(s, prompt, talk, budget, seconds)?,
         .Codex => m.codex(s, prompt, talk, seconds)?,
         .Omp => m.omp(s, prompt, talk, budget, seconds)?,
-        .Local => m.local(s, prompt, talk, seconds)?,
+        .Local => m.local(s, prompt, talk, budget, seconds)?,
+        .Acp => fail Failed { why: "--engine acp: is for `chat`" },
     }
 }
 
@@ -107,7 +142,8 @@ pub fn Mind.claude_command(m: Mind, s: Shop, prompt: str, talk: str, budget: f64
     for a in ["ENABLE_TOOL_SEARCH=false", "MCP_TOOL_TIMEOUT=900000", program, "--print", "--tools", "", "--strict-mcp-config", "--mcp-config", servers, "--allowedTools", "mcp__agent", "--permission-mode", "dontAsk", "--setting-sources", "", "--disable-slash-commands", "--system-prompt", m.rules.clone(), "--max-budget-usd", std.text.fmt_f64_fixed(std.num.max(budget, 0.0001), 4)] { std.sys.arg(mut cmd, a) }
     for a in how { std.sys.arg(mut cmd, a) }
     if !m.model.is_empty() { std.sys.arg(mut cmd, "--model"); std.sys.arg(mut cmd, m.model) }
-    if !m.think.is_empty() { std.sys.arg(mut cmd, "--effort"); std.sys.arg(mut cmd, m.think) }
+    let effort = sent_effort(m.think)
+    if !effort.is_empty() && effort != "none" { std.sys.arg(mut cmd, "--effort"); std.sys.arg(mut cmd, effort) }
     if !talk.is_empty() { std.sys.arg(mut cmd, "--resume"); std.sys.arg(mut cmd, talk) }
     std.sys.arg(mut cmd, "--")
     std.sys.arg(mut cmd, prompt)
@@ -131,6 +167,15 @@ priv struct CodexError { message: str = "" }
 @derive(std.Json)
 priv struct CodexEvent { type: str = "", thread_id: str = "", item: CodexItem = CodexItem {}, message: str = "", error: CodexError = CodexError {} }
 
+/// What Codex may do, however it is started.
+pub fn Mind.codex_limits(m: Mind, s: Shop) -> Vec<str> needs { Machine } fails { Failed } {
+    ["--disable", "shell_tool", "--disable", "unified_exec", "--disable", "apps", "--disable", "plugins", "--disable", "multi_agent",
+        "-c", "sandbox_mode=\"read-only\"", "-c", "approval_policy=\"never\"", "-c", "web_search=\"disabled\"",
+        "-c", "mcp_servers.agent.command=${std.json.encode(m.me)}", "-c", "mcp_servers.agent.args=${std.json.encode(s.server_words())}",
+        "-c", "mcp_servers.agent.default_tools_approval_mode=\"approve\"", "-c", "mcp_servers.agent.tool_timeout_sec=900",
+        "-c", "developer_instructions=${std.json.encode(m.rules)}"]
+}
+
 /// Codex runs its own loop. Its shell is turned off, and its own sandbox
 /// allows no writes, so changes go through our tools.
 priv fn Mind.codex(m: Mind, s: Shop, prompt: str, talk: str, seconds: u64) -> Turn needs { Machine } fails { Failed } {
@@ -138,13 +183,10 @@ priv fn Mind.codex(m: Mind, s: Shop, prompt: str, talk: str, seconds: u64) -> Tu
     let cmd = std.sys.command(program)
     std.sys.arg(mut cmd, "exec")
     if !talk.is_empty() { std.sys.arg(mut cmd, "resume") }
-    for a in ["--json", "--ignore-user-config", "--skip-git-repo-check", "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "apps", "--disable", "plugins", "--disable", "multi_agent",
-        "-c", "sandbox_mode=\"read-only\"", "-c", "approval_policy=\"never\"", "-c", "web_search=\"disabled\"",
-        "-c", "mcp_servers.agent.command=${std.json.encode(m.me)}", "-c", "mcp_servers.agent.args=${std.json.encode(s.server_words())}",
-        "-c", "mcp_servers.agent.default_tools_approval_mode=\"approve\"", "-c", "mcp_servers.agent.tool_timeout_sec=900",
-        "-c", "developer_instructions=${std.json.encode(m.rules)}"] { std.sys.arg(mut cmd, a) }
+    for a in ["--json", "--ignore-user-config", "--skip-git-repo-check"] { std.sys.arg(mut cmd, a) }
+    for a in m.codex_limits(s)? { std.sys.arg(mut cmd, a) }
     if !m.model.is_empty() { std.sys.arg(mut cmd, "--model"); std.sys.arg(mut cmd, m.model) }
-    if !m.think.is_empty() { std.sys.arg(mut cmd, "-c"); std.sys.arg(mut cmd, "model_reasoning_effort=${std.json.encode(m.think)}") }
+    if !m.think.is_empty() { std.sys.arg(mut cmd, "-c"); std.sys.arg(mut cmd, "model_reasoning_effort=${std.json.encode(sent_effort(m.think))}") }
     std.sys.arg(mut cmd, "--")
     if !talk.is_empty() { std.sys.arg(mut cmd, talk) }
     std.sys.arg(mut cmd, prompt)
@@ -168,19 +210,18 @@ priv fn Mind.codex(m: Mind, s: Shop, prompt: str, talk: str, seconds: u64) -> Tu
 }
 
 @derive(std.Json)
-priv struct OmpPart { type: str = "", text: str = "" }
+pub struct OmpPart { type: str = "", text: str = "" }
 @derive(Copy, std.Json)
-priv struct OmpCost { total: f64 = 0.0 }
+pub struct OmpCost { total: f64 = 0.0 }
 @derive(Copy, std.Json)
-priv struct OmpUsage { cost: OmpCost = OmpCost {} }
+pub struct OmpUsage { cost: OmpCost = OmpCost {} }
 @derive(std.Json)
-priv struct OmpMessage { role: str = "", content: Vec<OmpPart> = [], usage: OmpUsage = OmpUsage {}, errorMessage: str = "" }
+pub struct OmpMessage { role: str = "", content: Vec<OmpPart> = [], usage: OmpUsage = OmpUsage {}, errorMessage: str = "" }
 @derive(std.Json)
-priv struct OmpEvent { type: str = "", message: OmpMessage = OmpMessage {} }
+pub struct OmpEvent { type: str = "", message: OmpMessage = OmpMessage {}, assistantMessageEvent: std.json.Value = .Null, toolName: str = "", args: std.json.Value = .Null, result: std.json.Value = .Null }
 
-/// omp runs its own loop, with any model it is logged in to and no tools but
-/// ours. It works in our folder, where it finds them and keeps its session.
-priv fn Mind.omp(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds: u64) -> Turn needs { Machine } fails { Failed } {
+/// omp's command, with its folder made ready.
+pub fn Mind.omp_command(m: Mind, s: Shop, prompt: str, talk: str, budget: f64) -> std.sys.Command needs { Machine } fails { Failed } {
     let named = std.sys.Env.var("OMP_BIN") ?? ""
     let program = if named.is_empty() { std.sys.which("omp", .AllowScripts) ?? fail Failed { why: "omp is not installed" } } else { named }
     let servers = "{\"mcpServers\":{\"agent\":{\"command\":${std.json.encode(m.me)},\"args\":${std.json.encode(s.server_words())},\"timeout\":900000}}}"
@@ -195,10 +236,18 @@ priv fn Mind.omp(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds:
     for a in ["--print", "--mode", "json", "--tools=", "--only-mcp", "agent", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--no-title", "--auto-approve",
         "--session-dir", std.path.join(home, "sessions"), "--system-prompt", m.rules.clone(), "--max-cost", std.text.fmt_f64_fixed(std.num.max(budget, 0.0001), 4)] { std.sys.arg(mut cmd, a) }
     if !m.model.is_empty() { std.sys.arg(mut cmd, "--model"); std.sys.arg(mut cmd, m.model) }
-    if !m.think.is_empty() { std.sys.arg(mut cmd, "--thinking"); std.sys.arg(mut cmd, m.think) }
+    let effort = sent_effort(m.think)
+    if !effort.is_empty() { std.sys.arg(mut cmd, "--thinking"); std.sys.arg(mut cmd, if effort == "none" { "off" } else { effort }) }
     if !talk.is_empty() { std.sys.arg(mut cmd, "--continue") }
     std.sys.arg(mut cmd, prompt)
     std.sys.in_dir(mut cmd, home)
+    cmd
+}
+
+/// omp runs its own loop, with any model it is logged in to and no tools but
+/// ours. It works in our folder, where it finds them and keeps its session.
+priv fn Mind.omp(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds: u64) -> Turn needs { Machine } fails { Failed } {
+    let cmd = m.omp_command(s, prompt, talk, budget)?
     let out = listen(cmd, seconds)?
     let turn = Turn { said: "", talk: "", cost: 0.0 }
     for line in std.text.lines(out.stdout) {
@@ -219,23 +268,30 @@ priv fn Mind.omp(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds:
 priv struct Called { name: str = "", arguments: str = "{}" }
 @derive(std.Json)
 priv struct ToolCall { id: str = "", function: Called = Called {} }
-@derive(std.Json)
-priv struct Message { content: Option<str> = .None, tool_calls: Option<Vec<ToolCall>> = .None }
-@derive(std.Json)
-priv struct Choice { message: Message = Message {} }
-@derive(std.Json)
-priv struct Completion { choices: Vec<Choice> = [] }
-@derive(std.Json)
-priv struct Offered { name: str, description: str, inputSchema: std.json.Value }
-
 priv const MOST_CALLS: u64 = 200
-/// About 100,000 tokens. Beyond it the oldest tool answers are dropped.
+/// About 100,000 tokens, for a model whose window is not known to be larger.
+/// Beyond it the oldest tool answers are dropped.
 priv const MOST_TALK: u64 = 400_000
+/// What a picture counts for in it: a model takes one for about 1,500 tokens,
+/// however long its file is.
+priv const PICTURE_TALK: u64 = 6_000
+/// All pictures of a request together, in letters: providers take about 32 MB.
+priv const MOST_PICTURES: u64 = 24_000_000
+
+priv fn is_picture(m: str) -> bool { m.starts_with("{\"role\":\"user\",\"content\":[{\"type\":\"image_url\"") }
+priv fn talk_size(m: str) -> u64 { if is_picture(m) { std.num.min(m.len(), PICTURE_TALK) } else { m.len() } }
 
 /// The loop itself, for a model that only answers: ask, do what it asks, and
 /// tell it how that went, until it asks for nothing more.
-priv fn Mind.local(m: Mind, s: Shop, prompt: str, talk: str, seconds: u64) -> Turn needs { Machine } fails { Failed } {
+priv fn Mind.local(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds: u64) -> Turn needs { Machine } fails { Failed } {
     if m.model.is_empty() { fail Failed { why: "--engine local needs --model" } }
+    let far = s.outside()?
+    let went = try m.local_with(s, prompt, talk, budget, seconds, mut far)
+    far.close()
+    went?
+}
+
+priv fn Mind.local_with(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds: u64, mut far: Outside) -> Turn needs { Machine } fails { Failed } {
     let until = std.sys.Clock.wall().ns + seconds.to_i64() * 1_000_000_000
     let kept = std.path.join(m.desk, "talk.json")
     let messages: Vec<str> = ["{\"role\":\"system\",\"content\":${std.json.encode(m.rules)}}"]
@@ -244,32 +300,34 @@ priv fn Mind.local(m: Mind, s: Shop, prompt: str, talk: str, seconds: u64) -> Tu
         messages = std.text.lines(text)
     }
     messages.push("{\"role\":\"user\",\"content\":${std.json.encode(prompt)}}")
-    let tools: Vec<str> = []
-    for t in std.json.decode<Vec<Offered>>(TOOLS) ?? [] {
-        tools.push("{\"type\":\"function\",\"function\":{\"name\":\"${t.name}\",\"description\":${std.json.encode(t.description)},\"parameters\":${t.inputSchema.encode()}}}")
-    }
+    let tools = s.functions(far)
     let said: str = ""
+    // Only where the price of the model is known.
+    let cost: f64 = 0.0
+    let choice = m.choice()?
     let trouble = "it made $MOST_CALLS requests without finishing"
+    let rounds = Rounds {}
     for round in 0..MOST_CALLS {
-        let left = (until - std.sys.Clock.wall().ns) / 1_000_000_000
+        // Rounded up: a part of a second is still time.
+        let left = (until - std.sys.Clock.wall().ns + 999_999_999) / 1_000_000_000
         if left <= 0 { trouble = "out of time"; break }
-        shorten(mut messages)
-        let body = "{\"model\":${std.json.encode(m.model)},\"messages\":[${std.text.join(messages, ",")}],\"tools\":[${std.text.join(tools, ",")}]}"
-        let reply = m.post(body, left.to_u64())?
-        let read = try std.json.decode<Completion>(reply)
-        let .Ok(done) = read else { fail Failed { why: "the model server gave an answer that is not understood: ${clip(reply, 400)}" } }
-        if done.choices.is_empty() { fail Failed { why: "the model server gave no answer: ${clip(reply, 400)}" } }
-        let answer: view Message = done.choices[0].message
-        let content: str = match answer.content { .Some(t) => t.clone(), .None => "" }
-        let calls: Vec<ToolCall> = answer.tool_calls ?? []
+        if cost > budget { trouble = "the budget is spent"; break }
+        if over_budget(m.how.soft, round) { trouble = "it used half as many requests again as task.soft_request_budget allows"; break }
+        if budget_note(if m.how.unannounced { 0 } else { m.how.soft }, round) is .Some(note) { messages.push("{\"role\":\"user\",\"content\":${std.json.encode(note)}}") }
+        let _ = shorten(mut messages, m.room)
+        let answer = m.post(messages, tools, left.to_u64())?
+        cost += cost_of(choice, answer.usage) ?? 0.0
+        let content = answer.said.clone()
+        let calls: Vec<ToolCall> = answer.calls.clone()
         if calls.is_empty() {
-            messages.push("{\"role\":\"assistant\",\"content\":${std.json.encode(content)}}")
+            messages.push("{\"role\":\"assistant\",\"content\":${std.json.encode(content)}${answer.native}}")
             said = content.clone()
             trouble = ""
             break
         }
         let named: Vec<str> = []
         let answers: Vec<str> = []
+        let pictures: Vec<str> = []
         let n: u64 = 0
         for c in calls {
             // Some servers give no id.
@@ -279,49 +337,153 @@ priv fn Mind.local(m: Mind, s: Shop, prompt: str, talk: str, seconds: u64) -> Tu
             let sound = try std.json.Value.parse(c.function.arguments)
             let text: str = "Failed: the arguments are not JSON"
             if sound is .Ok(_) {
-                let went = try s.act(id, c.function.name, c.function.arguments)
+                let went = try s.act(id, c.function.name, c.function.arguments, mut far)
                 text = match went { .Ok(t) => t.clone(), .Err(e) => "Failed: ${e.why}" }
             }
-            answers.push("{\"role\":\"tool\",\"tool_call_id\":${std.json.encode(id)},\"content\":${std.json.encode(text)}}")
+            if !m.sees { text = s.described(text) }
+            answers.push(tool_message(id, text, m.sees, mut pictures))
         }
-        messages.push("{\"role\":\"assistant\",\"content\":${std.json.encode(content)},\"tool_calls\":[${std.text.join(named, ",")}]}")
+        messages.push("{\"role\":\"assistant\",\"content\":${std.json.encode(content)},\"tool_calls\":[${std.text.join(named, ",")}]${answer.native}}")
         for a in answers { messages.push(a.clone()) }
+        for p in pictures { messages.push(p.clone()) }
+        let made: Vec<(str, str)> = [(c.function.name.clone(), c.function.arguments.clone()) for c in calls]
+        if rounds.heard(m.how.circles, made) is .Some(steer) { messages.push("{\"role\":\"user\",\"content\":${std.json.encode(steer)}}") }
+        // For a helper: what it was sent meanwhile.
+        while something_new(s.desk()) is .Some(text) { messages.push("{\"role\":\"user\",\"content\":${std.json.encode(text)}}") }
     }
     try { std.sys.Fs.write_atomic(kept, std.text.join(messages, "\n"))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $kept: ${kind.message()}" } }
-    Turn { said, talk: kept, cost: 0.0, trouble }
+    Turn { said, talk: kept, cost, trouble }
 }
 
-priv fn shorten(mut messages: Vec<str>) {
+/// The answer of a tool. A picture cannot be in one, so it follows as if the
+/// person had shown it.
+pub fn tool_message(id: str, text: str, sees: bool, mut pictures: Vec<str>) -> str {
+    let shown = text.clone()
+    if picture_in(text) is .Some(_) {
+        let words = text.clone()
+        let many: u64 = 0
+        while picture_in(words) is .Some(p) {
+            many += 1
+            if sees { pictures.push("{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:${p.0};base64,${p.1}\"}}]}") }
+            words = picture_words(words)
+        }
+        shown = if !sees { "[a picture, which this model cannot see]" } else if many == 1 { "[the picture follows]" } else { "[the $many pictures follow]" }
+        if !words.is_empty() { shown = "$shown\n$words" }
+    }
+    "{\"role\":\"tool\",\"tool_call_id\":${std.json.encode(id)},\"content\":${std.json.encode(shown)}}"
+}
+
+/// `room` is what the model takes before the talk is summed up, in tokens. A
+/// letter more than four for each, so that the summing up comes first.
+priv fn shorten(mut messages: Vec<str>, room: u64) -> bool {
+    let most = std.num.max(MOST_TALK, room * 5)
     let total: u64 = 0
-    for m in messages { total += m.len() }
+    let drawn: u64 = 0
+    for m in messages { total += talk_size(m); if is_picture(m) { drawn += m.len() } }
     let k: u64 = 0
-    while total > MOST_TALK && k + 10 < messages.len() {
+    let first = messages.len()
+    // The pictures of an archive are not text to be dropped.
+    for m in messages { if is_archive(m) { total -= talk_size(m); if is_picture(m) { drawn -= m.len() } } }
+    while (total > most || drawn > MOST_PICTURES) && k + 10 < messages.len() {
         let end = std.text.find(messages[k], "\",\"content\":") ?? messages[k].len()
-        if messages[k].starts_with("{\"role\":\"tool\"") && end < messages[k].len() {
+        if total > most && messages[k].starts_with("{\"role\":\"tool\"") && end < messages[k].len() {
             let short = "${messages[k][0..end]}\",\"content\":\"[dropped to save room; ask again if you need it]\"}"
             total = total - messages[k].len() + short.len()
+            if messages[k] != short { messages[k] = short; first = std.num.min(first, k) }
+        } else if is_picture(messages[k]) {
+            let short: str = "{\"role\":\"user\",\"content\":\"[a picture, dropped to save room]\"}"
+            total = total - talk_size(messages[k]) + short.len()
+            drawn -= messages[k].len()
             messages[k] = short
+            first = std.num.min(first, k)
         }
         k += 1
     }
+    unsign(mut messages, first)
+    first < messages.len()
 }
 
-/// Sends a request with curl, which has a tested TLS and tries again when the
-/// server is busy. The key goes in a file
-/// only we can read, not on the command line.
-priv fn Mind.post(m: Mind, body: str, seconds: u64) -> str needs { Machine } fails { Failed } {
+/// Asks with curl, which has a tested TLS and tries again when the server is
+/// busy, and waits for the whole answer. The key goes in a file only we can
+/// read, not on the command line.
+pub fn Mind.post(m: Mind, messages: [str], tools: str, seconds: u64) -> Answer needs { Machine } fails { Failed } {
+    let c = m.choice()?
+    let held = start_enter(c.place.name)?
+    defer start_leave(held)
+    if c.place.stream { return ext_post(m.desk, c.place.name, c.model, messages, tools, seconds)? }
+    let (sent, linked) = m.outgoing(c, messages)
+    let body: str = m.body_for(c, sent, tools, false)
+    if ext_hears(m.desk, "before_provider_request") {
+        let r = ext_emit(m.desk, "before_provider_request", "{\"payload\":$body}")?
+        if dig(r, ["payload"]) is .Object { .. } { body = dig(r, ["payload"]).encode() }
+    }
+    let keys = c.place.keys()?
+    let k = start_key(c.place, m.desk, keys.len())
+    let spent: u64 = 0
+    let _ = start_on_account(m.desk, c.place, keys.len(), k)
+    let tries: u64 = 0
+    while true {
+        let from = std.sys.Clock.wall().ns
+        let got = try m.post_once(c, body, keys[k], seconds)
+        let wait = m.asked_to_wait()
+        ext_responded(m.desk)?
+        if got is .Err(e) {
+            note_failure(c, std.sys.Clock.wall().ns - from)
+            if used_up(e.why) {
+                tell_used_up(keys[k], e.why)
+                ext_tell(m.desk, "credential_disabled", "{\"provider\":${std.json.encode(c.place.name)},\"disabledCause\":${std.json.encode(clip(e.why, 300))}}")?
+            }
+        }
+        // A provider that cannot fetch an address is given the picture itself.
+        if got is .Err(e) && linked && start_unfetched(e.why) { body = m.body_for(c, messages, tools, false); linked = false; continue }
+        if got is .Err(e) && spent + 1 < keys.len() && used_up(e.why) { spent += 1; k = (k + 1) % keys.len(); let _ = start_on_account(m.desk, c.place, keys.len(), k); continue }
+        let r = m.how.retry
+        if got is .Err(e) && r.on && tries < r.most && passing(e.why) {
+            let ms = wait ?? backoff(r.base_ms, tries + 1)
+            if !(r.most_ms > 0 && ms > r.most_ms) && ms < seconds * 1_000 {
+                tries += 1
+                ext_tell(m.desk, "auto_retry_start", "{\"attempt\":$tries,\"maxAttempts\":${r.most},\"delayMs\":$ms,\"errorMessage\":${std.json.encode(clip(e.why, 300))}}")?
+                std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+                continue
+            }
+        }
+        if tries > 0 { ext_tell(m.desk, "auto_retry_end", "{\"success\":${got is .Ok(_)},\"attempt\":$tries}")? }
+        let a = whole_answer(c.place.tongue, c.model, got?)?
+        inband_take(m.how.inband, c, tools, mut a)
+        ext_told_whole(m.desk, a.said)?
+        if ext_hears(m.desk, "message_end") { ext_tell(m.desk, "message_end", "{\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(a.said)}}]}}")? }
+        note_usage(c, a.usage, std.sys.Clock.wall().ns - from, 0)
+        return a
+    }
+    fail Failed { why: "no answer" }
+}
+
+/// Tells the extensions of an answer that came in one piece, but not of its end.
+pub fn ext_told_whole(desk: str, said: str) needs { Machine } fails { Failed } {
+    if !(ext_hears(desk, "message_start") || ext_hears(desk, "message_update")) { return }
+    let message = "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(said)}}]}"
+    ext_tell(desk, "message_start", "{\"message\":$message}")?
+    ext_tell(desk, "message_update", "{\"message\":$message,\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":${std.json.encode(said)}}}")?
+}
+
+/// What the last answer's head said about waiting.
+pub fn Mind.asked_to_wait(m: Mind) -> Option<u64> needs { std.sys.Fs } { asked_wait(std.sys.Fs.read_text(std.path.join(m.desk, "response.headers")) ?? "") }
+
+priv fn Mind.post_once(m: Mind, c: Choice, body: str, key: str, seconds: u64) -> str needs { Machine } fails { Failed } {
     let data = std.path.join(m.desk, "request.json")
     let config = std.path.join(m.desk, "curl")
     let answer = std.path.join(m.desk, "answer.json")
-    let key = std.sys.Env.var("AGENT_API_KEY") ?? ""
-    if key.contains("\n") || key.contains("\"") { fail Failed { why: "AGENT_API_KEY has characters no key has" } }
-    let sign = if key.is_empty() { "" } else { "header = \"Authorization: Bearer $key\"\n" }
+    if c.place.name == "apple" {
+        try { std.sys.Fs.write_atomic(data, body)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $data: ${kind.message()}" } }
+        return apple_post(data)?
+    }
     try {
         std.sys.Fs.write_atomic(data, body)?
-        std.sys.Fs.write_atomic(config, "header = \"Content-Type: application/json\"\n$sign")?
+        std.sys.Fs.write_atomic(config, "header = \"Content-Type: application/json\"\n${c.place.signs(key)}")?
     } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write in ${m.desk}: ${kind.message()}" } }
     let cmd = std.sys.command("/usr/bin/curl")
-    for a in ["-sS", "--fail-with-body", "--retry", "4", "--retry-max-time", "$seconds", "--max-time", "$seconds", "-o", answer.clone(), "-K", config.clone(), "--data-binary", "@$data", "${std.text.trim_matches(m.url, "/")}/chat/completions"] { std.sys.arg(mut cmd, a) }
+    for a in ["-sS", "--fail-with-body", "--max-time", "$seconds", "-o", answer.clone(), "-K", config.clone(), "--data-binary", "@$data", c.road(false)] { std.sys.arg(mut cmd, a) }
+    for x in ["-D", std.path.join(m.desk, "response.headers")] { std.sys.arg(mut cmd, x) }
     let went = try listen(cmd, seconds + 5)
     // It may hold the server's key.
     try { std.sys.Fs.remove(config)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot remove $config, which may hold a key: ${kind.message()}" } }

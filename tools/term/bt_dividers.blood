@@ -1,0 +1,274 @@
+/// Command blocks as they are drawn: a line over each prompt, and on the command
+/// its end and how long it ran, to click for a copy.
+namespace bterm
+
+priv struct BtTimed { row: vt.RowId, begun: u64, ended: u64 = 0u64 }
+
+/// When the commands of a pane began and ended, as far as they were seen to.
+priv struct BtTimes { all: Vec<BtTimed> = [] }
+
+priv struct BtDivider {
+    /// The row of the command, counted from the top of the view.
+    row: u64,
+    /// The row a line is drawn over, where the prompt begins below the top.
+    line: Option<u64>,
+    /// Empty while the command is typed or runs.
+    label: str,
+    failed: bool,
+    /// The command's row among all the pane holds.
+    at: u64,
+    /// The pointer is over it, so its badges show.
+    pointed: bool,
+    /// "Fold" or "Unfold" for output longer than the screen or folded, else empty.
+    fold: str,
+}
+
+/// Where rows are folded away: the view row under the gap, and how many.
+priv struct BtGap { row: u64, at: u64, hidden: u64 }
+
+priv const BT_TIMES_MAX: u64 = 512u64
+priv const BT_BLOCK_RIGHT_PT: f32 = 12.0
+priv const BT_BLOCK_GAP_PT: f32 = 4.0
+priv const BT_BLOCK_COPY_PT: f32 = 20.0
+
+priv fn bt_gap_label(hidden: u64) -> str { "⋯ $hidden lines" }
+
+/// Called after each piece of output. Only the last two commands can have just
+/// begun or ended. The ones that have just ended are given back.
+priv fn bt_time_commands(mut p: BtPaneEntry, now_ns: u64) -> Vec<vt.RowId> {
+    let done: Vec<vt.RowId> = []
+    if p.state.term.is_alt_screen() { return done }
+    let all: Vec<BtCommand> = bt_commands(p.state.term)
+    for i in (all.len() - std.num.min(all.len(), 2u64))..all.len() {
+        if all[i].from is .None { continue }
+        let found: Option<u64> = .None
+        for k in 0u64..p.times.all.len() { if p.times.all[k].row == all[i].id { found = .Some(k) } }
+        let over: bool = all[i].to is .Some(_)
+        if found is .Some(k) {
+            if over && p.times.all[k].ended == 0u64 { p.times.all[k].ended = now_ns; done.push(all[i].id) }
+        } else {
+            if p.times.all.len() >= BT_TIMES_MAX { let _ = p.times.all.try_remove(0u64) }
+            p.times.all.push(BtTimed { row: all[i].id, begun: now_ns, ended: if over { now_ns } else { 0u64 } })
+            if over { done.push(all[i].id) }
+        }
+    }
+    done
+}
+
+priv fn bt_two(n: u64) -> str { if n < 10u64 { "0$n" } else { "$n" } }
+
+/// `340 ms`, `4.2 s`, `2m 05s`, `1h 02m`.
+priv fn bt_duration(ns: u64) -> str {
+    let ms: u64 = ns / 1_000_000u64
+    if ms < 1_000u64 { return "$ms ms" }
+    if ms < 60_000u64 { return "${ms / 1_000u64}.${ms % 1_000u64 / 100u64} s" }
+    let s: u64 = ms / 1_000u64
+    if s < 3_600u64 { return "${s / 60u64}m ${bt_two(s % 60u64)}s" }
+    "${s / 3_600u64}h ${bt_two(s % 3_600u64 / 60u64)}m"
+}
+
+/// The blocks whose command row is in view, top first. A folded view's rows are
+/// not one after the other, so the widget says where each one is.
+priv fn bt_dividers(p: BtPaneEntry) -> Vec<BtDivider> {
+    let out: Vec<BtDivider> = Vec.new<BtDivider>()
+    if p.state.term.is_alt_screen() { return out }
+    let rows: u64 = p.state.term.size().rows
+    let top: u64 = p.state.abs_row_at(0u64)
+    let bottom: u64 = p.state.abs_row_at(rows - std.num.min(rows, 1u64))
+    let all: Vec<BtCommand> = bt_commands(p.state.term)
+    for c in all {
+        let shown: Option<u64> = p.state.view_row_of(c.input.abs_row)
+        // With its command scrolled away, a block keeps its badge at the top.
+        let over: bool = c.input.abs_row < top && c.from is .Some(_) && (match c.to { .Some(t) => t.abs_row > top, .None => true })
+        if !over && (shown is .None || c.input.abs_row > bottom) { continue }
+        let label: str = ""
+        let failed: bool = false
+        if c.to is .Some(_) {
+            failed = c.exit is .Some(code) && code != 0i32
+            label = if c.exit is .Some(code) && code != 0i32 { "✗ $code" } else { "✓" }
+            for t in p.times.all {
+                // Under 100 ms says nothing, and output replayed after a reattach has no times.
+                if t.row == c.id && t.ended >= t.begun + 100_000_000u64 { label = "$label · ${bt_duration(t.ended - t.begun)}" }
+            }
+        }
+        let fold: str = ""
+        if bt_folded(p, c) is .Some(_) {
+            fold = "Unfold"
+        } else if bt_output_rows(c) is .Some((first, last)) && last - first >= rows {
+            fold = "Fold"
+        }
+        let line: Option<u64> = if c.prompt > top { p.state.view_row_of(c.prompt) } else { .None }
+        out.push(BtDivider { row: if over { 0u64 } else { shown ?? 0u64 }, line, label, failed, at: c.input.abs_row, pointed: p.pointed == .Some(c.input.abs_row), fold })
+    }
+    out
+}
+
+priv fn bt_gaps(p: BtPaneEntry) -> Vec<BtGap> {
+    let out: Vec<BtGap> = []
+    if p.state.term.is_alt_screen() { return out }
+    for (from, to) in p.state.folded() {
+        if p.state.view_row_of(to + 1u64) is .Some(row) { out.push(BtGap { row, at: from, hidden: to - from + 1u64 }) }
+    }
+    out
+}
+
+/// The block the view row `row` is part of, as its command's row.
+priv fn bt_block_row(p: BtPaneEntry, row: u64) -> Option<u64> {
+    if row >= p.state.term.size().rows { return .None }
+    let at: u64 = p.state.abs_row_at(row)
+    let found: Option<u64> = .None
+    for c in bt_commands(p.state.term) { if c.prompt <= at { found = .Some(c.input.abs_row) } }
+    found
+}
+
+/// The block under the pointer is the one whose badges show.
+priv fn bt_block_point(mut app: BtApp, wi: u64, x: f32, y: f32) {
+    if !app.wins[wi].model.cfg.command_blocks { return }
+    let bounds: LyRect = bt_ws_bounds(app.wins[wi].model)
+    let res: LyLayoutResult = ly_compute_rects(app.wins[wi].model.ws, bounds, bt_gap(app.wins[wi].model.cfg))
+    let hit: Option<LyPaneRect> = bt_hit_pane(res.panes.view_of(), x, y)
+    for pi in 0u64..app.wins[wi].model.panes.len() {
+        let pointed: Option<u64> = .None
+        if hit is .Some(at) && at.pane == app.wins[wi].model.panes[pi].id {
+            let body: LyRect = bt_body(app.wins[wi].model, at)
+            let ch: f32 = app.wins[wi].model.panes[pi].state.metrics.cell_h
+            let top: f32 = body.y + app.wins[wi].model.panes[pi].state.metrics.pad_y
+            if y >= top && ch > 0.0 { pointed = bt_block_row(app.wins[wi].model.panes[pi], ((y - top) / ch).to_u64()) }
+        }
+        if app.wins[wi].model.panes[pi].pointed != pointed {
+            app.wins[wi].model.panes[pi].pointed = pointed
+            app.wins[wi].model.dirty = true
+        }
+    }
+}
+
+/// The pane's terminal, with its blocks and folds drawn over it.
+priv fn bt_view_term(m: BtWinModel, pal: ChPalette, pi: u64, w: f32, mut v: ui.View<BtMsg>) {
+    let blocks: Vec<BtDivider> = if m.cfg.command_blocks { bt_dividers(m.panes[pi]) } else { Vec.new<BtDivider>() }
+    let gaps: Vec<BtGap> = bt_gaps(m.panes[pi])
+    let lensed: Vec<BtTableAt> = if m.cfg.command_lenses { bt_tables_shown(m.panes[pi]) } else { Vec.new<BtTableAt>() }
+    if blocks.is_empty() && gaps.is_empty() && lensed.is_empty() {
+        ui.terminal.view_pane(m.panes[pi].state, mut v)
+        return
+    }
+    let ch: f32 = m.panes[pi].state.metrics.cell_h
+    let pad_x: f32 = m.panes[pi].state.metrics.pad_x
+    let pad_y: f32 = m.panes[pi].state.metrics.pad_y
+    v.stack("bt_blocks", ui.Box.fill()) { mut v =>
+        ui.terminal.view_pane(m.panes[pi].state, mut v)
+        v.col("bt_rules", ui.Box.fill()) { mut v =>
+            v.decorative()
+            let lines: Vec<(u64, f32)> = []
+            for b in blocks { if b.line is .Some(row) { lines.push((row, 0.14)) } }
+            for g in gaps { lines.push((g.row, 0.35)) }
+            for (row, strength) in lines {
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(pad_x, pad_y + row.to_f32() * ch, std.f32.max(w - pad_x * 2.0, 1.0), 1.0),
+                    fill: ch_fg(pal, strength),
+                    radius: 0.0,
+                    pin_x: ui.Pin.Start,
+                    pin_y: ui.Pin.Start,
+                })
+            }
+        }
+        bt_view_tables(m.panes[pi], pal, lensed.view_of(), w, mut v)
+        for i in 0u64..gaps.len() {
+            let label: str = bt_gap_label(gaps[i].hidden)
+            let at_st: ui.StyleId = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: pad_y + gaps[i].row.to_f32() * ch, right: BT_BLOCK_RIGHT_PT, bottom: 0.0 } })
+            let label_st: ui.StyleId = v.style(bt_badge_style(pal, ch_fg(pal, 0.5)))
+            v.col_ix(blocks.len() + i, ui.Box { style: at_st, w: .Fill, h: .Hug, align: ui.Align.End }) { mut v =>
+                v.text_box("gap", label.clone(), .Fixed { pt: bt_bar_text_w(label) }, .Fixed { pt: ch }, label_st)
+                v.decorative()
+            }
+        }
+        for i in 0u64..blocks.len() {
+            if blocks[i].label.is_empty() || !blocks[i].pointed { continue }
+            let at_st: ui.StyleId = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: pad_y + blocks[i].row.to_f32() * ch, right: BT_BLOCK_RIGHT_PT, bottom: 0.0 } })
+            let color: ui.Color = if blocks[i].failed { ui.Color.srgb(217u8, 80u8, 70u8, 1.0) } else { ch_fg(pal, 0.5) }
+            let label_st: ui.StyleId = v.style(bt_badge_style(pal, color))
+            v.col_ix(i, ui.Box { style: at_st, w: .Fill, h: .Hug, align: ui.Align.End }) { mut v =>
+                v.row("block", ui.Box { w: .Hug, h: .Fixed { pt: ch }, gap: BT_BLOCK_GAP_PT }) { mut v =>
+                    if !blocks[i].fold.is_empty() { v.text_box("fold", blocks[i].fold.clone(), .Fixed { pt: bt_bar_text_w(blocks[i].fold) }, .Fill, label_st) }
+                    v.text_box("command", "⧉", .Fixed { pt: BT_BLOCK_COPY_PT }, .Fill, label_st)
+                    v.text_box("status", blocks[i].label.clone(), .Fixed { pt: bt_bar_text_w(blocks[i].label) }, .Fill, label_st)
+                }
+                v.decorative()
+            }
+        }
+    }
+}
+
+priv fn bt_badge_style(pal: ChPalette, color: ui.Color) -> ui.Style {
+    ui.Style { bg: .Some(ch_bg(pal, 0.92)), radius: 4.0, pad: ui.Insets.xy(4.0, 0.0), color: .Some(color), font: ui.Font.sized(11.0, ui.FACE_REGULAR) }
+}
+
+/// A press on a block's badge copies: `⧉` its command, the end and time its
+/// output. `Fold` folds it, and a press on a fold's count opens it.
+priv fn bt_block_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f32, now_ns: u64) -> bool needs { ui.WindowHost } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return false }
+    let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), at.pane) else { return false }
+    let body: LyRect = bt_body(app.wins[wi].model, at)
+    let ch: f32 = app.wins[wi].model.panes[pi].state.metrics.cell_h
+    let top: f32 = body.y + app.wins[wi].model.panes[pi].state.metrics.pad_y
+    if y < top || !(ch > 0.0) { return false }
+    let lensed: Vec<BtTableAt> = if app.wins[wi].model.cfg.command_lenses { bt_tables_shown(app.wins[wi].model.panes[pi]) } else { Vec.new<BtTableAt>() }
+    for b in bt_table_badges(lensed.view_of()) {
+        let from: f32 = top + b.row.to_f32() * ch
+        let right: f32 = body.x + body.w - BT_BLOCK_RIGHT_PT
+        if y < from || y >= from + ch || x >= right || x < right - BT_TABLE_BADGE_PT { continue }
+        let raw: bool = app.wins[wi].model.panes[pi].tables[b.lens].raw
+        app.wins[wi].model.panes[pi].tables[b.lens].raw = !raw
+        app.wins[wi].model.dirty = true
+        return true
+    }
+    for g in bt_gaps(app.wins[wi].model.panes[pi]) {
+        let from: f32 = top + g.row.to_f32() * ch
+        let right: f32 = body.x + body.w - BT_BLOCK_RIGHT_PT
+        if y < from || y >= from + ch || x >= right || x < right - bt_bar_text_w(bt_gap_label(g.hidden)) { continue }
+        app.wins[wi].model.panes[pi].state.unfold_row(g.at)
+        app.wins[wi].model.dirty = true
+        return true
+    }
+    if !app.wins[wi].model.cfg.command_blocks { return false }
+    let blocks: Vec<BtDivider> = bt_dividers(app.wins[wi].model.panes[pi])
+    for b in blocks {
+        if !b.pointed { continue }
+        let from: f32 = top + b.row.to_f32() * ch
+        if b.label.is_empty() || y < from || y >= from + ch { continue }
+        let status: f32 = body.x + body.w - BT_BLOCK_RIGHT_PT - bt_bar_text_w(b.label)
+        let command: f32 = status - BT_BLOCK_GAP_PT - BT_BLOCK_COPY_PT
+        let fold: f32 = if b.fold.is_empty() { command } else { command - BT_BLOCK_GAP_PT - bt_bar_text_w(b.fold) }
+        if x < fold || x >= body.x + body.w - BT_BLOCK_RIGHT_PT { return false }
+        let all: Vec<BtCommand> = bt_commands(app.wins[wi].model.panes[pi].state.term)
+        for c in all {
+            if c.input.abs_row != b.at { continue }
+            if x < command {
+                let _ = bt_fold_toggle(mut app.wins[wi].model.panes[pi], c)
+                app.wins[wi].model.dirty = true
+                return true
+            }
+            let text: str = if x >= status { bt_output_text(mut app.wins[wi].model.panes[pi].state.term, c) } else { bt_command_text(mut app.wins[wi].model.panes[pi].state.term, c) }
+            let _ = app.wins[wi].sh.clipboard_write(text)
+            bt_set_toast(mut app, win_id, if x >= status { "Output copied" } else { "Command copied" }, now_ns)
+            return true
+        }
+    }
+    false
+}
+
+/// `bterm ctl blocks`: a line for each block in view, the badges of the one
+/// pointed at, and a line for each fold.
+priv fn bt_blocks_told(mut p: BtPaneEntry) -> str {
+    let shown: Vec<BtDivider> = bt_dividers(p)
+    let out: str = ""
+    for b in shown {
+        let all: Vec<BtCommand> = bt_commands(p.state.term)
+        for c in all {
+            if c.input.abs_row != b.at { continue }
+            let badges: str = if b.pointed && !b.label.is_empty() { "\t${if b.fold.is_empty() { "copy" } else { b.fold.clone() }}" } else { "" }
+            out.push("${b.row}\t${b.label}\t${bt_command_text(mut p.state.term, c)}$badges\n")
+        }
+    }
+    for g in bt_gaps(p) { out.push("${g.row}\tfold\t${g.hidden} lines\n") }
+    out
+}

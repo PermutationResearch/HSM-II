@@ -1,0 +1,169 @@
+namespace agent
+
+/// Runs beside the chat for as long as it has a browser open: starts it, is its
+/// only way out, and ends it when the chat ends.
+pub fn keep_browser(chrome: str, folder: str, reach: Reachable, owner: i32, args: [str]) -> u8 needs { Machine, std.sys.Dns } fails { Failed } {
+    std.sys.Process.ignore_sigpipe()
+    if chrome.starts_with("app:") { return keep_app(chrome[4..chrome.len()].clone(), folder, owner, args)? }
+    if chrome.starts_with("attach:") { return keep_watch(chrome[7..chrome.len()].clone(), folder, owner)? }
+    if chrome.starts_with("webkit:") { return keep_webkit(chrome[7..chrome.len()].clone(), folder, reach, owner)? }
+    let (gate, port) = gate_open(reach)?
+    let idle = (std.num.parse_u64(file_text(std.path.join(folder, "idle")) ?? "") ?? 0).to_i64() * 1_000_000_000
+    let swept: i64 = 0
+    let watching: Vec<Watcher> = []
+    let profile = std.path.join(folder, "profile")
+    let cmd = std.sys.command(chrome)
+    for a in ["--remote-debugging-port=0", "--user-data-dir=$profile", "--no-first-run", "--no-default-browser-check", "--proxy-server=127.0.0.1:$port", "--proxy-bypass-list=<-loopback>", "--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-background-networking", "--disable-component-update", "--disable-sync", "--password-store=basic", "--use-mock-keychain", "--window-size=1280,800"] { std.sys.arg(mut cmd, a) }
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.arg(mut cmd, "about:blank")
+    let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true })? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot start $chrome: ${kind.message()}" } }
+    let log = std.bytes.Bytes.new()
+    let next: i64 = 0
+    let told = false
+    while true {
+        gate.turn()
+        for w in mut watching { let _ = try w.turn(mut gate) }
+        let now = std.sys.Clock.wall().ns
+        if now < next { continue }
+        next = now + 100_000_000
+        // A tab left unused is closed; one that is to persist is not.
+        if idle > 0 && now - swept >= 500_000_000 && !watching.is_empty() {
+            swept = now
+            for w in mut watching { close_idle(mut w, folder, now - idle) }
+        }
+        // Chrome says here where its DevTools listen.
+        if !told && file_text(std.path.join(profile, "DevToolsActivePort")) is .Some(at) && at.contains("\n") {
+            let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "ports"), "$port\n$at")
+            told = true
+            let lines = std.text.lines(at)
+            let began = try watcher("ws://127.0.0.1:${lines[0]}${lines[1]}", folder)
+            if began is .Ok(w) { watching.push(w) }
+        }
+        let _ = try child.read_stdout_within(mut log, 1_000_000)
+        if log.len() > 0 {
+            if log.len() > 8_000 { log.consume(log.len() - 8_000) }
+            let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "browser.log"), std.text.from_utf8_lossy(log.view_of()))
+        }
+        let done = try child.try_wait()
+        if done is .Ok(.Some(_)) { break }
+        if (std.sys.Fs.exists(std.path.join(folder, "stop")) ?? true) { break }
+        // A tab opened to stay keeps the browser after its chat.
+        if owner > 0 && !Posix.alive(owner) && !stays(folder) { break }
+    }
+    let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "browser.log"), std.text.from_utf8_lossy(log.view_of()))
+    child.abort()
+    for name in ["ports", "profile/DevToolsActivePort", "stop", "cmd.json", "dialog.json", "webmcp.json"] { let _ = try std.sys.Fs.remove(std.path.join(folder, name)) }
+    0
+}
+
+/// Runs a listed app with a debugging port until the chat ends or says stop.
+priv fn keep_app(program: str, folder: str, owner: i32, args: [str]) -> u8 needs { Machine } fails { Failed } {
+    let cmd = std.sys.command(program)
+    std.sys.arg(mut cmd, "--remote-debugging-port=0")
+    for a in args { std.sys.arg(mut cmd, a) }
+    let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true })? } catch { std.sys.IoError { kind, .. } => { let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "browser.log"), kind.message()); fail Failed { why: "cannot start $program" } } }
+    let log = std.bytes.Bytes.new()
+    let told = false
+    while !(std.sys.Fs.exists(std.path.join(folder, "stop")) ?? true) && (owner <= 0 || Posix.alive(owner)) {
+        let _ = try child.read_stdout_within(mut log, 100_000_000)
+        let said = std.text.from_utf8_lossy(log.view_of())
+        // Chromium and Electron say where they listen.
+        if !told && place(said, "DevTools listening on ", 0) is .Some(at) && place(said, "\n", at) is .Some(end) {
+            let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "ports"), "${Posix.pid()}\n${std.text.trim(said[at + 22..end].clone())}")
+            told = true
+        }
+        if log.len() > 8_000 { log.consume(log.len() - 8_000) }
+        let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "browser.log"), std.text.from_utf8_lossy(log.view_of()))
+        let done = try child.try_wait()
+        if done is .Ok(.Some(_)) { break }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    child.abort()
+    for name in ["ports", "stop"] { let _ = try std.sys.Fs.remove(std.path.join(folder, name)) }
+    0
+}
+
+priv fn close_idle(mut w: Watcher, folder: str, before: i64) needs { Machine } {
+    let used = std.path.join(folder, "used")
+    let listed = try std.sys.Fs.list(used)
+    let .Ok(marks) = listed else { return }
+    let kept = prefs_of(folder)
+    for m in marks {
+        let file = std.path.join(used, m.name)
+        let seen = try std.sys.Fs.stat(file)
+        let .Ok(at) = seen else { continue }
+        if at.modified.ns >= before || kept.of_tab(m.name).persist { continue }
+        let _ = try w.close_tab(m.name)
+        let _ = try std.sys.Fs.remove(file)
+    }
+}
+
+/// A port nobody holds, for a program that must be told one.
+priv fn free_port() -> u16 needs { std.sys.Net } fails { Failed } {
+    let door = try { std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot listen: ${kind.message()}" } }
+    let port = std.sys.Net.local_port(door) ?? 0u16
+    shut(loose(move door))
+    port
+}
+
+/// Runs a WebKit's driver beside the chat; the engine it starts goes out only
+/// through our door.
+priv fn keep_webkit(program: str, folder: str, reach: Reachable, owner: i32) -> u8 needs { Machine, std.sys.Dns } fails { Failed } {
+    let (gate, port) = gate_open(reach)?
+    let free = free_port()?
+    let safari = program.ends_with("safaridriver")
+    // The GTK build draws on an X display, and a server has none.
+    let shade = std.os.linux() && !program.ends_with("WPEWebDriver") && (std.sys.Env.var("DISPLAY") ?? "").is_empty() && std.sys.which("xvfb-run", .AllowScripts) is .Some(_)
+    let words: Vec<str> = if shade { ["xvfb-run", "-a", program.clone()] } else { [program.clone()] }
+    let cmd = std.sys.command(words[0])
+    for w in words[1..words.len()] { std.sys.arg(mut cmd, w) }
+    if safari { std.sys.arg(mut cmd, "-p"); std.sys.arg(mut cmd, "$free") } else { std.sys.arg(mut cmd, "--port=$free") }
+    let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true })? } catch { std.sys.IoError { kind, .. } => { let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "browser.log"), kind.message()); fail Failed { why: "cannot start $program" } } }
+    let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "ports"), "$port\n$free")
+    let log = std.bytes.Bytes.new()
+    let next: i64 = 0
+    while true {
+        gate.turn()
+        let now = std.sys.Clock.wall().ns
+        if now < next { continue }
+        next = now + 100_000_000
+        let _ = try child.read_stdout_within(mut log, 1_000_000)
+        if log.len() > 0 {
+            if log.len() > 8_000 { log.consume(log.len() - 8_000) }
+            let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "browser.log"), std.text.from_utf8_lossy(log.view_of()))
+        }
+        let done = try child.try_wait()
+        if done is .Ok(.Some(_)) || (std.sys.Fs.exists(std.path.join(folder, "stop")) ?? true) || owner > 0 && !Posix.alive(owner) { break }
+    }
+    child.abort()
+    for name in ["ports", "stop", "session.json"] { let _ = try std.sys.Fs.remove(std.path.join(folder, name)) }
+    0
+}
+
+priv fn stays(folder: str) -> bool needs { std.sys.Fs } {
+    for t in prefs_of(folder).tabs { if t.persist { return true } }
+    false
+}
+
+/// The same beside the person's own browser: nothing is started, gated or
+/// closed; it only holds what lasts as long as a connection.
+priv fn keep_watch(url: str, folder: str, owner: i32) -> u8 needs { Machine, std.sys.Dns } fails { Failed } {
+    let w = watcher(url, folder, true)?
+    // Orders name hosts to allow through a gate; here nothing goes through it.
+    let (unused, _) = gate_open(Reachable { near: false, far: false })?
+    try { std.sys.Fs.write_atomic(std.path.join(folder, "ports"), "${Posix.pid()}\n$url")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+    while !(std.sys.Fs.exists(std.path.join(folder, "stop")) ?? true) && (owner <= 0 || Posix.alive(owner)) {
+        let went = try w.turn(mut unused)
+        if went is .Err(_) { break }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    // Tabs we made in their Chrome through the relay end with the chat.
+    if owner > 0 && !Posix.alive(owner) {
+        for target in std.text.lines(file_text(std.path.join(folder, "made")) ?? "") {
+            let _ = try w.close_tab(target)
+        }
+        let _ = try std.sys.Fs.remove(std.path.join(folder, "made"))
+    }
+    for name in ["ports", "stop", "cmd.json", "dialog.json", "webmcp.json"] { let _ = try std.sys.Fs.remove(std.path.join(folder, name)) }
+    0
+}

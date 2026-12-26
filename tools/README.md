@@ -2,16 +2,18 @@
 
 Our local coding stack, written in [Blood](https://github.com/anomalyco/blood) 0.0.19.
 
-| Program                            | What it does                                                      | Instead of                   |
-| ---------------------------------- | ----------------------------------------------------------------- | ---------------------------- |
-| [code-index](code-index/README.md) | finds code by meaning, words or exact text                        | the Rust `code-index`        |
-| [flywheel](flywheel/README.md)     | issues, ranking, evidence gates                                   | `br`, `bv`                   |
-| [checkout](checkout/README.md)     | private copies of a folder, diff, merge back                      | `ovnfs`                      |
-| [agent](agent/README.md)           | a coding agent confined to a checkout (installed as `code-agent`) | `omp`, `oc persist`          |
-| [desk](desk/README.md)             | the Company OS cockpit                                            | the Tern plugin's panels     |
-| [term](term/README.md)             | a terminal with that cockpit in it                                | Tern, in part                |
-| [microvm](microvm/README.md)       | one command in a throwaway Linux machine                          | `vmon vmm`                   |
-| [e2b](e2b/README.md)               | commands in Linux sandboxes at E2B                                | `scripts/e2b/sandbox.py run` |
+| Program                            | What it does                                                          | Instead of                   |
+| ---------------------------------- | --------------------------------------------------------------------- | ---------------------------- |
+| [code-index](code-index/README.md) | finds code by meaning, words or exact text                            | the Rust `code-index`        |
+| [flywheel](flywheel/README.md)     | issues, ranking, evidence gates                                       | `br`, `bv`                   |
+| [checkout](checkout/README.md)     | private copies of a folder, diff, merge back                          | `ovnfs`                      |
+| [agent](agent/README.md)           | a coding agent confined to a checkout (installed as `code-agent`)     | `omp`, `oc persist`          |
+| [desk](desk/README.md)             | the Company OS cockpit                                                | the Tern plugin's panels     |
+| [term](term/README.md)             | a terminal with that cockpit in it                                    | Tern, in part                |
+| [keep](keep/README.md)             | keeps the terminal's programs running with no window (part of `term`) | Tern's kept sessions         |
+| [microvm](microvm/README.md)       | one command in a throwaway Linux machine                              | `vmon vmm`                   |
+| [issues](issues/README.md)         | watches GitHub repositories: sorts, mends, reviews; a person posts    | `roboomp`                    |
+| [e2b](e2b/README.md)               | commands in Linux sandboxes at E2B                                    | `scripts/e2b/sandbox.py run` |
 
     bash tools/install.sh               # build and install into ~/.local/bin
     bash tools/install.sh --old-names   # also answer to `br` and `bv`
@@ -26,3 +28,24 @@ A task from start to end:
     flywheel close ID --reason "..."
 
 The other folders here are unrelated.
+
+## Linux verification
+
+Use a disposable Linux checkout and an unprivileged user with Blood 0.0.19,
+Node 24, GNU timeout, Git 2.50+ and lsof installed. Run from the repo root.
+
+    BLOOD_TEST_LOGS="$PWD/linux-logs" bash tools/test-linux.sh core
+    BLOOD_TEST_LOGS="$PWD/linux-browser" bash tools/test-linux.sh browser
+    bash tools/test-linux.sh desk code-index flywheel e2b
+
+`core` builds code-index, checkout and agent first, then runs checkout, agent CLI and
+issues with the built binaries. `browser`, `desktop` and `extended` run the
+remaining agent files individually. See [agent prerequisites](agent/README.md#tests).
+For browser tests install Chromium, Xvfb and tmux. Code index needs clang,
+SQLite's headers and CLI with FTS5 contentless deletion, and the repository
+Cargo.lock. The build fetches locked Blood packages and uncached grammar sources.
+
+Each command gets a separate log and exit code. Set `BLOOD_TEST_SECONDS` to
+change its 600-second limit. Collect logs before discarding the machine.
+Run [microVM](microvm/README.md#tests) and [terminal](term/linux-test.sh)
+separately on fresh disposable hosts. Both modify system files.

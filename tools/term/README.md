@@ -18,6 +18,14 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
   chosen with one click and opened with a second. A command it starts gets a tab
   of its own, which stays open afterwards. Esc gives the keyboard back to the
   terminal.
+- A browser takes the panel's place with ⌘⇧B or the globe at the top right, for
+  the page you are building or its docs. A bare port such as `3000` opens that
+  port of this Mac. ⌘L goes to the address, ⌘[ and ⌘] back and forward, ⌘R loads
+  again, ⌘W closes it, and Esc gives the keyboard back to the terminal. It opens
+  web pages only, downloads nothing, gives no page the camera or microphone, and
+  sends nothing you type to a search engine ([`web`](web/web.m)).
+- ⌘⇧F opens the files of the terminal's folder in a pane beside it, and ⌘⇧G its
+  Git changes, to read, stage and commit: [`look`](../look/README.md).
 - The look: panes are rounded with space around them, the one with the keyboard
   has a blue edge, and tabs are as wide as their names.
 - A tab shows how its programs are doing, when they say so in the
@@ -26,28 +34,384 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
   done, red stopped. Out of sight, the last three also come as a Mac
   notification. The reader is `status.blood` in [`tools/keep`](../keep/README.md).
 - Programs outlive the window: [`keep`](../keep/README.md) runs them. Closing a
-  pane or tab ends its program; closing the window or quitting does not, and the
-  next start shows each one in a tab. ⌘⇧T brings back those of a window closed
-  while others stayed open. Splits come back as tabs, and the quick terminal
-  still ends its program.
-- The command list (⌘⇧P, or the magnifying glass) starts with the other tabs,
-  those that need you first, with what their program said. ⌘⇧A goes straight to
+  pane or tab ends its program; closing the window or quitting does not. The
+  quick terminal still ends its program.
+- The next start shows the same windows, tabs and splits, with their names and
+  sizes, and each pane shows the program it showed. A program that ended, say
+  because the Mac restarted, gives a new shell in the same folder.
+- ⌥⇧⌘T reopens the tab or window closed last. The programs of a closed tab have
+  ended, so it comes back with new shells in the same folders.
+- Sessions are sets of tabs under a name. ⇧⌘N starts one; the command list
+  switches, renames and locks them. The session you leave is written down and its
+  programs run on. A locked session cannot be closed.
+- Tabs are reordered by dragging them along the bar. A pane is moved by dragging
+  it with ⌘⌥: onto the middle of another the two change places, near an edge it
+  goes to that side, and onto the bar it gets a tab of its own. ⌥⇧⌘ with an arrow
+  swaps it with its neighbour.
+- Files dragged from the Finder onto a pane put their paths at its prompt.
+- ⌘⇞ ⌘⇟ ⌘↖ ⌘↘ scroll by a page and to either end. ⌘← ⌘→ ⌘⌫ go to the
+  start and end of a line and delete back to its start.
+- Where the shell marks its commands, the command list copies the last command or
+  its output, or those at the top of the view once you have scrolled back. It also
+  pastes the selection, opens all the pane holds in your editor, and sizes a pane
+  to a third, a half or two thirds. `bterm ctl` reads the same with `text`,
+  `view`, `command` and `output`, and `whoami` names the pane a shell is in.
+- The command list also goes to any pane of another window or session: type part
+  of its folder, title, tab or session, or `running`. `bterm ctl find` does the
+  same.
+- A shortcut may be several presses in a row, written `ctrl+b>c`. The palette's
+  "Record a Shortcut" takes an action's name, then the presses, then Enter.
+  `bterm ctl bind KEYS ACTION` and `unbind KEYS` do the same.
+  A modifier tapped alone counts, written `tap:cmd`, so `tap:cmd>tap:cmd` is
+  Cmd twice.
+- `tabs = "side"` puts the tabs down the left, with every session's tabs, and
+  under a tab's name what an agent in it says it is doing
+  (`agent_activity = false` hides that). The palette has "Toggle Tab
+  Orientation" and "Show or Hide Sidebar". The wheel over the list steps through
+  tabs; `side_numbers = true` numbers them through every session, and
+  `side_auto_hide = true` leaves a strip that opens while the pointer is on it.
+- `cursor_style = "block"`, `"bar"` or `"underline"` sets the cursor's shape for
+  new panes; a program may still change it.
+- The shortcuts are Tern's unless you say otherwise: ⌘K the command list, ⇧⌘K
+  clear, ⌥⌘W close the tab, ⌃⌘B type in all panes, ⌃⌘= even out, and the rest as
+  Tern's settings guide lists them (`BT_TERN_KEYS` in `bt_keys.blood`).
+  `key_preset = "ghostty"` keeps the earlier keys, which also stay for a settings
+  file with `[keys]` of its own and no preset named. `"tmux"`, `"kitty"` and
+  `"cmux"` lay that terminal's usual keys over those. Your own `[keys]` win. If you used
+  the terminal before these keys came and have none of your own, a note says
+  once which keys changed; click it to close it.
+- A theme of your own is a Ghostty or Alacritty colour file, or a CSS file that
+  sets `--tv-bg`, `--tv-fg`, `--tv-cur` and `--ansi0` to `--ansi15` (with
+  `@import "name";` of a built-in theme to start from; other CSS has no effect), in the `themes`
+  folder beside the settings. `bterm ctl theme import SOURCE` takes a file, a
+  web address, a GitHub file page or a terminalcolors.com theme page.
+  `theme list` and `theme set NAME` choose.
+- `bterm ctl set KEY VALUE` changes a setting and it applies at once.
+- `bterm ctl send-pane PANE session NAME` or `window N` takes a pane to another
+  session or window while its program runs on; `bterm ctl inspect` lists every
+  pane, those of sessions not shown too.
+- `new_tabs_in_home = true` in the settings file starts new tabs and splits in
+  your home folder.
+- Scripts and agents tell the running app what to do with `bterm ctl`: list,
+  open, split, focus, name, move and close tabs and panes, open `FILE:LINE` in
+  your editor, and answer the pane that needs you. `bterm ctl --help` lists it
+  all. The program is in the app at `Contents/MacOS/bterm`.
+- The command list (⌘K or ⇧⌘P, or the magnifying glass) starts with the other tabs,
+  those that need you first, with what their program said. ⇧⌘U goes straight to
   the next one that waits, stopped or is done.
 - "Rename Tab" and "Type in All Panes" are in that list. With the second, every
-  pane of the tab has the blue edge and gets what you type.
+  terminal in view in the tab has the blue edge and gets what you type: not the
+  panes a zoom hides, not viewers or agent chats. Another tab in front ends it.
 - Helpers such as VoiceOver can press the buttons, which `bterm` ignored.
 - Started from the Finder, it opens in the home folder.
 - The panel reads Company OS every five minutes only while its window has the
   keyboard. A window opened in the background does not pretend to have it.
+- "New Block" (`bterm ctl new-block`) splits the largest pane along its longer
+  side. "Restart Shell" puts a new shell in the same place and folder. "Keep
+  Pane When Its Program Ends" leaves the pane up after `exit`.
+- "Park Pane" sets a pane aside while its program runs on, also over a restart
+  of the app; "Unpark Last Parked Pane" brings one back. `bterm ctl parked`
+  lists them, those that need you first, `unpark NAME` picks one and
+  `close-parked NAME` ends one.
+- "Go to Directory…" and `bterm ctl cd FOLDER` take a shell to a folder.
+- `bterm ctl process` lists the processes of a pane, `clients` what `keep` runs,
+  `events` says each change among the panes as a line, `restart-app` starts the
+  app again, and `quit --end-programs` ends every program on the way out.
+- "New Agent Chat", "Agent Jobs", "Agent Chats So Far", "Agent Usage Limits"
+  and "Ask the Agent…" open `code-agent` (or `CODE_AGENT_BIN`) in a new pane.
+  "Send Selection to Agent" (or the last command and its output) puts the text
+  in the agent's prompt, unsent; `bterm ctl to-agent TEXT` does the same.
+- An agent in another tab that starts waiting comes to the middle of the window,
+  over the dimmed tab, with the keys; once it no longer waits it is back in its
+  tab. Esc or a click beside it puts it off. It does not come while you type.
+  `bring_waiting = false` turns this off. Unlike Tern, those that wait at once
+  come one after the other rather than as a stack.
+- A command that fails in a pane out of sight stays as a card at the top right,
+  with how long ago, until that pane runs another command. A click goes to the
+  pane, × closes the card. `bterm ctl cards` lists them.
+- "Notification Center" and `bterm ctl notices` keep what programs asked of you,
+  grouped by tab, while the app runs.
+- Files dropped above the panes open in `look`; on a pane their paths are typed.
+- "Open File by Name…" and "Task Manager" are `look`; `bterm ctl look …` opens
+  any of its pages.
+- Settings: `shell = "/bin/bash"` for new panes (empty: `$SHELL`),
+  `scroll_speed = 1` to `10`.
+- A click opens a link; `link_click = "cmd"` asks for Cmd (Ctrl elsewhere),
+  which always opens one. Programs that read the mouse get the plain click. A
+  file path opens in `look` at its line; `file_links = "reveal"` shows it in the
+  Finder instead.
+- "Move Pane to Session…" and "Move Pane to Window…" ask for the name or number;
+  "Insert Path…" picks a file and types it, quoted, at the prompt.
+- "Waiting Cards", "Mission Control", "Parked Panes" and "Agent Job Cards" are
+  `look cards`.
+- At a zsh, bash or fish prompt, `? how do I …` asks the agent. A command its
+  answer ends with waits on the line: Enter runs it, or change it first. bash
+  older than 4 (the one macOS ships) only prints it.
+- A click on a file in a pane shows it over the tab's panes until Esc.
+  `glimpse = false` opens it beside them instead.
+- `file_links = "editor"` opens a clicked path in `$EDITOR` at its line and
+  column.
+- "Picture in Picture" floats the pane in a small window above the others
+  ("Dock Floating Pane" brings it back; corners and hide have their own entries).
+  `bterm ctl pip [PANE]`, `dock`, `pip-corner`, `pip-hide`.
+- "Hibernate Pane" and "Wake Pane" stop and continue the pane's programs.
+- With shell integration the cursor is a bar at a zsh or bash prompt.
+- `widgets = "dir branch clock load usage"` puts those lines under the side list.
+- `keep_lines` (3000) is how many lines of each pane's scrollback `keep` writes
+  to disk, to show again after a crash or a restart of the computer; 0 writes
+  nothing and removes what is there. See "What is kept on disk" in
+  [`../keep/README.md`](../keep/README.md).
+- `tmux -CC` (also `tmux -CC attach`) shows each tmux window as a tab and its
+  panes as panes, with what was on them. Typing goes to tmux, panes closed here
+  are killed there, and Escape in the pane tmux runs in detaches. Dragging a
+  divider does not resize tmux's panes.
+- A pane that runs tmux has a line of the session's windows under it; a click
+  shows one. `tmux_status = false` leaves it out. It needs `keep`.
+- `native_prompt = true` draws the prompt in zsh, bash and fish from the parts
+  in `prompt_segments` (`dir,git,status,duration,host,time`; bash has no
+  duration) in the `prompt_style` `lean` or `blocks`. A change shows at the next
+  prompt of shells that already run.
+- `command_blocks = true` draws a line over each command of a shell that marks
+  them. Point at a command's block for how it ended and how long it ran;
+  scrolled into its output, that stays at the top. Click it to copy the output,
+  or `⧉` beside it for the command. `bterm ctl blocks` tells the same.
+- Long output folds to its first and last five rows: `Fold` on the badge of a
+  command that printed more than a screen, "Fold or Unfold Long Output" in the
+  command list (`bterm ctl do fold_output`), or by itself when a command ends
+  with more than `fold_output` lines (0, the default, never). A click on
+  "⋯ N lines" opens it, and so does finding something inside it. Copy Command
+  Output and a selection dragged across a fold take the folded rows too. While
+  anything is folded, pictures are not drawn in that pane, and a selected line
+  is not joined to the rows it wraps onto. A resize that wraps the lines anew
+  may open folds.
+- What `du`, `ls -l`, `git status`, `git log --oneline` and `docker ps` printed
+  is drawn as a table or with badges when the command ends; `Raw` and `Lens` on
+  its badge turn it over to the text and back. A command with a pipe or a
+  redirect is left alone. `command_lenses = false` turns all of them off,
+  `lenses_disabled = "du git.log"` some. With shell integration, the two git
+  commands run without a pager (`GIT_PAGER=cat`) so that there is output to draw.
+- "Tidy Tab Title" takes a name from the agent. "New Block…" lists the kinds of
+  block; bind `new_block_chooser` to a tab or split key to be asked every time.
+- "Start at Login: On or Off" (`bterm ctl login-item`) writes a LaunchAgent.
+- "All Settings" lists every setting in pages; Enter changes one.
+- `bterm ctl closed` lists what was closed; `reopen N` brings that one back.
+- Notes sent with OSC 9 or OSC 777 come as notifications when the pane is out of
+  sight, and are kept in the Notification Center.
+- `quote_urls = true` quotes an address pasted alone; `auto_fetch = true` lets
+  the changes view fetch every five minutes.
 
-## What Tern has and this does not
+`update_check = true` (off by default) asks your checkout's remote every hour
+for the name of its newest commit and notes when you lack it. Nothing is
+fetched or installed until you run `bterm ctl update apply` and say yes.
+`bterm ctl notified` lists what was handed to the system's notifications.
 
-Browser, file and Git panes, tabs down the side, control from other programs or a
-phone, and plugins. A split comes back as separate tabs after a restart of the
-app, where Tern keeps the layout.
+Hold Space in the "Ask the Agent…" field to speak. `voice_record` is a command
+that records into "$1" until it is ended (`arecord`, or `ffmpeg` on a Mac, when
+empty); `voice_transcribe` is a command that prints what is said in "$1". Two
+words or more are sent when you let go.
+
+## Testing the app
+
+After `tools/term/build.sh --test`, run the shell controls and WebKit tests
+from the repository root. The WebKit tests open their own terminal window.
+Run these separately from the keep and look suites.
+
+    node --test --test-concurrency=1 tools/term/*.test.mjs
+
+For a disposable Linux machine, use `bash tools/term/linux-test.sh`. It installs
+packages and replaces system header symlinks. The runner shares the macOS
+source preparation step (`tools/term/build.sh --prepare`), then builds and
+tests the Linux programs. On ARM64, supply a native `$HOME/luau/luau` for the
+optional Luau cases. The bundled download targets x86-64.
+
+See [the Tern checklist](../parity/tern.md) for remaining differences.
 
 ## Changing it
+
+`widget.patch` changes Blood's terminal widget (`pkg/ui/terminal`), which is
+built from the same source commit as the app, under the name `tview`. It applies
+only to the files it was made from, and a test says so.
 
 Edit the sources in the build folder, then remake the patch there with
 `git diff --no-index --no-prefix` against the same files as `git archive` gives
 them for that commit.
+
+## The command line, in Tern's words
+
+- A pane is named by its number (`1.2`), `@focused`, its title or the name of a
+  program it runs, as `SESSION/NAME` to look in one session. `--window W` says
+  which window a command is about, and `--json` makes it answer in JSON.
+- `new session NAME`, `new tab [SESSION]` and `split PANE right|down` take
+  `--cwd DIR`, `--keep-open`, `--end-on-success` and `-- PROGRAM`. Their pane
+  closes when the program succeeds, unless kept open; `new-tab -- PROGRAM` and
+  `split right -- PROGRAM` leave a shell behind it as before. The main session
+  stays, so `--end-on-success` is refused there.
+- `wait PANE` ends with the program's status, or 124 after `--timeout SECONDS`.
+  `--until prompt` needs a shell that marks its prompts; `--until idle=MS` needs
+  a program `keep` holds.
+- `capture PANE` prints the screen, with `--scrollback` all that is held, as
+  text, `--ansi` or `--html`. `send PANE` types `keys`, `text`, a `paste` or
+  `mouse press|release|move COL ROW`, the last only to a program that asks.
+- `events` prints plain lines; with `--json` or `--filter opened,closed` JSON
+  lines.
+- `open` takes several `PATH:LINE:COL`, `--split right|down`, `--tab`,
+  `--preview` (one pane for looking, and the keyboard stays) and `--wait`, which
+  ends with 1 when an editor ended badly. Your editor does the editing, so only
+  its exit status says that changes were thrown away (`:cq` in vim).
+- `move PANE below|above|left-of|right-of PANE`, `tab N`, `new-tab` or
+  `window W [--whole-tab]` moves a pane, and `keep-open PANE on|off` says whether
+  it stays when its program ends.
+
+## Browser panes
+
+`bterm ctl browser open URL` puts a web page in a pane of its own, with tabs,
+find, downloads, camera and microphone permissions, unpacked extensions and
+separate cookie stores (`--profile NAME`, `repo` or `session`). Without
+`--profile` a page opened by `bterm ctl browser open`, which is what an agent
+calls, keeps its data in a store named `agents` and runs no extensions. It can
+still drive a page you opened. `--no-focus` leaves the keyboard where it is. A
+program drives the page with `snapshot`, `act`, `eval`, `capture` and `pick`,
+reads it with `url` and `title`, and waits for it with `wait PANE`. `bterm ctl --help` lists every word. In each shell of a
+pane `HSM_BTERM` is the path of the running `bterm`.
+
+It can also send real keys and pointer events (`key`, `mouse`), read the page's
+`console` lines, `requests` and `dialogs` (`--since N` for what is new), one
+request's headers and bodies (`request PANE N`: the page's `fetch` and
+`XMLHttpRequest` calls, the first 3000 characters of a body; of the page itself
+only what came back in the headers; images and scripts have neither), answer a
+`dialog`, give files to a file field (`upload`), and save a `pdf` or a `record`ing.
+`eval` waits for a promise. The page's own lines are told by a script in the page,
+so a hostile page can add to them or leave some out.
+
+`bterm ctl browser extension add FOLDER|ZIP`, `list` and `remove PATH` manage the
+unpacked extensions, on macOS 15.4 or later.
+
+`bterm ctl browser canvas FILE` is a whiteboard in such a pane.
+
+## Other machines
+
+`bterm ctl remote add NAME user@host` reaches a machine over ssh and keeps
+programs there with `keep`; `remote open NAME` is a pane on one, which comes back
+when the line drops. `bterm ctl share` serves this machine's panes to a browser,
+sealed with a key that is in the address and in a code for a phone; the page
+itself is not sealed, so listen beyond this machine only on a network you trust.
+
+## Plugins
+
+A plugin is a folder with `plugin.json` in `~/.config/bterm/plugins`. Its
+programs may be in any language.
+
+```json
+{
+  "commands": [{ "name": "deploy", "title": "Deploy", "run": ["./deploy.sh"], "place": "split" }],
+  "lenses": [{ "pattern": "git log*", "run": ["./graph.py"] }],
+  "routes": [{ "pattern": "*.csv", "run": ["./table.sh"] }],
+  "layouts": [
+    {
+      "name": "dev",
+      "steps": [
+        ["split", "right"],
+        ["type", "npm run dev", "--enter"]
+      ]
+    }
+  ],
+  "on_command": ["./record.sh"],
+  "on_spawn": ["./wrap.sh"]
+}
+```
+
+`commands` open a `split`, a `tab` or run `quiet`; they are listed under Plugin
+Commands in the palette. A lens gets a command's output on its input, and what it
+prints is drawn over that output in the same pane; `bterm ctl do lens_raw` turns
+back to the output, and `bterm ctl lens` says what is shown. More lines than the
+output had end with how many are left out. A route opens the files it claims.
+`on_command` gets `BTERM_COMMAND`, `BTERM_EXIT` and `BTERM_PANE`; `on_spawn` gets
+what a new pane would run and may print something else. Manage them with
+`bterm ctl plugin install|link|remove|list|test` and run them with
+`bterm ctl plugin run NAME.COMMAND` or `plugin layout NAME.LAYOUT`. Nothing is
+brought in by a project folder. `install` and `link` ask you to type the
+plugin's name at a terminal, so an agent's tool call cannot do it. This stops
+accidents, not a hostile program: whatever already runs as you can write into
+the plugin folder itself. A plugin's `schedules` take a second yes, from
+`bterm ctl plugin schedules NAME`.
+
+### Budgets
+
+A program run out of sight gets 2 s (a quiet command 20 s), 256 MiB for it and
+all it starts, 1 MiB of output, and 600 calls a minute. Past one of these it is
+ended and that hook rests 5 s, twice as long the next time up to 5 minutes;
+`bterm ctl plugin budgets` and the log say which. A command or route in a pane
+of its own is in sight and has no budget. These catch mistakes and are no
+security boundary.
+
+### Luau
+
+An entry whose program ends in `.luau` is run by the `luau` program, if one is
+installed (`brew install luau`); without it the plugin says so. It gets these
+names of Tern's: `tern.command`, `tern.lens.define` (`open`, `line`, `finish`,
+`event`, `view`), `tern.block.define` (`init`, `event`, `key`, `view`),
+`tern.fs`, `tern.process.run`, `tern.log`, `print` and `tern.ui` (`span`, `link`,
+`path`, `text`, `col`, `lines`, `row`, `card`, `section`, `rule`, `badge`, `kv`,
+`stats`, `meter`, `list`, `table`, `overflow`), drawn as plain text. Spawn, kv,
+timers, fetch, save and UI bundles are not there.
+
+A folder may carry Tern's `plugin.toml`, alone or beside `plugin.json`: `schema`,
+`host`, `window`, `capabilities`, `styles`, `[[blocks]]` and `[[lenses]]`. A
+block is a command that opens a pane running it. A node with a click action is a
+line you can click in a lens; in a block it is numbered, and its digit does it.
+
+`tern.fs` and `tern.process` need `"fs"` or `"process"` in `capabilities`, and
+your yes to that, apart from the one that installed it:
+`bterm ctl plugin allow NAME`, typed at a terminal. Tern itself has no such list.
+A call is done once: the program is run again with the answers it already had, so
+a block that reads a file again shows what it read first.
+
+## Themes from CSS
+
+A theme file may be a Tern sheet. These variables are used: `--tv-bg` or
+`--bg-3`, `--tv-fg` or `--t1`, `--tv-cur`, `--tv-cur-ink`, `--tv-sel` or
+`--tv-sel-a`, `--ansi0` to `--ansi15`, `--accent`, `--ok`, `--warn` and `--bad`,
+written as `#rrggbb`, `#rgb`, `rgb()`, `var()` or `light-dark()` (its dark
+half). Of the rules, `[role='tab']`, with `[aria-selected='true']` for the tab in
+use, and `.wg` for a widget are read: `border-radius`, `font-weight`, `color` and
+`background`. `--r-ctl` rounds tabs and `--r-chip` widgets. A plugin's `styles`
+files are read the same way, and the theme wins. `bterm ctl theme look` says what
+came of them. The rest have no counterpart here:
+`--t2` to `--t4` and the lines `--l1` to `--l4` (we shade them from the text
+colour), the surfaces `--bg-1`, `--bg-2`, `--bg-4` to `--bg-6` and `--fill-*`,
+glass and popover variables, `--r-card`, `--r-panel`, fonts (`--sans`, `--mono`,
+`--tv-font`: set `font_family`), `--tk-*`, `--sf-*`, the search marks `--tv-m*`,
+`--live`, `--a1`, `--a2`, `--grad` and `--ink-pen`.
+
+## Layouts, gaps and backgrounds
+
+`Layout: Rail`, `Float`, `Tiles`, `Studio` and `Dock` in the palette each set
+where the tabs are, the gap between panes, the widget bar and pane headers;
+`Next Layout` goes round them and `Change Gaps…` sets `pane_gap` (0 to 32).
+Tern's manual names these five and describes only the 8 points between tiles,
+so what the others set here is our choice. `background_image` is a picture,
+an animated GIF or a folder of them behind the panes, shown at
+`background_image_opacity` (0.2) and changed every `background_slideshow`
+seconds (15). A video plays without sound through `ffmpeg`, which is stopped
+while no window can be seen.
+
+## The agent's bar, and updates
+
+A program that reports `composer` over OSC 7501 (`tools/agent` does) gets a bar
+under its pane: the provider's first letter, then folder, branch, pull request and
+cost as it lists them, and the model beside Send. With less room the last ones go
+first. Send types Enter into the pane. `bterm ctl bar` says what it shows.
+
+Updates are off until you name your own checkout: `bterm ctl update from FOLDER`.
+`bterm ctl update` lists what the branch it follows has that you do not; `update
+apply` asks for a typed yes at a terminal, fast-forwards, and builds and installs
+the terminal (and `tools/agent` as `code-agent`); `update back` builds what was
+there before. Nothing is checked or installed on its own.
+
+`bterm FOLDER` starts there, and `-e COMMAND` runs a command, as `--cmd` does.
+
+## Moving panes and tabs
+
+Drag a tab along the bar to change its place. Drag a pane with Cmd and Option
+held, or by its header once `pane_headers = true`, onto another pane: the middle
+swaps them, an edge splits there, and the tab bar gives it a tab of its own.

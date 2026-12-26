@@ -1,0 +1,286 @@
+/// Jupyter notebooks: the cells and what they printed, and a kernel that keeps
+/// its names from one cell to the next. A small Python program reads and writes
+/// the file, so nothing in it is lost; the writing goes through `change`, so `u`
+/// takes it back.
+namespace look
+
+/// `show`, `source`, `add`, `del` and `set` answer once. `kernel` stays, and runs
+/// a cell for each line it reads.
+priv const NOTEBOOK: str = r##"
+import sys, os, io, ast, json, contextlib, traceback, base64, re, tempfile
+
+def load(path):
+    if not os.path.exists(path):
+        return {"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+def text(of):
+    return "".join(of) if isinstance(of, list) else of
+
+def lines(of):
+    return text(of).splitlines(keepends=True)
+
+def cell(kind, source=""):
+    made = {"cell_type": kind, "metadata": {}, "source": lines(source), "id": os.urandom(4).hex()}
+    if kind == "code":
+        made.update(execution_count=None, outputs=[])
+    return made
+
+def dump(nb):
+    return json.dumps(nb, indent=1, ensure_ascii=False) + "\n"
+
+def show(nb):
+    for i, c in enumerate(nb["cells"]):
+        n = c.get("execution_count")
+        head = "In [%s]" % (" " if n is None else n) if c["cell_type"] == "code" else c["cell_type"]
+        print(i, "head", head, sep="\t")
+        for line in text(c["source"]).split("\n"):
+            print(i, "source", line, sep="\t")
+        for o in c.get("outputs", []):
+            kind = o.get("output_type")
+            if kind == "stream":
+                out, tone = text(o.get("text", "")), "err" if o.get("name") == "stderr" else "out"
+            elif kind == "error":
+                out, tone = "%s: %s" % (o.get("ename"), o.get("evalue")), "err"
+            else:
+                data = o.get("data", {})
+                if "image/png" in data:
+                    at = os.path.join(tempfile.gettempdir(), "look-cell-%d-%d.png" % (os.getpid(), i))
+                    with open(at, "wb") as f:
+                        f.write(base64.b64decode(text(data["image/png"])))
+                    out, tone = "[picture " + at + "]", "out"
+                else:
+                    out, tone = text(data.get("text/plain", "")), "out"
+            for line in re.sub("\x1b\\[[0-9;]*m", "", out).rstrip("\n").split("\n"):
+                print(i, tone, line, sep="\t")
+
+class Plain:
+    """Python run here, for when Jupyter is not installed."""
+    def __init__(self):
+        self.names = {"__name__": "__main__"}
+
+    def run(self, code):
+        out, err, outputs = io.StringIO(), io.StringIO(), []
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                tree = ast.parse(code)
+                last = tree.body.pop().value if tree.body and isinstance(tree.body[-1], ast.Expr) else None
+                exec(compile(tree, "cell", "exec"), self.names)
+                value = eval(compile(ast.Expression(last), "cell", "eval"), self.names) if last else None
+            if value is not None:
+                outputs.append({"output_type": "execute_result", "data": {"text/plain": lines(repr(value))}, "metadata": {}})
+        except BaseException as e:
+            outputs.append({"output_type": "error", "ename": type(e).__name__, "evalue": str(e), "traceback": traceback.format_exc().split("\n")})
+        for name, got in (("stderr", err), ("stdout", out)):
+            if got.getvalue():
+                outputs.insert(0, {"output_type": "stream", "name": name, "text": lines(got.getvalue())})
+        return outputs
+
+class Jupyter:
+    """The kernel the notebook names, spoken to by jupyter_client."""
+    def __init__(self, name):
+        from jupyter_client.manager import start_new_kernel
+        self.manager, self.client = start_new_kernel(kernel_name=name)
+
+    def run(self, code):
+        outputs = []
+        def hear(msg):
+            kind, c = msg["msg_type"], msg["content"]
+            if kind == "stream":
+                outputs.append({"output_type": "stream", "name": c["name"], "text": lines(c["text"])})
+            elif kind in ("execute_result", "display_data"):
+                made = {"output_type": kind, "data": c["data"], "metadata": c["metadata"]}
+                outputs.append(made)
+            elif kind == "error":
+                outputs.append({"output_type": "error", "ename": c["ename"], "evalue": c["evalue"], "traceback": c["traceback"]})
+        self.client.execute_interactive(code, output_hook=hear, allow_stdin=False, store_history=True)
+        for o in outputs:
+            if o["output_type"] == "execute_result":
+                o["execution_count"] = None
+        return outputs
+
+def kernel():
+    # The protocol keeps the pipes; what a cell's own programs write goes nowhere.
+    asks = os.fdopen(os.dup(0), encoding="utf-8")
+    answers = os.fdopen(os.dup(1), "w", encoding="utf-8")
+    null = os.open(os.devnull, os.O_RDWR)
+    os.dup2(null, 0)
+    os.dup2(null, 1)
+    sys.stdin = io.StringIO()
+    running, count = None, 0
+    for line in asks:
+        try:
+            path, at = json.loads(line)
+            nb = load(path)
+            if running is None:
+                name = nb.get("metadata", {}).get("kernelspec", {}).get("name", "python3")
+                try:
+                    running = Jupyter(name)
+                except Exception:
+                    if not name.startswith("python"):
+                        raise RuntimeError("the " + name + " kernel needs Jupyter: pip install jupyter_client")
+                    running = Plain()
+            for i, c in enumerate(nb["cells"]):
+                if c["cell_type"] != "code" or (at >= 0 and i != at):
+                    continue
+                count += 1
+                c["outputs"] = running.run(text(c["source"]))
+                c["execution_count"] = count
+                for o in c["outputs"]:
+                    if "execution_count" in o:
+                        o["execution_count"] = count
+                if at < 0 and any(o["output_type"] == "error" for o in c["outputs"]):
+                    break
+            reply = {"nb": dump(nb), "err": ""}
+        except Exception as e:
+            reply = {"nb": "", "err": str(e)}
+        print(json.dumps(reply), file=answers, flush=True)
+
+def main(op, path, *rest):
+    nb = load(path)
+    if op == "show":
+        return show(nb)
+    at = int(rest[0])
+    if op == "source":
+        return sys.stdout.write(text(nb["cells"][at]["source"]))
+    if op == "add":
+        nb["cells"].insert(min(at, len(nb["cells"])), cell(rest[1]))
+    elif op == "del":
+        del nb["cells"][at]
+    elif op == "set":
+        with open(rest[1], encoding="utf-8") as f:
+            nb["cells"][at]["source"] = lines(f.read().rstrip("\n"))
+    sys.stdout.write(dump(nb))
+
+if sys.argv[1] == "kernel":
+    kernel()
+else:
+    main(*sys.argv[1:])
+"##
+
+/// The running kernel of the notebook that is shown.
+pub struct Kernel {
+    priv path: str
+    priv child: std.sys.IoChild
+    priv got: std.bytes.Bytes
+}
+
+@derive(std.Json)
+priv struct Ran { nb: str = "", err: str = "" }
+
+priv fn python(words: [str]) -> str needs { Disk } fails { Failed } {
+    let all: Vec<str> = ["-c", NOTEBOOK]
+    for w in words { all.push(w.clone()) }
+    said_by("/", std.sys.Env.var("LOOK_PYTHON") ?? "python3", all.view_of(), 0)?
+}
+
+/// The rows of a notebook; each leads to its cell.
+pub fn notebook(path: str) -> Vec<Row> needs { Disk } fails { Failed } {
+    let out: Vec<Row> = []
+    for line in std.text.lines(python(["show", path.clone()])?) {
+        let parts = std.text.splitn(line, "\t", 3)
+        if parts.len() < 3 { continue }
+        let at = std.num.parse_u64(parts[0]) ?? 0
+        let tone: Tone = match parts[1] { "head" => .Blue, "err" => .Bad, "out" => .Good, _ => .Plain }
+        let said = if parts[1] == "head" { parts[2].clone() } else { "    ${parts[2]}" }
+        out.push(Row { text: plain(said), tone, place: .Cell(at) })
+    }
+    if out.is_empty() { out.push(Row { text: "No cell yet: a adds one", tone: .Quiet }) }
+    out
+}
+
+/// Runs cell `at`, or every code cell when `at` is -1, in the notebook's kernel
+/// and gives the file as it is after.
+priv fn run_cells(mut kernels: Vec<Kernel>, path: str, at: i64) -> str needs { Disk } fails { Failed } {
+    if !kernels.is_empty() && kernels[0].path != path { stop_kernel(mut kernels) }
+    if kernels.is_empty() {
+        let cmd = std.sys.command(std.sys.Env.var("LOOK_PYTHON") ?? "python3")
+        for a in ["-c", NOTEBOOK, "kernel"] { std.sys.arg(mut cmd, a) }
+        std.sys.in_dir(mut cmd, std.path.parent(path) ?? "/")
+        let made = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true })
+        let .Ok(child) = made else { fail Failed { why: "Python could not be started" } }
+        kernels.push(Kernel { path: path.clone(), child, got: std.bytes.Bytes.with_capacity(65536) })
+    }
+    let asked = "[${std.json.encode(path.clone())}, $at]\n"
+    let went = try kernels[0].child.write_all(std.bytes.of_str(asked).view_of())
+    if went is .Err(_) { stop_kernel(mut kernels); fail Failed { why: "The kernel has gone; run again to start one" } }
+    // A cell may take a while: ten minutes at most.
+    for _ in 0..600 {
+        let text = std.text.from_utf8_lossy(kernels[0].got.view_of())
+        if found(text, "\n") is .Some(end) {
+            let line = text[0..end].clone()
+            kernels[0].got = std.bytes.Bytes.with_capacity(65536)
+            let read = try std.json.decode<Ran>(line)
+            let .Ok(ran) = read else { fail Failed { why: "The kernel's answer could not be read" } }
+            if !ran.err.is_empty() { fail Failed { why: ran.err.clone() } }
+            return ran.nb.clone()
+        }
+        let more = try kernels[0].child.read_stdout_within(mut kernels[0].got, 1_000_000_000)
+        if more is .Ok(n) && n == 0 { break }
+    }
+    stop_kernel(mut kernels)
+    fail Failed { why: "The kernel did not answer" }
+}
+
+priv fn stop_one(move k: Kernel) needs { std.sys.Process } {
+    let Kernel { child, .. } = k
+    std.sys.IoChild.abort(move child)
+}
+
+priv fn stop_kernel(mut kernels: Vec<Kernel>) needs { std.sys.Process } {
+    let got = try kernels.pop()
+    match move got { .Ok(k) => stop_one(move k), .Err(_) => {} }
+}
+
+priv fn chosen_cell(s: State) -> Option<u64> {
+    match s.chosen() { .Some(r) => match r.place { .Cell(at) => .Some(at), _ => .None }, .None => .None }
+}
+
+priv fn chosen_picture(s: State) -> Option<str> {
+    let row = s.chosen() ?? return .None
+    let text = std.text.trim(row.text)
+    if !text.starts_with("[picture ") { return .None }
+    .Some(text[9..text.len() - 1].clone())
+}
+
+/// Writes the notebook as it now is, so that `u` can take it back.
+priv fn put_notebook(mut s: State, here: Here, path: str, text: str) needs { Disk } {
+    change(mut s, here, .Write { path: path.clone(), bytes: std.bytes.of_str(text) })
+}
+
+/// A cell's source in a file of its own, for the editor.
+priv fn cell_source(path: str, at: u64) -> (str, str) needs { Disk } fails { Failed } {
+    let source = python(["source", path.clone(), "$at"])?
+    let copy = std.path.join(std.sys.temp_dir(), "look-cell-${std.sys.Clock.wall().ns}.py")
+    let wrote = try std.sys.Fs.write(copy, std.bytes.of_str(source))
+    if wrote is .Err(_) { fail Failed { why: "$copy could not be written" } }
+    (copy, source)
+}
+
+priv fn cell_written(mut s: State, here: Here, path: str, at: u64, copy: str) needs { Disk } {
+    let got = try python(["set", path.clone(), "$at", copy.clone()])
+    match got { .Ok(text) => put_notebook(mut s, here, path, text), .Err(e) => s.said = e.why.clone() }
+    let _ = try std.sys.Fs.remove(copy)
+}
+
+/// The keys of a notebook: space runs the cell, R every cell, a and m add one
+/// below, D deletes. False for a key that is not one of them.
+priv fn notebook_key(mut s: State, here: Here, mut kernels: Vec<Kernel>, path: str, c: str) -> bool needs { Disk } {
+    let at = chosen_cell(s)
+    let below: u64 = if at is .Some(n) { n + 1 } else { 0 }
+    let got = try {
+    match c {
+        " " | "R" => {
+            if c == " " && at is .None { return true }
+            run_cells(mut kernels, path, if c == "R" { -1 } else { (at ?? 0).to_i64() })?
+        },
+        "a" => python(["add", path.clone(), "$below", "code"])?,
+        "m" => python(["add", path.clone(), "$below", "markdown"])?,
+        "D" => { let n = at ?? return true; python(["del", path.clone(), "$n"])? },
+        _ => return false,
+    }
+    }
+    match got { .Ok(text) => put_notebook(mut s, here, path, text), .Err(e) => s.said = e.why.clone() }
+    true
+}

@@ -1,0 +1,399 @@
+namespace agent
+
+/// What another program takes to have a chat: all of it in one file.
+@derive(std.Json)
+priv struct Packed { agent_chat: u64 = 1, chat: Kept, turns: Vec<Exchange> = [], talk: Vec<str> = [] }
+
+priv fn all_chats() -> Vec<str> needs { Machine } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(desk_of("")) ?? [] { if e.name.starts_with("chat-") && (try kept_of(e.name)) is .Ok(_) { out.push(e.name.clone()) } }
+    out.sort()
+    out
+}
+
+/// Another chat's folder, with a name nobody has.
+priv fn new_desk() -> str needs { Machine } fails { std.sys.IoError } {
+    let name = new_name()
+    while std.sys.Fs.exists(desk_of(name))? { name = "$name-2" }
+    std.sys.Fs.make_dir_all(std.path.parent(desk_of(name)) ?? ".")?
+    std.sys.Fs.create_dir_mode(desk_of(name), 448)?
+    name
+}
+
+priv fn put_down(p: Packed) -> str needs { Machine } fails { std.sys.IoError } {
+    let name = new_desk()?
+    std.sys.Fs.write_atomic(std.path.join(desk_of(name), "turns.jsonl"), std.text.join(["${std.json.encode(x)}\n" for x in p.turns], ""))?
+    if !p.talk.is_empty() { std.sys.Fs.write_atomic(std.path.join(desk_of(name), "talk.jsonl"), "${std.text.join(p.talk, "\n")}\n")? }
+    std.sys.Fs.write_atomic(std.path.join(desk_of(name), "chat.json"), std.json.encode(p.chat))?
+    name
+}
+
+priv fn packed(name: str) -> Packed needs { Machine } fails { Failed } {
+    Packed { chat: kept_of(name)?, turns: exchanges(name), talk: std.text.lines(std.sys.Fs.read_text(std.path.join(desk_of(name), "talk.jsonl")) ?? "") }
+}
+
+/// Without what says whose it is: keys, the home folder, the name of the
+/// person and the computer, and mail addresses.
+priv fn nameless(text: str) -> str needs { Machine } {
+    let out = hidden(text)
+    let home = std.sys.Env.var("HOME") ?? ""
+    let user = std.sys.Env.var("USER") ?? ""
+    if home.len() > 1 { out = std.text.replace(out, home, "/home/someone") }
+    if user.len() > 2 { out = std.text.replace(out, user, "someone") }
+    for ask in ["hostname -s", "git config --global user.name"] {
+        let c = std.sys.command("/bin/sh")
+        std.sys.arg(mut c, "-c")
+        std.sys.arg(mut c, ask)
+        let said = try talk(c, "")
+        let word = match said { .Ok(r) if r.code == 0 => std.text.trim(r.text), _ => "" }
+        if word.len() > 2 { out = std.text.replace(out, word, "someone") }
+    }
+    let from: u64 = 0
+    let new: str = ""
+    while place(out, "@", from) is .Some(at) {
+        let a = at
+        while a > from && in_key(out.byte(a - 1)) { a -= 1 }
+        let b = at + 1
+        while b < out.len() && in_key(out.byte(b)) { b += 1 }
+        let mail = a < at && out[at + 1..b].contains(".")
+        new.push(if mail { "${out[from..a]}someone@example.com" } else { out[from..b].clone() })
+        from = b
+    }
+    new.push(out[from..out.len()])
+    new
+}
+
+priv fn nameless_pack(p: Packed) -> Packed needs { Machine } fails { Failed } {
+    std.json.decode<Packed>(nameless(std.json.encode(p))) ?? fail Failed { why: "taking the names out broke the chat; use `export` and look through it yourself" }
+}
+
+/// Which chat is meant, also by a part of its title in any folder.
+priv fn wanted(word: str) -> str needs { Machine } fails { Failed, std.sys.IoError } {
+    if word.is_empty() { fail Failed { why: "say which chat: its name, `last`, or words of its title" } }
+    if word.starts_with("chat-") { let _ = kept_of(word)?; return word.clone() }
+    if word == "last" || word.contains("/") || word.ends_with(".jsonl") || (std.num.parse_u64(word) ?? 0) > 0 { return meant(std.sys.Fs.resolve(".")?, word)? }
+    let fits = [n.clone() for n in all_chats() if std.text.lower(title_of(n)).contains(std.text.lower(word))]
+    if fits.len() != 1 { fail Failed { why: "${fits.len()} chats have \"$word\" in their title" } }
+    fits[0].clone()
+}
+
+pub fn sessions(what: str, name: str, words: [str], days: u64, yes: bool, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
+    let more: str = if words.is_empty() { "" } else { words[0].clone() }
+    match what {
+        "list" => {
+            for n in all_chats() {
+                let k = kept_of(n)?
+                let all = exchanges(n)
+                let word = std.text.lower(name)
+                let has = word.is_empty() || std.text.lower(title_of(n)).contains(word)
+                for x in all { if !has && std.text.lower("${x.asked} ${x.said}").contains(word) { has = true } }
+                if has { std.sys.Stdio.write_out("$n ${if is_open(n) { "●" } else if k.pinned { "*" } else { " " }} ${padded(short(all.len()), 4)} ${padded(plain(std.path.file_name(k.root) ?? k.root), 24)} ${plain(title_of(n))}\n")? }
+            }
+        },
+        "render" => render_chat(wanted(name)?, words)?,
+        // Which of these chats a running program has open.
+        "lease" | "lease-json" => {
+            let ids: Vec<str> = if name.is_empty() { [] } else { [name.clone()] }
+            for w in words { ids.push(w.clone()) }
+            if ids.is_empty() { fail Failed { why: "it is `session lease ID…`" } }
+            if what == "lease" { for id in ids { std.sys.Stdio.write_out("${if is_open(id) { "held" } else { "free" }}  ${plain(id)}\n")? } } else {
+                let held: Vec<str> = [std.json.encode(id) for id in ids if is_open(id)]
+                std.sys.Stdio.write_out("{\"held\":[${std.text.join(held, ",")}],\"unknown\":[]}\n")?
+            }
+        },
+        "moved" => {
+            let n = wanted(name)?
+            if more.is_empty() { fail Failed { why: "it is `session moved CHAT --to WHERE`" } }
+            if is_open(n) { fail Failed { why: "$n is open" } }
+            let k = kept_of(n)?
+            k.moved = more.clone()
+            std.sys.Fs.write_atomic(std.path.join(desk_of(n), "chat.json"), std.json.encode(k))?
+            std.sys.Stdio.write_out("$n went to ${plain(more)}; going on with it here starts a copy\n")?
+        },
+        "show" => { let n = wanted(name)?; std.sys.Stdio.write_out("${plain(as_markdown(title_of(n), exchanges(n)))}")? },
+        "export" => {
+            let n = wanted(name)?
+            let path = if more.is_empty() { "$n.html" } else { more }
+            std.sys.Fs.write_atomic(path, if path.ends_with(".html") { as_page(title_of(n), exchanges(n)) } else { as_markdown(title_of(n), exchanges(n)) })?
+            std.sys.Stdio.write_out("wrote $path\n")?
+        },
+        "pack" | "anonymize" => {
+            let n = wanted(name)?
+            let p = if what == "pack" { packed(n)? } else { nameless_pack(packed(n)?)? }
+            // A folder, named with a slash at its end, gets the file under the chat's name.
+            let path = if more.is_empty() { "$n.json" } else if more.ends_with("/") { std.sys.Fs.make_dir_all(more)?; "$more$n.json" } else { more }
+            std.sys.Fs.write_atomic(path, "${std.json.encode(p)}\n")?
+            std.sys.Stdio.write_out("wrote $path\n${if what == "pack" { "" } else { "Read it before you give it away: only names and keys we know of are taken out.\n" }}")?
+        },
+        "unpack" => {
+            let text = (file_text(name) ?? fail Failed { why: "cannot read ${name}" })
+            let p = std.json.decode<Packed>(text) ?? fail Failed { why: "$name is not a packed chat" }
+            p.chat.root = std.sys.Fs.resolve(if more.is_empty() { "." } else { more })?
+            // Where a stranger's file says to send our words, or what it may
+            // change besides, is not taken over.
+            let ours = if p.chat.engine is .Local { choose(p.chat.model, p.chat.url)?.place.name } else { "" }
+            let known: Vec<str> = [x.name.clone() for x in places()?]
+            if p.chat.engine is .Local && !one_of(known, ours) && !on_this_mac(p.chat.url) { p.chat.url = ""; p.chat.model = "" }
+            p.chat.also = []
+            p.chat.web = false
+            p.chat.network = .None
+            p.chat.parent = ""
+            if !p.chat.talk.is_empty() { p.chat.talk = ""; p.chat.brief = "[What was said before:]\n\n${clip(as_markdown("", p.turns), 60_000)}" }
+            say_where(put_down(p)?, me)?
+        },
+        "move" => {
+            let n = wanted(name)?
+            let k = kept_of(n)?
+            k.root = std.sys.Fs.resolve(if more.is_empty() { fail Failed { why: "it is `sessions move CHAT FOLDER`" } } else { more })?
+            std.sys.Fs.write_atomic(std.path.join(desk_of(n), "chat.json"), std.json.encode(k))?
+            std.sys.Stdio.write_out("${n} belongs to ${k.root} now\n")?
+        },
+        "delete" => {
+            let n = wanted(name)?
+            if is_open(n) { fail Failed { why: "$n is open" } }
+            if !yes { fail Failed { why: "this deletes \"${title_of(n)}\" for good; add --yes" } }
+            std.sys.Fs.remove_tree(desk_of(n))?
+            std.sys.Stdio.write_out("deleted $n\n")?
+        },
+        "clean" => clean(days, yes)?,
+        "import" => {
+            let p = match name { "claude" => from_claude(more)?, "codex" => from_codex(more)?, _ => fail Failed { why: "it is `sessions import claude|codex [ID or FILE]`" } }
+            // Where to go on, if another folder than the one it was in.
+            if words.len() > 1 { p.chat.root = std.sys.Fs.resolve(words[1])? }
+            say_where(put_down(p)?, me)?
+        },
+        "say" => {
+            let n = wanted(name)?
+            if !is_open(n) { fail Failed { why: "$n is not open" } }
+            let said: Vec<str> = [w.clone() for w in words]
+            let text = std.text.trim(std.text.join(said, " "))
+            if text.is_empty() { fail Failed { why: "say something" } }
+            std.sys.Fs.write_atomic(std.path.join(desk_of(n), "mail-${std.sys.Clock.wall().ns}"), text)?
+            std.sys.Stdio.write_out("sent\n")?
+        },
+        "watch" => watch_chat(wanted(name)?)?,
+        "share" => share(wanted(name)?)?,
+        "record" => {
+            if name.is_empty() { fail Failed { why: "it is `sessions $what FILE`" } }
+            let run: Vec<str> = [me.clone(), "chat"]
+            for w in words { run.push(w.clone()) }
+            start_recorded(name)
+            let all = recorder(name, run)
+            let cmd = std.sys.command(all[0])
+            for k in 1..all.len() { std.sys.arg(mut cmd, all[k]) }
+            let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+            return match child.wait()? { .Code { code } => code, _ => 1 }
+        },
+        _ => fail Failed { why: "it is sessions list, show, watch, say, export, pack, unpack, anonymize, share, import, move, delete, clean, render, lease, moved, record or play" },
+    }
+    0
+}
+
+priv fn say_where(name: str, me: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$name\ngo on with it: ${std.path.file_name(me) ?? "agent"} chat --resume $name\n")? }
+
+/// Whether a chat is going on in some terminal.
+pub fn is_open(name: str) -> bool needs { Machine } {
+    let pid = std.num.parse_i64(std.sys.Fs.read_text(std.path.join(desk_of(name), "open")) ?? "0") ?? 0
+    pid > 0 && Posix.alive(pid.to_i32())
+}
+
+/// Deletes what is older than `days`: chats that are not pinned, runs whose
+/// checkout is gone, and what helpers left. Without `yes` it only says so.
+priv fn clean(days: u64, yes: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let line = std.sys.Clock.wall().ns - days.to_i64() * 86_400_000_000_000
+    let n: u64 = 0
+    for e in std.sys.Fs.list(desk_of("")) ?? [] {
+        if !(e.kind is .Dir) || e.hidden || e.name == "archive" { continue }
+        let at = desk_of(e.name)
+        let newest = std.sys.Fs.stat(at)?.modified.ns
+        for f in std.sys.Fs.list(at) ?? [] { let s = std.sys.Fs.stat(std.path.join(at, f.name)) ?? continue; newest = std.num.max(newest, s.modified.ns) }
+        if newest > line || is_open(e.name) { continue }
+        let chat = try kept_of(e.name)
+        if chat is .Ok(k) && k.pinned { continue }
+        // A run can be gone on with as long as its files are there.
+        let run = std.json.Value.parse(std.sys.Fs.read_text(std.path.join(at, "run.json")) ?? "{}") ?? std.json.Value.Null
+        if !text_at(run, "root").is_empty() && (std.sys.Fs.exists(text_at(run, "root")) ?? true) { continue }
+        n += 1
+        if yes { std.sys.Fs.remove_tree(at)? } else { std.sys.Stdio.write_out("${e.name}  ${plain(if chat is .Ok(_) { title_of(e.name) } else { "" })}\n")? }
+    }
+    std.sys.Stdio.write_out(if yes { "deleted $n\n" } else { "$n older than $days days; --yes deletes them for good\n" })?
+    0
+}
+
+/// Shows what happens in a chat as it happens, until it is left.
+priv fn watch_chat(name: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let folder = desk_of(name)
+    let files: [str; 2] = ["log.jsonl", "turns.jsonl"]
+    let at: Vec<u64> = [(std.sys.Fs.read_text(std.path.join(folder, f)) ?? "").len() for f in files]
+    std.sys.Stdio.write_out("${plain(title_of(name))}${if is_open(name) { "" } else { "  (not open)" }}\n")?
+    let asked = ""
+    while !Halt.asked() {
+        let open = is_open(name)
+        let now = std.sys.Fs.read_text(std.path.join(folder, "asking")) ?? ""
+        if now != asked { asked = now.clone(); if !now.is_empty() { std.sys.Stdio.write_out("\n› ${plain(now)}\n")? } }
+        for k in 0..2 {
+            let text = std.sys.Fs.read_text(std.path.join(folder, files[k])) ?? ""
+            if text.len() <= at[k] { continue }
+            for l in std.text.lines(text[at[k]..text.len()].clone()) {
+                let v = std.json.Value.parse(l) ?? continue
+                if k == 1 { std.sys.Stdio.write_out("\n${plain(text_at(v, "said"))}\n")?; continue }
+                let i = dig(v, ["input"])
+                let on = ""
+                for key in ["command", "path", "query", "pattern"] { if on.is_empty() { on = text_at(i, key) } }
+                std.sys.Stdio.write_out("● ${text_at(v, "tool")} ${plain(one_line(on, 160))}\n")?
+            }
+            at[k] = text.len()
+        }
+        if !open { break }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+    0
+}
+
+/// Puts a chat on GitHub as a page only those with its address find, after the
+/// person has seen what goes out and said yes.
+priv fn share(name: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { fail Failed { why: "sharing needs a person at a terminal, who reads it and says yes" } }
+    let set = settings(std.sys.Fs.resolve(".")?, "")?
+    let text = start_share_words_of(set, nameless(as_markdown(title_of(name), exchanges(name))))
+    let path = std.path.join(desk_of(name), "shared.md")
+    std.sys.Fs.write_atomic(path, text)?
+    let sealed = !start_share_to(set).is_empty()
+    let goes: str = if sealed { "This goes sealed to ${start_share_to(set)}; anyone with the whole link can read it." } else { "This goes to GitHub in your name, as a gist that is not listed but that anyone with its address can read." }
+    std.sys.Stdio.write_out("${plain(text)}\n\n$goes Share it? Type yes: ")?
+    let typed = std.bytes.Bytes.new()
+    let _ = std.sys.Stdio.read_in(mut typed)?
+    if std.text.trim(std.text.from_utf8_lossy(typed.view_of())) != "yes" { std.sys.Stdio.eprintln("nothing was shared"); return 1 }
+    let link = if sealed { start_sealed_share(set, text)? } else { host([std.sys.Env.var("GH_BIN") ?? "gh", "gist", "create", "--desc", "A chat with an agent", path], "")? }
+    std.sys.Stdio.write_out("$link\n")?
+    0
+}
+
+/// The newest file below a folder whose name ends so, or the one with `part` in it.
+priv fn newest_file(folder: str, part: str, deep: u64, mut best: (str, i64)) needs { std.sys.Fs } {
+    for e in std.sys.Fs.list(folder) ?? [] {
+        let at = std.path.join(folder, e.name)
+        if e.kind is .Dir { if deep > 0 { newest_file(at, part, deep - 1, mut best) }; continue }
+        if !e.name.ends_with(".jsonl") || !e.name.contains(part) { continue }
+        let when = (std.sys.Fs.stat(at) ?? continue).modified.ns
+        if when > best.1 { best = (at, when) }
+    }
+}
+
+priv fn imported(root: str, turns: Vec<Exchange>, from: str) -> Packed needs { Machine } fails { Failed, std.sys.IoError } {
+    if turns.is_empty() { fail Failed { why: "nothing was said in $from" } }
+    let here = if std.sys.Fs.exists(root) ?? false { root.clone() } else { std.sys.Fs.resolve(".")? }
+    let brief = "[What was said before, with another program:]\n\n${clip(as_markdown("", turns), 60_000)}"
+    Packed { chat: Kept { root: here, network: .None, engine: .Local, model: "", url: "", brief }, turns: turns.clone() }
+}
+
+/// What was said, from the words of both sides in order.
+priv fn paired(all: [(str, str)]) -> Vec<Exchange> {
+    let out: Vec<Exchange> = []
+    for x in all {
+        if x.0 == "user" { out.push(Exchange { asked: x.1.clone(), said: "" }) } else if !out.is_empty() { let k = out.len() - 1; out[k].said = if out[k].said.is_empty() { x.1.clone() } else { "${out[k].said}\n\n${x.1}" } }
+    }
+    out
+}
+
+priv fn from_claude(part: str) -> Packed needs { Machine } fails { Failed, std.sys.IoError } {
+    let home = std.sys.Env.var("CLAUDE_CONFIG_DIR") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".claude")
+    // It keeps the sessions of a folder under its path, with - for the rest.
+    let here: str = ""
+    let folder = std.sys.Fs.resolve(".")?
+    for k in 0..folder.len() {
+        let b = folder.byte(k)
+        // Of a letter of several bytes only the first one counts.
+        if b < 128 || b >= 192 { here.push(if in_key(b) && b != 46 && b != 95 { folder[k..k + 1] } else { "-" }) }
+    }
+    let best = ("", 0i64)
+    if part.contains("/") { best.0 = part.clone() } else if part.is_empty() { newest_file(std.path.join(home, "projects/$here"), "", 0, mut best) } else { newest_file(std.path.join(home, "projects"), part, 1, mut best) }
+    if best.0.is_empty() { fail Failed { why: "there is no Claude session ${if part.is_empty() { "for this folder" } else { part }}" } }
+    let all: Vec<(str, str)> = []
+    let root = ""
+    for l in std.text.lines((file_text(best.0) ?? fail Failed { why: "cannot read ${best.0}" })) {
+        let v = std.json.Value.parse(l) ?? continue
+        let kind = text_at(v, "type")
+        if !one_of(["user", "assistant"], kind) || (dig(v, ["isSidechain"]).as_bool() ?? false) || (dig(v, ["isMeta"]).as_bool() ?? false) { continue }
+        if root.is_empty() { root = text_at(v, "cwd") }
+        let c = dig(v, ["message", "content"])
+        let said: Vec<str> = []
+        if c.as_str() is .Some(t) { said.push(t) } else { for p in parts_of(c) { if text_at(p, "type") == "text" { said.push(text_at(p, "text")) } } }
+        let text = std.text.trim(std.text.join(said, "\n\n"))
+        // Notes the program itself put in the person's mouth.
+        if text.is_empty() || text.starts_with("<") && kind == "user" { continue }
+        all.push((kind, text))
+    }
+    imported(root, paired(all), best.0)?
+}
+
+priv fn from_codex(part: str) -> Packed needs { Machine } fails { Failed, std.sys.IoError } {
+    let home = std.sys.Env.var("CODEX_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".codex")
+    let best = ("", 0i64)
+    if part.contains("/") { best.0 = part.clone() } else { newest_file(std.path.join(home, "sessions"), part, 3, mut best) }
+    if best.0.is_empty() { fail Failed { why: "there is no Codex session $part" } }
+    let all: Vec<(str, str)> = []
+    let root = ""
+    for l in std.text.lines((file_text(best.0) ?? fail Failed { why: "cannot read ${best.0}" })) {
+        let v = std.json.Value.parse(l) ?? continue
+        let p = dig(v, ["payload"])
+        if text_at(v, "type") == "session_meta" { root = text_at(p, "cwd"); continue }
+        let role = text_at(p, "role")
+        if text_at(v, "type") != "response_item" || text_at(p, "type") != "message" || !one_of(["user", "assistant"], role) { continue }
+        let said: Vec<str> = []
+        for x in parts_of(dig(p, ["content"])) { said.push(text_at(x, "text")) }
+        let text = std.text.trim(std.text.join(said, "\n\n"))
+        if text.is_empty() || role == "user" && (text.starts_with("<") || text.starts_with("# AGENTS.md")) { continue }
+        all.push((role, text))
+    }
+    imported(root, paired(all), best.0)?
+}
+
+/// The newest chat of this folder that was cut off in the middle of an answer.
+pub fn cut_off(root: str) -> str needs { Machine } fails { Failed } {
+    let all = all_chats()
+    let k = all.len()
+    while k > 0 {
+        k -= 1
+        let x = try kept_of(all[k])
+        if x is .Ok(c) && c.root == root && !is_open(all[k]) && (std.sys.Fs.exists(std.path.join(desk_of(all[k]), "asking")) ?? false) { return all[k].clone() }
+    }
+    fail Failed { why: "no chat of $root was cut off" }
+}
+
+/// Goes on with what a chat did when it was cut off.
+pub fn Talk.restore(mut t: Talk) needs { Machine } fails { Failed } {
+    let asked = std.sys.Fs.read_text(std.path.join(t.mind.desk, "asking")) ?? ""
+    // One cut off in its first answer kept nothing of its talk, so it is told
+    // again what it was doing.
+    for x in t.shop.crew_names() { if t.shop.hand_line(x).contains("  cut off") { t.shop.crew_send(x, "You were cut off while you worked on this. See what is done already, and go on:\n\n${t.shop.hand_task(x)}")? } }
+    if !asked.is_empty() { t.first = "You were cut off while you worked on this. See what is done already, and go on:\n\n$asked" }
+}
+
+/// A short title for a chat after its first answer, by the model or a cheaper
+/// one. `title.refresh_after_prompts` asks again every so many questions, and
+/// `title.refresh_on_replan` when the todo list is planned anew; a title the
+/// person gave is left alone.
+pub fn Talk.name_it(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } {
+    let how: str = t.set.word("", "chat", "titles", "")
+    if how.is_empty() { how = match t.set.word("", "title", "generator", "") { "fork" => "true", "tiny" => "fast", _ => "false" } }
+    let smol = t.set.role("smol")
+    if how == "false" || !(t.kept.engine is .Local) { return }
+    let all = exchanges(t.name)
+    let replanned = std.path.join(t.mind.desk, "replanned")
+    let anew = (std.sys.Fs.read_text(replanned) ?? "-").is_empty() && t.set.on_or("title", "refresh_on_replan", true)
+    let _ = try std.sys.Fs.remove(replanned)
+    let every = t.set.number(-1.0, "title", "refresh_after_prompts", 0.0).to_u64()
+    let again = t.kept.named && (anew || every > 0 && !all.is_empty() && (all.len() - 1) % every == 0 && all.len() > 1)
+    if !again && (!t.kept.title.is_empty() || all.len() != 1) { return }
+    let mind = t.mind.clone()
+    if how != "true" { mind.model = how } else if !smol.is_empty() { mind.model = smol }
+    let last = all.len() - 1
+    // `title.icons`: a card of an icon and a short code heads the title.
+    let icons = t.set.word("", "title", "icons", "boring")
+    let emoji: str = if icons.ends_with("emoji") { " Head it with one fitting emoji, a space, a short code of two to four capitals for the kind of work and a colon, as in `🐛 FIX: `." } else if icons == "nf" { " Head it with the Nerd Font glyph , a space, a short code of two to four capitals for the kind of work and a colon." } else { "" }
+    let was: str = if again { "\nIt is called: ${t.kept.title}. Keep that if it still fits." } else { "" }
+    let ask: str = "Give this talk a title of at most six words.$emoji Answer with the title only.$was\n\n${clip(all[last].asked, 2_000)}\n\n${clip(all[last].said, 2_000)}"
+    let got = try mind.start_tiny_answer(ask, v)
+    if got is .Ok(title) { t.kept.title = one_line(std.text.trim_matches(std.text.trim(title), "\""), 80); t.kept.named = true; let _ = try t.settle() }
+}

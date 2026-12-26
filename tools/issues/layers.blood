@@ -1,0 +1,143 @@
+/// Settings in layers: a ready-made stack, a profile of yours, the repository's
+/// own entry. What stands in a later one wins.
+namespace issues
+
+/// Ready-made profiles, by the tools a project uses.
+priv const STACKS: str = r#"{
+  "rust": { "shared_caches": [{ "name": "cargo-target", "path": "~/.cache/issues/cargo-target", "env": "CARGO_TARGET_DIR", "per_slot": true }], "gates": [
+    { "name": "fmt", "run": "cargo fmt --all", "when": ["Cargo.toml"], "changes": true },
+    { "name": "clippy", "run": "cargo clippy --all-targets -- -D warnings", "when": ["Cargo.toml"] },
+    { "name": "test", "run": "cargo test", "when": ["Cargo.toml"] } ] },
+  "python": { "prepare": "if [ -e uv.lock ]; then UV_LINK_MODE=copy uv sync --frozen; fi", "gates": [
+    { "name": "format", "run": "uv run --frozen ruff format .", "when": ["pyproject.toml"], "changes": true },
+    { "name": "lint", "run": "uv run --frozen ruff check .", "when": ["pyproject.toml"] },
+    { "name": "test", "run": "uv run --frozen pytest", "when": ["pyproject.toml"] } ] },
+  "bun": { "prepare": "if [ -e package.json ]; then bun install --frozen-lockfile --ignore-scripts; fi", "gates": [
+    { "name": "fix", "run": "bun run fix", "script": "fix", "changes": true },
+    { "name": "check", "run": "bun run check", "script": "check" },
+    { "name": "test", "run": "bun run test", "script": "test" } ] },
+  "npm": { "prepare": "if [ -e package-lock.json ]; then npm ci --ignore-scripts; fi", "gates": [
+    { "name": "fix", "run": "npm run fix", "script": "fix", "changes": true },
+    { "name": "check", "run": "npm run check", "script": "check" },
+    { "name": "test", "run": "npm test", "script": "test" } ] },
+  "go": { "gates": [
+    { "name": "fmt", "run": "gofmt -w .", "when": ["go.mod"], "changes": true },
+    { "name": "vet", "run": "go vet ./...", "when": ["go.mod"] },
+    { "name": "test", "run": "go test ./...", "when": ["go.mod"] } ] }
+}"#
+
+pub fn fields(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .Object { keys, .. } { for k in 0..keys.len() { out.push(keys[k].clone()) } }
+    out
+}
+
+/// `over` on top of `under`. A list takes the place of a list.
+pub fn laid(under: std.json.Value, over: std.json.Value) -> std.json.Value {
+    if !under.is_object() || !over.is_object() { return over.clone() }
+    let out = std.json.object()
+    let top = fields(over)
+    for k in fields(under) { out.push(k.clone(), if one_of(top, k) { laid(dig(under, [k.clone()]), dig(over, [k.clone()])) } else { dig(under, [k.clone()]) }) }
+    let low = fields(under)
+    for k in top { if !one_of(low, k) { out.push(k.clone(), dig(over, [k.clone()])) } }
+    out.finish()
+}
+
+/// The same with one field changed.
+pub fn with_field(v: std.json.Value, name: str, to: std.json.Value) -> std.json.Value {
+    let one = std.json.object()
+    one.push(name, to)
+    laid(v, one.finish())
+}
+
+priv fn profile(all: std.json.Value, name: str, depth: u64) -> std.json.Value fails { Refused } {
+    if depth > 8 { fail Refused { why: "the profile $name leads back to itself" } }
+    let own = dig(all, ["profiles", name.clone()])
+    let v = if own.is_null() { dig(std.json.Value.parse(STACKS) ?? std.json.Value.Null, [name.clone()]) } else { own }
+    if !v.is_object() { fail Refused { why: "there is no profile $name; ready-made are rust, python, npm, bun and go" } }
+    let under = text_at(v, ["profile"])
+    // One of yours may carry the name of the stack it is laid on.
+    if under.is_empty() { v } else if under == name { laid(dig(std.json.Value.parse(STACKS) ?? std.json.Value.Null, [name.clone()]), v) } else { laid(profile(all, under, depth + 1)?, v) }
+}
+
+/// Every repository with its profiles laid under it.
+pub fn resolved(all: std.json.Value) -> std.json.Value fails { Refused } {
+    let repos: Vec<str> = []
+    for r in parts_of(dig(all, ["repos"])) {
+        let name = text_at(r, ["profile"])
+        repos.push(if name.is_empty() { r.encode() } else { laid(profile(all, name, 0)?, r).encode() })
+    }
+    with_field(all, "repos", std.json.Value.parse("[${std.text.join(repos, ",")}]") ?? std.json.Value.Null)
+}
+
+/// Names in the settings that mean nothing, which are mostly slips.
+pub fn strange(all: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    let top = fields(std.json.Value.parse(std.json.encode(Settings {})) ?? std.json.Value.Null)
+    for k in fields(all) { if !one_of(top, k) && k != "profiles" { out.push(k.clone()) } }
+    let known = fields(std.json.Value.parse(std.json.encode(Repo { name: "", dir: "" })) ?? std.json.Value.Null)
+    for r in parts_of(dig(all, ["repos"])) { for k in fields(r) { if !one_of(known, k) && k != "profile" { out.push("${text_at(r, ["name"])}: $k") } } }
+    for p in fields(dig(all, ["profiles"])) { for k in fields(dig(all, ["profiles", p.clone()])) { if !one_of(known, k) && k != "profile" { out.push("profile $p: $k") } } }
+    out
+}
+
+/// What the repository itself says about how it is built and tested. Read from
+/// the default branch, never from what somebody sent in.
+pub fn Repo.with_own(r: Repo, rev: str) -> Repo needs { Own } fails { Refused } {
+    let x = r.clone()
+    if !r.own { return x }
+    let went = ran(["git", "show", "$rev:.issues.json"], r.dir)?
+    if went.code != 0 { return x }
+    let v = std.json.Value.parse(went.text) ?? fail Refused { why: ".issues.json of ${r.name} is not JSON" }
+    if x.prepare.is_empty() { x.prepare = text_at(v, ["prepare"]) }
+    if x.with.is_empty() { x.with = [w.as_str() ?? "" for w in parts_of(dig(v, ["with"]))] }
+    for raw in parts_of(dig(v, ["gates"])) {
+        let g = std.json.decode<Gate>(raw.encode()) ?? fail Refused { why: "a gate in .issues.json of ${r.name} is not understood" }
+        let there = false
+        for h in x.gates { if h.name == g.name { there = true } }
+        if !there { x.gates.push(g.clone()) }
+    }
+    x
+}
+
+/// The gates as one command. `changes` picks those that change files.
+pub fn Repo.gate_words(r: Repo, changes: bool, skip: [str]) -> str {
+    let out: Vec<str> = []
+    for g in r.gates {
+        if g.changes != changes || one_of(skip, g.name) { continue }
+        let conds: Vec<str> = ["[ -e ${shell(f)} ]" for f in g.when]
+        if !g.script.is_empty() { conds.push("grep -q ${shell("\"${g.script}\"[[:space:]]*:")} package.json 2>/dev/null") }
+        let run = "( ${g.run}\n) || { echo ${shell("the gate ${g.name} fails")}; exit 1; }"
+        out.push(if conds.is_empty() { run } else { "if ${std.text.join(conds, " && ")}; then $run\nfi" })
+    }
+    if !changes && out.is_empty() { return r.check.clone() }
+    if !changes && !r.check.is_empty() { out.push("( ${r.check}\n) || exit 1") }
+    std.text.join(out, "\n")
+}
+
+pub fn shell(word: str) -> str { "'${std.text.replace(word, "'", "'\\''")}'" }
+
+/// The model for a piece of work: the one asked for, or the next of the pool.
+pub fn Repo.model_for(r: Repo, wanted: str, id: str) -> str {
+    if !wanted.is_empty() {
+        let w = std.text.lower(wanted)
+        let part = ""
+        for m in r.models {
+            let low = std.text.lower(m)
+            if low == w || low.ends_with("/$w") { return m.clone() }
+            if part.is_empty() && low.contains(w) { part = m.clone() }
+        }
+        return if part.is_empty() { wanted.clone() } else { part }
+    }
+    if r.models.is_empty() { return r.model.clone() }
+    // The same one when it is tried again.
+    r.models[std.crypto.sha256(std.bytes.of_str(id))[0].to_u64() % r.models.len()].clone()
+}
+
+/// A text of ours, or the one you put in its place: `prompts/NAME.md`, or
+/// `prompts/owner__name/NAME.md` for one repository.
+pub fn Repo.text(r: Repo, name: str, standard: str) -> str needs { Own } {
+    let own = std.sys.Fs.read_text(std.path.join(home(), "prompts/${flat(r.name)}/$name.md")) ?? std.sys.Fs.read_text(std.path.join(home(), "prompts/$name.md")) ?? standard.clone()
+    std.text.trim(own)
+}
+pub fn filled(text: str, name: str, value: str) -> str { std.text.replace(text, "{{$name}}", value) }

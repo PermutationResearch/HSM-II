@@ -1,0 +1,106 @@
+namespace checkout
+
+// `checkout update`: takes a newer build from the release address the owner
+// set, checks it, and puts it where this program is. The address holds, for
+// each kind of machine, the program `checkout-SYSTEM-MACHINE`, its
+// `.sha256`, and its `.sig` if a key is set. Nothing is ever published.
+
+/// As in package.blood and `@cli.Command`.
+pub const VERSION: str = "0.1.0"
+
+pub fn run_for(words: Vec<str>) -> Option<str> needs { Disk } {
+    let cmd = std.sys.command(words[0])
+    for i in 1..words.len() { std.sys.arg(mut cmd, words[i]) }
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    let done: Option<Option<str>> = try {
+        let out = std.sys.Process.run_status(cmd)?
+        if out.status is .Code(code) && code == 0 { .Some(std.text.trim(out.stdout)) } else { .None }
+    }
+    done ?? .None
+}
+
+/// The file this program was started from, wherever `PATH` found it.
+pub fn own_file() -> str needs { Disk } fails { Refused, std.sys.IoError } {
+    let given = program()?
+    if given.contains("/") { return std.sys.Fs.resolve(given)? }
+    for dir in std.text.split(std.sys.Env.var("PATH") ?? "", ":") {
+        let at = std.path.join(dir, given)
+        if kind_of(at) is .Some(_) { return std.sys.Fs.resolve(at)? }
+    }
+    fail Refused { why: "cannot find where $given is" }
+}
+
+priv fn fetch(from: str, to: str) needs { Disk } fails { Refused } {
+    let url = if from.starts_with("/") { "file://$from" } else { from.clone() }
+    if run_for(["curl", "-fsSL", "--max-time", "120", "-o", to.clone(), "--", url.clone()]) is .None {
+        fail Refused { why: "cannot fetch $from", exit: 1 }
+    }
+}
+
+pub fn hex(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in bytes { out.push_hex(b.to_u64(), 2, .Lower) }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+/// Whether version `a` comes after `b`, number by number.
+priv fn after(a: str, b: str) -> bool {
+    let x = std.text.split(a, ".")
+    let y = std.text.split(b, ".")
+    for i in 0..std.num.max(x.len(), y.len()) {
+        let p: u64 = if i < x.len() { std.num.parse_u64(x[i]) catch { _ => 0 } } else { 0 }
+        let q: u64 = if i < y.len() { std.num.parse_u64(y[i]) catch { _ => 0 } } else { 0 }
+        if p != q { return p > q }
+    }
+    false
+}
+
+/// `update`, or with `only_look` what it would do.
+pub fn Places.update(p: Places, only_look: bool) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let set = settings(std.sys.Env.var("HOME") ?? "")?
+    let release = env_or("CHECKOUTS_RELEASE", set.release) ?? fail Refused { why: "no release address: set `release:` in the settings file, or CHECKOUTS_RELEASE" }
+    let key = env_or("CHECKOUTS_RELEASE_KEY", set.release_key)
+    // Over plain HTTP whoever is between could give both program and sum.
+    if !release.starts_with("/") && !release.starts_with("file://") && !release.starts_with("https://") && key is .None {
+        fail Refused { why: "$release is not https: set `release_key:` to take builds from it" }
+    }
+    let system = run_for(["uname", "-s"]) ?? fail Refused { why: "cannot tell what system this is" }
+    let machine = run_for(["uname", "-m"]) ?? fail Refused { why: "cannot tell what machine this is" }
+    let name = "checkout-${system.lower()}-$machine"
+    let at = own_file()?
+    // Beside the program, so that the swap is one rename.
+    let fresh = "$at.new"
+    let sum = "$at.new.sha256"
+    let signature = "$at.new.sig"
+    defer { for file in [fresh.clone(), sum.clone(), signature.clone()] { let _ = try std.sys.Fs.remove(file) } }
+    let base = release.strip_suffix("/") ?? release
+    fetch("$base/$name.sha256", sum)?
+    fetch("$base/$name", fresh)?
+    let want = std.text.split(std.text.trim(read(sum)?), " ")[0].clone()
+    let got = hex(std.crypto.sha256(std.sys.Fs.read(fresh)?.view_of())[0..32])
+    if want != got { fail Refused { why: "$base/$name does not match its sha256: nothing was changed", exit: 1 } }
+    if key is .Some(k) {
+        fetch("$base/$name.sig", signature)?
+        let allowed = std.path.join(p.state, "release_key")
+        write(allowed, "release $k\n")?
+        let checked = pipe("ssh-keygen -Y verify -f \"$$1\" -I release -n checkout -s \"$$2\" <\"$$3\" >/dev/null", [allowed.clone(), signature.clone(), fresh.clone()])?
+        if checked.0 != 0 { fail Refused { why: "$base/$name is not signed with the release key: nothing was changed", exit: 1 } }
+    }
+    try { set_mode(fresh, 493)? } catch { std.os.Errno { code } => fail Refused { why: "cannot make it a program: ${std.os.Errno { code }.message()}" } }
+    let said = run_for([fresh.clone(), "version"]) ?? fail Refused { why: "$base/$name does not run here: nothing was changed", exit: 1 }
+    // `checkout VERSION, built with ...`
+    let words = std.text.split(said, " ")
+    if words.len() < 2 || words[0] != "checkout" { fail Refused { why: "$base/$name is not checkout: nothing was changed", exit: 1 } }
+    let version = words[1].replace(",", "")
+    if !after(version, VERSION) {
+        say("$VERSION is the newest")?
+        return
+    }
+    if only_look {
+        say("$version can be had; this is $VERSION")?
+        return
+    }
+    std.sys.Fs.rename(fresh, at)?
+    say("updated from $VERSION to $version; `checkout serve restart` moves a running server to it")?
+}

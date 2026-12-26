@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build "Blood Terminal", Blood's own terminal with the Company OS panel in it.
-# Usage: tools/term/build.sh [--test] [--install]
+# Usage: tools/term/build.sh [--test] [--install] | --prepare
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -9,15 +9,22 @@ commit=2d107f137191b2c89b36998034017627a48fbf34
 work=${HSM_TERM_WORK:-$here/build}
 blood=$(command -v blood || echo "$HOME/.blood/bin/blood")
 app="$work/Blood Terminal.app"
+prepare=no
 run_tests=no
 install=no
 for a in "$@"; do
   case $a in
+    --prepare) prepare=yes ;;
     --test) run_tests=yes ;;
     --install) install=yes ;;
-    *) echo "usage: build.sh [--test] [--install]" >&2; exit 2 ;;
+    *) echo "usage: build.sh [--test] [--install] | --prepare" >&2; exit 2 ;;
   esac
 done
+
+if [ "$prepare" = yes ] && [ "$#" -ne 1 ]; then
+  echo "--prepare only assembles the pinned workspace" >&2
+  exit 2
+fi
 
 if ! git -C "$source_repo" cat-file -e "$commit:apps/bterm" 2>/dev/null; then
   echo "Blood's source at $commit is not in $source_repo. Clone github.com/anomalyco/blood there, or set BLOOD_SRC." >&2
@@ -26,34 +33,66 @@ fi
 
 # The sources are made anew each time; what Blood has compiled before stays.
 mkdir -p "$work"
-rm -rf "$work/term" "$work/desk" "$work/keep"
-mkdir "$work/term" "$work/desk" "$work/keep"
+for p in term desk keep look web widget vt; do rm -rf "${work:?}/$p"; mkdir "$work/$p"; done
 git -C "$source_repo" archive "$commit" apps/bterm LICENSE | tar -x -C "$work/term"
 mv "$work/term/apps/bterm"/* "$work/term/"
 rm -r "$work/term/apps"
 (cd "$work/term" && patch -s -p1 < "$here/desk.patch")
-cp "$here"/*_tests.blood "$work/term/"
-for p in desk keep; do
+# `look` colors text with Blood's regular expressions, without that package's tests.
+rm -rf "${work:?}/regex"
+git -C "$source_repo" archive "$commit" pkg/regex | tar -x -C "$work"
+mv "$work/pkg/regex" "$work/regex"
+rmdir "$work/pkg"
+rm "$work"/regex/*_tests.blood
+printf 'Package {\n    name: "regex"\n    version: "0.1.0"\n    caps: []\n}\n' >"$work/regex/package.blood"
+# The terminal widget is built from its source too, with our changes (folding),
+# in place of the one that comes with Blood.
+git -C "$source_repo" archive "$commit" pkg/ui/terminal | tar -x -C "$work"
+mv "$work"/pkg/ui/terminal/*.blood "$work"/pkg/ui/terminal/*.c "$work/widget/"
+rm -r "$work/pkg"
+rm "$work"/widget/*_tests.blood "$work/widget/package.blood"
+if [ -s "$here/widget.patch" ]; then (cd "$work/widget" && patch -s -F0 -p1 < "$here/widget.patch"); fi
+cp "$here/widget.package" "$work/widget/package.blood"
+# The terminal emulator too (vt.patch: an erased screen keeps no prompt marks).
+# It stands in for the one that comes with Blood, under the same name.
+git -C "$source_repo" archive "$commit" pkg/vt | tar -x -C "$work"
+rm "$work"/pkg/vt/*_tests.blood "$work/pkg/vt/package.blood"
+cp -R "$work/pkg/vt/." "$work/vt/"
+rm -r "$work/pkg"
+(cd "$work/vt" && patch -s -F0 -p1 < "$here/vt.patch")
+cp "$here/vt.package" "$work/vt/package.blood"
+cp "$here"/*_tests.blood "$here"/bt_*.blood "$work/term/"
+# Blood keeps the names under `ui.` for its own, so the copy is `tview`.
+for f in "$work"/widget/*.blood "$work"/term/*.blood; do sed 's/ui\.terminal/tview/g' "$f" >"$f.new" && mv "$f.new" "$f"; done
+cp "$here"/web/web.{blood,m} "$here/web/drop.m" "$here/web/web_none.c" "$here/web/package.blood" "$work/web/"
+for p in desk keep look; do
   cp "$here/../$p"/*.blood "$work/$p/"
   # In a workspace the version is said once, here.
   grep -v '^ *toolchain:' "$here/../$p/package.blood" > "$work/$p/package.blood"
 done
 cp "$here/workspace.blood" "$work/workspace.blood"
+for p in term keep widget; do
+  sed 's/Dep { name: "vt", source: .Blood,/Dep { name: "vt",/' "$work/$p/package.blood" >"$work/$p/package.new" && mv "$work/$p/package.new" "$work/$p/package.blood"
+done
 
 cd "$work"
 "$blood" pkg lock
-if [ "$run_tests" = yes ]; then "$blood" test bterm; "$blood" test keep; fi
+if [ "$prepare" = yes ]; then exit 0; fi
+if [ "$run_tests" = yes ]; then "$blood" test bterm; "$blood" test keep; "$blood" test look; fi
 # A failed build leaves the program of the last one, so that one goes first.
-rm -f "$work/bterm" "$work/keep/keep"
+rm -f "$work/bterm" "$work/keep/keep" "$work/look/look"
 "$blood" build bterm.main -o "$work/bterm"
 "$blood" build keep.main -o "$work/keep/keep"
+"$blood" build look.main -o "$work/look/look"
 
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$work/bterm" "$app/Contents/MacOS/bterm"
 cp "$work/keep/keep" "$app/Contents/MacOS/keep"
+cp "$work/look/look" "$app/Contents/MacOS/look"
 cp "$here/Info.plist" "$app/Contents/Info.plist"
 cp "$work/term/LICENSE" "$app/Contents/Resources/LICENSE"
 codesign --force --sign - --identifier dev.hsm.keep "$app/Contents/MacOS/keep"
+codesign --force --sign - --identifier dev.hsm.look "$app/Contents/MacOS/look"
 codesign --force --sign - --identifier dev.hsm.blood-terminal "$app"
 echo "Built $app"
 

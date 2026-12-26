@@ -1,0 +1,392 @@
+/// envd's process service: each process is a command of the machine that nobody
+/// has to wait for, so it goes on when a caller leaves and can be found again.
+namespace microvm
+
+@derive(std.Json)
+priv struct Config {
+    cmd: str = ""
+    args: Vec<str> = []
+    envs: std.Map<str, str> = std.Map.new()
+    @std.Json(omit_empty: true) cwd: str = ""
+}
+
+/// What is kept with the command, to tell it apart and to show it.
+@derive(std.Json)
+priv struct About { config: Config = Config {}, tag: str = "", pty: bool = false, nonce: str = "" }
+
+@derive(std.Json)
+priv struct Size { cols: u32 = 80u32, rows: u32 = 24u32 }
+
+@derive(std.Json)
+priv struct Pty { size: Size = Size {} }
+
+@derive(std.Json)
+priv struct Begin { process: Config = Config {}, pty: Option<Pty> = .None, tag: Option<str> = .None, stdin: Option<bool> = .None }
+
+@derive(std.Json)
+priv struct Selector { pid: Option<u32> = .None, tag: Option<str> = .None }
+
+@derive(std.Json)
+priv struct Input { stdin: Option<str> = .None, pty: Option<str> = .None }
+
+@derive(std.Json)
+priv struct Ask {
+    process: Selector = Selector {}
+    input: Option<Input> = .None
+    pty: Option<Pty> = .None
+    signal: std.json.Value = std.json.Value.Null
+}
+
+@derive(std.Json)
+priv struct Started { pid: u32 }
+
+@derive(std.Json)
+priv struct Data {
+    @std.Json(omit_empty: true) stdout: str = ""
+    @std.Json(omit_empty: true) stderr: str = ""
+    @std.Json(omit_empty: true) pty: str = ""
+}
+
+@derive(std.Json)
+priv struct Ended { exitCode: i32, exited: bool, status: str, @std.Json(omit_empty: true) error: str = "" }
+
+@derive(std.Json)
+priv struct Alive {}
+
+// `{}` is what says it, and an optional empty value would be left out.
+@derive(std.Json)
+priv struct Waiting { keepalive: Alive }
+
+@derive(std.Json)
+priv struct StillThere { event: Waiting }
+
+@derive(std.Json)
+priv struct ProcessEvent {
+    @std.Json(omit_empty: true) start: Option<Started> = .None
+    @std.Json(omit_empty: true) data: Option<Data> = .None
+    @std.Json(omit_empty: true) end: Option<Ended> = .None
+}
+
+@derive(std.Json)
+priv struct Told { event: ProcessEvent }
+
+@derive(std.Json)
+priv struct ProcessLine { config: Config, pid: u32, @std.Json(omit_empty: true) tag: str = "" }
+
+@derive(std.Json)
+priv struct Processes { processes: Vec<ProcessLine> }
+
+@derive(std.Json)
+priv struct Done {}
+
+priv fn about_of(j: Job) -> About {
+    let made = try std.json.decode<About>(j.about)
+    match made {
+        .Ok(a) => a.clone(),
+        // Started from the command line: only its words are known.
+        .Err(_) => About { config: Config { cmd: j.what.clone() } },
+    }
+}
+
+/// `Connect-Timeout-Ms`: 0 for none.
+pub fn time_limit(r: Request) -> u64 fails { Wrong } {
+    let raw = std.text.trim(r.header("connect-timeout-ms"))
+    if raw.is_empty() { return 0u64 }
+    // At most ten digits, as the protocol has it.
+    let n = std.num.parse_u64(raw) ?? 10_000_000_000u64
+    if n >= 10_000_000_000u64 { fail wrong("invalid Connect-Timeout-Ms: \"$raw\"") }
+    n
+}
+
+/// How often a silent stream says it is still there, in nanoseconds.
+pub fn ping_every(r: Request) -> i64 {
+    let asked = std.num.parse_u64(r.header("keepalive-ping-interval")) ?? 90u64
+    std.num.min(if asked == 0u64 { 90u64 } else { asked }, 86_400u64).to_i64() * 1_000_000_000
+}
+
+/// The number that envd calls a process: its own in the guest. An older guest
+/// says none, and the number of the command stands for it.
+priv fn pid_of(j: Job) -> u32 { if j.pid > 0u32 { j.pid } else { j.id.to_u32() } }
+
+/// The process that a selector names: a running one, and for `Connect` also
+/// one that ended in the last 30 seconds.
+priv fn selected(id: str, which: Selector, ended_too: bool) -> Job needs { Stay } fails { Wrong } {
+    let d = doing(id) ?? fail Wrong { status: 503u16, why: "the sandbox is not running" }
+    let tag = match which.tag { .Some(t) => t.clone(), .None => "" }
+    if which.pid is .None && tag.is_empty() { fail wrong("process selector (pid or tag) is required") }
+    let now = std.sys.Clock.wall().ns / 1_000_000i64
+    for over in [false, true] {
+        if over && !ended_too { break }
+        for j in d.jobs {
+            if j.over != over || j.what.is_empty() || about_of(j).config.cmd.is_empty() { continue }
+            if over && now - j.ended >= LINGERS_MS { continue }
+            if which.pid is .Some(p) && p == pid_of(j) { return j.clone() }
+            if !tag.is_empty() && about_of(j).tag == tag { return j.clone() }
+        }
+    }
+    fail missing(match which.pid { .Some(p) => "process with pid $p not found", .None => "process with tag $tag not found" })
+}
+
+/// Tells the keeper something about one command; false when it says no.
+pub fn tell(id: str, kind: u8, body: [u8], me: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
+    let line = reach(id, me)?
+    let _ = send(line, kind, body)
+    let box = Inbox {}
+    let got = answer(line, mut box, 30_000)
+    leave(line)
+    match got {
+        .Some(f) if f.kind == READY => "",
+        .Some(f) if f.kind == REFUSAL => std.text.from_utf8_lossy(f.body.view_of()),
+        _ => "the machine's keeper has stopped",
+    }
+}
+
+/// Gives a process input, waiting while it does not take it.
+priv fn feed(id: str, job: u8, bytes: [u8], me: str) needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+    let at: u64 = 0
+    let end = std.sys.Clock.wall().ns + 30_000_000_000
+    while at < bytes.len() {
+        let n = std.num.min(bytes.len() - at, 65_536u64)
+        let body: Vec<u8> = [job]
+        body.push_bytes(bytes[at..at + n])
+        let why = tell(id, FEED, body.view_of(), me)?
+        if why.is_empty() { at += n; continue }
+        if !std.text.contains(why, "not taken") { fail Wrong { status: 500u16, why: "stdin is not enabled or was closed" } }
+        if std.sys.Clock.wall().ns > end { fail Wrong { status: 408u16, why: why.clone() } }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+priv fn input_of(i: Input) -> Vec<u8> fails { Wrong } {
+    if i.pty is .Some(p) { return bytes_of_text(p)? }
+    bytes_of_text(i.stdin ?? "")?
+}
+
+priv fn process_call(s: Server, mut c: Conn, r: Request, id: str, user: str, method: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let said: Option<Reply> = .None
+    // A stream says what went wrong in its last message, not in its status.
+    let streams = method == "Start" || method == "Connect"
+    try { said = .Some(process_method(s, mut c, r, id, user, method)?) } catch {
+        Wrong { status, why } => if c.answered { c.open = false; said = .Some(done_reply()) } else if streams { said = .Some(failed_stream(mut c, status, why)) } else { said = .Some(fault_reply(status, why)) },
+        Refused { why } => if c.answered { c.open = false; said = .Some(done_reply()) } else if streams { said = .Some(failed_stream(mut c, status_of(why), why)) } else { said = .Some(fault_reply(status_of(why), why)) },
+        _ => ?,
+    }
+    said ?? done_reply()
+}
+
+priv fn process_method(s: Server, mut c: Conn, r: Request, id: str, user: str, method: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    match method {
+        "Start" => {
+            let ask: Begin = stream_request(mut c)?
+            known_user(id, user, s.me)?
+            let limit = time_limit(r)?
+            let job = start_process(id, user, ask, s.me)?
+            follow_process(mut c, r, id, job, 0u64, limit, true, s.me)?
+            return done_reply()
+        },
+        "Connect" => {
+            let ask: Ask = stream_request(mut c)?
+            let job = selected(id, ask.process, true)?
+            // Leaving off listening does not stop what was only joined.
+            follow_process(mut c, r, id, job, job.kept, time_limit(r)?, false, s.me)?
+            return done_reply()
+        },
+        "StreamInput" => { stream_input(mut c, id, s.me)?; return done_reply() },
+        _ => {},
+    }
+    let ask: Ask = read_json(mut c)?
+    if method == "List" {
+        let all: Vec<ProcessLine> = []
+        for j in (doing(id) ?? Doing {}).jobs {
+            if j.over || j.what.is_empty() { continue }
+            let a = about_of(j)
+            if a.config.cmd.is_empty() { continue }
+            all.push(ProcessLine { config: a.config.clone(), pid: pid_of(j), tag: a.tag.clone() })
+        }
+        return json_reply(200u16, Processes { processes: all })
+    }
+    let job = selected(id, ask.process, false)?
+    match method {
+        "SendInput" => {
+            let input = ask.input ?? Input {}
+            let terminal = about_of(job).pty
+            if terminal && input.pty is .None { fail Wrong { status: 500u16, why: "process has a pty; send pty input instead" } }
+            if !terminal && input.pty is .Some(_) { fail Wrong { status: 500u16, why: "process does not have a pty" } }
+            feed(id, job.id, input_of(input)?.view_of(), s.me)?
+        },
+        "SendSignal" => {
+            let named = ask.signal.as_str() ?? ""
+            let number = ask.signal.as_u64() ?? 0u64
+            let sign: u8 = if named == "SIGNAL_SIGKILL" || number == 9u64 { 9u8 } else if named == "SIGNAL_SIGTERM" || number == 15u64 { 15u8 } else { fail Wrong { status: 501u16, why: "invalid signal: ${if named.is_empty() { "$number" } else { named.clone() }}" } }
+            let why = tell(id, STOP_JOB, [job.id, sign], s.me)?
+            if !why.is_empty() { fail wrong(why) }
+        },
+        "CloseStdin" => {
+            if about_of(job).pty { fail Wrong { status: 520u16, why: "cannot close stdin for a pty process; send Ctrl+D (0x04) instead" } }
+            let why = tell(id, SHUT, [job.id], s.me)?
+            if !why.is_empty() { fail wrong(why) }
+        },
+        "Update" => {
+            if !about_of(job).pty { fail Wrong { status: 500u16, why: "process does not have a pty" } }
+            let size = (ask.pty ?? fail wrong("pty is needed")).size
+            let body: Vec<u8> = [job.id]
+            body.push_bytes(two(size.rows.to_u16())[0..2])
+            body.push_bytes(two(size.cols.to_u16())[0..2])
+            let why = tell(id, RESIZE, body.view_of(), s.me)?
+            if !why.is_empty() { fail wrong(why) }
+        },
+        _ => fail missing("there is no such method"),
+    }
+    json_reply(200u16, Done {})
+}
+
+priv fn start_process(id: str, user: str, ask: Begin, me: str) -> Job needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+    if ask.process.cmd.is_empty() { fail wrong("process cmd is required") }
+    let cwd = ask.process.cwd.clone()
+    if !cwd.is_empty() {
+        let said = capture(id, Order { words: ["\x01file-stat", cwd.clone()], user: user.clone() }, me)?
+        if said.code != 0u8 || !std.text.contains(std.text.from_utf8_lossy(said.out.view_of()), "FILE_TYPE_DIRECTORY") { fail wrong("cwd '$cwd' does not exist") }
+    }
+    let words: Vec<str> = [ask.process.cmd.clone()]
+    for a in ask.process.args { words.push(a.clone()) }
+    let env: Vec<str> = []
+    for n in ask.process.envs.keys_view() { env.push("$n=${ask.process.envs.get_view(n) ?? ""}") }
+    // envd says at once that a program cannot be started. The two shells that
+    // E2B's clients use are in every image, and are not asked about.
+    let program = ask.process.cmd.clone()
+    if program != "/bin/bash" && program != "/bin/sh" {
+        let said = capture(id, Order { words: ["\x01can-run", program.clone()], folder: cwd.clone(), env: env.clone(), user: user.clone() }, me)?
+        if said.code == 1u8 { fail missing("error starting process '$program': No such file or directory (os error 2)") }
+        if said.code == 2u8 { fail Wrong { status: 403u16, why: "error starting process '$program': Permission denied (os error 13)" } }
+    }
+    let size = match ask.pty { .Some(p) => p.size.clone(), .None => Size {} }
+    let terminal = ask.pty is .Some(_)
+    let tag = match ask.tag { .Some(t) => t.clone(), .None => "" }
+    let about = About { config: ask.process.clone(), tag, pty: terminal, nonce: random_hex(8u64) }
+    let o = Order {
+        words, folder: ask.process.cwd.clone(), env, user: user.clone(), terminal, detached: true,
+        keep_input: terminal || (ask.stdin ?? false), framed: true, rows: size.rows.to_u16(), cols: size.cols.to_u16(),
+    }
+    let line = reach(id, me)?
+    as_set(id, mut o)
+    let _ = send(line, ABOUT, std.bytes.of_str(std.json.encode(about)))
+    let _ = send(line, RUN, order_bytes(o).view_of())
+    let made = std.num.parse_u64(answer_to(line)?) ?? fail wrong("the process did not start")
+    Job { id: made.to_u8(), what: o.words[0].clone(), about: std.json.encode(about), framed: true }
+}
+
+/// What has been written to a log since `at`, as events. The new place in it.
+priv fn pass_on(mut c: Conn, path: str, at: u64, terminal: bool) -> u64 needs { Stay } fails { Refused, std.sys.IoError } {
+    let place = at
+    while there(path) {
+        let pieces = frames_from(path, place)?
+        if pieces.0.is_empty() { break }
+        place = pieces.1
+        for f in pieces.0 {
+            let text = std.enc.base64_str(f.body.view_of(), .Standard)
+            let data = if terminal { Data { pty: text } } else if f.kind == ERR { Data { stderr: text } } else { Data { stdout: text } }
+            if !stream_message(mut c, Told { event: ProcessEvent { data: .Some(data) } }) { return place }
+        }
+    }
+    place
+}
+
+/// The names that Go gives the signals a command meets.
+priv fn signal_name(n: u8) -> str {
+    match n {
+        1u8 => "hangup", 2u8 => "interrupt", 3u8 => "quit", 4u8 => "illegal instruction", 5u8 => "trace/breakpoint trap",
+        6u8 => "aborted", 7u8 => "bus error", 8u8 => "floating point exception", 9u8 => "killed", 10u8 => "user defined signal 1",
+        11u8 => "segmentation fault", 12u8 => "user defined signal 2", 13u8 => "broken pipe", 14u8 => "alarm clock", 15u8 => "terminated",
+        24u8 => "CPU time limit exceeded", 25u8 => "file size limit exceeded", 31u8 => "bad system call",
+        _ => "signal $n",
+    }
+}
+
+/// Streams a process's output until it ends or the caller leaves.
+priv fn follow_process(mut c: Conn, r: Request, id: str, job: Job, from: u64, limit: u64, kills: bool, me: str) needs { Serving } fails { Refused, std.sys.IoError } {
+    let dir = named(machines(), id)?
+    let about = about_of(job)
+    let path = log_of(dir, job.id)
+    if !start_stream(mut c) { return }
+    // The guest says the number of the process right after it has started it.
+    let number = pid_of(job)
+    let known = job.pid > 0u32
+    let until = std.sys.Clock.wall().ns + 500_000_000
+    while !known && std.sys.Clock.wall().ns < until {
+        for j in doing_in(dir).jobs {
+            if j.id == job.id && about_of(j).nonce == about.nonce { number = pid_of(j); known = j.pid > 0u32 || j.over }
+        }
+        if !known { std.sys.Clock.sleep(std.time.millis(2)) }
+    }
+    let _ = stream_message(mut c, Told { event: ProcessEvent { start: .Some(Started { pid: number }) } })
+    let began = std.sys.Clock.wall().ns
+    let ping = ping_every(r)
+    let last = began
+    let at = from
+    while c.open {
+        // The state first: what was printed before it ended is then in the log.
+        let found: Option<Job> = .None
+        for j in doing_in(dir).jobs { if j.id == job.id && about_of(j).nonce == about.nonce { found = .Some(j.clone()) } }
+        let before = at
+        at = pass_on(mut c, path, at, about.pty)?
+        let .Some(now) = found else { end_stream(mut c, 404u16, "the process is gone"); return }
+        if now.over {
+            // As Go's envd: what a signal ended has no exit code of its own.
+            let code = if now.signalled { -1i32 } else { now.code.to_i32() }
+            let status = if now.signalled { "signal: ${signal_name(now.code - 128u8)}" } else { "exit status $code" }
+            let _ = stream_message(mut c, Told { event: ProcessEvent { end: .Some(Ended { exitCode: code, exited: !now.signalled, status, error: if code == 0 { "" } else { status.clone() } }) } })
+            end_stream(mut c, 0u16, "")
+            return
+        }
+        if !there(keeper_socket(dir)) { end_stream(mut c, 503u16, "the sandbox stopped"); return }
+        if hung_up(mut c) { c.open = false; return }
+        let time = std.sys.Clock.wall().ns
+        if limit > 0u64 && (time - began) / 1_000_000 >= limit.to_i64() {
+            if kills { let _ = tell(id, STOP_JOB, [job.id, 9u8], me)? }
+            end_stream(mut c, 408u16, "the operation timed out")
+            return
+        }
+        if time - last >= ping { last = time; let _ = stream_message(mut c, StillThere { event: Waiting { keepalive: Alive {} } }) }
+        if before == at { std.sys.Clock.sleep(std.time.millis(20)) }
+    }
+}
+
+@derive(std.Json)
+priv struct Opening { process: Selector = Selector {} }
+
+@derive(std.Json)
+priv struct More { input: Input = Input {} }
+
+@derive(std.Json)
+priv struct Piece { start: Option<Opening> = .None, data: Option<More> = .None }
+
+/// Input as it comes, one envelope after the other.
+priv fn stream_input(mut c: Conn, id: str, me: str) needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let held = std.bytes.Bytes.new()
+    let job: u8 = 0
+    while true {
+        if envelope_length(held.view_of()) is .Some(n) {
+            if n > MOST_JSON { fail wrong("the message is too large") }
+            if held.len() >= n + 5u64 {
+                let flag = held.view_of()[0]
+                let piece: Piece = decoded(std.text.from_utf8_lossy(held.view_of()[5u64..n + 5u64]))?
+                held.consume(n + 5u64)
+                if (flag & END_OF_STREAM) != 0u8 { break }
+                if piece.start is .Some(o) { job = selected(id, o.process, false)?.id }
+                if piece.data is .Some(m) {
+                    if job == 0u8 { fail wrong("the first message names the process") }
+                    feed(id, job, input_of(m.input)?.view_of(), me)?
+                }
+                continue
+            }
+        }
+        if c.body_over { break }
+        let (more_of_it, whole) = body_piece(mut c)
+        if !whole { fail wrong("the stream broke off") }
+        held.push_bytes(more_of_it.view_of())
+    }
+    if start_stream(mut c) {
+        let _ = stream_message(mut c, Done {})
+        end_stream(mut c, 0u16, "")
+    }
+}

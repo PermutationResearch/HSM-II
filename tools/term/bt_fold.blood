@@ -1,0 +1,54 @@
+/// Long command output folds to its first and last rows. The widget leaves the
+/// rows between out of the view (widget.patch).
+namespace bterm
+
+/// Rows that stay at each end of folded output.
+priv const BT_FOLD_KEEP: u64 = 5u64
+
+/// The first and last rows of what a command printed.
+priv fn bt_output_rows(c: BtCommand) -> Option<(u64, u64)> {
+    let from: vt.AbsPoint = c.from ?? return .None
+    let to: vt.AbsPoint = c.to ?? return .None
+    let end: u64 = if to.col > 0u64 { to.abs_row + 1u64 } else { to.abs_row }
+    // A mark left of the line's end leaves that line to the command.
+    let first: u64 = if from.col > 0u64 { from.abs_row + 1u64 } else { from.abs_row }
+    if end <= first { return .None }
+    .Some((first, end - 1u64))
+}
+
+/// The fold inside what `c` printed, if it is folded.
+priv fn bt_folded(p: BtPaneEntry, c: BtCommand) -> Option<(u64, u64)> {
+    let (first, last) = bt_output_rows(c) ?? return .None
+    for (from, to) in p.state.folded() {
+        if from >= first && to <= last { return .Some((from, to)) }
+    }
+    .None
+}
+
+/// Folds output of more than `over` rows.
+priv fn bt_fold(mut p: BtPaneEntry, c: BtCommand, over: u64) -> bool {
+    let .Some((first, last)) = bt_output_rows(c) else { return false }
+    let printed: u64 = last - first + 1u64
+    if printed <= over || printed <= BT_FOLD_KEEP * 2u64 || bt_folded(p, c) is .Some(_) { return false }
+    p.state.fold_rows(first + BT_FOLD_KEEP, last - BT_FOLD_KEEP)
+    true
+}
+
+/// Folds `c`, or opens it again. False when it is too short to fold.
+priv fn bt_fold_toggle(mut p: BtPaneEntry, c: BtCommand) -> bool {
+    if bt_folded(p, c) is .Some((from, _)) {
+        p.state.unfold_row(from)
+        return true
+    }
+    bt_fold(mut p, c, 0u64)
+}
+
+/// The commands that have just ended, folded when what they printed is long.
+priv fn bt_fold_long(mut p: BtPaneEntry, ended: [vt.RowId], over: u64) {
+    if over == 0u64 || ended.is_empty() { return }
+    for c in bt_commands(p.state.term) {
+        for id in ended {
+            if c.id == id { let _ = bt_fold(mut p, c, over) }
+        }
+    }
+}

@@ -17,14 +17,39 @@ pub struct Kept {
     pub branch: bool = false
     /// Plan mode.
     pub looking: bool = false
+    /// What to tell the model first, once: the summary of a talk it cannot see.
+    pub brief: str = ""
+    /// The title was made by the model, so it may be made anew.
+    pub named: bool = false
+    /// What came of a branch that was left, to be told once.
+    pub other_way: str = ""
+    pub title: str = ""
+    /// The chat this one was copied from.
+    pub parent: str = ""
+    /// Other folders that may be changed.
+    pub also: Vec<str> = []
+    pub web: bool = false
+    /// Pinned chats come first in the list, and are not cleaned up.
+    pub pinned: bool = false
+    /// Where this chat went (`session moved`): going on with it starts a copy.
+    pub moved: str = ""
 }
 
 /// What was asked and the last thing that was said to it.
 @derive(std.Json)
-pub struct Exchange { pub asked: str, pub said: str }
+pub struct Exchange {
+    pub asked: str
+    pub said: str
+    /// How many messages there were before it, in which writing of the talk.
+    pub at: u64 = 0
+    pub era: u64 = 0
+}
 
 pub fn kept_of(name: str) -> Kept needs { Machine } fails { Failed } {
     if name.contains("/") || !name.starts_with("chat-") { fail Failed { why: "give the name of a chat, such as chat-20261223-101500-321, or `last`" } }
+    // One that `gc` put away comes back when it is named.
+    let put_away = std.path.join(std.path.join(std.path.parent(desk_of(name)) ?? ".", "archive"), name)
+    if (std.sys.Fs.exists(put_away) ?? false) && !(std.sys.Fs.exists(desk_of(name)) ?? true) { let _ = try std.sys.Fs.rename(put_away, desk_of(name)) }
     std.json.decode<Kept>(std.sys.Fs.read_text(std.path.join(desk_of(name), "chat.json")) ?? fail Failed { why: "there is no chat $name" }) ?? fail Failed { why: "the record of $name is not understood" }
 }
 
@@ -44,12 +69,13 @@ pub fn exchanges(name: str) -> Vec<Exchange> needs { Machine } {
 pub fn earlier(root: str) -> Vec<str> needs { Machine } {
     let out: Vec<str> = []
     let all = std.sys.Fs.list(desk_of("")) ?? []
+    let also = start_worktrees_of(root)
     // Names sort by time.
     for k in 0..all.len() {
         let name = all[all.len() - 1 - k].name.clone()
         if !name.starts_with("chat-") { continue }
         let kept = try kept_of(name)
-        if kept is .Ok(x) && x.root == root && !exchanges(name).is_empty() { out.push(name) }
+        if kept is .Ok(x) && (x.root == root || also.contains(x.root)) && (!exchanges(name).is_empty() || (std.sys.Fs.exists(std.path.join(desk_of(name), "asking")) ?? false)) { out.push(name) }
         if out.len() == 20 { break }
     }
     out
@@ -59,17 +85,54 @@ pub fn new_name() -> str needs { Machine } {
     let at = std.time.format_rfc3339(std.sys.Clock.wall())
     let day = std.text.replace(at[0..10].clone(), "-", "")
     let time = std.text.replace(at[11..19].clone(), ":", "")
-    "chat-$day-$time-${Posix.pid()}"
+    let name = "chat-$day-$time-${Posix.pid()}"
+    // One program may start several within a second.
+    let k: u64 = 2
+    let free = name.clone()
+    while std.sys.Fs.exists(desk_of(free)) ?? false { free = "$name-$k"; k += 1 }
+    free
 }
 
 /// Which chat `word` means: a name, a number from the list, or `last`.
 pub fn meant(root: str, word: str) -> str needs { Machine } fails { Failed } {
-    if word.starts_with("chat-") { return word.clone() }
+    if word.contains("/") || word.ends_with(".jsonl") { return at_path(word)? }
+    // A bare `--resume` where no list can be shown means the last one.
+    let number: u64 = if word == "last" || word == "?" { 1 } else { std.num.parse_u64(word) ?? 0 }
     let all = earlier(root)
-    if all.is_empty() { fail Failed { why: "there is no earlier chat in $root" } }
-    let n: u64 = if word == "last" { 1 } else { std.num.parse_u64(word) ?? 0 }
-    if n == 0 || n > all.len() { fail Failed { why: "there is no chat $word; /chats lists them" } }
-    all[n - 1].clone()
+    if number > 0 && number <= all.len() { return all[number - 1].clone() }
+    if word.starts_with("chat-") && (std.sys.Fs.exists(desk_of(word)) ?? false) { return word.clone() }
+    // The start of a name, or of the id given with `--session-id`: first among
+    // the chats of this folder, then among all of them, as omp looks.
+    if word.len() >= 6 {
+        for name in all { if started_with(name, word) { return name.clone() } }
+        let found = [e.name.clone() for e in std.sys.Fs.list(desk_of("")) ?? [] if e.name.starts_with("chat-") && started_with(e.name, word)]
+        if found.len() == 1 { return found[0].clone() }
+        if found.len() > 1 { fail Failed { why: "${found.len()} chats begin with $word" } }
+    }
+    if all.is_empty() && number > 0 { fail Failed { why: "there is no earlier chat in $root" } }
+    fail Failed { why: "there is no chat $word; /chats lists them" }
+}
+
+priv fn started_with(name: str, word: str) -> bool { name.starts_with(word) || name.contains("-$word") }
+
+/// A bare `--resume` in a terminal: the chats of this folder to choose from.
+/// Nothing chosen starts a new chat.
+pub fn which_chat(dir: str) -> str needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc, Addons } fails { Failed, std.sys.IoError } {
+    let all = earlier(std.sys.Fs.resolve(dir)?)
+    if all.is_empty() { return "" }
+    let rows: Vec<str> = []
+    for n in all { rows.push("${n[5..13]}  ${title_of(n)}") }
+    let got = choose_one("Go to ·", rows, "", 0) ?? return ""
+    all[got.at].clone()
+}
+
+/// The chat whose folder, or a file in it, is at this path.
+priv fn at_path(path: str) -> str needs { Machine } fails { Failed } {
+    let real = std.sys.Fs.resolve(path) ?? fail Failed { why: "there is no session file $path" }
+    let folder = if (std.sys.Fs.stat(real) ?? fail Failed { why: "there is no session file $path" }).kind is .Dir { real.clone() } else { std.path.parent(real) ?? "." }
+    let name: str = std.path.file_name(folder) ?? ""
+    if !name.starts_with("chat-") || (std.sys.Fs.resolve(desk_of(name)) ?? "") != folder { fail Failed { why: "$path is not the session file of a chat here" } }
+    name
 }
 
 /// A copy of a chat to go another way with. Gives back its name.
@@ -80,11 +143,13 @@ pub fn fork(name: str) -> str needs { Machine } fails { Failed, std.sys.IoError 
     // Two in one second would have one name.
     while std.sys.Fs.exists(desk_of(other))? { other = "$other-2" }
     std.sys.Fs.create_dir_mode(desk_of(other), 448)?
-    for f in ["talk.jsonl", "turns.jsonl"] {
+    for f in ["talk.jsonl", "turns.jsonl", "goal.json"] {
         let had = std.sys.Fs.read_text(std.path.join(desk_of(name), f)) ?? ""
         if !had.is_empty() { std.sys.Fs.write_atomic(std.path.join(desk_of(other), f), had)? }
     }
     kept.branch = !kept.talk.is_empty()
+    kept.parent = name.clone()
+    kept.title = ""
     std.sys.Fs.write_atomic(std.path.join(desk_of(other), "chat.json"), std.json.encode(kept))?
     other
 }
@@ -92,39 +157,5 @@ pub fn fork(name: str) -> str needs { Machine } fails { Failed, std.sys.IoError 
 pub fn as_markdown(name: str, all: [Exchange]) -> str {
     let out = "# $name\n"
     for x in all { out.push("\n## You\n\n${std.text.trim(x.asked)}\n\n## Agent\n\n${if x.said.is_empty() { "(no answer)" } else { std.text.trim(x.said) }}\n") }
-    out
-}
-
-/// Instructions the project keeps for a kind of work.
-pub struct Skill { pub name: str, pub about: str, pub path: str }
-
-/// One value from the head of a skill file.
-priv fn head_value(text: str, key: str) -> str {
-    let lines = std.text.lines(text)
-    if lines.is_empty() || std.text.trim(lines[0]) != "---" { return "" }
-    for k in 1..lines.len() {
-        let l = lines[k].clone()
-        if std.text.trim(l) == "---" { break }
-        if !l.starts_with("$key:") { continue }
-        let value = std.text.trim(l[key.len() + 1..l.len()])
-        if value != ">" && value != "|" && value != ">-" && value != "|-" { return std.text.trim_matches(value, "\"") }
-        let more: str = ""
-        for i in k + 1..lines.len() { if !lines[i].starts_with(" ") { break }; more.push("${std.text.trim(lines[i])} ") }
-        return std.text.trim(more)
-    }
-    ""
-}
-
-pub fn skills_of(root: str) -> Vec<Skill> needs { std.sys.Fs } {
-    let out: Vec<Skill> = []
-    for folder in [".claude/skills", ".agents/skills", "skills"] {
-        for e in std.sys.Fs.list(std.path.join(root, folder)) ?? [] {
-            let path = "$folder/${e.name}/SKILL.md"
-            let text = std.sys.Fs.read_text(std.path.join(root, path)) ?? continue
-            let known = false
-            for s in out { if s.name == e.name { known = true } }
-            if !known { out.push(Skill { name: e.name.clone(), about: one_line(head_value(text, "description"), 160), path }) }
-        }
-    }
     out
 }

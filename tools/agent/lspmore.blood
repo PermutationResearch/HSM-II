@@ -1,0 +1,173 @@
+namespace agent
+
+// The rest of omp's `lsp` tool (`status`, `reload`, `request`, `rename_file`,
+// diagnostics of the whole project) and its settings.
+
+@derive(std.Json)
+priv struct MoreCall { action: str, path: str = "", to: str = "", method: str = "", params: str = "", apply: bool = true, timeout: f64 = 0.0 }
+
+/// The seconds a language server gets: what the call says, or
+/// `lsp.requestTimeout` and at least 20; within 5 and 300 and `tools.maxTimeout`.
+pub fn Shop.lsp_wait(s: Shop, asked: f64) -> i64 needs { std.sys.Fs, std.sys.Env } {
+    let usual = std.num.max(knob_number(s.root, "lsp", "requestTimeout", 10.0), 20.0)
+    let wanted = std.num.clamp(if asked > 0.0 { asked } else { usual }, 5.0, 300.0)
+    let most = knob_number(s.root, "tools", "maxTimeout", 0.0)
+    (if most > 0.0 && wanted > most { most } else { wanted }).to_i64()
+}
+
+/// The project's own checkers, run like any command of the model.
+priv const CHECK_ALL: str = r#"ran=0
+if [ -f Cargo.toml ] && command -v cargo >/dev/null 2>&1; then ran=1; echo '## cargo check'; cargo check --message-format short 2>&1; fi
+if [ -f tsconfig.json ]; then ran=1; echo '## tsc --noEmit'; if [ -x node_modules/.bin/tsc ]; then node_modules/.bin/tsc --noEmit --pretty false; else npx --no-install tsc --noEmit --pretty false; fi 2>&1; fi
+if [ -f go.mod ] && command -v go >/dev/null 2>&1; then ran=1; echo '## go build'; go build ./... 2>&1; fi
+if { [ -f pyproject.toml ] || [ -f pyrightconfig.json ]; } && command -v pyright >/dev/null 2>&1; then ran=1; echo '## pyright'; pyright 2>&1; fi
+[ $ran = 1 ] || echo 'no checker for this project is installed: cargo, tsc, go or pyright'"#
+
+/// What `Shop.lsp` does not do itself; none for the rest.
+pub fn Shop.lsp_more(s: Shop, input: str, mut o: Outside) -> Option<str> needs { Machine } fails { Failed } {
+    let a = given<MoreCall>("lsp", input)?
+    let whole = a.path.is_empty() || a.path == "*"
+    match a.action {
+        "status" => {
+            let out: str = ""
+            for p in o.peers { out.push("${p.name}: running, ${p.open.len()} files open\n") }
+            .Some(if out.is_empty() { "no language server is running; one starts when a file of its kind is first asked about" } else { out })
+        },
+        "reload" => {
+            let gone: u64 = 0
+            let wanted = if whole { "" } else { "the ${s.language(a.path)?.0} server" }
+            let k = o.peers.len()
+            while k > 0 {
+                k -= 1
+                let name = o.peers[k].name.clone()
+                if !name.starts_with("the ") || !name.ends_with(" server") || !wanted.is_empty() && name != wanted { continue }
+                if (try o.peers.remove(k)) is .Ok(p) {
+                    // A held server is stopped too, or the next call would find it again.
+                    let _ = try p.ask("$$/holderStop", "{}", 5)
+                    p.end()
+                    gone += 1
+                }
+            }
+            // Nor is one that another chat left warm.
+            lsp_forget()
+            .Some("stopped $gone language server${if gone == 1 { "" } else { "s" }}; the next call starts afresh")
+        },
+        "diagnostics" if a.path == "*" => {
+            if !knob_on(s.root, "lsp", "workspaceDiagnostics", true) { fail Failed { why: "diagnostics of the whole project are off (lsp.workspaceDiagnostics)" } }
+            let ran = s.run(["/bin/bash", "-c", CHECK_ALL.clone()], std.num.max(s.lsp_wait(a.timeout).to_u64(), 120), false, 4_194_304)?
+            .Some(s.spilled(std.text.trim(ran.text))?)
+        },
+        "diagnostics" if a.path.contains("*") || a.path.contains("?") || a.path.contains("{") => {
+            let files = s.tool_files(a.path, "file", false, true)?
+            if files.is_empty() { fail Failed { why: "no files fit ${a.path}" } }
+            let out: str = ""
+            let n = std.num.min(files.len(), 20)
+            for f in files[0..n] {
+                let found = try s.wrong_in(f, mut o)
+                out.push(match found { .Ok(all) => if all.is_empty() { "$f: nothing is wrong\n" } else { "${std.text.join(all, "\n")}\n" }, .Err(e) => "$f: ${e.why}\n" })
+            }
+            if files.len() > n { out.push("[${files.len() - n} more files not checked]\n") }
+            .Some(s.spilled(std.text.trim(out))?)
+        },
+        "capabilities" | "request" => {
+            if whole { fail Failed { why: "say which server with `path`, a file of its language" } }
+            let (_, kind) = s.language(a.path)?
+            let k = o.speaker(s, a.path)?
+            if a.action == "capabilities" { return .Some(clip(o.peers[k].can.clone(), 12_000)) }
+            if a.method.is_empty() { fail Failed { why: "request needs `method`" } }
+            let uri = s.present(mut o.peers[k], a.path, kind)?
+            let params = if a.params.is_empty() { "{\"textDocument\":{\"uri\":${std.json.encode(uri)}}}" } else { a.params.clone() }
+            let _ = std.json.Value.parse(params) ?? fail Failed { why: "`params` is not JSON" }
+            .Some(clip(o.peers[k].ask(a.method, params, s.lsp_wait(a.timeout))?.encode(), 12_000))
+        },
+        "rename_file" => {
+            if a.to.is_empty() || whole { fail Failed { why: "rename_file needs `path` and `to`" } }
+            if s.looking && a.apply { fail Failed { why: "this is plan mode: nothing may be changed" } }
+            // Before the server's changes are written: the move itself must be able to happen.
+            let there = s.run(["/bin/bash", "-c", "[ -e \"$$1\" ] || { echo \"$$1 is not there\"; exit; }; [ ! -e \"$$2\" ] || echo \"$$2 is there already\"", "mv", a.path.clone(), a.to.clone()], 10)?
+            if !std.text.trim(there.text).is_empty() { fail Failed { why: "${std.text.trim(there.text)}; nothing was changed" } }
+            let full = [file_uri(full_path(a.path, s.root)), file_uri(full_path(a.to, s.root))]
+            let files = "{\"files\":[{\"oldUri\":${std.json.encode(full[0])},\"newUri\":${std.json.encode(full[1])}}]}"
+            let changed: Vec<str> = []
+            let server = try o.speaker(s, a.path)
+            if server is .Ok(k) {
+                let edit = try o.peers[k].ask("workspace/willRenameFiles", files, s.lsp_wait(a.timeout))
+                if edit is .Ok(e) && e is .Object { .. } {
+                    if !a.apply { return .Some("rename preview, nothing changed: ${a.path} to ${a.to}\n${s.planned(e)}") }
+                    changed = s.carry_out(e)?
+                }
+            }
+            if !a.apply { return .Some("rename preview, nothing changed: ${a.path} to ${a.to}") }
+            let _ = s.told(["/bin/bash", "-c", "mkdir -p -- \"$$(dirname -- \"$$2\")\" && mv -n -- \"$$1\" \"$$2\" && [ ! -e \"$$1\" ]", "mv", a.path.clone(), a.to.clone()])?
+            if server is .Ok(k) { let _ = try o.peers[k].tell("workspace/didRenameFiles", files) }
+            .Some("moved ${a.path} to ${a.to}${if changed.is_empty() { "" } else { "; updated ${std.text.join(changed, ", ")}" }}")
+        },
+        _ => .None,
+    }
+}
+
+/// A diagnostic without its place, so that a moved line is not a new one.
+priv fn what_it_says(line: str) -> str {
+    let at: Option<u64> = try std.text.find(line, ": ")
+    match at { .Some(k) => line[k + 2..line.len()].clone(), .None => line.clone() }
+}
+
+/// After a change, what the language server says is wrong, with
+/// `lsp.diagnosticsOnWrite` or `lsp.diagnosticsOnEdit`. Silent without one.
+pub fn Shop.lsp_after(s: Shop, path: str, written: bool, mut o: Outside) -> str needs { Machine } {
+    let key = if written { "diagnosticsOnWrite" } else { "diagnosticsOnEdit" }
+    if !s.may_use("lsp") || !knob_on(s.root, "lsp", "enabled", true) || !knob_on(s.root, "lsp", key, written) { return "" }
+    let found = try s.wrong_in(path, mut o)
+    let .Ok(all) = found else { return "" }
+    let fresh = all.clone()
+    if knob_on(s.root, "lsp", "diagnosticsDeduplicate", true) {
+        let at = std.path.join(s.desk(), "shown/${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(path)))[0..16]}")
+        let had = std.text.lines(file_text(at) ?? "")
+        fresh = [x.clone() for x in all if !had.contains(what_it_says(x))]
+        let _ = try std.sys.Fs.make_dir_all(std.path.join(s.desk(), "shown"))
+        let _ = try std.sys.Fs.write_atomic(at, std.text.join([what_it_says(x) for x in all], "\n"))
+    }
+    if fresh.is_empty() { "" } else { "\n\nThe language server says:\n${clip(std.text.join(fresh, "\n"), 2_000)}" }
+}
+
+priv fn Shop.wrong_in(s: Shop, path: str, mut o: Outside) -> Vec<str> needs { Machine } fails { Failed } {
+    let (_, kind) = s.language(path)?
+    let fresh = o.peers.len()
+    let k = o.speaker(s, path)?
+    let uri = s.present(mut o.peers[k], path, kind)?
+    if k == fresh { o.peers[k].settle(500, 10)? }
+    let out = s.troubles(mut o.peers[k], uri)?
+    // It has not spoken yet: what it says later is told then.
+    if out.is_empty() && (o.peers[k].wrong.get_cloned(uri) ?? std.json.Value.Null) is .Null { Addons.note("late-diagnostics", "${Addons.noted("late-diagnostics")}$k\t$uri\n") }
+    out
+}
+
+/// What servers that were slow after a change have said since; empty if nothing.
+pub fn Shop.late_diagnostics(s: Shop, mut o: Outside) -> str needs { Machine } {
+    let waiting = Addons.noted("late-diagnostics")
+    if waiting.is_empty() { return "" }
+    let still: str = ""
+    let said: Vec<str> = []
+    for line in std.text.lines(waiting) {
+        let parts = std.text.split(line, "\t")
+        let k = std.num.parse_u64(parts[0]) ?? continue
+        if parts.len() != 2 || k >= o.peers.len() { continue }
+        let uri = parts[1].clone()
+        let _ = try o.peers[k].settle(20, 1)
+        let all = o.peers[k].wrong.get_cloned(uri) ?? std.json.Value.Null
+        if all is .Null { still.push("$line\n"); continue }
+        for x in s.trouble_lines(uri, parts_of(all)) { said.push(x.clone()) }
+    }
+    Addons.note("late-diagnostics", still)
+    clip(std.text.join(said, "\n"), 2_000)
+}
+
+/// `lsp.lazy` false: the servers for what the project is written in start
+/// before anything asks, not at the first look or change.
+pub fn Shop.warm_languages(s: Shop, mut o: Outside) needs { Machine } {
+    if knob_on(s.root, "lsp", "lazy", true) || !s.may_use("lsp") || !knob_on(s.root, "lsp", "enabled", true) { return }
+    for pair in [("Cargo.toml", "main.rs"), ("package.json", "main.ts"), ("tsconfig.json", "main.ts"), ("deno.json", "main.ts"), ("pyproject.toml", "main.py"), ("setup.py", "main.py"), ("go.mod", "main.go"), ("compile_commands.json", "main.c"), ("Package.swift", "main.swift"), ("Blood.toml", "main.blood")] {
+        // One that is not installed is simply not started.
+        if std.sys.Fs.exists(std.path.join(s.root, pair.0)) ?? false { let _ = try o.speaker(s, std.path.join(s.root, pair.1)) }
+    }
+}

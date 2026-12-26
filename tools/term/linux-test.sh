@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Builds and tests the terminal on Linux, on a machine that may be thrown away: it
+# changes two things there that a Mac does not need. Run in tools/, after nothing:
+#   BLOOD_SRC=$HOME/blood-src bash term/linux-test.sh [COMMAND]
+set -uo pipefail
+[ "$(uname)" = Linux ] || { echo "for a Linux machine only"; exit 1; }
+here=$(cd "$(dirname "$0")" && pwd)
+export HSM_TERM_WORK=${HSM_TERM_WORK:-$HOME/tw}
+
+# The terminal starts commands through zsh, as on a Mac.
+# `look` reads databases and records with these, as a Mac has them already.
+for p in zsh fish tmux sqlite3 jq perl pdftoppm:poppler-utils ffmpeg yacc:bison /usr/sbin/sshd:openssh-server zbarimg:zbar-tools; do
+  command -v ${p%:*} >/dev/null || { sudo apt-get update >/dev/null && sudo apt-get install -y ${p#*:} >/dev/null; }
+done
+
+# macOS's own shell is bash 3.2, so the tests run its hooks in one too.
+if [ ! -x "$HOME/bash32/bin/bash" ]; then
+  # Bash 3.2 predates AArch64. Use Debian's platform probes on newer hosts.
+  if [ ! -f /usr/share/misc/config.guess ] || [ ! -f /usr/share/misc/config.sub ]; then
+    sudo apt-get update >/dev/null && sudo apt-get install -y autotools-dev >/dev/null
+  fi
+  (
+    mkdir -p /tmp/bash32 && cd /tmp/bash32 &&
+      curl -fsSL -o bash.tar.gz https://ftp.gnu.org/gnu/bash/bash-3.2.57.tar.gz &&
+      echo "3fa9daf85ebf35068f090ce51283ddeeb3c75eb5bc70b1a4a7cb05868bfe06a4  bash.tar.gz" | sha256sum -c --quiet && tar xzf bash.tar.gz && cd bash-3.2.57 &&
+      cp /usr/share/misc/config.guess /usr/share/misc/config.sub support/ &&
+      CC='gcc -std=gnu89 -w' CC_FOR_BUILD='gcc -std=gnu89 -w' ./configure --prefix="$HOME/bash32" --without-bash-malloc >/dev/null &&
+      make >/dev/null 2>&1 && make install >/dev/null 2>&1
+  ) || echo "bash 3.2 could not be built"
+fi
+export BT_BASH32=$HOME/bash32/bin/bash
+
+# Luau, for the plugins written in it: its own release, checked by its digest.
+if [ "$(uname -m)" = x86_64 ] && [ ! -x "$HOME/luau/luau" ]; then
+  (
+    mkdir -p "$HOME/luau" && cd "$HOME/luau" &&
+      curl -fsSL -o luau.zip https://github.com/luau-lang/luau/releases/download/0.751/luau-ubuntu.zip &&
+      echo "5078ded062b0fbc9a9250974b4bcaa6cd10886c24ca4cefa75ef6ab6bd4af1e9  luau.zip" | sha256sum -c --quiet &&
+      python3 -c 'import zipfile; zipfile.ZipFile("luau.zip").extractall()' && chmod +x luau
+  ) || echo "luau could not be fetched"
+fi
+[ -x "$HOME/luau/luau" ] && export LUAU_DIR=$HOME/luau
+
+# Debian keeps some kernel headers behind links, which Blood refuses.
+for l in $(find /usr/include -type l); do
+  t=$(readlink -f "$l")
+  case $t in /usr/include/*) ;; *) sudo rm "$l" && sudo cp -rL "$t" "$l" ;; esac
+done
+
+# Assemble the same workspace as macOS without building or signing a Mac app.
+bash "$here/build.sh" --prepare || exit 1
+cd "$HSM_TERM_WORK" || exit 1
+
+# The program as a Mac would compile it, as far as that goes without one.
+failed=0
+for p in bterm keep look; do
+  blood build "$p.main" --emit ir --target aarch64-apple-darwin --all-errors -o "/tmp/$p-mac.ll" 2>&1 | tail -5 || failed=1
+done
+
+if [ -n "${1:-}" ]; then eval "$1"; exit; fi
+for p in bterm keep look; do blood test "$p" 2>&1 | tail -15 || failed=1; done
+blood build bterm.main -o bterm && blood build keep.main -o keep/keep && blood build look.main -o look/look || exit 1
+mkdir -p app && cp bterm keep/keep look/look app/
+# One file at a time: look and ctl both drive keep, and a file of ctl tests
+# takes more than three minutes on this machine.
+BTERM=$PWD/app/bterm KEEP_BIN=$PWD/app/keep LOOK_BIN=$PWD/app/look node --test --test-concurrency=1 --test-timeout=600000 "$here"/../look/*.test.mjs || failed=1
+BTERM=$PWD/app/bterm KEEP_BIN=$PWD/app/keep LOOK_BIN=$PWD/app/look node --test --test-concurrency=1 --test-timeout=600000 "$here"/ctl.test.mjs || failed=1
+exit $failed

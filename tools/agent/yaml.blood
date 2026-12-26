@@ -1,0 +1,251 @@
+namespace agent
+
+// The settings of language servers and debuggers, in JSON or YAML, wherever
+// omp has them. The YAML read is what such files are written in: maps and lists
+// by indentation, `[..]` and `{..}`, quoted and plain words. What goes beyond
+// is refused, never guessed at.
+
+priv struct YamlLine { at: u64, indent: u64, text: str }
+
+/// A line without its comment: a `#` at the start or after a space, and not
+/// between quotes.
+priv fn uncommented(line: str) -> str {
+    let single = false
+    let double = false
+    let k: u64 = 0
+    while k < line.len() {
+        let b = line.byte(k)
+        if b == 92 && double { k += 2; continue }
+        if b == 34 && !single { double = !double }
+        if b == 39 && !double { single = !single }
+        if b == 35 && !single && !double && (k == 0 || line.byte(k - 1) == 32) { return line[0..k].clone() }
+        k += 1
+    }
+    line.clone()
+}
+
+/// The JSON a YAML text stands for.
+pub fn yaml_json(text: str) -> str needs {} fails { Failed } {
+    let lines: Vec<YamlLine> = []
+    let n: u64 = 0
+    for raw in std.text.lines(text) {
+        n += 1
+        let line = uncommented(raw)
+        if std.text.trim(line).is_empty() || std.text.trim(line) == "---" && lines.is_empty() { continue }
+        let indent: u64 = 0
+        while indent < line.len() && line.byte(indent) == 32 { indent += 1 }
+        if line.byte(indent) == 9 { fail Failed { why: "line $n: indent with spaces, not tabs" } }
+        lines.push(YamlLine { at: n, indent, text: std.text.trim(line).clone() })
+    }
+    if lines.is_empty() { return "{}" }
+    let k: u64 = 0
+    let first = lines[0].indent
+    let out = yaml_block(mut lines, mut k, first, 0)?
+    if k < lines.len() { fail Failed { why: "line ${lines[k].at}: it is indented like nothing above it" } }
+    out
+}
+
+priv fn item(text: str) -> bool { text == "-" || text.starts_with("- ") }
+
+/// Where the `:` that ends a key is, if the line has one.
+priv fn colon(text: str) -> Option<u64> {
+    let single = false
+    let double = false
+    if text.starts_with("[") || text.starts_with("{") { return .None }
+    for k in 0..text.len() {
+        let b = text.byte(k)
+        if b == 34 && !single { double = !double }
+        if b == 39 && !double { single = !single }
+        if b == 58 && !single && !double && (k + 1 == text.len() || text.byte(k + 1) == 32) { return .Some(k) }
+    }
+    .None
+}
+
+/// The map or list that starts at line `k` and stands `indent` in.
+priv fn yaml_block(mut lines: Vec<YamlLine>, mut k: u64, indent: u64, deep: u64) -> str needs {} fails { Failed } {
+    let at = lines[k].at
+    if deep > 30 { fail Failed { why: "line $at: it goes too deep" } }
+    let parts: Vec<str> = []
+    if item(lines[k].text) {
+        while k < lines.len() && lines[k].indent == indent && item(lines[k].text) {
+            let rest = std.text.trim(lines[k].text[1..lines[k].text.len()]).clone()
+            if rest.is_empty() {
+                k += 1
+                if k < lines.len() && lines[k].indent > indent { let under = lines[k].indent; parts.push(yaml_block(mut lines, mut k, under, deep + 1)?) } else { parts.push("null") }
+            } else if colon(rest) is .Some(_) || item(rest) {
+                // What follows the dash starts a map or a list of its own there.
+                let inner = indent + lines[k].text.len() - rest.len()
+                lines[k].indent = inner
+                lines[k].text = rest.clone()
+                parts.push(yaml_block(mut lines, mut k, inner, deep + 1)?)
+            } else {
+                parts.push(yaml_value(rest, lines[k].at)?)
+                k += 1
+            }
+        }
+        return "[${std.text.join(parts, ",")}]"
+    }
+    if colon(lines[k].text) is .None {
+        let one = yaml_value(lines[k].text, at)?
+        k += 1
+        return one
+    }
+    let seen: Vec<str> = []
+    while k < lines.len() && lines[k].indent == indent && !item(lines[k].text) {
+        let text = lines[k].text.clone()
+        let line = lines[k].at
+        let cut = colon(text) ?? fail Failed { why: "line $line: a `key: value` is meant here" }
+        let name = std.text.trim(text[0..cut]).clone()
+        let key = if name.starts_with("\"") || name.starts_with("'") { let q = yaml_value(name, line)?; (std.json.Value.parse(q) ?? std.json.Value.Null).as_str() ?? "" } else { name.clone() }
+        if key.is_empty() || key == "<<" || key.starts_with("&") || key.starts_with("*") || key.starts_with("?") { fail Failed { why: "line $line: this kind of key is not read" } }
+        if seen.contains(key) { fail Failed { why: "line $line: $key is there twice" } }
+        seen.push(key.clone())
+        let rest = std.text.trim(text[cut + 1..text.len()]).clone()
+        k += 1
+        let value: str = "null"
+        if !rest.is_empty() { value = yaml_value(rest, line)? } else if k < lines.len() && (lines[k].indent > indent || lines[k].indent == indent && item(lines[k].text)) {
+            let under = lines[k].indent
+            value = yaml_block(mut lines, mut k, under, deep + 1)?
+        }
+        parts.push("${std.json.encode(key)}:$value")
+    }
+    "{${std.text.join(parts, ",")}}"
+}
+
+/// What stands after a `:` or a dash: one word, or `[..]` or `{..}`.
+priv fn yaml_value(text: str, line: u64) -> str needs {} fails { Failed } {
+    let k: u64 = 0
+    let out = yaml_flow(text, mut k, "", line)?
+    if k < text.len() { fail Failed { why: "line $line: there is more after the value" } }
+    out
+}
+
+priv fn skip_spaces(text: str, mut k: u64) { while k < text.len() && text.byte(k) == 32 { k += 1 } }
+
+/// One value from `k` on; a plain word ends at one of `ends`.
+priv fn yaml_flow(text: str, mut k: u64, ends: str, line: u64) -> str needs {} fails { Failed } {
+    skip_spaces(text, mut k)
+    if k >= text.len() { return "null" }
+    let c = text[k..k + 1].clone()
+    if c == "[" || c == "{" {
+        let close = if c == "[" { "]" } else { "}" }
+        let parts: Vec<str> = []
+        k += 1
+        while true {
+            skip_spaces(text, mut k)
+            if k >= text.len() { fail Failed { why: "line $line: `$close` is missing; a list in brackets stands on one line" } }
+            if text[k..k + 1] == close { k += 1; break }
+            let one = yaml_flow(text, mut k, if c == "[" { ",]" } else { ":,}" }, line)?
+            if c == "{" {
+                skip_spaces(text, mut k)
+                if k >= text.len() || text[k..k + 1] != ":" { fail Failed { why: "line $line: `key: value` is meant in braces" } }
+                k += 1
+                let value = yaml_flow(text, mut k, ",}", line)?
+                let key = (std.json.Value.parse(one) ?? std.json.Value.Null).as_str() ?? one.clone()
+                parts.push("${std.json.encode(key)}:$value")
+            } else { parts.push(one) }
+            skip_spaces(text, mut k)
+            if k < text.len() && text[k..k + 1] == "," { k += 1 } else if k >= text.len() || text[k..k + 1] != close { fail Failed { why: "line $line: `,` or `$close` is missing" } }
+        }
+        return "$c${std.text.join(parts, ",")}$close"
+    }
+    if c == "\"" || c == "'" {
+        let out: str = ""
+        k += 1
+        let from = k
+        while k < text.len() {
+            if c == "\"" && text.byte(k) == 92 {
+                k += 2
+                continue
+            }
+            if text[k..k + 1] == c {
+                if c == "'" && k + 1 < text.len() && text[k + 1..k + 2] == c { k += 2; continue }
+                break
+            }
+            k += 1
+        }
+        if k >= text.len() { fail Failed { why: "line $line: a quote is not closed" } }
+        let body = text[from..k].clone()
+        k += 1
+        if c == "'" { return std.json.encode(std.text.replace(body, "''", "'")) }
+        // The escapes of a double-quoted word are those of JSON.
+        let v = std.json.Value.parse("\"$body\"") ?? fail Failed { why: "line $line: an escape that is not read" }
+        out = std.json.encode(v.as_str() ?? "")
+        return out
+    }
+    if "&*!|>%@`?".contains(c) { fail Failed { why: "line $line: `$c` starts something that is not read here; quote it if it is a word" } }
+    let from = k
+    while k < text.len() && !ends.contains(text[k..k + 1]) { k += 1 }
+    let word = std.text.trim(text[from..k]).clone()
+    if ends.is_empty() && (word.contains(": ") || word.ends_with(":")) { fail Failed { why: "line $line: quote a word with `: ` in it" } }
+    if word == "true" || word == "True" { return "true" }
+    if word == "false" || word == "False" { return "false" }
+    if word == "null" || word == "~" || word == "Null" { return "null" }
+    if (std.json.Value.parse(word) ?? std.json.Value.Null).as_f64() is .Some(_) { return word }
+    std.json.encode(word)
+}
+
+/// What one folder says in `lsp.*` or `dap.*`, the weakest file first.
+priv fn files_in(folder: str, stem: str) -> Vec<str> {
+    [std.path.join(folder, n) for n in [".$stem.yml", "$stem.yml", ".$stem.yaml", "$stem.yaml", ".$stem.json", "$stem.json"]]
+}
+
+/// The servers (`lsp`) or debuggers (`dap`) set up, each with all its fields,
+/// those of the strongest place first. A stronger place replaces fields of a
+/// weaker one; an object such as `settings` as a whole.
+pub fn Shop.tool_servers(s: Shop, key: str) -> Vec<(str, std.json.Value)> needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    let stem = if key == "debug" { "dap" } else { "lsp" }
+    let wrapper = if key == "debug" { "adapters" } else { "servers" }
+    let ours = settings_folder()
+    let order: Vec<str> = []
+    let merged: std.Map<str, str> = std.Map.new()
+    // Weakest first: home, packs, our settings, the project's folders, the project.
+    let layers: Vec<(Vec<str>, str)> = []
+    layers.push((files_in(knows_of(s.root).home, stem), ""))
+    // `lsp.projectConfig` off: nothing of the project says which server runs.
+    let theirs = key != "lsp" || knob_on("", "lsp", "projectConfig", true)
+    let all = packs(if theirs { s.root.clone() } else { "" })
+    let i = all.len()
+    while i > 0 {
+        i -= 1
+        layers.push(([std.path.join(all[i], "pack.json")], all[i].clone()))
+        layers.push((files_in(all[i], stem), all[i].clone()))
+    }
+    layers.push((files_in(ours, stem), ""))
+    layers.push(([std.path.join(ours, "config.json")], "settings"))
+    if theirs {
+        for f in [".claude", ".agent", ".omp"] { layers.push((files_in(std.path.join(s.root, f), stem), "")) }
+        layers.push((files_in(s.root, stem), ""))
+    }
+    for layer in layers {
+        let named: Vec<str> = []
+        for f in layer.0 {
+            let text = file_text(f) ?? continue
+            if !layer.1.is_empty() && layer.1 != "settings" { text = at_home(text, layer.1) }
+            let json: str = ""
+            if f.ends_with(".json") { json = text.clone() } else {
+                let got = try yaml_json(text)
+                match got { .Ok(j) => json = j.clone(), .Err(e) => fail Failed { why: "$f: ${e.why}" } }
+            }
+            let v = std.json.Value.parse(json) ?? fail Failed { why: "$f is not JSON" }
+            // Our own settings and a pack keep them under a name of theirs.
+            if f.ends_with("/pack.json") || f.ends_with("/config.json") { v = dig(v, [key.clone()]) }
+            if !(dig(v, [wrapper.clone()]) is .Null) { v = dig(v, [wrapper.clone()]) }
+            for n in names_in(v) {
+                let one = dig(v, [n.clone()])
+                if !one.is_object() { continue }
+                let had = merged.get_cloned(n) ?? "{}"
+                let next = had.clone()
+                for field in names_in(one) { next = changed(std.json.Value.parse(next) ?? std.json.Value.Null, field, .Some(dig(one, [field.clone()]).encode())) }
+                let _ = merged.insert(n.clone(), next)
+                if !named.contains(n) { named.push(n.clone()) }
+            }
+        }
+        let next: Vec<str> = [n.clone() for n in named]
+        for n in order { if !named.contains(n) { next.push(n.clone()) } }
+        order = next
+    }
+    let out: Vec<(str, std.json.Value)> = []
+    for n in order { out.push((n.clone(), std.json.Value.parse(merged.get_cloned(n) ?? "{}") ?? std.json.Value.Null)) }
+    out
+}

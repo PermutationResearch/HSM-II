@@ -2,12 +2,18 @@ namespace agent
 
 /// What a key press asks for beyond changing the text.
 @derive(Copy, Eq)
-pub enum Asked { Nothing, Send, Quit, Drop, Complete }
+pub enum Asked { Nothing, Send, Quit, Drop, Complete, Picture, Editor, Find, Order }
 
 /// The text being typed. It knows nothing of the terminal: bytes go in, and
 /// rows to show come out.
 pub struct Line {
     pub text: str = ""
+    /// `tui.mouse` outside the fullscreen window: the terminal reports clicks,
+    /// `cursor_row` is the screen row it says the cursor is on, and `clicks`
+    /// the rows under it that a click opens.
+    pub mouse: bool = false
+    priv cursor_row: u64 = 0
+    pub clicks: Vec<(u64, str)> = []
     /// A byte offset in `text`, always between two characters.
     pub at: u64 = 0
     pub past: Vec<str> = []
@@ -17,7 +23,89 @@ pub struct Line {
     priv pasting: bool = false
     /// The start of a key that has not fully arrived.
     priv rest: Vec<u8> = []
+    /// The person's own keys, each with what it does: `/model next`.
+    pub keys: Vec<(str, str)> = []
+    /// What the last of them asked for.
+    pub order: str = ""
+    /// The keys of Vim. `normal` is its mode in which letters are commands.
+    pub vim: bool = false
+    /// `showHardwareCursor` off: the cursor is drawn here, and the terminal's
+    /// own is hidden while the person types.
+    pub soft: bool = false
+    /// `tui.vimYankToClipboard`.
+    pub yanks_out: bool = false
+    pub normal: bool = false
+    priv begun: str = ""
+    /// What Vim mode keeps besides.
+    pub v: VimState = VimState {}
+    priv undo: Vec<(str, u64)> = []
+    /// What may come next, and for which text that was thought.
+    pub offer: str = ""
+    pub offer_for: str = ""
+    /// What may be asked next, for the empty line.
+    /// What may be asked next, all of them.
+    pub asks: Vec<str> = []
+    /// `paste.largeMenuThreshold` and `paste.autoFileThreshold`, the paste that
+    /// waits for an answer, and the one to write to a file.
+    pub menu_from: u64 = 0
+    /// `secrets.enabled`: a paste that looks like a secret waits for a name.
+    pub veils: bool = false
+    pub secret: str = ""
+    pub secret_name: str = ""
+    /// Named or locked since the chat last took them: name and value.
+    pub secrets_named: Vec<(str, str)> = []
+    pub locks: u64 = 0
+    pub spill_over: u64 = 0
+    pub offered: str = ""
+    pub to_file: str = ""
+    pub next_ask: str = ""
+    /// Misspelt words, each followed by what it may have been.
+    pub wrong: Vec<Vec<str>> = []
+    /// What modules colour in the text `marked_text`: from, to, and the code.
+    pub marks: Vec<(u64, u64, str)> = []
+    pub marked_text: str = ""
+    /// The window of a fullscreen chat.
+    pub full: Full = Full {}
+    /// The person's chords for what the line does, each with what it stands for.
+    pub remap: Vec<(str, str)> = []
+    pub ways: InputWays = InputWays {}
+    /// The byte of the key that dictates while it is held.
+    pub talk_byte: u8 = 32
+    /// Something to say under the line.
+    pub note: str = ""
+    pub armed_clear: i64 = 0
+    pub armed_quit: i64 = 0
+    pub armed_escape: i64 = 0
+    /// Escapes by themselves that nobody has counted yet.
+    pub escapes: u64 = 0
+    pub armed_slash: str = ""
+    /// What was cut out, the newest last; `yanked` bytes of one were just put
+    /// back. Then what the text was before each change.
+    pub ring: Vec<str> = []
+    pub ring_at: u64 = 0
+    pub yanked: u64 = 0
+    pub undone: Vec<(str, u64)> = []
+    pub redone: Vec<(str, u64)> = []
+    pub typing: bool = false
+    /// The next letter is where to jump: forward 1, back -1.
+    pub jumping: i64 = 0
+    /// For the terminal: a copy to write, or the screen to draw anew.
+    pub send: str = ""
+    pub redraw: bool = false
+    /// Holding Space does not record.
+    pub no_hold: bool = false
 }
+
+/// Empties the line, keeping what was there for the arrow up.
+pub fn Line.clear(mut l: Line) {
+    if l.ways.recall && !std.text.trim(l.text).is_empty() { l.past.push(l.text.clone()) }
+    l.text = ""
+    l.at = 0
+    l.shown = l.past.len()
+}
+
+/// Keys that came with others and are for the next look.
+pub fn Line.hold(mut l: Line, bytes: [u8]) { for b in bytes { l.rest.push(b) } }
 
 priv const ESC: u8 = 27
 
@@ -29,15 +117,27 @@ pub fn Line.next(mut l: Line) {
     l.text = ""
     l.at = 0
     l.typed = ""
+    l.undone = []
+    l.redone = []
     l.shown = l.past.len()
 }
 
-priv fn Line.insert(mut l: Line, s: str) {
+pub fn Line.insert(mut l: Line, s: str) {
     l.text = "${l.text[0..l.at]}$s${l.text[l.at..l.text.len()]}"
     l.at += s.len()
 }
 
 pub fn Line.put(mut l: Line, s: str) { l.insert(s) }
+
+/// Puts another word in place of the one before the cursor.
+pub fn Line.swap_word(mut l: Line, new: str) {
+    // What Tab put there last ends with a space.
+    let end = l.at
+    if end > 0 && l.text.byte(end - 1) == 32 { l.at = end - 1 }
+    let from = l.at - l.word_before().len()
+    l.cut(from, end)
+    l.insert(new)
+}
 
 /// The word that ends at the cursor.
 pub fn Line.word_before(l: Line) -> str {
@@ -46,45 +146,45 @@ pub fn Line.word_before(l: Line) -> str {
     l.text[k..l.at].clone()
 }
 
-priv fn Line.before(l: Line, at: u64) -> u64 {
+pub fn Line.before(l: Line, at: u64) -> u64 {
     if at == 0 { return 0 }
     let k = at - 1
     while !std.text.is_char_boundary(l.text, k) { k -= 1 }
     k
 }
 
-priv fn Line.after(l: Line, at: u64) -> u64 {
+pub fn Line.after(l: Line, at: u64) -> u64 {
     if at >= l.text.len() { return l.text.len() }
     let k = at + 1
     while !std.text.is_char_boundary(l.text, k) { k += 1 }
     k
 }
 
-priv fn Line.start(l: Line) -> u64 {
+pub fn Line.start(l: Line) -> u64 {
     let k = l.at
     while k > 0 && l.text.byte(k - 1) != 10 { k -= 1 }
     k
 }
 
-priv fn Line.end(l: Line) -> u64 {
+pub fn Line.end(l: Line) -> u64 {
     let k = l.at
     while k < l.text.len() && l.text.byte(k) != 10 { k += 1 }
     k
 }
 
-priv fn Line.cut(mut l: Line, from: u64, to: u64) {
+pub fn Line.cut(mut l: Line, from: u64, to: u64) {
     l.text = "${l.text[0..from]}${l.text[to..l.text.len()]}"
     l.at = from
 }
 
-priv fn Line.word(l: Line) -> u64 {
+pub fn Line.word(l: Line) -> u64 {
     let k = l.at
     while k > 0 && l.text.byte(k - 1) <= 32 { k -= 1 }
     while k > 0 && l.text.byte(k - 1) > 32 { k -= 1 }
     k
 }
 
-priv fn Line.look(mut l: Line, to: u64) {
+pub fn Line.look(mut l: Line, to: u64) {
     if l.shown == l.past.len() { l.typed = l.text.clone() }
     l.shown = to
     l.text = if to == l.past.len() { l.typed.clone() } else { l.past[to].clone() }
@@ -92,10 +192,11 @@ priv fn Line.look(mut l: Line, to: u64) {
 }
 
 /// How long the key at the start of `b` is, or none if more has to come.
-priv fn key_length(b: [u8]) -> Option<u64> {
+pub fn key_length(b: [u8]) -> Option<u64> {
     if b[0] == ESC {
         if b.len() < 2 { return .None }
         if b[1] == 79 { return if b.len() < 3 { .None } else { .Some(3) } }
+        if b[1] == ESC { return .Some(1) }
         if b[1] != 91 { return .Some(2) }
         let k: u64 = 2
         while k < b.len() { if b[k] >= 64 { return .Some(k + 1) }; k += 1 }
@@ -108,8 +209,9 @@ priv fn key_length(b: [u8]) -> Option<u64> {
 /// Takes what arrived from the keyboard. Stops at the first key that asks for
 /// something; what came after it stays for the next call with no bytes.
 pub fn Line.take(mut l: Line, bytes: [u8]) -> Asked {
-    let all = l.rest.clone()
-    for b in bytes { all.push(b) }
+    let typed = l.rest.clone()
+    for b in bytes { typed.push(b) }
+    let all = l.unqueued(typed)
     let k: u64 = 0
     let asked = Asked.Nothing
     // A paste is put in at once: letter by letter, a long one would take minutes.
@@ -119,12 +221,14 @@ pub fn Line.take(mut l: Line, bytes: [u8]) -> Asked {
         let key = std.text.from_utf8_lossy(all[k..k + n])
         k += n
         if key == "\u{1b}[200~" { l.pasting = true; continue }
-        if key == "\u{1b}[201~" { l.pasting = false; l.insert(pasted); pasted = ""; continue }
+        if key == "\u{1b}[201~" { l.pasting = false; if !l.secret_paste(pasted) && !l.large_paste(pasted) { l.keep(l.text, l.at); l.insert(pasted) }; pasted = ""; continue }
         if l.pasting {
             if key == "\r" { pasted.push("\n") } else if key.byte(0) >= 32 || key == "\n" || key == "\t" { pasted.push(key) }
             continue
         }
-        asked = l.press(key)
+        if l.mouse && key.starts_with("\u{1b}[") && (key.ends_with("R") || key.starts_with("\u{1b}[<")) { asked = l.pointed(key); continue }
+        // Vim's Escape and the next key may come together, as Alt would.
+        if l.vim && n == 2 && key.byte(0) == ESC { l.leave(); asked = l.press(key[1..2].clone()) } else { asked = l.press(key) }
     }
     if !pasted.is_empty() { l.insert(pasted) }
     l.rest = []
@@ -132,13 +236,51 @@ pub fn Line.take(mut l: Line, bytes: [u8]) -> Asked {
     asked
 }
 
+/// The terminal's answer about the cursor, or a click or the wheel.
+priv fn Line.pointed(mut l: Line, key: str) -> Asked {
+    let body = key[2..key.len() - 1].clone()
+    if key.ends_with("R") { l.cursor_row = std.num.parse_u64(std.text.split(body, ";")[0]) ?? 0; return .Nothing }
+    let parts = std.text.split(body, ";")
+    if parts.len() != 3 || parts[0] != "<0" || !key.ends_with("M") || l.cursor_row == 0 { return .Nothing }
+    let row = std.num.parse_u64(parts[2]) ?? 0
+    for c in l.clicks { if l.cursor_row + c.0 == row { l.order = c.1.clone(); return .Order } }
+    .Nothing
+}
+
 /// A lone Escape looks like the start of a longer key. Call this when nothing
 /// followed it.
-pub fn Line.settle(mut l: Line) { if l.rest.len() == 1 && l.rest[0] == ESC { l.rest = [] } }
+pub fn Line.settle(mut l: Line) {
+    if !(l.rest.len() == 1 && l.rest[0] == ESC) { return }
+    l.rest = []
+    if !l.secret.is_empty() { l.choose_secret("\u{1b}"); return }
+    if !l.offered.is_empty() { let _ = l.choose_paste("\u{1b}"); return }
+    if l.takes_escape() { l.leave() } else { l.escapes += 1 }
+}
 
-priv fn Line.press(mut l: Line, name: str) -> Asked {
+/// The bytes of a key by its name, such as ctrl-o, alt-m or f5.
+pub fn key_bytes(name: str) -> Option<str> {
+    let low = std.text.lower(name)
+    if low.len() == 6 && low.starts_with("ctrl-") && low.byte(5) >= 97 && low.byte(5) <= 122 { return .Some(std.text.from_utf8_lossy([low.byte(5) - 96])) }
+    if name.len() == 5 && low.starts_with("alt-") { return .Some("\u{1b}${name[4..5]}") }
+    let names: [str; 12] = ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12"]
+    let sent: [str; 12] = ["OP", "OQ", "OR", "OS", "[15~", "[17~", "[18~", "[19~", "[20~", "[21~", "[23~", "[24~"]
+    for k in 0..12 { if names[k] == low { return .Some("\u{1b}${sent[k]}") } }
+    .None
+}
+
+pub fn Line.basic(mut l: Line, typed: str) -> Asked {
+    let name: str = typed.clone()
+    for r in l.remap { if r.0 == typed { name = r.1.clone() } }
+    if name.is_empty() { return .Nothing }
+    for k in l.keys { if k.0 == name { l.order = k.1.clone(); return .Order } }
+    if l.normal {
+        // The arrows are Vim's own keys there, and Ctrl-R redoes.
+        let vim: str = match name { "\u{1b}[A" | "\u{1b}OA" => "k", "\u{1b}[B" | "\u{1b}OB" => "j", "\u{1b}[C" | "\u{1b}OC" => "l", "\u{1b}[D" | "\u{1b}OD" => "h", _ => name.clone() }
+        if vim == "\x12" || (vim.byte(0) >= 32 && vim.byte(0) != 127) { return l.vim_key(vim) }
+    }
     match name {
         "\r" => return .Send,
+        "\u{1b}" => if l.takes_escape() { l.leave() } else { l.escapes += 1 },
         // Ctrl-J, and Alt-Enter.
         "\n" | "\u{1b}\r" => l.insert("\n"),
         "\u{3}" => return if l.text.is_empty() { .Quit } else { .Drop },
@@ -146,18 +288,40 @@ priv fn Line.press(mut l: Line, name: str) -> Asked {
         "\u{7f}" | "\u{8}" => l.cut(l.before(l.at), l.at),
         "\u{1b}[3~" => l.cut(l.at, l.after(l.at)),
         "\u{1}" | "\u{1b}[H" | "\u{1b}OH" => l.at = l.start(),
-        "\u{5}" | "\u{1b}[F" | "\u{1b}OF" => l.at = l.end(),
+        "\u{5}" | "\u{1b}[F" | "\u{1b}OF" => if l.at == l.text.len() { l.insert(l.ghost()) } else { l.at = l.end() },
+        "\x12" => return .Find,
         "\u{2}" | "\u{1b}[D" | "\u{1b}OD" => l.at = l.before(l.at),
-        "\u{6}" | "\u{1b}[C" | "\u{1b}OC" => l.at = l.after(l.at),
+        "\u{6}" | "\u{1b}[C" | "\u{1b}OC" => if l.at == l.text.len() { l.insert(l.ghost()) } else { l.at = l.after(l.at) },
         "\u{b}" => l.cut(l.at, l.end()),
         "\u{15}" => l.cut(l.start(), l.at),
         "\u{17}" | "\u{1b}\u{7f}" => l.cut(l.word(), l.at),
         "\u{10}" | "\u{1b}[A" | "\u{1b}OA" => if l.shown > 0 { l.look(l.shown - 1) },
         "\u{e}" | "\u{1b}[B" | "\u{1b}OB" => if l.shown < l.past.len() { l.look(l.shown + 1) },
-        "\t" => return .Complete,
-        _ => if name.byte(0) >= 32 { l.insert(name) },
+        // A predicted word is taken with a space after it; Right takes it without.
+        "\t" => if l.word_shown().is_empty() { return .Complete } else { l.insert("${l.word_shown()} ") },
+        // Ctrl-V and Ctrl-G. The terminal pastes text itself, but not pictures.
+        "\x16" => return .Picture,
+        "\x07" => return .Editor,
+        _ => if name.byte(0) >= 32 {
+            if l.v.over && l.at < l.end() { l.cut(l.at, l.after(l.at)) }
+            l.insert(name)
+        },
     }
     .Nothing
+}
+
+/// Where the misspelt words stand, as words by themselves and not in a path.
+priv fn Line.wrong_places(l: Line) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for w in l.wrong {
+        let k: u64 = 0
+        while place(l.text, w[0], k) is .Some(at) {
+            let end = at + w[0].len()
+            if (at == 0 || " \n\t(\"'[".contains(l.text[at - 1..at])) && (end == l.text.len() || l.kind(end) == 0 || l.kind(end) == 2 && (end + 1 == l.text.len() || l.kind(end + 1) == 0)) { out.push((at, end)) }
+            k = end
+        }
+    }
+    out
 }
 
 /// The rows to show, and where the cursor is in them.
@@ -167,17 +331,28 @@ pub struct Rows { pub rows: Vec<str>, pub row: u64, pub col: u64 }
 /// mark in front.
 pub fn Line.rows(l: Line, cols: u64) -> Rows {
     let room = std.num.max(cols, 8) - 3
+    let bad = l.wrong_places()
+    let marked_now = false
+    let chosen = l.selected()
+    let lit = false
     let out = Rows { rows: [], row: 0, col: 0 }
     let row: str = ""
     let wide: u64 = 0
     let k: u64 = 0
     while true {
         if k == l.at { out.row = out.rows.len(); out.col = wide + 2 }
-        if k >= l.text.len() { break }
+        let in_bad = false
+        for b in bad { if k >= b.0 && k < b.1 { in_bad = true } }
+        if in_bad != marked_now { row.push(if in_bad { "\u{1b}[4;31m" } else { "\u{1b}[24;39m" }); marked_now = in_bad }
+        if l.text == l.marked_text { for m in l.marks { if m.1 == k { row.push("\u{1b}[0m") }; if m.0 == k { row.push("\u{1b}[${m.2}m") } } }
+        let inside = if chosen is .Some(s) { k >= s.0 && k < s.1 } else { false }
+        if inside != lit { row.push(if inside { "\u{1b}[7m" } else { "\u{1b}[27m" }); lit = inside }
+        let here = l.soft && k == l.at
+        if k >= l.text.len() { if here { row.push("\u{1b}[7m \u{1b}[27m") }; break }
         let to = l.after(k)
         let c = l.text[k..to]
         k = to
-        if c == "\n" { out.rows.push(row.clone()); row = ""; wide = 0; continue }
+        if c == "\n" { if here { row.push("\u{1b}[7m \u{1b}[27m") }; out.rows.push(row.clone()); row = ""; wide = 0; continue }
         let w = std.text.str_width(c)
         if wide + w > room {
             out.rows.push(row.clone())
@@ -185,13 +360,38 @@ pub fn Line.rows(l: Line, cols: u64) -> Rows {
             wide = 0
             if l.at == k - c.len() { out.row = out.rows.len(); out.col = 2 }
         }
-        row.push(c)
+        row.push(if here { "\u{1b}[7m$c\u{1b}[27m" } else { c.clone() })
         wide += w
     }
     out.rows.push(row)
     let marked: Vec<str> = []
     for r in out.rows { marked.push(if marked.is_empty() { "› $r" } else { "  $r" }) }
     Rows { rows: marked, row: out.row, col: out.col }
+}
+
+/// What a program printed for a terminal, without what steers one.
+pub fn no_escapes(text: str) -> str {
+    let out: str = ""
+    let k: u64 = 0
+    let from: u64 = 0
+    while k < text.len() {
+        if text.byte(k) != 27 { k += 1; continue }
+        out.push(text[from..k])
+        k += 1
+        let kind: u8 = if k < text.len() { text.byte(k) } else { 0 }
+        if kind == 91 {
+            k += 1
+            while k < text.len() && (text.byte(k) < 64 || text.byte(k) > 126) { k += 1 }
+        } else if kind == 93 {
+            while k < text.len() && text.byte(k) != 7 && text.byte(k) != 27 { k += 1 }
+            if k < text.len() && text.byte(k) == 27 { k += 1 }
+        } else if kind == 40 || kind == 41 { k += 1 }
+        if k < text.len() { k += 1 }
+        while k < text.len() && !std.text.is_char_boundary(text, k) { k += 1 }
+        from = k
+    }
+    out.push(text[from..text.len()])
+    plain(std.text.replace(out, "\r\n", "\n"))
 }
 
 /// Text from elsewhere without anything that could steer the terminal.

@@ -1,0 +1,109 @@
+namespace agent
+
+// `startup.showSplash` and `startup.setupWizard`: what a chat on a screen opens
+// with, beside its one line of greeting.
+
+/// The number of the setup steps. It goes up when a step is added.
+priv const START_STEPS_VERSION: u64 = 1
+
+priv const START_SPLASH: [str; 5] = ["  __ _  __ _  ___ _ __ | |_ ", " / _` |/ _` |/ _ \\ '_ \\| __|", "| (_| | (_| |  __/ | | | |_ ", " \\__,_|\\__, |\\___|_| |_|\\__|", "       |___/                 "]
+
+pub fn Talk.start_hello(t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if t.set.on_or("startup", "quiet", false) { return }
+    if t.set.yes("startup", "showSplash") {
+        for line in START_SPLASH {
+            v.say("$line\n")?
+            if t.set.word("", "display", "motion", "full") == "full" { std.sys.Clock.sleep(std.time.millis(60)) }
+        }
+    }
+    if !t.set.on_or("startup", "setupWizard", true) { return }
+    // Not where a program started the chat, or gave it a key to use.
+    if std.sys.Env.var("AGENT_INSIDE") is .Some(_) || std.sys.Env.var("AGENT_API_KEY") is .Some(_) || !t.first.is_empty() || !t.draft.is_empty() { return }
+    let seen = std.path.join(settings_folder(), "setup-seen")
+    let had = std.num.parse_u64(std.text.trim(file_text(seen) ?? "")) ?? 0
+    // Who has settings already has been here; new steps are shown to all.
+    if had >= START_STEPS_VERSION || had == 0 && (std.sys.Fs.exists(std.path.join(settings_folder(), "config.json")) ?? false) { return }
+    // Marked first: who leaves half way is not asked again.
+    try {
+        std.sys.Fs.make_dir_all(settings_folder())?
+        std.sys.Fs.write_atomic(seen, "$START_STEPS_VERSION\n")?
+    } catch { std.sys.IoError { .. } => return }
+    try { start_setup(v)? } catch {
+        Failed { why } => v.say("$DIM${plain(why)}$OFF\n")?,
+        std.sys.IoError { kind, .. } => v.say("$DIM${kind.message()}$OFF\n")?,
+    }
+}
+
+/// The answer to a question with numbered choices: the choice of a number, else
+/// what was typed. Empty leaves the step out.
+pub fn start_asked(text: str, choices: [str]) -> str needs { Machine } {
+    let said = std.text.trim(Person.ask(Ask { kind: "text", text: text.clone(), choices: [c.clone() for c in choices] }) ?? "")
+    let n = std.num.parse_u64(said) ?? 0
+    if n >= 1 && n <= choices.len() { choices[n - 1].clone() } else { said.clone() }
+}
+
+/// Takes a key and stores it where `agent login` does; says why not, if not.
+priv fn start_keyed(name: str, url: str) -> str needs { Machine, std.sys.Stdio } {
+    try {
+        let key = sound_key(ask_key()?)?
+        let host = host_of(url)
+        if !(lender()? is .Some(_) && lend_key(name, host, "", key)?) { secret_put("agent-chat", host, key)? }
+        ""
+    } catch {
+        Failed { why } => why.clone(),
+        std.sys.IoError { kind, .. } => kind.message(),
+    }
+}
+
+/// A choice for a setting, asked until it is one of them or nothing.
+priv fn start_picked(v: View, key: str, text: str, choices: [str]) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    while true {
+        let said = start_asked(text, choices)
+        if said.is_empty() { return }
+        if one_of(choices, said) { let _ = configure(key, std.json.encode(said), false)?; return }
+        v.say("there is no ${plain(said)}\n")?
+    }
+}
+
+/// omp's steps: the provider and where its key comes from, the model, the
+/// symbols, the input line's shape and the colours.
+pub fn start_setup(v: View) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    v.say("${DIM}Setting up, once. Enter leaves a step out.$OFF\n")?
+    let names: Vec<str> = ["anthropic", "openai", "openrouter", "deepseek", "ollama"]
+    for n in names_in(own_part("providers")?) { if !names.contains(n) { names.push(n.clone()) } }
+    // A step that goes wrong is asked again: the setup is not shown twice.
+    let provider: str = ""
+    let found: Option<Provider> = .None
+    while true {
+        provider = start_asked("Which provider answers you? A number or a name", names[0..names.len()])
+        if provider.is_empty() { break }
+        for p in places()? { if maker_named(p.name) == maker_named(provider) { found = .Some(p.clone()); break } }
+        if found is .Some(_) { break }
+        v.say("there is no provider ${plain(provider)}; add it to `providers` in ${std.path.join(settings_folder(), "config.json")}, or name another\n")?
+    }
+    if found is .Some(p) {
+        if !on_this_mac(p.url) {
+            let typed: str = "type it now, to be kept in ${vault_name()}"
+            let ways: Vec<str> = [typed.clone()]
+            if !p.env.is_empty() { ways.push("the variable ${p.env}, which I set myself") }
+            while start_asked("Where does the key of $provider come from?", ways[0..ways.len()]) == typed {
+                let why = start_keyed(p.name, p.url)
+                if why.is_empty() { v.say("${DIM}stored$OFF\n")?; break }
+                v.say("${plain(why)}\n")?
+            }
+        }
+    }
+    let model = start_asked("Which model? Its name, as the provider calls it", [])
+    if !model.is_empty() {
+        let full: str = if provider.is_empty() { model.clone() } else { "$provider/$model" }
+        let _ = configure("modelRoles.default", std.json.encode(full), false)?
+        v.say("${DIM}new chats start on ${plain(full)}; /model changes this one$OFF\n")?
+    }
+    start_picked(v, "symbolPreset", "Which symbols? A number or a name", ["unicode", "nerd", "ascii"])?
+    start_picked(v, "composer.shape", "Which shape of the input line?", SHAPES[0..SHAPES.len()])?
+    // `theme.dark` or `theme.light`, whichever this terminal uses.
+    let behind = std.sys.Env.var("COLORFGBG") ?? ""
+    let key: str = if behind.ends_with(";15") || behind.ends_with(";7") { "theme.light" } else { "theme.dark" }
+    start_picked(v, key, "Which colours?", THEMES[0..THEMES.len()])?
+    v.say("${DIM}`agent config` shows every setting.$OFF\n")?
+}

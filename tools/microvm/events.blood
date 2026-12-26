@@ -1,0 +1,161 @@
+/// What happens to machines: a list of events, kept after the machines are gone,
+/// a log for each machine, and webhooks that are told of events.
+namespace microvm
+
+@derive(std.Json)
+pub struct Event {
+    pub id: str = ""
+    pub version: str = "v1"
+    pub r#type: str = ""
+    pub timestamp: str = ""
+    pub sandboxId: str = ""
+    pub sandboxTemplateId: str = ""
+    pub sandboxTeamId: str = "local"
+    pub sandboxExecutionId: str = ""
+    pub sandboxBuildId: str = ""
+    /// Why, such as "timeout".
+    pub reason: str = ""
+}
+
+@derive(std.Json)
+pub struct LogLine { pub timestamp: str = "", pub level: str = "info", pub message: str = "" }
+
+priv fn events_file() -> str needs { std.sys.Env } { std.path.join(home(), "events.jsonl") }
+
+priv fn time_text() -> str needs { std.sys.Clock } { rfc_ms(std.sys.Clock.wall().ns / 1_000_000) }
+
+priv fn random_hex(bytes: u64) -> str needs { std.sys.Random, std.sys.Clock } {
+    let b = try std.sys.Random.bytes(bytes)
+    match b { .Ok(v) => std.text.to_hex(v), .Err(_) => "${std.sys.Clock.wall().ns}" }
+}
+
+/// `n` letters from a to z and digits, as vibemon draws its IDs.
+priv fn random_letters(n: u64) -> str needs { std.sys.Random, std.sys.Clock } {
+    let letters = std.bytes.of_str("0123456789abcdefghijklmnopqrstuvwxyz")
+    let out: Vec<u8> = []
+    while out.len() < n {
+        let drawn = try std.sys.Random.bytes(n)
+        // Without random bytes, the clock: a name still has to be had.
+        let made: Vec<u8> = match drawn { .Ok(v) => v.clone(), .Err(_) => clock_bytes() }
+        // 252 is 7 times 36: a larger byte would favour the first letters.
+        for b in made { if b < 252u8 && out.len() < n { out.push(letters[(b % 36u8).to_u64()]) } }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn clock_bytes() -> Vec<u8> needs { std.sys.Clock } {
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str("${std.sys.Clock.wall().ns}") { out.push(b) }
+    out
+}
+
+/// A version 4 UUID, which is what E2B calls a build.
+priv fn new_uuid() -> str needs { std.sys.Random, std.sys.Clock } {
+    let h = random_hex(16)
+    "${h[0..8]}-${h[8..12]}-4${h[13..16]}-a${h[17..20]}-${h[20..32]}"
+}
+
+/// An empty file that only the owner reads, if there is none yet.
+fn make_file(path: str) needs { std.sys.Fs } {
+    let opened: Option<std.os.Fd> = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384u32)
+    if move opened is .Some(fd) { let _ = try std.sys.Fs.close(move fd) }
+}
+
+/// Adds a line to a file that several programs write.
+fn append_line(path: str, line: str) needs { std.sys.Fs, std.os.Libc } {
+    let opened: Option<std.os.Fd> = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Append, 384u32)
+    let .Some(fd) = move opened else { return }
+    let _ = try std.os.write_raw_all(fd.borrow().raw_fd(), std.bytes.of_str("$line\n"))
+    let _ = try std.sys.Fs.close(move fd)
+}
+
+/// The lines of such a file that can still be read.
+fn lines_in(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let read: Option<str> = try std.sys.Fs.read_text(path)
+    let out: Vec<str> = []
+    for l in std.text.split(read ?? "", "\n") { if !l.is_empty() { out.push(l.clone()) } }
+    out
+}
+
+pub fn emit(kind: str, machine: str, template: str, reason: str) needs { Stay } {
+    if !there(home()) { return }
+    let e = Event {
+        id: random_hex(16), r#type: kind.clone(), timestamp: time_text(), sandboxId: machine.clone(),
+        sandboxTemplateId: shown_template(template), reason: reason.clone(),
+    }
+    let path = events_file()
+    if !there(path) { make_file(path) }
+    append_line(path, std.json.encode(e))
+    if kind == "sandbox.lifecycle.created" || kind == "sandbox.lifecycle.resumed" { note_start() }
+    if kind == "sandbox.lifecycle.killed" { note_killed(machine) }
+    share_event(e)
+    for h in hooks() {
+        if h.enabled && (h.events.is_empty() || h.events.contains(kind)) { send_to_hook(e.id, h.id) }
+    }
+}
+
+/// How long a killed sandbox is still known as killed, as vibemon.
+priv const KILLED_KEPT_S: i64 = 604_800i64
+
+priv fn killed_dir() -> str needs { std.sys.Env } { std.path.join(home(), "killed") }
+
+/// Whether this sandbox of the team in use was killed not long ago.
+fn was_killed(id: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if !good_name(id) { return false }
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(killed_dir(), id))
+    let .Some(text) = read else { return false }
+    let at: Option<i64> = try std.num.parse_i64(std.text.trim(text))
+    let .Some(when) = at else { return false }
+    now_s() - when < KILLED_KEPT_S
+}
+
+/// Writes down that a sandbox was killed, and takes away what is too old.
+priv fn note_killed(id: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if !good_name(id) { return }
+    let _ = try std.sys.Fs.make_dir_all(killed_dir())
+    let _ = try std.sys.Fs.write_atomic(std.path.join(killed_dir(), id), std.bytes.of_str("${now_s()}"))
+    for e in std.sys.Fs.list(killed_dir()) ?? [] {
+        if !was_killed(e.name) { let _ = try std.sys.Fs.remove(std.path.join(killed_dir(), e.name)) }
+    }
+}
+
+/// Events, oldest first; `machine` empty for all.
+pub fn events_of(machine: str) -> Vec<Event> needs { Stay } {
+    let out: Vec<Event> = []
+    for l in lines_in(events_file()) {
+        let made = try std.json.decode<Event>(l)
+        if made is .Ok(e) && (machine.is_empty() || e.sandboxId == machine) { out.push(e.clone()) }
+    }
+    // What other servers of a cluster told of. A member may write one twice.
+    let theirs = lines_in(std.path.join(home(), "events-shared.jsonl"))
+    if theirs.is_empty() { return out }
+    let have: std.Map<str, bool> = std.Map.new()
+    for e in out { have.insert(e.id.clone(), true) }
+    for l in theirs {
+        let made = try std.json.decode<Event>(l)
+        if made is .Ok(e) && (machine.is_empty() || e.sandboxId == machine) && have.get_cloned(e.id) is .None {
+            have.insert(e.id.clone(), true)
+            out.push(e.clone())
+        }
+    }
+    out.sort_by { a, b => std.Ord.cmp(a.timestamp, b.timestamp) }
+    out
+}
+
+/// A line in the log of a machine.
+pub fn log_line(dir: str, level: str, message: str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
+    let path = std.path.join(dir, "log.jsonl")
+    let size: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    if size is .Some(s) && s.len > 4_194_304u64 { return }
+    if !there(path) { make_file(path) }
+    append_line(path, std.json.encode(LogLine { timestamp: time_text(), level: level.clone(), message: message.clone() }))
+}
+
+pub fn log_of_machine(name: str) -> Vec<LogLine> needs { Stay } fails { Refused } {
+    let out: Vec<LogLine> = []
+    for l in lines_in(std.path.join(named(machines(), name)?, "log.jsonl")) {
+        let made = try std.json.decode<LogLine>(l)
+        if made is .Ok(e) { out.push(e.clone()) }
+    }
+    out
+}

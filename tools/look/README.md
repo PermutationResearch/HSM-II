@@ -1,0 +1,200 @@
+# look
+
+Files and Git changes in a terminal pane. Blood Terminal opens it beside a shell
+with ⌘⇧F (files) and ⌘⇧G (changes); it works in any other terminal too.
+
+    look [FOLDER]           what is in a folder
+    look FILE               read a file
+    look changes [FOLDER]   what has changed in its Git repository
+    look find [FOLDER]      open a file by its name
+    look pick [FOLDER]      choose a file whose path is typed into Blood Terminal
+    look processes          what runs on this machine, the busiest first
+    look board FILE         a Markdown task list as cards
+    look db FILE            an SQLite database, through `sqlite3`
+
+Arrows, Page Up and Down, the wheel, a click to choose and a second to open. The
+line at the bottom names the other keys: `e` opens your editor (`VISUAL`,
+`EDITOR`, else `vi`), `/` finds and `n` finds the next (in a folder, `t` narrows the list to the names
+that have what you type; `t` and Enter with nothing shows all again), `.` shows hidden files,
+`g` goes from a folder to its changes, `q` quits.
+
+In the changes, `s` stages or unstages the chosen file, `c` runs `git commit` as
+you would, with your editor and the project's hooks, `l` shows the last 200
+commits as a graph, and `b` the branches: Enter switches, `a` makes a new one.
+Lists are read again every two seconds, so what an agent does shows up.
+
+In the changes of a file, `space` marks lines and `s` stages (or unstages) the
+marked ones, or the whole hunk under the cursor when none is marked. `x`
+discards a file or those lines, only after you answer `y`. `u` takes back the
+last of these changes and `U` makes it again, for as long as `look` stays open.
+
+`look FILE:LINE` opens the file at that line.
+
+Opened by Blood Terminal with no folder, the first list follows the folder of the
+pane you work in; `P` pins it.
+
+In a folder, files that Git sees as changed say so. `N` makes a folder, `r`
+renames or moves, `o` sorts by name, newest or largest, `f` finds a file by
+letters of its path, and `F` searches the lines under the folder (`PATTERN --
+*.js` keeps to such names); `R` then replaces in the files found, writing the
+new text as it is. `L` changes line endings and `E` turns UTF-16 or Latin-1 into
+UTF-8. `u` takes each of these back.
+
+`space` marks lines of a file or a change and `a` hands them, with their path,
+line numbers and your note, to the agent's prompt (inside Blood Terminal). On a
+commit, `a` asks the agent to explain it.
+
+In the changes, `M` commits with a message the agent writes, which you edit
+first; `z` stashes; `d` opens `git difftool`; `h` shows the pull requests, issues
+and Actions runs that `gh` tells of. On one of them, `m` lists what can be done:
+approve or ask for changes, merge (squash, rebase, merge commit or auto-merge),
+ready or draft, close and reopen, edit title, labels, assignees and reviewers,
+check out in a new tab; on a run, run again or cancel. Merging, closing,
+approving and running ask first. In the log, `z` takes the last commit back and keeps its changes. In the
+branches, `d` deletes one and `v` reviews what HEAD has against it: `v` there
+marks a file read until it changes. With `LOOK_AUTO_FETCH=SECONDS` it fetches
+and moves the default branch up where that loses nothing.
+
+A file of JSON lines (`.jsonl`) lists its records; Enter shows one and `:`
+filters them: words found in a key or a value, `.level=error` or
+`.status="404"` for one field, or `jq:` and a query (a query that starts with
+`select(` needs no `jq:`). The query only selects values that are there; `w`
+changes a selected one. To transform them, run `jq` in a terminal. In a database, `:` runs the SQL you write.
+
+`o` orders by name, date modified, size, by hand or date created, and `v` turns
+it around.
+
+`o` also has your own order, where `J` and `K` move a name (kept in
+`~/.look-order`). In a replacement `$1` to `$9` are what the pattern caught.
+
+On a pull request, `d` shows its diff. `C` keeps a comment on the marked lines
+of a file, a change, a commit or that diff, or on a whole changed file from the
+list; `O` lists the comments, where `w` rewords one and `d` deletes it, and `A`
+sends them all to the agent. They are kept in the repository's Git directory,
+show beside their lines, follow them when the file changes, and are marked
+outdated when the line is gone. In the changes, `S` stages the files
+the agent says fit your description, and `G` shows Git's signing, SSH and diff
+tool settings; Enter changes one.
+
+On records, `t` lists the key paths and `w` changes a record with a `jq`
+expression. On a table, `w` sets one cell (`ROWID column=value`) and `p` plots
+the last column as bars.
+
+`look cards waiting|all|parked|agents` shows panes of Blood Terminal as cards:
+Enter answers a waiting one, brings a parked one back or goes to it. Parked ones
+stand under what they need, and Backspace closes one after asking.
+
+The viewer highlights source files and reads up to 8 MB. What a file or
+its name holds cannot steer the terminal, and showing a change starts no program
+that the repository names, such as an external diff.
+
+Build from the terminal workspace so the editor can use the pinned regular
+expression library. Run these commands in `tools/look` on macOS.
+
+    bash ../term/build.sh --test
+    work=${HSM_TERM_WORK:-../term/build}
+    KEEP_BIN="$work/keep/keep" LOOK_BIN="$work/look/look" node --test look.test.mjs
+
+The tests run in a real terminal through [`keep`](../keep/README.md). They use
+Core Image on macOS or `zbarimg` on Linux to read pairing codes. Set
+`LOOK_JUPYTER_PYTHON` to a Python with `jupyter_client` and `ipykernel` to run
+the optional Jupyter test.
+
+## The editor
+
+`look edit FILE[:LINE]`, and `e` in the viewer when neither `VISUAL` nor `EDITOR`
+is set.
+
+| Key                  | What it does                                                                 |
+| -------------------- | ---------------------------------------------------------------------------- |
+| ^S, ^Z, ^Y, ^Q       | save, undo, redo, quit                                                       |
+| ^D                   | one more cursor at the next place this word stands                           |
+| alt-j, alt-k         | one more cursor below or above; esc keeps one                                |
+| ^T                   | fold or unfold the deeper lines below                                        |
+| ^_ (ctrl-/) or alt-c | comment or uncomment                                                         |
+| ^F, ^G               | find, go to a line                                                           |
+| ^N                   | complete: the language server, note names after `[[`, else words of the text |
+| alt-d or F12         | follow a `[[link]]` or go to the definition; alt-b comes back                |
+| alt-r or F2, alt-a   | rename everywhere, what the server offers                                    |
+| alt-t, alt-f         | go to the type definition, list the references                               |
+| alt-m                | Markdown formatted (on for `.md`; the line with the cursor is as written)    |
+| alt-s                | auto-save on or off, kept for next time                                      |
+| alt-w, alt-v         | save under another name, revert to saved                                     |
+| alt-z                | wrap long lines; up and down still move by whole lines                       |
+| Alt+F5, Alt+Shift+F5 | next and previous change since the last commit                               |
+| alt-e, alt-l         | read with another encoding (UTF-8, UTF-16, Latin-1), convert line endings    |
+
+A file that is not UTF-8 opens as UTF-16 (marked at its start) or Latin-1 and is
+saved the same way. A file another program changed is not saved over: auto-save
+leaves it, and ^S asks to be pressed again.
+
+A quit saves nothing and loses nothing: unsaved text is kept in
+`~/.local/state/look/drafts` and comes back when the file is opened again.
+
+Colors come from `.sublime-syntax` files: built-in ones for Rust, Blood, Python,
+JavaScript and TypeScript, shell, C-like languages, data files and Markdown, and
+yours in `~/.config/look/syntaxes`. Read are `variables`, `contexts`, `match`,
+`scope`, `captures`, `push`, `set`, `pop`, `include` and `meta_scope`; `embed`,
+`branch_point` and `extends` are not. `look highlight FILE` prints a file colored.
+
+The language server for a file name ending is set in `~/.config/look/languages`,
+one `ending = command` per line; without it rust-analyzer, pylsp, gopls,
+typescript-language-server, clangd or bls is tried. Diagnostics are not shown.
+
+`look note new`, `look note session NAME` and `look note block ID` open Markdown
+notes in `~/.local/share/look/notes`.
+
+## Pictures, PDFs, video and sound
+
+`look FILE` (or Enter on it) shows a picture, a PDF page or a video's first frame
+with the kitty graphics protocol; ←→ turn PDF pages, `o` opens the file in its
+usual program, and space plays sound or video there. PNG is shown as it is. For
+the rest the system's tools make the picture: `sips` and `qlmanage` on macOS,
+ImageMagick, `pdftoppm` and `ffmpeg` elsewhere. Turning pages needs `pdftoppm`.
+Video is not played inside the pane.
+
+## Native chat
+
+`look chat [AGENT]` talks to an agent over the Agent Client Protocol: `code`
+(ours), `claude`, `codex`, `copilot`, `agy`, `vibe`, or your own, one
+`name = command` per line in `~/.config/look/agents`. A vendor's agent needs its
+own ACP program installed. MCP servers come from `~/.config/look/mcp.json`.
+alt-w puts each run's work under one `Worked for` head, a line a step, and alt-t
+shows thoughts in full; both are kept.
+Messages are formatted; thoughts and tool runs fold (↑↓ then space); changes are
+shown as diffs, with the files of each run under their folders; subagents have
+their own cards; a number answers a question; ^C stops a turn. The line at the
+top is the chat's link, which `bterm ctl open` or ⌘-click reopens. When the
+agent's version changes, the chat says so with the notes it sends.
+
+With the file `~/.config/look/native-chat`, typing `claude`, `codex`, `copilot`,
+`agy`, `vibe` or `code-agent` alone in a Blood Terminal shell opens this chat.
+Palette: Native Chat, Agent Inspector (context, cost, tools and subagents of
+every running chat), Peek What Needs You, and Assistant, a chat whose agent is
+given the terminal itself as an MCP tool (`look mcp`).
+
+## Notebooks, profiles, screens and other machines
+
+`look notebook FILE` (or `look FILE.ipynb`): space runs the cell, `R` all of
+them, `e` edits, `a` and `m` add a code or text cell, `D` deletes, `u` takes it
+back, `p` shows a cell's picture. Cells run in one kernel: a Jupyter kernel when
+`jupyter_client` is installed, plain Python otherwise.
+
+`look profile PID [SECONDS]` samples a process (`sample` on a Mac, `perf` on
+Linux) and draws a flame graph; `look profile FILE` draws stacks written as
+`a;b;c count`.
+
+`look screen [HOST]` shows a screen about once a second and passes clicks and
+keys to it; Ctrl-] leaves. A Mac asks for Screen Recording and Accessibility.
+Ctrl-S toggles remote sound, initially off. It uses `parec` on the remote host
+and `aplay` or `ffplay` locally.
+
+`look remote NAME [FOLDER]` lists the files of a machine `bterm ctl remote add`
+knows: `g` fetches one to Downloads, `p` puts one there.
+
+`look assistant` lists what the coding agent asks on a timer, with who made each
+entry, and what it remembers: `r` runs a schedule now, `p` pauses or resumes it,
+`x` deletes a schedule or forgets a fact. The agent has no pause of its own, so a
+paused schedule is removed from it and kept in `schedule-window.json` beside its
+settings until resumed. A plugin's schedule, allowed with
+`bterm ctl plugin schedules NAME`, shows here with the plugin's name.

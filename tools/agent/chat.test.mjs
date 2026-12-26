@@ -1,165 +1,12 @@
 // Runs the built chat against a model that plays given steps. Build first:
 //   blood build -o agent && node --test chat.test.mjs
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { createServer } from "node:http";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
-
-const BIN = process.env.AGENT_BIN ?? resolve(import.meta.dirname, "agent");
-
-async function lab(t, steps) {
-  const root = realpathSync(mkdtempSync(join(homedir(), ".agent-chat-test-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const src = join(root, "src");
-  mkdirSync(src);
-  writeFileSync(join(src, "greet.txt"), "hello\n");
-  execFileSync("git", ["init", "-q"], { cwd: src });
-  const asked = [];
-  const server = createServer(async (req, res) => {
-    if (req.url.endsWith("/models"))
-      return res.end(JSON.stringify({ data: [{ id: "m" }, { id: "m-large" }] }));
-    const body = JSON.parse((await req.setEncoding("utf8").toArray()).join(""));
-    asked.push({ body, auth: req.headers.authorization });
-    const step = steps[asked.length - 1] ?? { say: "ok" };
-    if (step.status) return res.writeHead(step.status).end(step.body ?? "no");
-    res.writeHead(200, { "content-type": "text/event-stream" });
-    const send = (delta, more = {}) =>
-      `data: ${JSON.stringify({ choices: [{ index: 0, delta }], usage: null, ...more })}\n\n`;
-    let out = ": keep-alive\n\n";
-    if (step.think) out += send({ role: "assistant", reasoning_content: step.think });
-    for (const piece of step.say?.match(/[^]{1,3}/gu) ?? []) out += send({ content: piece });
-    for (const [index, [name, args]] of (step.calls ?? []).entries()) {
-      out += send({
-        tool_calls: [
-          { index, id: `c${index}`, type: "function", function: { name, arguments: "" } },
-        ],
-      });
-      for (const piece of JSON.stringify(args).match(/[^]{1,7}/gu))
-        out += send({ tool_calls: [{ index, function: { arguments: piece } }] });
-    }
-    if (!step.cut)
-      out +=
-        send(
-          {},
-          { usage: { prompt_tokens: 100, completion_tokens: 7, prompt_cache_hit_tokens: 60 } },
-        ) + "data: [DONE]\n\n";
-    // Break it in the middle of characters and lines.
-    const bytes = Buffer.from(out);
-    for (let k = 0; k < bytes.length; k += 37) {
-      res.write(bytes.subarray(k, k + 37));
-      if (k % 370 === 0) await new Promise((r) => setTimeout(r, 1));
-    }
-    if (step.hang) {
-      await new Promise((r) => {
-        res.on("close", r);
-      });
-      return;
-    }
-    res.end();
-  }).listen(0, "127.0.0.1");
-  await once(server, "listening");
-  t.after(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  const url = `http://127.0.0.1:${server.address().port}/v1`;
-  const env = {
-    ...process.env,
-    AGENT_STATE: join(root, "state"),
-    AGENT_API_KEY: "k-1",
-    CODE_INDEX_DB: join(root, "index.sqlite"),
-    TERN_PANE: "",
-    HSM_COMPANY_OS_NATIVE_GUARD_HOOK: "",
-  };
-  const words = (...more) => [
-    "chat",
-    src,
-    "--model",
-    "m",
-    ...(more.includes("--resume") ? [] : ["--url", url]),
-    ...more,
-  ];
-  /** Sends lines through a pipe. */
-  const pipe = async (input, ...more) => {
-    const child = spawn(BIN, words(...more), { env, stdio: ["pipe", "pipe", "pipe"] });
-    let out = "",
-      err = "";
-    child.stdout.setEncoding("utf8").on("data", (x) => {
-      out += x;
-    });
-    child.stderr.setEncoding("utf8").on("data", (x) => {
-      err += x;
-    });
-    child.stdin.end(input);
-    const [code] = await once(child, "close");
-    return { code, out, err };
-  };
-  /** Types in a real terminal: each step waits for some text, then sends keys. */
-  const type = async (keys, ...more) => {
-    const extra = typeof more.at(-1) === "object" ? more.pop() : {};
-    const child = spawn("python3", ["-c", PTY, JSON.stringify(keys), BIN, ...words(...more)], {
-      env: { ...env, TERM: "xterm-256color", ...extra },
-    });
-    let out = "",
-      err = "";
-    child.stdout.setEncoding("utf8").on("data", (x) => {
-      out += x;
-    });
-    child.stderr.setEncoding("utf8").on("data", (x) => {
-      err += x;
-    });
-    const [code] = await once(child, "close");
-    return { code, out, err };
-  };
-  const state = () => readdirSync(join(root, "state")).filter((n) => n.startsWith("chat-"));
-  return {
-    root,
-    src,
-    url,
-    env,
-    asked,
-    pipe,
-    type,
-    state,
-    talk: () =>
-      readFileSync(join(root, "state", state()[0], "talk.jsonl"), "utf8")
-        .trim()
-        .split("\n")
-        .map((l) => JSON.parse(l)),
-  };
-}
-
-const PTY = `
-import fcntl,json,os,pty,select,struct,sys,termios,time
-keys=json.loads(sys.argv[1]);pid,fd=pty.fork()
-if pid==0: os.execv(sys.argv[2],sys.argv[2:])
-fcntl.ioctl(fd,termios.TIOCSWINSZ,struct.pack("HHHH",24,60,0,0))
-seen=b"";since=0;end=time.time()+25
-while time.time()<end:
-    if keys and keys[0][0].encode() in seen[since:]:
-        since=len(seen);time.sleep(.15);os.write(fd,keys.pop(0)[1].encode())
-    if select.select([fd],[],[],.05)[0]:
-        try: d=os.read(fd,65536)
-        except OSError: d=b""
-        if not d: break
-        seen+=d
-else:
-    os.kill(pid,9);sys.stderr.write("timed out waiting for "+repr(keys[:1]))
-sys.stdout.buffer.write(seen);sys.stdout.flush();sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid,0)[1])&255)
-`;
+import { BIN, PTY, lab } from "./chat-bench.mjs";
 
 const roles = (a) => a.body.messages.map((m) => m.role);
 
@@ -254,6 +101,50 @@ test("in a terminal: typing, history, a paste, and leaving", async (t) => {
   assert.match(r.out, /--resume chat-/);
 });
 
+test("a command that wants a person gets their keys and their screen", async (t) => {
+  const command = `stty size; stty -echo; printf 'Secret: '; read x; stty echo; printf '\\033[31mgot %s\\033[0m\\n' "$x"; exit 3`;
+  const l = await lab(t, [
+    { calls: [["bash", { command, terminal: true }]] },
+    { calls: [["bash", { command: "echo up; sleep 60", terminal: true }]] },
+    { say: "DONE" },
+  ]);
+  const r = await l.type([
+    ["› ", "go\r"],
+    ["Secret: ", "m\u007fhush\r"],
+    ["up\r\n", "\u001d"],
+    ["21 out", "\u0004"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.ok(r.out.includes("\u001b[31mgot hush"), r.out);
+  const said = (n) => l.asked[n].body.messages.at(-1).content;
+  assert.match(
+    said(1),
+    /^Failed: 24 60\nSecret: \n?got hush\n+\[the person had the keyboard; exit 3\]/,
+  );
+  assert.match(said(2), /^Failed: up\n[^]*exit (137|143)/);
+});
+
+test("a job wakes a chat that waits", async (t) => {
+  const command = "sleep 1; echo noise; echo WARN one; echo WARN two; sleep 0.5; exit 9";
+  const l = await lab(t, [
+    { calls: [["bash", { command, background: true, name: "w", notify: "^WARN" }]] },
+    { say: "STARTED" },
+    { say: "SAW" },
+    { say: "OVER" },
+  ]);
+  const r = await l.type([
+    ["› ", "go\r"],
+    ["STARTED", ""],
+    ["SAW", ""],
+    ["OVER", ""],
+    ["7 out", "\u0004"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  const said = (n) => l.asked[n].body.messages.at(-1).content;
+  assert.match(said(2), /^\[the job w printed: WARN one\nWARN two\]$/);
+  assert.match(said(3), /^\[the job w ended with 9\]$/);
+});
+
 test("ctrl-c stops the model, then a command, and the chat goes on", async (t) => {
   const l = await lab(t, [
     { say: "thinking aloud", hang: true, cut: true },
@@ -284,7 +175,12 @@ test("ctrl-c stops the model, then a command, and the chat goes on", async (t) =
 test("a key is never sent in the open", async (t) => {
   const l = await lab(t, []);
   const child = spawn(BIN, ["chat", l.src, "--url", "http://example.com/v1"], {
-    env: { ...process.env, AGENT_STATE: join(l.root, "state"), AGENT_API_KEY: "k-1" },
+    env: {
+      ...process.env,
+      AGENT_CONFIG: join(l.root, "config"),
+      AGENT_STATE: join(l.root, "state"),
+      AGENT_API_KEY: "k-1",
+    },
     stdio: ["ignore", "ignore", "pipe"],
   });
   const err = (await child.stderr.setEncoding("utf8").toArray()).join("");
@@ -330,21 +226,20 @@ test("claude is shown live, stopped with ctrl-c, and its talk goes on", async (t
   );
 });
 
-test("what is typed during an answer waits for the next prompt", async (t) => {
+test("what is sent during an answer steers it, at the next step", async (t) => {
   const l = await lab(t, [
     { calls: [["bash", { command: "sleep 1; echo SLEPT" }]] },
     { say: "ONE" },
-    { say: "TWO" },
   ]);
   const r = await l.type([
     ["› ", "a\r"],
     ["sleep 1", "next one\r"],
-    ["TWO", ""],
-    ["7 out", "\u0004"],
+    ["ONE", ""],
+    ["14 out", "\u0004"],
   ]);
   assert.equal(r.code, 0, r.err + r.out);
   assert.deepEqual(
-    l.asked.map((a) => a.body.messages.at(-1).content).filter((_, k) => k !== 1),
+    l.asked.map((a) => a.body.messages.at(-1).content),
     ["a", "next one"],
   );
 });
@@ -352,7 +247,7 @@ test("what is typed during an answer waits for the next prompt", async (t) => {
 test("a command of the person runs confined and stays out of the talk", async (t) => {
   const l = await lab(t, [{ say: "ok" }]);
   const r = await l.pipe("!cat greet.txt; echo x > ../out\nhi\n");
-  assert.match(r.out, /hello\n[^]*(not permitted|denied)[^]*\[exit 1\]/);
+  assert.match(r.out, /hello\n[^]*(not permitted|denied|Read-only)[^]*\[exit 1\]/);
   assert.ok(!existsSync(join(l.root, "out")));
   assert.deepEqual(roles(l.asked[0]), ["system", "user"]);
 });
@@ -396,6 +291,7 @@ test("the terminal is as it was afterwards, also when the chat cannot start", as
       env: {
         ...process.env,
         BIN,
+        AGENT_CONFIG: join(l.root, "config"),
         AGENT_STATE: join(l.root, "state"),
         AGENT_API_KEY: "k-1",
         TERM: "xterm",
@@ -443,7 +339,7 @@ test("tab completes a path, the title says how it goes, and /model lists models"
   const r = await l.type(
     [
       ["› ", "read gr\t please\r"],
-      ["7 out", "/mo\t\r"],
+      ["7 out", "/mod\t\r"],
       ["m-large", "\u0004"],
     ],
     { TERN_PANE: undefined, TERM_PROGRAM: "other" },
@@ -484,7 +380,7 @@ test("plan mode locks the files until /go", async (t) => {
   const r = await l.pipe("/plan add a file\n/go but call it a\n/go\n");
   const got = l.asked[1].body.messages.slice(-3).map((m) => m.content);
   assert.match(got[0], /plan mode/);
-  assert.match(got[1], /not permitted[^]*hello/);
+  assert.match(got[1], /(not permitted|Read-only)[^]*hello/);
   assert.equal(got[2], "ok\n");
   assert.match(l.asked[0].body.messages[1].content, /^\[Plan mode[^]*add a file$/);
   assert.equal(l.asked[2].body.messages.at(-1).content, "Go ahead with the plan. but call it a");
@@ -534,7 +430,7 @@ test("an export cannot land outside the folder", async (t) => {
   const l = await lab(t, []);
   const r = await l.pipe("a\n/export ../out.md\n");
   assert.ok(!existsSync(join(l.root, "out.md")));
-  assert.match(r.out, /not permitted/);
+  assert.match(r.out, /not permitted|Read-only/);
 });
 
 test("the project's skills are told to the model, and can be asked for", async (t) => {
@@ -581,7 +477,8 @@ test("Blood Terminal gets the full status, and nothing twice", async (t) => {
     { TERN_PANE: undefined, TERM_PROGRAM: "BloodTerminal" },
   );
   assert.deepEqual(
-    [...r.out.matchAll(/\]7501;state=(\w+)/g)].map((x) => x[1]),
+    // The composer bar is a report of its own, told apart by its id.
+    [...r.out.matchAll(/\]7501;state=(\w+)\b(?!:id=composer)/g)].map((x) => x[1]),
     ["working", "done", "clear"],
   );
   assert.ok(!r.out.includes("]2;") && !r.out.includes("]99;"));
