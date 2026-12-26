@@ -19,13 +19,13 @@ Counts below are the `yes` / `partly` / `no` cells in each checklist's
 "In Blood" column after the 2026-12-26 lane merges. They describe source
 coverage, not a pass on every platform.
 
-| Checklist | Rows | yes | partly | no |
-| --------- | ---: | --: | -----: | -: |
-| [omp](omp.md) | 187 | 179 | 8 | 0 |
-| [Tern](tern.md) | 206 | 206 | 0 | 0 |
-| [vibemon](vibemon.md) | 246 | 245 | 1 | 0 |
-| [roboomp](roboomp.md) | 89 | 89 | 0 | 0 |
-| [ovnfs](ovnfs.md) | 45 | 43 | 2 | 0 |
-| **All five** | **773** | **762** | **11** | **0** |
+| Checklist             |    Rows |     yes | partly |    no |
+| --------------------- | ------: | ------: | -----: | ----: |
+| [omp](omp.md)         |     187 |     179 |      8 |     0 |
+| [Tern](tern.md)       |     206 |     206 |      0 |     0 |
+| [vibemon](vibemon.md) |     246 |     245 |      1 |     0 |
+| [roboomp](roboomp.md) |      89 |      89 |      0 |     0 |
+| [ovnfs](ovnfs.md)     |      45 |      43 |      2 |     0 |
+| **All five**          | **773** | **762** | **11** | **0** |
 
 Tern, vibemon, ovnfs and roboomp together are 586 rows: 583 yes, 3 partly, 0 no.

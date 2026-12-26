@@ -4022,7 +4022,9 @@ await step("a setting of vibemon's that means nothing here is refused with why",
   };
   if (process.platform === "linux") {
     // Linux takes TAP, a pool, a VMM user, a GPU driver and huge pages.
-    await restart("MICROVM_NET=tap VMON_NET_POOL=172.20.0.0/16 MICROVM_VMM_USER=1000:1000 VMON_HUGEPAGE_POOL_MB=0");
+    await restart(
+      "MICROVM_NET=tap VMON_NET_POOL=172.20.0.0/16 MICROVM_VMM_USER=1000:1000 VMON_HUGEPAGE_POOL_MB=0",
+    );
     await restart("VMON_GPU_DRIVER=/opt/gpu");
   } else {
     assert.match(refused("MICROVM_NET=tap"), /tap is a Linux host's network/);
