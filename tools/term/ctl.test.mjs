@@ -460,11 +460,26 @@ test(
     const width = () =>
       Number(tmux("display-message", "-p", "-t", "work:first.0", "#{pane_width}"));
     const initial = width();
+    const before = [id(left), id(right)];
+    m.ok("focus", id(right));
     const x = Math.floor((left.x + left.w + right.x) / 2);
     const y = left.y + Math.floor(left.h / 2);
     m.ok("drag", x, y, x + 80, y);
     await until(() => width() > initial, "the divider to move in tmux");
     await until(() => tab("first").some((pane) => pane.x > right.x), "the resized layout");
+    // Wait for a layout issued by tmux itself, beyond the local drag preview.
+    tmux("resize-pane", "-t", "work:first.0", "-L", "20");
+    await until(
+      () => tab("first").length === 2 && tab("first").every((pane) => pane.x < right.x),
+      "the external resize",
+    );
+    assert.deepEqual(
+      tab("first")
+        .sort((a, b) => a.x - b.x)
+        .map(id),
+      before,
+    );
+    assert.ok(m.pane(id(right)).focused);
     // Changes made in tmux show.
     tmux("split-window", "-v", "-t", "work:second", "/bin/sh");
     await until(() => tab("second").length === 2, "the split made in tmux");

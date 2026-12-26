@@ -6,7 +6,7 @@
 - Status tracks source coverage in the consolidated port. Yes means the operation exists. It does not certify wire compatibility, host availability or a successful live test.
 - See [microvm tests](../microvm/README.md#tests) for the distinction between local Apple Virtualization tests, Linux stand-ins and template builds.
 - The server routes requests in `serve.blood`. Its handlers share the v1, v2 and v3 path prefixes. The web page is at `/`.
-- Totals across 246 rows are 220 yes, 20 partly, 6 no.
+- Totals across 246 rows are 227 yes (including two by VZ), 14 partly, 5 no.
 
 The [Company OS guest bridge](../microvm/README.md#company-os-guests) is a
 separate compatibility check. On Apple Silicon, `microvm vmm` can boot the

@@ -264,25 +264,34 @@ priv fn bt_tmux_show(mut app: BtApp, wi: u64, g: u64, window: u64, layout: str, 
     }
     // The tab is made anew; the panes that stay keep what they show.
     let again: bool = false
+    let focused: Option<PaneId> = .None
     for t in 0u64..app.wins[wi].model.ws.tabs.len() {
         if old.is_empty() || ly_find_pane_in_tab(app.wins[wi].model.ws.tabs[t], old[0u64].pane) is .None { continue }
         if title.is_empty() && app.wins[wi].model.ws.tabs[t].title is .Some(had) { title = had.clone() }
         again = app.wins[wi].model.ws.tabs[t].id == shown
+        focused = .Some(app.wins[wi].model.ws.tabs[t].focused)
         let _ = ly_close_tab(mut app.wins[wi].model.ws, t)
         break
     }
     let saved: BtSavedTab = bt_tmux_tab(layout, title)
     let leaves: Vec<BtLeaf> = bt_restore_tab(mut app.wins[wi].model.ws, saved)
+    let tab: u64 = app.wins[wi].model.ws.active
     for leaf in leaves {
         let id: u64 = std.num.parse_u64(leaf.kept) ?? continue
         let found: bool = false
         for p in old {
             if p.id != id { continue }
-            if bt_find_pane_idx(app.wins[wi].model.panes.view_of(), p.pane) is .Some(pi) {
-                app.wins[wi].model.panes[pi].id = leaf.pane
-                app.extra.tmux[g].panes.push(BtTmuxPane { id, window, pane: leaf.pane, mux: p.mux })
-                found = true
+            // Reconnect the new layout to the existing pane. The initial
+            // refresh-client reply can arrive between ctl list and ctl type.
+            if bt_find_pane_idx(app.wins[wi].model.panes.view_of(), p.pane) is .None { continue }
+            let .Some(loc) = ly_find_pane_in_tab(app.wins[wi].model.ws.tabs[tab], leaf.pane) else { continue }
+            app.wins[wi].model.ws.tabs[tab].nodes[loc.node_idx] = LyNode.Leaf { pane: p.pane }
+            if app.wins[wi].model.ws.tabs[tab].focused == leaf.pane || focused == .Some(p.pane) {
+                app.wins[wi].model.ws.tabs[tab].focused = p.pane
             }
+            app.extra.tmux[g].panes.push(BtTmuxPane { id, window, pane: p.pane, mux: p.mux })
+            found = true
+            break
         }
         if found { continue }
         let mux_id: u64 = app.next_mux_id
