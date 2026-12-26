@@ -18,7 +18,10 @@ test("Windows mount protocol refuses NFS and accepts smb or winfsp", (t) => {
   assert.notEqual(nfs.status, 0);
   const smb = l.run("mount", "c", "O:", "--proto", "smb");
   assert.notEqual(smb.status, 0);
-  assert.match(`${smb.stderr}${smb.stdout}`, /Windows|drive|smb|SMB|not a drive|WinFsp|empty|folder/i);
+  assert.match(
+    `${smb.stderr}${smb.stdout}`,
+    /Windows|drive|smb|SMB|not a drive|WinFsp|empty|folder/i,
+  );
 });
 
 test("the Windows build target is recorded and reports when PE cannot be emitted", () => {
@@ -28,7 +31,11 @@ test("the Windows build target is recorded and reports when PE cannot be emitted
   assert.match(text, /BLOOD_TOOLCHAIN:-0.0.19/);
   const ran = spawnSync("bash", [script, join(here, "checkout.exe.test")], {
     encoding: "utf8",
-    env: { ...process.env, BLOOD_TOOLCHAIN: "0.0.19", PATH: `${process.env.HOME}/.blood/bin:${process.env.PATH}` },
+    env: {
+      ...process.env,
+      BLOOD_TOOLCHAIN: "0.0.19",
+      PATH: `${process.env.HOME}/.blood/bin:${process.env.PATH}`,
+    },
     timeout: 120_000,
   });
   if (ran.status === 0) {

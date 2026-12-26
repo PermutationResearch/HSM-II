@@ -55,7 +55,9 @@ const server = createServer(async (req, res) => {
       id: "ci-mock",
       object: "chat.completion",
       model,
-      choices: [{ index: 0, message: { role: "assistant", content: reply }, finish_reason: "stop" }],
+      choices: [
+        { index: 0, message: { role: "assistant", content: reply }, finish_reason: "stop" },
+      ],
       usage: { prompt_tokens: 8, completion_tokens: 16, total_tokens: 24 },
     });
   }
