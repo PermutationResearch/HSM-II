@@ -103,7 +103,12 @@ test("walks folders, reads a file, finds words and goes back up", () => {
   w.press("left");
   w.see("files/");
   w.type("q");
-  assert.equal(keep("list").stdout, "");
+  // The input acknowledgement precedes the viewer's exit and keeper cleanup.
+  until(() => {
+    const list = keep("list");
+    assert.equal(list.status, 0, list.stderr);
+    return list.stdout === "";
+  });
 });
 
 test("the file list follows the focused pane of its own window", () => {
