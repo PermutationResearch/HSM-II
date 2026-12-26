@@ -83,6 +83,8 @@ function dependencyInputs(root, tracked, suite) {
     [
       "node:scripts",
       "node:console-orphans",
+      "node:console-keychain",
+      "node:console-evidence",
       "node:skills/anatomy/scripts",
       "node:services/agent-decision-audit/tests",
     ].includes(suite.id)
@@ -91,6 +93,8 @@ function dependencyInputs(root, tracked, suite) {
   if (suite.id === "node:console-orphans") directories.add("integrations/company-os-openui");
   if (suite.id === "package:web/research/core" || suite.id === "package:web/market-desk")
     directories.add("web/research/core/json-runtime");
+  // Composer tests resolve esbuild and React from the UI package.
+  if (suite.id === "package:web/research/core") directories.add("web/research/ui");
   if (
     suite.id === "package:integrations/company-os-chatgpt" ||
     suite.inputs.includes("scripts/company-os-chat-finish.test.mjs")
@@ -275,9 +279,19 @@ function inventory(root) {
         throw new Error(`console guard returned an untracked or invalid test: ${path}`);
       }
     }
-    if (orphans.length)
+    // Keep all guard-discovered tests blocking, with native prerequisites
+    // on the runners that supply them. Each file belongs to exactly one job.
+    const nativeSuites = new Map([
+      ["scripts/device-keychain-scope.test.mjs", "node:console-keychain"],
+      ["scripts/device-file-backend.test.mjs", "node:console-keychain"],
+      ["scripts/beads-viewer-evidence.test.mjs", "node:console-evidence"],
+      ["scripts/cass-memory-promotion.test.mjs", "node:console-evidence"],
+    ]);
+    for (const [id, files] of Object.entries(
+      Object.groupBy(orphans, (path) => nativeSuites.get(path) ?? "node:console-orphans"),
+    )) {
       suites.push({
-        id: "node:console-orphans",
+        id,
         kind: "node",
         runner: "node",
         cwd: consoleDir,
@@ -286,15 +300,16 @@ function inventory(root) {
           "--import",
           "./scripts/register-tsx.mjs",
           "--test",
-          ...orphans,
+          ...files,
         ],
-        inputs: orphans.map((path) => `${consoleDir}/${path}`),
+        inputs: files.map((path) => `${consoleDir}/${path}`),
         requirements: {
           notes: [
             "Console dependencies, including sucrase and the existing TypeScript/TSX resolver; browser tests require Playwright browsers",
           ],
         },
       });
+    }
   }
 
   const pythonGroups = new Map();
@@ -579,10 +594,33 @@ function main(argv) {
   try {
     let args = [...suite.args];
     // Only the outer runner owns the shard. Nested test commands must run in full.
-    if (process.env.CI_SCRIPT_SHARD) {
-      if (suite.id !== "node:scripts") throw new Error("unexpected scripts shard");
-      args = scriptShardArgs(suite, process.env.CI_SCRIPT_SHARD);
+    if (
+      /^node:tasks\/session-integration-recovery-01a134ae\/human-inventory\/(fixture|recognition-red)\/scripts$/.test(
+        suite.id,
+      )
+    ) {
+      args = ["scripts/ci-recovery-replay.mjs", ...suite.inputs];
+      if (process.env.CI_SCRIPT_SHARD) args.push("--shard", process.env.CI_SCRIPT_SHARD);
+    } else if (process.env.CI_SCRIPT_SHARD) {
+      if (suite.id === "node:scripts") {
+        args = scriptShardArgs(suite, process.env.CI_SCRIPT_SHARD);
+        // The release digest hashes every tracked byte, including the audio
+        // excluded from the initial matrix checkout. Only its owner needs it.
+        if (
+          process.env.GITHUB_ACTIONS === "true" &&
+          args.includes("scripts/company-os-release-spine-contract.test.mjs")
+        ) {
+          git(root, ["sparse-checkout", "add", "/web/remotion-company-console-ad/public/**/*.wav"]);
+        }
+      } else if (suite.id === "node:skills/anatomy/scripts") {
+        args.splice(args.indexOf("--test") + 1, 0, "--test-shard=" + process.env.CI_SCRIPT_SHARD);
+      } else throw new Error("unexpected scripts shard");
     }
+    if (
+      suite.id ===
+      "node:tasks/session-integration-recovery-01a134ae/legacy-profile/proposed/infrastructure/docker"
+    )
+      args = ["scripts/ci-recovery-replay.mjs", ...suite.inputs];
     const report = temporary && join(temporary, "results.xml");
     if (suite.kind === "bun") {
       const seed = process.env.CI_TEST_SEED ?? "1";

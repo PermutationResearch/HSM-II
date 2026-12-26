@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Prepares declared suite dependencies. Plans are reviewable; execution never
 // falls back to an unfrozen install, suppresses install scripts, or retries.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -95,6 +95,18 @@ function preparation(root, selected) {
         ...requirements.flatMap((path) => ["-r", path]),
         ...packages,
       ]);
+  } else if (suite.id === "rust:workspace") {
+    // Compile the same locked targets in the existing build window. The test
+    // phase still owns all harness arguments, including ignored tests.
+    const separator = suite.args.indexOf("--");
+    if (separator < 0) throw new Error("workspace Cargo test command lacks its harness separator");
+    add(
+      "compile Rust workspace tests",
+      suite.runner,
+      [...suite.args.slice(0, separator), "--no-run"],
+      suite.cwd,
+      "build",
+    );
   } else {
     for (const directory of suite.installDirectories) installPackage(directory);
     if (suite.id === "node:console-orphans")
@@ -208,7 +220,31 @@ console.log("verified Chromium executable: " + executable);
   };
 }
 
-function main(argv) {
+// The Market Desk install has no lifecycle dependency on the sibling JSON
+// renderer. Start both within the setup clock, then join before browser probes.
+async function installMarketDependencies(root, commands) {
+  const results = await Promise.all(
+    commands.map(
+      (command) =>
+        new Promise((resolve) => {
+          console.error(`ci-prepare-suite: ${command.label}`);
+          const child = spawn(command.runner, command.args, {
+            cwd: join(root, command.cwd),
+            env: { ...env, UV_THREADPOOL_SIZE: env.UV_THREADPOOL_SIZE ?? "12" },
+            stdio: "inherit",
+          });
+          child.once("error", (error) => {
+            console.error(`ci-prepare-suite: ${command.label} could not start (${error.code})`);
+            resolve(error.code === "ENOENT" ? 127 : 126);
+          });
+          child.once("close", (code) => resolve(code ?? 1));
+        }),
+    ),
+  );
+  return results.find((status) => status !== 0) ?? 0;
+}
+
+async function main(argv) {
   let root = resolve(scriptDirectory, "..");
   let selected;
   let plan = false;
@@ -229,6 +265,16 @@ function main(argv) {
   if (plan) {
     console.log(JSON.stringify({ ...result, phase, commands }, null, 2));
     return 0;
+  }
+  if (
+    selected === "package:web/market-desk" &&
+    commands[0]?.phase === "setup" &&
+    commands[0].cwd === "web/market-desk" &&
+    commands[1]?.phase === "setup" &&
+    commands[1].cwd === "web/research/core/json-runtime"
+  ) {
+    const status = await installMarketDependencies(root, commands.splice(0, 2));
+    if (status) return status;
   }
   for (const command of commands) {
     console.error(`ci-prepare-suite: ${command.label}`);
@@ -265,7 +311,7 @@ function main(argv) {
 }
 
 try {
-  process.exitCode = main(process.argv.slice(2));
+  process.exitCode = await main(process.argv.slice(2));
 } catch (error) {
   console.error(`ci-prepare-suite: ${error.message}`);
   process.exitCode = 2;

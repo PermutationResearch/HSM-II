@@ -41,10 +41,13 @@ jobs:
           // Preserve the original suite ID for dependencies and preparation.
           // Give each scripts runner a distinct job clock and a disjoint file set.
           const suites = inventory.suites.filter(s => s.profile === 'full').flatMap(suite => {
-            if (suite.id !== 'node:scripts') return [suite];
+            const anatomy = suite.id === 'node:skills/anatomy/scripts';
+            const recovery = /^node:tasks\/session-integration-recovery-01a134ae\/human-inventory\/(fixture|recognition-red)\/scripts$/.test(suite.id);
+            if (!anatomy && !recovery && suite.id !== 'node:scripts') return [suite];
             // Six shards keep each runner inside the 60 s PR running budget
             // (four took ~66 s each on 2026-12-21).
-            const count = Math.min(6, suite.inputs.length);
+            // Each historical snapshot has one file with 87 named mutation cases.
+            const count = recovery ? 16 : Math.min(anatomy ? 3 : 6, suite.inputs.length);
             if (!count) throw new Error('Scripts suite selected zero files');
             return Array.from({ length: count }, (_, i) => ({
               ...suite, shard: `${i + 1}/${count}`, suffix: ` [${i + 1}/${count}]`,
@@ -88,7 +91,7 @@ jobs:
       console_modules: ${{ steps.cold_console.outputs.modules }}
       console_browser: ${{ steps.cold_console.outputs.browser }}
     # The locked Playwright release has Chromium dependencies for 24.04.
-    runs-on: ${{ matrix.suite && (matrix.suite.id == 'node:services/executor/seatbelt' || matrix.suite.id == 'node:tools/term/web') && (vars.CI_RUNNER_MACOS_ARM64 || 'macos-15') || vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-24.04' }}
+    runs-on: ${{ matrix.suite && (matrix.suite.id == 'node:services/executor/seatbelt' || matrix.suite.id == 'node:tools/term/web' || matrix.suite.id == 'node:console-keychain' || matrix.suite.id == 'python:scripts/macos-workspace-pilot:unittest' || matrix.suite.id == 'python:integrations/tern-spotifast:unittest') && (vars.CI_RUNNER_MACOS_ARM64 || 'macos-15') || vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-24.04' }}
     timeout-minutes: 4
     strategy:
       fail-fast: false
@@ -173,7 +176,9 @@ jobs:
         /web/company-console/next.config.mjs
         /web/company-console/scripts/parakeet-redux-stt.py
         requirements*.txt
-      RUST_MIN_STACK: "8388608"
+      # Only main publishes caches. Keep this workflow's writes separate from
+      # the default cognitive job, which already builds the locked dependencies.
+      CI_RUST_CACHE_KEY: ${{ github.event_name == 'pull_request' && matrix.suite.id == 'rust:workspace' && 'cognitive-default' || format('full-{0}', matrix.suite.id) }}
       CI_TIMING_FILE: ${{ github.workspace }}/timings.jsonl
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.ci/playwright
       PYTHONPATH: ${{ github.workspace }}/scripts/lib:${{ github.workspace }}
@@ -195,17 +200,35 @@ jobs:
           // Older enterprise runners lack job.check_run_id. Never retry a failed lookup.
           const url = CI_JOB_ID ? `${actions}/jobs/${CI_JOB_ID}`
             : `${actions}/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100`;
-          const response = await fetch(url, { headers: { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: 'application/vnd.github+json' } });
-          if (!response.ok) throw new Error(`Job clock API returned ${response.status}; no retry`);
-          const data = await response.json();
+          async function readPage(page) {
+            const response = await fetch(page, { headers: { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: 'application/vnd.github+json' } });
+            if (!response.ok) throw new Error(`Job clock API returned ${response.status}; no retry`);
+            return response.json();
+          }
+          const data = await readPage(url);
           if (CI_JOB_ID && (String(data.id) !== CI_JOB_ID || String(data.run_id) !== GITHUB_RUN_ID ||
               String(data.run_attempt) !== GITHUB_RUN_ATTEMPT)) throw new Error('Unexpected job clock identity');
-          if (!CI_JOB_ID && data.total_count > data.jobs.length) throw new Error('Incomplete job clock page');
+          // The frozen inventory partitions take this workflow over 100 jobs.
+          // Read each remaining page once and require a complete attempt.
+          if (!CI_JOB_ID && data.total_count > data.jobs.length) {
+            for (let page = 2; page <= Math.ceil(data.total_count / 100); page++) {
+              const more = await readPage(url + '&page=' + page);
+              if (more.total_count !== data.total_count) throw new Error('Inconsistent job clock pages');
+              data.jobs.push(...more.jobs);
+            }
+            if (data.total_count !== data.jobs.length || new Set(data.jobs.map(job => job.id)).size !== data.total_count)
+              throw new Error('Incomplete job clock page');
+          }
           const jobs = (CI_JOB_ID ? [data] : data.jobs).filter(job => job.name === process.env.CI_JOB_NAME && job.status === 'in_progress');
           if (jobs.length !== 1) throw new Error('Cannot establish one actual running job start');
           const started = Date.parse(jobs[0].started_at);
           if (!Number.isFinite(started)) throw new Error('Job start timestamp is missing');
           appendFileSync(process.env.GITHUB_ENV, `CI_SETUP_STARTED=${Math.floor(started / 1000)}\nCI_TEST_SEED=${BigInt(process.env.GITHUB_RUN_ID) % 4294967296n}\nHSM_CARGO_TEST_JOBS=${availableParallelism()}\n`);
+          // Match the producing job's Rust cache inputs. The larger stack
+          // belongs to the test process and is restored before any Cargo build.
+          const setting = process.env.CI_RUST_CACHE_KEY === 'cognitive-default'
+            ? `CARGO_BUILD_JOBS=${availableParallelism()}` : 'RUST_MIN_STACK=8388608';
+          appendFileSync(process.env.GITHUB_ENV, setting + '\n');
           JS
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -239,6 +262,23 @@ jobs:
           tar -xzf "$bin/rg.tar.gz" -C "$bin" --strip-components=1 "$release/rg"
           "$bin/rg" --version
           echo "$bin" >> "$GITHUB_PATH"
+      - name: Install verified Git Bolt for release-pin tests
+        id: scripts_bolt
+        if: matrix.suite.id == 'node:scripts'
+        run: |
+          set -euo pipefail
+          case "$RUNNER_ARCH" in
+            X64) target=x86_64-unknown-linux-gnu; digest=0fc57fbccdff8dda53f429a80b6c857e35bc8634b23b8fc73655df76df7b25b9 ;;
+            ARM64) target=aarch64-unknown-linux-gnu; digest=d4f0c07193fb1e3f483abf0f81a991ba7a855128040337c7c8884f3cf06ab0cf ;;
+            *) echo "Unsupported Git Bolt architecture $RUNNER_ARCH" >&2; exit 1 ;;
+          esac
+          bin=$(mktemp -d "$RUNNER_TEMP/git-bolt.XXXXXXXX")
+          version=v1.2.1+blake3-2568db003072d1873a5421bb06fb47605848f7589e3de23265c790e6154ee8cd
+          curl --proto '=https' -fsSL "https://github.com/servil-software-factory/git-bolt/releases/download/$version/git-bolt-$target" > "$bin/git-bolt"
+          echo "$digest  $bin/git-bolt" | sha256sum -c -
+          chmod +x "$bin/git-bolt"
+          "$bin/git-bolt" --version
+          echo "$bin" >> "$GITHUB_PATH"
       - name: Fetch pinned public desktop contract inputs
         if: contains(fromJSON('["node:console-orphans","node:scripts","package:web/company-console","package:integrations/company-os-openui"]'), matrix.suite.id)
         uses: ./.github/actions/desktop-source
@@ -248,6 +288,9 @@ jobs:
         if: matrix.suite.kind == 'python'
         with:
           python-version: ${{ matrix.suite.id == 'python:tests:unittest' && '3.14' || '3.12' }}
+      - name: Install pinned test tools for Python integration suites
+        if: matrix.suite.id == 'python:tests:unittest' || matrix.suite.id == 'python:integrations/tern-spotifast:unittest'
+        run: bash scripts/ci-python-tools.sh '${{ matrix.suite.id }}'
       # desktop-binding runs typed commands through company-os-command-bootstrap.sh,
       # which pins RUSTUP_TOOLCHAIN and forbids auto-install; install that pin.
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
@@ -257,9 +300,12 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         if: matrix.suite.kind == 'rust' || matrix.suite.id == 'package:crates/hsm-agent-bindings' || matrix.suite.id == 'node:scripts:desktop-binding'
         with:
-          shared-key: full-${{ matrix.suite.id }}
+          shared-key: ${{ env.CI_RUST_CACHE_KEY }}
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Set the Rust test stack after restoring the shared dependencies
+        if: env.CI_RUST_CACHE_KEY == 'cognitive-default'
+        run: echo 'RUST_MIN_STACK=8388608' >> "$GITHUB_ENV"
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         id: dependencies
         if: matrix.suite.cacheDependencies
@@ -289,7 +335,7 @@ jobs:
           echo "$bin" >> "$GITHUB_PATH"
       - name: Install verified Beads viewer CLI for script tests
         id: scripts_bv
-        if: matrix.suite.id == 'node:scripts'
+        if: matrix.suite.id == 'node:scripts' || matrix.suite.id == 'node:console-evidence'
         env:
           BV_SHA256: e9f52cda29bb074b166e7c89a3af075fa506e29734085bc4b55348b8a4aab4f1
         run: |
@@ -300,6 +346,20 @@ jobs:
           printf '%s  %s\n' "$BV_SHA256" "$bin/bv.tar.gz" | sha256sum -c -
           tar -xzf "$bin/bv.tar.gz" -C "$bin" bv
           test "$("$bin/bv" --version)" = "bv v0.26.0"
+          echo "$bin" >> "$GITHUB_PATH"
+      - name: Install verified CASS Memory CLI for console evidence
+        id: console_cm
+        if: matrix.suite.id == 'node:console-evidence'
+        env:
+          CM_SHA256: d8a396b7bf541c5bb3bda9d38111416b2f08dc50c7b0b949e520b8f070a0bb60
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = Linux/X64
+          bin=$(mktemp -d "$RUNNER_TEMP/cass-memory.XXXXXXXX")
+          curl --proto '=https' --proto-redir '=https' -fsSL https://github.com/Dicklesworthstone/cass_memory_system/releases/download/v0.6.1/cass-memory-linux-x64 > "$bin/cm"
+          echo "$CM_SHA256  $bin/cm" | sha256sum -c -
+          chmod +x "$bin/cm"
+          "$bin/cm" --version
           echo "$bin" >> "$GITHUB_PATH"
       - name: Locate PostgreSQL binaries for temporary script test clusters
         id: scripts_postgres
@@ -383,6 +443,13 @@ jobs:
           cargo build --locked -p company-os-command-runner --bin company-os-command-runner
           runner="$GITHUB_WORKSPACE/target/company-os-commands/debug/company-os-command-runner"
           install -D target/debug/company-os-command-runner "$runner"
+          # The broker resolves a binding inside its five-second deadline. Build the
+          # adapter in the wrapper cache, record it via the real dispatcher, then
+          # prove a second dispatch cannot need Cargo. Help reads no credentials.
+          export HSM_COMMAND_RUNNER_EXECUTABLE="$runner"
+          CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/company-os-commands" cargo build --locked -p company-os-credentials
+          bash scripts/company-os-resolve-binding.sh --help >/dev/null
+          CARGO=false bash scripts/company-os-resolve-binding.sh --help >/dev/null
           echo "HSM_COMMAND_RUNNER_EXECUTABLE=$runner" >> "$GITHUB_ENV"
       # The test compiles this crate itself; do it here, outside its time limit.
       - name: Build the database artifact tests
@@ -415,7 +482,20 @@ jobs:
         env:
           CI_SCRIPT_SHARD: ${{ matrix.suite.shard }}
           NODE_OPTIONS: --test-reporter=${{ github.workspace }}/scripts/ci-no-skips-reporter.mjs --test-randomize
-        run: node scripts/ci-budget.mjs --seconds ${{ github.event_name == 'pull_request' && '60' || '150' }} --label '${{ matrix.suite.id }}' -- node scripts/ci-suite-inventory.mjs run --suite '${{ matrix.suite.id }}'
+        run: |
+          set -euo pipefail
+          if [[ '${{ matrix.suite.id }}' == node:console-orphans ]]; then
+            # Start the built app before setting the browser URL. The server
+            # uses HSM_CONSOLE_URL for its backend and must not proxy to itself.
+            HOSTNAME=127.0.0.1 PORT=3050 node web/company-console/.next/standalone/server.js &
+            server=$!
+            trap 'kill "$server" 2>/dev/null || true; wait "$server" || true' EXIT
+            export HSM_CONSOLE_URL=http://127.0.0.1:3050
+            curl -fsS --retry 4 --retry-connrefused --retry-delay 1 --max-time 3 \
+              "$HSM_CONSOLE_URL/vendor/openui/renderer.js" -o /dev/null
+            kill -0 "$server"
+          fi
+          node scripts/ci-budget.mjs --seconds ${{ github.event_name == 'pull_request' && '60' || '150' }} --label '${{ matrix.suite.id }}' -- node scripts/ci-suite-inventory.mjs run --suite '${{ matrix.suite.id }}'
       - name: Enforce total running budget
         run: |
           elapsed=$(( $(date +%s) - CI_RUNNING_STARTED ))
