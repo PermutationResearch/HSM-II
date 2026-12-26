@@ -139,7 +139,13 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
         "/tree" => { let way = t.tree(rest, mut v)?; if !way.nowhere() { return .Go { way } } },
         "/label" => t.label(rest)?,
         "/resume" if rest.is_empty() && v.screen => return t.pick_chat(v)?,
-        "/resume" => return .Go { way: Way { name: meant(t.kept.root, if rest.is_empty() { "last" } else { rest })? } },
+        "/resume" => {
+            if rest == "@claude" || rest == "@codex" || rest == "@agy" {
+                let name = try { import_foreign(rest[1..rest.len()], "")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: kind.message() }, _ => ? }
+                return .Go { way: Way { name } }
+            }
+            return .Go { way: Way { name: meant(t.kept.root, if rest.is_empty() { "last" } else { rest })? } }
+        },
         "/fork" => {
             if exchanges(t.name).is_empty() { fail Failed { why: "nothing was said yet" } }
             return .Go { way: Way { name: copied(t.name)? } }

@@ -313,6 +313,7 @@ pub fn start_alias(args: [str]) -> Option<Vec<str>> {
         // Ours always goes to a secret gist, which is what `--gist` asks.
         "share" => return .Some(start_share_words(rest)),
         "play" => ["sessions", "play"],
+        "spotlight" => ["spot"],
         // The same numbers under omp's names.
         "bench" => return .Some(start_respelled("bench", args)),
         _ => return .None,
