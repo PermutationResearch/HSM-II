@@ -25,7 +25,7 @@ export const MEASURED: Record<string, { count: number; loc: number }> = {
   'executor': { count: 63, loc: 16043 },
   'extensions': { count: 25, loc: 24362 },
   'financial-directory': { count: 5, loc: 359 },
-  'flywheel': { count: 112, loc: 81285 },
+  'flywheel': { count: 112, loc: 81288 },
   'hashline': { count: 5, loc: 3056 },
   'http-surface': { count: 107, loc: 86119 },
   'identity': { count: 36, loc: 18386 },
