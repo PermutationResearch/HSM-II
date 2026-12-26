@@ -114,6 +114,10 @@ end
 /// PowerShell reads the path from the environment so the command is constant.
 priv fn bt_shell_rc_args(kind: Option<ui.terminal.ShellKind>, path: str) -> Vec<str> {
     if kind is .Some(.PowerShell) { return ["-NoLogo", "-NoExit", "-Command", ". $$env:BTERM_POWERSHELL_HOOK"] }
+    if path.ends_with(".nu") { return bt_extra_shell_args("nu", path) }
+    if path.ends_with(".xsh") { return bt_extra_shell_args("xonsh", path) }
+    if path.ends_with(".cmd") { return bt_extra_shell_args("cmd", path) }
+    if path.contains("integration.wsl.") { return ["--rcfile", path.clone(), "-i"] }
     ["--rcfile", path.clone(), "-i"]
 }
 

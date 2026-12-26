@@ -1,0 +1,108 @@
+/// Stencil Cloud account for Blood Terminal. The token stays in the state
+/// folder with owner-only permissions. Sync talks to STENCIL_CLOUD_URL, or a
+/// local mock named by that variable. A live Stencil service is not required
+/// for the client, the stored session, or the tests.
+namespace bterm
+
+@derive(std.Json)
+priv struct BtAccount {
+    token: str = "",
+    email: str = "",
+    name: str = "",
+    synced_ns: i64 = 0,
+}
+
+priv fn bt_account_file() -> str needs { std.sys.Env } { std.path.join(bt_state_dir(), "account.json") }
+
+priv fn bt_cloud_url() -> str needs { std.sys.Env } {
+    let given = std.sys.Env.var("STENCIL_CLOUD_URL") ?? "https://cloud.stencil.so"
+    given.trim().clone()
+}
+
+priv fn bt_account_read() -> BtAccount needs { std.sys.Env, std.sys.Fs } {
+    let text = std.sys.Fs.read_text(bt_account_file()) ?? return BtAccount {}
+    let read = try std.json.decode<BtAccount>(text)
+    match read { .Ok(a) => a, .Err(_) => BtAccount {} }
+}
+
+priv fn bt_account_write(a: BtAccount) -> Result<(), str> needs { std.sys.Env, std.sys.Fs } {
+    let made = try std.sys.Fs.make_dir_all(bt_state_dir())
+    if made is .Err(_) { return .Err("cannot make the state folder") }
+    let wrote = try std.sys.Fs.write_atomic(bt_account_file(), "${std.json.encode(a)}\n")
+    if wrote is .Err(_) { return .Err("cannot write the account") }
+    .Ok(())
+}
+
+priv fn bt_account_token_ok(token: str) -> bool {
+    if token.len() < 8u64 || token.len() > 512u64 { return false }
+    for b in std.bytes.of_str(token).view_of() {
+        if b <= 32u8 || b == 127u8 { return false }
+    }
+    true
+}
+
+/// GET PATH with the stored bearer token. curl keeps TLS in the host tools.
+priv fn bt_cloud_get(path: str, token: str) -> Result<str, str> needs { std.sys.Env, std.sys.Process } {
+    let url = "${bt_cloud_url()}$path"
+    let cmd: std.sys.Command = std.sys.command("curl")
+    cmd.args = ["-q", "-fsSL", "--max-time", "20", "-H", "Authorization: Bearer $token", "-H", "Accept: application/json", url]
+    cmd.timeout_ns = 25_000_000_000u64
+    let done = try std.sys.Process.run_status(cmd)
+    let .Ok(out) = done else { return .Err("cannot reach Stencil Cloud") }
+    if !(out.status is .Code { code } && code == 0u8) { return .Err("Stencil Cloud refused the request") }
+    .Ok(out.stdout.clone())
+}
+
+priv fn bt_cloud_put(path: str, token: str, body: str) -> Result<str, str> needs { std.sys.Env, std.sys.Process } {
+    let url = "${bt_cloud_url()}$path"
+    let cmd: std.sys.Command = std.sys.command("curl")
+    cmd.args = ["-q", "-fsSL", "--max-time", "20", "-X", "PUT", "-H", "Authorization: Bearer $token", "-H", "Content-Type: application/json", "--data", body.clone(), url]
+    cmd.timeout_ns = 25_000_000_000u64
+    let done = try std.sys.Process.run_status(cmd)
+    let .Ok(out) = done else { return .Err("cannot reach Stencil Cloud") }
+    if !(out.status is .Code { code } && code == 0u8) { return .Err("Stencil Cloud refused the upload") }
+    .Ok(out.stdout.clone())
+}
+
+priv fn bt_account_login(token: str) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !bt_account_token_ok(token) { return .Err("account login TOKEN") }
+    let body = bt_cloud_get("/v1/me", token)?
+    let doc = std.json.Value.parse(body) ?? return .Err("Stencil Cloud sent a reply that is not JSON")
+    let email = (doc.get("email") ?? std.json.Value.Null).as_str() ?? ""
+    let name = (doc.get("name") ?? std.json.Value.Null).as_str() ?? ""
+    bt_account_write(BtAccount { token: token.clone(), email: email.clone(), name: name.clone(), synced_ns: 0 })?
+    .Ok("signed in${if email.is_empty() { "" } else { " as $email" }}\n")
+}
+
+priv fn bt_account_status() -> str needs { std.sys.Env, std.sys.Fs } {
+    let a = bt_account_read()
+    if a.token.is_empty() { return "signed out\n" }
+    "signed in${if a.email.is_empty() { "" } else { " as ${a.email}" }}${if a.synced_ns == 0 { "" } else { ", last sync ${a.synced_ns}" }}\n"
+}
+
+priv fn bt_account_logout() -> Result<str, str> needs { std.sys.Env, std.sys.Fs } {
+    let _ = try std.sys.Fs.remove(bt_account_file())
+    .Ok("signed out\n")
+}
+
+priv fn bt_account_sync() -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let a = bt_account_read()
+    if a.token.is_empty() { return .Err("sign in first with account login TOKEN") }
+    let settings = std.sys.Fs.read_text(std.path.join(bt_state_dir(), "settings.json")) ?? "{}"
+    let payload = "{\"settings\":$settings}"
+    let _ = bt_cloud_put("/v1/terminal/sync", a.token, payload)?
+    a.synced_ns = std.sys.Clock.wall().ns
+    bt_account_write(a)?
+    .Ok("synced\n")
+}
+
+priv fn bt_account_ctl(words: [str]) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if words.is_empty() || words[0u64] == "status" { return .Ok(bt_account_status()) }
+    if words[0u64] == "login" {
+        if words.len() != 2u64 { return .Err("account login TOKEN") }
+        return bt_account_login(words[1u64])
+    }
+    if words[0u64] == "logout" { return bt_account_logout() }
+    if words[0u64] == "sync" { return bt_account_sync() }
+    .Err("account status|login TOKEN|logout|sync")
+}

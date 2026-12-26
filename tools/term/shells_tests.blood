@@ -1,0 +1,20 @@
+namespace bterm
+
+test "extra shells are recognised by program name" {
+    assert bt_extra_shell_kind("/usr/bin/nu") == "nu"
+    assert bt_extra_shell_kind("C:\\Program Files\\nu.exe") == "nu"
+    assert bt_extra_shell_kind("/home/me/.local/bin/xonsh") == "xonsh"
+    assert bt_extra_shell_kind("cmd.exe") == "cmd"
+    assert bt_extra_shell_kind("C:\\Windows\\System32\\wsl.exe") == "wsl"
+    assert bt_extra_shell_kind("/bin/zsh") == ""
+}
+
+test "each extra shell hook emits OSC 133 marks" {
+    for kind in ["nu", "xonsh", "cmd", "wsl"] {
+        let hook = bt_extra_shell_hook(kind)
+        assert hook.contains("133")
+        assert !hook.is_empty()
+    }
+    assert bt_extra_shell_args("nu", "/tmp/integration.nu")[0u64] == "--execute"
+    assert bt_extra_shell_args("cmd", "C:\\hook.cmd")[0u64] == "/K"
+}

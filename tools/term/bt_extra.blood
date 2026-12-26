@@ -111,7 +111,9 @@ priv fn bt_login_item(app: BtApp, verb: str) -> Result<str, str> needs { std.sys
     let program: str = bt_myself().replace("&", "&amp;").replace("<", "&lt;")
     let made = try std.sys.Fs.make_dir_all(dir)
     if made is .Err(_) { return .Err("$dir cannot be made") }
-    bt_write_file(path, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>dev.hsm.bterm</string>\n<key>ProgramArguments</key><array><string>$program</string></array>\n<key>RunAtLoad</key><true/>\n</dict></plist>\n")
+    // Headless: the daemon restores sessions and reattaches to keepers that
+    // still hold their in-memory screens. A window is opened later by the person.
+    bt_write_file(path, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>dev.hsm.bterm</string>\n<key>ProgramArguments</key><array><string>$program</string><string>--headless</string></array>\n<key>RunAtLoad</key><true/>\n</dict></plist>\n")
     .Ok("on\n")
 }
 
