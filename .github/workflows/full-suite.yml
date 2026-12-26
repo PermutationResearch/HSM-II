@@ -471,12 +471,21 @@ jobs:
         if: matrix.suite.id == 'node:console-orphans'
         working-directory: web/company-console
         run: bun run verify:oss
+      # A directory upload expands dependency symlinks and omits .next.
+      # Archive the verified tree once, preserving both and the file modes.
+      - name: Archive the verified Company Console OSS package
+        if: matrix.suite.id == 'node:console-orphans'
+        working-directory: web/company-console/dist
+        run: |
+          set -euo pipefail
+          tar -cf - company-os-console-oss | zstd -T0 -3 -o company-os-console-oss.tar.zst
+          zstd -t company-os-console-oss.tar.zst
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: matrix.suite.id == 'node:console-orphans'
         with:
           name: company-os-console-oss
-          compression-level: 1
-          path: web/company-console/dist/company-os-console-oss/
+          compression-level: 0
+          path: web/company-console/dist/company-os-console-oss.tar.zst
           if-no-files-found: error
       - name: Run every test in this suite exactly once
         env:
