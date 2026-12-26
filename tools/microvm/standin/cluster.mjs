@@ -1469,6 +1469,53 @@ await step(
   },
 );
 
+await step(
+  "separate gossip listeners discover peers and replicate through the cluster ports",
+  async () => {
+    const password = randomBytes(24).toString("hex");
+    writeFileSync(`${root}/gossip-secret`, password, { mode: 0o600 });
+    const first = node(9, ["--gossip-listen=127.0.0.1:7209"], "gossip-secret");
+    const second = node(10, [], "gossip-secret");
+    first.expect = second.expect = 2;
+    first.join = second.join = "";
+    first.env = { VMON_GOSSIP_LISTEN: "invalid" };
+    second.env = { VMON_GOSSIP_LISTEN: "127.0.0.1:7210", VMON_JOIN: "127.0.0.1:7209" };
+    try {
+      start(first);
+      start(second);
+      await until("the two drivers elect a leader", async () => {
+        const token = { "X-Admin-Token": keyOf("../n9/admin-key") };
+        const views = await Promise.all(
+          [first, second].map((one) => call(one, "GET", "/nodes", token)),
+        );
+        const leader = views[0].json?.find((m) => m.leader)?.nodeID;
+        return (
+          leader &&
+          views.every(
+            ({ json }) =>
+              json?.length === 2 &&
+              json.find((m) => m.leader)?.nodeID === leader &&
+              json.every(
+                (m) =>
+                  m.status === "ready" &&
+                  m.addresses.includes(`127.0.0.1:${nodes.get(m.nodeID).udp}`),
+              ),
+          )
+        );
+      });
+      const wrote = await resp(first, [["SET", "split", "replicated"]], password);
+      assert(wrote[0] === "+OK", `write through first driver: ${wrote[0]}`);
+      const read = await resp(second, [["GET", "split"]], password);
+      assert(read[0] === "replicated", `read through second driver: ${read[0]}`);
+    } finally {
+      for (const one of [first, second]) {
+        if (one.process) kill(one);
+        nodes.delete(one.name);
+      }
+    }
+  },
+);
+
 // vibemon's published node API, called as a vibemon driver calls it: with the
 // cluster's secret as a bearer token.
 const bearer = { Authorization: `Bearer ${secret}`, "Content-Type": "application/json" };

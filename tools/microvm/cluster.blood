@@ -34,6 +34,8 @@ pub struct ClusterSettings {
     pub id: str = ""
     /// ADDRESS:PORT for the datagrams of members.
     pub listen: str = ""
+    /// Optional separate address for membership messages.
+    pub gossip: str = ""
     /// The addresses others are told, the first being tried first.
     pub advertise: Vec<str> = []
     /// Non-zero when the addresses are those of this host's networks, at this port.
@@ -61,6 +63,7 @@ pub struct Member {
     pub quiet_s: u64 = 0u64
     pub id: str = ""
     pub addrs: Vec<str> = []
+    @std.Json(omit_empty: true) pub gossip_port: str = ""
     pub http: str = ""
     pub role: str = ""
     pub arch: str = ""
@@ -203,6 +206,7 @@ priv struct Core {
     secret: Vec<u8>
     dir: str
     udp: i32
+    gossip: i32
     boot: u64
     seq: u64 = 0u64
     me: Member
@@ -255,6 +259,35 @@ priv fn same_address(text: str, heard: Option<std.sys.SocketAddr>) -> bool {
     match (socket_of(text), heard) { (.Some(a), .Some(b)) => a == b, _ => false }
 }
 
+priv fn membership(kind: str) -> bool { kind == "beat" || kind == "left" }
+
+priv fn gossip_address(m: Member, address: str) -> str {
+    if m.gossip_port.is_empty() { return address.clone() }
+    "${address_and_port(address).0}:${m.gossip_port}"
+}
+
+priv fn our_seed(m: Member, seed: str) -> bool {
+    for a in m.addrs { if gossip_address(m, a) == seed { return true } }
+    false
+}
+
+priv fn heard_at(p: Other, address: str) -> bool {
+    same_address(address, p.via) || (!p.info.gossip_port.is_empty() && same_address(gossip_address(p.info, address), p.via))
+}
+
+test "gossip seeds use their own port and leave cluster addresses intact" {
+    let at = "127.0.0.1:7101"
+    let gossip = "127.0.0.1:7201"
+    let m = Member { addrs: [at.clone()] }
+    assert(our_seed(m, at) && !our_seed(m, gossip))
+    m.gossip_port = "7201"
+    assert(our_seed(m, gossip) && !our_seed(m, at))
+    assert(m.addrs[0] == at)
+    let other = Other { info: m.clone(), via: socket_of(gossip) }
+    assert(heard_at(other, at) && !heard_at(other, "127.0.0.2:7101"))
+    assert(membership("beat") && membership("left") && !membership("append"))
+}
+
 // The line between members -------------------------------------------------------
 
 priv fn send_to_address(mut c: Core, to: str, said: Msg) needs { std.sys.Net, std.sys.Clock } {
@@ -270,7 +303,8 @@ priv fn send_to_address(mut c: Core, to: str, said: Msg) needs { std.sys.Net, st
     let all: Vec<u8> = []
     all.push_bytes(tag)
     all.push_bytes(std.bytes.of_str(body))
-    let fd: std.os.Fd = std.os.from_raw(c.udp)
+    let channel = if c.gossip >= 0i32 && membership(m.kind) { c.gossip } else { c.udp }
+    let fd: std.os.Fd = std.os.from_raw(channel)
     // One that cannot be sent is like one that is lost on the way.
     let _ = try std.sys.Net.send_to(fd, addr, all.view_of())
     let _ = std.os.into_raw(move fd)
@@ -283,8 +317,9 @@ priv fn send_member(mut c: Core, to: str, move m: Msg) needs { std.sys.Net, std.
     // one after the other.
     let at = p.info.addrs[p.at % p.info.addrs.len()].clone()
     if p.heard > 0u64 && now_ms() - std.num.min(now_ms(), p.heard) < SUSPECT_MS {
-        for a in p.info.addrs { if same_address(a, p.via) { at = a.clone(); break } }
+        for a in p.info.addrs { if heard_at(p, a) { at = a.clone(); break } }
     }
+    if membership(m.kind) { at = gossip_address(p.info, at) }
     send_to_address(mut c, at, m)
 }
 
@@ -308,7 +343,7 @@ priv fn members_of(c: Core, now: u64) -> Vec<Member> {
         m.quiet_s = (now - std.num.min(now, p.heard)) / 1_000u64
         // The address it was heard from comes first, for whoever connects to it.
         for i in 1..m.addrs.len() {
-            if same_address(m.addrs[i], p.via) {
+            if heard_at(p, m.addrs[i]) {
                 let order: Vec<str> = [m.addrs[i].clone()]
                 for j in 0..m.addrs.len() { if j != i { order.push(m.addrs[j].clone()) } }
                 m.addrs = order
@@ -324,7 +359,7 @@ priv fn beat(mut c: Core) needs { std.sys.Net, std.sys.Clock } {
     let now = now_ms()
     let known: Vec<Member> = []
     // One that is gone is not passed on, or it would never be forgotten.
-    for m in members_of(c, now) { if m.state == "alive" || m.state == "suspect" { known.push(Member { id: m.id.clone(), addrs: m.addrs.clone(), role: m.role.clone(), quiet_s: m.quiet_s }) } }
+    for m in members_of(c, now) { if m.state == "alive" || m.state == "suspect" { known.push(Member { id: m.id.clone(), addrs: m.addrs.clone(), gossip_port: m.gossip_port.clone(), role: m.role.clone(), quiet_s: m.quiet_s }) } }
     let heard_from: std.Map<str, bool> = std.Map.new()
     let ids: Vec<str> = []
     for k in c.peers.keys_view() { ids.push(k.clone()) }
@@ -334,11 +369,12 @@ priv fn beat(mut c: Core) needs { std.sys.Net, std.sys.Clock } {
         if p.heard > 0u64 && now - std.num.min(now, p.heard) > 2u64 * BEAT_MS { p.at += 1u64 }
         if p.heard == 0u64 { p.at += 1u64 }
         c.peers.insert(id.clone(), p)
-        for a in (c.peers.get_cloned(id) ?? Other {}).info.addrs { heard_from.insert(a.clone(), true) }
+        let peer = (c.peers.get_cloned(id) ?? Other {}).info
+        for a in peer.addrs { heard_from.insert(gossip_address(peer, a), true) }
         send_member(mut c, id, Msg { kind: "beat", member: c.me.clone(), known: known.clone(), leader: c.leader.clone(), term: c.meta.term })
     }
     for s in c.seeds.clone() {
-        if heard_from.contains(s) || c.me.addrs.contains(s) { continue }
+        if heard_from.contains(s) || our_seed(c.me, s) { continue }
         send_to_address(mut c, s, Msg { kind: "beat", member: c.me.clone(), known: known.clone(), leader: c.leader.clone(), term: c.meta.term })
     }
 }
@@ -889,10 +925,10 @@ priv fn heard_member(mut c: Core, m: Msg, mut lines: Vec<Talk>) needs { std.sys.
     }
 }
 
-priv fn receive(mut c: Core, mut lines: Vec<Talk>) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random, std.os.Libc } {
+priv fn receive(mut c: Core, channel: i32, mut lines: Vec<Talk>) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random, std.os.Libc } {
     for _ in 0..200 {
         let into = std.bytes.Bytes.new()
-        let fd: std.os.Fd = std.os.from_raw(c.udp)
+        let fd: std.os.Fd = std.os.from_raw(channel)
         let got = try std.sys.Net.recv_from(fd, mut into, 65_535u64)
         let _ = std.os.into_raw(move fd)
         let from: Option<std.sys.SocketAddr> = match got { .Ok(info) => .Some(info.addr), .Err(_) => return }
@@ -904,6 +940,7 @@ priv fn receive(mut c: Core, mut lines: Vec<Talk>) needs { std.sys.Net, std.sys.
         let made = try std.json.decode<Msg>(std.text.from_utf8_lossy(body))
         let .Ok(m) = made else { continue }
         if m.from == c.me.id || m.from.is_empty() { continue }
+        if c.gossip >= 0i32 && membership(m.kind) != (channel == c.gossip) { continue }
         // Old ones that are sent again are not heard either.
         let now = now_ms()
         if m.sent + 30_000u64 < now || m.sent > now + 30_000u64 { continue }
@@ -1015,7 +1052,7 @@ priv fn tell_line(mut lines: Vec<Talk>, fd: i32, a: Answer) {
 
 /// Whether it was given an address to join that is not its own.
 priv fn tells_of_others(c: Core) -> bool {
-    for s in c.seeds { if !c.me.addrs.contains(s) { return true } }
+    for s in c.seeds { if !our_seed(c.me, s) { return true } }
     false
 }
 
@@ -1088,6 +1125,9 @@ pub fn member(dir: str) needs { Stay, Door } fails { Refused, std.sys.IoError } 
     let secret: Vec<u8> = []
     secret.push_bytes(std.bytes.of_str(cluster_secret(set.secret_file)?))
     let udp = udp_at(set.listen)?
+    let split = !set.gossip.is_empty() && socket_of(set.gossip) != socket_of(set.listen)
+    let gossip = if split { udp_at(set.gossip)? } else { -1i32 }
+    let gossip_port = if split { address_and_port(set.gossip).1 } else { "" }
     let sock = std.path.join(dir, "sock")
     let _ = try std.sys.Fs.remove(sock)
     let door = std.sys.Unix.listen(sock, 64i32)?
@@ -1095,8 +1135,8 @@ pub fn member(dir: str) needs { Stay, Door } fails { Refused, std.sys.IoError } 
     let resp = if set.resp.is_empty() { -1i32 } else { listener_at(set.resp)? }
     let parent = Machine.parent()
     let boot = now_ms()
-    let me = Member { id: set.id.clone(), addrs: set.advertise.clone(), http: set.http.clone(), role: set.role.clone(), arch: if std.os.host_cpu() is .Aarch64 { "aarch64" } else { "x86_64" }, cpus: if set.cpus > 0u64 { set.cpus } else { host_cpus() }, memory_mb: if set.memory_mb > 0u64 { set.memory_mb } else { host_memory_mb() }, host: host_name(), started: time_text() }
-    let c = Core { set: set.clone(), secret, dir: dir.clone(), udp, boot, me, seeds: set.join.clone(), coming: std.bytes.Bytes.new() }
+    let me = Member { id: set.id.clone(), addrs: set.advertise.clone(), gossip_port, http: set.http.clone(), role: set.role.clone(), arch: if std.os.host_cpu() is .Aarch64 { "aarch64" } else { "x86_64" }, cpus: if set.cpus > 0u64 { set.cpus } else { host_cpus() }, memory_mb: if set.memory_mb > 0u64 { set.memory_mb } else { host_memory_mb() }, host: host_name(), started: time_text() }
+    let c = Core { set: set.clone(), secret, dir: dir.clone(), udp, gossip, boot, me, seeds: set.join.clone(), coming: std.bytes.Bytes.new() }
     load(mut c)
     c.stand_at = boot + ELECTION_MS + random_ms(ELECTION_MS)
     let lines: Vec<Talk> = []
@@ -1106,14 +1146,15 @@ pub fn member(dir: str) needs { Stay, Door } fails { Refused, std.sys.IoError } 
     let told: Option<u64> = try std.num.parse_u64(env_of("CLUSTER_FORGET_S") ?? "")
     let forget_ms = (told ?? 3_600u64) * 1_000u64
     while Machine.parent() == parent && !c.leaving {
-        let fds: Vec<i32> = [udp, unix, resp]
-        let wants: Vec<u8> = [TO_READ, TO_READ, TO_READ]
+        let fds: Vec<i32> = [udp, unix, resp, gossip]
+        let wants: Vec<u8> = [TO_READ, TO_READ, TO_READ, TO_READ]
         for l in lines { fds.push(l.fd); wants.push((if l.busy { 0u8 } else { TO_READ }) | (if l.out.bytes.len() > 0u64 { TO_WRITE } else { 0u8 })) }
         let came = wait(fds.view_of(), wants.view_of(), 20i32)
-        if came[0] != 0u8 { receive(mut c, mut lines) }
+        if came[0] != 0u8 { receive(mut c, udp, mut lines) }
+        if gossip >= 0i32 && came[3] != 0u8 { receive(mut c, gossip, mut lines) }
         let before = lines.len()
         for i in 0..before {
-            if (came[3u64 + i] & TO_READ) != 0u8 {
+            if (came[4u64 + i] & TO_READ) != 0u8 {
                 let fd: std.os.Fd = std.os.from_raw(lines[i].fd)
                 let into = std.bytes.Bytes.new()
                 let got = try std.sys.Net.recv_upto(fd, mut into, 65_536u64)

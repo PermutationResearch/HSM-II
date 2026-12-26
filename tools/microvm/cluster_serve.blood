@@ -12,6 +12,7 @@ priv const PROOF_S: i64 = 60i64
 
 pub struct ClusterOptions {
     pub listen: str = ""
+    pub gossip: str = ""
     pub join: str = ""
     pub advertise: str = ""
     pub secret_file: str = ""
@@ -22,6 +23,45 @@ pub struct ClusterOptions {
     pub reap: str = ""
     pub cpus: str = ""
     pub memory: str = ""
+}
+
+/// A gossip socket is opt-in. The one advertised set of IPs has to reach
+/// both services, so a second port must bind the same IPv4 interface.
+priv fn check_cluster_listeners(told: ClusterOptions) fails { Refused } {
+    if told.listen.is_empty() {
+        if !told.gossip.is_empty() { fail Refused { why: "--gossip-listen requires --cluster-listen" } }
+        if !told.join.is_empty() || !told.resp.is_empty() || !told.advertise.is_empty() || !told.role.is_empty()
+            || !told.expect.is_empty() || !told.reap.is_empty() || !told.id.is_empty() || !told.secret_file.is_empty() {
+            fail Refused { why: "cluster options require --cluster-listen" }
+        }
+        return
+    }
+    if socket_of(told.listen) is .None { fail Refused { why: "--cluster-listen requires IPv4:PORT" } }
+    if !told.gossip.is_empty() {
+        if socket_of(told.gossip) is .None { fail Refused { why: "--gossip-listen requires IPv4:PORT" } }
+        if address_and_port(told.gossip).0 != address_and_port(told.listen).0 {
+            fail Refused { why: "--gossip-listen must use the same IP as --cluster-listen" }
+        }
+    }
+    if !told.resp.is_empty() && socket_of(told.resp) is .None { fail Refused { why: "--kv-resp-listen requires IPv4:PORT" } }
+    for seed in std.text.split(told.join, ",") {
+        if !seed.is_empty() && socket_of(seed) is .None { fail Refused { why: "--join needs IPv4:PORT gossip seeds" } }
+    }
+}
+
+test "cluster listeners require explicit IPv4 bindings and valid seeds" {
+    let opts = ClusterOptions { gossip: "127.0.0.1:7201" }
+    assert((try check_cluster_listeners(opts)) is .Err(_))
+    opts.listen = "127.0.0.1:7101"
+    assert((try check_cluster_listeners(opts)) is .Ok(_))
+    opts.join = "127.0.0.1:7202,127.0.0.1:7203"
+    assert((try check_cluster_listeners(opts)) is .Ok(_))
+    opts.gossip = "0.0.0.0:7201"
+    assert((try check_cluster_listeners(opts)) is .Err(_))
+    opts.gossip = opts.listen.clone()
+    assert((try check_cluster_listeners(opts)) is .Ok(_))
+    opts.join = "127.0.0.1:0"
+    assert((try check_cluster_listeners(opts)) is .Err(_))
 }
 
 priv fn cluster_dir() -> str needs { std.sys.Env } { std.path.join(main_home(), "cluster") }
@@ -90,7 +130,7 @@ pub fn start_member(told: ClusterOptions, listen: str, port: u16, me: str) -> (s
     // A sandbox that moves takes its sealed rules along.
     if (env_of("SECRET") ?? "").is_empty() { shared_key("secret-key", derived(secret, "sealing"), "")? }
     let set = ClusterSettings {
-        id: id.clone(), listen: told.listen.clone(), advertise, auto_port, join, secret_file: told.secret_file.clone(), role,
+        id: id.clone(), listen: told.listen.clone(), gossip: told.gossip.clone(), advertise, auto_port, join, secret_file: told.secret_file.clone(), role,
         expect: std.num.max(count(told.expect, "--bootstrap-expect")?, 1u64),
         http: "$port", resp: told.resp.clone(),
         reap_s: if told.reap.is_empty() { 600u64 } else { count(told.reap, "--reap-after")? },

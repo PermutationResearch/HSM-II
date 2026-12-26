@@ -56,7 +56,6 @@ pub fn refuse_foreign() needs { std.sys.Env } fails { Refused } {
         ("NET_POOL", "it is where Linux TAP devices take addresses; macOS gives the machines theirs"),
         ("GPU_DRIVER", "Apple's virtual machines cannot be given an NVIDIA GPU"),
         ("VMM_USER", "only Linux's root can drop a machine's process to another user; here it runs as who runs the server"),
-        ("GOSSIP_LISTEN", "members gossip over the cluster's own listener; say --cluster-listen"),
     ]
     for f in foreign {
         if env_of(f.0) is .Some(v) && !v.is_empty() { fail Refused { why: "${f.0} cannot be served: ${f.1}" } }

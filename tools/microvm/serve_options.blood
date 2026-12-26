@@ -20,6 +20,8 @@ priv struct ServeOptions {
     priv boot_concurrency: Option<str>,
     @cli.Command(help: "Join a cluster, taking its members' messages on this IP:PORT; MICROVM_CLUSTER_LISTEN")
     priv cluster_listen: Option<str>,
+    @cli.Command(help: "Separate UDP port for membership on the cluster IP, as IP:PORT")
+    priv gossip_listen: Option<str>,
     @cli.Command(help: "Members to start from, as IP:PORT,IP:PORT; MICROVM_CLUSTER_JOIN")
     priv join: Option<str>,
     @cli.Command(alias: "advertise", help: "The addresses others are told, first tried first; MICROVM_CLUSTER_ADVERTISE")
@@ -48,7 +50,7 @@ priv struct ServeOptions {
     priv public_ports: bool,
     @cli.Command(help: "HTTP(S) base URL for signed uploads and login callbacks")
     priv public_url: Option<str>,
-    @cli.Command(help: "Data directory for the server and its children")
+    @cli.Command(alias: "data-dir", help: "Data directory for the server and its children")
     priv home: Option<str>,
     @cli.Command(help: "Short directory for keeper sockets")
     priv run_dir: Option<str>,
@@ -74,6 +76,12 @@ priv struct ServeOptions {
     priv s3_mounts_allow_private: bool,
     @cli.Command(help: "Guest network (auto or user)")
     priv net: Option<str>,
+    @cli.Command(help: "Linux TAP address pool (unsupported on macOS)")
+    priv net_pool: Option<str>,
+    @cli.Command(help: "NVIDIA driver (unsupported on macOS)")
+    priv gpu_driver: Option<str>,
+    @cli.Command(help: "Linux UID:GID for the VMM (unsupported on macOS)")
+    priv vmm_user: Option<str>,
     @cli.Command(help: "Huge page pool in MiB (only zero on macOS)")
     priv hugepage_pool_mb: Option<str>,
     @cli.Command(help: "Administrator token (prefer VMON_ADMIN_TOKEN)")
@@ -143,6 +151,9 @@ priv fn serve_command(o: ServeOptions, me: str) needs { Serving } fails { Refuse
     if o.shared_volumes { serve_override("SHARED_VOLUMES", .Some("true"))? }
     if o.s3_mounts_allow_private { serve_override("S3_MOUNTS_ALLOW_PRIVATE", .Some("true"))? }
     serve_override("NET", o.net)?
+    serve_override("NET_POOL", o.net_pool)?
+    serve_override("GPU_DRIVER", o.gpu_driver)?
+    serve_override("VMM_USER", o.vmm_user)?
     serve_override("HUGEPAGE_POOL_MB", o.hugepage_pool_mb)?
     serve_override("CLUSTER_CPUS", o.node_cpus)?
     serve_override("CLUSTER_MEMORY_MB", o.node_memory_mb)?
@@ -159,12 +170,16 @@ priv fn serve_command(o: ServeOptions, me: str) needs { Serving } fails { Refuse
     }
     let (listen, port) = serve_listener(o.listen, o.port)?
     let cluster = ClusterOptions {
-        listen: setting(o.cluster_listen, "CLUSTER_LISTEN"), join: setting(o.join, "CLUSTER_JOIN"),
+        listen: setting(o.cluster_listen, "CLUSTER_LISTEN"), gossip: setting(o.gossip_listen, "GOSSIP_LISTEN"), join: setting(o.join, "CLUSTER_JOIN"),
         advertise: setting(o.cluster_advertise, "CLUSTER_ADVERTISE"), secret_file: setting(o.cluster_secret_file, "CLUSTER_SECRET_FILE"),
         role: setting(o.role, "CLUSTER_ROLE"), expect: setting(o.bootstrap_expect, "CLUSTER_EXPECT"),
         id: setting(o.node_id, "CLUSTER_ID"), resp: setting(o.resp_listen, "CLUSTER_RESP"),
         reap: setting(o.reap_after, "CLUSTER_REAP_AFTER"), cpus: setting(.None, "CLUSTER_CPUS"),
         memory: setting(.None, "CLUSTER_MEMORY_MB"),
+    }
+    check_cluster_listeners(cluster)?
+    if cluster.listen.is_empty() && !(env_of("CLUSTER_SECRET") ?? "").is_empty() {
+        fail Refused { why: "--cluster-secret requires --cluster-listen" }
     }
     refuse_foreign()?
     // An agent that cannot be used stops the server now, not the first machine.

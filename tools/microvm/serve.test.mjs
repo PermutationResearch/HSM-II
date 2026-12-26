@@ -134,6 +134,19 @@ test("serve settings prefer flags over both environment names and pass them to w
   assert.equal(new URL(url).origin, "https://proxy.example.test");
 });
 
+test("serve settings recognize --data-dir and reject incompatible gossip settings", async (t) => {
+  const b = box(t);
+  const bad = spawnSync(BIN, ["serve", "--cluster-listen", "127.0.0.1:7101"], {
+    env: { ...b.env, VMON_GOSSIP_LISTEN: "0.0.0.0:7201" },
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  assert.equal(bad.status, 125, bad.stderr);
+  assert.match(bad.stderr, /same IP/);
+  const s = await server(b, ["--port", "0", "--data-dir", b.home]);
+  await s.want(200, "GET", "/sandboxes");
+});
+
 test("serve settings reject invalid ports, unsafe base URLs and unsupported host settings", (t) => {
   const b = box(t);
   for (const [flag, value, expected] of [
@@ -142,6 +155,12 @@ test("serve settings reject invalid ports, unsafe base URLs and unsupported host
     ["--public-url", "https://example.test/?query", /HTTP/],
     ["--agent", join(b.top, "missing"), /cannot be read/],
     ["--net", "tap", /Linux host/],
+    ["--net-pool", "172.20.0.0/16", /Linux TAP/],
+    ["--gpu-driver", "/unavailable", /NVIDIA GPU/],
+    ["--vmm-user", "1001:1001", /drop a machine/],
+    ["--gossip-listen", "127.0.0.1:7201", /requires --cluster-listen/],
+    ["--join", "127.0.0.1:7202", /require --cluster-listen/],
+    ["--node-id", "standalone", /require --cluster-listen/],
     ["--hugepage-pool-mb", "1", /no pool/],
     ["--step-cache-mb", "lots", /number/],
     ["--lazy-resume", "maybe", /true or false/],

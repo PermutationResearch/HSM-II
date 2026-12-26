@@ -520,7 +520,8 @@ Flags take precedence over `MICROVM_` variables, followed by vibemon's
 `--listen ADDRESS --port PORT`. Use `--public-url` or `VMON_PUBLIC_URL`
 to set the HTTP(S) base for signed uploads and CLI login callbacks.
 
-The server also takes `--home`, `--run-dir`, `--kernel`, `--agent`, `--net`,
+The server also takes `--home` (vibemon’s `--data-dir`), `--run-dir`,
+`--kernel`, `--agent`, `--net`,
 `--step-cache-mb`, `--egress-internal-allow`, `--registry-mirror`,
 `--object-store`, `--volumes-dir`, `--shared-volumes` and
 `--s3-mounts-allow-private`. Cluster flags also accept `--advertise`,
@@ -564,8 +565,8 @@ Some settings also affect other commands.
   and at each mounting, and only its IPv4 addresses are judged.
 
 `serve` refuses `NET=tap`, `NET_POOL`, `GPU_DRIVER`, `VMM_USER`,
-`HUGEPAGE_POOL_MB` above 0 and `GOSSIP_LISTEN`, and says why each has no
-meaning on a Mac.
+and `HUGEPAGE_POOL_MB` above 0. The corresponding CLI flags report
+the same platform limits.
 
 `/docs/api/cli?next=http://localhost:PORT` asks for the email and password and
 sends the browser back with a token that holds for an hour and one for getting
@@ -652,6 +653,11 @@ microvm serve --cluster-listen 10.0.0.4:7100 --cluster-secret-file secret --role
 - `--role` is `driver` (keeps the store, runs no new sandbox), `node` (runs
   sandboxes, keeps no log) or `both`, the default. The server's `--listen`
   address must be one the others reach, at the IP it advertises.
+- By default, membership and Raft share the UDP cluster listener.
+  To separate them, set `--gossip-listen 127.0.0.1:7200` or
+  `VMON_GOSSIP_LISTEN` with the same IPv4 address as `--cluster-listen`.
+  Use the peers’ gossip ports in `--join` or `VMON_JOIN`. The cluster port
+  still carries Raft messages. This is MicroVM’s signed UDP protocol.
 - `--cluster-advertise` takes several addresses. The one that a member was last
   heard from is used; while there is none, they are tried in turn. Every member
   tells every other that it lives, and whom it has itself heard in the last
