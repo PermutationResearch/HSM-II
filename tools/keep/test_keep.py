@@ -1,6 +1,6 @@
 """Runs the built program in real terminals. Build it first:
 blood build -o keep && python3 -m unittest test_keep.py"""
-import fcntl, json, os, pty, select, signal, struct, subprocess, tempfile, termios, time, unittest
+import fcntl, json, os, pty, select, signal, socket, struct, subprocess, tempfile, termios, time, unittest
 from pathlib import Path
 
 BIN = os.environ.get("KEEP_BIN", str(Path(__file__).with_name("keep")))
@@ -135,6 +135,27 @@ class Keep(unittest.TestCase):
         w.type("\n")
         w.until("41 101")
         w.shut()
+
+    def test_show_reads_a_slow_screen_in_many_pieces(self):
+        os.mkdir(self.home)
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(self.home + "/slow.sock")
+            server.listen()
+            server.settimeout(5)
+            with subprocess.Popen([BIN, "show", "slow", "--all"],
+                                  env={**os.environ, "HSM_KEEP_DIR": self.home},
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as client:
+                with server.accept()[0] as peer:
+                    peer.settimeout(5)
+                    self.assertEqual(peer.recv(6, socket.MSG_WAITALL), struct.pack("<cIB", b"v", 1, 1))
+                    # More than twenty reads, with the last byte arriving after one second.
+                    peer.sendall(struct.pack("<cI", b"c", 25))
+                    for _ in range(25):
+                        time.sleep(0.05)
+                        peer.sendall(b"x")
+                out, err = client.communicate(timeout=5)
+                self.assertEqual(client.returncode, 0, err)
+                self.assertEqual(out, b"x" * 25 + b"\n")
 
     def test_a_short_program_shows_all_it_said_and_its_code(self):
         w = Window(self.home, "a", "/bin/sh", "-c", "echo quick; exit 3")

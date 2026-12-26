@@ -2,8 +2,8 @@
 //   blood build -o checkout && node --test secrets.test.mjs
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 import { lab, remoteLab } from "./lab.mjs";
 
@@ -123,11 +123,21 @@ test("a mount by the ticket for another machine shows no secret", (t) => {
   const at = join(l.root, "far");
   mkdirSync(at);
   const options = `vers=3,tcp,port=${port},mountport=${port},soft`;
-  const nfs = existsSync("/sbin/mount_nfs")
-    ? ["/sbin/mount_nfs", ["-o", `${options},noresvport,locallocks,retrycnt=0`]]
-    : ["mount", ["-t", "nfs", "-o", `${options},nolock,actimeo=0`]];
-  execFileSync(nfs[0], [...nfs[1], `127.0.0.1:/c/${ticket}`, at], { timeout: 30_000 });
-  l.cleanup.push(() => spawnSync("umount", ["-f", at]));
+  const from = `127.0.0.1:/c/${ticket}`;
+  if (process.platform === "linux") {
+    const sudo = process.getuid() === 0 ? [] : ["sudo", "-n"];
+    const flags = `${options},addr=127.0.0.1,mountproto=tcp,nolock,actimeo=0`;
+    const [cmd, ...args] = [...sudo, "/bin/mount", "-t", "nfs", "-o", flags, from, at];
+    execFileSync(cmd, args, { timeout: 30_000 });
+    l.cleanup.push(() => {
+      const [cmd, ...args] = [...sudo, "/bin/umount", "-f", "-l", at];
+      execFileSync(cmd, args, { timeout: 30_000 });
+    });
+  } else {
+    const flags = `${options},noresvport,locallocks,retrycnt=0`;
+    execFileSync("/sbin/mount_nfs", ["-o", flags, from, at], { timeout: 30_000 });
+    l.cleanup.push(() => spawnSync("umount", ["-f", at]));
+  }
   assert.ok(existsSync(join(l.work, ".env.ci")), "this machine's mount has it");
   assert.deepEqual(there(at, TRACKED), []);
   assert.deepEqual(there(at, PLAIN), PLAIN);

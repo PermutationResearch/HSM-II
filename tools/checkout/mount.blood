@@ -37,7 +37,12 @@ pub fn Places.start_with(p: Places, limit: u64) -> Status needs { Disk } fails {
     let s = p.launch(limit)?
     p.keep_admin()?
     // A server that has just started puts back what was mounted before.
-    p.remount()?
+    // Reattaching a local mount calls start() on this server. The launch
+    // above has already applied --listen and --allow.
+    let local = p.clone()
+    local.listen = ""
+    local.allow = ""
+    local.remount()?
     s
 }
 
@@ -95,7 +100,7 @@ priv fn mounted() -> Vec<str> needs { Disk } fails { Refused } {
         } else { fail Refused { why: "cannot list the mounts" } }
     } else {
         // A Linux without `/sbin/mount` says it in `/proc`.
-        for kind in ["nfs", "cifs"] { for dir in in_table(kind)? { out.push(dir.clone()) } }
+        for kind in ["nfs", "nfs4", "cifs"] { for dir in in_table(kind)? { out.push(dir.clone()) } }
     }
     for dir in fused()? { if !out.contains(dir) { out.push(dir.clone()) } }
     out
@@ -181,13 +186,14 @@ pub fn Places.client_command(p: Places, what: str) -> str needs { Disk } fails {
     if s.listen.is_empty() { fail Refused { why: "the server answers only this machine: `checkout serve restart --listen ADDRESS:PORT --allow IP`", exit: 1 } }
     let at = address(s.listen)?
     let parts = std.text.split(s.listen, ":")
-    let host = if parts[0] == "0.0.0.0" { "THIS-MACHINE" } else { parts[0].clone() }
+    let host = match parts[0] { "0.0.0.0" => "THIS-MACHINE", "localhost" => "127.0.0.1", _ => parts[0].clone() }
     let from = "$host:/$what/${p.ticket("far:$what")?} FOLDER"
     let read_only = what.starts_with("snap:")
     let ro = if read_only { ",ro" } else { "" }
     let port = at.port()
-    if what == ALL { return "NFSv4:  mount -t nfs4 -o vers=4.0,port=$port,soft,actimeo=1 $from" }
-    "macOS:  mount_nfs -o ${p.tuned(mount_options(port, read_only, 1))?} $from\nLinux:  mount -t nfs -o vers=3,tcp,port=$port,mountport=$port,nolock,soft$ro $from\nNFSv4:  mount -t nfs4 -o vers=4.0,port=$port,soft$ro $from"
+    // Without the mount.nfs helper the Linux kernel needs the server address in the options.
+    if what == ALL { return "NFSv4:  mount -t nfs4 -o vers=4.0,addr=$host,port=$port,soft,actimeo=1 $from" }
+    "macOS:  mount_nfs -o ${p.tuned(mount_options(port, read_only, 1))?} $from\nLinux:  mount -t nfs -o vers=3,tcp,addr=$host,port=$port,mountproto=tcp,mountport=$port,nolock,soft$ro $from\nNFSv4:  mount -t nfs4 -o vers=4.0,addr=$host,port=$port,soft$ro $from"
 }
 
 /// Mounts a checkout or `snap:ID` at `dir`, which must be empty.
@@ -251,7 +257,7 @@ priv fn Places.mount_nfs(p: Places, what: str, at: str, snapshot: bool, kept: u3
     let mac = kind_of("/sbin/mount_nfs") is .Some(_)
     let cmd = std.sys.command(if mac { "/sbin/mount_nfs" } else { "mount" })
     let words: Vec<str> = if mac { ["-o", p.tuned(mount_options(port, snapshot, kept))?, from, at.clone()] }
-    else { ["-t", "nfs", "-o", p.tuned("vers=3,tcp,port=$port,mountport=$port,nolock,soft,actimeo=$kept${if snapshot { ",ro" } else { "" }}")?, from, at.clone()] }
+    else { ["-t", "nfs", "-o", p.tuned("vers=3,tcp,addr=127.0.0.1,port=$port,mountproto=tcp,mountport=$port,nolock,soft,actimeo=$kept${if snapshot { ",ro" } else { "" }}")?, from, at.clone()] }
     for a in words { std.sys.arg(mut cmd, a.clone()) }
     let trouble = p.mount_within(move cmd)?
     if !trouble.is_empty() { fail Refused { why: "it was not mounted by NFS: $trouble", exit: 1 } }
@@ -290,7 +296,8 @@ priv fn Places.mount_all(p: Places, at: str) needs { Disk } fails { Refused, std
     let mac = kind_of("/proc/self/mounts") is .None
     let cmd = std.sys.command(if mac { "/sbin/mount_nfs" } else { "mount" })
     if !mac { std.sys.arg(mut cmd, "-t"); std.sys.arg(mut cmd, "nfs4") }
-    for a in ["-o", "vers=4.0,port=$port,soft,actimeo=1", from, at.clone()] { std.sys.arg(mut cmd, a.clone()) }
+    let addr = if mac { "" } else { ",addr=127.0.0.1" }
+    for a in ["-o", "vers=4.0$addr,port=$port,soft,actimeo=1", from, at.clone()] { std.sys.arg(mut cmd, a.clone()) }
     let trouble = p.mount_within(move cmd)?
     if !trouble.is_empty() { fail Refused { why: "it was not mounted by NFSv4: $trouble", exit: 1 } }
 }

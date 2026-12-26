@@ -219,18 +219,33 @@ test("only --save touches the window's file", (t) => {
   assert.equal(JSON.parse(readFileSync(s.env.DESK_BOARD, "utf8")).reading, false);
 });
 
-test("the window reads by itself once it is open", async (t) => {
+test("the headless daemon refreshes the board without a manual read", async (t) => {
   const s = site(t);
-  // Runs the real window loop without showing it.
-  const app = spawn(BIN, ["--headless-daemon"], { env: s.env, stdio: "ignore" });
+  const app = spawn(BIN, ["--headless-daemon"], {
+    env: s.env,
+    stdio: ["ignore", "ignore", "pipe"],
+  });
   t.after(() => app.kill());
-  const read = () =>
-    existsSync(s.env.DESK_BOARD) && JSON.parse(readFileSync(s.env.DESK_BOARD, "utf8"));
-  for (let i = 0; i < 100 && !(read() && !read().reading); i++)
+  let errors = "";
+  app.stderr.setEncoding("utf8").on("data", (text) => {
+    if (errors.length < 4096) errors += text.slice(0, 4096 - errors.length);
+  });
+  for (let i = 0; i < 100; i++) {
+    if (app.exitCode !== null || app.signalCode !== null) {
+      assert.fail(
+        `desk exited before refreshing the board (${app.exitCode ?? app.signalCode}): ${errors}`,
+      );
+    }
+    if (existsSync(s.env.DESK_BOARD)) {
+      const board = JSON.parse(readFileSync(s.env.DESK_BOARD, "utf8"));
+      if (board.reading === false) {
+        assert.equal(board.needs, 1);
+        return;
+      }
+    }
     await new Promise((done) => setTimeout(done, 100));
-  assert.equal(read().reading, false);
-  assert.equal(read().needs, 1);
-  assert.equal(app.exitCode, null);
+  }
+  assert.fail(`desk did not refresh the board in 10 seconds: ${errors}`);
 });
 
 test("a search leaves its answer, or why there is none, for the window", (t) => {

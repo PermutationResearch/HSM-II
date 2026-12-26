@@ -38,8 +38,13 @@ Node 24, GNU timeout, Git 2.50+ and lsof installed. Run from the repo root.
     BLOOD_TEST_LOGS="$PWD/linux-browser" bash tools/test-linux.sh browser
     bash tools/test-linux.sh desk code-index flywheel e2b
 
-`core` builds code-index, checkout and agent first, then runs checkout, agent CLI and
-issues with the built binaries. `browser`, `desktop` and `extended` run the
+`core` builds and tests checkout, then builds code-index and agent, tests the
+agent CLI, and finally builds and tests issues. To repeat one stage with its
+dependencies use `checkout`, `agent` or `issues`. Checkout mount and networking
+tests need a disposable host with FUSE 3, NFS client support, sshd, iproute2,
+iptables, ping and passwordless sudo. Flywheel tests use Python 3.
+
+`browser`, `desktop` and `extended` run the
 remaining agent files individually. See [agent prerequisites](agent/README.md#tests).
 For browser tests install Chromium, Xvfb and tmux. Code index needs clang,
 SQLite's headers and CLI with FTS5 contentless deletion, and the repository

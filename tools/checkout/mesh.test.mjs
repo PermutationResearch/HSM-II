@@ -248,6 +248,17 @@ const inNetns = (ns) => [
   userInfo().username,
 ];
 
+// A missing ping must not count as proof that two machines are isolated.
+// Check before changing the host's forwarding setting.
+function requireNetworkTools(...commands) {
+  for (const command of commands) {
+    const found = spawnSync("/bin/sh", ["-c", 'command -v "$1"', "check", command], {
+      env: { ...process.env, PATH: `${process.env.PATH}:/usr/sbin:/sbin` },
+    });
+    assert.equal(found.status, 0, `the network namespace test requires ${command}`);
+  }
+}
+
 const canSplit =
   process.platform === "linux" && spawnSync("sudo", ["-n", "ip", "netns", "list"]).status === 0;
 
@@ -255,6 +266,7 @@ test(
   "two machines that cannot reach each other meet at the relay",
   { skip: !canSplit },
   async (t) => {
+    requireNetworkTools("ping");
     const l = lab(t, { a: "far\n" });
     const root = (...a) => execFileSync("sudo", ["-n", ...a], { encoding: "utf8" });
     // Each in a network of its own that can reach the relay's address only:
@@ -286,7 +298,7 @@ test(
       "-W1",
       "10.200.1.2",
     ]);
-    assert.notEqual(reach.status, 0, "the two can reach each other");
+    assert.equal(reach.status, 1, `expected no ping reply: ${reach.stderr}`);
     const at = "10.201.0.1:4400";
     await relay(l, at);
     const [ann, bob] = ["ann", "bob"].map((name, i) => machine(l, name, inNetns(nets[i])));
@@ -311,6 +323,7 @@ test(
     skip: !canSplit,
   },
   async (t) => {
+    requireNetworkTools("iptables", "ping");
     const l = lab(t, { a: "punched\n" });
     const root = (...a) => execFileSync("sudo", ["-n", ...a], { encoding: "utf8" });
     root("sysctl", "-qw", "net.ipv4.ip_forward=1");
@@ -368,7 +381,7 @@ test(
       nets[0],
       ..."ping -c1 -W1 10.220.1.2".split(" "),
     ]);
-    assert.notEqual(reach.status, 0, "the two can reach each other");
+    assert.equal(reach.status, 1, `expected no ping reply: ${reach.stderr}`);
     const at = "10.201.0.1:4400";
     await relay(l, at);
     const [ann, bob] = ["ann", "bob"].map((name, i) => machine(l, name, inNetns(nets[i])));

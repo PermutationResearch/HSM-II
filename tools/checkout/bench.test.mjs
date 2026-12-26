@@ -40,12 +40,21 @@ test("tune tries settings on mounts of its own and changes nothing unasked", (t)
   writeFileSync(join(project, "src/lib.rs"), "");
   const settings = join(l.env.XDG_CONFIG_HOME, "checkouts/settings");
 
-  // A protocol with no sizes to try: the mount has three settings then.
+  // The baseline is already the first FUSE trial on Linux. Count it only once.
   const proto = process.platform === "linux" ? "fuse" : "smb";
   const got = JSON.parse(
     l.ok("--json", "tune", "--proto", proto, "--runs", "1", "--project", project),
   );
-  assert.equal(got.results.length, 3, JSON.stringify(got));
+  const expected = [
+    [proto, ""],
+    [proto, "256M"],
+  ];
+  if (process.platform !== "linux") expected.unshift(["nfs", ""]);
+  assert.deepEqual(
+    got.results.map((r) => [r.proto, r.memory]),
+    expected,
+  );
+  assert.deepEqual(got.baseline, got.results[0]);
   assert.equal(got.baseline.result, "eligible");
   assert.ok(
     got.results.some((r) => r.proto === proto && r.balanced > 0),

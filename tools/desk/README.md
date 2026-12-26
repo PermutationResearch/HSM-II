@@ -48,3 +48,8 @@ self-repair, and the Console log shortcut.
     blood test
     blood build -o desk && node --test cli.test.mjs
     ./desk --headless-render picture.png --frames 40
+
+On builds without a native window host, `--headless-daemon` runs the
+window's board polling handler every 500 ms using the system clock. This exercises the
+background refresh without requiring a display. Drawing a PNG still requires
+the native renderer.

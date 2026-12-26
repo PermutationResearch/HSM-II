@@ -434,7 +434,12 @@ Use it only on a network you trust; `serve` warns when you do.
 The same port also answers NFSv4.0, for clients that ask for it; `mount` and
 `new` use NFSv3, as ovnfs's do. `checkout ticket NAME` prints the command:
 
-    mount -t nfs4 -o vers=4.0,port=PORT,soft 127.0.0.1:/NAME/TICKET DIR
+    mount -t nfs4 -o vers=4.0,addr=127.0.0.1,port=PORT,soft 127.0.0.1:/NAME/TICKET DIR
+
+Linux mount commands include the server's IPv4 address in the options so the
+kernel has it even when the `mount.nfs` helper is absent. If you listen on
+`0.0.0.0`, replace both occurrences of `THIS-MACHINE` with the server address
+reachable from the client.
 
 It keeps open files and byte-range locks, and may hand a client a file to cache
 (a read delegation), which it asks back when the file is changed by NFSv3, FUSE
@@ -718,8 +723,6 @@ two files, though they remain one on disk.
 - `share --kernel`, for ovnfs's own guest kernel driver.
 - WinFsp: it is Windows only, and `checkout` does not run there.
 - No releases are published: `update` takes them from where you put them.
-- On Linux it builds only with Blood's Linux branch, `feat/blood-port-linux`, and
-  a copy copies the data, where macOS shares it.
 
 Submodules and repositories inside the folder come with their files and a git
 directory of their own, so `git` works in them in the checkout, and forks take
@@ -785,7 +788,14 @@ more), three runs each: `new` 5.2 to 6.1 s, `rm` 0.2 to 0.3 s; `ovnfs new` took
 
 ## Tests
 
-    blood build -o checkout && node --test *.test.mjs
+The official Blood 0.0.19 release builds `checkout` on Linux ARM64 and macOS
+ARM64. Use Git 2.50 or newer for `apply`.
+
+    blood build -o checkout && node --test --test-concurrency=1 *.test.mjs
 
 `serve.test.mjs` mounts for real and starts an `sshd` of its own on 127.0.0.1.
-Where there is no `mount_nfs`, mounts are by FUSE and what needs NFS is skipped.
+On Linux, ordinary mounts use `/dev/fuse` and `fusermount3`. The NFSv3 and NFSv4
+integration tests also exercise the Linux kernel clients. Run the full Linux
+suite as a regular user in a disposable VM with noninteractive `sudo`.
+The mesh tests use network namespaces, change IP forwarding and need `ip`,
+`ping` and `iptables` to simulate routers.

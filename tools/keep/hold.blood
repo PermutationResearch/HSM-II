@@ -50,13 +50,16 @@ priv fn size_of(body: [u8]) -> pty.WinSize {
 }
 
 /// The first frame of someone who has just come, if it comes soon.
-priv fn first_frame(who: i32, mut box: Inbox) -> Option<Frame> needs { Visit } {
-    for _ in 0..20u64 {
-        if next_frame(mut box) is .Some(f) { return .Some(f) }
+priv fn first_frame(who: i32, mut box: Inbox, timeout_ms: u64 = 1000u64) -> Option<Frame> needs { Visit } {
+    // A screen can arrive in many reads. Only elapsed time counts against the deadline.
+    let started = std.sys.Clock.now()
+    while std.sys.Clock.now() - started < timeout_ms * 1_000_000u64 {
         if wait([who], [false], 50i32)[0] == 0i16 { continue }
         let into = hear(who)
         if into.len() == 0u64 { return .None }
         box.held.push_bytes(into.view_of())
+        if next_frame(mut box) is .Some(f) { return .Some(f) }
+        if box.bad { return .None }
     }
     .None
 }

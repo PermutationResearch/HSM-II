@@ -34,11 +34,12 @@ priv fn ask_one(name: str, kind: u8, body: [u8], want: u8) -> Vec<u8> needs { Vi
     let line = reached(name)?
     let box = Inbox {}
     let _ = send(line, kind, body)
-    let got = first_frame(line, mut box)
+    let got = first_frame(line, mut box, if kind == SHOW { 3000u64 } else { 1000u64 })
     leave(line)
     match got {
         .Some(f) if f.kind == want => f.body.clone(),
-        _ => fail Failed { why: "the keeper of $name does not know this yet: it was started by an older version. End the program and start it again" },
+        .None => fail Failed { why: "the keeper of $name did not send a complete reply" },
+        _ => fail Failed { why: "the keeper of $name sent an unexpected reply" },
     }
 }
 

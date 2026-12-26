@@ -12,7 +12,7 @@ echo "Logs: $logs"
 [ "$#" -gt 0 ] || set -- core
 for part; do
   case "$part" in
-    core|browser|desktop|extended|desk|code-index|flywheel|e2b) ;;
+    core|checkout|agent|issues|browser|desktop|extended|desk|code-index|flywheel|e2b) ;;
     *) echo "Unknown suite: $part" >&2; exit 2 ;;
   esac
 done
@@ -68,24 +68,26 @@ build() {
 suite() {
   local part=$1 tool file
   case "$part" in
-    core|browser|desktop|extended)
+    core|checkout|agent|issues|browser|desktop|extended)
       need lsof || return 1
-      if ! /bin/sh -c 'test "$(printf "%s" "ok")" = ok'; then
-        echo "checkout needs a working POSIX shell at /bin/sh" >&2
-        return 1
-      fi
       git --version | awk -F '[ .]' '$3 > 2 || ($3 == 2 && $4 >= 50) { ok=1 } END { exit !ok }' ||
         { echo "checkout needs Git 2.50+" >&2; return 1; }
-      if [ "$part" = core ]; then build code-index || return 1; fi
-      build checkout && build agent || return 1
+      build checkout || return 1
+      if [[ $part == checkout || $part == core ]]; then
+        (cd checkout && run checkout node --test --test-concurrency=1 ./*.test.mjs) || failed=1
+        [[ $part == checkout ]] && return 0
+      fi
+      build code-index && build agent || return 1
+      if [[ $part == agent || $part == core ]]; then
+        (cd agent && run agent-cli node --test cli.test.mjs) || failed=1
+        [[ $part == agent ]] && return 0
+      fi
       case "$part" in
-        core)
-          (cd checkout && run checkout node --test --test-concurrency=1 ./*.test.mjs) || failed=1
-          (cd agent && run agent-cli node --test cli.test.mjs) || failed=1
+        issues|core)
           build issues || return 1
           (cd issues && run issues node --test --test-concurrency=1 ./*.test.mjs) || failed=1
           return 0 ;;
-        browser) need chromium Xvfb tmux || return 1 ;;
+        browser) need "${CHROMIUM_BIN:-chromium}" Xvfb tmux || return 1 ;;
         desktop)
           need Xvfb xdotool xclip import tesseract ffmpeg pulseaudio dbus-daemon xrandr || return 1
           run desktop-gi python3 -c 'import gi; gi.require_version("Gtk", "3.0"); gi.require_version("Atspi", "2.0")' || return 1 ;;
@@ -102,6 +104,7 @@ suite() {
         (cd agent && run "agent-${file%.test.mjs}" node --test "$file") || failed=1
       done ;;
     *)
+      if [ "$part" = flywheel ]; then need python3 || return 1; fi
       build "$part" || return 1
       (cd "$part" && run "$part" node --test --test-concurrency=1 ./*.test.mjs) || return 1 ;;
   esac

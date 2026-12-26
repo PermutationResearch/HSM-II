@@ -1168,6 +1168,8 @@ test("serve --listen lets in only the machines named, each mount by a ticket", a
 
   l.ok("serve", "restart", ...open, "--allow", "192.0.2.1", "--allow", "127.0.0.1");
   const command = l.ok("ticket", "c");
+  assert.match(command, /mount -t nfs -o \S*addr=127\.0\.0\.1,/);
+  assert.match(command, /mount -t nfs4 -o \S*addr=127\.0\.0\.1,/);
   const path = command.match(/:(\/c\/\w+) FOLDER/)[1];
   assert.match(command, new RegExp(`mount_nfs -o \\S*port=${port()},`));
   assert.equal((await askMount(port(), "/c/wrong")).readUInt32BE(0), 13, "no ticket, no mount");
