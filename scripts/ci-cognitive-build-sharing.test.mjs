@@ -26,6 +26,56 @@ const producers = ["cognitive-build-features", "cognitive-build-default"];
 const consumers = ["smoke-offline", "smoke-provider-matrix", "context-benchmark"];
 const bounded = [...producers, "canonical-chat", ...consumers];
 const required = [...producers, "canonical-chat", "provider-credentials", ...consumers];
+test("the Ollama fallback must generate a reply before either live lane can pass", () => {
+  const smoke = jobs["smoke-provider-matrix"];
+  const preflight = jobs["provider-credentials"];
+  for (const [job, mode] of [
+    [preflight, "probe"],
+    [smoke, "start"],
+  ]) {
+    assert.equal(job.env.LOCAL_OLLAMA, "${{ matrix.provider == 'ollama' && !secrets.OLLAMA_URL }}");
+    assert.equal(
+      job.env.OLLAMA_URL,
+      "${{ matrix.provider == 'ollama' && (secrets.OLLAMA_URL || 'http://127.0.0.1:11434') || '' }}",
+    );
+    const step = job.steps.find(
+      (candidate) => candidate.run === `bash scripts/ci-local-ollama.sh ${mode}`,
+    );
+    assert.equal(step.if, "env.LOCAL_OLLAMA == 'true'");
+    assert.ok(!step["continue-on-error"]);
+    if (mode === "start") {
+      assert.ok(
+        job.steps.indexOf(step) <
+          job.steps.indexOf(stepNamed(job, "Enforce complete setup budget")),
+      );
+      const stop = stepNamed(job, "Stop the runner-local Ollama service");
+      assert.equal(stop.if, "always() && steps.local-ollama.outputs.pid != ''");
+      assert.match(stop.run, /kill "\$SERVICE_PID"/);
+    }
+    for (const provider of ["openai", "anthropic", "xai", "openrouter"]) {
+      const key = provider.toUpperCase() + "_API_KEY";
+      assert.equal(
+        job.env[key],
+        "${{ matrix.provider == '" + provider + "' && secrets." + key + " || '' }}",
+      );
+    }
+  }
+});
+
+test("the local Ollama bootstrap refuses a remote URL before downloading anything", (t) => {
+  const script = fileURLToPath(new URL("ci-local-ollama.sh", import.meta.url));
+  const result = spawnSync("bash", [script, "probe"], {
+    env: {
+      PATH: process.env.PATH,
+      OLLAMA_URL: "https://remote.invalid",
+      RUNNER_TEMP: temporary(t),
+    },
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /expected the local Ollama URL|requires Linux x86_64/);
+});
+
 const budgetExpression = "${{ github.event_name == 'pull_request' && '60' || '150' }}";
 const needs = (job) => (typeof job.needs === "string" ? [job.needs] : (job.needs ?? []));
 const commands = (job) =>

@@ -525,11 +525,12 @@ jobs:
       matrix:
         provider: [openai, anthropic, xai, openrouter, ollama]
     env:
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
-      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-      OLLAMA_URL: ${{ secrets.OLLAMA_URL }}
+      OPENAI_API_KEY: ${{ matrix.provider == 'openai' && secrets.OPENAI_API_KEY || '' }}
+      ANTHROPIC_API_KEY: ${{ matrix.provider == 'anthropic' && secrets.ANTHROPIC_API_KEY || '' }}
+      XAI_API_KEY: ${{ matrix.provider == 'xai' && secrets.XAI_API_KEY || '' }}
+      OPENROUTER_API_KEY: ${{ matrix.provider == 'openrouter' && secrets.OPENROUTER_API_KEY || '' }}
+      OLLAMA_URL: ${{ matrix.provider == 'ollama' && (secrets.OLLAMA_URL || 'http://127.0.0.1:11434') || '' }}
+      LOCAL_OLLAMA: ${{ matrix.provider == 'ollama' && !secrets.OLLAMA_URL }}
     steps:
       - name: Require the selected provider credential
         shell: bash
@@ -544,6 +545,20 @@ jobs:
             *) echo "Unknown provider lane" >&2; exit 1 ;;
           esac
           [[ -n "${!key:-}" ]] || { echo "Required $key is not configured for ${{ matrix.provider }}" >&2; exit 1; }
+
+      # In the absence of a configured service, localhost is valid only
+      # after a real generation with the same default model as the smoke.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: env.LOCAL_OLLAMA == 'true'
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout: scripts/ci-local-ollama.sh
+          sparse-checkout-cone-mode: false
+      - name: Verify local Ollama inference
+        if: env.LOCAL_OLLAMA == 'true'
+        run: bash scripts/ci-local-ollama.sh probe
 
   smoke-offline:
     name: cognitive offline smoke
@@ -654,13 +669,13 @@ jobs:
     env:
       CI_COGNITIVE_TOOLCHAIN: ${{ needs.cognitive-build-default.outputs.toolchain }}
       CI_COGNITIVE_TARGET: ${{ needs.cognitive-build-default.outputs.target }}
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
-      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-      # The Ollama lane requires OLLAMA_URL (or a reachable proxy URL).
-      OLLAMA_URL: ${{ secrets.OLLAMA_URL }}
-      OLLAMA_MODEL: ${{ secrets.OLLAMA_MODEL }}
+      OPENAI_API_KEY: ${{ matrix.provider == 'openai' && secrets.OPENAI_API_KEY || '' }}
+      ANTHROPIC_API_KEY: ${{ matrix.provider == 'anthropic' && secrets.ANTHROPIC_API_KEY || '' }}
+      XAI_API_KEY: ${{ matrix.provider == 'xai' && secrets.XAI_API_KEY || '' }}
+      OPENROUTER_API_KEY: ${{ matrix.provider == 'openrouter' && secrets.OPENROUTER_API_KEY || '' }}
+      OLLAMA_URL: ${{ matrix.provider == 'ollama' && (secrets.OLLAMA_URL || 'http://127.0.0.1:11434') || '' }}
+      LOCAL_OLLAMA: ${{ matrix.provider == 'ollama' && !secrets.OLLAMA_URL }}
+      OLLAMA_MODEL: ${{ matrix.provider == 'ollama' && secrets.OLLAMA_URL && secrets.OLLAMA_MODEL || '' }}
     steps:
       - name: Start setup clock from the actual job start
         env:
@@ -684,6 +699,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/cognitive-default"
           tar --no-same-owner -xf "$RUNNER_TEMP/cognitive-download/cognitive-default.tar" -C "$RUNNER_TEMP/cognitive-default"
           echo "HSM_CI_COGNITIVE_ARTIFACT_DIR=$RUNNER_TEMP/cognitive-default" >> "$GITHUB_ENV"
+      - name: Start local Ollama and verify inference
+        if: env.LOCAL_OLLAMA == 'true'
+        id: local-ollama
+        run: bash scripts/ci-local-ollama.sh start
       - name: Enforce complete setup budget
         run: |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
@@ -748,6 +767,15 @@ jobs:
           elapsed=$(( $(date +%s) - CI_RUNNING_STARTED ))
           echo "Complete running: ${elapsed}s / 150s"
           test "$elapsed" -lt 150
+      - name: Stop the runner-local Ollama service
+        if: always() && steps.local-ollama.outputs.pid != ''
+        env:
+          SERVICE_PID: ${{ steps.local-ollama.outputs.pid }}
+          SERVICE_DIR: ${{ steps.local-ollama.outputs.work }}
+        run: |
+          [[ "$SERVICE_PID" =~ ^[1-9][0-9]+$ && "$SERVICE_DIR" == "$RUNNER_TEMP"/ci-ollama.* ]]
+          kill "$SERVICE_PID"
+          rm -rf -- "$SERVICE_DIR"
 
   context-benchmark:
     name: cognitive context / ${{ matrix.provider }}
@@ -761,8 +789,8 @@ jobs:
     env:
       CI_COGNITIVE_TOOLCHAIN: ${{ needs.cognitive-build-default.outputs.toolchain }}
       CI_COGNITIVE_TARGET: ${{ needs.cognitive-build-default.outputs.target }}
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      OPENAI_API_KEY: ${{ matrix.provider == 'openai' && secrets.OPENAI_API_KEY || '' }}
+      ANTHROPIC_API_KEY: ${{ matrix.provider == 'anthropic' && secrets.ANTHROPIC_API_KEY || '' }}
     steps:
       - name: Start setup clock from the actual job start
         env:
