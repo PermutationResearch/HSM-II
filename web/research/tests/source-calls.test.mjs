@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSourceCalls, hedge } from '../latency/source-calls.mjs';
@@ -33,6 +34,27 @@ test('the deadline grows to 1.5 times the measured p95 once a source has five re
   assert.ok(calls.deadline('search_polymarket') >= 50, `deadline ${calls.deadline('search_polymarket')} follows p95`);
   const slowButNormal = await calls.call('search_polymarket', {}, () => wait(46, ok()));
   assert.equal(slowButNormal.result?.structuredContent.kind, 'x', 'a read inside its usual tail is not cut');
+});
+
+test('stats displays small samples but only adapts deadlines from five readings', t => {
+  const { home, calls } = fixture(t, { floors: { get_trades: 90 } });
+  const db = new DatabaseSync(join(home, 'source-latency.sqlite'));
+  t.after(() => db.close());
+  const add = db.prepare('INSERT INTO samples (source, at, ms, ok) VALUES (?, ?, ?, 1)');
+  const key = 'get_trades:one';
+  assert.deepEqual(calls.stats(), []);
+  assert.equal(calls.deadline(key), 90);
+  add.run(key, 1, 100);
+  assert.deepEqual(calls.stats(), [{ source: key, samples: 1, p50: 100, p95: 100, deadline_ms: 90 }]);
+  for (const at of [2, 3, 4]) add.run(key, at, 20);
+  assert.deepEqual(calls.stats(), [{ source: key, samples: 4, p50: 20, p95: 100, deadline_ms: 90 }]);
+  add.run(key, 5, 20);
+  assert.equal(calls.stats()[0].deadline_ms, 150);
+  add.run(key, 6, 300);
+  for (let i = 1; i <= 5; i++) add.run('get_trades:two', i, 10);
+  const rows = calls.stats();
+  assert.deepEqual(rows.map(r => r.deadline_ms), [400, 90]);
+  assert.deepEqual(rows.map(r => r.source).map(calls.deadline), [400, 90]);
 });
 
 test('the p95 survives a restart', async t => {

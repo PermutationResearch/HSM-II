@@ -23,7 +23,7 @@ import { createAsyncTasks } from './async-tasks.mjs';
 export const DEADLINE_MS = 8_000, MAX_DEADLINE_MS = 20_000, BREAKER_MS = 30_000, MAX_BREAKER_MS = 300_000;
 const TRANSPORT = /HTTP (5\d\d|429)|timed? ?out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|fetch failed|socket hang up|network/i;
 
-const percentile = (values, p) => { if (!values.length) return null; const sorted = [...values].sort((a, b) => a - b); return sorted[Math.ceil(sorted.length * p) - 1]; };
+const percentile = (sorted, p) => sorted.length ? sorted[Math.ceil(sorted.length * p) - 1] : null;
 
 /** First good answer of two reads; the fallback starts after delayMs, or at once if the primary fails first. */
 export function hedge(primary, fallback, { delayMs = 2_000 } = {}) {
@@ -54,8 +54,14 @@ export function createSourceCalls({ home, tools, now = () => Date.now(), keep = 
   const isSource = name => sourceTools.has(name);
   /** A source is a tool, and its venue when the tool reads several (get_trades on Hyperliquid and on Backpack). */
   const keyOf = (name, args) => (typeof args?.venue === 'string' && /^[a-z0-9_-]{1,32}$/i.test(args.venue) ? `${name}:${args.venue.toLowerCase()}` : name);
-  const p95 = key => { const values = recent.all(key, keep).map(r => r.ms); return values.length >= 5 ? percentile(values, 0.95) : null; };
-  const deadline = key => { const p = p95(key), floor = floors[String(key).split(':')[0]] ?? deadlineMs; return Math.min(maxDeadlineMs, Math.max(floor, p === null ? 0 : Math.round(p * 1.5))); };
+  const sortedSamples = key => recent.all(key, keep).map(r => r.ms).sort((a, b) => a - b);
+  const measuredTail = sorted => sorted.length >= 5 ? percentile(sorted, 0.95) : null;
+  const p95 = key => measuredTail(sortedSamples(key));
+  function deadlineFor(key, tail) {
+    const floor = floors[String(key).split(':')[0]] ?? deadlineMs;
+    return Math.min(maxDeadlineMs, Math.max(floor, tail === null ? 0 : Math.round(tail * 1.5)));
+  }
+  const deadline = key => deadlineFor(key, p95(key));
   const hedgeDelay = key => Math.max(hedgeFloorMs, p95(key) ?? 0);
   function record(key, ms, ok) { insert.run(key, now(), Math.round(ms), ok ? 1 : 0); trim.run(key, key, keep - 1); }
   function blocked(key) { const b = breakers.get(key); return b && b.until > now() ? b : null; }
@@ -106,8 +112,8 @@ export function createSourceCalls({ home, tools, now = () => Date.now(), keep = 
   /** Per-source p50/p95 and breaker state, for the latency tool and the doctor. */
   function stats() {
     const sources = db.prepare('SELECT DISTINCT source FROM samples ORDER BY source').all().map(r => r.source);
-    return sources.map(source => { const values = recent.all(source, keep).map(r => r.ms), b = blocked(source);
-      return { source, samples: values.length, p50: percentile(values, 0.5), p95: percentile(values, 0.95), deadline_ms: deadline(source), ...(b ? { skipped_until: Math.floor(b.until / 1000), reason: b.reason } : {}) }; });
+    return sources.map(source => { const values = sortedSamples(source), b = blocked(source);
+      return { source, samples: values.length, p50: percentile(values, 0.5), p95: percentile(values, 0.95), deadline_ms: deadlineFor(source, measuredTail(values)), ...(b ? { skipped_until: Math.floor(b.until / 1000), reason: b.reason } : {}) }; });
   }
 
   const api = { isSource, keyOf, deadline, hedgeDelay, p95, call, hedgeRead, stats, blocked, tasks, close: () => { db.close(); tasks?.close(); } };
