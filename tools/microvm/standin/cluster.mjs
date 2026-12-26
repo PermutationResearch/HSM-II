@@ -1170,6 +1170,14 @@ await step("the operator sees and moves the sandboxes of every server", async ()
   start(n3);
   try {
     await until("the member that refuses is named", async () => {
+      // A stale membership report and a closed socket also produce a
+      // missing member. Require a response from the replacement itself.
+      const refused = await fetch(`http://127.0.0.1:${n3.http}/nodes`, {
+        headers: admin,
+        signal: AbortSignal.timeout(5000),
+      });
+      await refused.text();
+      if (refused.status !== 401) return false;
       const ready = (await members(n2)).every((m) => m.status === "ready");
       return ready && /did not answer: n3/.test(everywhere().stderr);
     });

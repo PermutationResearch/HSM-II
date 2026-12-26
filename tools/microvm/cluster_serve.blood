@@ -130,6 +130,7 @@ pub fn start_member(told: ClusterOptions, listen: str, port: u16, me: str) -> (s
     // A sandbox that moves takes its sealed rules along.
     if (env_of("SECRET") ?? "").is_empty() { shared_key("secret-key", derived(secret, "sealing"), "")? }
     let set = ClusterSettings {
+        server_pid: std.os.current_pid().to_i32(),
         id: id.clone(), listen: told.listen.clone(), gossip: told.gossip.clone(), advertise, auto_port, join, secret_file: told.secret_file.clone(), role,
         expect: std.num.max(count(told.expect, "--bootstrap-expect")?, 1u64),
         http: "$port", resp: told.resp.clone(),
@@ -137,7 +138,6 @@ pub fn start_member(told: ClusterOptions, listen: str, port: u16, me: str) -> (s
         cpus: count(told.cpus, "--node-cpus")?, memory_mb: count(told.memory, "--node-memory-mb")?,
     }
     note_private(std.path.join(dir, "settings.json"), std.json.encode(set))?
-    let _ = try std.sys.Fs.remove(std.path.join(dir, "sock"))
     let cmd = std.sys.command(me)
     for w in ["member", dir.clone()] { std.sys.arg(mut cmd, w) }
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true, detached: true })?

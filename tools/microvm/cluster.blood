@@ -32,6 +32,8 @@ priv const LEADER: u8 = 3u8
 @derive(std.Json)
 pub struct ClusterSettings {
     pub id: str = ""
+    /// The server that asked for this member, even if it died during startup.
+    pub server_pid: i32 = 0i32
     /// ADDRESS:PORT for the datagrams of members.
     pub listen: str = ""
     /// Optional separate address for membership messages.
@@ -1122,18 +1124,33 @@ pub fn member(dir: str) needs { Stay, Door } fails { Refused, std.sys.IoError } 
     let text = std.sys.Fs.read_text(std.path.join(dir, "settings.json")) ?? fail Refused { why: "there are no cluster settings" }
     let made = try std.json.decode<ClusterSettings>(text)
     let .Ok(set) = made else { fail Refused { why: "the cluster settings are damaged" } }
+    // The server may have been restarted while its former member was still
+    // polling. Let that member close all its sockets before replacing them.
+    // Keep the wait within the server's existing 700 ms startup check.
+    let lease = std.sys.Fs.open(std.path.join(dir, "member.lock"), .ReadWriteCreate)?
+    defer { let _ = try std.sys.Fs.close(move lease) }
+    for attempt in 0..21 {
+        if Machine.parent() != set.server_pid { return }
+        let held = try std.sys.Fs.lock(lease, .Exclusive)
+        if held is .Ok(_) { break }
+        if held is .Err(e) && (attempt == 20 || !(e.kind is .WouldBlock)) { fail e.clone() }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
     let secret: Vec<u8> = []
     secret.push_bytes(std.bytes.of_str(cluster_secret(set.secret_file)?))
     let udp = udp_at(set.listen)?
+    defer { leave(udp) }
     let split = !set.gossip.is_empty() && socket_of(set.gossip) != socket_of(set.listen)
     let gossip = if split { udp_at(set.gossip)? } else { -1i32 }
+    defer { leave(gossip) }
     let gossip_port = if split { address_and_port(set.gossip).1 } else { "" }
     let sock = std.path.join(dir, "sock")
     let _ = try std.sys.Fs.remove(sock)
     let door = std.sys.Unix.listen(sock, 64i32)?
     let unix = std.os.into_raw(move door)
+    defer { leave(unix) }
     let resp = if set.resp.is_empty() { -1i32 } else { listener_at(set.resp)? }
-    let parent = Machine.parent()
+    defer { leave(resp) }
     let boot = now_ms()
     let me = Member { id: set.id.clone(), addrs: set.advertise.clone(), gossip_port, http: set.http.clone(), role: set.role.clone(), arch: if std.os.host_cpu() is .Aarch64 { "aarch64" } else { "x86_64" }, cpus: if set.cpus > 0u64 { set.cpus } else { host_cpus() }, memory_mb: if set.memory_mb > 0u64 { set.memory_mb } else { host_memory_mb() }, host: host_name(), started: time_text() }
     let c = Core { set: set.clone(), secret, dir: dir.clone(), udp, gossip, boot, me, seeds: set.join.clone(), coming: std.bytes.Bytes.new() }
@@ -1145,7 +1162,7 @@ pub fn member(dir: str) needs { Stay, Door } fails { Refused, std.sys.IoError } 
     let addresses_at = 0u64
     let told: Option<u64> = try std.num.parse_u64(env_of("CLUSTER_FORGET_S") ?? "")
     let forget_ms = (told ?? 3_600u64) * 1_000u64
-    while Machine.parent() == parent && !c.leaving {
+    while Machine.parent() == set.server_pid && !c.leaving {
         let fds: Vec<i32> = [udp, unix, resp, gossip]
         let wants: Vec<u8> = [TO_READ, TO_READ, TO_READ, TO_READ]
         for l in lines { fds.push(l.fd); wants.push((if l.busy { 0u8 } else { TO_READ }) | (if l.out.bytes.len() > 0u64 { TO_WRITE } else { 0u8 })) }
