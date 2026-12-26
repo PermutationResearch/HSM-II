@@ -1,5 +1,5 @@
 diff --git a/ops.blood b/ops.blood
-index 22c950f8a..1f1056c65 100644
+index 22c950f8a..c7bc8858b 100644
 --- a/ops.blood
 +++ b/ops.blood
 @@ -387,6 +387,20 @@ priv fn op_shift_pinned_marks_down(mut s: Screen, from_abs: u64, n: u64) {
@@ -31,7 +31,15 @@ index 22c950f8a..1f1056c65 100644
  }
 
  /// Erase scrollback (`CSI 3 J`), leaving the live screen alone.
-@@ -3521,6 +3536,11 @@ priv fn op_dispatch_osc133(mut s: Screen, modes: Modes, mut sink: TermSink, rest
+@@ -3513,6 +3528,7 @@ priv fn op_dispatch_osc133(mut s: Screen, modes: Modes, mut sink: TermSink, rest
+     let semi2: u64 = find_byte(rest, 0u64, ';')
+     if semi2 != 1u64 { return }
+     let kind: u8 = rest[0u64]
++    if kind == 'A' || kind == 'D' { sink.flow = TspFlow {} }
+     if kind == 'A' && s.cursor.col > 0u64 && s.cursor.col != s.effective_left(modes) {
+         op_carriage_return(mut s, modes)
+         op_linefeed(mut s, modes, false)
+@@ -3521,6 +3537,11 @@ priv fn op_dispatch_osc133(mut s: Screen, modes: Modes, mut sink: TermSink, rest
      let abs_row: u64 = s.live_abs_row(s.cursor.row)
      let row_id: RowId = s.row_meta(abs_row).row_id()
      let col: u64 = s.cursor.col
@@ -43,7 +51,15 @@ index 22c950f8a..1f1056c65 100644
      if kind == 'A' {
          s.semantic = .Prompt
          s.invalidate_style_cache()
-@@ -4240,7 +4260,7 @@ priv fn term_hard_reset(mut t: Terminal) {
+@@ -4085,6 +4106,7 @@ priv fn term_apply_action(mut t: Terminal) {
+     match act {
+         .None => {},
+         .EnterAlt { save_cursor, clear_alt } => {
++            t.sink.flow = TspFlow {}
+             if t.primary.pages.deferred_scroll > 0u64 { t.primary.flush_sb0_ring() }
+             if t.alt.pages.deferred_scroll > 0u64 { t.alt.flush_sb0_ring() }
+             if t.modes.screen is .Alternate {
+@@ -4240,7 +4262,7 @@ priv fn term_hard_reset(mut t: Terminal) {
      t.alt.reflow_gen = next_alt_rg
      t.primary.pages.decode_failures = prev_pri_df
      let scheme: ColorScheme = t.modes.color_scheme
@@ -52,6 +68,14 @@ index 22c950f8a..1f1056c65 100644
      if t.palette.fg_override is .Some(_) {
          t.sink.push_event(.PaletteChanged { target: .Foreground, color: .None })
      }
+@@ -4254,6 +4276,7 @@ priv fn term_hard_reset(mut t: Terminal) {
+     }
+     t.palette.reset_all()
+     t.parser.reset()
++    t.sink.flow = TspFlow {}
+     t.sink.title_str = ""
+     t.sink.icon_str = ""
+     t.sink.cwd_str = ""
 diff --git a/modes.blood b/modes.blood
 index 1d7ca2abc..98f4404bf 100644
 --- a/modes.blood
@@ -65,3 +89,277 @@ index 1d7ca2abc..98f4404bf 100644
      pub app_cursor: bool,
      pub app_keypad: bool,
      pub insert_mode: bool,
+diff --git a/feed.blood b/feed.blood
+index 671cc28aa..99beeca6c 100644
+--- a/feed.blood
++++ b/feed.blood
+@@ -35,12 +35,13 @@ priv fn feed_dcs_capture(kind: DcsKind) -> StrCapture {
+     }
+ }
+
+-/// Classify how an APC `str_kind` handles payload bytes (`2` Kitty, `7` Glyph, `0` ignore).
++/// Classify how an APC `str_kind` handles payload bytes (`2` Kitty, `7` Glyph, `11` TSP, `0` ignore).
+ @inline(always)
+ priv fn feed_apc_capture(str_kind: u8) -> StrCapture {
+     match str_kind {
+         2 => .Capture(KITTY_MAX_CHUNK_BYTES),
+         7 => .Capture(GLYPH_MAX_APC_BYTES),
++        11 => .Capture(65_532u64),
+         0 => .Ignore,
+         _ => .StepOne,
+     }
+@@ -521,12 +522,16 @@ priv fn feed_apc_byte(mut p: Parser, b: u8) {
+                 1 => {
+                     if b == 'G' { p.str_kind = 2 }
+                     else if b == '2' { p.str_kind = 3 }
++                    else if b == 't' { p.str_kind = 8 }
+                     else { p.str_kind = 0 }
+                 },
+                 3 => { p.str_kind = if b == '5' { 4 } else { 0 } },
+                 4 => { p.str_kind = if b == 'a' { 5 } else { 0 } },
+                 5 => { p.str_kind = if b == '1' { 6 } else { 0 } },
+                 6 => { p.str_kind = if b == ';' { 7 } else { 0 } },
++                8 => { p.str_kind = if b == 's' { 9 } else { 0 } },
++                9 => { p.str_kind = if b == 'p' { 10 } else { 0 } },
++                10 => { p.str_kind = if b == ';' { 11 } else { 0 } },
+                 _ => { p.str_kind = 0 },
+             }
+         },
+@@ -542,7 +547,13 @@ priv fn feed_apc_esc_active(
+     pixel_size: Option<PixelSize>,
+     terminated: bool,
+ ) {
+-    if terminated && !p.str_overflow {
++    if p.str_kind == 11u8 {
++        if terminated && !p.str_overflow && !(modes.screen is .Alternate) {
++            tsp_dispatch(mut s, modes, mut sink, p.str_buf.view_of())
++        } else {
++            sink.flow = TspFlow {}
++        }
++    } else if terminated && !p.str_overflow {
+         if p.str_kind == 2u8 {
+             feed_dispatch_kitty_apc(mut s, modes, mut sink, pixel_size, p.str_buf.view_of())
+         } else if p.str_kind == 7u8 {
+diff --git a/parser.blood b/parser.blood
+index d0280e7e7..217839e20 100644
+--- a/parser.blood
++++ b/parser.blood
+@@ -177,7 +177,7 @@ pub struct Parser {
+     /// Shared lazy payload buffer for active DCS/APC sequences (zero allocation when idle).
+     pub str_buf: std.bytes.Bytes,
+     pub str_overflow: bool,
+-    /// APC dispatch state: `0`=ignore, `1`=await byte 0, `2`=Kitty `G`, `3..=6`=`5a1;`, `7`=Glyph.
++    /// APC dispatch state: `0`=ignore, `1`=await byte 0, `2`=Kitty `G`, `3..=6`=`5a1;`, `7`=Glyph, `8..=10`=tsp prefix, `11`=TSP.
+     pub str_kind: u8,
+     pub dcs_kind: DcsKind,
+     pub tmux_exited: bool,
+diff --git a/terminal.blood b/terminal.blood
+index f11c40f0b..de778e46e 100644
+--- a/terminal.blood
++++ b/terminal.blood
+@@ -160,6 +160,7 @@ pub struct TermSink {
+     priv kitty_pending_request: Option<KittyTransferRequest>,
+     pub kitty: KittyGraphicsStore,
+     pub glyphs: GlyphGlossary,
++    priv flow: TspFlow = TspFlow {},
+ }
+
+ pub fn TermSink.new() -> TermSink {
+diff --git a/table_layout.blood b/table_layout.blood
+new file mode 100644
+index 000000000..49e13cb31
+--- /dev/null
++++ b/table_layout.blood
+@@ -0,0 +1,30 @@
++namespace vt
++
++pub struct TableCell { pub col: u64, pub text: str, pub ink: u32 = 0u32 }
++
++/// A row without cells leaves the output's row as it is.
++pub struct TableRow { pub cells: Vec<TableCell> = [] }
++
++/// Lays `table`'s cells out in columns; an empty list of cells leaves its row
++/// alone. `right` names the column whose text ends at its right edge.
++pub fn table_columns(table: [Vec<(str, u32)>], right: u64) -> Vec<TableRow> {
++    let widths: Vec<u64> = []
++    for row in table {
++        for i in 0u64..row.len() {
++            let w: u64 = std.text.str_width(row[i].0)
++            if i >= widths.len() { widths.push(w) } else if w > widths[i] { widths[i] = w }
++        }
++    }
++    let out: Vec<TableRow> = []
++    for row in table {
++        let line: TableRow = TableRow {}
++        let col: u64 = 0u64
++        for i in 0u64..row.len() {
++            let pad: u64 = if i == right { widths[i] - std.text.str_width(row[i].0) } else { 0u64 }
++            line.cells.push(TableCell { col: col + pad, text: row[i].0.clone(), ink: row[i].1 })
++            col += widths[i] + 2u64
++        }
++        out.push(line)
++    }
++    out
++}
+diff --git a/tsp.blood b/tsp.blood
+new file mode 100644
+index 000000000..7e7a0242b
+--- /dev/null
++++ b/tsp.blood
+@@ -0,0 +1,156 @@
++/// Static TSP command output. Only consume the documented non-listening flow
++/// sequence o, f (one add into main), x (keep). Never answer hello, acknowledge
++/// frames, install actions or feed document text back into the escape parser.
++namespace vt
++
++priv struct TspFlow {
++    id: str = "",
++    rows: Vec<TableRow> = [],
++}
++
++priv fn tsp_label(value: std.json.Value) -> Option<str> {
++    let label = value.as_str() ?? return .None
++    if label.len() > 256u64 { return .None }
++    for c: u32 in std.text.chars(label) {
++        if c < 32u32 || (c >= 127u32 && c <= 159u32) { return .None }
++    }
++    .Some(label)
++}
++
++priv fn tsp_field(obj: std.json.Value, key: str) -> str {
++    let field = obj.get(key) ?? return ""
++    tsp_label(field) ?? ""
++}
++
++priv fn tsp_table(props: std.json.Value, mut out: Vec<TableRow>) -> bool {
++    let cols = props.get("cols") ?? return false
++    let rows = props.get("rows") ?? return false
++    if !cols.is_array() || cols.len() == 0u64 || cols.len() > 12u64 || !rows.is_array() || rows.len() > 64u64 { return false }
++    let ids: Vec<str> = []
++    let header: Vec<(str, u32)> = []
++    let has_head: bool = false
++    for i in 0u64..cols.len() {
++        let col = cols.at(i) ?? return false
++        let id = tsp_field(col, "id")
++        if id.is_empty() { return false }
++        for existing in ids { if existing == id { return false } }
++        ids.push(id)
++        let head = tsp_field(col, "head")
++        if !head.is_empty() { has_head = true }
++        header.push((head, 1u32))
++    }
++    let grid: Vec<Vec<(str, u32)>> = []
++    if has_head { grid.push(header) }
++    let keys: Vec<str> = []
++    for i in 0u64..rows.len() {
++        let row = rows.at(i) ?? return false
++        let id = tsp_field(row, "id")
++        if id.is_empty() { return false }
++        for existing in keys { if existing == id { return false } }
++        keys.push(id)
++        let cells = row.get("cells") ?? return false
++        if !cells.is_object() { return false }
++        let line: Vec<(str, u32)> = []
++        for name in ids {
++            if (try cells.get(name)) is .Ok(cell) {
++                let label = if cell.is_object() { cell.get("text") ?? return false } else { cell.clone() }
++                line.push((tsp_label(label) ?? return false, 0u32))
++            } else { line.push(("", 0u32)) }
++        }
++        grid.push(line)
++    }
++    if out.len() + grid.len() > 64u64 { return false }
++    for row in table_columns(grid.view_of(), ids.len()) { out.push(row.clone()) }
++    true
++}
++
++priv fn tsp_node(node: std.json.Value, depth: u64, mut budget: u64, mut out: Vec<TableRow>) -> bool {
++    if depth > 6u64 || budget == 0u64 || out.len() >= 64u64 || tsp_field(node, "id").is_empty() { return false }
++    budget -= 1u64
++    let kind = tsp_field(node, "k")
++    if kind == "table" { return tsp_table(node.get("p") ?? return false, mut out) }
++    if kind == "text" || kind == "card" {
++        let props = node.get("p") ?? return false
++        let label = if kind == "card" { props.get("head") ?? return false } else { props.get("text") ?? return false }
++        let text = tsp_label(label) ?? return false
++        let ink: u32 = if kind == "card" { 2u32 } else { 0u32 }
++        out.push(TableRow { cells: [TableCell { col: 0u64, text, ink }] })
++        if kind == "text" { return true }
++    } else if kind != "col" { return false }
++    let children = node.get("c") ?? return false
++    if !children.is_array() || children.len() > budget { return false }
++    for i in 0u64..children.len() {
++        if !tsp_node(children.at(i) ?? return false, depth + 1u64, mut budget, mut out) { return false }
++    }
++    true
++}
++
++priv fn tsp_frame(doc: std.json.Value, mut flow: TspFlow) -> bool {
++    if !flow.rows.is_empty() || tsp_field(doc, "sf") != flow.id { return false }
++    let seq = doc.get("s") ?? return false
++    if seq.as_u64() != .Some(1u64) { return false }
++    let ops = doc.get("ops") ?? return false
++    if ops.len() != 1u64 { return false }
++    let op = ops.at(0u64) ?? return false
++    if op.len() != 5u64 { return false }
++    let what = op.at(0u64) ?? return false
++    let target = op.at(1u64) ?? return false
++    let parent = op.at(2u64) ?? return false
++    let before = op.at(3u64) ?? return false
++    if what.as_str() != .Some("add") || target.as_str() != .Some("main") || parent.as_str() != .Some(flow.id.clone()) || !before.is_null() { return false }
++    let budget: u64 = 96u64
++    tsp_node(op.at(4u64) ?? return false, 0u64, mut budget, mut flow.rows) && !flow.rows.is_empty()
++}
++
++priv fn tsp_paint(mut s: Screen, modes: Modes, rows: [TableRow]) {
++    // Reject the whole frame before touching the pane if padding across rows
++    // would amplify a small input, or a line cannot fit the current grid.
++    if rows.is_empty() { return }
++    let total: u64 = 0u64
++    for row in rows {
++        let end: u64 = 0u64
++        for cell in row.cells {
++            end = cell.col + std.text.str_width(cell.text)
++            if end > s.cols { return }
++        }
++        total += end
++        if total > 16_384u64 { return }
++    }
++    let saved = s.style
++    if s.cursor.col != 0u64 { op_carriage_return(mut s, modes); op_linefeed(mut s, modes, false) }
++    for row in rows {
++        for cell in row.cells {
++            let attrs: u16 = if cell.ink == 2u32 { ATTR_BOLD | ATTR_REVERSE } else if cell.ink == 1u32 { ATTR_BOLD } else { 0u16 }
++            s.style = Style { attrs }
++            s.invalidate_style_cache()
++            let col: u64 = s.cursor.col
++            while col < cell.col { screen_put_scalar(mut s, modes, 32u32); col += 1u64 }
++            for c: u32 in std.text.chars(cell.text) { screen_put_scalar(mut s, modes, c) }
++        }
++        s.style = saved
++        s.invalidate_style_cache()
++        op_carriage_return(mut s, modes)
++        op_linefeed(mut s, modes, false)
++    }
++}
++
++@cold
++priv fn tsp_dispatch(mut s: Screen, modes: Modes, mut sink: TermSink, payload: [u8]) {
++    if payload.len() < 4u64 || payload[1u64] != ';' { sink.flow = TspFlow {}; return }
++    let verb = payload[0u64]
++    if verb == 'o' { sink.flow = TspFlow {} }
++    else if sink.flow.id.is_empty() { return }
++    let doc = std.json.Value.parse_bytes(payload[2u64..payload.len()]) ?? { sink.flow = TspFlow {}; return }
++    if verb == 'o' && tsp_field(doc, "mode") == "flow" {
++        let listen = doc.get("listen") ?? return
++        if listen.as_bool() == .Some(false) { sink.flow.id = tsp_field(doc, "id") }
++        return
++    }
++    if verb == 'f' && tsp_frame(doc, mut sink.flow) { return }
++    if verb == 'x' && tsp_field(doc, "id") == sink.flow.id {
++        if (try doc.get("keep")) is .Ok(keep) && keep.as_bool() == .Some(true) {
++            tsp_paint(mut s, modes, sink.flow.rows.view_of())
++        }
++    }
++    sink.flow = TspFlow {}
++}

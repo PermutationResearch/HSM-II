@@ -277,6 +277,10 @@ or macOS to check the workflow entirely with local fixtures.
   'log --oneline'`. Shell aliases beginning with `!`, short status formats,
   logs with patches or statistics, and individually disabled lenses keep their
   usual pager. The override lasts for one command.
+- Programs can send a static TSP flow to display card headings, text and tables
+  in terminal cells. Open a non-listening flow, add one column to `main` and
+  close with `keep: true`. The terminal ignores alternate-screen flows and
+  does not send acknowledgements or handle interactive controls or updates.
 - "Tidy Tab Title" takes a name from the agent. "New Block…" lists the kinds of
   block; bind `new_block_chooser` to a tab or split key to be asked every time.
 - "Start at Login: On or Off" (`bterm ctl login-item`) writes a LaunchAgent.
