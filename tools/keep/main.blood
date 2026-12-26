@@ -19,6 +19,7 @@ After a restart of the computer:
   keep at-login [on|off|status]         run resume when you log in
   keep at-boot                          the commands that run it at boot
   keep record NAME on|off               keep what it shows; `serve` plays it
+  keep publish NAME.cast HTTPS_URL      upload one recording as a read-only web page
 
 From a script:
   keep start NAME [--size COLSxROWS] -- PROGRAM ARGS...
@@ -52,6 +53,11 @@ priv fn run(all: [str], me: str) -> u8 needs { Keep, pty.PtySys, std.sys.Stdio, 
         return 0u8
     }
     if first == "resume" { resume(me)?; return 0u8 }
+    if first == "publish" {
+        if all.len() != 3 { fail Failed { why: "keep publish NAME.cast HTTPS_URL" } }
+        publish_clip(all[1], all[2])?
+        return 0u8
+    }
     if first == "serve" {
         if all.len() != 1 && !(all.len() == 3 && all[1] == "--listen") { std.sys.Stdio.write_out(HELP)?; return 2u8 }
         web_serve(if all.len() == 3 { all[2].clone() } else { "127.0.0.1:8477" })?

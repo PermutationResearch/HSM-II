@@ -1,7 +1,9 @@
 """Runs the built program in real terminals. Build it first:
 blood build -o keep && python3 -m unittest test_keep.py"""
 import fcntl, json, os, pty, select, signal, socket, struct, subprocess, tempfile, termios, time, unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Thread
 
 BIN = os.environ.get("KEEP_BIN", str(Path(__file__).with_name("keep")))
 
@@ -73,6 +75,54 @@ class Keep(unittest.TestCase):
 
     def list(self):
         return json.loads(self.keep("list", "--json").stdout)
+
+    def test_publish_one_recording_without_live_access(self):
+        clips = Path(self.home, "clips")
+        clips.mkdir(parents=True)
+        name = "demo.cast"
+        text = "</script><script>throw 123</script> 🎸"
+        cast = '{"version":2}\n' + json.dumps([0, "o", text], ensure_ascii=False) + "\n"
+        (clips / name).write_text(cast)
+        (clips / "another.cast").write_text("other recording")
+        requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_PUT(self):
+                requests.append((self.path, self.headers["Content-Type"],
+                                 self.rfile.read(int(self.headers["Content-Length"])).decode()))
+                self.send_response(403 if self.path == "/private" else 201)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        worker = Thread(target=server.serve_forever, args=(0.05,))
+        worker.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(worker.join)
+        self.addCleanup(server.shutdown)
+        root = f"http://127.0.0.1:{server.server_port}"
+        url = root + "/demo.html"
+        sent = self.keep("publish", name, url + "?signature=local-fixture")
+        self.assertEqual(sent.returncode, 0, sent.stderr)
+        self.assertEqual(sent.stdout, url + "\n")
+        self.assertEqual(len(requests), 1)
+        target, content_type, page = requests[0]
+        self.assertEqual(target, "/demo.html?signature=local-fixture")
+        self.assertIn("text/html", content_type)
+        self.assertEqual(page.count("</script>"), 1)
+        self.assertNotIn("/call", page)
+        self.assertNotIn("other recording", page)
+        self.assertNotIn("local-fixture", page)
+        self.assertEqual(json.JSONDecoder().raw_decode(page.split("const cast = ", 1)[1])[0], cast)
+        self.assertNotEqual(self.keep("publish", "../demo.cast", url).returncode, 0)
+        self.assertNotEqual(self.keep("publish", name, "file:///tmp/keep.html").returncode, 0)
+        denied = self.keep("publish", name, root + "/private")
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertEqual(denied.stdout, "")
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(list(Path(self.home).glob("publish-*.html")), [])
 
     def wait_for(self, what):
         for _ in range(100):

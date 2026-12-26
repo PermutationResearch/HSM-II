@@ -69,6 +69,23 @@ for a phone. Only this machine reaches it unless `--listen` says otherwise. What
 is shown and typed is sealed with that key (AES-256-GCM); the page itself is not,
 so someone who can change the traffic, not only read it, could change the page. `keep again` and `keep at-login on` bring it back after a restart.
 
+## Share one recording
+
+Run `keep record NAME on`, then `keep record NAME off`. The latter prints
+the recording path. Review the output for private information before sharing.
+Use the file name alone with an HTTPS destination that accepts PUT, for example
+
+```sh
+keep publish demo-1700000000000.cast https://media.example.org/demo.html
+```
+
+Keep uses curl to upload a self-contained HTML player with play, pause and
+seek controls. The player contains the recording, with no access to your
+live sessions. The host controls who can read it. The upload may overwrite
+the destination. Keep prints the same address without the query string only
+after a successful upload. The host must serve the page there. A signed upload
+URL can appear in command history and process listings.
+
 ## What is kept on disk
 
 All of it is in keep's folder (`HSM_KEEP_DIR`, else `keep` under
