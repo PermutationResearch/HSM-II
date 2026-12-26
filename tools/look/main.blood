@@ -11,6 +11,7 @@ Usage:
   look processes          what runs on this machine, the busiest first
   look board [FILE]       a Markdown task list as cards; TODO.md of the project
   look db FILE            an SQLite database
+  look syntaxes           open your custom syntax folder
   look preview FILE       a picture, PDF, video or sound (`look FILE` does this too)
   look notebook FILE      a Jupyter notebook: run cells in a kernel, edit, add
   look profile PID|FILE [SECONDS]
@@ -353,6 +354,7 @@ priv fn show(move first: Page, mut here: Here, by_name: bool) needs { All } fail
 
 priv fn run(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, mut searches: Vec<Search>, tty: std.os.Fd, before: std.sys.TtyMode) needs { All } fails { std.sys.IoError } {
     let shown = ""
+    let sources = grammar_sources()
     let read_at = std.sys.Clock.wall().ns
     // Seconds between fetches, when the person asked for them.
     let glimpse: bool = std.sys.Env.var("LOOK_GLIMPSE") is .Some(_)
@@ -372,6 +374,7 @@ priv fn run(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, mut searches
             again(mut s, here)
         }
         if !typed(if searches.is_empty() { 500i32 } else { 1i32 }) {
+            if searches.is_empty() { refresh_colors(mut s, mut sources) }
             if measure(mut s, tty) { s.move_by(0) }
             if std.sys.Clock.wall().ns - read_at > 2_000_000_000 { follow(mut s, mut here); again(mut s, here); read_at = std.sys.Clock.wall().ns }
             continue
@@ -683,6 +686,13 @@ priv fn start(all: [str]) -> u8 needs { All } fails { Failed, std.sys.IoError } 
         if all.len() != 1 { std.sys.Stdio.write_out(HELP)?; return 2u8 }
         let here = Here {}
         show(page_of(.Assistant, here)?, mut here, false)?
+        return 0u8
+    }
+    if all.len() == 1 && all[0] == "syntaxes" {
+        let dir = syntax_folder()
+        std.sys.Fs.make_dir_all(dir)?
+        let here = Here {}
+        show(page_of(.Folder(dir), here)?, mut here, false)?
         return 0u8
     }
     if all.len() == 2 && all[0] == "preview" { return preview(all[1])? }

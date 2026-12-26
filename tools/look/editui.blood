@@ -117,7 +117,7 @@ priv fn line_rows(text: str, width: u64) -> Vec<u64> {
     out
 }
 
-priv fn Ed.picture(mut e: Ed) -> str {
+priv fn Ed.picture(mut e: Ed, g: Grammars) -> str {
     let shown = e.shown()
     let main = e.curs[e.curs.len() - 1].clone()
     let room: u64 = if e.height > 3 { e.height - 2 } else { 1 }
@@ -147,7 +147,8 @@ priv fn Ed.picture(mut e: Ed) -> str {
     let more = if e.curs.len() > 1 { "  ·  ${e.curs.len()} cursors" } else { "" }
     row_out(mut out, 1, "\u{1b}[1m${plain(name)}${if e.changed() { " ●" } else { "" }}  ${main.row + 1}:${main.col + 1}$more")
     // The colors of a line follow from all the lines before it.
-    let stack: Vec<u64> = []
+    let colors = Colors {}
+    let kind = g.file_type(e.path)
     let done: u64 = 0
     let screen: u64 = 0
     let under: u64 = 3
@@ -155,16 +156,14 @@ priv fn Ed.picture(mut e: Ed) -> str {
     while screen < room {
         if i >= shown.len() { row_out(mut out, screen + 2, ""); screen += 1; continue }
         let r = shown[i]
-        let inks: Vec<Ink> = []
-        if e.syntax is .Some(sx) {
-            while done < r { let _ = highlight(sx, e.lines[done], mut stack); done += 1 }
-            inks = highlight(sx, e.lines[r], mut stack)
-            done = r + 1
-        }
+        while done < r { let _ = g.line(kind, e.lines[done], mut colors); done += 1 }
+        let inside = !colors.fence.is_empty()
+        let inks = g.line(kind, e.lines[r], mut colors)
+        done = r + 1
         let marks: Vec<u64> = []
         for c in e.curs { if c.row == r { marks.push(c.col) } }
         let text = e.lines[r].clone()
-        if e.formed && marks.is_empty() {
+        if e.formed && marks.is_empty() && !inside && colors.fence.is_empty() {
             let (as_read, its) = formed(text)
             text = as_read
             inks = its
@@ -564,13 +563,17 @@ priv fn edit_loop(mut e: Ed, mut server: Vec<Lsp>, tty: std.os.Fd) needs { All }
     let pending: Vec<(str, Vec<Change>)> = []
     let drawn = ""
     let written = e.text()
+    let sources = grammar_sources()
+    let g = grammars(sources)
     loop {
         let got = try std.sys.Tty.winsize(tty)
         if got is .Ok(size) && size.rows > 0 && size.cols > 0 { e.height = size.rows.to_u64(); e.width = size.cols.to_u64() }
-        let now = e.picture()
+        let now = e.picture(g)
         if now != drawn { std.sys.Stdio.write_out(now)?; drawn = now }
         if !typed(500) {
             // A pause in typing.
+            let next = grammar_sources()
+            if next != sources { sources = next; g = grammars(sources) }
             if e.auto && e.changed() { e.save(false) }
             continue
         }

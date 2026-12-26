@@ -16,6 +16,7 @@ priv struct Context { name: str = "", meta: str = "", rules: Vec<Rule> = [], alo
 pub struct Syntax {
     pub name: str = ""
     pub ext: Vec<str> = []
+    priv invalid: bool = false
     priv pats: Vec<regex.PcreMatcher> = []
     priv contexts: Vec<Context> = []
     priv vars: Vec<(str, str)> = []
@@ -197,7 +198,7 @@ priv fn Syntax.context(mut s: Syntax, y: Vec<YLine>, from: u64, to: u64, ind: u6
                 rule.pat = s.pats.len()
                 s.pats.push(m)
                 c.rules.push(rule)
-            }
+            } else { s.invalid = true }
         } else if !rule.include.is_empty() {
             c.rules.push(rule)
         }
@@ -206,7 +207,7 @@ priv fn Syntax.context(mut s: Syntax, y: Vec<YLine>, from: u64, to: u64, ind: u6
     s.contexts.push(c)
 }
 
-/// Reads a `.sublime-syntax` text. A rule whose pattern cannot be read is left out.
+/// A failed pattern invalidates the grammar so it cannot mask a working syntax.
 pub fn syntax_from(text: str) -> Syntax {
     let y = yaml(text)
     let s = Syntax {}
@@ -234,7 +235,7 @@ pub fn syntax_from(text: str) -> Syntax {
     s
 }
 
-priv fn Syntax.named(s: Syntax, name: str) -> Option<u64> {
+pub fn Syntax.named(s: Syntax, name: str) -> Option<u64> {
     for i in 0..s.contexts.len() { if s.contexts[i].name == name { return .Some(i) } }
     .None
 }
@@ -313,6 +314,9 @@ pub fn ink_of(scope: str) -> str {
     else if scope.starts_with("keyword") || scope.starts_with("storage") { "\u{1b}[34m" }
     else if scope.starts_with("entity.name") { "\u{1b}[33m" }
     else if scope.starts_with("support") || scope.starts_with("variable.function") { "\u{1b}[36m" }
+    else if scope.starts_with("variable") || scope.starts_with("punctuation") { "\u{1b}[36m" }
+    else if scope.starts_with("markup.inserted") { "\u{1b}[32m" }
+    else if scope.starts_with("markup.deleted") { "\u{1b}[31m" }
     else if scope.starts_with("markup.heading") { "\u{1b}[1;34m" }
     else if scope.starts_with("markup.bold") { "\u{1b}[1m" }
     else if scope.starts_with("markup.italic") { "\u{1b}[3m" }
@@ -325,7 +329,12 @@ pub fn ink_of(scope: str) -> str {
 /// `text`, at most `most` characters of it, with the colors of `inks`; `marks`
 /// are the bytes shown reversed. Controls are shown, never sent.
 pub fn painted(text: str, inks: Vec<Ink>, marks: Vec<u64>, most: u64) -> str {
-    let out: str = ""
+    styled(text, inks, marks, most, "")
+}
+
+/// Keep the diff's color and selection when a syntax span ends.
+priv fn styled(text: str, inks: Vec<Ink>, marks: Vec<u64>, most: u64, base: str) -> str {
+    let out = base.clone()
     let now: str = ""
     let cols: u64 = 0
     let i: u64 = 0
@@ -334,7 +343,7 @@ pub fn painted(text: str, inks: Vec<Ink>, marks: Vec<u64>, most: u64) -> str {
         let want: str = ""
         for k in inks { if i >= k.lo && i < k.hi { let c = ink_of(k.scope); if !c.is_empty() { want = c } } }
         for m in marks { if m == i { want.push("\u{1b}[7m") } }
-        if want != now { out.push("\u{1b}[0m"); out.push(want); now = want.clone() }
+        if want != now { out.push("\u{1b}[0m"); out.push(base); out.push(want); now = want.clone() }
         let c = text[i..j].clone()
         if c == "\t" {
             let more = 4 - cols % 4

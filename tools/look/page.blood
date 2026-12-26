@@ -236,7 +236,7 @@ pub fn draw(s: State) -> str {
             let text = "$mark${r.text}"
             let inks: Vec<Ink> = []
             for x in r.inks { inks.push(Ink { lo: x.lo + mark.len(), hi: x.hi + mark.len(), scope: x.scope.clone() }) }
-            out.push("\u{1b}[${i + 2};1H\u{1b}[0m\u{1b}[K${painted(text, inks, [], s.width)}")
+            out.push("\u{1b}[${i + 2};1H\u{1b}[0m\u{1b}[K${styled(text, inks, [], s.width, style)}")
         }
         if !r.note.is_empty() { out.push("\u{1b}[0;33m  ● ${plain(r.note)}\u{1b}[0m") }
     }

@@ -150,11 +150,33 @@ leaves it, and ^S asks to be pressed again.
 A quit saves nothing and loses nothing: unsaved text is kept in
 `~/.local/state/look/drafts` and comes back when the file is opened again.
 
-Colors come from `.sublime-syntax` files: built-in ones for Rust, Blood, Python,
-JavaScript and TypeScript, shell, C-like languages, data files and Markdown, and
-yours in `~/.config/look/syntaxes`. Read are `variables`, `contexts`, `match`,
-`scope`, `captures`, `push`, `set`, `pop`, `include` and `meta_scope`; `embed`,
-`branch_point` and `extends` are not. `look highlight FILE` prints a file colored.
+Run `look syntaxes` to create and open `~/.config/look/syntaxes`. A
+`.sublime-syntax` file there colors matching files, both sides of a diff and
+Markdown code fences. For example, save this as `zed.sublime-syntax` to color
+`widget` in `.zed` files and fences labeled `Zed` or `zed`.
+
+```yaml
+name: Zed
+file_extensions: [zed]
+contexts:
+  main:
+    - match: '\bwidget\b'
+      scope: keyword.control
+```
+
+The longest ending wins, so `blade.php` takes precedence over `php`. Matching
+a built-in name such as `Rust` replaces its rules even for its original file
+endings. A bterm plugin can list grammar files or folders inside its package in
+the top-level `syntaxes` array of `plugin.toml`. Look loads plugins by ID and
+folders by filename. Later definitions win, with your own folder last.
+
+Open pages and the editor pick up changes on a half-second idle check. Failed
+patterns and grammars without a name or main context are skipped and listed in
+`~/.local/state/look/syntaxes.log` (under `XDG_STATE_HOME` when set).
+`look highlight FILE` prints a file colored. The reader and diff views color the
+first 3,000 rows. Look reads `variables`, `contexts`, `match`, `scope`, `captures`,
+`push`, `set`, `pop`, `include` and `meta_scope`. The Sublime directives `embed`,
+`branch_point` and `extends` remain unsupported.
 
 The language server for a file name ending is set in `~/.config/look/languages`,
 one `ending = command` per line; without it rust-analyzer, pylsp, gopls,

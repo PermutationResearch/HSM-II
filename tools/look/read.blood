@@ -57,32 +57,27 @@ pub fn file(path: str) -> Vec<Row> needs { Disk } fails { Failed } {
     let lines = std.text.lines(std.text.from_utf8_lossy(bytes.view_of()))
     let wide = "${lines.len()}".len()
     let out: Vec<Row> = []
-    let syntax = syntax_for(path)
-    let stack: Vec<u64> = []
     for i in 0..std.num.min(lines.len(), MOST_ROWS) {
         let n = "${i + 1}"
         while n.len() < wide { n = " $n" }
         let shown = plain(lines[i])
-        let inks: Vec<Ink> = []
-        // Past this the colors would make a large file slow to open.
-        if syntax is .Some(sx) && i < COLORED_ROWS {
-            for x in highlight(sx, shown, mut stack) { inks.push(Ink { lo: x.lo + n.len() + 2, hi: x.hi + n.len() + 2, scope: x.scope.clone() }) }
-        }
-        out.push(Row { text: "$n  $shown", inks })
+        out.push(Row { text: "$n  $shown" })
     }
+    let g = grammars(grammar_sources())
+    g.source_rows(path, mut out)
     out
 }
 
 /// The text of `path` with its colors, for a pipe or a script.
 pub fn highlighted(path: str) -> str needs { Disk } fails { Failed } {
     let text = try { std.sys.Fs.read_text(path)? } catch { _ => fail Failed { why: "$path cannot be read" } }
-    let syntax = syntax_for(path)
-    let stack: Vec<u64> = []
+    let g = grammars(grammar_sources())
+    let kind = g.file_type(path)
+    let colors = Colors {}
     let out: str = ""
     for l in std.text.lines(text) {
         let shown = plain(l)
-        let inks: Vec<Ink> = []
-        if syntax is .Some(sx) { inks = highlight(sx, shown, mut stack) }
+        let inks = g.line(kind, shown, mut colors)
         out.push(painted(shown, inks, [], shown.len()))
         out.push("\n")
     }
@@ -137,13 +132,15 @@ pub fn standing(root: str) -> str needs { Disk } {
     "${std.path.file_name(root) ?? root} · $line"
 }
 
-pub fn colored(diff: str) -> Vec<Row> {
+pub fn colored(diff: str) -> Vec<Row> needs { Disk } {
     let out: Vec<Row> = []
     for l in std.text.lines(diff) {
         if out.len() >= MOST_ROWS { out.push(Row { text: "… and more", tone: .Quiet }); break }
         let tone: Tone = if l.starts_with("+++") || l.starts_with("---") || l.starts_with("diff ") || l.starts_with("index ") { .Quiet } else if l.starts_with("+") { .Good } else if l.starts_with("-") { .Bad } else if l.starts_with("@@") { .Blue } else { .Plain }
         out.push(Row { text: plain(l), tone })
     }
+    let g = grammars(grammar_sources())
+    g.patch_rows(mut out)
     out
 }
 

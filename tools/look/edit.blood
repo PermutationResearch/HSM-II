@@ -25,7 +25,6 @@ pub struct Ed {
     /// Typing that follows typing is one step to undo.
     typing: bool = false
     folded: Vec<u64> = []
-    syntax: Option<Syntax> = .None
     /// Markdown shown formatted, but for the lines with a cursor.
     formed: bool = false
     auto: bool = false
@@ -168,7 +167,7 @@ priv fn read_file(path: str, asked: str) -> (str, str) needs { Disk } fails { Fa
 /// Opens `path`, which need not exist yet, with what was left unsaved.
 pub fn open_text(path: str, line: u64) -> Ed needs { Disk } fails { Failed } {
     let (encoding, disk) = if std.sys.Fs.exists(path) ?? false { read_file(path, "")? } else { ("utf-8", "") }
-    let e = Ed { path: path.clone(), lines: split_lines(disk), curs: [Cur { row: 0, col: 0 }], disk: disk.clone(), syntax: syntax_for(path), encoding: encoding.clone() }
+    let e = Ed { path: path.clone(), lines: split_lines(disk), curs: [Cur { row: 0, col: 0 }], disk: disk.clone(), encoding: encoding.clone() }
     if encoding != "utf-8" { e.said = "Read as $encoding, and saved so; alt-e reads it another way" }
     e.formed = path.ends_with(".md") || path.ends_with(".markdown")
     e.auto = std.sys.Fs.exists(std.path.join(state_dir(), "autosave")) ?? false
@@ -253,7 +252,6 @@ pub fn Ed.save_as(mut e: Ed, name: str) needs { Disk } {
     e.path = path.clone()
     e.disk = text
     e.refused = .None
-    e.syntax = syntax_for(path)
     e.said = "Saved as $name"
 }
 

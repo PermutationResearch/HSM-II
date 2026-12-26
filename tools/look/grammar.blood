@@ -1,0 +1,230 @@
+/// Grammars are data. A plugin contributes only its declared files, never a
+/// program, and a linked package is resolved before checking its boundaries.
+namespace look
+
+priv fn syntax_folder() -> str needs { std.sys.Env } {
+    std.path.join(std.sys.Env.var("HOME") ?? "", ".config/look/syntaxes")
+}
+
+/// Top-level plugin.toml fields. A list can span several lines.
+priv fn grammar_manifest(text: str, fallback: str) -> (str, Vec<str>) {
+    let id = fallback.clone()
+    let paths: Vec<str> = []
+    let schema = ""
+    let held = ""
+    for raw in std.text.lines(text) {
+        let line = raw.trim().clone()
+        if line.is_empty() || line.starts_with("#") { continue }
+        if held.is_empty() && line.starts_with("[") { break }
+        held.push(line)
+        let eq = found(held, "=") ?? break
+        let key = held[0..eq].trim().clone()
+        let value = held[eq + 1..held.len()].trim().clone()
+        if value.starts_with("[") && found(value, "]") is .None { continue }
+        if key == "schema" { schema = unquoted(value) }
+        if key == "id" { id = unquoted(value) }
+        if key == "syntaxes" { paths = name_list(value) }
+        held = ""
+    }
+    if schema != "1" { paths.clear() }
+    (id, paths)
+}
+
+priv fn grammar_files(dir: str) -> Vec<str> needs { Disk } {
+    let files: Vec<str> = []
+    for entry in std.sys.Fs.list(dir) ?? [] {
+        if entry.name.ends_with(".sublime-syntax") { files.push(std.path.join(dir, entry.name)) }
+    }
+    files.sort_by { a, b => std.Ord.cmp(a, b) }
+    files
+}
+
+/// Paths and contents in increasing order of precedence. Comparing the
+/// contents on an idle tick also ignores saves which only touched a file.
+priv fn grammar_sources() -> Vec<(str, str)> needs { Disk } {
+    let plugins = std.path.join(std.sys.Env.var("HOME") ?? "", ".config/bterm/plugins")
+    let packages: Vec<(str, str, Vec<str>)> = []
+    for entry in std.sys.Fs.list(plugins) ?? [] {
+        if entry.name.starts_with(".") { continue }
+        let root = std.sys.Fs.resolve(std.path.join(plugins, entry.name)) ?? continue
+        let text = std.sys.Fs.read_text(std.path.join(root, "plugin.toml")) ?? continue
+        let (id, paths) = grammar_manifest(text, entry.name)
+        if !paths.is_empty() { packages.push((id, root.clone(), paths)) }
+    }
+    packages.sort_by { a, b => std.Ord.cmp(a.0, b.0) }
+    let files: Vec<str> = []
+    for (_, root, paths) in packages {
+        for path in paths {
+            if path.starts_with("/") || "/$path/".contains("/../") { continue }
+            let resolved = std.sys.Fs.resolve(std.path.join(root, path)) ?? continue
+            if !resolved.starts_with("$root/") { continue }
+            if is_folder(resolved) {
+                for file in grammar_files(resolved) {
+                    let real = std.sys.Fs.resolve(file) ?? continue
+                    if real.starts_with("$root/") { files.push(real.clone()) }
+                }
+            } else if resolved.ends_with(".sublime-syntax") { files.push(resolved.clone()) }
+        }
+    }
+    files.append_move(grammar_files(syntax_folder()))
+    let sources: Vec<(str, str)> = []
+    for path in files {
+        let bytes = std.sys.Fs.read_regular_bounded(path, MOST_BYTES) ?? continue
+        sources.push((path.clone(), std.text.from_utf8_lossy(bytes.view_of())))
+    }
+    sources
+}
+
+pub struct Grammars { all: Vec<Syntax> = [] }
+
+priv fn grammars(sources: Vec<(str, str)>) -> Grammars needs { Disk } {
+    let g = Grammars {}
+    for text in [RUST, PYTHON, JAVASCRIPT, SHELL, C, DATA, MARKDOWN] { g.all.push(syntax_from(text)) }
+    let errors = ""
+    for (path, text) in sources {
+        let syntax = syntax_from(text)
+        if syntax.invalid || syntax.name.is_empty() || syntax.named("main") is .None {
+            errors.push("Cannot load syntax ${plain(path)}\n")
+        } else { g.all.push(syntax) }
+    }
+    if !errors.is_empty() {
+        let state = std.sys.Env.var("XDG_STATE_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/state")
+        let dir = std.path.join(state, "look")
+        let path = std.path.join(dir, "syntaxes.log")
+        if (std.sys.Fs.read_text(path) ?? "") != errors {
+            let _ = try std.sys.Fs.make_dir_all(dir)
+            let _ = try std.sys.Fs.write_atomic(path, errors)
+        }
+    }
+    g
+}
+
+pub fn Grammars.language(g: Grammars, name: str) -> Option<u64> {
+    let lower = std.text.lower(name)
+    let i = g.all.len()
+    while i > 0 {
+        i -= 1
+        if std.text.lower(g.all[i].name) == lower { return .Some(i) }
+    }
+    .None
+}
+
+/// Longest suffix wins. A replacement by name inherits the original endings.
+pub fn Grammars.file_type(g: Grammars, path: str) -> Option<u64> {
+    let name = std.path.file_name(path) ?? path
+    let best: Option<u64> = .None
+    let longest: u64 = 0
+    for i in 0..g.all.len() {
+        for ext in g.all[i].ext {
+            if ext.len() >= longest && name.ends_with(".$ext") {
+                longest = ext.len()
+                best = g.language(g.all[i].name)
+            }
+        }
+    }
+    best
+}
+
+/// A fenced block has its own context stack. A closing fence works even
+/// inside an unterminated string in the guest language.
+pub struct Colors {
+    stack: Vec<u64> = []
+    fence: str = ""
+    guest: Option<u64> = .None
+}
+
+pub fn Grammars.line(g: Grammars, kind: Option<u64>, line: str, mut colors: Colors) -> Vec<Ink> {
+    let .Some(i) = kind else { return [] }
+    if std.text.lower(g.all[i].name) != "markdown" { return highlight(g.all[i], line, mut colors.stack) }
+    let t = line.trim()
+    let raw: Vec<Ink> = [Ink { lo: 0, hi: line.len(), scope: "markup.raw" }]
+    if !colors.fence.is_empty() {
+        if t.starts_with(colors.fence) && t.replace(colors.fence[0..1], "").is_empty() {
+            colors = Colors {}
+            return raw
+        }
+        if colors.guest is .Some(j) { return highlight(g.all[j], line, mut colors.stack) }
+        return raw
+    }
+    if t.starts_with("```") || t.starts_with("~~~") {
+        let n: u64 = 3
+        while n < t.len() && t.byte(n) == t.byte(0) { n += 1 }
+        colors.fence = t[0..n].clone()
+        colors.stack.clear()
+        let info = t[n..t.len()].trim().clone()
+        let end = found(info, " ") ?? info.len()
+        let lang = info[0..end].clone()
+        if !lang.is_empty() {
+            colors.guest = g.language(lang)
+            if colors.guest is .None { colors.guest = g.file_type(".${std.text.lower(lang)}") }
+        }
+        return raw
+    }
+    highlight(g.all[i], line, mut colors.stack)
+}
+
+priv fn shifted(inks: Vec<Ink>, by: u64) -> Vec<Ink> {
+    let out: Vec<Ink> = []
+    for x in inks { out.push(Ink { lo: x.lo + by, hi: x.hi + by, scope: x.scope.clone() }) }
+    out
+}
+
+/// Repaint the rows in memory, preserving the file snapshot, notes and marks.
+pub fn Grammars.source_rows(g: Grammars, path: str, mut rows: Vec<Row>) {
+    let kind = g.file_type(path)
+    let colors = Colors {}
+    for i in 0..std.num.min(rows.len(), COLORED_ROWS) {
+        let text = rows[i].text.clone()
+        let prefix = "${i + 1}".len()
+        let start = leading(text) + prefix + 2
+        if start <= text.len() { rows[i].inks = shifted(g.line(kind, text[start..text.len()], mut colors), start) }
+    }
+}
+
+/// Context lines advance both stacks. A deletion must not change how the
+/// following addition is parsed, for example when a comment was removed.
+pub fn Grammars.patch_rows(g: Grammars, mut rows: Vec<Row>) {
+    let old: Option<u64> = .None
+    let new: Option<u64> = .None
+    let before = Colors {}
+    let after = Colors {}
+    let hunk = false
+    for i in 0..std.num.min(rows.len(), COLORED_ROWS) {
+        let t = rows[i].text.clone()
+        if t.starts_with("diff --git ") {
+            old = .None
+            new = .None
+            hunk = false
+        } else if t.starts_with("@@") {
+            before = Colors {}
+            after = Colors {}
+            hunk = true
+        } else if !hunk {
+            if t.starts_with("--- a/") { old = g.file_type(t[6..t.len()].trim()) }
+            if t.starts_with("+++ b/") { new = g.file_type(t[6..t.len()].trim()) }
+        } else if t.starts_with("+") || t.starts_with("-") || t.starts_with(" ") {
+            let body = t[1..t.len()].clone()
+            let inks: Vec<Ink> = []
+            if !t.starts_with("+") { inks = g.line(old, body, mut before) }
+            if !t.starts_with("-") { inks = g.line(new, body, mut after) }
+            rows[i].inks = shifted(inks, 1)
+        }
+    }
+}
+
+priv fn refresh_colors(mut s: State, mut previous: Vec<(str, str)>) needs { Disk } {
+    let sources = grammar_sources()
+    if sources == previous { return }
+    let g = grammars(sources)
+    previous = sources
+    for i in 0..s.pages.len() {
+        let place = s.pages[i].place.clone()
+        if place is .File(path) {
+            g.source_rows(path, mut s.pages[i].rows)
+        } else if place is .Diff { path, part: .New } {
+            g.source_rows(path, mut s.pages[i].rows)
+        } else if place is .PrDiff(_) || place is .Commit(_) || place is .Range { .. } || place is .Diff { .. } {
+            g.patch_rows(mut s.pages[i].rows)
+        }
+    }
+}

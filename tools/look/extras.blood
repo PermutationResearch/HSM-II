@@ -142,11 +142,7 @@ priv fn plot(rows: [Row]) -> Vec<Row> {
 
 /// A pull request's changes.
 pub fn pr_diff(root: str, id: str) -> Vec<Row> needs { Disk } fails { Failed } {
-    let out: Vec<Row> = []
-    for l in std.text.lines(said_by(root, "gh", ["pr", "diff", id.clone()], 0)?) {
-        out.push(Row { text: plain(l), tone: if l.starts_with("+") { .Good } else if l.starts_with("-") { .Bad } else if l.starts_with("@@") || l.starts_with("diff ") { .Strong } else { .Plain } })
-    }
-    out
+    colored(said_by(root, "gh", ["pr", "diff", id.clone()], 0)?)
 }
 
 /// Asks the agent which changed files fit `words`, and stages those.

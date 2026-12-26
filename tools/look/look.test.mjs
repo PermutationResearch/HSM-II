@@ -1144,33 +1144,130 @@ test("colors source text, with a syntax of one's own", () => {
   assert.match(own, /\n\u001b\[0m\u001b\[32mb>/, "a string goes on over lines");
 });
 
-test("the reader and the editor show colors", async () => {
-  const d = desk("ed-raw", { "r.py": "x = 1\n# hello\n" });
-  for (const [id, mode] of [
-    ["raw-read", ""],
-    ["raw-edit", "edit"],
-  ]) {
-    const log = path.join(d.dir, `${id}.log`);
-    names.push(id);
-    const set = Object.entries(d.own).map(([k, v]) => `${k}=${v}`);
-    const r = keep(
-      "start",
-      id,
-      "--size",
-      "90x20",
-      "--",
-      "env",
-      ...set,
-      // macOS's `script` takes the file first and the command after it.
-      ...(process.platform === "darwin"
-        ? ["script", "-q", "-F", log, LOOK, ...(mode ? [mode] : []), path.join(d.dir, "r.py")]
-        : ["script", "-qfc", `${LOOK} ${mode} ${path.join(d.dir, "r.py")}`, log]),
-    );
-    assert.equal(r.status, 0, r.stderr);
-    assert.equal(keep("wait", id, "--text", "hello", "--timeout", "6").status, 0);
-    await settled();
-    assert.match(readFileSync(log, "utf8"), /\u001b\[90m[^\n]*# hello/);
-  }
+const grammar = (name, ext, scope) =>
+  `name: ${name}
+file_extensions: [${ext}]
+contexts:
+  main:
+    - match: 'widget'
+      scope: ${scope}
+`;
+
+function highlight(d, file) {
+  return execFileSync(LOOK, ["highlight", path.join(d.dir, file)], {
+    env: { ...env, ...d.own },
+    encoding: "utf8",
+  });
+}
+
+test("custom syntax names, compound extensions and Markdown fence languages", () => {
+  const d = desk("syntax", {
+    ".config/look/syntaxes/a.sublime-syntax": grammar("Zed", "blade.php", "keyword"),
+    ".config/look/syntaxes/b.sublime-syntax": grammar("Other", "php", "variable"),
+    ".config/look/syntaxes/c.sublime-syntax": grammar("Rust", "other", "entity.name.type"),
+    ".config/look/syntaxes/d.sublime-syntax": grammar("Broken", "php", "comment").replace(
+      "'widget'",
+      "'('",
+    ),
+    ".config/look/syntaxes/bad.sublime-syntax": "missing: [",
+    "view.blade.php": "widget\n",
+    "other.php": "widget\n",
+    "file.rs": "widget\n",
+    "notes.md": ["```zED", "widget", "```", "~~~Other", "widget", "~~~", "widget", ""].join("\n"),
+  });
+  assert.match(highlight(d, "view.blade.php"), /\u001b\[34mwidget/);
+  assert.match(highlight(d, "other.php"), /\u001b\[36mwidget/);
+  assert.match(highlight(d, "file.rs"), /\u001b\[33mwidget/);
+  const notes = highlight(d, "notes.md");
+  assert.match(notes, /\u001b\[34mwidget/);
+  assert.match(notes, /\u001b\[36mwidget/);
+  assert.match(notes, /\nwidget\n$/);
+  const log = d.read("state/look/syntaxes.log");
+  assert.match(log, /d\.sublime-syntax/);
+  assert.match(log, /bad\.sublime-syntax/);
+});
+
+test("plugin syntax folders follow manifest id order and stay inside the package", () => {
+  const plugins = ".config/bterm/plugins";
+  const d = desk("syntax-packages", {
+    [`${plugins}/z/plugin.toml`]: 'schema = 1\nid = "alpha"\nsyntaxes = ["g.sublime-syntax"]',
+    [`${plugins}/z/g.sublime-syntax`]: grammar("Alpha", "zed", "string"),
+    [`${plugins}/a/plugin.toml`]:
+      'schema = 1\nid = "zzz"\nsyntaxes = [\n "grammars",\n "../escape.sublime-syntax",\n]',
+    [`${plugins}/a/grammars/a.sublime-syntax`]: grammar("First", "zed", "entity.name"),
+    [`${plugins}/a/grammars/z.sublime-syntax`]: grammar("Last", "zed", "keyword"),
+    [`${plugins}/escape.sublime-syntax`]: grammar("Outside", "zed", "comment"),
+    ".config/look/syntaxes/mine.sublime-syntax": grammar("User", "zed", "punctuation"),
+    "file.zed": "widget\n",
+  });
+  assert.match(highlight(d, "file.zed"), /\u001b\[36mwidget/);
+  rmSync(path.join(d.dir, ".config/look/syntaxes/mine.sublime-syntax"));
+  assert.match(highlight(d, "file.zed"), /\u001b\[34mwidget/);
+  rmSync(path.join(d.dir, plugins, "a/plugin.toml"));
+  assert.match(highlight(d, "file.zed"), /\u001b\[32mwidget/);
+});
+
+function recorded(d, id, ...args) {
+  const log = path.join(d.dir, `${id}.log`);
+  const set = Object.entries(d.own).map(([k, v]) => `${k}=${v}`);
+  const command = [LOOK, ...args];
+  const w = start(id, [
+    "env",
+    ...set,
+    ...(process.platform === "darwin"
+      ? ["script", "-q", "-F", log, ...command]
+      : ["script", "-qfc", command.map((a) => `'${a.replaceAll("'", "'\\''")}'`).join(" "), log]),
+  ]);
+  return {
+    ...w,
+    async colored(re) {
+      for (let i = 0; i < 60; i++) {
+        if (existsSync(log) && re.test(readFileSync(log, "utf8"))) return;
+        await new Promise((done) => setTimeout(done, 100));
+      }
+      assert.match(readFileSync(log, "utf8"), re);
+    },
+  };
+}
+
+test("the reader and the editor show colors and reload a changed syntax", async () => {
+  const d = desk("ed-raw", { "r.py": "x = 1\n# hello\nwidget\n" });
+  const file = path.join(d.dir, "r.py");
+  const reader = recorded(d, "raw-read", file);
+  const editor = recorded(d, "raw-edit", "edit", file);
+  const both = (re) => Promise.all([reader.colored(re), editor.colored(re)]);
+  await both(/\u001b\[90m[^\n]*# hello/);
+  const dir = path.join(d.dir, ".config/look/syntaxes");
+  openWith("open-syntaxes", d.own, "syntaxes").see(".config/look/syntaxes");
+  const syntax = path.join(dir, "live.sublime-syntax");
+  writeFileSync(syntax, grammar("Live", "py", "keyword"));
+  await both(/\u001b\[34mwidget/);
+  writeFileSync(syntax, grammar("Live", "py", "string"));
+  await both(/\u001b\[32mwidget/);
+  rmSync(syntax);
+  await both(/\u001b\[32mwidget[\s\S]*\u001b\[90m[^\n]*# hello/);
+});
+
+test("custom syntax colors both sides of a diff without changing the patch", async () => {
+  const dir = repo("syntax-diff");
+  const d = desk("syntax-diff", {
+    ".config/look/syntaxes/mine.sublime-syntax": grammar("Mine", "txt", "keyword"),
+    "a.txt": "widget\n",
+  });
+  git(dir, "add", "a.txt");
+  git(dir, "commit", "-qm", "Before");
+  writeFileSync(path.join(dir, "a.txt"), "widget two\n");
+  const w = recorded(d, "syntax-diff", "changes", dir);
+  w.see("a.txt");
+  w.press("enter");
+  w.see("+widget two");
+  await w.colored(/-\u001b\[0m\u001b\[31m\u001b\[34mwidget/);
+  await w.colored(/\+\u001b\[0m\u001b\[32m\u001b\[34mwidget/);
+  w.type("/+widget two");
+  w.press("enter");
+  w.type("s");
+  w.see("No longer changed");
+  assert.equal(git(dir, "show", ":a.txt"), "widget two\n");
 });
 
 test("shows Markdown formatted while it is edited", async () => {
