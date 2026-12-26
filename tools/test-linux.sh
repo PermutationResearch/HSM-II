@@ -12,7 +12,7 @@ echo "Logs: $logs"
 [ "$#" -gt 0 ] || set -- core
 for part; do
   case "$part" in
-    core|checkout|agent|issues|browser|desktop|extended|desk|code-index|flywheel|e2b) ;;
+    core|checkout|agent|issues|relay|browser|desktop|extended|desk|code-index|flywheel|e2b) ;;
     *) echo "Unknown suite: $part" >&2; exit 2 ;;
   esac
 done
@@ -70,7 +70,7 @@ build() {
 suite() {
   local part=$1 tool file
   case "$part" in
-    core|checkout|agent|issues|browser|desktop|extended)
+    core|checkout|agent|issues|relay|browser|desktop|extended)
       need lsof || return 1
       git --version | awk -F '[ .]' '$3 > 2 || ($3 == 2 && $4 >= 50) { ok=1 } END { exit !ok }' ||
         { echo "checkout needs Git 2.50+" >&2; return 1; }
@@ -95,6 +95,10 @@ suite() {
         issues|core)
           build issues || return 1
           (cd issues && run issues node --test --test-concurrency=1 ./*.test.mjs) || failed=1
+          return 0 ;;
+        relay)
+          need "${CHROMIUM_BIN:-chromium}" || return 1
+          (cd agent && run agent-browser-relay node --test --test-timeout=120000 browser-relay.test.mjs) || return 1
           return 0 ;;
         browser) need "${CHROMIUM_BIN:-chromium}" Xvfb tmux || return 1 ;;
         desktop)

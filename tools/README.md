@@ -49,7 +49,14 @@ saves any failure in `agent-sandbox.log`.
 
 `browser`, `desktop` and `extended` run the
 remaining agent files individually. See [agent prerequisites](agent/README.md#tests).
-For browser tests install Chromium, Xvfb and tmux. Code index needs clang,
+For browser tests install Chromium, Xvfb and tmux. To test only the headless
+extension relay alongside the CLI and Issues, run the following command.
+
+    bash tools/test-linux.sh agent issues relay
+
+This reuses the same binaries and requires an extension-capable Chromium.
+On Debian install both `chromium` and `chromium-sandbox`.
+Code index needs clang,
 SQLite's headers and CLI with FTS5 contentless deletion, and the repository
 Cargo.lock. The build fetches locked Blood packages and uncached grammar sources.
 

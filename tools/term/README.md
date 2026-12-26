@@ -228,7 +228,9 @@ The remote pane test starts a loopback `sshd` as the test user. This server
 must be able to allocate a pseudo-terminal for that user. If the remote
 check succeeds but the prompt never appears, check the server log for
 `chown(/dev/pts/...)` or login record errors. A noninteractive SSH command
-can succeed on a host that refuses interactive sessions.
+can succeed on a host that refuses interactive sessions. On Debian, compare
+`findmnt -n -o OPTIONS /dev/pts` with `getent group tty`. The `hsm-blood`
+E2B image assigns new pseudo-terminals to that group (GID 5).
 
 See [the Tern checklist](../parity/tern.md) for remaining differences.
 

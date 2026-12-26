@@ -727,3 +727,15 @@ For shorter runs, split `server` into `sdk` and `admin` and `clients` into
 The stand-in changes system settings and runs programs as root. Use a
 disposable Linux machine for each part.
 `standin/cluster.sh` runs a cluster of several servers there.
+
+The admin suite builds templates that run as `user`. The stand-in shares
+the Linux host's account database, so a missing `user` and a locked password
+database can prevent builds and later image tests from running. Use a fresh
+machine with that account and passwordless sudo. From the repository root,
+with the [E2B CLI](../e2b/README.md) and the `hsm-blood` template, run
+
+    e2b run --template hsm-blood --minutes 17 --send tools/microvm -- \
+      'cd tools/microvm && timeout -k 10 940 bash standin/check.sh admin'
+
+This sends only the committed microVM package and destroys the sandbox
+after the run. Check for `part admin: ran to its end, all passed`.

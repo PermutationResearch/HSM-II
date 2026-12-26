@@ -9,9 +9,13 @@ export HSM_TERM_WORK=${HSM_TERM_WORK:-$HOME/tw}
 
 # The terminal starts commands through zsh, as on a Mac.
 # `look` reads databases and records with these, as a Mac has them already.
-for p in zsh fish tmux sqlite3 jq perl pdftoppm:poppler-utils ffmpeg yacc:bison /usr/sbin/sshd:openssh-server zbarimg:zbar-tools; do
-  command -v ${p%:*} >/dev/null || { sudo apt-get update >/dev/null && sudo apt-get install -y ${p#*:} >/dev/null; }
+missing=()
+for p in patch zsh fish tmux sqlite3 jq perl pdftoppm:poppler-utils ffmpeg yacc:bison /usr/sbin/sshd:openssh-server zbarimg:zbar-tools; do
+  command -v "${p%:*}" >/dev/null || missing+=("${p#*:}")
 done
+if (( ${#missing[@]} )); then
+  sudo apt-get update >/dev/null && sudo apt-get install -y "${missing[@]}" >/dev/null || exit 1
+fi
 
 # macOS's own shell is bash 3.2, so the tests run its hooks in one too.
 if [ ! -x "$HOME/bash32/bin/bash" ]; then

@@ -2085,12 +2085,19 @@ instructions.
 
     blood build -o agent && node --test
 
-A stand-in model plays the steps, so the tests cost nothing. Build
-`../checkout/checkout` first for the CLI tests. The browser tests use temporary
-profiles and a local Chrome or Chromium installation. Set `CHROME_BIN` for an
-executable outside the standard locations. The relay needs an extension-capable
-build such as Chromium or Chrome for Testing. Set `CHROMIUM_BIN` to its executable
-if it is outside PATH. Run it separately with
+A stand-in model plays the steps, so the tests make no paid model calls.
+The CLI suite uses both `checkout` and `code-index` (for `code_grep`). On Linux
+run `bash tools/test-linux.sh agent issues relay` from the repository root.
+This builds the dependencies, checks Bubblewrap and runs the CLI, Issues and
+browser relay suites. See the [Linux prerequisites](../README.md#linux-verification).
+When running manually, point `CHECKOUT_BIN` and `CODE_INDEX_BIN` at the built
+executables using absolute paths.
+
+The browser tests use temporary profiles and a local Chrome or Chromium
+installation. Set `CHROME_BIN` for an executable outside the standard locations.
+The relay needs an extension-capable build such as Chromium or Chrome for
+Testing. Set `CHROMIUM_BIN` to its executable if it is outside PATH. Run it
+separately with
 `node --test --test-timeout=120000 browser-relay.test.mjs`. A missing Chromium
 is reported as a skip. The two X11 browser tests need Linux with Xvfb.
 

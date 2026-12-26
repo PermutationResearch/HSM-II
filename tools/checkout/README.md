@@ -799,3 +799,21 @@ integration tests also exercise the Linux kernel clients. Run the full Linux
 suite as a regular user in a disposable VM with noninteractive `sudo`.
 The mesh tests use network namespaces, change IP forwarding and need `ip`,
 `ping` and `iptables` to simulate routers.
+
+On Debian the network tools come from `iproute2`, `iputils-ping` and
+`iptables`. The `hsm-blood` E2B template already includes them. To run the
+two router and relay cases there after building, start in `tools/checkout`
+and isolate forwarding changes in a fresh network namespace. The test
+process runs as the original user.
+
+```bash
+export PATH="$PATH:/usr/sbin:/sbin"
+sudo -n unshare --net --mount --propagation private /bin/bash -ec '
+  ip link set lo up
+  exec sudo -n -u "$1" env PATH="$2" "$3" --test --test-timeout=75000 \
+    --test-name-pattern="^behind two routers|^two machines that cannot" mesh.test.mjs
+' mesh "$(id -un)" "$PATH" "$(command -v node)"
+```
+
+Check for two passes and no skips. Without noninteractive `sudo ip netns`
+the tests are skipped.
