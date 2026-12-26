@@ -44,6 +44,35 @@ test("serve takes the settings of ovnfs's daemon, and refuses values that are no
   assert.match(command, /--memory 8388608/);
 });
 
+test("ovnfs cache sizes keep write-through independent of the read cache", (t) => {
+  const l = mounted(t, { OVNFS_MEMORY: "2M", OVNFS_BLOB_CACHE: "4M" });
+  const check = (read, write) => {
+    const { pid } = JSON.parse(l.ok("--json", "serve", "status"));
+    const args = execFileSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" });
+    assert.match(args, new RegExp(`--memory ${read} --write-memory ${write}(?:\\s|$)`));
+  };
+  l.ok("serve", "start", "--ovnfs");
+  check(4194304, 2097152);
+  l.ok("serve", "restart", "--ovnfs", "--memory", "0", "--blob-cache", "1");
+  check(1, 0);
+  l.ok("serve", "restart", "--memory", "1M");
+  check(1048576, 0);
+  delete l.env.OVNFS_MEMORY;
+  delete l.env.OVNFS_BLOB_CACHE;
+  l.ok("serve", "restart", "--ovnfs");
+  check(536870912, 1073741824);
+  l.env.CHECKOUTS_BLOB_CACHE = "1";
+  l.ok("serve", "restart");
+  check(1, 0);
+  assert.match(
+    l.run("serve", "restart", "--ovnfs", "--write-memory", "8M").stderr,
+    /--write-memory/,
+  );
+  l.env.OVNFS_MEMORY = "lots";
+  assert.match(l.run("serve", "restart", "--ovnfs").stderr, /not a size/);
+  check(1, 0);
+});
+
 // `ticket` prints the line a Mac would mount by, with the settings in it.
 test("a Mac's mounts take --nfs-nointr, --nfs-io-size and --atime", (t) => {
   const l = mounted(t);

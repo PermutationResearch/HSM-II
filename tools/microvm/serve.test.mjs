@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, statSync, symlinkSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, symlinkSync, readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -59,6 +59,92 @@ test("only a caller with the key, and no web page from elsewhere, gets an answer
   await s.want(200, "PATCH", `/api-keys/${made.id}`, { name: "ci2" });
   await s.want(204, "DELETE", `/api-keys/${made.id}`);
   await s.want(401, "GET", "/sandboxes", undefined, { "X-API-KEY": made.key });
+});
+
+test("operator controls local node health and admission across the node and cluster APIs", async (t) => {
+  const b = box(t);
+  const s = await server(b);
+  const read = (path) => s.want(200, "GET", path, undefined, s.admin);
+  const set = (status) => s.want(204, "POST", "/nodes/local", { status }, s.admin);
+  const check = async (status) => {
+    assert.equal((await read("/nodes"))[0].status, status);
+    assert.equal((await read("/nodes/local")).status, status);
+    assert.equal((await read("/admin/cluster")).members[0].node.status, status);
+  };
+  await check("ready");
+  // An older server left an empty marker when the operator drained the node.
+  writeFileSync(join(b.home, "draining"), "");
+  await check("draining");
+  for (const status of ["unhealthy", "draining"]) {
+    await set(status);
+    await s.want(401, "POST", "/nodes/local", { status: "ready" });
+    await s.want(400, "POST", "/nodes/local", { status: "invalid" }, s.admin);
+    await check(status);
+    const refused = await s.want(503, "POST", "/sandboxes", { templateID: "none" });
+    assert.match(refused.message, new RegExp(status));
+  }
+  await set("ready");
+  await check("ready");
+  await s.want(404, "POST", "/sandboxes", { templateID: "none" });
+});
+
+test("lifecycle reads report the execution and page only recent local and shared events", async (t) => {
+  const b = box(t);
+  const s = await server(b);
+  const dir = join(b.home, "machines", "runner");
+  mkdirSync(dir, { recursive: true });
+  const started = Date.now() - 5000;
+  const execution = "00000000-0000-4000-8000-000000000001";
+  const build = "00000000-0000-4000-8000-000000000002";
+  writeFileSync(
+    join(dir, "life.json"),
+    JSON.stringify({
+      started: Math.floor(started / 1000),
+      started_ms: started,
+      execution,
+      build,
+      cpus: 2,
+      memory: 512,
+    }),
+  );
+  const older = (id, days) =>
+    JSON.stringify({
+      id,
+      sandboxId: "runner",
+      type: "sandbox.lifecycle.created",
+      timestamp: new Date(started - days * 86400000).toISOString(),
+    }) + "\n";
+  writeFileSync(join(b.home, "events.jsonl"), older("expired", 31) + older("recent", 29));
+  writeFileSync(
+    join(b.home, "events-shared.jsonl"),
+    older("remote-expired", 32) + older("remote", 2),
+  );
+  b.ok("timeout", "runner", "--minutes", "5");
+  const path = "/events/sandboxes/runner";
+  const events = await s.want(200, "GET", path);
+  assert.deepEqual(
+    events.slice(1).map((e) => e.id),
+    ["remote", "recent"],
+  );
+  const [updated] = events;
+  assert.equal(updated.type, "sandbox.lifecycle.updated");
+  assert.equal(updated.eventCategory, "lifecycle");
+  assert.equal(updated.eventLabel, "update");
+  assert.equal(updated.version, "v2");
+  assert.equal(updated.sandboxTeamId, "local");
+  assert.equal(updated.sandboxBuildId, build);
+  assert.equal(updated.sandboxExecutionId, execution);
+  assert.equal(updated.eventData.execution.started_at, new Date(started).toISOString());
+  assert.equal(updated.eventData.execution.vcpu_count, 2);
+  assert.equal(updated.eventData.execution.memory_mb, 512);
+  assert.ok(updated.eventData.execution.execution_time >= 5000);
+  assert.deepEqual(await s.want(200, "GET", path + "?orderAsc=true&offset=1&limit=1"), [events[1]]);
+  assert.deepEqual(await s.want(200, "GET", path + "?types=sandbox.lifecycle.updated"), [updated]);
+  assert.equal(JSON.parse(b.ok("events", "runner", "--json")).length, 5);
+  await s.want(404, "GET", path + "/extra");
+  for (const bad of ["limit=", "orderAsc=", "offset=", "limit=3&limit=0", "offset=4294967296"]) {
+    await s.want(400, "GET", path + "?" + bad);
+  }
 });
 
 test("a sandbox is made, seen, paused, woken, copied, saved and ended", { skip }, async (t) => {
@@ -129,9 +215,15 @@ test("a sandbox is made, seen, paused, woken, copied, saved and ended", { skip }
   const many = await s.want(200, "GET", `/sandboxes/metrics?sandbox_ids=${id}`);
   assert.ok(many.sandboxes[id].memUsed > 0);
 
+  const allocation = async () => {
+    const { metrics } = await s.want(200, "GET", "/nodes/local", undefined, s.admin);
+    return [metrics.allocatedCPU, metrics.allocatedMemoryBytes];
+  };
+  assert.deepEqual(await allocation(), [detail.cpuCount, detail.memoryMB * 1024 ** 2]);
   await s.want(204, "POST", `/sandboxes/${id}/pause`);
   await s.want(409, "POST", `/sandboxes/${id}/pause`);
   assert.equal((await s.want(200, "GET", `/sandboxes/${id}`)).state, "paused");
+  assert.deepEqual(await allocation(), [0, 0]);
   await s.want(201, "POST", `/sandboxes/${id}/connect`, { timeout: 600 });
   await s.want(200, "POST", `/sandboxes/${id}/connect`, { timeout: 600 });
   await s.want(409, "POST", `/sandboxes/${id}/resume`, {});
@@ -154,7 +246,16 @@ test("a sandbox is made, seen, paused, woken, copied, saved and ended", { skip }
   assert.equal(newer.logs.length, 1);
   const events = await s.want(200, "GET", `/events/sandboxes/${id}?orderAsc=true`);
   assert.equal(events[0].type, "sandbox.lifecycle.created");
-  assert.ok(events.some((e) => e.type === "sandbox.lifecycle.paused"));
+  assert.equal(events[0].sandboxTemplateId, tiny.templateID);
+  assert.equal(events[0].eventLabel, "create");
+  const paused = events.find((e) => e.type === "sandbox.lifecycle.paused");
+  const resumed = events.find((e) => e.type === "sandbox.lifecycle.resumed");
+  assert.ok(paused && resumed);
+  assert.match(events[0].sandboxExecutionId, /^[0-9a-f-]{36}$/);
+  assert.equal(paused.sandboxExecutionId, events[0].sandboxExecutionId);
+  assert.equal(paused.eventData.execution.started_at, events[0].eventData.execution.started_at);
+  assert.match(resumed.sandboxExecutionId, /^[0-9a-f-]{36}$/);
+  assert.notEqual(resumed.sandboxExecutionId, paused.sandboxExecutionId);
   // The list of teams is a person's, not a key's.
   await s.want(401, "GET", "/teams");
   // A series over the last hour, oldest first: the woken one and the copy.

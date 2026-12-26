@@ -52,6 +52,8 @@ priv enum Command {
     Find { @cli.Command(positional: true) words: str },
     /// Do it again from the start.
     Retry { @cli.Command(positional: true) id: str },
+    /// Retry an inactive event by its GitHub delivery ID.
+    Replay { @cli.Command(positional: true) delivery: str },
     /// Stop it, whether it waits or runs.
     Stop { @cli.Command(positional: true) id: str },
     /// Do it before all others.
@@ -172,6 +174,7 @@ priv fn run(c: Command, me: str) -> u8 needs { std.sys.Host, Posix } fails { Ref
         .Find { words } => { for h in find(words) { std.sys.Stdio.write_out("${h.id}: ${h.line}\n")? }; 0 },
         .Hook { repo, url } => make_hook(settings()?.must(repo)?, url, secret("secret")?)?,
         .Retry { id } => { again(id)?; 0 },
+        .Replay { delivery } => { replay(delivery)?; 0 },
         .Stop { id } => { halt(id, "stopped by hand")?; 0 },
         .First { id } => { urge(id)?; 0 },
         .Drafts { json } => {

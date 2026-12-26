@@ -138,13 +138,26 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         },
         .Names { kind } => for n in p.names(kind)? { say(n)? },
         .Update { check } => p.update(check)?,
-        .Serve { action, memory, write_memory, listen, allow, proto, idle_exit, fsync, atime, allow_other, blob_cache, nfs_io_size, nfs_nointr, nfs_xattrs } => {
+        .Serve { action, ovnfs, memory, write_memory, listen, allow, proto, idle_exit, fsync, atime, allow_other, blob_cache, nfs_io_size, nfs_nointr, nfs_xattrs } => {
             let given: Vec<(str, str)> = []
+            // Only opt in explicitly: ovnfs buffers writes by default. Validate
+            // both sizes before replacing options or stopping a running server.
+            let limit = p.memory
+            if ovnfs {
+                if action != "start" && action != "restart" { fail Refused { why: "--ovnfs goes with serve start or restart" } }
+                if write_memory is .Some(_) { fail Refused { why: "with --ovnfs use --memory instead of --write-memory" } }
+                p.write_memory = size_of(memory ?? std.sys.Env.var("OVNFS_MEMORY") ?? "1G")?
+                let read = blob_cache ?? std.sys.Env.var("OVNFS_BLOB_CACHE") ?? "512M"
+                given.push(("blob_cache", read.clone()))
+            } else {
+                if memory is .Some(m) { limit = size_of(m)? }
+                if write_memory is .Some(m) { p.write_memory = size_of(m)? }
+                if blob_cache is .Some(v) { given.push(("blob_cache", v.clone())) }
+            }
             for (key, on) in [("fsync", fsync), ("atime", atime), ("allow_other", allow_other), ("nfs_nointr", nfs_nointr), ("nfs_xattrs", nfs_xattrs)] {
                 if on { given.push((key.clone(), "true")) }
             }
             if idle_exit is .Some(v) { given.push(("idle_exit", v.clone())) }
-            if blob_cache is .Some(v) { given.push(("blob_cache", v.clone())) }
             if nfs_io_size is .Some(v) { given.push(("nfs_io_size", v.clone())) }
             if action == "start" || action == "restart" { p.keep_options(given)? }
             else if action != "run" && !given.is_empty() { fail Refused { why: "these options go with serve start or restart" } }
@@ -154,8 +167,6 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
                 p.listen = at.clone()
                 p.allow = std.text.join(allow, ",")
             } else if !allow.is_empty() { fail Refused { why: "--allow goes with --listen" } }
-            let limit = match memory { .Some(m) => size_of(m)?, .None => p.memory }
-            if write_memory is .Some(m) { p.write_memory = size_of(m)? }
             return p.serve_command(action, limit, c.json)?
         },
         .Bench { dir, proto } => p.bench(dir ?? "", proto, c.json)?,

@@ -6,7 +6,7 @@
 - Status tracks source coverage in the consolidated port. Yes means the operation exists. It does not certify wire compatibility, host availability or a successful live test.
 - See [microvm tests](../microvm/README.md#tests) for the distinction between local Apple Virtualization tests, Linux stand-ins and template builds.
 - The server routes requests in `serve.blood`. Its handlers share the v1, v2 and v3 path prefixes. The web page is at `/`.
-- Totals across 246 rows are 215 yes, 23 partly, 8 no.
+- Totals across 246 rows are 217 yes, 22 partly, 7 no.
 
 ## Machine lifecycle
 
@@ -116,122 +116,122 @@
 
 ## Auth, teams, operations
 
-| feature                                                       | what it does (vibemon source)                                                | in Blood | evidence                                                  | size      | Mac?                               |
-| ------------------------------------------------------------- | ---------------------------------------------------------------------------- | -------- | --------------------------------------------------------- | --------- | ---------------------------------- |
-| Team API keys                                                 | `X-API-Key: e2b_…` (`driver/src/auth.rs`, `store/keys.rs`)                   | yes      | keys.blood, teams.blood, serve.blood                      | M (~800)  | Mac                                |
-| Users, CLI login, JWT + refresh                               | (`driver/src/api/login.rs`, `store/users.rs`)                                | yes      | users.blood (local JWT and refresh)                       | S (~400)  | Mac                                |
-| Admin token                                                   | `X-Admin-Token` (`driver/src/auth.rs`)                                       | yes      | keys.blood, teams.blood, serve.blood                      | S         | Mac                                |
-| envd access token                                             | Per-sandbox auth (`agent/src/envd/auth.rs`)                                  | yes      | serve.blood, envd.blood, API timeout and refreshes        | S         | Mac                                |
-| Sandbox self-keepalive                                        | Guest extends its own lifetime (`driver/src/auth.rs`)                        | yes      | serve.blood, envd.blood, API timeout and refreshes        | S         | Mac                                |
-| Volume tokens                                                 | Per-volume JWT (`driver/src/api/volumes.rs`)                                 | partly   | api_volumes.blood (expiring token, custom format)         | S         | Mac                                |
-| Teams, limits, blocking                                       | (`driver/src/store/teams.rs`, `lifecycle/limits.rs`)                         | yes      | keys.blood, teams.blood, serve.blood                      | M (~800)  | Mac (little use for one developer) |
-| Encrypted stored data / team secrets                          | AES-GCM under cluster secret (`driver/src/crypto.rs`, `store/secrets.rs`)    | partly   | sealed.blood, secrets.blood (snapshots contain plaintext) | M         | Mac                                |
-| `vmon admin` create/list/delete-team                          | (`src/admin.rs`)                                                             | yes      | admin.blood, standin/admin.mjs                            | S         | Mac                                |
-| `vmon admin` create-api-key / create-user / add-member        | (`src/admin.rs`)                                                             | yes      | admin.blood, standin/admin.mjs                            | S         | Mac                                |
-| `vmon admin` set-limits/block/unblock/set-system/unset-system | (`src/admin.rs`)                                                             | yes      | admin.blood, standin/admin.mjs                            | S         | Mac                                |
-| Logs per sandbox                                              | Console + agent, searchable, kept 7 days (`node/src/logs.rs`)                | partly   | api.blood (logs_reply), different retention               | S (~250)  | Mac                                |
-| Metrics per sandbox                                           | CPU/mem samples (`node/src/metrics.rs`, `agent/src/envd/metrics.rs`)         | yes      | keeper.blood, api.blood, limits.test.mjs                  | S (~330)  | Mac                                |
-| Lifecycle events                                              | Kept 30 days (`driver/src/store/events.rs`)                                  | partly   | events.blood (cluster week, local indefinite)             | M (~520)  | Mac                                |
-| Webhooks                                                      | Signed delivery with retries (`driver/src/webhooks.rs`, `store/webhooks.rs`) | yes      | hooks.blood, limits.test.mjs                              | M (~1.1k) | Mac                                |
-| Serve config: flags and `VMON_*` env                          | roles, listeners, TLS, assets, capacity (`src/serve.rs`)                     | partly   | serve_settings.blood rejects Linux-only options           | S         | Mac                                |
-| Machine-readable CLI output                                   | (`src/admin.rs` prints tab lines)                                            | yes      | main.blood:77,160-166 `list --json`                       | S         | Mac                                |
+| feature                                                       | what it does (vibemon source)                                                | in Blood | evidence                                                    | size      | Mac?                               |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------- | -------- | ----------------------------------------------------------- | --------- | ---------------------------------- |
+| Team API keys                                                 | `X-API-Key: e2b_…` (`driver/src/auth.rs`, `store/keys.rs`)                   | yes      | keys.blood, teams.blood, serve.blood                        | M (~800)  | Mac                                |
+| Users, CLI login, JWT + refresh                               | (`driver/src/api/login.rs`, `store/users.rs`)                                | yes      | users.blood (local JWT and refresh)                         | S (~400)  | Mac                                |
+| Admin token                                                   | `X-Admin-Token` (`driver/src/auth.rs`)                                       | yes      | keys.blood, teams.blood, serve.blood                        | S         | Mac                                |
+| envd access token                                             | Per-sandbox auth (`agent/src/envd/auth.rs`)                                  | yes      | serve.blood, envd.blood, API timeout and refreshes          | S         | Mac                                |
+| Sandbox self-keepalive                                        | Guest extends its own lifetime (`driver/src/auth.rs`)                        | yes      | serve.blood, envd.blood, API timeout and refreshes          | S         | Mac                                |
+| Volume tokens                                                 | Per-volume JWT (`driver/src/api/volumes.rs`)                                 | partly   | api_volumes.blood (expiring token, custom format)           | S         | Mac                                |
+| Teams, limits, blocking                                       | (`driver/src/store/teams.rs`, `lifecycle/limits.rs`)                         | yes      | keys.blood, teams.blood, serve.blood                        | M (~800)  | Mac (little use for one developer) |
+| Encrypted stored data / team secrets                          | AES-GCM under cluster secret (`driver/src/crypto.rs`, `store/secrets.rs`)    | partly   | sealed.blood, secrets.blood (snapshots contain plaintext)   | M         | Mac                                |
+| `vmon admin` create/list/delete-team                          | (`src/admin.rs`)                                                             | yes      | admin.blood, standin/admin.mjs                              | S         | Mac                                |
+| `vmon admin` create-api-key / create-user / add-member        | (`src/admin.rs`)                                                             | yes      | admin.blood, standin/admin.mjs                              | S         | Mac                                |
+| `vmon admin` set-limits/block/unblock/set-system/unset-system | (`src/admin.rs`)                                                             | yes      | admin.blood, standin/admin.mjs                              | S         | Mac                                |
+| Logs per sandbox                                              | Console + agent, searchable, kept 7 days (`node/src/logs.rs`)                | partly   | api.blood (logs_reply), different retention                 | S (~250)  | Mac                                |
+| Metrics per sandbox                                           | CPU/mem samples (`node/src/metrics.rs`, `agent/src/envd/metrics.rs`)         | yes      | keeper.blood, api.blood, limits.test.mjs                    | S (~330)  | Mac                                |
+| Lifecycle events                                              | Kept 30 days (`driver/src/store/events.rs`)                                  | partly   | api_more.blood (30-day API, local files kept), events.blood | M (~520)  | Mac                                |
+| Webhooks                                                      | Signed delivery with retries (`driver/src/webhooks.rs`, `store/webhooks.rs`) | yes      | hooks.blood, limits.test.mjs                                | M (~1.1k) | Mac                                |
+| Serve config: flags and `VMON_*` env                          | roles, listeners, TLS, assets, capacity (`src/serve.rs`)                     | partly   | serve_settings.blood rejects Linux-only options             | S         | Mac                                |
+| Machine-readable CLI output                                   | (`src/admin.rs` prints tab lines)                                            | yes      | main.blood:77,160-166 `list --json`                         | S         | Mac                                |
 
 ## E2B control-plane API (upstream `spec/e2b/`)
 
 Source files: `driver/src/api/*.rs`. Size is the handler only, assuming a server and store exist.
 
-| endpoint                                    | what it does (source)                                     | in Blood | evidence / CLI equivalent                                     | size     | Mac?  |
-| ------------------------------------------- | --------------------------------------------------------- | -------- | ------------------------------------------------------------- | -------- | ----- |
-| E2B SDK/CLI drop-in                         | Official SDKs run unmodified (`e2e/`, `spec/e2b/`)        | partly   | standin/try.sh (selected SDK and CLI versions)                | L (>15k) | Mac   |
-| GET /health                                 | liveness (`driver/src/api/mod.rs`)                        | yes      | serve.blood                                                   | S        | Mac   |
-| GET /teams                                  | teams + API key (`api/teams.rs`)                          | yes      | users.blood                                                   | S        | Mac   |
-| GET /teams/{id}/metrics                     | team aggregates (`api/teams.rs`)                          | yes      | api_more.blood                                                | S        | Mac   |
-| GET /teams/{id}/metrics/max                 | max over window (`api/teams.rs`)                          | yes      | api_more.blood                                                | S        | Mac   |
-| GET /sandboxes                              | v1 list (`api/sandboxes.rs`)                              | yes      | api.blood                                                     | S        | Mac   |
-| POST /sandboxes                             | v1 create (`api/sandboxes.rs`)                            | yes      | api.blood                                                     | M        | Mac   |
-| POST /v2/sandboxes                          | create (`api/sandboxes.rs`)                               | yes      | api.blood                                                     | M        | Mac   |
-| GET /v2/sandboxes                           | list with filters (`api/sandboxes/listing.rs`)            | yes      | api.blood                                                     | S        | Mac   |
-| GET /sandboxes/metrics                      | batch latest (`api/sandboxes.rs`)                         | yes      | api.blood                                                     | S        | Mac   |
-| GET /sandboxes/{id}                         | detail (`api/sandboxes.rs`)                               | yes      | api.blood                                                     | S        | Mac   |
-| DELETE /sandboxes/{id}                      | kill (`api/sandboxes.rs`)                                 | yes      | api.blood                                                     | S        | Mac   |
-| GET /sandboxes/{id}/logs                    | v1 logs (`api/sandboxes.rs`)                              | yes      | api.blood                                                     | S        | Mac   |
-| GET /v2/sandboxes/{id}/logs                 | paged logs (`api/sandboxes.rs`)                           | yes      | api.blood                                                     | S        | Mac   |
-| GET /sandboxes/{id}/metrics                 | series (`api/sandboxes.rs`)                               | yes      | api.blood                                                     | S        | Mac   |
-| POST /sandboxes/{id}/pause                  | pause (`api/sandboxes.rs`)                                | yes      | api.blood                                                     | S        | Mac   |
-| POST /sandboxes/{id}/resume                 | resume (`api/sandboxes.rs`)                               | yes      | api.blood                                                     | S        | Mac   |
-| POST /sandboxes/{id}/fork                   | N children (`api/sandboxes.rs`)                           | yes      | api.blood                                                     | S        | Mac   |
-| POST /sandboxes/{id}/connect                | v1 connect (`api/sandboxes.rs`)                           | yes      | api.blood                                                     | S        | Mac   |
-| POST /v2/sandboxes/{id}/connect             | connect/resume (`api/sandboxes.rs`)                       | yes      | api.blood                                                     | S        | Mac   |
-| POST /sandboxes/{id}/timeout                | set end (`api/sandboxes.rs`)                              | yes      | api.blood                                                     | S        | Mac   |
-| PUT /sandboxes/{id}/network                 | replace egress policy (`api/sandboxes.rs`)                | yes      | api.blood                                                     | S        | Mac*  |
-| POST /sandboxes/{id}/refreshes              | extend (`api/sandboxes.rs`)                               | yes      | api.blood                                                     | S        | Mac   |
-| POST /sandboxes/{id}/snapshots              | snapshot as template (`api/sandboxes.rs`)                 | yes      | api.blood                                                     | S        | Mac   |
-| GET /snapshots                              | list snapshot templates (`api/sandboxes.rs`)              | yes      | api.blood                                                     | S        | Mac   |
-| POST /v3/templates                          | request build (`api/templates.rs`)                        | yes      | api_templates.blood                                           | S        | Mac   |
-| GET /v2/templates                           | list (`api/templates.rs`)                                 | yes      | api_templates.blood                                           | S        | Mac   |
-| GET /templates                              | v1 list (`api/templates.rs`)                              | yes      | api_templates.blood                                           | S        | Mac   |
-| GET /templates/{id}                         | detail + builds (`api/templates.rs`)                      | yes      | api_templates.blood                                           | S        | Mac   |
-| DELETE /templates/{id}                      | delete (`api/templates.rs`)                               | yes      | api_templates.blood                                           | S        | Mac   |
-| PATCH /templates/{id}                       | public toggle (`api/templates.rs`)                        | yes      | api_templates.blood                                           | S        | Mac   |
-| PATCH /v2/templates/{id}                    | public toggle (`api/templates.rs`)                        | yes      | api_templates.blood                                           | S        | Mac   |
-| GET /templates/{id}/files/{hash}            | upload link (`api/templates.rs`)                          | yes      | api_templates.blood                                           | S        | Mac   |
-| PUT /templates/{id}/files/{hash}/upload     | signed upload (`api/templates.rs`, `builds/files.rs`)     | partly   | api_templates.blood returns a signed /uploads URL             | S        | Mac   |
-| POST /v2/templates/{id}/builds/{buildID}    | start build (`api/templates.rs`, `builds/start.rs`)       | yes      | api_templates.blood                                           | M        | Mac   |
-| GET /templates/{id}/builds/{buildID}/status | status (`api/templates.rs`)                               | yes      | api_templates.blood                                           | S        | Mac   |
-| GET /templates/{id}/builds/{buildID}/logs   | logs (`api/templates.rs`)                                 | yes      | api_templates.blood                                           | S        | Mac   |
-| POST /templates/tags                        | assign (`api/templates.rs`)                               | yes      | api_templates.blood                                           | S        | Mac   |
-| DELETE /templates/tags                      | remove (`api/templates.rs`)                               | yes      | api_templates.blood                                           | S        | Mac   |
-| GET /templates/{id}/tags                    | list (`api/templates.rs`)                                 | yes      | api_templates.blood                                           | S        | Mac   |
-| GET /templates/aliases/{alias}              | ownership check (`api/templates.rs`)                      | yes      | api_templates.blood                                           | S        | Mac   |
-| GET /volumes                                | list (`api/volumes.rs`)                                   | yes      | api_volumes.blood                                             | S        | Mac   |
-| POST /volumes                               | create (`api/volumes.rs`)                                 | yes      | api_volumes.blood                                             | S        | Mac   |
-| GET /volumes/{id}                           | detail + token (`api/volumes.rs`)                         | yes      | api_volumes.blood                                             | S        | Mac   |
-| DELETE /volumes/{id}                        | delete (`api/volumes.rs`)                                 | yes      | api_volumes.blood                                             | S        | Mac   |
-| GET /volumecontent/{id}/path                | stat (`api/volumes.rs`, `node/src/volumes.rs`)            | yes      | api_volumes.blood                                             | S        | Mac   |
-| PATCH /volumecontent/{id}/path              | update metadata (same)                                    | yes      | api_volumes.blood                                             | S        | Mac   |
-| DELETE /volumecontent/{id}/path             | remove (same)                                             | yes      | api_volumes.blood                                             | S        | Mac   |
-| GET /volumecontent/{id}/dir                 | list (same)                                               | yes      | api_volumes.blood                                             | S        | Mac   |
-| POST /volumecontent/{id}/dir                | mkdir (same)                                              | yes      | api_volumes.blood                                             | S        | Mac   |
-| GET /volumecontent/{id}/file                | download (same)                                           | yes      | api_volumes.blood                                             | S        | Mac   |
-| PUT /volumecontent/{id}/file                | upload (same)                                             | yes      | api_volumes.blood                                             | S        | Mac   |
-| GET /secrets                                | list (`api/secrets.rs`)                                   | yes      | secrets.blood                                                 | S        | Mac   |
-| POST /secrets                               | create (`api/secrets.rs`)                                 | yes      | secrets.blood                                                 | S        | Mac   |
-| GET /secrets/{id}                           | get (`api/secrets.rs`)                                    | yes      | secrets.blood                                                 | S        | Mac   |
-| POST /secrets/{id}                          | new version (`api/secrets.rs`)                            | yes      | secrets.blood                                                 | S        | Mac   |
-| DELETE /secrets/{id}                        | delete (`api/secrets.rs`)                                 | yes      | secrets.blood                                                 | S        | Mac   |
-| GET /api-keys                               | list (`api/keys.rs`)                                      | yes      | api_more.blood                                                | S        | Mac   |
-| POST /api-keys                              | create (`api/keys.rs`)                                    | yes      | api_more.blood                                                | S        | Mac   |
-| PATCH /api-keys/{id}                        | rename (`api/keys.rs`)                                    | yes      | api_more.blood                                                | S        | Mac   |
-| DELETE /api-keys/{id}                       | delete (`api/keys.rs`)                                    | yes      | api_more.blood                                                | S        | Mac   |
-| GET /events/sandboxes                       | team events (`api/events.rs`)                             | yes      | api_more.blood                                                | S        | Mac   |
-| GET /events/sandboxes/{id}                  | sandbox events (`api/events.rs`)                          | yes      | api_more.blood                                                | S        | Mac   |
-| GET /events/webhooks                        | list (`api/webhooks.rs`)                                  | yes      | api_more.blood                                                | S        | Mac   |
-| POST /events/webhooks                       | create (`api/webhooks.rs`)                                | yes      | api_more.blood                                                | S        | Mac   |
-| GET /events/webhooks/{id}                   | get (`api/webhooks.rs`)                                   | yes      | api_more.blood                                                | S        | Mac   |
-| PATCH /events/webhooks/{id}                 | update (`api/webhooks.rs`)                                | yes      | api_more.blood                                                | S        | Mac   |
-| DELETE /events/webhooks/{id}                | delete (`api/webhooks.rs`)                                | yes      | api_more.blood                                                | S        | Mac   |
-| GET /events/webhooks/{id}/deliveries        | delivery log (`api/webhooks.rs`)                          | yes      | api_more.blood                                                | S        | Mac   |
-| GET /events/webhooks/{id}/stats             | stats (`api/webhooks.rs`)                                 | yes      | api_more.blood                                                | S        | Mac   |
-| GET /docs/api/cli                           | login page (`api/login.rs`)                               | yes      | users.blood                                                   | S        | Mac   |
-| POST /docs/api/cli                          | login submit (`api/login.rs`)                             | yes      | users.blood                                                   | S        | Mac   |
-| POST /auth/token                            | refresh (`api/login.rs`)                                  | yes      | users.blood                                                   | S        | Mac   |
-| POST /auth/revoke                           | revoke (`api/login.rs`)                                   | yes      | users.blood                                                   | S        | Mac   |
-| POST,DELETE /access-tokens…                 | 410 gone (`api/login.rs`)                                 | yes      | serve.blood                                                   | S        | Mac   |
-| GET /nodes                                  | list nodes (`api/nodes.rs`)                               | yes      | api_more.blood                                                | S        | multi |
-| GET /nodes/{id}                             | node detail (`api/nodes.rs`)                              | yes      | api_more.blood                                                | S        | multi |
-| POST /nodes/{id}                            | ready/draining/unhealthy (`api/nodes.rs`)                 | partly   | api_more.blood folds unhealthy into draining on a single host | S        | multi |
-| DELETE /admin/teams/{id}                    | delete team (`api/admin.rs`)                              | yes      | api_more.blood                                                | S        | Mac   |
-| POST /admin/teams/{id}/sandboxes/kill       | kill all (`api/sandboxes.rs`)                             | yes      | api_more.blood                                                | S        | Mac   |
-| POST /admin/teams/{id}/builds/cancel        | cancel builds (`api/templates.rs`)                        | yes      | api_more.blood                                                | S        | Mac   |
-| POST /admin/teams/{id}/api-keys             | mint key (`api/admin.rs`)                                 | yes      | api_more.blood                                                | S        | Mac   |
-| DELETE /admin/teams/{id}/api-keys/{keyID}   | delete key (`api/admin.rs`)                               | yes      | api_more.blood                                                | S        | Mac   |
-| GET /admin/sandboxes/running-counts         | counts (`api/sandboxes.rs`)                               | yes      | api_more.blood                                                | S        | Mac   |
-| GET /admin/sandboxes/{id}                   | team + state (`api/sandboxes.rs`)                         | yes      | api_more.blood                                                | S        | Mac   |
-| POST /admin/sandboxes/{id}/migrate          | move to node (`api/sandboxes.rs`, `lifecycle/migrate.rs`) | partly   | cluster_serve.blood (cold restart, disk only)                 | M        | multi |
-| GET /admin/sandboxes                        | all sandboxes (`api/sandboxes.rs`)                        | yes      | api_more.blood                                                | S        | Mac   |
-| GET /admin/teams                            | all teams (`api/teams.rs`)                                | yes      | api_more.blood                                                | S        | Mac   |
-| GET /admin/cluster                          | members + history (`api/nodes.rs`)                        | yes      | api_more.blood                                                | S        | multi |
-| /clusters/{id}/rigs… (5 ops)                | answers 501 (`api/admin.rs:29-33`)                        | no       | serve.blood (501 response only)                               | S        | n/a   |
+| endpoint                                    | what it does (source)                                     | in Blood | evidence / CLI equivalent                               | size     | Mac?  |
+| ------------------------------------------- | --------------------------------------------------------- | -------- | ------------------------------------------------------- | -------- | ----- |
+| E2B SDK/CLI drop-in                         | Official SDKs run unmodified (`e2e/`, `spec/e2b/`)        | partly   | standin/try.sh (selected SDK and CLI versions)          | L (>15k) | Mac   |
+| GET /health                                 | liveness (`driver/src/api/mod.rs`)                        | yes      | serve.blood                                             | S        | Mac   |
+| GET /teams                                  | teams + API key (`api/teams.rs`)                          | yes      | users.blood                                             | S        | Mac   |
+| GET /teams/{id}/metrics                     | team aggregates (`api/teams.rs`)                          | yes      | api_more.blood                                          | S        | Mac   |
+| GET /teams/{id}/metrics/max                 | max over window (`api/teams.rs`)                          | yes      | api_more.blood                                          | S        | Mac   |
+| GET /sandboxes                              | v1 list (`api/sandboxes.rs`)                              | yes      | api.blood                                               | S        | Mac   |
+| POST /sandboxes                             | v1 create (`api/sandboxes.rs`)                            | yes      | api.blood                                               | M        | Mac   |
+| POST /v2/sandboxes                          | create (`api/sandboxes.rs`)                               | yes      | api.blood                                               | M        | Mac   |
+| GET /v2/sandboxes                           | list with filters (`api/sandboxes/listing.rs`)            | yes      | api.blood                                               | S        | Mac   |
+| GET /sandboxes/metrics                      | batch latest (`api/sandboxes.rs`)                         | yes      | api.blood                                               | S        | Mac   |
+| GET /sandboxes/{id}                         | detail (`api/sandboxes.rs`)                               | yes      | api.blood                                               | S        | Mac   |
+| DELETE /sandboxes/{id}                      | kill (`api/sandboxes.rs`)                                 | yes      | api.blood                                               | S        | Mac   |
+| GET /sandboxes/{id}/logs                    | v1 logs (`api/sandboxes.rs`)                              | yes      | api.blood                                               | S        | Mac   |
+| GET /v2/sandboxes/{id}/logs                 | paged logs (`api/sandboxes.rs`)                           | yes      | api.blood                                               | S        | Mac   |
+| GET /sandboxes/{id}/metrics                 | series (`api/sandboxes.rs`)                               | yes      | api.blood                                               | S        | Mac   |
+| POST /sandboxes/{id}/pause                  | pause (`api/sandboxes.rs`)                                | yes      | api.blood                                               | S        | Mac   |
+| POST /sandboxes/{id}/resume                 | resume (`api/sandboxes.rs`)                               | yes      | api.blood                                               | S        | Mac   |
+| POST /sandboxes/{id}/fork                   | N children (`api/sandboxes.rs`)                           | yes      | api.blood                                               | S        | Mac   |
+| POST /sandboxes/{id}/connect                | v1 connect (`api/sandboxes.rs`)                           | yes      | api.blood                                               | S        | Mac   |
+| POST /v2/sandboxes/{id}/connect             | connect/resume (`api/sandboxes.rs`)                       | yes      | api.blood                                               | S        | Mac   |
+| POST /sandboxes/{id}/timeout                | set end (`api/sandboxes.rs`)                              | yes      | api.blood                                               | S        | Mac   |
+| PUT /sandboxes/{id}/network                 | replace egress policy (`api/sandboxes.rs`)                | yes      | api.blood                                               | S        | Mac*  |
+| POST /sandboxes/{id}/refreshes              | extend (`api/sandboxes.rs`)                               | yes      | api.blood                                               | S        | Mac   |
+| POST /sandboxes/{id}/snapshots              | snapshot as template (`api/sandboxes.rs`)                 | yes      | api.blood                                               | S        | Mac   |
+| GET /snapshots                              | list snapshot templates (`api/sandboxes.rs`)              | yes      | api.blood                                               | S        | Mac   |
+| POST /v3/templates                          | request build (`api/templates.rs`)                        | yes      | api_templates.blood                                     | S        | Mac   |
+| GET /v2/templates                           | list (`api/templates.rs`)                                 | yes      | api_templates.blood                                     | S        | Mac   |
+| GET /templates                              | v1 list (`api/templates.rs`)                              | yes      | api_templates.blood                                     | S        | Mac   |
+| GET /templates/{id}                         | detail + builds (`api/templates.rs`)                      | yes      | api_templates.blood                                     | S        | Mac   |
+| DELETE /templates/{id}                      | delete (`api/templates.rs`)                               | yes      | api_templates.blood                                     | S        | Mac   |
+| PATCH /templates/{id}                       | public toggle (`api/templates.rs`)                        | yes      | api_templates.blood                                     | S        | Mac   |
+| PATCH /v2/templates/{id}                    | public toggle (`api/templates.rs`)                        | yes      | api_templates.blood                                     | S        | Mac   |
+| GET /templates/{id}/files/{hash}            | upload link (`api/templates.rs`)                          | yes      | api_templates.blood                                     | S        | Mac   |
+| PUT /templates/{id}/files/{hash}/upload     | signed upload (`api/templates.rs`, `builds/files.rs`)     | partly   | api_templates.blood returns a signed /uploads URL       | S        | Mac   |
+| POST /v2/templates/{id}/builds/{buildID}    | start build (`api/templates.rs`, `builds/start.rs`)       | yes      | api_templates.blood                                     | M        | Mac   |
+| GET /templates/{id}/builds/{buildID}/status | status (`api/templates.rs`)                               | yes      | api_templates.blood                                     | S        | Mac   |
+| GET /templates/{id}/builds/{buildID}/logs   | logs (`api/templates.rs`)                                 | yes      | api_templates.blood                                     | S        | Mac   |
+| POST /templates/tags                        | assign (`api/templates.rs`)                               | yes      | api_templates.blood                                     | S        | Mac   |
+| DELETE /templates/tags                      | remove (`api/templates.rs`)                               | yes      | api_templates.blood                                     | S        | Mac   |
+| GET /templates/{id}/tags                    | list (`api/templates.rs`)                                 | yes      | api_templates.blood                                     | S        | Mac   |
+| GET /templates/aliases/{alias}              | ownership check (`api/templates.rs`)                      | yes      | api_templates.blood                                     | S        | Mac   |
+| GET /volumes                                | list (`api/volumes.rs`)                                   | yes      | api_volumes.blood                                       | S        | Mac   |
+| POST /volumes                               | create (`api/volumes.rs`)                                 | yes      | api_volumes.blood                                       | S        | Mac   |
+| GET /volumes/{id}                           | detail + token (`api/volumes.rs`)                         | yes      | api_volumes.blood                                       | S        | Mac   |
+| DELETE /volumes/{id}                        | delete (`api/volumes.rs`)                                 | yes      | api_volumes.blood                                       | S        | Mac   |
+| GET /volumecontent/{id}/path                | stat (`api/volumes.rs`, `node/src/volumes.rs`)            | yes      | api_volumes.blood                                       | S        | Mac   |
+| PATCH /volumecontent/{id}/path              | update metadata (same)                                    | yes      | api_volumes.blood                                       | S        | Mac   |
+| DELETE /volumecontent/{id}/path             | remove (same)                                             | yes      | api_volumes.blood                                       | S        | Mac   |
+| GET /volumecontent/{id}/dir                 | list (same)                                               | yes      | api_volumes.blood                                       | S        | Mac   |
+| POST /volumecontent/{id}/dir                | mkdir (same)                                              | yes      | api_volumes.blood                                       | S        | Mac   |
+| GET /volumecontent/{id}/file                | download (same)                                           | yes      | api_volumes.blood                                       | S        | Mac   |
+| PUT /volumecontent/{id}/file                | upload (same)                                             | yes      | api_volumes.blood                                       | S        | Mac   |
+| GET /secrets                                | list (`api/secrets.rs`)                                   | yes      | secrets.blood                                           | S        | Mac   |
+| POST /secrets                               | create (`api/secrets.rs`)                                 | yes      | secrets.blood                                           | S        | Mac   |
+| GET /secrets/{id}                           | get (`api/secrets.rs`)                                    | yes      | secrets.blood                                           | S        | Mac   |
+| POST /secrets/{id}                          | new version (`api/secrets.rs`)                            | yes      | secrets.blood                                           | S        | Mac   |
+| DELETE /secrets/{id}                        | delete (`api/secrets.rs`)                                 | yes      | secrets.blood                                           | S        | Mac   |
+| GET /api-keys                               | list (`api/keys.rs`)                                      | yes      | api_more.blood                                          | S        | Mac   |
+| POST /api-keys                              | create (`api/keys.rs`)                                    | yes      | api_more.blood                                          | S        | Mac   |
+| PATCH /api-keys/{id}                        | rename (`api/keys.rs`)                                    | yes      | api_more.blood                                          | S        | Mac   |
+| DELETE /api-keys/{id}                       | delete (`api/keys.rs`)                                    | yes      | api_more.blood                                          | S        | Mac   |
+| GET /events/sandboxes                       | team events (`api/events.rs`)                             | yes      | api_more.blood                                          | S        | Mac   |
+| GET /events/sandboxes/{id}                  | sandbox events (`api/events.rs`)                          | yes      | api_more.blood                                          | S        | Mac   |
+| GET /events/webhooks                        | list (`api/webhooks.rs`)                                  | yes      | api_more.blood                                          | S        | Mac   |
+| POST /events/webhooks                       | create (`api/webhooks.rs`)                                | yes      | api_more.blood                                          | S        | Mac   |
+| GET /events/webhooks/{id}                   | get (`api/webhooks.rs`)                                   | yes      | api_more.blood                                          | S        | Mac   |
+| PATCH /events/webhooks/{id}                 | update (`api/webhooks.rs`)                                | yes      | api_more.blood                                          | S        | Mac   |
+| DELETE /events/webhooks/{id}                | delete (`api/webhooks.rs`)                                | yes      | api_more.blood                                          | S        | Mac   |
+| GET /events/webhooks/{id}/deliveries        | delivery log (`api/webhooks.rs`)                          | yes      | api_more.blood                                          | S        | Mac   |
+| GET /events/webhooks/{id}/stats             | stats (`api/webhooks.rs`)                                 | yes      | api_more.blood                                          | S        | Mac   |
+| GET /docs/api/cli                           | login page (`api/login.rs`)                               | yes      | users.blood                                             | S        | Mac   |
+| POST /docs/api/cli                          | login submit (`api/login.rs`)                             | yes      | users.blood                                             | S        | Mac   |
+| POST /auth/token                            | refresh (`api/login.rs`)                                  | yes      | users.blood                                             | S        | Mac   |
+| POST /auth/revoke                           | revoke (`api/login.rs`)                                   | yes      | users.blood                                             | S        | Mac   |
+| POST,DELETE /access-tokens…                 | 410 gone (`api/login.rs`)                                 | yes      | serve.blood                                             | S        | Mac   |
+| GET /nodes                                  | list nodes (`api/nodes.rs`)                               | yes      | api_more.blood                                          | S        | multi |
+| GET /nodes/{id}                             | node detail (`api/nodes.rs`)                              | yes      | api_more.blood                                          | S        | multi |
+| POST /nodes/{id}                            | ready/draining/unhealthy (`api/nodes.rs`)                 | yes      | api_more.blood, serve.test.mjs, cluster_serve.blood     | S        | Mac   |
+| DELETE /admin/teams/{id}                    | delete team (`api/admin.rs`)                              | yes      | api_more.blood                                          | S        | Mac   |
+| POST /admin/teams/{id}/sandboxes/kill       | kill all (`api/sandboxes.rs`)                             | yes      | api_more.blood                                          | S        | Mac   |
+| POST /admin/teams/{id}/builds/cancel        | cancel builds (`api/templates.rs`)                        | yes      | api_more.blood                                          | S        | Mac   |
+| POST /admin/teams/{id}/api-keys             | mint key (`api/admin.rs`)                                 | yes      | api_more.blood                                          | S        | Mac   |
+| DELETE /admin/teams/{id}/api-keys/{keyID}   | delete key (`api/admin.rs`)                               | yes      | api_more.blood                                          | S        | Mac   |
+| GET /admin/sandboxes/running-counts         | counts (`api/sandboxes.rs`)                               | yes      | api_more.blood                                          | S        | Mac   |
+| GET /admin/sandboxes/{id}                   | team + state (`api/sandboxes.rs`)                         | yes      | api_more.blood                                          | S        | Mac   |
+| POST /admin/sandboxes/{id}/migrate          | move to node (`api/sandboxes.rs`, `lifecycle/migrate.rs`) | partly   | cluster_serve.blood (cold restart, disk only)           | M        | multi |
+| GET /admin/sandboxes                        | all sandboxes (`api/sandboxes.rs`)                        | yes      | api_more.blood                                          | S        | Mac   |
+| GET /admin/teams                            | all teams (`api/teams.rs`)                                | yes      | api_more.blood                                          | S        | Mac   |
+| GET /admin/cluster                          | members + history (`api/nodes.rs`)                        | yes      | api_more.blood                                          | S        | multi |
+| /clusters/{id}/rigs… (5 ops)                | admin-only 501 (`api/admin.rs:79-84`)                     | yes      | serve.blood, standin/admin.mjs (neither has node pools) | S        | n/a   |
 
 ## envd (in-guest, port 49983; `agent/src/envd/`)
 

@@ -572,7 +572,7 @@ priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fa
     if !keeps_memory && !(ask.autoPause ?? false) { fail wrong("autoPauseMemory can only be set when autoPause is enabled") }
     let resumes = match ask.autoResume { .Some(a) => !a.enabled.is_null() && a.enabled.as_bool() != .Some(false) && a.enabled.as_str() != .Some("off"), .None => false }
     if !keeps_memory && resumes { fail wrong("autoPauseMemory=false cannot be combined with autoResume") }
-    if there(draining()) { fail Wrong { status: 503u16, why: "this node is draining and starts no new sandbox" } }
+    require_ready_node()?
     team_has_room(1u64)?
     // A request that is sent again gets the sandbox that it made the first time.
     let once = if r.path.starts_with("/v2/") { r.header("idempotency-key") } else { "" }

@@ -536,7 +536,7 @@ pub fn Places.option(p: Places, key: str) -> Option<str> needs { Disk } fails { 
     }
     let name = "CHECKOUTS_${std.text.upper(key)}"
     if std.sys.Env.var(name) is .Some(v) {
-        let value: str = if v == "1" && key != "nfs_io_size" { "true" } else { v.clone() }
+        let value: str = if v == "1" && key != "nfs_io_size" && key != "blob_cache" && key != "idle_exit" { "true" } else { v.clone() }
         check_served(key, value)?
         return .Some(value)
     }

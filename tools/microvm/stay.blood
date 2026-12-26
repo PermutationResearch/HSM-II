@@ -361,7 +361,7 @@ pub fn stop(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
     // Before the keeper takes the folder, which says where the store's copy is.
     abandon_disk(dir)
     if call(keeper_socket(dir)) is .Some(line) { request(line, DROP, [])? } else if there(dir) {
-        if !k.quiet && !k.once { emit("sandbox.lifecycle.killed", name, life_in(dir).template, "stopped") }
+        if !k.quiet && !k.once { emit("sandbox.lifecycle.killed", name, life_in(dir), "stopped") }
     }
     if there(dir) { std.sys.Fs.remove_tree(dir)? }
     drop_route(name)

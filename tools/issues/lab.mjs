@@ -252,17 +252,18 @@ async function serve(t, l) {
   }
   const [, base, key] = /(http:\S+)\/#(\w+)/.exec(out);
   const secret = readFileSync(join(l.root, "home/secret"), "utf8").trim();
-  const hook = async (kind, body, sign = secret) => {
+  const hook = async (kind, body, sign = secret, { delivery, path = "/webhook" } = {}) => {
     const text = JSON.stringify(body);
-    const r = await fetch(`${base}/webhook`, {
+    const r = await fetch(base + path, {
       method: "POST",
       body: text,
       headers: {
         "x-github-event": kind,
+        ...(delivery && { "x-github-delivery": delivery }),
         "x-hub-signature-256": `sha256=${createHmac("sha256", sign).update(text).digest("hex")}`,
       },
     });
-    return { status: r.status, said: (await r.json()).said };
+    return { status: r.status, ...(await r.json()) };
   };
   const api = async (path, body, headers = { "x-key": key }) => {
     const r = await fetch(

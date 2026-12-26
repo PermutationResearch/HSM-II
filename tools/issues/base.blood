@@ -34,7 +34,7 @@ pub fn make_home() needs { Own } fails { Refused } {
             std.sys.Fs.make_dir_all(std.path.parent(home()) ?? "/")?
             std.sys.Fs.create_dir_mode(home(), 448)?
         }
-        for d in ["events", "threads", "drafts", "logs", "index"] { std.sys.Fs.make_dir_all(std.path.join(home(), d))? }
+        for d in ["events", "threads", "drafts", "logs", "index", "deliveries"] { std.sys.Fs.make_dir_all(std.path.join(home(), d))? }
     } catch { std.sys.IoError { kind, path } => fail Refused { why: "cannot make $path: ${kind.message()}" } }
 }
 

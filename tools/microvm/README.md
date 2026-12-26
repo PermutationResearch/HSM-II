@@ -247,6 +247,18 @@ A lifetime counts while the machine runs; one that goes on after it was paused
 at its end gets as long again. A copy is made through a snapshot that is thrown
 away, so the machine stands still for a moment.
 
+`GET /events/sandboxes` and `GET /events/sandboxes/ID` show the last 30 days
+of lifecycle events available on this server. Filtering by time and type comes
+before `offset` and `limit`. The local `microvm events` command still reads the
+full history. A paused machine keeps its execution ID until it resumes, when
+it gets a new one. A fork also gets its own ID.
+
+New events include the team, build and execution IDs when known, the lifecycle
+label, and CPU count, memory and elapsed milliseconds for that execution.
+Old records and orphan reports can lack execution details. The webhook body
+keeps the same camelCase keys as the API. It omits sandbox metadata, unlike
+vibemon's snake_case webhook payload.
+
 A machine that runs also has a socket, `ctl` in its folder under
 `MICROVM_HOME`, which only its owner may open. It takes one JSON request a line,
 `{"id":1,"method":"ping","params":{}}`: `ping`, `info`, `metrics`, `pause`,
@@ -376,8 +388,12 @@ Served, under `/`, `/v2` or `/v3` as E2B has them:
   team's own key, as in vibemon
 - for the operator, under `/admin` and `/nodes`, with the key that
   `microvm key --admin` prints, in `X-Admin-Token`: every sandbox, stopping all
-  of them, keys, builds, and this Mac as the one node, which `draining` stops
-  from starting more
+  of them, keys, builds, and this Mac as the one node. `GET /nodes/local` reports
+  the CPU and memory allocated to running sandboxes across all teams. On a
+  standalone server, `POST /nodes/local` accepts `{"status":"unhealthy"}` or
+  `{"status":"draining"}`. Both states survive a server restart, refuse new
+  sandbox creation and leave running sandboxes alone. Use `{"status":"ready"}`
+  to allow creation again.
 - `/teams`, and `/teams/ID/metrics` with `/max?metric=concurrent_sandboxes` or
   `sandbox_start_rate`: what ran and started over time (`start`, `end` in Unix
   seconds), from the events that are kept
@@ -602,8 +618,9 @@ microvm serve --cluster-listen 10.0.0.4:7100 --cluster-secret-file secret --role
   sealed, and each member writes them to its own folder. Changing them needs a
   majority. A change holds its file for the whole cluster, starts from what the
   store has, and is taken only if the store still has that, so two changes at
-  once from two servers are both kept. Events are there for a week; each server
-  keeps its own for good.
+  once from two servers are both kept. The store forwards events as they
+  happen. Each member appends them to its own history, so a new member
+  may have less than 30 days available.
 - They are sealed with a key made from the cluster secret, which a member
   therefore has as soon as it can join. `MICROVM_SECRET`, where it is set, must
   be the same on every server. Each member keeps them in its folder as a single

@@ -417,7 +417,7 @@ priv fn node_create(s: Server, mut c: Conn) -> Reply needs { Serving } fails { W
     if !good_name(ask.sandboxId) { fail wrong("Invalid sandbox ID") }
     if ask.gpus > 0u32 { fail Wrong { status: 400u16, why: "this node has no GPUs to give", code: "unsupported" } }
     if enter_holder(ask.sandboxId) { fail Wrong { status: 409u16, why: "${ask.sandboxId} is here already" } }
-    if there(draining()) { fail Wrong { status: 503u16, why: "this node is draining and starts no new sandbox" } }
+    require_ready_node()?
     node_team(ask.teamId)
     // A build that was never made through a server is named by its template.
     let made: Option<Built> = try built(ask.buildId)

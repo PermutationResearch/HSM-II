@@ -806,15 +806,35 @@ test("a first read of many folders gives every file its own content", (t) => {
 const sleep = (ms) => execFileSync("sleep", [String(ms / 1000)]);
 
 /** A server holding writes, with `c` mounted, and the disk file behind `name`. */
-function holding(t, proto) {
+function holding(t, proto, options = ["--write-memory", "8M"]) {
   const l = mounts(t);
   l.ok("new", ".", "--name", "c", "--copy");
-  l.ok("serve", "start", "--write-memory", "8M");
+  l.ok("serve", "start", ...options);
   l.ok("mount", "c", l.at, "--proto", proto);
   const disk = (p) => readFileSync(join(l.work, p), "utf8");
   const kill = () => process.kill(JSON.parse(l.ok("--json", "serve", "status")).pid, "SIGKILL");
   return { l, disk, kill, at: (p) => join(l.at, p) };
 }
+
+test(
+  "ovnfs memory zero preserves acknowledged writes across daemon death",
+  { skip: !hasFuse },
+  (t) => {
+    const { l, disk, kill, at } = holding(t, "fuse", [
+      "--ovnfs",
+      "--memory",
+      "0",
+      "--blob-cache",
+      "8M",
+    ]);
+    const fd = openSync(at("written"), "w");
+    l.cleanup.push(() => closeSync(fd));
+    writeSync(fd, "written\n");
+    kill();
+    assert.equal(disk("written"), "written\n");
+    l.ok("unmount", l.at);
+  },
+);
 
 test("held writes: fsync and close put them on disk, so a kill keeps them", needsNfs, (t) => {
   const { l, disk, kill, at } = holding(t, "nfs");

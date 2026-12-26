@@ -166,21 +166,19 @@ priv fn hold_in(dir: str, name: str) needs { Stay } fails { Refused, std.sys.IoE
     // It has gone on from there, so that is no longer where it stands.
     if paused { std.sys.Fs.remove(own)? }
     if from_disk { std.sys.Fs.remove(cold)? }
-    if paused || from_disk {
-        let back = life_in(dir)
-        back.woke = now_s()
-        note_life(dir, back)?
-    }
+    let life = life_in(dir)
+    life.execution = new_uuid()
+    life.execution_ms = std.sys.Clock.wall().ns / 1_000_000i64
+    if paused || from_disk { life.woke = life.execution_ms / 1000i64 }
     // A lifetime counts from when the machine runs, not from when it was asked
     // for. One that goes on after its time was over gets as long again.
-    let life = life_in(dir)
     if life.seconds > 0u64 && (!(paused || from_disk) || life.ends <= now_s()) {
         life.ends = now_s() + life.seconds.to_i64()
-        note_life(dir, life)?
     }
     // Whoever owned it before it was paused speaks again, or has no hold on it.
-    if life.lease > 0i64 { life.lease = 0i64; note_life(dir, life)? }
-    if !k.quiet && !k.once { emit(if paused || from_disk { "sandbox.lifecycle.resumed" } else { "sandbox.lifecycle.created" }, name, life.template, "") }
+    life.lease = 0i64
+    note_life(dir, life)?
+    if !k.quiet && !k.once { emit(if paused || from_disk { "sandbox.lifecycle.resumed" } else { "sandbox.lifecycle.created" }, name, life, "") }
     log_line(dir, "info", if paused || from_disk { "the machine went on" } else { "the machine started" })
 
     // For whoever has to end a keeper that no longer answers.
@@ -434,7 +432,7 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
                         let why = saved(h, doing, if f.kind == PAUSE { "" } else { std.text.from_utf8_lossy(f.body.view_of()) })
                         if why is .Some(trouble) { last_word(mut peers[i], REFUSAL, std.bytes.of_str(trouble)); continue }
                         last_word(mut peers[i], READY, [])
-                        if f.kind == PAUSE { ending = .Some(.Paused) } else if !h.kind.quiet { emit("sandbox.lifecycle.checkpointed", h.name, life_in(h.dir).template, "") }
+                        if f.kind == PAUSE { ending = .Some(.Paused) } else if !h.kind.quiet { emit("sandbox.lifecycle.checkpointed", h.name, life_in(h.dir), "") }
                     },
                     _ => peers[i].gone = true,
                 }
@@ -494,7 +492,7 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
             let _ = try std.sys.Fs.remove(keeper_socket(h.dir))
             Machine.end()
             if e is .Paused { log_line(h.dir, "info", "the machine was paused") }
-            if !h.kind.quiet && !h.kind.once { emit(if e is .Paused { "sandbox.lifecycle.paused" } else { "sandbox.lifecycle.killed" }, h.name, life_in(h.dir).template, reason) }
+            if !h.kind.quiet && !h.kind.once { emit(if e is .Paused { "sandbox.lifecycle.paused" } else { "sandbox.lifecycle.killed" }, h.name, life_in(h.dir), reason) }
             if e is .Over { let _ = try std.sys.Fs.remove_tree(h.dir) }
             for i in 0..peers.len() {
                 while flush(peers[i].line, mut peers[i].out) && peers[i].out.bytes.len() > 0 { let _ = wait([peers[i].line], [TO_WRITE], 1000i32) }

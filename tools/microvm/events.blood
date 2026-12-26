@@ -3,10 +3,27 @@
 namespace microvm
 
 @derive(std.Json)
+pub struct EventExecution {
+    pub started_at: str
+    pub vcpu_count: u32
+    pub memory_mb: u64
+    pub execution_time: i64
+}
+
+@derive(std.Json)
+pub struct EventData {
+    pub execution: EventExecution
+    @std.Json(omit_empty: true) pub kill_reason: Option<str> = .None
+}
+
+@derive(std.Json)
 pub struct Event {
     pub id: str = ""
     pub version: str = "v1"
     pub r#type: str = ""
+    pub eventCategory: str = "lifecycle"
+    pub eventLabel: str = ""
+    @std.Json(omit_empty: true) pub eventData: Option<EventData> = .None
     pub timestamp: str = ""
     pub sandboxId: str = ""
     pub sandboxTemplateId: str = ""
@@ -77,11 +94,45 @@ fn lines_in(path: str) -> Vec<str> needs { std.sys.Fs } {
     out
 }
 
-pub fn emit(kind: str, machine: str, template: str, reason: str) needs { Stay } {
+priv fn event_label(kind: str) -> str {
+    match kind {
+        "sandbox.lifecycle.created" => "create",
+        "sandbox.lifecycle.resumed" => "resume",
+        "sandbox.lifecycle.paused" => "pause",
+        "sandbox.lifecycle.updated" => "update",
+        "sandbox.lifecycle.checkpointed" => "checkpoint",
+        "sandbox.lifecycle.killed" => "kill",
+        _ => kind.clone(),
+    }
+}
+
+/// A cluster can report an orphan after losing its node. Only describe an
+/// execution when we have its record. Never copy guest environment or tags
+/// into the shared event log and outgoing webhooks.
+priv fn event_data(life: Life, at: i64, kind: str, reason: str) -> Option<EventData> {
+    let began = if life.execution_ms > 0i64 { life.execution_ms } else { started_ms(life) }
+    if began <= 0i64 { return .None }
+    let execution = EventExecution {
+        started_at: rfc_ms(began), vcpu_count: life.cpus, memory_mb: life.memory,
+        execution_time: std.num.max(0i64, at - began),
+    }
+    let data = EventData { execution }
+    if kind == "sandbox.lifecycle.killed" && !reason.is_empty() {
+        data.kill_reason = .Some(if reason == "stopped" { "request" } else { reason.clone() })
+    }
+    .Some(data)
+}
+
+pub fn emit(kind: str, machine: str, life: Life, reason: str) needs { Stay } {
     if !there(home()) { return }
+    let at = std.sys.Clock.wall().ns / 1_000_000i64
+    let team = current_team()
     let e = Event {
-        id: random_hex(16), r#type: kind.clone(), timestamp: time_text(), sandboxId: machine.clone(),
-        sandboxTemplateId: shown_template(template), reason: reason.clone(),
+        id: new_uuid(), version: "v2", r#type: kind.clone(), timestamp: rfc_ms(at), sandboxId: machine.clone(),
+        eventLabel: event_label(kind), eventData: event_data(life, at, kind, reason),
+        sandboxTeamId: if team.is_empty() { "local" } else { team.clone() },
+        sandboxTemplateId: shown_template(life.template), sandboxBuildId: life.build.clone(),
+        sandboxExecutionId: life.execution.clone(), reason: reason.clone(),
     }
     let path = events_file()
     if !there(path) { make_file(path) }

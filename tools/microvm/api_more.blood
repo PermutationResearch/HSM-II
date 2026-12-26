@@ -73,26 +73,39 @@ priv fn logs_reply(id: str, r: Request) -> Reply needs { Stay } fails { Wrong, R
 
 priv fn event_route(mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     if seg.len() >= 2 && seg[1] == "webhooks" { return hook_route(mut c, r, seg)? }
-    if r.method != "GET" || seg.len() < 2 || seg[1] != "sandboxes" { fail missing("there is no such address") }
-    let all = events_of(seg.get(2u64) ?? "")
-    if r.param("orderAsc") != "true" { all.reverse() }
+    if r.method != "GET" || seg.len() < 2 || seg.len() > 3 || seg[1] != "sandboxes" { fail missing("there is no such address") }
+    let skip = 0u64
+    for value in r.params("offset") {
+        skip = std.num.parse_u64(value) ?? fail wrong("offset must be a non-negative integer")
+        if skip > 4_294_967_295u64 { fail wrong("offset must be a non-negative integer") }
+    }
+    let most = 10u64
+    for value in r.params("limit") {
+        most = std.num.parse_u64(value) ?? fail wrong("limit must be an integer")
+        if most > 4_294_967_295u64 { fail wrong("limit must be an integer") }
+        if most < 1u64 || most > 100u64 { fail wrong("limit must be between 1 and 100") }
+    }
+    let oldest = false
+    for value in r.params("orderAsc") {
+        oldest = match value { "true" => true, "false" => false, _ => fail wrong("orderAsc must be a boolean") }
+    }
     let types: Vec<str> = []
     for name in ["types", "types[]"] {
         for given in r.params(name) {
             for t in std.text.split(given, ",") { if !std.text.trim(t).is_empty() { types.push(std.text.trim(t).clone()) } }
         }
     }
-    let said = r.param("offset")
-    let skip = if said.is_empty() { 0u64 } else { std.num.parse_u64(said) ?? fail wrong("offset must be a non-negative integer") }
-    let most = count_param(r, "limit", 10u64)?
-    if most < 1u64 || most > 100u64 { fail wrong("limit must be between 1 and 100") }
-    let order = r.param("orderAsc")
-    if order != "" && order != "true" && order != "false" { fail wrong("orderAsc must be a boolean") }
+    // Vibemon's journal covers 30 days. Keep the operator's local audit
+    // history intact and apply the same window to local and shared records.
+    let cutoff = std.sys.Clock.wall().ns / 1_000_000i64 - 30i64 * 86_400_000i64
+    let all = events_of(seg.get(2u64) ?? "")
+    if !oldest { all.reverse() }
     let out: Vec<Event> = []
     for e in all {
-        if !types.is_empty() && !types.contains(e.r#type) { continue }
-        if skip > 0u64 { skip -= 1u64; continue }
         if out.len() >= most { break }
+        if !types.is_empty() && !types.contains(e.r#type) { continue }
+        if epoch_ms(e.timestamp) < cutoff { continue }
+        if skip > 0u64 { skip -= 1u64; continue }
         out.push(e.clone())
     }
     json_reply(200u16, out)
@@ -625,6 +638,19 @@ priv struct NodeAsk { status: str = "" }
 
 priv fn draining() -> str needs { std.sys.Env } { std.path.join(main_home(), "draining") }
 
+/// Older servers wrote an empty marker and stopped admitting sandboxes while
+/// it existed. Keep that behavior even if the marker cannot be read.
+priv fn local_node_status() -> str needs { std.sys.Fs, std.sys.Env } {
+    let path = draining()
+    if !there(path) { return "ready" }
+    if (std.sys.Fs.read_text(path) ?? "") == "unhealthy" { "unhealthy" } else { "draining" }
+}
+
+priv fn require_ready_node() needs { std.sys.Fs, std.sys.Env } fails { Wrong } {
+    let status = local_node_status()
+    if status != "ready" { fail Wrong { status: 503u16, why: "this node is $status and starts no new sandbox" } }
+}
+
 priv fn node_of(id: str, cluster: str, status: str, sandboxes: u64, arch: str, cpus: u64, memory_mb: u64, vcpus_used: u64, memory_used_mb: u64, since: str) -> Node {
     let used = memory_used_mb * 1_048_576u64
     Node {
@@ -641,7 +667,7 @@ priv fn node() -> Node needs { Serving } {
     let (n, cpus, memory) = in_use()
     let arch = if std.os.host_cpu() is .Aarch64 { "aarch64" } else { "x86_64" }
     let started: Option<str> = try std.sys.Fs.read_text(std.path.join(main_home(), "node-started"))
-    let here = node_of("local", "local", if there(draining()) { "draining" } else { "ready" }, n, arch, host_cpus(), host_memory_mb(), 0u64, 0u64, started ?? time_text())
+    let here = node_of("local", "local", local_node_status(), n, arch, host_cpus(), host_memory_mb(), cpus, memory, started ?? time_text())
     let (started_well, failed) = creates_counted()
     here.createSuccesses = started_well
     here.createFails = failed
@@ -671,7 +697,7 @@ priv fn cluster_of_one() -> ClusterView needs { Serving } {
     let arch = if std.os.host_cpu() is .Aarch64 { "aarch64" } else { "x86_64" }
     let name = host_name()
     let info = NodeInfo {
-        status: if there(draining()) { "draining" } else { "ready" }, arch: arch.clone(), os: guest_os(), backend: "vz", cpuModel: arch, cpus: host_cpus(), vcpusUsed: cpus,
+        status: local_node_status(), arch: arch.clone(), os: guest_os(), backend: "vz", cpuModel: arch, cpus: host_cpus(), vcpusUsed: cpus,
         memoryMB: host_memory_mb(), memoryUsedMB: memory, diskFreeMB: disk_free_mb(), sandboxes: n, builds: builds_going(), cachedBuilds: (std.sys.Fs.list(std.path.join(home(), "images")) ?? []).len(),
     }
     let me = MemberShown { id: "local", hostname: name, addrs: ["127.0.0.1"], state: "alive", roles: Roles { node: true, driver: true }, startedAt: "", clusterURL: "", node: .Some(info) }
@@ -702,6 +728,6 @@ priv fn node_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply n
     if r.method != "POST" { fail missing("there is no such address") }
     let ask: NodeAsk = read_json(mut c)?
     let status = node_status_asked(ask.status)?
-    if status != "ready" { std.sys.Fs.write_atomic(draining(), [])? } else if there(draining()) { std.sys.Fs.remove(draining())? }
+    if status != "ready" { std.sys.Fs.write_atomic(draining(), std.bytes.of_str(status))? } else if there(draining()) { std.sys.Fs.remove(draining())? }
     empty_reply(204u16)
 }

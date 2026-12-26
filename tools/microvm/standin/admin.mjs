@@ -297,6 +297,12 @@ await step("a second team has its own things, and only those", async () => {
   const ids = async (headers) =>
     (await api("GET", "/sandboxes", headers)).json.map((s) => s.sandboxID);
   assert.deepEqual(await ids(team), [other.sandboxId]);
+  const history = `/events/sandboxes/${other.sandboxId}`;
+  const created = (await api("GET", history, team)).json.find(
+    (e) => e.type === "sandbox.lifecycle.created",
+  );
+  assert.equal(created.sandboxTeamId, process.env.TEAM_ID);
+  assert.deepEqual((await api("GET", history, user)).json, []);
   assert.ok(!(await ids(user)).includes(other.sandboxId));
   assert.equal((await api("GET", `/sandboxes/${box.sandboxId}`, team)).status, 404);
   assert.equal((await api("GET", `/sandboxes/${other.sandboxId}`, user)).status, 404);
@@ -321,14 +327,14 @@ await step("a second team has its own things, and only those", async () => {
   const all = (await api("GET", "/admin/sandboxes", admin)).json.map((s) => s.sandboxID);
   assert.ok(all.includes(other.sandboxId) && all.includes(box.sandboxId));
   assert.equal((await api("GET", "/admin/cluster", admin)).json.members.length, 1);
-  assert.equal((await api("GET", "/clusters/x/rigs", user)).status, 401);
   for (const [method, path] of [
     ["GET", "rigs"],
     ["PUT", "rigs/r/capacity"],
     ["GET", "rigs/r/instances"],
     ["GET", "rigs/r/errors"],
-    ["DELETE", "rigs/instances/i"],
+    ["DELETE", "rigs/instances/i?decrementDesired=true"],
   ]) {
+    assert.equal((await api(method, `/clusters/x/${path}`, user)).status, 401, path);
     const r = await api(method, `/clusters/x/${path}`, admin);
     assert.deepEqual([r.status, r.json.message], [501, "Not implemented by this deployment"], path);
   }
@@ -1298,10 +1304,14 @@ await step("lists and single things", async () => {
     ..."startedAtMs endAtMs envdVersion".split(" "),
   ]);
   assert.ok(mine.state === "running" && mine.endAtMs > mine.startedAtMs, JSON.stringify(mine));
+  assert.ok(node.metrics.allocatedCPU >= mine.vcpus && mine.vcpus > 0);
+  assert.ok(node.metrics.allocatedMemoryBytes >= mine.memoryMb * 1024 ** 2 && mine.memoryMb > 0);
   assert.match(mine.buildId, /^[0-9a-f-]{36}$/);
   assert.ok(Array.isArray(node.cachedBuilds), JSON.stringify(node));
   const listed = (await api("GET", "/nodes", admin)).json[0];
   assert.deepEqual([listed.sandboxes, listed.cachedBuilds], [undefined, undefined]);
+  assert.equal(listed.metrics.allocatedCPU, node.metrics.allocatedCPU);
+  assert.equal(listed.metrics.allocatedMemoryBytes, node.metrics.allocatedMemoryBytes);
   const cluster = await api("GET", "/admin/cluster", admin);
   assert.equal(cluster.json.members[0].id, "local", cluster.text);
 });

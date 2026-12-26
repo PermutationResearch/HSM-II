@@ -297,7 +297,7 @@ await step("nodes: drain, ready, unhealthy, and one node", async () => {
   await press("#nodes", "Mark ready");
   await seen("#nodes td", "ready");
   await press("#nodes", "Mark unhealthy");
-  await seen("#nodes td", "draining");
+  await seen("#nodes td", "unhealthy");
   await press("#nodes", "Mark ready");
   await page.locator("#nodes a").first().click();
   await seen("#node", "Sandboxes on this node");

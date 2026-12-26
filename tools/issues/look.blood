@@ -8,14 +8,49 @@ priv fn as_event(name: str, action: str, fields: str) -> std.json.Value {
 
 /// Decides on what came, and keeps it if there is something to do.
 pub fn arrive(s: Settings, kind: str, p: std.json.Value) -> str needs { Own } fails { Refused } {
-    match route(s, kind, p, |repo, pr| issue_of(repo, pr), |url| said_by_us(url), |repo, sha| tag_moved_to(repo, sha)) {
-        .Skip(why) => "skipped: $why",
-        .Take(e) => {
-            if !take(s, e)? { return "known: ${e.id}" }
-            if s.repo(e.repo) is .Some(r) && r.eyes && one_of(["triage", "comment", "note", "review"], e.kind) && event_named(e.id)?.state == "waiting" { offer_eyes(e)? }
-            s.taken(e.id)
-        },
-    }
+    receive(s, kind, p, "")?.said
+}
+
+/// A delivery can be repeated after a restart. A second delivery of the same
+/// event (including one found by polling) still names only one queue item.
+@derive(std.Json)
+pub struct Receipt { pub delivery: str, pub state: str, pub event: str = "", pub said: str }
+
+priv fn receipt_file(id: str) -> str needs { Own } {
+    let key = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(id)))
+    std.path.join(home(), "deliveries/$key.json")
+}
+
+priv fn receipt(id: str) -> Receipt needs { Own } fails { Refused } {
+    let text = std.sys.Fs.read_text(receipt_file(id)) ?? fail Refused { why: "cannot read this delivery" }
+    std.json.decode<Receipt>(text) ?? fail Refused { why: "cannot read this delivery" }
+}
+
+pub fn replay(id: str) needs { Own } fails { Refused } {
+    let record = receipt(id)?
+    if record.state != "queued" { fail Refused { why: "this delivery was skipped" } }
+    again(record.event)?
+}
+
+pub fn receive(s: Settings, kind: str, p: std.json.Value, id: str) -> Receipt needs { Own } fails { Refused } {
+    alone(|| {
+        if !id.is_empty() && (std.sys.Fs.exists(receipt_file(id)) ?? fail Refused { why: "cannot check this delivery" }) {
+            let seen = receipt(id)?
+            if !seen.event.is_empty() { seen.said = "known: ${seen.event}" }
+            return seen
+        }
+        let record = match route(s, kind, p, |repo, pr| issue_of(repo, pr), |url| said_by_us(url), |repo, sha| tag_moved_to(repo, sha)) {
+            .Skip(why) => Receipt { delivery: id.clone(), state: "skipped", said: "skipped: $why" },
+            .Take(e) => {
+                let fresh = take_locked(s, e)?
+                let state = event_named(e.id)?.state
+                if fresh && state == "waiting" && s.repo(e.repo) is .Some(r) && r.eyes && one_of(["triage", "comment", "note", "review"], e.kind) { offer_eyes(e)? }
+                Receipt { delivery: id.clone(), event: e.id.clone(), state: if state == "skipped" { "skipped" } else { "queued" }, said: if fresh { s.taken(e.id) } else { "known: ${e.id}" } }
+            },
+        }
+        if !id.is_empty() { put(receipt_file(id), std.json.encode(record))? }
+        record
+    })?
 }
 
 /// Every page of a list at GitHub.

@@ -361,7 +361,9 @@ priv fn serve_call(key: str, mut req: http.Request) -> http.Response needs { Own
     let found: Option<Repo> = settings()?.repo(c.repo)
     let r = found ?? return http.Response.json(403u16, refused("${plain(c.repo)} is not in the settings of the proxy"))
     let answer = done_for(r, c)?
-    std.sys.Stdio.eprintln("proxy: ${c.op} ${r.name} ${clip(plain(std.text.join(c.args, " ")), 120)} -> ${answer.code}")
+    // Log the refspec, without the caller's private checkout path crowding it out.
+    let detail = if c.op == "push" && c.args.len() == 3 { c.args[1].clone() } else { std.text.join(c.args, " ") }
+    std.sys.Stdio.eprintln("proxy: ${c.op} ${r.name} ${clip(plain(detail), 120)} -> ${answer.code}")
     http.Response.json(200u16, answer)
 }
 

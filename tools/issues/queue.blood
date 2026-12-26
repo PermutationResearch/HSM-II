@@ -36,23 +36,26 @@ pub fn Event.keep(e: Event) needs { Own } fails { Refused } { put(event_file(e.i
 
 /// Takes something in, once. False if it was here already.
 pub fn take(s: Settings, given: Event) -> bool needs { Own } fails { Refused } {
+    alone(|| { take_locked(s, given)? })?
+}
+
+/// Under the same queue lock as the webhook delivery receipt.
+pub fn take_locked(s: Settings, given: Event) -> bool needs { Own } fails { Refused } {
     let id = sound(given.id)?
-    alone(|| {
-        if std.sys.Fs.exists(event_file(id)) ?? false { return false }
-        let e = given.clone()
-        e.made = now()
-        if e.after == 0 { e.after = e.made }
-        let counts = one_of(["triage", "comment", "review"], e.kind)
-        if counts && !e.first && s.repo(e.repo) is .Some(r) && s.most(r, e) is .Some(most) {
-            let n: u64 = 0
-            for o in events() {
-                if std.text.lower(o.who) == std.text.lower(e.who) && one_of(["triage", "comment", "review"], o.kind) && o.state != "skipped" && o.made > e.made - s.hours.to_i64() * 3_600 { n += 1 }
-            }
-            if n >= most { e.state = "skipped"; e.why = "${e.who} asked for $most things in ${s.hours} hours already"; e.ended = e.made }
+    if std.sys.Fs.exists(event_file(id)) ?? false { return false }
+    let e = given.clone()
+    e.made = now()
+    if e.after == 0 { e.after = e.made }
+    let counts = one_of(["triage", "comment", "review"], e.kind)
+    if counts && !e.first && s.repo(e.repo) is .Some(r) && s.most(r, e) is .Some(most) {
+        let n: u64 = 0
+        for o in events() {
+            if std.text.lower(o.who) == std.text.lower(e.who) && one_of(["triage", "comment", "review"], o.kind) && o.state != "skipped" && o.made > e.made - s.hours.to_i64() * 3_600 { n += 1 }
         }
-        e.keep()?
-        true
-    })?
+        if n >= most { e.state = "skipped"; e.why = "${e.who} asked for $most things in ${s.hours} hours already"; e.ended = e.made }
+    }
+    e.keep()?
+    true
 }
 
 /// What is said when an event is taken in.

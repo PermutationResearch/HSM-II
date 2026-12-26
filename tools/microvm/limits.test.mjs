@@ -98,6 +98,8 @@ test("a webhook is told of events, signed with its secret", async (t) => {
   const { headers, body } = got[0];
   assert.equal(JSON.parse(body).type, "sandbox.lifecycle.killed");
   assert.equal(JSON.parse(body).sandboxId, "one");
+  assert.equal(JSON.parse(body).eventLabel, "kill");
+  assert.equal(JSON.parse(body).eventData.kill_reason, "request");
   const expected = createHash("sha256")
     .update("s3" + body)
     .digest("base64")

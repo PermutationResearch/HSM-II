@@ -462,6 +462,19 @@ machine listed with `--allow`).
 
 ## Holding small writes
 
+To reuse the cache settings of an ovnfs daemon, opt in when starting or
+restarting the Blood server.
+
+    checkout serve start --ovnfs --memory 0 --blob-cache 512M
+
+In this mode `--memory` controls pending writes and `--blob-cache` controls
+reads. Explicit flags win over `OVNFS_MEMORY` and `OVNFS_BLOB_CACHE`. The
+ovnfs defaults are 1G for writes and 512M for reads. Use `--memory 0` to
+write through to the OS immediately. This protects against daemon death.
+Host power loss still requires an actual disk sync. Without `--ovnfs` the
+two OVNFS variables have no effect and the usual write option is
+`--write-memory`.
+
     checkout serve start --write-memory 64M     or CHECKOUTS_WRITE_MEMORY, or
                                                 `write_memory:` in the settings
 

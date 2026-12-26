@@ -5,8 +5,9 @@ Watches GitHub repositories. It sorts new issues, has faults mended by
 follows what is said afterwards. Everything it wants to say or change at GitHub
 waits as a draft: **you read it and type `yes`, or it is never posted.**
 
-It does what `roboomp` does, written in Blood;
-[the list](../parity/roboomp.md) records the comparison.
+This Blood port covers RoboOMP's GitHub workflow. The
+[comparison](../parity/roboomp.md) lists the differences, including the
+Forgejo backend.
 
     issues watch owner/name --dir ~/code/name --profile npm
     issues setup                 # what is missing, and how to get the news
@@ -46,10 +47,22 @@ and also `none`, `no`, `min`, `lo`, `med`, `hi` and `xhi`. Another word is left.
 ## Where the news comes from
 
 - **We ask.** Set `look_minutes`, such as 5. No public address is needed.
-- **GitHub tells us.** A webhook, sent by your own tunnel or proxy to `/webhook`
-  on the port, and only that path. `issues hook owner/name https://NAME/webhook`
-  adds it at GitHub after a `yes`. A delivery without the right signature is
-  refused.
+- **GitHub tells us.** Forward only `/webhook` or `/webhook/github` through your
+  tunnel. `issues hook owner/name https://NAME/webhook` adds it at GitHub after
+  a `yes`. Both paths verify the signature before reading the delivery ID.
+  Keep the operator page private.
+
+For signed events with `X-GitHub-Delivery`, the server returns HTTP 202 with
+the delivery ID, admission state (`queued` or `skipped`), event ID when
+available and a message. It records this decision under `ISSUES_HOME/deliveries`.
+Redelivery, even after restart, cannot start more work. The RoboOMP-compatible
+path `/webhook/github` requires the ID. The original `/webhook` path still
+accepts events without it and deduplicates them by event alone.
+
+Use `issues replay DELIVERY` for an inactive, admitted delivery or
+`issues retry ID` for an event. Replaying a delivery never publishes its draft.
+`/healthz` checks liveness and `/readyz` returns 503 if the current settings
+cannot be loaded.
 
 Both give the same event the same name, so using both does nothing twice. Only
 the webhook sees that an issue was opened again. `issues look --all` takes in all

@@ -9,6 +9,9 @@ pub struct Life {
     pub started: i64 = 0i64
     /// The same in milliseconds; 0 in what was written before this was kept.
     pub started_ms: i64 = 0i64
+    /// One ID from a successful boot or resume through the next pause or kill.
+    pub execution: str = ""
+    pub execution_ms: i64 = 0i64
     /// How long it may run, 0 for as long as it likes; and when that is over.
     pub seconds: u64 = 0u64
     pub ends: i64 = 0i64
@@ -101,5 +104,5 @@ pub fn set_lifetime(name: str, seconds: u64, at_end: str) needs { Stay } fails {
     l.ends = if seconds == 0u64 { 0i64 } else { now_s() + seconds.to_i64() }
     if !at_end.is_empty() { l.at_end = at_end.clone() }
     note_life(dir, l)?
-    emit("sandbox.lifecycle.updated", name, l.template, "timeout")
+    emit("sandbox.lifecycle.updated", name, l, "timeout")
 }

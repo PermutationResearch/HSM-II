@@ -460,7 +460,9 @@ pub enum Command {
     Serve {
         @cli.Command(positional: true, default: "status", value_name: "start|stop|restart|status|logs|install|uninstall")
         action: str,
-        @cli.Command(help: "Most to keep in memory of what was read, such as 64M", value_name: "SIZE")
+        @cli.Command(help: "Use ovnfs cache settings: --memory for writes, --blob-cache for reads")
+        ovnfs: bool,
+        @cli.Command(help: "Read cache size, or write buffer size with --ovnfs", value_name: "SIZE")
         memory: Option<str>,
         @cli.Command(help: "Hold up to this much of small writes before writing them to disk", value_name: "SIZE")
         write_memory: Option<str>,
@@ -478,7 +480,7 @@ pub enum Command {
         atime: bool,
         @cli.Command(help: "For start and restart: with FUSE, let other users use the mounts")
         allow_other: bool,
-        @cli.Command(help: "For start and restart: the same as --memory", value_name: "SIZE")
+        @cli.Command(help: "For start and restart: bytes of read cache", value_name: "SIZE")
         blob_cache: Option<str>,
         @cli.Command(help: "For start and restart: bytes in one NFS read or write, 4K to 1M", value_name: "SIZE")
         nfs_io_size: Option<str>,

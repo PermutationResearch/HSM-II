@@ -1463,7 +1463,7 @@ priv fn tend(s: Server, st: Answer, led_s: i64, mut seen: std.Map<str, str>) nee
         if gone && led_s >= 8i64 {
             store_set("orphaned/$id", owner, 86_400_000u64)?
             store_del(all.keys[i])?
-            emit("sandbox.lifecycle.killed", id, "", "orphaned")
+            emit("sandbox.lifecycle.killed", id, Life {}, "orphaned")
             log_line(main_home(), "info", "sandbox $id is orphaned: its node $owner is gone")
             continue
         }
