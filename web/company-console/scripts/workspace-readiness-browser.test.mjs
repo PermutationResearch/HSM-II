@@ -221,6 +221,28 @@ test(
         });
       if (path.endsWith("/health"))
         return json(route, { postgres_configured: true, postgres_ok: true });
+      // Refresh awaits the operator inbox. A generic collection is rejected
+      // by isHsmOperatorInbox and makes every scenario wait for query retries.
+      if (path === `/api/company/companies/${companyId}/operator-inbox`)
+        return json(route, {
+          company_id: companyId,
+          profile: {
+            company_id: companyId,
+            industry: "software",
+            business_model: "services",
+            channel_mix: [],
+            compliance_level: "standard",
+            size_tier: "team",
+            inferred: false,
+            profile_source: "fixture",
+            metadata: {},
+            created_at: checkedAt,
+            updated_at: checkedAt,
+          },
+          lanes: [],
+          counts: { tasks: 0, emails: 0, failures: 0, total: 0 },
+          items: [],
+        });
       return json(route, {
         agents: [],
         projects: [],
