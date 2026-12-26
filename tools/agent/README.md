@@ -2146,7 +2146,7 @@ rights. omp carries its own bash 5.3 and we do not: the first bash of version 5
 or later on `PATH` or from Homebrew is used, and a computer with none runs what
 it has. Of omp's start flags, `-p`, `--goal`, `--allow-home`, `--plugin-dir`,
 `--agent-name` (rules may name `agents:`), `--prewalk`, `--no-pty`,
-`--provider-session-id` and `--from-claude` are taken too; a chat started in your
+`--provider-session-id`, `--from-claude`, `--from-codex` and `--from-agy` are taken too; a chat started in your
 home folder goes to an empty one unless `--allow-home` is given. All the flags
 that are read before the list of commands are one table, `start_table.blood`,
 from which the reading, `--help` and the completions are made: a new one is one
@@ -2173,6 +2173,11 @@ helpers, `-m` the model, or say what to fix).
     agent render [CHAT] [-w COLS] [--height ROWS] [-t] [--repaint N] [--plain] [-q]
     agent clip [FILE] [-t TITLE] [-d TEXT] [--server URL]
     agent dry-balance [MODEL] [--count N] [--json] [--bench] [--concurrency N]
+    agent spot [FILE|-] [--query GOAL] [--json] [--name NAME]
+
+`spot` (also `spotlight`) asks Stencil Spotlight how much each line of a file
+matters, and prints the lines with a heat digit. `--query` ranks them for a
+goal. Without a Stencil key it scores nothing. The tests use a stand-in.
 
 `compress` asks a model to rewrite a file densely and then what the draft lost;
 a draft that still lacks something replaces nothing. `render` draws a chat, the

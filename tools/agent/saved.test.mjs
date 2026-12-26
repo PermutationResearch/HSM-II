@@ -194,6 +194,48 @@ test("Claude and Codex sessions are taken over", async (t) => {
   assert.doesNotMatch((await run(l, ["sessions", "show", codex])).out, /rules|AGENTS/);
 });
 
+test("an Antigravity session is taken over, without its helpers", async (t) => {
+  const l = await lab(t, [{ say: "blue" }]);
+  const agy = join(l.root, "gemini", "antigravity-cli");
+  const id = "conv-1";
+  const logs = join(agy, "brain", id, ".system_generated", "logs");
+  mkdirSync(logs, { recursive: true });
+  writeFileSync(
+    join(logs, "transcript_full.jsonl"),
+    lines([
+      {
+        type: "USER_INPUT",
+        content: "<USER_REQUEST>\nwhich colour?\n</USER_REQUEST>\nlocal time: noon",
+      },
+      { type: "PLANNER_RESPONSE", content: "blue", thinking: "look" },
+      { type: "GENERIC", source: "MODEL", content: "Created At: now\nignored tool output" },
+    ]),
+  );
+  const helper = "conv-helper";
+  mkdirSync(join(agy, "brain", helper, ".system_generated", "logs"), { recursive: true });
+  writeFileSync(
+    join(agy, "brain", helper, ".system_generated", "logs", "transcript_full.jsonl"),
+    lines([{ type: "USER_INPUT", content: "<USER_REQUEST>\nhelper only\n</USER_REQUEST>" }]),
+  );
+  execFileSync("sqlite3", [
+    join(agy, "conversation_summaries.db"),
+    `CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, preview TEXT, step_count INTEGER, last_modified_time TEXT, workspace_uris TEXT, parent_conversation_id TEXT);
+     INSERT INTO conversation_summaries VALUES ('${id}', 'colours', 'which colour?', 3, '2026-12-24', '${JSON.stringify([`file://${l.src}`])}', '');
+     INSERT INTO conversation_summaries VALUES ('${helper}', 'helper', 'helper only', 1, '2026-12-25', '${JSON.stringify([`file://${l.src}`])}', '${id}');`,
+  ]);
+  const env = { ANTIGRAVITY_GEMINI_DIR: join(l.root, "gemini") };
+  const name = (await run(l, ["sessions", "import", "agy"], env)).out.split("\n")[0];
+  const shown = (await run(l, ["sessions", "show", name])).out;
+  assert.match(shown, /which colour\?[^]*blue/);
+  assert.doesNotMatch(shown, /helper only|local time|ignored tool/);
+  const file = join(desk(l, name), "chat.json");
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), url: l.url }));
+  await l.pipe("sure?\n", "--resume", name);
+  assert.match(l.asked[0].body.messages.at(-1).content, /which colour\?[^]*blue[^]*sure\?$/);
+  const again = await run(l, ["chat", "--from-agy"], env);
+  assert.equal(again.code, 0, again.out);
+});
+
 test("a chat that was killed is taken up where it was", async (t) => {
   const l = await lab(t, [{ say: "work", hang: true, cut: true }, { say: "done now" }]);
   const child = spawn(BIN, ["chat", l.src, "--model", "m", "--url", l.url, "--say", "build it"], {

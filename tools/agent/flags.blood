@@ -200,7 +200,7 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.
         if name == "--advisor" { if !has && (k >= args.len() || args[k].starts_with("-")) { turned.push(Turned9 { part: "advisor", key: "enabled", json: "true", list: false }) } else { words.push(word) }; continue }
         if name == "--no-tools" { no_tools = true; continue }
         if name == "--no-ui" { env.push(("AGENT_NO_UI", "1")); continue }
-        if name == "--from-claude" || name == "--from-codex" { return Start { words: ["sessions", "import", name[7..name.len()].clone()] } }
+        if name == "--from-claude" || name == "--from-codex" || name == "--from-agy" { return Start { words: ["sessions", "import", name[7..name.len()].clone()] } }
         if name == "--no-session" { words.push("--fleeting"); continue }
         if name == "--no-bind-process-state" { continue }
         if f.value.is_empty() {

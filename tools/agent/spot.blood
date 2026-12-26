@@ -1,0 +1,158 @@
+namespace agent
+
+// omp's `omp spot` (also `spotlight`): Stencil Spotlight ranks a file's lines
+// and they are printed heat-tinted, or as JSON. A stand-in server is enough
+// for the tests; without a key the command says so and scores nothing.
+
+priv const SPOT_BYTES: u64 = 1_048_576
+
+pub struct SpotAsked {
+    path: str = "",
+    name: str = "",
+    query: str = "",
+    json: bool = false,
+    help: bool = false,
+}
+
+/// The words of `agent spot`.
+pub fn spot_asked(words: [str]) -> Option<SpotAsked> fails { Failed } {
+    if words.is_empty() || !(words[0] == "spot" || words[0] == "spotlight") { return .None }
+    let a = SpotAsked {}
+    for w in words { if w == "--help" || w == "-h" { a.help = true; return .Some(a) } }
+    let k: u64 = 1
+    while k < words.len() {
+        let w = words[k].clone()
+        k += 1
+        let cut = place(w, "=", 0) ?? w.len()
+        let flag: str = w[0..cut].clone()
+        if flag == "--json" { a.json = true; continue }
+        if flag == "--query" || flag == "--name" {
+            let value: str = if cut < w.len() { w[cut + 1..w.len()].clone() } else {
+                if k >= words.len() { fail Failed { why: "$flag takes a value" } }
+                k += 1
+                words[k - 1].clone()
+            }
+            if flag == "--query" { a.query = value } else { a.name = value }
+            continue
+        }
+        if w.starts_with("--") { fail Failed { why: "there is no flag $w of spot; it takes --query, --json and --name" } }
+        if !a.path.is_empty() { fail Failed { why: "spot takes one file, or `-` for stdin" } }
+        a.path = w
+    }
+    .Some(a)
+}
+
+priv fn spot_stdin() -> str needs { std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if std.sys.Stdio.is_tty(0) { fail Failed { why: "pass a file to score, or pipe text on stdin" } }
+    let got = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut got)? > 0 {}
+    std.text.from_utf8_lossy(got.view_of())
+}
+
+priv fn spot_read(path: str) -> (str, bool, str) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if path.is_empty() || path == "-" {
+        let text = spot_stdin()?
+        if text.is_empty() { fail Failed { why: "stdin is empty" } }
+        let cut = text.len() > SPOT_BYTES
+        return (if cut { text[0..SPOT_BYTES].clone() } else { text }, cut, "stdin")
+    }
+    let text = file_text(path) ?? fail Failed { why: "cannot read $path as text" }
+    if text.is_empty() { fail Failed { why: "$path is empty" } }
+    let cut = text.len() > SPOT_BYTES
+    (if cut { text[0..SPOT_BYTES].clone() } else { text }, cut, path.clone())
+}
+
+priv fn spot_url(set: Settings) -> str needs { std.sys.Env } {
+    let given = set.word("", "spotlight", "url", "")
+    if !given.is_empty() { return given }
+    let cloud = std.sys.Env.var("STENCIL_CLOUD_URL") ?? "https://cloud.stencil.so"
+    "${std.text.trim_matches(cloud, "/")}/v1/spotlight"
+}
+
+priv fn spot_key() -> str needs { Machine } fails { Failed } {
+    let env = std.sys.Env.var("STENCIL_API_KEY") ?? ""
+    if !env.is_empty() { return env }
+    for p in places()? {
+        if p.name != "stencil" { continue }
+        let all = try p.keys()
+        if all is .Ok(keys) && !keys.is_empty() { return keys[0].clone() }
+    }
+    ""
+}
+
+priv fn spot_items(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in std.text.lines(text) { out.push(line.clone()) }
+    if out.is_empty() { out.push("") }
+    out
+}
+
+priv fn spot_scores(reply: std.json.Value, n: u64) -> Vec<f64> fails { Failed } {
+    let raw = dig(reply, ["answers", "line", "scores"])
+    if raw.len() != n { fail Failed { why: "Spotlight scored ${raw.len()} of $n lines" } }
+    let out: Vec<f64> = []
+    for i in 0..n {
+        let v = raw.at_view(i) ?? fail Failed { why: "Spotlight scored ${raw.len()} of $n lines" }
+        let s = v.as_f64() ?? 0.0
+        out.push(if s < 0.0 { 0.0 } else if s > 1.0 { 1.0 } else { s })
+    }
+    out
+}
+
+priv fn spot_heat(scores: [f64]) -> str {
+    let out: str = ""
+    for s in scores {
+        let d = (s * 9.0 + 0.5).to_u64()
+        out.push(if d > 9 { "9" } else { "$d" })
+    }
+    out
+}
+
+priv fn spot_digit(score: f64) -> str {
+    let d = (score * 9.0 + 0.5).to_u64()
+    "${if d > 9 { 9 } else { d }}"
+}
+
+/// `agent spot`.
+pub fn spot_run(a: SpotAsked) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if a.help {
+        std.sys.Stdio.write_out("agent spot [FILE|-] [--query GOAL] [--json] [--name NAME]\nRanks a file's lines with Stencil Spotlight. `-` or no file reads stdin.\n")?
+        return 0
+    }
+    let root = std.sys.Fs.resolve(".")?
+    let set = settings(root, "")?
+    if set.yes("models", "offline") || set.yes("models", "noSpotlight") { fail Failed { why: "Spotlight calls are disabled by settings (models.noSpotlight / models.offline)" } }
+    let (text, cut, label0) = spot_read(a.path)?
+    let label = if a.name.is_empty() { label0.clone() } else { a.name.clone() }
+    let lines = spot_items(text)
+    let key = spot_key()?
+    if key.is_empty() { fail Failed { why: "no `stencil` key here: `agent key add stencil`, or STENCIL_API_KEY" } }
+    let url = spot_url(set)
+    if !on_this_mac(url) && !url.starts_with("https://") { fail Failed { why: "$url is not https, so a key would travel in the open" } }
+    let query = std.text.trim(a.query)
+    let probe = if query.is_empty() { "How important is this line to understanding the file?" } else { "How relevant is this line to: $query" }
+    let items: Vec<str> = [std.json.encode(x) for x in lines]
+    let state = if query.is_empty() { "{}" } else { "{\"task\":${std.json.encode(query)},\"intent\":${std.json.encode(query)}}" }
+    let model = set.word("", "spotlight", "model", "stencil/spotlight")
+    let thinking = set.word("", "spotlight", "thinking", "low")
+    let body = "{\"model\":${std.json.encode(model)},\"state\":$state,\"source\":${std.json.encode("read $label")},\"items\":[${std.text.join(items, ",")}],\"questions\":{\"line\":{\"probe\":${std.json.encode(probe)}}},\"thinking\":${std.json.encode(thinking)}}"
+    let began = std.sys.Clock.wall().ns
+    let reply = far_json(url, "POST", body, head("Authorization", "Bearer $key")?, 120)?
+    let ms = (std.sys.Clock.wall().ns - began) / 1_000_000
+    let scores = spot_scores(reply, lines.len())?
+    let tokens = dig(reply, ["usage", "input_tokens"]).as_u64() ?? 0
+    if a.json {
+        let scored: Vec<str> = ["$s" for s in scores]
+        std.sys.Stdio.write_out("{\n  \"path\": ${std.json.encode(if a.path.is_empty() { "-" } else { a.path.clone() })},\n  \"name\": ${std.json.encode(label)},\n  \"model\": ${std.json.encode(model)},\n  \"thinking\": ${std.json.encode(thinking)},\n  \"lines\": ${lines.len()},\n  \"totalLines\": ${lines.len()},\n  \"truncated\": $cut,\n  \"scores\": [${std.text.join(scored, ", ")}],\n  \"heat\": ${std.json.encode(spot_heat(scores))},\n  \"usage\": {\"calls\": 1, \"ms\": $ms, \"inputTokens\": $tokens, \"costUsd\": 0}\n}\n")?
+        return 0
+    }
+    if cut { std.sys.Stdio.eprintln("note: scored only the first 1 MiB of $label") }
+    std.sys.Stdio.eprintln("spot $label · ${lines.len()} lines · $model/$thinking · 1 request · ${ms} ms · $tokens tokens")
+    let wide = "${lines.len()}".len()
+    for i in 0..lines.len() {
+        let n = "${i + 1}"
+        let pad = if n.len() < wide { std.text.repeat(" ", wide - n.len()) } else { "" }
+        std.sys.Stdio.write_out("$pad$n ${spot_digit(scores[i])} │ ${lines[i]}\n")?
+    }
+    0
+}

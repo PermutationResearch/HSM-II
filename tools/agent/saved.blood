@@ -157,7 +157,7 @@ pub fn sessions(what: str, name: str, words: [str], days: u64, yes: bool, me: st
         },
         "clean" => clean(days, yes)?,
         "import" => {
-            let p = match name { "claude" => from_claude(more)?, "codex" => from_codex(more)?, _ => fail Failed { why: "it is `sessions import claude|codex [ID or FILE]`" } }
+            let p = match name { "claude" => from_claude(more)?, "codex" => from_codex(more)?, "agy" => from_agy(more)?, _ => fail Failed { why: "it is `sessions import claude|codex|agy [ID or FILE]`" } }
             // Where to go on, if another folder than the one it was in.
             if words.len() > 1 { p.chat.root = std.sys.Fs.resolve(words[1])? }
             say_where(put_down(p)?, me)?
