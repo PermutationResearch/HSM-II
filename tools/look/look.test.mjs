@@ -622,6 +622,37 @@ test("takes back a commit, a deleted branch and a stash, and undoes each", () =>
   w.type("q");
 });
 
+test("jumps among a commit's files and returns from its file picker", () => {
+  const dir = repo("review-commit");
+  writeFileSync(path.join(dir, "a.txt"), "first change\n");
+  writeFileSync(path.join(dir, "two words.txt"), "second change\n");
+  git(dir, "add", "a.txt", "two words.txt");
+  git(dir, "commit", "-qm", "Change both");
+  const w = open("review-commit", "changes", dir);
+  w.see("Nothing has changed");
+  w.type("l");
+  w.see("Change both");
+  w.press("enter");
+  w.see("V files");
+  w.type("V");
+  w.see("Files in review · 2");
+  w.see("two words.txt");
+  w.press("down", "enter");
+  w.see("+second change");
+  assert.doesNotMatch(w.screen(), /\+first change/);
+  w.type("]");
+  w.see("File 1 of 2 · a.txt");
+  w.see("+first change");
+  w.type("[");
+  w.see("File 2 of 2 · two words.txt");
+  w.type("V");
+  w.see("Files in review");
+  w.press("left");
+  w.see("+second change");
+  assert.doesNotMatch(w.screen(), /\+first change/);
+  w.type("q");
+});
+
 test("reviews what a branch has, and remembers the files that were read", () => {
   const dir = repo("review");
   const first = git(dir, "branch", "--show-current").trim();
@@ -643,7 +674,14 @@ test("reviews what a branch has, and remembers the files that were read", () => 
   w.see("✓ M  a.txt");
   w.press("up", "enter");
   w.see("+reviewed");
-  w.press("left");
+  w.type("]");
+  w.see("File 2 of 2");
+  w.see("+new");
+  w.type("[");
+  w.see("File 1 of 2");
+  w.see("+reviewed");
+  w.type("V");
+  w.see("✓ M  a.txt");
   // A file that has changed since is to be read again.
   writeFileSync(path.join(dir, "a.txt"), "again\n");
   w.press("left");
@@ -935,7 +973,7 @@ test("reviews a pull request's diff and sends several comments together", () => 
     gh: `case "$1 $2" in
 "pr list") echo '[{"number":7,"title":"Add pears","state":"OPEN"}]' ;;
 "pr view") echo "body" ;;
-"pr diff") printf 'diff --git a/x b/x\\n@@ -1 +1,2 @@\\n+pear\\n+plum\\n' ;;
+"pr diff") printf 'diff --git a/x b/x\\n@@ -1 +1,2 @@\\n+pear\\n+plum\\ndiff --git a/y b/y\\n@@ -0,0 +1 @@\\n+orange\\n' ;;
 esac`,
     bterm: `printf '%s' "$3" > "${handed}"`,
   });
@@ -953,6 +991,13 @@ esac`,
   w.see("body");
   w.type("d");
   w.see("+plum");
+  w.type("V");
+  w.see("Files in review · 2");
+  w.press("down", "enter");
+  w.see("+orange");
+  assert.doesNotMatch(w.screen(), /\+plum/);
+  w.type("[");
+  w.see("File 1 of 2 · x");
   w.type("/+pear");
   w.press("enter");
   w.type("C");

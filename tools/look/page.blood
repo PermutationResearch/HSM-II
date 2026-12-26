@@ -15,7 +15,7 @@ pub enum Place {
     At { path: str, line: u64 },
     /// Files whose names, or lines that, fit what was asked.
     Names(str), Matches(str),
-    Review(str), Range { base: str, path: str },
+    ReviewFiles, ReviewJump(u64), Review(str), Range { base: str, path: str },
     /// The lists of GitHub and one thing of them.
     Hub(str), Item { kind: str, id: str },
     /// What can be done with one of them, and one such thing.
@@ -253,12 +253,14 @@ priv fn help(p: Page) -> str {
         .Branches => "↩ switch   a new branch   v review against   d delete   ← back   q quit",
         .Folder(_) => "↩ open   ← up   z expand/collapse   Z fold all   P pin   e edit   N folder   r rename   o sort   t only   f by name   F search   g changes",
         .File(_) if !p.text => "space mark   a to agent   ← back",
-        .File(_) | .Diff { .. } | .Range { .. } => "↑↓ scroll   space mark lines   a to agent   e edit   L line ends   E UTF-8   ← back",
+        .ReviewFiles => "↩ jump to file   / find   ← back",
+        .Range { .. } | .PrDiff(_) => "V files   [ previous   ] next   C comment   ← back",
+        .File(_) | .Diff { .. } => "↑↓ scroll   space mark lines   a to agent   e edit   L line ends   E UTF-8   ← back",
         .Matches(_) if p.search != .Done => "Searching…   ↩ show   ← cancel",
         .Matches(_) => "↩ show   R replace in these files   ← back   q quit",
         .Review(_) => "↩ show   v mark as read   ← back   q quit",
         .Log => "↩ show   z take the last commit back   ← back   q quit",
-        .Commit(_) => "a ask the agent to explain   ← back   q quit",
+        .Commit(_) => "V files   [ previous   ] next   C comment   a explain   ← back",
         .Hub(kind) if !kind.is_empty() => "↩ show   ← back   q quit",
         .Item { kind, .. } => if kind == "pr" { "m actions   c comment   d diff   ← back" } else if kind == "issue" { "m actions   c comment   ← back" } else { "m actions   r run again   ← back" },
         .Actions { .. } => "↩ do it   ← back   q quit",

@@ -256,7 +256,7 @@ pub fn picked_lines(s: State) -> (u64, u64, str) {
     for i in 0..s.pages[last].rows.len() { if s.pages[last].rows[i].marked { picked.push(i) } }
     if picked.is_empty() { picked.push(s.pages[last].at) }
     let numbers: Vec<u64> = []
-    if s.pages[last].place is .Diff { .. } || s.pages[last].place is .Range { .. } || s.pages[last].place is .PrDiff(_) {
+    if s.pages[last].place is .Diff { .. } || s.pages[last].place is .Range { .. } || s.pages[last].place is .PrDiff(_) || s.pages[last].place is .Commit(_) {
         let text = ""
         for r in s.pages[last].rows { text.push("${r.text}\n") }
         numbers = new_lines(text)

@@ -69,7 +69,8 @@ priv fn extra(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, c: str) ->
         "L" if (place is .File(_) || place is .Folder(_)) && !target(s).is_empty() => converted(mut s, here, target(s), false),
         "E" if (place is .File(_) || place is .Folder(_)) && !target(s).is_empty() => converted(mut s, here, target(s), true),
         // The first mark turns the lines of a file into ones that are chosen.
-        " " if place is .File(_) || place is .Range { .. } || place is .PrDiff(_) => {
+        "V" | "[" | "]" if place is .Commit(_) || place is .PrDiff(_) || place is .Range { .. } => browse_review(mut s, here, c),
+        " " if place is .File(_) || place is .Range { .. } || place is .PrDiff(_) || place is .Commit(_) => {
             if text { s.pages[last].text = false; s.pages[last].at = s.pages[last].top } else {
                 let at = s.pages[last].at
                 if at < s.pages[last].rows.len() { s.pages[last].rows[at].marked = !s.pages[last].rows[at].marked }

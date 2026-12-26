@@ -66,6 +66,12 @@ branches, `d` deletes one and `v` reviews what HEAD has against it: `v` there
 marks a file read until it changes. With `LOOK_AUTO_FETCH=SECONDS` it fetches
 and moves the default branch up where that loses nothing.
 
+While reading a commit, pull request diff or branch comparison, press `V`
+for the changed files. Enter jumps to the chosen file. Use `[` and `]` to
+move between files without returning to the list. For commits and pull
+requests the picker jumps within the open diff, keeping your marked lines
+and review comments.
+
 A file of JSON lines (`.jsonl`) lists its records; Enter shows one and `:`
 filters them: words found in a key or a value, `.level=error` or
 `.status="404"` for one field, or `jq:` and a query (a query that starts with

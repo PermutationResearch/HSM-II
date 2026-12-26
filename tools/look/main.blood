@@ -120,7 +120,7 @@ priv fn built(place: Place, here: Here) -> Page needs { Disk } fails { Failed } 
         },
         .Assistant => Page { place: .Assistant, title: "Assistant: scheduled tasks and memory", rows: assistant_rows() },
         .Plan(_) | .Fact { .. } => fail Failed { why: "r, p and x act on it" },
-        .Nowhere => fail Failed { why: "nothing to open there" },
+        .Nowhere | .ReviewFiles | .ReviewJump(_) => fail Failed { why: "nothing to open there" },
     }
 }
 
@@ -141,6 +141,11 @@ priv fn base_name(full: str) -> str {
 
 priv fn go(mut s: State, place: Place, here: Here) needs { Disk } {
     if place is .Nowhere { return }
+    if place is .ReviewJump(row) {
+        let _ = try s.pages.pop()
+        jump_in_review(mut s, row)
+        return
+    }
     let got = try page_of(place, here)
     match got { .Ok(p) => { s.pages.push(p.clone()); s.move_by(0) }, .Err(e) => s.said = e.why.clone() }
 }
