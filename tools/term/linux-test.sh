@@ -10,7 +10,7 @@ export HSM_TERM_WORK=${HSM_TERM_WORK:-$HOME/tw}
 # The terminal starts commands through zsh, as on a Mac.
 # `look` reads databases and records with these, as a Mac has them already.
 missing=()
-for p in patch zsh fish tmux sqlite3 jq perl pdftoppm:poppler-utils ffmpeg yacc:bison /usr/sbin/sshd:openssh-server zbarimg:zbar-tools; do
+for p in patch zsh fish tmux sqlite3 jq perl lsof pdftoppm:poppler-utils ffmpeg yacc:bison /usr/sbin/sshd:openssh-server zbarimg:zbar-tools; do
   command -v "${p%:*}" >/dev/null || missing+=("${p#*:}")
 done
 if (( ${#missing[@]} )); then

@@ -86,6 +86,14 @@ for file in "$@"; do
   esac
 done
 echo '--- server log'; tail -20 /tmp/serve.log
-sudo pkill -9 -x microvm || true
-sudo pkill -9 -f standin/guest || true
+# An E2B launcher may have the guest's path in its shell command. Match
+# executable files only, including guests left behind when the server died.
+sudo bash -c '
+  for exe in /proc/[0-9]*/exe; do
+    if [[ $exe -ef $1 || $exe -ef $2 ]]; then
+      pid=${exe#/proc/}
+      kill -KILL "${pid%/exe}" 2>/dev/null || true
+    fi
+  done
+' _ "$top/microvm" "$MV_GUEST"
 exit "$failed"
