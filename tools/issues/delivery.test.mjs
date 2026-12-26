@@ -4,6 +4,20 @@ import { join } from "node:path";
 import test from "node:test";
 import { lab, opened, serve } from "./lab.mjs";
 
+test("setup recognizes both GitHub delivery routes and rejects unrelated hooks", (t) => {
+  const l = lab(t);
+  for (const path of ["/webhook", "/webhook/github", "/webhook/other"]) {
+    l.world({ api: { "repos/o/r/hooks": [{ config: { url: `https://me.example${path}` } }] } });
+    const { stdout } = l.run("setup");
+    assert.match(
+      stdout,
+      path === "/webhook/other" ? /^wrong +o\/r: news:/m : /^ok +o\/r: news$/m,
+      path,
+    );
+  }
+  assert.deepEqual(l.sent(), []);
+});
+
 test("readiness checks current settings while liveness stays available", async (t) => {
   const l = lab(t);
   const s = await serve(t, l);

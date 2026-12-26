@@ -90,6 +90,30 @@ test("idle checkpoint preserves globals, closures and completed microtasks", (t)
   assert.equal(ok("run", "second.ts", "--from", "heap").stdout, "3\n");
 });
 
+test("independent deltas resume against the original base across processes", (t) => {
+  const { put, read, mode, ok, run } = workspace(t);
+  put("base.ts", "let n: number = 40; const next = () => ++n");
+  put("work.js", "print(next(), pause());");
+  put("check.js", "print(next())");
+  ok("run", "base.ts", "--make-base", "--save", "base");
+  const original = read("base");
+  ok("run", "work.js", "--base", "base", "--save", "waiting");
+  assert.equal(mode("waiting"), 0o600);
+  assert.ok(read("waiting").length < original.length);
+  assert.equal(
+    ok("resume", "waiting", "--base", "base", "--value", "ok", "--save", "done").stdout,
+    "41 ok\n",
+  );
+  assert.equal(ok("run", "check.js", "--base", "base", "--from", "done").stdout, "42\n");
+  assert.equal(ok("run", "check.js", "--base", "base").stdout, "41\n");
+  ok("run", "check.js", "--from", "base", "--make-base", "--save", "other");
+  assert.equal(run("resume", "waiting", "--base", "other").status, 1);
+  assert.equal(run("resume", "waiting").status, 1);
+  assert.equal(run("resume", "waiting", "--base", "base", "--save", "./base").status, 1);
+  assert.equal(run("run", "base.ts", "--make-base", "--save", "base").status, 1);
+  assert.deepEqual(read("base"), original);
+});
+
 test("errors leave the previous checkpoint intact and report invalid state", (t) => {
   const { put, ok, run, read } = workspace(t);
   put("bad.js", "pause(); throw new Error('kept original')");
@@ -102,6 +126,7 @@ test("errors leave the previous checkpoint intact and report invalid state", (t)
   assert.match(run("run", "bad.js", "--from", "heap").stderr, /suspended/);
   assert.match(run("run", "bad.js").stderr, /without --save/);
   assert.match(run("run", "bad.js", "--save", "bad.js").stderr, /different/);
+  assert.match(run("run", "bad.js", "--save", "./bad.js").stderr, /different/);
   put("broken", "");
   assert.match(run("resume", "broken").stderr, /empty checkpoint/);
   put("broken", "broken snapshot");

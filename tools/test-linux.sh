@@ -79,7 +79,23 @@ suite() {
         { echo "checkout needs Git 2.50+" >&2; return 1; }
       build checkout || return 1
       if [[ $part == checkout || $part == core ]]; then
-        (cd checkout && run checkout node --test --test-concurrency=1 ./*.test.mjs) || failed=1
+        if [[ ${BLOOD_TEST_NFS_ROOT:-0} == 1 ]]; then
+          # Only this suite needs mount(8) as root. The remaining files
+          # exercise user permissions and must run as the normal guest user.
+          local files=()
+          for file in checkout/*.test.mjs; do
+            [[ $file == checkout/options.test.mjs ]] || files+=("./${file#checkout/}")
+          done
+          (cd checkout && run checkout node --test --test-concurrency=1 "${files[@]}") || failed=1
+          (cd checkout && run checkout-options sudo -n env PATH="$PATH" USER=root \
+            "$(command -v node)" --test --test-reporter=tap ./options.test.mjs) || failed=1
+          if ! grep -Eq '^ok [0-9]+ - with --fsync, a sync through nfs reaches the disk$' "$logs/checkout-options.log"; then
+            echo "No passing NFS fsync test in checkout-options.log. Check strace and NFS support." >&2
+            failed=1
+          fi
+        else
+          (cd checkout && run checkout node --test --test-concurrency=1 ./*.test.mjs) || failed=1
+        fi
         [[ $part == checkout ]] && return 0
       fi
       # A container can have Bubblewrap installed but disallow namespace creation.

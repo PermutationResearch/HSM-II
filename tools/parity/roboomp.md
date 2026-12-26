@@ -4,6 +4,8 @@ Compared with [RoboOMP at 6f579893](https://github.com/stencil-hq/roboomp/tree/6
 I refers to `tools/issues`, A to `tools/agent` and C to `tools/checkout`.
 The comparison covers behavior. Blood uses its own files and CLI. Tests use local stand-ins for GitHub and the model. Publishing requires human confirmation.
 
+Forgejo support still requires binding repositories, queued work and drafts to a forge and host. Both Issues and Code Agent need Forgejo API and permission checks, including numeric label IDs and review line mapping. Verify those operations and the publishing confirmation against an isolated Forgejo instance before claiming support.
+
 | feature                                      | what it does (source)                                                                                              | in Blood | evidence                                                                                                                                 | size | depends on                            |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | -------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ---- | ------------------------------------- |
 | **Intake**                                   |                                                                                                                    |          |                                                                                                                                          |      |                                       |

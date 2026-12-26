@@ -60,10 +60,31 @@ suspension after a branch budget. The engine polls at safe points, so this
 is approximate. A budget is neither a timeout nor a sandbox. Only synchronous
 stacks supported by dquickts can suspend.
 
+## Incremental checkpoints
+
+Use a fresh base file for the common initialization. Each delta contains the
+changes since that base. To restore a delta, provide the original base and
+the single delta you need.
+
+```sh
+echo 'let n: number = 40' > init.ts
+echo 'print(++n, pause())' > work.js
+echo 'print(++n)' > check.js
+./durable-js run init.ts --make-base --save base.snap
+./durable-js run work.js --base base.snap --save waiting.delta
+./durable-js resume waiting.delta --base base.snap --value done --save done.delta
+./durable-js run check.js --base base.snap --from done.delta
+```
+
+The final commands print `41 done` and `42`. Keep the base unchanged.
+Creating a base resets the random seed and clock origin on restore. The
+runtime retains base objects while attached, including weakly held objects.
+Use ordinary full checkpoints when these differences matter.
+
 ## Boundaries
 
 Use only trusted scripts and checkpoints created with the same build and
 architecture. A snapshot contains program data and executable state. Keep
 it private. The host exposes `print` and `pause`, drains pending JS jobs
 and evaluates a single global script. It does not provide Node or Bun APIs,
-module resolution, an interactive editor, snapshot deltas or Rust bindings.
+module resolution, an interactive editor or Rust bindings.

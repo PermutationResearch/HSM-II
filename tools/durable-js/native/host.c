@@ -58,7 +58,7 @@ static int report(JSContext *ctx) {
     return -1;
 }
 
-Machine *dq_open(const uint8_t *data, size_t len) {
+Machine *dq_open(const uint8_t *data, size_t len, const uint8_t *delta, size_t delta_len) {
     Machine *m = calloc(1, sizeof(*m));
     if (!m) return NULL;
     m->rt = JS_NewRuntime();
@@ -66,7 +66,8 @@ Machine *dq_open(const uint8_t *data, size_t len) {
     if (len) {
         JSSnapshotResult result;
         char err[256] = {0};
-        if (JS_ReadSnapshot(m->rt, data, len, NULL, 0, &host, &result, err, sizeof(err))) {
+        if (JS_ReadSnapshot(m->rt, data, len, delta_len ? delta : NULL, delta_len,
+                            &host, &result, err, sizeof(err))) {
             fprintf(stderr, "durable-js: restore failed: %s\n", err);
             goto fail;
         }
@@ -152,8 +153,9 @@ int dq_resume(Machine *m, const char *value, size_t len, int supplied) {
     return finish(m, JS_ResumeWith(m->ctx, arg, 0));
 }
 
-size_t dq_snapshot(Machine *m) {
-    m->bytes = JS_WriteSnapshot(m->ctx, &m->len, &host, NULL, 0, 0);
+size_t dq_snapshot(Machine *m, int make_base, int delta) {
+    int flags = make_base ? JS_SNAPSHOT_BASE : delta ? JS_SNAPSHOT_DELTA : 0;
+    m->bytes = JS_WriteSnapshot(m->ctx, &m->len, &host, NULL, 0, flags);
     if (!m->bytes) {
         report(m->ctx);
         return 0;

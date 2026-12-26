@@ -42,7 +42,12 @@ pub fn checks(s: Settings, ask: bool) -> Vec<Check> needs { Own } fails { Refuse
         if s.look_minutes > 0 { continue }
         let hooks = try gh(["api", "repos/${r.name}/hooks?per_page=100"])
         let there = false
-        if hooks is .Ok(v) { for h in parts_of(v) { if text_at(h, ["config", "url"]).ends_with("/webhook") { there = true } } }
+        if hooks is .Ok(v) {
+            for h in parts_of(v) {
+                let url = text_at(h, ["config", "url"])
+                if url.ends_with("/webhook") || url.ends_with("/webhook/github") { there = true; break }
+            }
+        }
         out.push(Check.of("${r.name}: news", if there { "" } else { "GitHub does not tell us, and we do not ask" }, "issues hook ${r.name} https://YOUR-NAME/webhook, or set `look_minutes`"))
     }
     if s.repos.is_empty() { out.push(Check.of("a repository", "none is watched", "issues watch owner/name --dir CLONE --profile npm")) }

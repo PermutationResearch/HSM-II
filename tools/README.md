@@ -49,6 +49,14 @@ Agent and issues need `/usr/bin/bwrap` with working user namespaces. The
 runner checks this with a read-only sandbox before compiling the agent and
 saves any failure in `agent-sandbox.log`.
 
+On disposable Linux guests such as E2B with `strace` installed, the NFS
+durability test also needs permission to mount. Use the following command
+only in a throwaway VM with trusted sources. It runs the Checkout options
+file through passwordless sudo, checks that the traced NFS test ran and
+passed, and runs every other Checkout file as the guest user.
+
+    BLOOD_TEST_NFS_ROOT=1 bash tools/test-linux.sh checkout
+
 `browser`, `desktop` and `extended` run the
 remaining agent files individually. See [agent prerequisites](agent/README.md#tests).
 For browser tests install Chromium, Xvfb and tmux. To test only the headless

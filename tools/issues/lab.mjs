@@ -50,7 +50,8 @@ else if (a[0] === "api") {
   if (Array.isArray(all)) {
     if (p.get("since")) all = all.filter((x) => x.updated_at >= p.get("since"));
     if (p.get("state") === "open") all = all.filter((x) => x.state === "open");
-    all = all.slice((p.get("page") - 1) * 100, p.get("page") * 100);
+    const page = Number(p.get("page") ?? 1);
+    all = all.slice((page - 1) * 100, page * 100);
   }
   say(all);
 } else say("");
