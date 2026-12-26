@@ -54,7 +54,27 @@ const rootDefault = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const jsTest = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 const pythonTest = /(?:^|\/)test_[^/]+\.py$/;
 const unittestRunner = `import sys, unittest
+shard = sys.argv[2] if sys.argv[1:2] == ["--shard"] else None
+if shard is not None:
+    del sys.argv[1:3]
 suite = unittest.defaultTestLoader.loadTestsFromNames(sys.argv[1:])
+if shard is not None:
+    if unittest.defaultTestLoader.errors:
+        sys.exit("\\n".join(unittest.defaultTestLoader.errors))
+    def cases(group):
+        for item in group:
+            if isinstance(item, unittest.TestSuite):
+                yield from cases(item)
+            else:
+                yield item
+    tests = sorted(cases(suite), key=lambda case: case.id())
+    ids = {case.id() for case in tests}
+    if None in ids or "" in ids or len(ids) != len(tests):
+        sys.exit("ci-suite-inventory: missing or duplicate Python test ID")
+    index, count = map(int, shard.split("/"))
+    if not 1 <= index <= count <= len(tests):
+        sys.exit("ci-suite-inventory: invalid or empty Python shard: " + shard)
+    suite = unittest.TestSuite(tests[index-1::count])
 if suite.countTestCases() == 0:
     print("ci-suite-inventory: Python suite selected zero tests", file=sys.stderr)
     sys.exit(66)
@@ -614,6 +634,13 @@ function main(argv) {
         }
       } else if (suite.id === "node:skills/anatomy/scripts") {
         args.splice(args.indexOf("--test") + 1, 0, "--test-shard=" + process.env.CI_SCRIPT_SHARD);
+      } else if (suite.id === "python:integrations/tern-spotifast:unittest") {
+        // Most cases share one module. Partition by case, keeping the class
+        // fixture (its own renderer and socket) local to each worker.
+        const shard = process.env.CI_SCRIPT_SHARD;
+        if (!/^[1-9]\d*\/[1-9]\d*$/.test(shard)) throw new Error(`invalid Python shard: ${shard}`);
+        args.splice(2, 0, "--shard", shard);
+        args.unshift("-B");
       } else throw new Error("unexpected scripts shard");
     }
     if (

@@ -121,18 +121,27 @@ test("console artifact packaging and verification consume the same production bu
     (step) => step.run === "node scripts/package-oss-surface.mjs package",
   );
   const verifyIndex = commands.findIndex((step) => step.run === "bun run verify:oss");
+  const archiveIndex = commands.findIndex(
+    (step) =>
+      step.run ===
+      'tar -cf - -C web/company-console/dist company-os-console-oss | zstd -T0 -1 -o "$RUNNER_TEMP/company-os-console-oss.tar.zst"',
+  );
   const uploadIndex = commands.findIndex((step) => /name: company-os-console-oss/.test(step.body));
   assert.ok(
     buildIndex >= 0 &&
       buildIndex < packageIndex &&
       packageIndex < verifyIndex &&
-      verifyIndex < uploadIndex,
-    "artifact must be packaged and verified after this job's build, then uploaded",
+      verifyIndex < archiveIndex &&
+      archiveIndex < uploadIndex,
+    "artifact must be packaged and verified after this job's build, then archived and uploaded",
   );
+  assert.match(commands[archiveIndex].body, /shell: bash/);
+  assert.match(commands[uploadIndex].body, /compression-level: 0/);
   assert.match(commands[uploadIndex].body, /name: company-os-console-oss/);
-  assert.match(
-    commands[uploadIndex].body,
-    /path: web\/company-console\/dist\/company-os-console-oss\//,
+  assert.ok(
+    commands[uploadIndex].body.includes(
+      "path: ${{ runner.temp }}/company-os-console-oss.tar.zst\n",
+    ),
   );
   assert.match(commands[uploadIndex].body, /if-no-files-found: error/);
   const testsIndex = commands.findIndex((step) =>
@@ -142,7 +151,7 @@ test("console artifact packaging and verification consume the same production bu
     buildIndex < testsIndex,
     "the orphan tests must consume this same real production build",
   );
-  for (const index of [buildIndex, packageIndex, verifyIndex, uploadIndex]) {
+  for (const index of [buildIndex, packageIndex, verifyIndex, archiveIndex, uploadIndex]) {
     const condition = commands[index].condition;
     assert.ok(condition, "Console artifacts must be restricted to the orphan matrix entry");
     const expression = condition.replace(/^\$\{\{\s*|\s*\}\}$/g, "");

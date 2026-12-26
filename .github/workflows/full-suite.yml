@@ -39,15 +39,18 @@ jobs:
           const inventory = JSON.parse(readFileSync('inventory.json', 'utf8'));
           if (inventory.unassignedJavaScriptTests.length) throw new Error('Unassigned authored tests: ' + inventory.unassignedJavaScriptTests.join(', '));
           // Preserve the original suite ID for dependencies and preparation.
-          // Give each scripts runner a distinct job clock and a disjoint file set.
+          // Each shard runs a disjoint set of files or named test cases.
           const suites = inventory.suites.filter(s => s.profile === 'full').flatMap(suite => {
             const anatomy = suite.id === 'node:skills/anatomy/scripts';
             const recovery = /^node:tasks\/session-integration-recovery-01a134ae\/human-inventory\/(fixture|recognition-red)\/scripts$/.test(suite.id);
-            if (!anatomy && !recovery && suite.id !== 'node:scripts') return [suite];
+            const tern = suite.id === 'python:integrations/tern-spotifast:unittest';
+            if (!anatomy && !recovery && !tern && suite.id !== 'node:scripts') return [suite];
             // Six shards keep each runner inside the 60 s PR running budget
             // (four took ~66 s each on 2026-12-21).
             // Each historical snapshot has one file with 87 named mutation cases.
-            const count = recovery ? 16 : Math.min(anatomy ? 3 : 6, suite.inputs.length);
+            // Tern concentrates the native browser cases in one unittest file.
+            const caseShards = recovery ? 16 : (tern ? 3 : 0);
+            const count = caseShards || Math.min(anatomy ? 3 : 6, suite.inputs.length);
             if (!count) throw new Error('Scripts suite selected zero files');
             return Array.from({ length: count }, (_, i) => ({
               ...suite, shard: `${i + 1}/${count}`, suffix: ` [${i + 1}/${count}]`,
@@ -474,12 +477,18 @@ jobs:
         if: matrix.suite.id == 'node:console-orphans'
         working-directory: web/company-console
         run: bun run verify:oss
+      # A single archive keeps .next assets, executable bits and symlinks
+      # intact without uploading thousands of tiny files individually.
+      - name: Archive the verified Console OSS package
+        if: matrix.suite.id == 'node:console-orphans'
+        shell: bash
+        run: tar -cf - -C web/company-console/dist company-os-console-oss | zstd -T0 -1 -o "$RUNNER_TEMP/company-os-console-oss.tar.zst"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: matrix.suite.id == 'node:console-orphans'
         with:
           name: company-os-console-oss
-          compression-level: 1
-          path: web/company-console/dist/company-os-console-oss/
+          compression-level: 0
+          path: ${{ runner.temp }}/company-os-console-oss.tar.zst
           if-no-files-found: error
       - name: Run every test in this suite exactly once
         env:

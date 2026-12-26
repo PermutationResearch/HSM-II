@@ -1361,3 +1361,20 @@ test("both historical validators have distinct clocks for every named-case parti
     assert.equal(new Set(selected.map(({ suffix }) => suffix)).size, 16);
   }
 });
+
+test("Tern distributes its native unittest cases over three macOS jobs", (t) => {
+  const id = "python:integrations/tern-spotifast:unittest";
+  const result = discover(t, payload([{ id, profile: "full", inputs: ["test_player.py"] }]));
+  assert.equal(result.status, 0, result.stderr);
+  const jobs = JSON.parse(result.output.match(/^suites=(.+)$/m)[1]);
+  assert.deepEqual(
+    jobs.map((job) => job.shard),
+    ["1/3", "2/3", "3/3"],
+  );
+  for (const suite of jobs) {
+    const matrix = { suite };
+    assert.equal(suite.id, id);
+    assert.equal(template(suiteSteps[runIndex].env.CI_SCRIPT_SHARD, { matrix }), suite.shard);
+    assert.equal(evaluate(suites["runs-on"], { matrix, vars: {} }), "macos-15");
+  }
+});
