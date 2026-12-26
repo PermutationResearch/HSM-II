@@ -432,6 +432,9 @@ test("--from-claude imports, --no-pty starts commands without a terminal", async
   const r = await l.run(["chat", "--from-claude"], { HOME: l.root });
   assert.equal(r.code, 2);
   assert.match(r.err, /claude/i);
+  const agy = await l.run(["chat", "--from-agy"], { HOME: l.root, ANTIGRAVITY_GEMINI_DIR: join(l.root, "none") });
+  assert.equal(agy.code, 2);
+  assert.match(agy.err, /Antigravity|agy/i);
   const call = {
     tool_calls: [
       {

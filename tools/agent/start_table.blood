@@ -11,7 +11,7 @@ namespace agent
 /// `list:PART.KEY`, `env:NAME` (kept in that variable for the command), or `drop`.
 pub struct StartFlag { pub on: str, pub flag: str, pub short: str = "", pub value: str = "", pub help: str, pub act: str = "" }
 
-const START_FLAGS: [StartFlag; 130] = [
+const START_FLAGS: [StartFlag; 131] = [
     StartFlag { on: "chat ask run render-system", flag: "--print", short: "-p", value: "", help: "Ask the last word, print the answer and leave", act: "" },
     StartFlag { on: "chat ask run render-system", flag: "--continue", short: "-c", value: "", help: "Go on with the latest chat", act: "as:--resume=last" },
     StartFlag { on: "chat ask run render-system", flag: "--resume", short: "-r", value: "[ID]", help: "Go on with a chat; with none named, ask which", act: "as:--resume" },
@@ -77,6 +77,7 @@ const START_FLAGS: [StartFlag; 130] = [
     StartFlag { on: "chat ask run render-system", flag: "--no-ui", short: "", value: "", help: "Ask nothing of a screen or a host", act: "" },
     StartFlag { on: "chat ask run render-system", flag: "--from-claude", short: "", value: "", help: "Import a chat of Claude Code", act: "" },
     StartFlag { on: "chat ask run render-system", flag: "--from-codex", short: "", value: "", help: "Import a chat of Codex", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--from-agy", short: "", value: "", help: "Import a chat of Antigravity", act: "" },
     StartFlag { on: "chat ask run render-system", flag: "--no-session", short: "", value: "", help: "Keep nothing of this chat", act: "" },
     StartFlag { on: "chat ask run render-system", flag: "--auto-approve", short: "", value: "", help: "Approve everything", act: "as:--approve=never" },
     StartFlag { on: "chat ask run render-system", flag: "--yolo", short: "", value: "", help: "Approve everything", act: "as:--approve=never" },
@@ -217,6 +218,7 @@ priv fn start_about(command: str) -> str {
         "git" => "Look at a repository's changes and commit them: git [REVISION]",
         "toks" => "Count the tokens of a file or a text: toks INPUT",
         "gallery" => "Show how tool calls are drawn",
+        "spot" => "Rank a file's lines with Stencil Spotlight",
         _ => "",
     }
 }

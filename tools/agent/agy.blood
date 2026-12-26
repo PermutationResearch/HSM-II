@@ -1,0 +1,153 @@
+namespace agent
+
+// Antigravity CLI (`agy`) conversations, imported as omp's `--from-agy` does.
+// The list is `conversation_summaries.db`; the talk is
+// `brain/ID/.system_generated/logs/transcript_full.jsonl`. Subagent rows and
+// conversations without a transcript are left out. Pictures stay in agy's
+// own media folder and are named, not copied.
+
+priv fn agy_root() -> str needs { std.sys.Env } {
+    let gemini = std.sys.Env.var("ANTIGRAVITY_GEMINI_DIR") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".gemini")
+    std.path.join(gemini, "antigravity-cli")
+}
+
+priv fn agy_id_ok(id: str) -> bool {
+    if id.is_empty() || id.len() > 80 { return false }
+    for k in 0..id.len() {
+        let b = id.byte(k)
+        if !(b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 45 || b == 95) { return false }
+    }
+    true
+}
+
+priv fn agy_logs(root: str, id: str) -> str { std.path.join(root, "brain/$id/.system_generated/logs") }
+
+/// The fullest transcript agy left: the whole file, else the compact one.
+priv fn agy_transcript(root: str, id: str) -> str needs { std.sys.Fs } {
+    let logs = agy_logs(root, id)
+    for name in ["transcript_full.jsonl", "transcript.jsonl"] {
+        let path = std.path.join(logs, name)
+        if std.sys.Fs.exists(path) ?? false { return path }
+    }
+    ""
+}
+
+priv fn agy_cwd(uris: str) -> str {
+    let parsed = try std.json.Value.parse(uris)
+    let v = match parsed { .Ok(x) => x, .Err(_) => return "" }
+    for x in parts_of(v) {
+        let uri = x.as_str() ?? continue
+        if uri.starts_with("file://") { return uri[7..uri.len()].clone() }
+    }
+    ""
+}
+
+priv struct AgyRow { id: str, title: str, cwd: str, modified: str, parent: str }
+
+/// Conversations agy lists, newest first. A missing or locked database is not
+/// an error: the folders under `brain/` are read instead.
+priv fn agy_rows(root: str) -> Vec<AgyRow> needs { Machine } {
+    let out: Vec<AgyRow> = []
+    let db = std.path.join(root, "conversation_summaries.db")
+    if std.sys.Fs.exists(db) ?? false {
+        let cmd = std.sys.command("/usr/bin/sqlite3")
+        for a in ["-readonly", "-separator", "\t", db.clone(), "SELECT conversation_id, replace(replace(ifnull(title,''), char(9), ' '), char(10), ' '), ifnull(last_modified_time,''), ifnull(workspace_uris,''), ifnull(parent_conversation_id,'') FROM conversation_summaries"] { std.sys.arg(mut cmd, a) }
+        let said = try talk(cmd, "")
+        if said is .Ok(r) && r.code == 0 {
+            for line in std.text.lines(r.text) {
+                let bits: Vec<str> = [b.clone() for b in std.text.split(line, "\t")]
+                if bits.len() < 5 || !agy_id_ok(bits[0]) { continue }
+                if !bits[4].is_empty() { continue }
+                if agy_transcript(root, bits[0]).is_empty() { continue }
+                out.push(AgyRow { id: bits[0].clone(), title: bits[1].clone(), cwd: agy_cwd(bits[3]), modified: bits[2].clone(), parent: bits[4].clone() })
+            }
+        }
+    }
+    if out.is_empty() {
+        for e in std.sys.Fs.list(std.path.join(root, "brain")) ?? [] {
+            if !(e.kind is .Dir) || !agy_id_ok(e.name) { continue }
+            if agy_transcript(root, e.name).is_empty() { continue }
+            out.push(AgyRow { id: e.name.clone(), title: "", cwd: "", modified: "", parent: "" })
+        }
+    }
+    out
+}
+
+/// What the person typed: agy wraps it in `<USER_REQUEST>` beside its notes.
+priv fn agy_request(content: str) -> str {
+    let start = place(content, "<USER_REQUEST>", 0) ?? return std.text.trim(content)
+    let from = start + 14
+    if from < content.len() && content.byte(from) == 10 { from += 1 }
+    let end = place(content, "</USER_REQUEST>", from) ?? content.len()
+    std.text.trim(content[from..end])
+}
+
+priv fn agy_steps(path: str) -> Vec<std.json.Value> needs { std.sys.Fs } fails { Failed } {
+    let text = file_text(path) ?? fail Failed { why: "cannot read $path" }
+    let out: Vec<std.json.Value> = []
+    for line in std.text.lines(text) {
+        if std.text.trim(line).is_empty() { continue }
+        let parsed = try std.json.Value.parse(line)
+        if parsed is .Ok(v) { out.push(v) }
+    }
+    out
+}
+
+priv fn agy_turns(path: str) -> (Vec<Exchange>, str) needs { std.sys.Fs } fails { Failed } {
+    let all: Vec<(str, str)> = []
+    for step in agy_steps(path)? {
+        let kind = text_at(step, "type")
+        let content = text_at(step, "content")
+        if kind == "USER_INPUT" {
+            let asked = agy_request(content)
+            if !asked.is_empty() { all.push(("user", asked)) }
+        } else if kind == "PLANNER_RESPONSE" {
+            let said = std.text.trim(content)
+            if said.is_empty() { said = std.text.trim(text_at(step, "thinking")) }
+            if !said.is_empty() { all.push(("assistant", said)) }
+        } else if kind == "SYSTEM_MESSAGE" || kind == "ERROR_MESSAGE" {
+            let note = std.text.trim(if content.is_empty() { text_at(step, "error") } else { content.clone() })
+            if !note.is_empty() { all.push(("user", note)) }
+        }
+    }
+    (paired(all), path.clone())
+}
+
+/// The conversation `part` names: an id, a path, or the newest of this folder.
+priv fn agy_pick(part: str) -> AgyRow needs { Machine } fails { Failed } {
+    let root = agy_root()
+    if part.contains("/") {
+        let id = std.path.file_name(std.path.parent(std.path.parent(std.path.parent(part) ?? "") ?? "") ?? "") ?? ""
+        if agy_id_ok(id) && (std.sys.Fs.exists(part) ?? false) { return AgyRow { id, title: "", cwd: "", modified: "", parent: "" } }
+        fail Failed { why: "there is no Antigravity transcript $part" }
+    }
+    let rows = agy_rows(root)
+    if rows.is_empty() { fail Failed { why: "there is no Antigravity session ${if part.is_empty() { "for this folder" } else { part }} in $root" } }
+    if !part.is_empty() {
+        for r in rows { if r.id == part || r.id.starts_with(part) { return r.clone() } }
+        fail Failed { why: "there is no Antigravity session $part" }
+    }
+    let here = std.sys.Fs.resolve(".") ?? ""
+    let best: Option<AgyRow> = .None
+    for r in rows {
+        if !here.is_empty() && !r.cwd.is_empty() && r.cwd != here { continue }
+        match best { .None => best = .Some(r.clone()), .Some(b) => if r.modified > b.modified { best = .Some(r.clone()) } }
+    }
+    match best { .Some(r) => r, .None => rows[0].clone() }
+}
+
+/// Import one Antigravity conversation as a chat of ours.
+pub fn from_agy(part: str) -> Packed needs { Machine } fails { Failed, std.sys.IoError } {
+    let row = agy_pick(part)?
+    let path = if part.contains("/") { part.clone() } else { agy_transcript(agy_root(), row.id) }
+    if path.is_empty() { fail Failed { why: "the Antigravity session ${row.id} has no transcript" } }
+    let (turns, from) = agy_turns(path)?
+    let root = if !row.cwd.is_empty() && (std.sys.Fs.exists(row.cwd) ?? false) { row.cwd.clone() } else { std.sys.Fs.resolve(".")? }
+    imported(root, turns, from)?
+}
+
+/// Import a foreign chat and give back the name of ours.
+pub fn import_foreign(kind: str, part: str) -> str needs { Machine } fails { Failed, std.sys.IoError } {
+    let p = match kind { "claude" => from_claude(part)?, "codex" => from_codex(part)?, "agy" => from_agy(part)?, _ => fail Failed { why: "it is `sessions import claude|codex|agy [ID or FILE]`" } }
+    put_down(p)?
+}
