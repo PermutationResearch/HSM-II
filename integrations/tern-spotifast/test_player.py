@@ -1,7 +1,7 @@
 """Exercise real Tern panes against an isolated Spotifast CLI fixture.
 
 Run: python3 integrations/tern-spotifast/test_player.py
-Needs the Tern desktop CLI and permission to start a test window.
+Needs the Tern desktop CLI. TERN_TEST_HEADLESS=1 runs its offscreen renderer.
 Never reads credentials or changes the user's actual playback or Tern config.
 """
 
@@ -18,133 +18,39 @@ import unittest
 
 PLUGIN = Path(__file__).resolve().parent
 TERN = shutil.which("tern")
-FIXTURE = r'''
-import hashlib, json, sys, time
-from pathlib import Path
-root = Path(__file__).parent
-data = json.loads((root / "state.json").read_text())
-args = sys.argv[1:]
-def native_session():
-    live_path = root / "live_session.json"
-    return json.loads((live_path if live_path.exists() else root / "session.json").read_text())
-def native_snapshot():
-    session = native_session()
-    rows = [{"uri": r["uri"], "title": r.get("name", "Untitled"),
-             "artist": ", ".join(a["name"] for a in r.get("artists", [])),
-             "duration": r.get("duration_ms", 0) // 1000} for r in session["last_queue_rows"]]
-    stopped = data.get("raw", "").strip() == "stopped"
-    current = None if stopped else session.get("last_track")
-    context = None if stopped else session.get("last_context")
-    version = hashlib.sha256(json.dumps([current, context, rows]).encode()).hexdigest()
-    return dict(available=True, source=data.get("queue_source", "saved_resume" if stopped else "local_engine"),
-                selectable=not data.get("pending_select") and not data.get("queue_unanchored"), version=version,
-                current_uri=current, context_uri=context, rows=rows,
-                selection=data.get("selection"), message=data.get("queue_message"))
-if data.get("pending_select") and time.time() >= data["pending_select"]["ready_at"] and not data.get("ignore_selection"):
-    pending = data.pop("pending_select")
-    session = native_session()
-    chosen = session["last_queue_rows"][pending["index"] - 1]
-    session["last_queue_rows"] = session["last_queue_rows"][pending["index"]:]
-    session["last_track"] = chosen["uri"]
-    data.update(title=chosen["name"], artist=chosen["artists"][0]["name"], duration=chosen["duration_ms"],
-                position=0, state="playing", playback_at=time.time())
-    data.pop("raw", None)
-    data["selection"] = dict(token=pending["token"], uri=chosen["uri"], status="confirmed")
-    (root / "live_session.json").write_text(json.dumps(session))
-    if not data.get("delay_queue_save"):
-        (root / "session.json").write_text(json.dumps(session))
-    (root / "state.json").write_text(json.dumps(data))
-if args == ["queue", "--raw"]:
-    if data.get("error") or data.get("native_queue_error"):
-        print(data.get("error") or data["native_queue_error"], file=sys.stderr)
-        sys.exit(1)
-    snapshot = native_snapshot()
-    (root / "queue-observed.json").write_text(json.dumps(snapshot.get("selection")))
-    print(json.dumps(snapshot))
-    sys.exit(0)
-if args and args[0] == "queue-play":
-    with (root / "commands.jsonl").open("a") as log:
-        log.write(json.dumps(args) + "\n")
-    if data.get("command_error"):
-        print(data["command_error"], file=sys.stderr)
-        sys.exit(1)
-    version, index, uri, token = args[1], int(args[2]), args[3], args[4]
-    snapshot = native_snapshot()
-    if snapshot["version"] != version or snapshot["rows"][index-1]["uri"] != uri:
-        data["selection"] = dict(token=token, uri=uri, status="error", error="The queue changed. Choose the song again.")
-    elif data.get("selection_error"):
-        data["selection"] = dict(token=token, uri=uri, status="error", error=data["selection_error"])
-    else:
-        data["selection"] = dict(token=token, uri=uri, status="pending")
-        data["pending_select"] = dict(index=index, token=token, ready_at=time.time()+data.get("selection_delay", 0))
-    (root / "state.json").write_text(json.dumps(data))
-    sys.exit(0)
-if args == ["now-playing", "--raw"]:
-    if data.get("preview_selection") and data.get("pending_select"):
-        pending = data["pending_select"]
-        row = native_session()["last_queue_rows"][pending["index"] - 1]
-        data = dict(data, title=row["name"], artist=row["artists"][0]["name"],
-                    duration=row["duration_ms"], position=0)
-    if data.get("playback_at") and data["state"] == "playing":
-        data["position"] = int((time.time() - data["playback_at"]) * 1000)
-    if data.get("error"):
-        print(data["error"], file=sys.stderr)
-        sys.exit(1)
-    if "raw" in data:
-        print(data["raw"])
-    else:
-        print("\t".join(str(data[k]) for k in
-            ["state", "title", "artist", "album", "position", "duration",
-             "volume", "shuffle", "repeat", "art", "saved", "device"]))
-else:
-    time.sleep(data.get("command_delay", 0))
-    with (root / "commands.jsonl").open("a") as log:
-        log.write(json.dumps(args) + "\n")
-    if data.get("command_error"):
-        print(data["command_error"], file=sys.stderr)
-        sys.exit(1)
-    if args[0] == "play": data["state"] = "playing"
-    if args[0] == "pause": data["state"] = "paused"
-    if args[0] == "play-pause":
-        data["state"] = "paused" if data["state"] == "playing" else "playing"
-    if args[0] == "next": data["title"] = "Next song"
-    if args[0] == "previous": data["title"] = "Previous song"
-    if args[0] == "volume": data["volume"] = int(args[1])
-    if args[0] == "seek-to": data["position"] = int(args[1]) * 1000
-    if args[0] == "shuffle": data["shuffle"] = "off" if data["shuffle"] == "on" else "on"
-    if args[0] == "repeat": data["repeat"] = "track"
-    if args[0] in {"play-uri", "play-search"}:
-        data.pop("raw", None)
-        session = json.loads((root / "session.json").read_text())
-        session["last_context"] = args[1] if args[0] == "play-uri" else "spotify:playlist:" + "Q" * 22
-        session["last_track"] = "spotify:track:" + "Z" * 22
-        session["last_queue_rows"] = [{"name": "Playlist next track", "uri": "spotify:track:" + "Y" * 22,
-                                        "duration_ms": 180000, "artists": [{"name": "Playlist Artist"}]}]
-        (root / "session.json").write_text(json.dumps(session))
-        data["title"], data["state"] = "Playlist opening track", "playing"
-    (root / "state.json").write_text(json.dumps(data))
-'''
+HEADLESS = os.environ.get("TERN_TEST_HEADLESS") == "1"
 
 
 @unittest.skipUnless(TERN, "Tern CLI is required")
 class PlayerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory(prefix="tern-spoti-", dir="/private/tmp")
+        # Keep the Unix control socket below the system's path length limit.
+        cls.tmp = tempfile.TemporaryDirectory(prefix="tern-spoti-", dir="/tmp")
         cls.root = Path(cls.tmp.name)
         config = cls.root / "config"
         (config / "plugins").mkdir(parents=True)
         (config / "plugins/spotifast.path").write_text(str(PLUGIN))
-        cli = cls.root / "spotifast"
-        cli.write_text(f"#!{sys.executable}\n" + FIXTURE)
-        cli.chmod(0o755)
+        # Reuse one executable. Newly written scripts in /tmp can take longer
+        # to launch on macOS than the player's five-second command deadline.
+        cli = PLUGIN / "fixture_spotifast.py"
         cls.socket = str(cls.root / "ctl.sock")
         cls.env = dict(os.environ, TERN_CONFIG_DIR=str(config), TERN_SPOTIFAST_CLI=str(cli),
+                       TERN_SPOTIFAST_FIXTURE_DIR=str(cls.root),
+                       PATH=str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
                        TERN_SPOTIFAST_SESSION=str(cls.root / "session.json"), TERN_SPOTIFAST_PYTHON=sys.executable,
                        TERN_SPOTIFAST_CACHE=str(cls.root / "cache"), TERN_SPOTIFAST_PUBLIC_TITLES="0")
+        # Check the newly created executable before Tern starts its five-second
+        # command clock. A cold launch must still fit the overall suite budget.
+        (cls.root / "state.json").write_text(json.dumps({"raw": "stopped\n"}))
+        probe = subprocess.run([str(cli), "now-playing", "--raw"], env=cls.env,
+                               capture_output=True, text=True, check=True, timeout=15)
+        if probe.stdout.strip() != "stopped":
+            raise RuntimeError("Spotifast CLI fixture did not report stopped playback")
         cls.log = (cls.root / "tern.log").open("w+")
+        command = [TERN, "serve"] if HEADLESS else [TERN]
         cls.process = subprocess.Popen(
-            [TERN, "--control", cls.socket],
+            [*command, "--control", cls.socket],
             env=cls.env, stdout=cls.log, stderr=cls.log,
         )
         cls.addClassCleanup(cls.cleanup)
@@ -154,6 +60,9 @@ class PlayerTest(unittest.TestCase):
                 cls.log.seek(0)
                 raise RuntimeError("Tern renderer did not start: " + cls.log.read())
             time.sleep(0.1)
+        if HEADLESS:
+            # serve uses session-local plugins instead of the desktop daemon.
+            cls.ctl("plugins", "load", str(PLUGIN))
 
     @classmethod
     def cleanup(cls):
@@ -166,15 +75,25 @@ class PlayerTest(unittest.TestCase):
         cls.log.close()
         cls.tmp.cleanup()
 
-    def ctl(self, *args):
+    @classmethod
+    def ctl(cls, *args):
         result = subprocess.run(
-            [TERN, "ctl", "--control", self.socket, *args], env=self.env,
+            [TERN, "ctl", "--control", cls.socket, *args], env=cls.env,
             text=True, capture_output=True, timeout=25,
         )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        if result.returncode != 0:
+            raise AssertionError(result.stdout + result.stderr)
         answer = json.loads(result.stdout)
-        self.assertTrue(answer.get("ok"), answer)
+        if not answer.get("ok"):
+            raise AssertionError(answer)
         return answer
+
+    def poll(self, seconds=0.1):
+        # The offscreen renderer advances timers only on explicit clock ticks.
+        if HEADLESS:
+            self.ctl("wait", str(round(seconds * 1000)))
+        else:
+            time.sleep(seconds)
 
     def setUp(self):
         self.data = dict(state="paused", title="Midnight & Montréal", artist="Test Artist",
@@ -202,12 +121,15 @@ class PlayerTest(unittest.TestCase):
         deadline = time.monotonic() + 10
         while "Midnight & Montréal" not in (self.ctl("state").get("focused", {}).get("label") or ""):
             if time.monotonic() > deadline:
-                self.fail("The player did not receive the initial track")
-            time.sleep(0.1)
+                label = self.ctl("state").get("focused", {}).get("label")
+                self.fail(f"The player did not receive the initial track. Label {label!r}.")
+            self.poll()
         if self._testMethodName not in {"test_player_fills_pane", "test_side_player_launch"}:
             self.ctl("zoom")
             self.ctl("key", "d")
-            self.wait_text("Midnight & Montréal")
+            # Track and queue arrive independently. The queue replaces the
+            # controls on first render, so wait for both before the first click.
+            self.wait_text("Midnight & Montréal", also=("Next Beta", "CONNECTED / SPOTIFAST"))
 
     def tearDown(self):
         self.ctl("close")
@@ -218,19 +140,19 @@ class PlayerTest(unittest.TestCase):
         staging.write_text(json.dumps(self.data))
         staging.replace(target)
 
-    def wait_text(self, text, absent=None):
+    def wait_text(self, text, absent=None, *, also=()):
         deadline = time.monotonic() + 10
         while True:
             nodes = self.ctl("tree", ".wa-info, .wa-error, .wa-footer-status, .wa-song-label, .wa-queue-empty, .wa-queue-stamp, .wa-library-label, .wa-library-message").get("nodes", [])
             actual = " ".join(node.get("text", "") for node in nodes)
-            if text in actual and (absent is None or absent not in actual):
+            if all(item in actual for item in (text, *also)) and (absent is None or absent not in actual):
                 return actual
             if time.monotonic() > deadline:
                 self.log.flush()
                 log = (self.root / "tern.log").read_text()[-2500:]
-                self.fail(f"Expected {text!r}, absent {absent!r}, got {actual!r}\n"
+                self.fail(f"Expected {(text, *also)!r}, absent {absent!r}, got {actual!r}\n"
                           f"Window state: {self.ctl('state')}\nTern log: {log}")
-            time.sleep(0.1)
+            self.poll()
 
     def click(self, label):
         self.wait_text("CONNECTED / SPOTIFAST")
@@ -362,7 +284,7 @@ class PlayerTest(unittest.TestCase):
         self.ctl("click", 'button[data-role="repeat_mode"]')
         deadline = time.monotonic() + 3
         while len(self.commands()) < 2 and time.monotonic() < deadline:
-            time.sleep(0.1)
+            self.poll()
         self.assertEqual(self.commands(), [["shuffle"], ["repeat"]],
                          "Both rapid control clicks should reach Spotifast in order")
 
@@ -463,14 +385,14 @@ class PlayerTest(unittest.TestCase):
         deadline = time.monotonic() + 3
         while not json.loads((self.root / "state.json").read_text()).get("pending_select"):
             self.assertLess(time.monotonic(), deadline, "The native request was never accepted")
-            time.sleep(0.05)
+            self.poll(0.05)
         accepted = json.loads((self.root / "state.json").read_text())["pending_select"]["token"]
         while True:
             observed = json.loads((self.root / "queue-observed.json").read_text())
             if observed and observed["token"] == accepted and observed["status"] == "pending":
                 break
             self.assertLess(time.monotonic(), deadline, "Tern never read the accepted native request")
-            time.sleep(0.05)
+            self.poll(0.05)
         current = json.loads((self.root / "state.json").read_text())
         current.pop("pending_select")
         current["selection"] = dict(token="another-client", uri="spotify:track:" + "B" * 22,
@@ -684,7 +606,7 @@ class PlayerTest(unittest.TestCase):
         self.wait_text("CONNECTED / SPOTIFAST")
         deadline = time.monotonic() + 5
         while len(self.commands()) < 6 and time.monotonic() < deadline:
-            time.sleep(0.1)
+            self.poll()
         self.assertEqual(self.commands(), [["seek-to", "40"], ["seek-to", "30"], ["seek-to", "100"],
                                           ["volume", "30"], ["shuffle"], ["repeat"]])
 

@@ -31,13 +31,39 @@ function command(value) {
   return value?.replace(/^node (?:\.\.\/)*scripts\/ci-budget\.mjs\b.*? -- /, "");
 }
 
+function stepCommand(body) {
+  const run = body.match(/^        run: (.+)$/m)?.[1];
+  if (run !== "|") return command(run);
+  // A setup block can launch the built Console before the budgeted test.
+  // Count only a final top-level invocation, never a comment or nested branch.
+  const block = body.split(/^        run: \|\n/m)[1]?.split(/^(?!          |$)/m)[0];
+  return command(
+    block
+      ?.trimEnd()
+      .split("\n")
+      .at(-1)
+      ?.match(/^          (node .+)$/)?.[1],
+  );
+}
+
+test("job shape reads a terminal block command without counting commented or conditional runs", () => {
+  const runner = "node scripts/ci-suite-inventory.mjs run --suite example";
+  const block = "        run: |\n          set -e\n          ";
+  assert.equal(stepCommand(block + "node scripts/ci-budget.mjs --seconds 60 -- " + runner), runner);
+  assert.equal(stepCommand(block + "# " + runner), undefined);
+  assert.equal(
+    stepCommand(block + "if false; then\n            " + runner + "\n          fi"),
+    undefined,
+  );
+});
+
 function steps(job) {
   const starts = [...job.body.matchAll(/^      - /gm)];
   return starts.map((entry, index) => {
     const body = job.body.slice(entry.index, starts[index + 1]?.index ?? job.body.length);
     return {
       body,
-      run: command(body.match(/^        run: (.+)$/m)?.[1]),
+      run: stepCommand(body),
       directory: body.match(/^        working-directory: (.+)$/m)?.[1] ?? ".",
       condition: body.match(/^(?:        |      - )if: (.+)$/m)?.[1],
     };
@@ -95,18 +121,30 @@ test("console artifact packaging and verification consume the same production bu
     (step) => step.run === "node scripts/package-oss-surface.mjs package",
   );
   const verifyIndex = commands.findIndex((step) => step.run === "bun run verify:oss");
+  const archiveIndex = commands.findIndex((step) =>
+    step.body.includes("tar -cf - company-os-console-oss | zstd"),
+  );
   const uploadIndex = commands.findIndex((step) => /name: company-os-console-oss/.test(step.body));
   assert.ok(
     buildIndex >= 0 &&
       buildIndex < packageIndex &&
       packageIndex < verifyIndex &&
-      verifyIndex < uploadIndex,
+      verifyIndex < archiveIndex &&
+      archiveIndex < uploadIndex,
     "artifact must be packaged and verified after this job's build, then uploaded",
   );
+  const archive = commands[archiveIndex];
+  assert.equal(archive.directory, "web/company-console/dist");
+  assert.match(archive.body, /set -euo pipefail/);
+  assert.match(
+    archive.body,
+    /tar -cf - company-os-console-oss [|] zstd .* -o company-os-console-oss[.]tar[.]zst$/m,
+  );
+  assert.match(archive.body, /zstd -t company-os-console-oss[.]tar[.]zst$/m);
   assert.match(commands[uploadIndex].body, /name: company-os-console-oss/);
   assert.match(
     commands[uploadIndex].body,
-    /path: web\/company-console\/dist\/company-os-console-oss\//,
+    /path: web\/company-console\/dist\/company-os-console-oss[.]tar[.]zst$/m,
   );
   assert.match(commands[uploadIndex].body, /if-no-files-found: error/);
   const testsIndex = commands.findIndex((step) =>
@@ -116,7 +154,7 @@ test("console artifact packaging and verification consume the same production bu
     buildIndex < testsIndex,
     "the orphan tests must consume this same real production build",
   );
-  for (const index of [buildIndex, packageIndex, verifyIndex, uploadIndex]) {
+  for (const index of [buildIndex, packageIndex, verifyIndex, archiveIndex, uploadIndex]) {
     const condition = commands[index].condition;
     assert.ok(condition, "Console artifacts must be restricted to the orphan matrix entry");
     const expression = condition.replace(/^\$\{\{\s*|\s*\}\}$/g, "");

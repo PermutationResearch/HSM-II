@@ -180,6 +180,41 @@ test("Python groups use their import directory and reject zero-test modules", (t
   assert.match(empty.stderr, /selected zero tests/);
 });
 
+test("Tern distributes every case once and fails on either worker's skip or error", (t) => {
+  const rootPath = "integrations/tern-spotifast";
+  const module = rootPath + "/test_player.py";
+  const id = "python:integrations/tern-spotifast:unittest";
+  const source = `import unittest, os
+class Player(unittest.TestCase):
+    def record(self):
+        with open(self.id(), "x") as out:
+            out.write(str(os.getpid()))
+    def test_a(self): self.record()
+    def test_b(self): self.record()
+    def test_c(self): self.record()
+`;
+  const { root } = fixture(t, { [module]: source });
+  const runHeadless = (cwd) =>
+    spawnSync(process.execPath, [cli, "run", "--suite", id, "--root", cwd], {
+      env: { ...env, TERN_TEST_HEADLESS: "1" },
+      encoding: "utf8",
+    });
+  const result = runHeadless(root);
+  assert.equal(result.status, 0, result.stderr);
+  const pids = ["a", "b", "c"].map((name) =>
+    readFileSync(join(root, rootPath, "test_player.Player.test_" + name), "utf8"),
+  );
+  assert.equal(new Set(pids).size, 2);
+  for (const failure of ['self.skipTest("missing setup")', 'self.fail("broken")']) {
+    const broken = fixture(t, {
+      [module]: source.replace("def test_b(self): self.record()", "def test_b(self): " + failure),
+    });
+    const child = runHeadless(broken.root);
+    assert.notEqual(child.status, 0);
+    assert.match(child.stderr, /missing setup|broken/);
+  }
+});
+
 test("skipped Python tests fail full-suite execution instead of reporting success", (t) => {
   const repo = fixture(t, {
     "tests/test_skipped.py":
@@ -390,11 +425,13 @@ test("live Research series remain inventoried separately from offline Research t
 test("Research package runs each offline file once and leaves live sources to the scenario", (t) => {
   const manifest = "web/research/core/package.json";
   const offline = "web/research/tests/series-catalog.test.mjs";
+  const timed = "web/research/tests/agent-latency.test.mjs";
   const other = "web/research/tests/another-live.test.mjs";
   const live = "web/research/tests/series-catalog-live.test.mjs";
   const repo = fixture(t, {
     [manifest]: readFileSync(new URL("../web/research/core/package.json", import.meta.url)),
     [offline]: pass.replace("fixture", "offline catalog"),
+    [timed]: pass.replace("fixture", "timed source reads"),
     [other]: pass.replace("fixture", "another offline test"),
     [live]: `import test from "node:test";
       test("live catalog", () => {
@@ -403,11 +440,17 @@ test("Research package runs each offline file once and leaves live sources to th
   });
   const offlineRun = invoke(repo.root, "run", "--suite", "package:web/research/core");
   assert.equal(offlineRun.status, 0, offlineRun.stdout + offlineRun.stderr);
+  // Keep the latency file on its own, under the same outer suite timer.
+  assert.equal(offlineRun.stdout.match(/timed source reads/g)?.length, 1);
+  const batches = offlineRun.stdout.split(/(?:ℹ|#) tests \d+/);
+  assert.equal(batches.length, 3, offlineRun.stdout);
+  assert.match(batches[0], /timed source reads/);
+  assert.match(batches[1], /offline catalog/);
   assert.match(offlineRun.stdout, /offline catalog/);
   assert.match(offlineRun.stdout, /another offline test/);
   assert.doesNotMatch(offlineRun.stdout, /live catalog/);
   const { suites } = listing(repo.root);
-  for (const path of [offline, other, live]) {
+  for (const path of [offline, timed, other, live]) {
     const owners = suites.filter((suite) => suite.inputs.includes(path));
     assert.deepEqual(
       owners.map(({ id, profile }) => [id, profile]),
@@ -518,4 +561,39 @@ test("script fixtures with native prerequisites run once in dedicated full suite
       "scripts/db-artifact-safety.test.mjs",
     ],
   });
+});
+
+test("all Console files keep one full-suite owner across native runners", (t) => {
+  const files = [
+    "device-file-backend",
+    "device-keychain-scope",
+    "beads-viewer-evidence",
+    "cass-memory-promotion",
+    "other",
+  ].map((name) => `scripts/${name}.test.mjs`);
+  const repo = fixture(t, {
+    "web/company-console/package.json": JSON.stringify({
+      scripts: { test: "node --test scripts/a.test.mjs" },
+    }),
+    "web/company-console/scripts/a.test.mjs": pass,
+    "scripts/console-orphan-tests.mjs": consoleGuard,
+    "scripts/console-orphan-tests.allowlist": files.join("\n") + "\n",
+    ...Object.fromEntries(files.map((path) => [`web/company-console/${path}`, pass])),
+  });
+  const full = listing(repo.root).suites.filter(
+    (s) => s.profile === "full" && s.id.startsWith("node:console-"),
+  );
+  assert.deepEqual(
+    full.flatMap((s) => s.inputs).sort(),
+    files.map((path) => `web/company-console/${path}`).sort(),
+  );
+  for (const [id, selected] of [
+    ["keychain", files.slice(0, 2)],
+    ["evidence", files.slice(2, 4)],
+    ["orphans", files.slice(4)],
+  ]) {
+    const suite = full.find((s) => s.id === `node:console-${id}`);
+    assert.deepEqual(suite.args.slice(suite.args.indexOf("--test") + 1).sort(), selected.sort());
+    assert.ok(suite.installDirectories.includes("web/company-console"));
+  }
 });

@@ -5,6 +5,9 @@ const base = { schema: "verify/v1", token: "0x980dcf6766fa79f5cf0c4aadb3ab477ff1
   ticker: { symbol: "IBM", shared_by: 3, dominant: true, tag: "9619" }, price: { mark_usd: 236.06, mark_kind: "trade_median", oracle: null, execution_vs_oracle_pct: null },
   canonicality_of_last_trade: "unconfirmed", seen_trading: true, trust_note: "note", generated_at: 1788596864, cache_ttl_seconds: 60, probe: "live" };
 const html = renderVerifyPage(base, { host: "https://x.test" });
+for (const page of [html, renderLookupPage()]) {
+  assert.ok(page.includes('<link rel="icon" href="data:image/svg+xml,'), "avoid an implicit request to the absent /favicon.ico");
+}
 assert.match(html, /<h1 hidden>Verified equity<\/h1>/); assert.match(html, /hero-badge ok">VERIFIED · ROBINHOOD EQUITY</); assert.match(html, /class="window"/); assert.match(html, /metric-card/); assert.match(html, /3 different contracts call themselves IBM\./); assert.match(html, /·9619/);
 assert.match(html, /\$236\.06/); assert.match(html, /badge\.svg/); assert.doesNotMatch(html, /<script(?![^>]*\ssrc="\/shell\.js")/i, "no inline script, ever; only the shared shell");
 assert.doesNotMatch(html, /\son[a-z]+=/i, "no inline event handlers");
