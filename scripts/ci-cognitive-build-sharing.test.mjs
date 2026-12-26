@@ -324,7 +324,7 @@ test("canonical chat executes both maintained whole-target suites and propagates
   );
 });
 
-test("cheap credential preflight runs independently and refuses every absent selected key", () => {
+test("cheap credential preflight runs independently and uses a live key or a local mock", () => {
   const job = jobs["provider-credentials"];
   assert.deepEqual(needs(job), []);
   assert.equal(job.if, undefined);
@@ -344,9 +344,16 @@ test("cheap credential preflight runs independently and refuses every absent sel
     "ollama",
   ]);
   const empty = Object.fromEntries(keys.map((key) => [key, ""]));
+  const step = stepNamed(job, "Require a live credential or a local mock endpoint");
   for (const [index, provider] of job.strategy.matrix.provider.entries()) {
-    const command = job.steps[0].run.replaceAll("${{ matrix.provider }}", provider);
-    assert.notEqual(shell(command, empty).status, 0, `${provider} missing credential was green`);
+    const command = step.run.replaceAll("${{ matrix.provider }}", provider);
+    if (provider === "ollama") {
+      assert.notEqual(shell(command, empty).status, 0, "ollama missing URL was green");
+    } else {
+      const mocked = shell(command, empty);
+      assert.equal(mocked.status, 0, mocked.stderr);
+      assert.match(mocked.stderr, /CI_PROVIDER_LANE=mock/);
+    }
     assert.equal(shell(command, { ...empty, [keys[index]]: "fixture-key" }).status, 0);
   }
 });
