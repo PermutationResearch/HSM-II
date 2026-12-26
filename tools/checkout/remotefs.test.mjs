@@ -44,7 +44,7 @@ function client(t, path) {
   };
 }
 
-/** A lazy checkout `c` of the usual test project, shared with `flags`. */
+/** A copied checkout `c` of the usual test project, shared with `flags`. */
 async function shared(t, flags) {
   const l = lab(t, { a: "hello\n", "d/b": "inside\n" });
   symlinkSync("d", join(l.src, "ln"));
@@ -95,6 +95,32 @@ test("share: without --rw nothing changes, and links do not lead out", async (t)
     });
   }
   assert.equal(readFileSync(join(l.work, "a"), "utf8"), "hello\n");
+});
+
+test("share --json and ctl share return usable sockets for both access modes", async (t) => {
+  const l = lab(t, { "hello.txt": "from the host\n" });
+  l.ok("new", ".", "--name", "c", "--copy");
+  l.cleanup.push(() => l.run("serve", "stop"));
+  const expected = join(l.env.CHECKOUTS_STATE, "shares", "c.sock");
+  for (const writable of [false, true]) {
+    const flags = writable ? ["--rw"] : [];
+    const { socket } = JSON.parse(l.ok("share", "c", ...flags, "--json"));
+    assert.equal(socket, expected);
+    assert.equal(l.ok("share", "c", ...flags), socket);
+    const args = JSON.stringify({ checkout: "c", writable });
+    const reply = JSON.parse(l.ok("ctl", "share", args));
+    assert.equal(reply.id, 1);
+    assert.equal(reply.ok.socket, socket);
+    const call = client(t, reply.ok.socket);
+    assert.equal(
+      await call({ op: "read", path: "hello.txt", offset: 0, len: 64 }),
+      "from the host\n",
+    );
+    const result = await call({ op: "write", path: "hello.txt", offset: 0 }, "guest");
+    assert.deepEqual(result, writable ? { written: 5 } : { error: "rofs" });
+  }
+  assert.match(l.ok("diff", "c"), /M\thello\.txt/);
+  assert.equal(l.has("hello.txt"), "from the host\n");
 });
 
 test("a client that leaves at once does not end a share", async (t) => {

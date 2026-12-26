@@ -197,7 +197,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             let _ = p.record(checkout)?
             match to {
                 .Some(there) => p.attach_there(checkout, there, .None, !rw, .None)?,
-                .None => p.share(checkout, rw)?,
+                .None => p.share(checkout, rw, c.json)?,
             }
         },
         .Mesh { action, arg, relay, direct, name, listen } => p.mesh_command(action, arg, relay, direct ?? "", name, listen, c.json)?,

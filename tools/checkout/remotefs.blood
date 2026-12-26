@@ -306,7 +306,7 @@ pub fn Places.unshare_all(p: Places) needs { Disk } fails { std.sys.IoError } {
 
 /// `share CHECKOUT`: starts serving it in the background, if that is not being
 /// done so already, and prints the socket.
-pub fn Places.share(p: Places, what: str, writable: bool) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+pub fn Places.share(p: Places, what: str, writable: bool, json: bool) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     let _ = p.record(what)?
     let dir = std.path.join(p.state, "shares")
     folder(dir)?
@@ -342,7 +342,7 @@ pub fn Places.share(p: Places, what: str, writable: bool) needs { Disk, std.sys.
         if up { std.sys.Clock.sleep(std.time.millis(300)) }
         if !up || free(held) { fail Refused { why: "the share did not start; see $log", exit: 1 } }
     }
-    say(sock)?
+    say(if json { "{\"socket\":${std.json.encode(sock)}}" } else { sock.clone() })?
     std.sys.Stdio.eprintln("$what is served over remote-fs${if writable { "" } else { ", read-only" }} until it is removed or `serve stop`")
 }
 

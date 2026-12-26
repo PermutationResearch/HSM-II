@@ -77,6 +77,10 @@ test("the admin socket says hello and answers requests by their ids", async (t) 
   const listed = await c.ask({ id: 8, ls: {} });
   assert.match(JSON.stringify(listed.ok), /"c"/);
 
+  const shared = await c.ask({ id: 12, share: { checkout: "c", writable: true } });
+  assert.equal(shared.id, 12);
+  assert.equal(shared.ok.socket, join(l.env.CHECKOUTS_STATE, "shares", "c.sock"));
+
   assert.equal((await c.ask({ id: 9, profile: {} })).error.code, "unsupported");
   assert.equal((await c.ask({ id: 10, diff: [] })).error.code, "invalid");
   assert.equal((await c.ask({ id: 11, diff: { checkout: "none" } })).error.code, "io");

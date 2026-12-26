@@ -497,6 +497,11 @@ see it up to 5 seconds late. `smb` writes through.
 
     checkout share c [--rw]      prints STATE/shares/c.sock and serves it in the
                                  background; read-only without --rw
+    checkout share c --json      returns the same path in the socket field
+
+VM clients can read `socket` from that JSON object. A `ctl share` or admin
+socket request with `{"checkout":"c","writable":true}` returns the path in
+`ok.socket`. Omit `writable` for a read-only share.
 
 It speaks remote-fs version 1, what `ovnfs share` serves to a virtual machine's
 shared home (`--remote-fs home:SOCK[:rw]`), written from ovnfs's public source
