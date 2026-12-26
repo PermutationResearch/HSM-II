@@ -5,7 +5,7 @@ index 76e117617..559ac63e3 100644
 @@ -144,13 +144,21 @@ priv fn rn_underline_style(u: vt.Underline) -> UnderlineStyle {
      }
  }
- 
+
 -fn rn_viewport_abs_row(snap: vt.Snapshot, row: u64) -> u64 {
 +fn rn_viewport_abs_row(snap: vt.Snapshot, map: [u64], row: u64) -> u64 {
 +    if row < map.len() { return map[row] }
@@ -14,7 +14,7 @@ index 76e117617..559ac63e3 100644
      let top: u64 = if off >= sb { 0u64 } else { sb - off }
      top + row
  }
- 
+
 +fn rn_view_row_of(snap: vt.Snapshot, map: [u64], abs_row: u64) -> Option<u64> {
 +    for i in 0u64..map.len() { if map[i] == abs_row { return .Some(i) } }
 +    if !map.is_empty() { return .None }
@@ -28,7 +28,7 @@ index 76e117617..559ac63e3 100644
 @@ -329,12 +337,13 @@ priv fn rn_expand_word_cells(cells: [RnCellInfo], col: u64, cols: u64) -> (u64,
      (lo, hi)
  }
- 
+
 -fn rn_line_sel_bounds(snap: vt.Snapshot, top_continued: bool, start_abs: u64, end_abs: u64) -> (u64, u64) {
 +fn rn_line_sel_bounds(snap: vt.Snapshot, map: [u64], top_continued: bool, start_abs: u64, end_abs: u64) -> (u64, u64) {
      let rows: u64 = snap.rows.len()
@@ -106,14 +106,14 @@ index 76e117617..559ac63e3 100644
 @@ -2911,7 +2921,7 @@ pub fn view_pane<Msg>(state: PaneState, mut v: ui.View<Msg>) {
      let rows: u64 = state.snap.rows.len()
      let cols: u64 = state.snap.size.cols
- 
+
 -    let top_abs: u64 = rn_viewport_abs_row(state.snap, 0u64)
 +    let top_abs: u64 = rn_viewport_abs_row(state.snap, state.snap_abs.view_of(), 0u64)
      let match_cursor: u64 = match state.overlay {
          .Find(fb) => {
              if cols > 0u64 && rows > 0u64 && fb.matches.len() > 0u64 {
 @@ -2936,7 +2946,8 @@ pub fn view_pane<Msg>(state: PaneState, mut v: ui.View<Msg>) {
- 
+
          let grid_w: f32 = cols.to_f32() * cw
          let grid_h: f32 = rows.to_f32() * ch
 -        let has_kitty_draws: bool = state.media.draws.len() > 0u64
@@ -203,7 +203,7 @@ index df53d286f..72bbc3db3 100644
 @@ -1113,14 +1142,9 @@ priv fn se_strip_trailing_newlines(text: str) -> str {
      text[0u64..end].clone()
  }
- 
+
 -priv fn se_snap_row_id(snap: vt.Snapshot, abs_row: u64) -> Option<vt.RowId> {
 -    let rows: u64 = snap.rows.len()
 -    if rows == 0u64 { return .None }
@@ -216,10 +216,10 @@ index df53d286f..72bbc3db3 100644
 +    let row: u64 = rn_view_row_of(snap, map, abs_row) ?? return .None
 +    .Some(snap.rows[row].key.id)
  }
- 
+
  priv fn se_screen_has_scrollback(term: vt.Terminal) -> bool {
 @@ -1205,6 +1229,8 @@ priv fn se_remap_held_selection(
- 
+
  priv fn se_refresh_snapshot(mut state: PaneState) {
      let prev_screen: vt.ActiveScreen = state.snap.screen
 +    // A folded view's rows are not where the terminal would look for them again.
@@ -238,7 +238,7 @@ index df53d286f..72bbc3db3 100644
 @@ -1615,7 +1642,163 @@ priv fn se_term_row_line_size(term: vt.Terminal, row: u64) -> vt.LineSize {
      }
  }
- 
+
 +// Folding: the view leaves rows out and shows rows from further up in their place.
 +
 +/// The folds as rows of all that is held. One whose rows are gone is passed over.
@@ -409,7 +409,7 @@ index df53d286f..72bbc3db3 100644
      }
 @@ -1652,9 +1836,13 @@ priv fn se_scroll_to_top_abs_row(mut state: PaneState, target_abs_row: u64) {
  }
- 
+
  priv fn se_ensure_abs_row_visible(mut state: PaneState, target_abs_row: u64) {
 +    se_unfold_at(mut state, target_abs_row)
      let top: u64 = se_viewport_abs_row(state, 0u64)
@@ -433,7 +433,7 @@ index df53d286f..72bbc3db3 100644
 @@ -1945,6 +2134,15 @@ pub fn snap_row_text_and_cols(
      }
  }
- 
+
 +/// The cells `from` up to `to` of a row of the view name the file at `path`.
 +pub struct BareFile { pub row: u64, pub from: u64, pub to: u64, pub path: str }
 +
@@ -448,7 +448,7 @@ index df53d286f..72bbc3db3 100644
          return .None
 @@ -2017,7 +2215,7 @@ priv fn se_detect_link_at_cell(state: PaneState, row: u64, col: u64) -> Option<H
      }
- 
+
      let .Some(hit_byte) = target_byte else { return .None }
 -    let .Some(found) = detect_link_at(line, state.snap_cwd, hit_byte) else { return .None }
 +    let .Some(found) = detect_link_at(line, state.snap_cwd, hit_byte) else { return se_bare_at(state, row, col) }

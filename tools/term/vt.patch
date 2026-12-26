@@ -5,7 +5,7 @@ index 22c950f8a..1f1056c65 100644
 @@ -387,6 +387,20 @@ priv fn op_shift_pinned_marks_down(mut s: Screen, from_abs: u64, n: u64) {
      mk_shift_suffix_down(mut s.marks, from_abs, n, s.pages)
  }
- 
+
 +/// Forget the prompt marks of the rows from `from_abs` on: what they marked has
 +/// been erased, and a command run now must not end where an old one did.
 +priv fn op_drop_marks_from(mut s: Screen, from_abs: u64) {
