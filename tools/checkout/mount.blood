@@ -198,6 +198,11 @@ pub fn Places.client_command(p: Places, what: str) -> str needs { Disk } fails {
 
 /// Mounts a checkout or `snap:ID` at `dir`, which must be empty.
 pub fn Places.mount(p: Places, what: str, dir: str, proto: str = "") -> str needs { Disk } fails { Refused, std.sys.IoError } {
+    if drive_letter(dir) is .Some(_) || proto == "winfsp" {
+        let how = windows_mount_proto(if proto.is_empty() { "winfsp" } else { proto.clone() })?
+        if how == "winfsp" { return p.mount_winfsp(what, dir)? }
+        fail Refused { why: "Windows SMB drive mounting needs a Windows host", exit: 1 }
+    }
     // Asked for anew: what was kept for this folder is not to come back first.
     if kind_of(dir) is .Some(_) {
         let at = std.sys.Fs.resolve(dir)?
@@ -207,7 +212,7 @@ pub fn Places.mount(p: Places, what: str, dir: str, proto: str = "") -> str need
 }
 
 priv fn Places.attach(p: Places, what: str, dir: str, proto: str) -> str needs { Disk } fails { Refused, std.sys.IoError } {
-    if !proto.is_empty() && !is_proto(proto) { fail Refused { why: "--proto is nfs, fuse or smb, not $proto" } }
+    if !proto.is_empty() && !is_proto(proto) { fail Refused { why: "--proto is nfs, fuse, smb or winfsp, not $proto" } }
     let how: str = if proto.is_empty() { p.chosen_proto()? } else { proto.clone() }
     // NFS where the system can mount it for us, else FUSE where there is one.
     let by_fuse = how == "fuse" || (how.is_empty() && kind_of("/sbin/mount_nfs") is .None && kind_of("/dev/fuse") is .Some(_))
@@ -368,7 +373,7 @@ priv fn Places.end_smb(p: Places, at: str) needs { Disk } fails { Refused, std.s
     std.sys.Fs.remove(note)?
 }
 
-priv fn is_proto(proto: str) -> bool { proto == "nfs" || proto == "fuse" || proto == "smb" }
+priv fn is_proto(proto: str) -> bool { proto == "nfs" || proto == "fuse" || proto == "smb" || proto == "winfsp" }
 
 /// Unmounts a folder we mounted, for good.
 pub fn Places.unmount(p: Places, dir: str) needs { Disk } fails { Refused, std.sys.IoError } {
