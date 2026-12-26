@@ -10,6 +10,7 @@ pub struct Event {
     /// quiet, release, or guard (new commits of a pull request).
     pub kind: str
     pub repo: str
+    pub forgejo: str = ""
     /// The issue it belongs to, also for our pull requests; 0 for a release.
     pub number: u64 = 0
     /// The pull request, if it is about one.
@@ -154,7 +155,7 @@ pub fn route(s: Settings, kind: str, p: std.json.Value, ours: |str, u64| -> u64,
     let name = text_at(p, ["repository", "full_name"])
     let action = text_at(p, ["action"])
     let .Some(r) = s.repo(name) else { return .Skip("$name is not watched") }
-    let base = Event { id: "", kind: "", repo: r.name.clone() }
+    let base = Event { id: "", kind: "", repo: r.name.clone(), forgejo: r.forgejo.clone() }
     let at = flat(r.name)
     if kind == "issues" {
         let i = dig(p, ["issue"])

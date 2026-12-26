@@ -44,6 +44,7 @@ pub fn take_locked(s: Settings, given: Event) -> bool needs { Own } fails { Refu
     let id = sound(given.id)?
     if std.sys.Fs.exists(event_file(id)) ?? false { return false }
     let e = given.clone()
+    if s.repo(e.repo) is .Some(repo) { e.forgejo = repo.forgejo.clone() }
     e.made = now()
     if e.after == 0 { e.after = e.made }
     let counts = one_of(["triage", "comment", "review"], e.kind)
@@ -288,6 +289,7 @@ pub fn posted_of(run: str) -> str needs { std.sys.Env, std.sys.Fs } {
 
 /// The number in the address of a pull request, or 0.
 pub fn pull_in(url: str) -> u64 {
+    if (try std.text.rfind(url, "/pulls/")) is .Ok(i) { return std.num.parse_u64(std.text.trim(url[i + 7..url.len()])) ?? 0 }
     let at = std.text.rfind(url, "/pull/") ?? return 0
     std.num.parse_u64(std.text.trim(url[at + 6..url.len()])) ?? 0
 }

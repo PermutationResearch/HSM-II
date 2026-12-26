@@ -61,7 +61,9 @@ pub fn known(r: Repo) -> Vec<Known> needs { Own } fails { Refused } {
     let next = when(now() - 120)
     for page in 1..100 {
         let since = if shelf.since.is_empty() { "" } else { "&since=${shelf.since}" }
-        let found = parts_of(gh(["api", "repos/${r.name}/issues?state=all&sort=updated&direction=asc&per_page=100&page=$page$since"])?)
+        let found = if r.forgejo.is_empty() {
+            parts_of(gh(["api", "repos/${r.name}/issues?state=all&sort=updated&direction=asc&per_page=100&page=$page$since"])?)
+        } else { r.forge_pages("/issues?state=all$since")? }
         for i in found {
             let body = text_at(i, ["body"])
             let k = Known { number: number_at(i, ["number"]), title: text_at(i, ["title"]), text: clip(body, 2_000), open: text_at(i, ["state"]) == "open", pull: !dig(i, ["pull_request"]).is_null(), why: text_at(i, ["state_reason"]) }
@@ -69,7 +71,7 @@ pub fn known(r: Repo) -> Vec<Known> needs { Own } fails { Refused } {
             for n in 0..shelf.all.len() { if shelf.all[n].number == k.number { at = .Some(n) } }
             if at is .Some(n) { shelf.all[n] = k } else { shelf.all.push(k) }
         }
-        if found.len() < 100 { break }
+        if !r.forgejo.is_empty() || found.len() < 100 { break }
     }
     shelf.since = next
     put(file, std.json.encode(shelf))?

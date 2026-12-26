@@ -157,10 +157,12 @@ priv fn desk_at(r: Repo, e: Event, rev: str) -> Desk needs { Own } fails { Refus
 priv fn Desk.leave(d: Desk) needs { Own } { let _ = try told([checkout(), "rm", d.name.clone(), "--force"]) }
 
 priv fn newest(r: Repo) -> str needs { Own } fails { Refused } {
+    if !r.forgejo.is_empty() { return fetched(r, text_at(r.forge("")?, ["default_branch"]))? }
     fetched(r, text_at(gh(["repo", "view", r.name.clone(), "--json", "defaultBranchRef"])?, ["defaultBranchRef", "name"]))?
 }
 
-priv fn issue_at_github(r: Repo, number: u64) -> std.json.Value needs { Own } fails { Refused } {
+priv fn issue_at_forge(r: Repo, number: u64) -> std.json.Value needs { Own } fails { Refused } {
+    if !r.forgejo.is_empty() { return r.forge_issue(number)? }
     gh(["issue", "view", "$number", "--repo", r.name.clone(), "--json", "number,title,body,url,state,author,comments,labels"])?
 }
 
@@ -218,7 +220,7 @@ pub fn slug(title: str) -> str {
 
 /// Sorts an issue, and has it mended or built if that is what should be done.
 priv fn triage(r: Repo, mut e: Event) -> str needs { Own } fails { Refused, Stuck } {
-    let i = issue_at_github(r, e.number)?
+    let i = issue_at_forge(r, e.number)?
     if text_at(i, ["state"]) == "CLOSED" && !e.order { return "it is closed already" }
     if e.build { mend(r, e, e.wish, e.labels, e.asked)?; return "${thread(r.name, e.number).class}: built" }
     let title = text_at(i, ["title"])
@@ -250,7 +252,7 @@ priv fn triage(r: Repo, mut e: Event) -> str needs { Own } fails { Refused, Stuc
     let answer = public(std.text.trim(text_at(v, ["answer"])))
     let twin = number_at(v, ["duplicate_of"])
     if class == "duplicate" && twin > 0 && !answer.contains("#$twin") { answer = filled(filled(r.text("duplicate", "This is the same as #{{number}}.\n\n{{answer}}"), "number", "$twin"), "answer", answer) }
-    let d = Draft { id: e.id.clone(), repo: r.name.clone(), number: e.number, kind: "comment", title, body: answer, labels: missing, close: if class == "duplicate" { "not planned" } else { "" }, why: reason.clone(), question: class == "question", remove: if one_of(had, NEEDS) { [NEEDS] } else { [] } }
+    let d = Draft { id: e.id.clone(), repo: r.name.clone(), forgejo: r.forgejo.clone(), number: e.number, kind: "comment", title, body: answer, labels: missing, close: if class == "duplicate" { "not planned" } else { "" }, why: reason.clone(), question: class == "question", remove: if one_of(had, NEEDS) { [NEEDS] } else { [] } }
     d.pictured(r, desk.root)?
     d.offer()?
     "$class: $reason"
@@ -260,7 +262,11 @@ priv fn triage(r: Repo, mut e: Event) -> str needs { Own } fails { Refused, Stuc
 priv fn mend(plain_repo: Repo, e: Event, wish: bool, labels: Vec<str>, asked: bool) needs { Own } fails { Refused, Stuck } {
     let r = if plain_repo.own { plain_repo.with_own(newest(plain_repo)?)? } else { plain_repo.clone() }
     let t = thread(r.name, e.number)
-    let words: Vec<str> = [agent(), "issue"]
+    let words: Vec<str> = []
+    let snapshot = if r.forgejo.is_empty() { "" } else { r.issue_snapshot(e.number)? }
+    defer { if !snapshot.is_empty() { let _ = try std.sys.Fs.remove(snapshot) } }
+    if !snapshot.is_empty() { words.push("env"); words.push("AGENT_FORGEJO_INPUT=$snapshot") }
+    words.push(agent()); words.push("issue")
     let run = ""
     if !e.run_left.is_empty() && (std.sys.Fs.exists(desk_of(e.run_left)) ?? false) {
         // It knows the rest itself. One that was finished already only has to be offered.
@@ -288,7 +294,7 @@ priv fn mend(plain_repo: Repo, e: Event, wish: bool, labels: Vec<str>, asked: bo
     if !run.is_empty() { t.run = run.clone(); t.pr = 0; t.keep()? }
     if went.code != 0 || run.is_empty() { fail Stuck { why: tail(went) } }
     if !text_at(offer_of(run), ["branch"]).is_empty() { y.keep(r, run) }
-    let d = Draft { id: e.id.clone(), repo: r.name.clone(), number: e.number, kind: "run", title: t.title.clone(), labels: labels.clone(), run, left_out: e.skip.clone() }
+    let d = Draft { id: e.id.clone(), repo: r.name.clone(), forgejo: r.forgejo.clone(), number: e.number, kind: "run", title: t.title.clone(), labels: labels.clone(), run, left_out: e.skip.clone() }
     // It could not show the fault: then the answer asks for more.
     if text_at(offer_of(d.run), ["branch"]).is_empty() { if !asked { d.labels.push(NEEDS.clone()) } } else {
         if asked { d.remove = [NEEDS] }
@@ -302,7 +308,7 @@ priv fn mend(plain_repo: Repo, e: Event, wish: bool, labels: Vec<str>, asked: bo
 priv fn hear(r: Repo, e: Event) -> str needs { Own } fails { Refused, Stuck } {
     let t = thread(r.name, e.number)
     // For a mended release there is only our pull request.
-    let i = issue_at_github(r, if t.tag.is_empty() { e.number } else { e.pr })?
+    let i = issue_at_forge(r, if t.tag.is_empty() { e.number } else { e.pr })?
     if text_at(i, ["state"]) != "OPEN" && !e.order { return "the issue is closed" }
     let had: Vec<str> = [text_at(l, ["name"]) for l in parts_of(dig(i, ["labels"]))]
     let asked = one_of(had, NEEDS)
@@ -334,7 +340,7 @@ priv fn hear(r: Repo, e: Event) -> str needs { Own } fails { Refused, Stuck } {
             let went = ran(y.kit.words(words)?, "", r.minutes * 60 + 1_800)?
             if went.code != 0 { fail Stuck { why: tail(went) } }
             y.keep(r, t.run)
-            let d = Draft { id: e.id.clone(), repo: r.name.clone(), number: e.number, kind: "run", title: t.title.clone(), run: t.run.clone(), author: r.author.clone() }
+            let d = Draft { id: e.id.clone(), repo: r.name.clone(), forgejo: r.forgejo.clone(), number: e.number, kind: "run", title: t.title.clone(), run: t.run.clone(), author: r.author.clone() }
             if asked { d.remove = [NEEDS] }
             d.pictured_run(r)?
             d.offer()?
@@ -342,7 +348,7 @@ priv fn hear(r: Repo, e: Event) -> str needs { Own } fails { Refused, Stuck } {
         },
         "answer" => {
             let on = if e.pr > 0 { e.pr } else { e.number }
-            let d = Draft { id: e.id.clone(), repo: r.name.clone(), number: on, kind: "comment", title: t.title.clone(), body: public(std.text.trim(text_at(v, ["answer"]))) }
+            let d = Draft { id: e.id.clone(), repo: r.name.clone(), forgejo: r.forgejo.clone(), number: on, kind: "comment", title: t.title.clone(), body: public(std.text.trim(text_at(v, ["answer"]))) }
             if d.body.is_empty() { return "there was nothing to answer" }
             d.pictured(r, desk.root)?
             d.offer()?
@@ -352,7 +358,7 @@ priv fn hear(r: Repo, e: Event) -> str needs { Own } fails { Refused, Stuck } {
         "sort" => { desk.leave(); let again = e.clone(); again.heavy = true; triage(r, mut again)? },
         "stop" => {
             drop_drafts(r.name, e.number, "${e.who} said to stop")?
-            let d = Draft { id: e.id.clone(), repo: r.name.clone(), number: e.number, kind: "comment", title: t.title.clone(), body: public(std.text.trim(text_at(v, ["answer"]))), labels: ["wontfix"] }
+            let d = Draft { id: e.id.clone(), repo: r.name.clone(), forgejo: r.forgejo.clone(), number: e.number, kind: "comment", title: t.title.clone(), body: public(std.text.trim(text_at(v, ["answer"]))), labels: ["wontfix"] }
             d.offer()?
             "stopped, as ${e.who} said"
         },
@@ -402,9 +408,9 @@ priv struct Pulled { p: std.json.Value, base: str, head: str, files: Vec<str> }
 /// A pull request and the files it changes, fetched but not checked out. A
 /// renamed file stands with both its names.
 priv fn pulled(r: Repo, e: Event) -> Pulled needs { Own } fails { Refused } {
-    let p = gh(["pr", "view", "${e.pr}", "--repo", r.name.clone(), "--json", "number,title,body,state,author,baseRefName,headRefOid"])?
+    let p = r.pull_info(e.pr)?
     let base = fetched(r, text_at(p, ["baseRefName"]))?
-    let head = fetched(r, "pull/${e.pr}/head")?
+    let head = fetched(r, if r.forgejo.is_empty() { "pull/${e.pr}/head" } else { "refs/pull/${e.pr}/head" })?
     if head != text_at(p, ["headRefOid"]) { fail Refused { why: "it is changing right now" } }
     let files = std.text.lines(told(["git", "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", "$base...$head"], r.dir)?)
     Pulled { p, base, head, files }
@@ -415,7 +421,7 @@ priv fn not_read(r: Repo, e: Event, files: Vec<str>) -> str needs { Own } fails 
     let why = "it changes what steers this bot: ${std.text.join(files, ", ")}"
     drop_drafts(r.name, e.pr, why)?
     for o in events() { if o.state == "waiting" && o.kind == "review" && o.id != e.id && o.repo == r.name && o.pr == e.pr { let _ = try halt(o.id, why) } }
-    let d = Draft { id: e.id.clone(), repo: r.name.clone(), number: e.pr, kind: "refusal", title: "Say that it will not be read", why: why.clone() }
+    let d = Draft { id: e.id.clone(), repo: r.name.clone(), forgejo: r.forgejo.clone(), number: e.pr, kind: "refusal", title: "Say that it will not be read", why: why.clone() }
     d.offer()?
     "refused: $why"
 }
@@ -481,7 +487,7 @@ priv fn read_pull(r: Repo, e: Event) -> str needs { Own } fails { Refused, Stuck
         if worst < 2 { rank = 3 } else if worst < 9 && rank == 0 { rank = 1 }
         labels.push(r.ranks[std.num.min(rank, r.ranks.len() - 1)].clone())
     }
-    let d = Draft { id: e.id.clone(), repo: r.name.clone(), number: e.pr, kind: "review", title: text_at(p, ["title"]), body: public(body), labels, rev: head, notes }
+    let d = Draft { id: e.id.clone(), repo: r.name.clone(), forgejo: r.forgejo.clone(), number: e.pr, kind: "review", title: text_at(p, ["title"]), body: public(body), labels, rev: head, notes }
     d.offer()?
     "a review is ready, with ${findings.len()} finding(s)"
 }
@@ -511,18 +517,24 @@ priv fn clean(r: Repo, e: Event) -> str needs { Own } fails { Refused } {
 
 /// Offers to close a question that was answered, unless somebody was not content.
 priv fn quiet(r: Repo, e: Event) -> str needs { Own } fails { Refused } {
-    let i = issue_at_github(r, e.number)?
+    let i = issue_at_forge(r, e.number)?
     if text_at(i, ["state"]) == "CLOSED" { return "it is closed already" }
     let after = false
     for c in parts_of(dig(i, ["comments"])) {
         if after { return "somebody wrote since" }
         if text_at(c, ["url"]) == e.url {
             after = true
+            if !r.forgejo.is_empty() {
+                let id = number_at(c, ["id"])
+                for reaction in parts_of(r.forge("/issues/comments/$id/reactions")?) {
+                    if text_at(reaction, ["content"]) == "-1" { return "the answer got a thumbs down" }
+                }
+            }
             for g in parts_of(dig(c, ["reactionGroups"])) { if text_at(g, ["content"]) == "THUMBS_DOWN" && number_at(g, ["users", "totalCount"]) > 0 { return "the answer got a thumbs down" } }
         }
     }
     if !after { return "our answer is not there any more" }
-    let d = Draft { id: e.id.clone(), repo: r.name.clone(), number: e.number, kind: "comment", title: text_at(i, ["title"]), body: r.text("quiet", "Closing this, since the question was answered and nobody has written since. Say so if something is still open."), close: "completed" }
+    let d = Draft { id: e.id.clone(), repo: r.name.clone(), forgejo: r.forgejo.clone(), number: e.number, kind: "comment", title: text_at(i, ["title"]), body: r.text("quiet", "Closing this, since the question was answered and nobody has written since. Say so if something is still open."), close: "completed" }
     d.offer()?
     "it can be closed"
 }
@@ -532,7 +544,7 @@ priv fn quiet(r: Repo, e: Event) -> str needs { Own } fails { Refused } {
 priv fn offer_tag(r: Repo, e: Event, t: Thread) -> bool needs { Own } fails { Refused } {
     let was = tag_at(r, t.tag)?
     if was.is_empty() || t.was.is_empty() || was != t.was { return false }
-    let d = Draft { id: e.id.clone(), repo: r.name.clone(), number: e.pr, kind: "tag", title: "Release ${t.tag} again", rev: e.rev.clone(), tag: t.tag.clone(), was }
+    let d = Draft { id: e.id.clone(), repo: r.name.clone(), forgejo: r.forgejo.clone(), number: e.pr, kind: "tag", title: "Release ${t.tag} again", rev: e.rev.clone(), tag: t.tag.clone(), was }
     d.offer()?
     true
 }
@@ -584,7 +596,7 @@ priv fn mend_release(given: Repo, e: Event) -> str needs { Own } fails { Refused
     let o = Offer { repo: r.name.clone(), number: e.number, source: std.sys.Fs.resolve(r.dir) ?? r.dir.clone(), root, into, branch: "agent/release-${e.run}", title: "Mend the release workflow: ${clip(plain(e.said), 100)}", body: "The release run ${e.url} failed. This mends the cause, and what the project checks passes with it.\n\nThe release has to be started again after this is merged." }
     put(std.path.join(desk_of(run), "draft.json"), std.json.encode(o))?
     y.keep(r, run)
-    let d = Draft { id: e.id.clone(), repo: r.name.clone(), number: e.number, kind: "run", title: o.title.clone(), run: run.clone(), left_out: e.skip.clone(), ask: r.ask.clone(), assign: r.assign.clone(), author: r.author.clone() }
+    let d = Draft { id: e.id.clone(), repo: r.name.clone(), forgejo: r.forgejo.clone(), number: e.number, kind: "run", title: o.title.clone(), run: run.clone(), left_out: e.skip.clone(), ask: r.ask.clone(), assign: r.assign.clone(), author: r.author.clone() }
     d.offer()?
     let t = thread(r.name, e.number)
     t.run = run; t.pr = 0; t.title = o.title.clone(); t.class = "bug"; t.tag = e.tag.clone(); t.was = tag_at(r, e.tag)?
@@ -610,6 +622,7 @@ pub fn work(id: str) -> u8 needs { Own, std.sys.Stdio } fails { Refused } {
     let later = false
     try {
         let r = s.must(e.repo)?
+        if r.forgejo != e.forgejo { fail Stuck { why: "the forge of this event has changed" } }
         if one_of(["triage", "comment", "note", "review", "release"], e.kind) { r.model = r.model_for(e.model, e.id); if !e.model.is_empty() { e.model = r.model.clone() } }
         why = match e.kind {
             "triage" => triage(r, mut e)?,
@@ -656,6 +669,7 @@ pub fn work(id: str) -> u8 needs { Own, std.sys.Stdio } fails { Refused } {
 /// Takes along the pictures that a comment names, from the checkout it was
 /// written about. One that may not go is told when the draft is read.
 priv fn Draft.pictured(mut d: Draft, r: Repo, root: str) needs { Own } fails { Refused } {
+    if !r.forgejo.is_empty() { return }
     let went = try gather(d.id, r.name, root, [d.body.clone()], r.max_image_bytes)
     match went {
         .Ok(g) => { d.album = g.0.clone(); d.body = g.1[0].clone() },
@@ -668,6 +682,7 @@ priv fn Draft.pictured(mut d: Draft, r: Repo, root: str) needs { Own } fails { R
 priv fn Draft.pictured_run(mut d: Draft, r: Repo) needs { Own } fails { Refused } {
     let offer = offer_of(d.run)
     if !offer.is_object() { return }
+    if !r.forgejo.is_empty() { return }
     let went = try gather(d.id, r.name, text_at(offer, ["root"]), [text_at(offer, ["body"]), text_at(offer, ["more"])], r.max_image_bytes)
     match went {
         .Ok(g) => {

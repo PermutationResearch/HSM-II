@@ -9,6 +9,7 @@ pub struct Draft {
     /// That of the event it comes from.
     pub id: str
     pub repo: str
+    pub forgejo: str = ""
     pub number: u64
     /// comment, review, run (a change that `code-agent` posts), tag (moves the
     /// tag of a release), eyes (says that we are on it), or refusal (says that
@@ -79,7 +80,7 @@ pub fn drop_drafts(repo: str, number: u64, why: str, kind: str = "") needs { Own
 /// ready to be posted there.
 pub fn offer_eyes(e: Event) needs { Own } fails { Refused } {
     for o in drafts() { if o.state == "ready" && o.repo == e.repo && (o.number == e.number || o.number == e.pr) { return } }
-    let d = Draft { id: "${e.id}-eyes", repo: e.repo.clone(), number: if e.pr > 0 { e.pr } else { e.number }, kind: "eyes", title: "Say that it was seen" }
+    let d = Draft { id: "${e.id}-eyes", repo: e.repo.clone(), forgejo: e.forgejo.clone(), number: if e.pr > 0 { e.pr } else { e.number }, kind: "eyes", title: "Say that it was seen" }
     d.offer()?
 }
 /// Whether we moved a tag of the repository to this commit.
@@ -112,6 +113,7 @@ pub fn public(given: str) -> str needs { std.sys.Env } {
 
 pub fn Draft.shown(d: Draft) -> str {
     let out = "${d.repo} #${d.number}: ${plain(d.title)}\n\n"
+    if !d.forgejo.is_empty() { out.push("Forgejo: ${d.forgejo}\n") }
     if !d.body.is_empty() { out.push("${if d.kind == "review" { "A review" } else { "A comment" }}, in your name:\n\n${plain(d.body)}\n\n") }
     for n in d.notes { out.push("On ${plain(n.file)}:${n.line}:\n\n${plain(n.body)}\n\n") }
     out.push(d.album.shown())
@@ -151,58 +153,30 @@ pub fn post(id: str, s: Settings, me: str) -> u8 needs { Own, std.sys.Stdio } fa
     let d = draft_named(id)?
     if d.state != "ready" { fail Refused { why: "$id was ${d.state} already${if d.url.is_empty() { "" } else { ": ${d.url}" }}${if d.why.is_empty() { "" } else { ": ${d.why}" }}" } }
     need_person()?
+    let repo = s.must(d.repo)?
+    if d.forgejo != repo.forgejo { fail Refused { why: "the forge of this draft has changed" } }
     std.sys.Stdio.write_out(d.shown())?
+    if !repo.forgejo.is_empty() { repo.forge_write()? }
     if !d.bad_picture.is_empty() { fail Refused { why: "${d.bad_picture}; nothing was posted" } }
     if d.kind == "review" {
-        let head = text_at(gh(["pr", "view", "${d.number}", "--repo", d.repo.clone(), "--json", "headRefOid"])?, ["headRefOid"])
+        let head = text_at(repo.pull_info(d.number)?, ["headRefOid"])
         if head != d.rev { d.state = "dropped"; d.why = "the pull request has changed since"; d.keep()?; fail Refused { why: "the pull request has changed since it was read. Nothing was posted" } }
     }
     let people = !d.ask.is_empty() || !d.assign.is_empty()
-    let first = !d.body.is_empty() || !d.labels.is_empty() || !d.remove.is_empty() || !d.close.is_empty() || people || d.kind == "tag" || d.kind == "eyes" || d.kind == "refusal"
+    let first = !d.notes.is_empty() || !d.body.is_empty() || !d.labels.is_empty() || !d.remove.is_empty() || !d.close.is_empty() || people || d.kind == "tag" || d.kind == "eyes" || d.kind == "refusal"
     if first {
         if !said_yes("Post it?")? { std.sys.Stdio.eprintln("nothing was posted"); return 1 }
-        // The text links the pictures, so they are there before it is. A run's
-        // are sent when its own text is agreed to.
-        if d.run.is_empty() { d.album.upload(d.id)? }
-        // Step by step, and each is kept: a second try does not say it twice.
-        let where = "${d.number}"
-        if d.kind == "review" {
-            let call = ReviewCall { commit_id: d.rev.clone(), event: "COMMENT", body: d.body.clone(), comments: [Inline { path: n.file.clone(), line: n.line, side: "RIGHT", body: n.body.clone() } for n in d.notes] }
-            let file = std.path.join(home(), "drafts/.${d.id}.body")
-            put(file, std.json.encode(call))?
-            d.url = text_at(gh(["api", "repos/${d.repo}/pulls/$where/reviews", "--method", "POST", "--input", file.clone()])?, ["html_url"])
-            let _ = try std.sys.Fs.remove(file)
-            d.body = ""; d.notes = []; d.keep()?
-        } else if !d.body.is_empty() {
-            let file = std.path.join(home(), "drafts/.${d.id}.body")
-            put(file, "${d.body}\n")?
-            d.url = std.text.trim(told(["gh", "issue", "comment", where, "--repo", d.repo.clone(), "--body-file", file.clone()])?)
-            let _ = try std.sys.Fs.remove(file)
-            d.body = ""; d.keep()?
-            let t = thread(d.repo, d.number)
-            t.said.push(d.url.clone())
-            t.keep()?
-        }
-        if d.kind == "eyes" { let _ = told(["gh", "api", d.seen_at(), "--method", "POST", "-f", "content=eyes"])?; d.url = "https://github.com/${d.repo}/issues/${d.number}" }
-        if d.kind == "refusal" { let _ = told(["gh", "api", "repos/${d.repo}/issues/${d.number}/reactions", "--method", "POST", "-f", "content=-1"])?; d.url = "https://github.com/${d.repo}/pull/${d.number}" }
-        if d.kind == "tag" {
-            let r = s.must(d.repo)?
-            let _ = told(["git", "fetch", "-q", "origin", d.rev.clone()], r.dir, 600)?
-            // Only if nobody moved it meanwhile.
-            let _ = told(["git", "push", "-q", "--force-with-lease=refs/tags/${d.tag}:${d.was}", "origin", "${d.rev}:refs/tags/${d.tag}"], r.dir, 600)?
-            d.url = "https://github.com/${d.repo}/releases/tag/${d.tag}"
-        }
-        if !d.remove.is_empty() { let _ = told(["gh", "issue", "edit", "${d.number}", "--repo", d.repo.clone(), "--remove-label", std.text.join(d.remove, ",")])?; d.remove = []; d.keep()? }
-        if !d.labels.is_empty() {
-            let _ = told(["gh", if d.kind == "review" { "pr" } else { "issue" }, "edit", "${d.number}", "--repo", d.repo.clone(), "--add-label", std.text.join(d.labels, ",")])?
-            d.labels = []; d.keep()?
-        }
-        if !d.close.is_empty() { let _ = told(["gh", "issue", "close", "${d.number}", "--repo", d.repo.clone(), "--reason", d.close.clone()])?; d.close = ""; d.keep()? }
+        if repo.forgejo.is_empty() { d.send_github(s)? } else { d.send_forgejo(repo)? }
     }
     if !d.run.is_empty() {
         // It shows the whole change and asks for its own yes at this terminal.
         let words: Vec<str> = [agent(), "post", d.run.clone()]
         let env: Vec<str> = []
+        if !repo.forgejo.is_empty() {
+            env.push("AGENT_FORGEJO=${repo.forgejo}")
+            env.push("AGENT_FORGEJO_REPO=${repo.name}")
+            env.push("AGENT_FORGEJO_HEADER=${repo.header_file()}")
+        }
         // `code-agent` asks for the yes, so it starts the upload after it.
         if !d.album.files.is_empty() { env.push("AGENT_AFTER_YES=${shell(me)} upload ${shell(d.id)}") }
         if !d.author.is_empty() {
@@ -226,7 +200,8 @@ pub fn post(id: str, s: Settings, me: str) -> u8 needs { Own, std.sys.Stdio } fa
     }
     if people {
         let n = pull_in(d.url)
-        if n > 0 {
+        if n > 0 && !repo.forgejo.is_empty() { repo.forge_people(n, d)? }
+        else if n > 0 {
             let words: Vec<str> = ["gh", "pr", "edit", "$n", "--repo", d.repo.clone()]
             for a in d.ask { words.push("--add-reviewer"); words.push(a.clone()) }
             for a in d.assign { words.push("--add-assignee"); words.push(a.clone()) }
@@ -256,7 +231,7 @@ pub struct Wanted { pub name: str, pub color: str, pub text: str, pub there: boo
 
 /// The labels that the settings name, and how they stand at GitHub.
 pub fn labels_of(r: Repo) -> Vec<Wanted> needs { Own } fails { Refused } {
-    let there = parts_of(gh(["label", "list", "--repo", r.name.clone(), "--limit", "500", "--json", "name,color,description"])?)
+    let there = if r.forgejo.is_empty() { parts_of(gh(["label", "list", "--repo", r.name.clone(), "--limit", "500", "--json", "name,color,description"])?) } else { r.forge_pages("/labels")? }
     let all: Vec<Label> = []
     for (name, color, text) in [("bug", "d73a4a", "Something is not working"), ("wontfix", "ffffff", "This will not be worked on"), ("documentation", "0075ca", "Better or more documentation"), ("enhancement", "a2eeef", "Something new or better"), ("proposal", "5319e7", "A maintainer must decide first"), ("question", "d876e3", "More information is asked for"), ("invalid", "e4e669", "This does not seem right"), ("duplicate", "cfd3d7", "This is known already"), (NEEDS, "fbca04", "Waits for an answer of the author")] {
         all.push(Label { name: name.clone(), color: color.clone(), when: text.clone() })
@@ -273,7 +248,7 @@ pub fn labels_of(r: Repo) -> Vec<Wanted> needs { Own } fails { Refused } {
         for t in there {
             if std.text.lower(text_at(t, ["name"])) != std.text.lower(l.name) { continue }
             w.there = true
-            w.same = std.text.lower(text_at(t, ["color"])) == w.color && text_at(t, ["description"]) == w.text
+            w.same = std.text.lower(std.text.trim_matches(text_at(t, ["color"]), "#")) == w.color && text_at(t, ["description"]) == w.text
         }
         out.push(w)
     }
@@ -296,6 +271,7 @@ pub fn make_labels(r: Repo) -> u8 needs { Own, std.sys.Stdio } fails { Refused, 
     for w in some { std.sys.Stdio.write_out("${if w.there { "change" } else { "make  " }}  ${plain(w.name)}  #${w.color}  ${plain(w.text)}\n")? }
     need_person()?
     if !said_yes("Do this at ${r.name}?")? { std.sys.Stdio.eprintln("nothing was changed"); return 1 }
+    if !r.forgejo.is_empty() { r.forge_sync(some)?; return 0 }
     for w in some { let _ = told(["gh", "label", if w.there { "edit" } else { "create" }, w.name.clone(), "--repo", r.name.clone(), "--color", w.color.clone(), "--description", w.text.clone()])? }
     0
 }
@@ -303,14 +279,59 @@ pub fn make_labels(r: Repo) -> u8 needs { Own, std.sys.Stdio } fails { Refused, 
 /// Has GitHub tell us the news at an address of yours.
 pub fn make_hook(r: Repo, url: str, key: str) -> u8 needs { Own, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     if !url.starts_with("https://") || url.contains("@") { fail Refused { why: "the address must start with https://" } }
-    for h in parts_of(gh(["api", "repos/${r.name}/hooks?per_page=100"])?) { if text_at(h, ["config", "url"]) == url { std.sys.Stdio.write_out("${r.name} tells $url already\n")?; return 0 } }
-    std.sys.Stdio.write_out("GitHub will send the news of ${r.name} to ${plain(url)}: issues, comments, pull requests and workflow runs, signed with the secret of this computer.\n")?
+    for h in r.hooks()? { if text_at(h, ["config", "url"]) == url { std.sys.Stdio.write_out("${r.name} tells $url already\n")?; return 0 } }
+    std.sys.Stdio.write_out("${if r.forgejo.is_empty() { "GitHub" } else { r.forgejo.clone() }} will send the news of ${r.name} to ${plain(url)}: issues, comments, pull requests and workflow runs, signed with the secret of this computer.\n")?
     need_person()?
     if !said_yes("Add this webhook?")? { std.sys.Stdio.eprintln("nothing was added"); return 1 }
+    if !r.forgejo.is_empty() {
+        r.forge_write()?
+        let _ = r.forge("/hooks", "POST", "{\"type\":\"forgejo\",\"active\":true,\"events\":[\"issues\",\"issue_comment\",\"pull_request\"],\"config\":{\"url\":${std.json.encode(url)},\"content_type\":\"json\",\"secret\":${std.json.encode(key)}}}")?
+        return 0
+    }
     let file = std.path.join(home(), ".hook")
     // A file, so that no other program sees the secret among our words.
     put(file, "{\"name\":\"web\",\"active\":true,\"events\":[\"issues\",\"issue_comment\",\"pull_request\",\"pull_request_review_comment\",\"workflow_run\"],\"config\":{\"url\":${std.json.encode(url)},\"content_type\":\"json\",\"insecure_ssl\":\"0\",\"secret\":${std.json.encode(key)}}}")?
     let went = try gh(["api", "repos/${r.name}/hooks", "--method", "POST", "--input", file.clone()])
     let _ = try std.sys.Fs.remove(file)
     match went { .Err(Refused { why }) => fail Refused { why: why.clone() }, .Ok(_) => 0 }
+}
+
+priv fn Draft.send_github(mut d: Draft, s: Settings) needs { Own } fails { Refused } {
+    // The text links the pictures, so they are there before it is. A run's
+    // are sent when its own text is agreed to.
+    if d.run.is_empty() { d.album.upload(d.id)? }
+    // Step by step, and each is kept: a second try does not say it twice.
+    let where = "${d.number}"
+    if d.kind == "review" {
+        let call = ReviewCall { commit_id: d.rev.clone(), event: "COMMENT", body: d.body.clone(), comments: [Inline { path: n.file.clone(), line: n.line, side: "RIGHT", body: n.body.clone() } for n in d.notes] }
+        let file = std.path.join(home(), "drafts/.${d.id}.body")
+        put(file, std.json.encode(call))?
+        d.url = text_at(gh(["api", "repos/${d.repo}/pulls/$where/reviews", "--method", "POST", "--input", file.clone()])?, ["html_url"])
+        let _ = try std.sys.Fs.remove(file)
+        d.body = ""; d.notes = []; d.keep()?
+    } else if !d.body.is_empty() {
+        let file = std.path.join(home(), "drafts/.${d.id}.body")
+        put(file, "${d.body}\n")?
+        d.url = std.text.trim(told(["gh", "issue", "comment", where, "--repo", d.repo.clone(), "--body-file", file.clone()])?)
+        let _ = try std.sys.Fs.remove(file)
+        d.body = ""; d.keep()?
+        let t = thread(d.repo, d.number)
+        t.said.push(d.url.clone())
+        t.keep()?
+    }
+    if d.kind == "eyes" { let _ = told(["gh", "api", d.seen_at(), "--method", "POST", "-f", "content=eyes"])?; d.url = "https://github.com/${d.repo}/issues/${d.number}" }
+    if d.kind == "refusal" { let _ = told(["gh", "api", "repos/${d.repo}/issues/${d.number}/reactions", "--method", "POST", "-f", "content=-1"])?; d.url = "https://github.com/${d.repo}/pull/${d.number}" }
+    if d.kind == "tag" {
+        let r = s.must(d.repo)?
+        let _ = told(["git", "fetch", "-q", "origin", d.rev.clone()], r.dir, 600)?
+        // Only if nobody moved it meanwhile.
+        let _ = told(["git", "push", "-q", "--force-with-lease=refs/tags/${d.tag}:${d.was}", "origin", "${d.rev}:refs/tags/${d.tag}"], r.dir, 600)?
+        d.url = "https://github.com/${d.repo}/releases/tag/${d.tag}"
+    }
+    if !d.remove.is_empty() { let _ = told(["gh", "issue", "edit", "${d.number}", "--repo", d.repo.clone(), "--remove-label", std.text.join(d.remove, ",")])?; d.remove = []; d.keep()? }
+    if !d.labels.is_empty() {
+        let _ = told(["gh", if d.kind == "review" { "pr" } else { "issue" }, "edit", "${d.number}", "--repo", d.repo.clone(), "--add-label", std.text.join(d.labels, ",")])?
+        d.labels = []; d.keep()?
+    }
+    if !d.close.is_empty() { let _ = told(["gh", "issue", "close", "${d.number}", "--repo", d.repo.clone(), "--reason", d.close.clone()])?; d.close = ""; d.keep()? }
 }

@@ -1,0 +1,55 @@
+namespace agent
+
+/// Issues passes a snapshot outside the checkout. The provider and host stay
+/// with the draft through a resume, including when posting a follow-up.
+@derive(std.Json)
+priv struct IssueContext { host: str = "", home: Home, issue: Issue }
+
+priv fn issue_context(source: str, number: str) -> IssueContext needs { Machine } fails { Failed } {
+    if std.sys.Env.var("AGENT_FORGEJO_INPUT") is .Some(path) {
+        let snapshot = std.json.decode<IssueContext>(std.sys.Fs.read_text(path) ?? "") ?? fail Failed { why: "invalid Forgejo issue snapshot" }
+        if snapshot.host.is_empty() || snapshot.home.url != "https://${snapshot.host}/${snapshot.home.nameWithOwner}" || number != "${snapshot.issue.number}" {
+            fail Failed { why: "this snapshot belongs to a different issue" }
+        }
+        return snapshot
+    }
+    let home = std.json.decode<Home>(host(["gh", "repo", "view", "--json", "nameWithOwner,url,defaultBranchRef"], source)?) ?? fail Failed { why: "gh gave an answer that is not understood" }
+    let issue = std.json.decode<Issue>(host(["gh", "issue", "view", number.clone(), "--json", "number,title,body,url,state,comments"], source)?) ?? fail Failed { why: "gh gave an answer that is not understood" }
+    IssueContext { home, issue }
+}
+
+priv fn issue_check_forge(d: Draft) needs { Machine } fails { Failed } {
+    if d.forgejo != (std.sys.Env.var("AGENT_FORGEJO") ?? "") { fail Failed { why: "the forge of this draft has changed. Post through issues" } }
+    if d.forgejo.is_empty() { return }
+    if d.repo != (std.sys.Env.var("AGENT_FORGEJO_REPO") ?? "") || !(std.sys.Fs.exists(std.sys.Env.var("AGENT_FORGEJO_HEADER") ?? "") ?? false) {
+        fail Failed { why: "post this Forgejo draft through issues" }
+    }
+    if !d.branch.is_empty() {
+        let origin = host(["git", "remote", "get-url", "--push", "origin"], d.source)?
+        let at = if origin.ends_with(".git") { origin[0..origin.len() - 4].clone() } else { origin.clone() }
+        if !one_of(["https://${d.forgejo}/${d.repo}", "git@${d.forgejo}:${d.repo}", "ssh://git@${d.forgejo}/${d.repo}"], at) {
+            fail Failed { why: "the push destination differs from the Forgejo draft" }
+        }
+    }
+}
+
+priv fn issue_forge_send(d: Draft, name: str, path: str, body: str) -> str needs { Machine } fails { Failed } {
+    let file = std.path.join(desk_of(name), "forgejo.json")
+    let header = std.sys.Env.var("AGENT_FORGEJO_HEADER") ?? fail Failed { why: "missing Forgejo header" }
+    if (try std.sys.Fs.write_atomic(file, body)) is .Err(_) { fail Failed { why: "cannot prepare the request" } }
+    defer { let _ = try std.sys.Fs.remove(file) }
+    let url = "https://${d.forgejo}/api/v1/repos/${d.repo}/$path"
+    let result = host(["curl", "-q", "--silent", "--fail", "--globoff", "--max-time", "60", "--header", "@$header", "--header", "Content-Type: application/json", "--data-binary", "@$file", url], "")?
+    let value = std.json.Value.parse(result) ?? fail Failed { why: "invalid Forgejo reply" }
+    let posted = text_at(value, "html_url")
+    if !posted.starts_with("https://${d.forgejo}/${d.repo}/") { fail Failed { why: "unexpected Forgejo reply" } }
+    posted
+}
+
+priv fn issue_forge_comment(d: Draft, name: str, n: u64, body: str) -> str needs { Machine } fails { Failed } {
+    issue_forge_send(d, name, "issues/$n/comments", "{\"body\":${std.json.encode(body)}}")?
+}
+
+priv fn issue_forge_pr(d: Draft, name: str) -> str needs { Machine } fails { Failed } {
+    issue_forge_send(d, name, "pulls", "{\"base\":${std.json.encode(d.into)},\"head\":${std.json.encode(d.branch)},\"title\":${std.json.encode(d.title)},\"body\":${std.json.encode(d.body)}}")?
+}

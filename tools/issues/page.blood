@@ -71,7 +71,9 @@ const act = (label, run) => make("button", label, { type: "button", onclick: saf
 function link(repo, number, pull) {
   // The thread of a release is named after its run.
   if (!number || number > 1e9) return make("span", repo);
-  return make("a", repo + "#" + number, { href: "https://github.com/" + repo + (pull ? "/pull/" : "/issues/") + number, target: "_blank", rel: "noreferrer" });
+  const forge = state.repos.find((r) => r.name === repo)?.forgejo;
+  const section = pull ? (forge ? "/pulls/" : "/pull/") : "/issues/";
+  return make("a", repo + "#" + number, { href: "https://" + (forge || "github.com") + "/" + repo + section + number, target: "_blank", rel: "noreferrer" });
 }
 function row(first, title, detail, buttons) {
   const el = make("article", "");

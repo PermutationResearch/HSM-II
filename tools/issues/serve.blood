@@ -58,12 +58,19 @@ priv fn said(status: u16, what: str) -> http.Response { http.Response.json(statu
 /// GitHub's delivery. Only its signature lets it in.
 priv fn delivery(hook: str, mut req: http.Request) -> http.Response needs { Own } fails { Refused } {
     if !verified(hook, req.body_bytes(), req.header("x-hub-signature-256") ?? "") { return said(401u16, "the signature is not right") }
-    let kind = req.header("x-github-event") ?? ""
-    let id = req.header("x-github-delivery") ?? ""
+    let kind = req.header("x-forgejo-event") ?? req.header("x-github-event") ?? ""
+    let id = req.header("x-forgejo-delivery") ?? req.header("x-github-delivery") ?? ""
     if kind.is_empty() || req.route_id() == 22u32 && id.is_empty() { return said(400u16, "missing event or delivery ID") }
     if kind == "ping" { return said(200u16, "pong") }
     let p = std.json.Value.parse_bytes(req.body_bytes()) ?? return said(400u16, "this is not JSON")
-    let record = receive(settings()?, kind, p, id)?
+    let s = settings()?
+    if s.repo(text_at(p, ["repository", "full_name"])) is .Some(r) {
+        if !r.forgejo.is_empty() {
+            if text_at(p, ["repository", "html_url"]) != "https://${r.forgejo}/${r.name}" { return said(400u16, "wrong Forgejo repository") }
+            if kind == "issue_comment" { p = with_field(p, "comment", r.forge_comment(dig(p, ["comment"]))) }
+        } else if req.header("x-forgejo-event") is .Some(_) { return said(400u16, "wrong forge") }
+    }
+    let record = receive(s, kind, p, id)?
     if id.is_empty() { return said(202u16, record.said) }
     http.Response.json(202u16, record)
 }

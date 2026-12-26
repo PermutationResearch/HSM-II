@@ -85,3 +85,23 @@ test "how hard to think has several spellings, and any other word is left" {
     assert level_of("banana") is .None
     assert order_in("/agent", "/agent go\n/thinking banana") is .Some(o) && o.think.is_empty() && o.said == "go"
 }
+
+test "Forgejo host, numeric labels and new-side review positions" {
+    let r = Repo { name: "o/r", dir: ".", forgejo: "forge.example.test:8443" }
+    assert r.forge_error().is_empty()
+    for host in ["https://forge.example.test", "evil@forge.example.test", "forge.example.test/path"] {
+        let bad = r.clone()
+        bad.forgejo = host.clone()
+        assert !bad.forge_error().is_empty()
+    }
+    let labels = parts_of(std.json.Value.parse(r#"[{"id":52,"name":"Question"}]"#) ?? std.json.Value.Null)
+    assert (try r.forge_label(labels, "question")) is .Ok(id) && id == 52
+    assert (try r.forge_label(labels, "unknown")) is .Err(_)
+    let draft = Draft { id: "a", repo: r.name.clone(), number: 8, kind: "review", rev: "abc", notes: [Note { file: "x", line: 7, body: "why?" }] }
+    let call = std.json.Value.parse(draft.forge_review()) ?? std.json.Value.Null
+    let comments = parts_of(dig(call, ["comments"]))
+    assert text_at(call, ["commit_id"]) == "abc" && comments.len() == 1
+    assert number_at(comments[0], ["new_position"]) == 7 && text_at(comments[0], ["path"]) == "x"
+    assert pull_in("https://forge.example.test/o/r/pulls/8") == 8
+    assert pull_in("https://github.com/o/r/pull/8") == 8
+}

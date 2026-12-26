@@ -56,7 +56,9 @@ pub struct Gate {
 
 @derive(std.Json)
 pub struct Repo {
-    /// `owner/name` at GitHub, and our clone of it.
+    /// Forgejo host, or empty for GitHub.
+    pub forgejo: str = ""
+    /// `owner/name` and our clone of it.
     pub name: str
     pub dir: str
     /// Must pass besides the new test before a change is offered.
@@ -180,6 +182,9 @@ priv fn Settings.wrong(s: Settings) -> str {
     if s.light == 0 { return "`light` is at least 1" }
     if s.hours == 0 { return "`hours` is at least 1" }
     for r in s.repos {
+        let error = r.forge_error()
+        if !error.is_empty() { return "${r.name}: $error" }
+        for other in s.repos { if std.text.lower(r.name) == std.text.lower(other.name) && r.forgejo != other.forgejo { return "choose one host for ${r.name}" } }
         if !(r.budget > 0.0) { return "${r.name}: `budget` is more than 0" }
         if r.minutes == 0 || r.release_minutes == 0 { return "${r.name}: `minutes` and `release_minutes` are at least 1" }
         if !r.think.is_empty() && r.think != "auto" && level_of(r.think) is .None { return "${r.name}: `think` is off, minimal, low, medium, high, xhigh, max or auto, not ${r.think}" }

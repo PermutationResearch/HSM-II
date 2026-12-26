@@ -8,7 +8,9 @@ priv struct Cli { priv command: Command }
 priv enum Command {
     /// Watch a repository, or change how. The rest is in the settings file.
     Watch {
-        @cli.Command(positional: true, help: "owner/name at GitHub")
+        @cli.Command(help: "Forgejo host (HTTPS), instead of GitHub")
+        forgejo: str = "",
+        @cli.Command(positional: true, help: "owner/name")
         repo: str,
         @cli.Command(help: "Your clone of it")
         dir: str = ".",
@@ -104,7 +106,7 @@ priv fn setup() -> u8 needs { std.sys.Host, Posix } fails { Refused, std.sys.IoE
 priv fn run(c: Command, me: str) -> u8 needs { std.sys.Host, Posix } fails { Refused, std.sys.IoError } {
     make_home()?
     match c {
-        .Watch { repo, dir, check, profile } => {
+        .Watch { repo, dir, check, profile, forgejo } => {
             let named = std.text.split(repo, "/")
             if named.len() != 2 || named[0].is_empty() || named[1].is_empty() { fail Refused { why: "name it as owner/name" } }
             let _ = sound(std.text.replace(repo, "/", "-"))?
@@ -112,7 +114,7 @@ priv fn run(c: Command, me: str) -> u8 needs { std.sys.Host, Posix } fails { Ref
             alone(|| {
                 let all = written()?
                 let mine = std.json.object()
-                for (k, v) in [("name", repo.clone()), ("dir", at.clone()), ("check", check.clone()), ("profile", profile.clone())] { if !v.is_empty() { mine.push(k.clone(), std.json.Value.Str { value: v.clone() }) } }
+                for (k, v) in [("name", repo.clone()), ("dir", at.clone()), ("forgejo", forgejo.clone()), ("check", check.clone()), ("profile", profile.clone())] { if !v.is_empty() { mine.push(k.clone(), std.json.Value.Str { value: v.clone() }) } }
                 let own = mine.finish()
                 let list: Vec<str> = []
                 let known = false
@@ -123,6 +125,8 @@ priv fn run(c: Command, me: str) -> u8 needs { std.sys.Host, Posix } fails { Ref
                 let next = with_field(all, "repos", std.json.Value.parse("[${std.text.join(list, ",")}]") ?? std.json.Value.Null)
                 // A profile that is not there is told now, before it is written.
                 let _ = resolved(next)?
+                let error = Repo { name: repo.clone(), dir: at.clone(), forgejo: forgejo.clone() }.forge_error()
+                if !error.is_empty() { fail Refused { why: error } }
                 put(settings_file(), std.json.encode_pretty(next))?
             })?
             std.sys.Stdio.write_out("$repo is watched from now on. See ${settings_file()}\n")?

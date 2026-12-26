@@ -75,8 +75,11 @@ pub fn look(s: Settings, r: Repo, all: bool) -> u64 needs { Own } fails { Refuse
     let from = if last.is_empty() { next.clone() } else { last.clone() }
     let start = stamp(from)
     let taken: u64 = 0
-    let news = pages("repos/${r.name}/issues?state=all&sort=updated&direction=asc&since=$from")?
-    if all { for x in pages("repos/${r.name}/issues?state=open&sort=created&direction=asc")? { news.push(x.clone()) } }
+    let news = if r.forgejo.is_empty() { pages("repos/${r.name}/issues?state=all&sort=updated&direction=asc&since=$from")? } else { r.forge_pages("/issues?state=all&since=$from")? }
+    if all {
+        let open = if r.forgejo.is_empty() { pages("repos/${r.name}/issues?state=open&sort=created&direction=asc")? } else { r.forge_pages("/issues?state=open")? }
+        for x in open { news.push(x.clone()) }
+    }
     for i in news {
         let n = number_at(i, ["number"])
         let pull = !dig(i, ["pull_request"]).is_null()
@@ -84,17 +87,20 @@ pub fn look(s: Settings, r: Repo, all: bool) -> u64 needs { Own } fails { Refuse
         let fresh = stamp(text_at(i, ["created_at"])) >= start || all
         let kind = if pull { "pull_request" } else { "issues" }
         if open && !fresh || !open && stamp(text_at(i, ["closed_at"])) < start { continue }
-        let whole = if pull { gh(["api", "repos/${r.name}/pulls/$n"])? } else { i.clone() }
+        let whole = if pull && !r.forgejo.is_empty() { r.forge("/pulls/$n")? } else if pull { gh(["api", "repos/${r.name}/pulls/$n"])? } else { i.clone() }
         let said = arrive(s, kind, as_event(r.name, if open { "opened" } else { "closed" }, "\"${if pull { "pull_request" } else { "issue" }}\":${whole.encode()}"))?
         if said.starts_with("taken") { taken += 1 }
     }
-    for c in pages("repos/${r.name}/issues/comments?sort=updated&direction=asc&since=$from")? {
+    let comments = if r.forgejo.is_empty() { pages("repos/${r.name}/issues/comments?sort=updated&direction=asc&since=$from")? } else { r.forge_pages("/issues/comments?since=$from")? }
+    for item in comments {
+        let c = if r.forgejo.is_empty() { item.clone() } else { r.forge_comment(item) }
         if stamp(text_at(c, ["created_at"])) < start { continue }
-        let n = last_number(text_at(c, ["issue_url"]))
-        let pull = if text_at(c, ["html_url"]).contains("/pull/") { ",\"pull_request\":{}" } else { "" }
+        let n = last_number(if text_at(c, ["issue_url"]).is_empty() { text_at(c, ["pull_request_url"]) } else { text_at(c, ["issue_url"]) })
+        let pull = if text_at(c, ["html_url"]).contains("/pull/") || text_at(c, ["html_url"]).contains("/pulls/") { ",\"pull_request\":{}" } else { "" }
         let said = arrive(s, "issue_comment", as_event(r.name, "created", "\"issue\":{\"number\":$n$pull},\"comment\":${c.encode()}"))?
         if said.starts_with("taken") { taken += 1 }
     }
+    if !r.forgejo.is_empty() { put(mark, next)?; return taken }
     for c in pages("repos/${r.name}/pulls/comments?sort=updated&direction=asc&since=$from")? {
         if stamp(text_at(c, ["created_at"])) < start { continue }
         let said = arrive(s, "pull_request_review_comment", as_event(r.name, "created", "\"pull_request\":{\"number\":${last_number(text_at(c, ["pull_request_url"]))}},\"comment\":${c.encode()}"))?

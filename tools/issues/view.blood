@@ -11,7 +11,7 @@ priv fn Check.of(what: str, trouble: str, help: str = "") -> Check { Check { ok:
 pub fn checks(s: Settings, ask: bool) -> Vec<Check> needs { Own } fails { Refused } {
     let out: Vec<Check> = []
     let trials: Vec<Vec<str>> = [["git", "--version"], [agent(), "--version"], [checkout(), "version"]]
-    if ask { trials.push(["gh", "auth", "status"]) }
+    if ask && (s.repos.is_empty() || ![r.name.clone() for r in s.repos if r.forgejo.is_empty()].is_empty()) { trials.push(["gh", "auth", "status"]) }
     for t in trials {
         let went = try ran(t)
         let trouble = match went { .Ok(x) => if x.code == 0 { "" } else { clip(plain(std.text.trim("${x.note}\n${x.text}")), 300) }, .Err(Refused { why }) => why.clone() }
@@ -31,19 +31,24 @@ pub fn checks(s: Settings, ask: bool) -> Vec<Check> needs { Own } fails { Refuse
         out.push(Check.of("${r.name}: the clone", trouble))
         out.push(Check.of("${r.name}: what must pass", if r.gate_words(false, []).is_empty() && !r.own { "nothing is set" } else { "" }, "set `check`, `gates` or a `profile`"))
         if !ask { continue }
-        let may = try gh(["repo", "view", r.name.clone(), "--json", "viewerPermission"])
-        let right = match may { .Ok(v) => text_at(v, ["viewerPermission"]), .Err(Refused { why }) => clip(plain(why), 300) }
-        out.push(Check.of("${r.name}: your rights", if one_of(["ADMIN", "MAINTAIN", "WRITE"], right) { "" } else { "you may not write there: $right" }))
+        if !r.forgejo.is_empty() {
+            let trouble = match (try r.forge_write()) { .Ok(_) => "", .Err(Refused { why }) => why.clone() }
+            out.push(Check.of("${r.name}: your rights", trouble))
+        } else {
+            let may = try gh(["repo", "view", r.name.clone(), "--json", "viewerPermission"])
+            let right = match may { .Ok(v) => text_at(v, ["viewerPermission"]), .Err(Refused { why }) => clip(plain(why), 300) }
+            out.push(Check.of("${r.name}: your rights", if one_of(["ADMIN", "MAINTAIN", "WRITE"], right) { "" } else { "you may not write there: $right" }))
+        }
         let labels = try labels_of(r)
         match labels {
             .Ok(all) => { let bad = [w.name.clone() for w in all if !w.same]; out.push(Check.of("${r.name}: labels", if bad.is_empty() { "" } else { "missing or different: ${std.text.join(bad, ", ")}" }, "issues labels ${r.name}")) },
             .Err(Refused { why }) => out.push(Check.of("${r.name}: labels", clip(plain(why), 300))),
         }
         if s.look_minutes > 0 { continue }
-        let hooks = try gh(["api", "repos/${r.name}/hooks?per_page=100"])
+        let hooks = try r.hooks()
         let there = false
         if hooks is .Ok(v) {
-            for h in parts_of(v) {
+            for h in v {
                 let url = text_at(h, ["config", "url"])
                 if url.ends_with("/webhook") || url.ends_with("/webhook/github") { there = true; break }
             }

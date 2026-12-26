@@ -1,13 +1,11 @@
 # issues
 
-Watches GitHub repositories. It sorts new issues, has faults mended by
+Watches GitHub and Forgejo repositories. It sorts new issues, has faults mended by
 [`code-agent`](../agent/README.md), answers questions, reads pull requests, and
-follows what is said afterwards. Everything it wants to say or change at GitHub
+follows what is said afterwards. Everything it wants to say or change on a repository
 waits as a draft: **you read it and type `yes`, or it is never posted.**
 
-This Blood port covers RoboOMP's GitHub workflow. The
-[comparison](../parity/roboomp.md) lists the differences, including the
-Forgejo backend.
+The [comparison](../parity/roboomp.md) lists differences from RoboOMP.
 
     issues watch owner/name --dir ~/code/name --profile npm
     issues setup                 # what is missing, and how to get the news
@@ -15,7 +13,27 @@ Forgejo backend.
     issues drafts                # what waits for you
     issues post ID               # read it, type yes
 
-You need `gh` (signed in), `git`, `code-agent` and `checkout`.
+You need `git`, `code-agent` and `checkout`. GitHub needs `gh` (signed in).
+
+## Forgejo
+
+    issues watch owner/name --dir ~/code/name --forgejo forge.example.org
+    issues look --all --only owner/name
+
+For access, put a single HTTP header of the form
+`Authorization: token TOKEN` in `$ISSUES_HOME/forgejo-forge.example.org.header`
+with mode 0600. The default home is `~/.local/state/issues`. All Forgejo API
+calls use this file with curl over HTTPS. Keep the file outside the clone.
+Use a host name without a scheme or path, optionally followed by a port.
+Choose one host per owner/name in an Issues home. Use a separate home when
+watching the same repository name on another host.
+
+Issues reads the repository permissions before posting and translates labels
+to numeric IDs. A pull review checks the commit before it sends line notes.
+Post Code Agent runs with `issues post ID` to use the draft's original host.
+Use an HTTPS or SSH Git origin for that host. The GitHub Actions release
+workflow and image-branch uploads are GitHub-only. Forgejo uses direct access
+and does not use the GitHub proxy.
 
 ## What happens
 

@@ -78,6 +78,7 @@ priv struct TouchedList { changes: Vec<Touched> = [] }
 /// What there is to post, and where. Kept out of the agent's reach.
 @derive(std.Json)
 priv struct Draft {
+    forgejo: str = ""
     repo: str
     number: u64
     source: str
@@ -185,9 +186,10 @@ pub fn issue(c: Case) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails 
     let think = think_word(c.think)?
     let heads = heads_in(c.template)?
     let source = std.sys.Fs.resolve(c.dir)?
-    let home = std.json.decode<Home>(host(["gh", "repo", "view", "--json", "nameWithOwner,url,defaultBranchRef"], source)?) ?? fail Failed { why: "gh gave an answer that is not understood" }
     if c.issue.is_empty() || c.issue.starts_with("-") { fail Failed { why: "give the number or the address of an issue" } }
-    let i = std.json.decode<Issue>(host(["gh", "issue", "view", c.issue.clone(), "--json", "number,title,body,url,state,comments"], source)?) ?? fail Failed { why: "gh gave an answer that is not understood" }
+    let context = issue_context(source, c.issue)?
+    let home = context.home.clone()
+    let i = context.issue.clone()
     if i.url != "${home.url}/issues/${i.number}" { fail Failed { why: "${i.url} is not an issue of ${home.nameWithOwner}, which $source belongs to" } }
     if i.state == "CLOSED" { std.sys.Stdio.eprintln("note: the issue is closed") }
     let into = home.defaultBranchRef.name.clone()
@@ -202,7 +204,7 @@ pub fn issue(c: Case) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails 
     let at = open_run("issue-${i.number}", source, rev, c.with)?
     std.sys.Stdio.eprintln("issue:    ${plain(i.title)}\ncheckout: ${at.root}")
     let p = Stage {
-        draft: Draft { repo: home.nameWithOwner.clone(), number: i.number, source: source.clone(), root: at.root.clone(), into, body: "" },
+        draft: Draft { forgejo: context.host.clone(), repo: home.nameWithOwner.clone(), number: i.number, source: source.clone(), root: at.root.clone(), into, body: "" },
         title: i.title.clone(), told: i.told(), wish: c.wish, check: c.check.clone(), prepare: c.prepare.clone(), tidy: c.tidy.clone(), branch, heads,
         network: c.network, engine: c.engine, model: c.model.clone(), url: c.url.clone(), second: c.second.clone(), think,
     }
@@ -380,10 +382,12 @@ pub fn post(name: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, st
     if name.contains("/") { fail Failed { why: "give the name of a run, not a path" } }
     let file = std.path.join(desk_of(name), "draft.json")
     let d = std.json.decode<Draft>(std.sys.Fs.read_text(file) ?? fail Failed { why: "$name has nothing to post" }) ?? fail Failed { why: "the record of $name is not understood" }
+    issue_check_forge(d)?
     if !d.posted.is_empty() && !d.more.is_empty() { return post_more(name, d)? }
     if !d.posted.is_empty() { fail Failed { why: "this was posted already: ${d.posted}" } }
     if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { fail Failed { why: "posting needs a person at a terminal, who reads it and says yes" } }
 
+    if !d.forgejo.is_empty() { std.sys.Stdio.write_out("Forgejo: ${plain(d.forgejo)}\n")? }
     let answer = d.branch.is_empty()
     let change = if answer { "" } else { checkout(["diff", name.clone(), "--patch"])? }
     let files = if answer { [] } else { touched(name, "")? }
@@ -397,11 +401,13 @@ pub fn post(name: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, st
     let text = std.path.join(desk_of(name), "post.md")
     std.sys.Fs.write_atomic(text, "${d.body}\n")?
     if answer {
-        d.posted = host(["gh", "issue", "comment", "${d.number}", "--repo", d.repo.clone(), "--body-file", text], "")?
+        d.posted = if d.forgejo.is_empty() { host(["gh", "issue", "comment", "${d.number}", "--repo", d.repo.clone(), "--body-file", text], "")? }
+            else { issue_forge_comment(d, name, d.number, d.body)? }
     } else {
         if checkout(["diff", name.clone(), "--patch"])? != change { fail Failed { why: "the files changed while you were reading. Nothing was posted" } }
         d.push(name, d.title, files)?
-        d.posted = host(["gh", "pr", "create", "--repo", d.repo.clone(), "--base", d.into.clone(), "--head", d.branch.clone(), "--title", d.title.clone(), "--body-file", text], d.source)?
+        d.posted = if d.forgejo.is_empty() { host(["gh", "pr", "create", "--repo", d.repo.clone(), "--base", d.into.clone(), "--head", d.branch.clone(), "--title", d.title.clone(), "--body-file", text], d.source)? }
+            else { issue_forge_pr(d, name)? }
     }
     if !answer { d.mark = std.text.trim(checkout(["snap", name.clone(), "-m", "posted"])?) }
     std.sys.Fs.write_atomic(file, std.json.encode(d))?
@@ -460,6 +466,7 @@ pub fn more_to_post(name: str) needs { Machine, std.sys.Stdio } fails { Failed, 
 /// The change since the pull request was posted, and a word about it there.
 priv fn post_more(name: str, given: Draft) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let d = given.clone()
+    issue_check_forge(d)?
     if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { fail Failed { why: "posting needs a person at a terminal, who reads it and says yes" } }
     let since: Vec<str> = ["diff", name.clone(), "--patch", "--since", d.mark.clone()]
     let change = checkout(since)?
@@ -471,7 +478,13 @@ priv fn post_more(name: str, given: Draft) -> u8 needs { Machine, std.sys.Stdio 
     if !files.is_empty() { d.push(name, one_line("${d.title}: ${d.more}", 100), files)? }
     let text = std.path.join(desk_of(name), "post.md")
     std.sys.Fs.write_atomic(text, "${d.more}\n")?
-    let _ = host(["gh", "pr", "comment", d.posted.clone(), "--body-file", text], "")?
+    if d.forgejo.is_empty() { let _ = host(["gh", "pr", "comment", d.posted.clone(), "--body-file", text], "")? }
+    else {
+        let start = "https://${d.forgejo}/${d.repo}/pulls/"
+        if !d.posted.starts_with(start) { fail Failed { why: "wrong Forgejo pull request" } }
+        let n = std.num.parse_u64(d.posted[start.len()..d.posted.len()]) ?? fail Failed { why: "invalid Forgejo pull request" }
+        let _ = issue_forge_comment(d, name, n, d.more)?
+    }
     d.more = ""
     d.mark = std.text.trim(checkout(["snap", name.clone(), "-m", "posted"])?)
     std.sys.Fs.write_atomic(std.path.join(desk_of(name), "draft.json"), std.json.encode(d))?

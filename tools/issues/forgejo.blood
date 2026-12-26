@@ -1,0 +1,176 @@
+/// Forgejo's API is deliberately separate from gh. A configured host selects
+/// the destination and the local header file. No URL from an event is followed.
+namespace issues
+
+pub fn Repo.forge_error(r: Repo) -> str {
+    if r.forgejo.is_empty() { return "" }
+    let halves = std.text.split(r.name, "/")
+    if halves.len() != 2 || (try sound(halves[0])) is .Err(_) || (try sound(halves[1])) is .Err(_) { return "expected owner/name" }
+    let host = std.text.split(r.forgejo, ":")
+    if host.len() > 2 || (try sound(host[0])) is .Err(_) || host.len() == 2 && (std.num.parse_u64(host[1]) ?? 0) == 0 { return "forgejo must be a host or host:port" }
+    if !r.release.is_empty() { return "GitHub release monitoring is unavailable for Forgejo" }
+    ""
+}
+
+pub fn Repo.header_file(r: Repo) -> str needs { std.sys.Env } {
+    std.path.join(home(), "forgejo-${r.forgejo}.header")
+}
+
+pub fn Repo.forge(r: Repo, path: str, method: str = "GET", data: str = "") -> std.json.Value needs { Own } fails { Refused } {
+    if r.forgejo.is_empty() || !r.forge_error().is_empty() { fail Refused { why: "missing or invalid Forgejo host" } }
+    let header = r.header_file()
+    if !(std.sys.Fs.exists(header) ?? false) { fail Refused { why: "missing Forgejo authorization header for ${r.forgejo}" } }
+    // Disable curlrc, globbing and redirects. Neither the token nor the body
+    // goes in the argument list, and errors never print request/response data.
+    let args: Vec<str> = ["curl", "-q", "--silent", "--globoff", "--max-time", "60", "--request", method.clone(), "--header", "@$header", "--header", "Content-Type: application/json", "--write-out", "\\n%{http_code}"]
+    let file = std.path.join(home(), "logs/.forge-${Posix.pid()}.body")
+    if !data.is_empty() { put(file, data)?; args.push("--data-binary"); args.push("@$file") }
+    defer { if !data.is_empty() { let _ = try std.sys.Fs.remove(file) } }
+    args.push("https://${r.forgejo}/api/v1/repos/${r.name}$path")
+    let result = bare(args)?
+    let boundary = std.text.rfind(result.text, "\n") ?? fail Refused { why: "Forgejo request failed for ${r.name}" }
+    let code = std.num.parse_u64(result.text[boundary + 1..result.text.len()]) ?? 0
+    if result.code != 0 || code < 200 || code >= 300 { fail Refused { why: "Forgejo $method failed for ${r.name} (HTTP $code)" } }
+    if boundary == 0 { return std.json.Value.Null }
+    std.json.Value.parse(result.text[0..boundary]) ?? fail Refused { why: "invalid JSON from Forgejo" }
+}
+
+pub fn Repo.forge_write(r: Repo) needs { Own } fails { Refused } {
+    let rights = dig(r.forge("")?, ["permissions"])
+    if !(dig(rights, ["push"]).as_bool() ?? false) && !(dig(rights, ["admin"]).as_bool() ?? false) {
+        fail Refused { why: "no Forgejo write permission for ${r.name} at ${r.forgejo}" }
+    }
+}
+
+pub fn Repo.forge_pages(r: Repo, path: str) -> Vec<std.json.Value> needs { Own } fails { Refused } {
+    let joined = if path.contains("?") { "&" } else { "?" }
+    let out: Vec<std.json.Value> = []
+    for n in 1..1000 {
+        let result = r.forge("$path${joined}limit=50&page=$n")?
+        if !result.is_array() { fail Refused { why: "expected a Forgejo list" } }
+        for item in parts_of(result) { out.push(item.clone()) }
+        if result.len() < 50 { return out }
+    }
+    fail Refused { why: "too many Forgejo pages" }
+}
+
+priv fn forge_item(v: std.json.Value) -> std.json.Value {
+    let item = with_field(v, "author", dig(v, ["user"]))
+    item = with_field(item, "url", dig(v, ["html_url"]))
+    with_field(item, "state", std.json.Value.Str { value: std.text.upper(text_at(v, ["state"])) })
+}
+
+pub fn Repo.forge_issue(r: Repo, n: u64) -> std.json.Value needs { Own } fails { Refused } {
+    let issue = forge_item(r.forge("/issues/$n")?)
+    let list = r.forge("/issues/$n/comments")?
+    if !list.is_array() { fail Refused { why: "expected Forgejo comments" } }
+    let comments = [forge_item(c).encode() for c in parts_of(list)]
+    with_field(issue, "comments", std.json.Value.parse("[${std.text.join(comments, ",")}]") ?? std.json.Value.Null)
+}
+
+pub fn Repo.pull_info(r: Repo, n: u64) -> std.json.Value needs { Own } fails { Refused } {
+    if r.forgejo.is_empty() { return gh(["pr", "view", "$n", "--repo", r.name.clone(), "--json", "number,title,body,state,author,baseRefName,headRefOid"])? }
+    let p = forge_item(r.forge("/pulls/$n")?)
+    with_field(with_field(p, "headRefOid", dig(p, ["head", "sha"])), "baseRefName", dig(p, ["base", "ref"]))
+}
+
+pub fn Repo.forge_label(r: Repo, labels: [std.json.Value], name: str) -> u64 fails { Refused } {
+    for label in labels {
+        let id = number_at(label, ["id"])
+        if id > 0 && std.text.lower(text_at(label, ["name"])) == std.text.lower(name) { return id }
+    }
+    fail Refused { why: "${r.name}: no label $name on Forgejo. Run issues labels first" }
+}
+
+pub fn Repo.forge_labels(r: Repo, n: u64, names: [str], remove: bool) needs { Own } fails { Refused } {
+    let labels = r.forge_pages("/labels")?
+    let ids: Vec<u64> = []
+    for name in names { ids.push(r.forge_label(labels, name)?) }
+    if remove {
+        for id in ids { let _ = r.forge("/issues/$n/labels/$id", "DELETE")? }
+    } else {
+        let _ = r.forge("/issues/$n/labels", "POST", "{\"labels\":${std.json.encode(ids)}}")?
+    }
+}
+
+pub fn Draft.forge_review(d: Draft) -> str {
+    let comments: Vec<str> = []
+    for n in d.notes {
+        comments.push("{\"path\":${std.json.encode(n.file)},\"new_position\":${n.line},\"body\":${std.json.encode(n.body)}}")
+    }
+    "{\"commit_id\":${std.json.encode(d.rev)},\"event\":\"COMMENT\",\"body\":${std.json.encode(d.body)},\"comments\":[${std.text.join(comments, ",")}]}"
+}
+
+/// Each successful step is persisted before the next one, as on GitHub.
+pub fn Draft.send_forgejo(mut d: Draft, r: Repo) needs { Own } fails { Refused } {
+    let where = "/issues/${d.number}"
+    if d.kind == "review" && (!d.body.is_empty() || !d.notes.is_empty()) {
+        let result = r.forge("/pulls/${d.number}/reviews", "POST", d.forge_review())?
+        d.url = text_at(result, ["html_url"])
+        d.body = ""; d.notes = []; d.keep()?
+    } else if !d.body.is_empty() {
+        let result = r.forge("$where/comments", "POST", "{\"body\":${std.json.encode(d.body)}}")?
+        d.url = text_at(result, ["html_url"])
+        d.body = ""; d.keep()?
+        let t = thread(d.repo, d.number)
+        t.said.push(d.url.clone())
+        t.keep()?
+    }
+    if d.kind == "eyes" || d.kind == "refusal" {
+        let reaction = if d.kind == "eyes" { "eyes" } else { "-1" }
+        let path = if d.kind == "eyes" && d.id.contains("-comment-") {
+            let comment = event_named(d.id[0..d.id.len() - 5].clone())?
+            let id = std.num.parse_u64(comment.id[(std.text.rfind(comment.id, "-") ?? 0) + 1..comment.id.len()]) ?? fail Refused { why: "missing comment ID" }
+            "/issues/comments/$id"
+        } else { where.clone() }
+        let _ = r.forge("$path/reactions", "POST", "{\"content\":\"$reaction\"}")?
+        d.url = "https://${r.forgejo}/${r.name}$where"
+    }
+    if !d.remove.is_empty() { r.forge_labels(d.number, d.remove, true)?; d.remove = []; d.keep()? }
+    if !d.labels.is_empty() { r.forge_labels(d.number, d.labels, false)?; d.labels = []; d.keep()? }
+    if !d.close.is_empty() {
+        let _ = r.forge(where, "PATCH", "{\"state\":\"closed\"}")?
+        d.close = ""; d.keep()?
+    }
+}
+
+pub fn Repo.forge_sync(r: Repo, some: [Wanted]) needs { Own } fails { Refused } {
+    r.forge_write()?
+    let labels = r.forge_pages("/labels")?
+    for w in some {
+        let path = if w.there { "/labels/${r.forge_label(labels, w.name)?}" } else { "/labels" }
+        let body = "{\"name\":${std.json.encode(w.name)},\"color\":${std.json.encode("#${w.color}")},\"description\":${std.json.encode(w.text)}}"
+        let _ = r.forge(path, if w.there { "PATCH" } else { "POST" }, body)?
+    }
+}
+
+pub fn Repo.hooks(r: Repo) -> Vec<std.json.Value> needs { Own } fails { Refused } {
+    if !r.forgejo.is_empty() { return r.forge_pages("/hooks")? }
+    parts_of(gh(["api", "repos/${r.name}/hooks?per_page=100"])?)
+}
+
+pub fn Repo.forge_comment(r: Repo, comment: std.json.Value) -> std.json.Value needs { Own } {
+    let user = text_at(comment, ["user", "login"])
+    let role = ""
+    if !user.is_empty() && (try sound(user)) is .Ok(_) {
+        if std.text.lower(user) == std.text.lower(std.text.split(r.name, "/")[0]) { role = "OWNER" }
+        else if (try r.forge("/collaborators/$user/permission")) is .Ok(right) && one_of(["admin", "write", "maintain", "owner"], text_at(right, ["permission"])) { role = "COLLABORATOR" }
+    }
+    with_field(comment, "author_association", std.json.Value.Str { value: role })
+}
+
+pub fn Repo.forge_people(r: Repo, n: u64, d: Draft) needs { Own } fails { Refused } {
+    if !d.ask.is_empty() { let _ = r.forge("/pulls/$n/requested_reviewers", "POST", "{\"reviewers\":${std.json.encode(d.ask)}}")? }
+    if !d.assign.is_empty() { let _ = r.forge("/issues/$n", "PATCH", "{\"assignees\":${std.json.encode(d.assign)}}")? }
+}
+
+/// Pass a read-only snapshot to code-agent. The model gets the issue body and
+/// thread only. The header file is used only by the operator's post command.
+pub fn Repo.issue_snapshot(r: Repo, n: u64) -> str needs { Own } fails { Refused } {
+    let issue = r.forge_issue(n)?
+    let branch = text_at(r.forge("")?, ["default_branch"])
+    let url = "https://${r.forgejo}/${r.name}"
+    let file = std.path.join(home(), "logs/.issue-${Posix.pid()}.json")
+    put(file, "{\"host\":${std.json.encode(r.forgejo)},\"home\":{\"nameWithOwner\":${std.json.encode(r.name)},\"url\":${std.json.encode(url)},\"defaultBranchRef\":{\"name\":${std.json.encode(branch)}}},\"issue\":${issue.encode()}}")?
+    file
+}
