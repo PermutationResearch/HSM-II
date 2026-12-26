@@ -107,7 +107,10 @@ priv struct NodeRunning {
 }
 
 @derive(std.Json)
-priv struct NodePause { memory: bool = true }
+priv struct NodePause {
+    memory: bool = true
+    handover: bool = false
+}
 
 @derive(std.Json)
 priv struct NodeAdopt { source: str }
@@ -277,7 +280,7 @@ priv fn node_answer(s: Server, mut c: Conn, r: Request, route: str, path: Vec<st
         "DELETE sandboxes/*" => stop(id)?,
         "POST sandboxes/*/pause" => {
             let ask: NodePause = read_json(mut c)?
-            pause_sandbox(id, ask.memory, s.me)?
+            pause_sandbox(id, ask.memory, ask.handover, s.me)?
             return json_reply(200u16, node_sandbox(s, found(id)?))
         },
         "POST sandboxes/*/resume" => return node_resume(s, mut c, id)?,

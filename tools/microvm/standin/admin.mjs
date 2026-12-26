@@ -2534,7 +2534,7 @@ await step(
   90_000,
 );
 // An S3 that checks each request's signature, and a machine's metadata service.
-const objectStore = async () => {
+const objectStore = async ({ denyPaused = false } = {}) => {
   const held = new Map();
   const seen = [];
   const hmac = (key, text) => createHmac("sha256", key).update(text).digest();
@@ -2601,6 +2601,7 @@ const objectStore = async () => {
       }
       const url = new URL(q.url, "http://s3");
       const name = decodeURIComponent(q.url.split("?")[0].slice("/bucket/".length));
+      if (denyPaused && name.startsWith("fleet/paused/")) return a.writeHead(403).end();
       if (url.searchParams.get("list-type")) {
         const prefix = url.searchParams.get("prefix");
         let all = [...held].filter(([k]) => k.startsWith(prefix)).sort();
@@ -3441,6 +3442,65 @@ print("ok")
   assert.equal(execFileSync("python3", ["-c", script, ...args], { encoding: "utf8" }), "ok\n");
   await box.kill();
 });
+await step(
+  "server disk-only pauses support lazy reads, full hydration and failed uploads",
+  async () => {
+    const sh = async (line) => (await promisify(execFile)("sudo", ["sh", "-c", line])).stdout;
+    for (const mode of ["lazy", "eager", "denied"]) {
+      const store = await objectStore({ denyPaused: mode === "denied" });
+      try {
+        await restart(
+          `${store.env} MICROVM_LAZY_FILL=0 VMON_LAZY_RESUME=true`,
+          mode === "eager" ? "--lazy-resume false" : "",
+        );
+        const box = await Sandbox.create("firmware", { timeoutMs: 120_000 });
+        try {
+          const dir = `${process.env.MICROVM_HOME}/machines/${box.sandboxId}`;
+          const at = `/sandboxes/${box.sandboxId}`;
+          await sh(`truncate -s 8M ${dir}/disk`);
+          for (const block of [0, 1024]) {
+            await sh(
+              `head -c 4096 /dev/zero | tr '\\0' A | dd of=${dir}/disk bs=4096 seek=${block} conv=notrunc status=none`,
+            );
+          }
+          const paused = await api("POST", `${at}/pause`, user, { memory: false });
+          assert.equal(paused.status, 204, paused.text);
+          let object;
+          if (mode === "denied") {
+            assert.ok(store.seen.some((line) => line.includes("/fleet/paused/")));
+            await sh(`test ! -e ${dir}/lazy.json && test -f ${dir}/disk`);
+          } else {
+            const disk = JSON.parse(await sh(`cat ${dir}/lazy.json`));
+            object = `fleet/${disk.key}`;
+            assert.equal(store.held.get(object)?.length, 8 * 1024 * 1024);
+            await sh(`test ! -e ${dir}/disk`);
+          }
+          const resumed = await api("POST", `${at}/resume`, user, { timeout: 120 });
+          assert.equal(resumed.status, 201, resumed.text);
+          if (mode === "lazy") {
+            assert.ok(!store.seen.some((line) => line.startsWith(`RANGE ${object} `)));
+            const result = await sh(
+              `qemu-io -f raw -c 'read -P 0x41 0 4k' 'nbd+unix:///?socket=${dir}/nbd' 2>&1`,
+            );
+            assert.doesNotMatch(result, /failed|rror/, result);
+            assert.ok(store.seen.includes(`RANGE ${object} 0-4194303`));
+            assert.ok(store.held.has(object));
+          } else {
+            await sh(`test ! -e ${dir}/lazy.json && test ! -e ${dir}/nbd`);
+            assert.equal(await sh(`head -c 4 ${dir}/disk`), "AAAA");
+            if (mode === "eager") assert.ok(!store.held.has(object));
+          }
+        } finally {
+          await box.kill();
+        }
+      } finally {
+        store.close();
+        await restart("");
+      }
+    }
+  },
+);
+
 await step(
   "a disk in the store is served as it is read, and writes stay here",
   async () => {

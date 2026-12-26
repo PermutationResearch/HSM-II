@@ -678,17 +678,29 @@ priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fa
 }
 
 /// Writes a machine to disk, or without its memory only keeps its disk.
-priv fn pause_sandbox(id: str, memory: bool, me: str) needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+priv fn pause_sandbox(id: str, memory: bool, handover: bool, me: str) needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let l = found(id)?
     if l.state != "running" { fail Wrong { status: 409u16, why: "Error pausing sandbox - sandbox '$id' is already paused" } }
     if memory { pause(id)?; return }
     pause_disk(id, me)?
+    // A handover needs the complete local disk for its direct transfer.
+    if handover || (env_of("LAZY_RESUME") ?? "").is_empty() || (env_of("STORE") ?? "").is_empty() { return }
+    let dir = named(machines(), id)?
+    try { store_cold_disk(dir)? } catch {
+        Refused { why } => log_line(dir, "warn", "could not offload the paused disk, retaining the local copy"),
+        std.sys.IoError { kind, path } => log_line(dir, "warn", "could not offload the paused disk, retaining the local copy"),
+    }
 }
 
 /// Wakes a paused sandbox, with a new end.
 priv fn wake_sandbox(id: str, seconds: u64, memory: bool, me: str) -> bool needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     team_has_room(1u64)?
     let dir = named(machines(), id)?
+    if disk_is_lazy(dir) && !yes_or_no(env_of("LAZY_RESUME") ?? "true", "LAZY_RESUME")? {
+        let held = machine_lock(dir)?
+        defer { let _ = try std.sys.Fs.close(move held) }
+        if there(std.path.join(dir, "cold")) && disk_is_lazy(dir) { fetch_disk(dir)? }
+    }
     let life = life_in(dir)
     life.seconds = seconds
     // Set here, so that two that wake it at once do not leave it without an end.
@@ -783,7 +795,7 @@ priv fn sandbox_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Repl
             awake(l)?
             extend(id, std.num.max(duration, 15i64).to_u64())?
         },
-        "pause" => pause_sandbox(id, ask.memory ?? true, s.me)?,
+        "pause" => pause_sandbox(id, ask.memory ?? true, false, s.me)?,
         "resume" => {
             let seconds = lifetime(ask.timeout ?? 15i64)?
             if l.state == "running" { fail Wrong { status: 409u16, why: "Sandbox $id is already running" } }

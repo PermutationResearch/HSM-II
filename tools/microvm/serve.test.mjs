@@ -141,6 +141,7 @@ test("serve settings reject invalid ports, unsafe base URLs and unsupported host
     ["--net", "tap", /Linux host/],
     ["--hugepage-pool-mb", "1", /no pool/],
     ["--step-cache-mb", "lots", /number/],
+    ["--lazy-resume", "maybe", /true or false/],
   ]) {
     const result = spawnSync(BIN, ["serve", flag, value], {
       env: b.env,

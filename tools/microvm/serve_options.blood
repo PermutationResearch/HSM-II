@@ -64,6 +64,8 @@ priv struct ServeOptions {
     priv registry_mirror: Option<str>,
     @cli.Command(help: "Object store for paused disks and volumes")
     priv object_store: Option<str>,
+    @cli.Command(help: "Store disk-only pauses and fetch on demand (true) or before boot (false)")
+    priv lazy_resume: Option<str>,
     @cli.Command(help: "Directory for named volumes")
     priv volumes_dir: Option<str>,
     @cli.Command(help: "Volume directory is shared by all nodes")
@@ -134,6 +136,7 @@ priv fn serve_command(o: ServeOptions, me: str) needs { Serving } fails { Refuse
     serve_override("EGRESS_INTERNAL_ALLOW", o.egress_internal_allow)?
     serve_override("MIRROR", o.registry_mirror)?
     serve_override("STORE", o.object_store.clone())?
+    serve_override("LAZY_RESUME", o.lazy_resume)?
     serve_override("VOLUME_STORE", o.object_store)?
     serve_override("VOLUMES_DIR", o.volumes_dir)?
     if o.shared_volumes { serve_override("SHARED_VOLUMES", .Some("true"))? }
@@ -143,7 +146,7 @@ priv fn serve_command(o: ServeOptions, me: str) needs { Serving } fails { Refuse
     serve_override("CLUSTER_CPUS", o.node_cpus)?
     serve_override("CLUSTER_MEMORY_MB", o.node_memory_mb)?
     for name in ["STEP_CACHE_MB", "CLUSTER_CPUS", "CLUSTER_MEMORY_MB"] { let _ = count(env_of(name) ?? "", name)? }
-    for name in ["SHARED_VOLUMES", "S3_MOUNTS_ALLOW_PRIVATE"] { let _ = yes_or_no(env_of(name) ?? "", name)? }
+    for name in ["SHARED_VOLUMES", "S3_MOUNTS_ALLOW_PRIVATE", "LAZY_RESUME"] { let _ = yes_or_no(env_of(name) ?? "", name)? }
     let told = ServeSettings {
         public_url: public_address(setting(o.public_url, "PUBLIC_URL"))?,
         domain: setting(o.domain, "DOMAIN"), tls_listen: setting(o.tls_listen, "TLS_LISTEN"),

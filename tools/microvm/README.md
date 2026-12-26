@@ -518,6 +518,15 @@ Standalone nodes report the same capacity overrides. Prefer `VMON_ADMIN_TOKEN`
 and `--cluster-secret-file` to `--admin-token` and `--cluster-secret` because
 process listings can expose command arguments.
 
+With an object store configured, explicitly setting `--lazy-resume true` or
+`VMON_LAZY_RESUME=true` moves the disk to the store on an API pause with
+`memory: false`. The server keeps the sandbox metadata and fetches disk
+ranges on demand at resume. Use `--lazy-resume false` to fetch the entire
+disk before boot. Keep the same store configured across server restarts.
+Without either setting, disk-only pauses remain local. A failed upload
+also leaves the local disk in place. This does not move guest memory or
+the sandbox to another node.
+
 With `--volumes-dir DIR`, the operator's volumes live in `DIR/local`. Each
 other team uses its own team ID under `DIR`. The default location without
 this option is unchanged. If an earlier build wrote operator volumes directly

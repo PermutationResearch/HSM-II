@@ -144,11 +144,32 @@ priv fn settle(r: Remote) needs { Stay } fails { Refused, std.sys.IoError } {
     log_line(r.dir, "info", "all of the disk is here")
 }
 
+/// Keep the sandbox metadata and local route. Only release the disk after
+/// publishing both the packed object and the map needed to read it back.
+priv fn store_cold_disk(dir: str) needs { Serving } fails { Refused, std.sys.IoError } {
+    let held = machine_lock(dir)?
+    defer { let _ = try std.sys.Fs.close(move held) }
+    if !there(std.path.join(dir, "cold")) || disk_is_lazy(dir) { return }
+    let st = the_store()?
+    let work = work_folder()?
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
+    let path = std.path.join(dir, "disk")
+    let parts = std.path.join(work, "parts")
+    let disk = pack_disk(path, parts, "paused/${new_uuid()}.disk")?
+    put_object(st, disk.key, parts, work)?
+    let marker = std.path.join(dir, "lazy.json")
+    std.sys.Fs.write_atomic(marker, std.bytes.of_str(std.json.encode(disk)))?
+    std.sys.Fs.remove(path)?
+}
+
 /// Fetches all that is missing, for a machine that is to start with its whole
 /// disk.
 pub fn fetch_disk(dir: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let held = std.sys.Fs.open(std.path.join(dir, "nbd.lock"), .ReadWriteCreate)?
+    defer { let _ = try std.sys.Fs.close(move held) }
+    std.sys.Fs.lock(held, .Exclusive)?
     let r = open_remote(dir)?
-    defer { let _ = try std.sys.Fs.remove_tree(r.work) }
+    defer { shut_file(r.data); shut_file(r.marks); let _ = try std.sys.Fs.remove_tree(r.work) }
     for i in 0..r.disk.at.len() { fetch_part(mut r, i)? }
     settle(r)?
 }
