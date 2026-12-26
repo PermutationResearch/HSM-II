@@ -1,5 +1,5 @@
 diff --git a/args.blood b/args.blood
-index 70fc8f3d6..30069f9fc 100644
+index 70fc8f3d6..47affea23 100644
 --- a/args.blood
 +++ b/args.blood
 @@ -26,10 +26,13 @@ priv enum DmHeadlessMode {
@@ -21,7 +21,7 @@ index 70fc8f3d6..30069f9fc 100644
 
  priv fn dm_help_text() -> str {
 -    "usage: bterm [OPTIONS]\n\n  --demo                Show static ANSI/Unicode/vector showcase\n  --ws <url>            Attach to a remote /api/pty WebSocket URL\n  --auth-env <var>      Read the HTTP Authorization header value from env var <var> (for --ws)\n  --allow-insecure      Allow cleartext ws:// (and http:// resize) with --ws\n  --allow-private-ips   Allow loopback/private IP addresses with --ws\n  --cmd <command>       Run a shell command instead of the login shell\n  --dir <path>          Start the shell in the given working directory\n  --config <path>       Load and save TOML configuration at <path> (interactive and --demo;\n                        --ws and non-demo --screenshot read only clipboard_write)\n  --light               Override the configured theme with Blood Light\n  --dark                Override the configured theme with Blood Dark\n  --cols <n>            Target column count (window resizes after font measurement; default 100)\n  --rows <n>            Target row count (window resizes after font measurement; default 30)\n  --screenshot <path>   Render one headless 2x PNG and exit (immediate for --demo; polls up to\n                        500 ms (2 s on Windows) until visible output settles for 80 ms or exits)\n  --headless-mode <m>   Initial view for --demo --screenshot: terminal, settings, palette, or splits\n  -V, --version         Print version and exit\n  -h, --help            Print this help text\n"
-+    "usage: bterm [OPTIONS] [FOLDER]\n\n  --demo                Show static ANSI/Unicode/vector showcase\n  --ws <url>            Attach to a remote /api/pty WebSocket URL\n  --auth-env <var>      Read the HTTP Authorization header value from env var <var> (for --ws)\n  --allow-insecure      Allow cleartext ws:// (and http:// resize) with --ws\n  --allow-private-ips   Allow loopback/private IP addresses with --ws\n  -e, --cmd <command>   Run a shell command instead of the login shell\n  --dir <path>          Start the shell in the given working directory\n  --config <path>       Load and save TOML configuration at <path> (interactive and --demo;\n                        --ws and non-demo --screenshot read only clipboard_write)\n  --light               Override the configured theme with Blood Light\n  --dark                Override the configured theme with Blood Dark\n  --cols <n>            Target column count (window resizes after font measurement; default 100)\n  --rows <n>            Target row count (window resizes after font measurement; default 30)\n  --headless            Run with no window on any screen; `bterm ctl` drives it\n  --screenshot <path>   Render one headless 2x PNG and exit (immediate for --demo; polls up to\n                        500 ms (2 s on Windows) until visible output settles for 80 ms or exits)\n  --headless-mode <m>   Initial view for --demo --screenshot: terminal, settings, palette, splits, or desk\n  -V, --version         Print version and exit\n  -h, --help            Print this help text\n"
++    "usage: bterm [OPTIONS] [FOLDER]\n       bterm ctl --help | whoami [--json] | quick [keep] | reopen [N] | ask TEXT\n       bterm restart [--headless] | daemon stop\n\n  --demo                Show static ANSI/Unicode/vector showcase\n  --ws <url>            Attach to a remote /api/pty WebSocket URL\n  --auth-env <var>      Read the HTTP Authorization header value from env var <var> (for --ws)\n  --allow-insecure      Allow cleartext ws:// (and http:// resize) with --ws\n  --allow-private-ips   Allow loopback/private IP addresses with --ws\n  -e, --cmd <command>   Run a shell command instead of the login shell\n  --dir <path>          Start the shell in the given working directory\n  --config <path>       Load and save TOML configuration at <path> (interactive and --demo;\n                        --ws and non-demo --screenshot read only clipboard_write)\n  --light               Override the configured theme with Blood Light\n  --dark                Override the configured theme with Blood Dark\n  --cols <n>            Target column count (window resizes after font measurement; default 100)\n  --rows <n>            Target row count (window resizes after font measurement; default 30)\n  --headless            Run with no window on any screen; `bterm ctl` drives it\n  --screenshot <path>   Render one headless 2x PNG and exit (immediate for --demo; polls up to\n                        500 ms (2 s on Windows) until visible output settles for 80 ms or exits)\n  --headless-mode <m>   Initial view for --demo --screenshot: terminal, settings, palette, splits, or desk\n  -V, --version         Print version and exit\n  -h, --help            Print this help text\n"
  }
 
  priv fn dm_parse_headless_mode(raw: str) -> Option<DmHeadlessMode> {
@@ -1088,7 +1088,7 @@ index 85d539ba3..0dca9065e 100644
      assert full.contains("font_family = \"\"\n")
      assert full.contains("font_size = 13.0\n")
 diff --git a/config.blood b/config.blood
-index 75ce86b68..2ba8d63b7 100644
+index 75ce86b68..8ce089a74 100644
 --- a/config.blood
 +++ b/config.blood
 @@ -34,10 +34,80 @@ priv struct BtConfig {
@@ -1178,7 +1178,7 @@ index 75ce86b68..2ba8d63b7 100644
              _ => warnings.push("invalid value for scrollback_lines: expected integer"),
          },
 +        "keep_lines" => match val {
-+            .Int(n) if n >= 0i64 => cfg.keep_lines = std.num.min(n.to_u64(), 3000u64),
++            .Int(n) if n >= 0i64 => cfg.keep_lines = std.num.min(n.to_u64(), 100000u64),
 +            _ => warnings.push("invalid value for keep_lines: expected a number, 0 or more"),
 +        },
 +        "command_lenses" => if cfg_parse_toml_bool(val, key, mut warnings) is .Some(v) { cfg.command_lenses = v },
@@ -1944,7 +1944,7 @@ index 8bc8e697b..53ab4ec82 100644
          if ly_find_pane_in_tab(ws.tabs[active], z_pane) is .Some(_) {
              panes.push(LyPaneRect { pane: z_pane, rect: safe_bounds })
 diff --git a/main.blood b/main.blood
-index dc0518cc5..0e23193b0 100644
+index dc0518cc5..36f725743 100644
 --- a/main.blood
 +++ b/main.blood
 @@ -1373,7 +1373,7 @@ priv fn dm_run_single(parsed: DmArgs) -> u8
@@ -3641,10 +3641,10 @@ index dc0518cc5..0e23193b0 100644
  /// Executable entry point (`blood build --dev bterm.main -o /tmp/bterm`).
  pub fn main() -> u8 {
 +    let argv: Vec<str> = provide { std.sys.SystemEnv } { std.os.args() }
-+    if argv.len() > 0u64 && argv[0u64] == "ctl" {
-+        let words: Vec<str> = Vec.new<str>()
-+        for i in 1u64..argv.len() { words.push(argv[i].clone()) }
-+        return provide { std.sys.Host, std.os.Libc } { bt_ctl_client(words.view_of()) }
++    if bt_direct_command(argv.view_of()) is .Some(words) {
++        return provide { std.sys.Host, std.os.Libc } {
++            if argv[0u64] == "ask" { bt_console_ask(words.view_of()) } else { bt_ctl_client(words.view_of()) }
++        }
 +    }
      provide {
          std.sys.SystemEnv,
@@ -3721,10 +3721,10 @@ index f35a713d9..a9b49c2d3 100644
 \ No newline at end of file
 +}
 diff --git a/transport.blood b/transport.blood
-index 1eebe1757..624bae846 100644
+index 1eebe1757..9a1c71486 100644
 --- a/transport.blood
 +++ b/transport.blood
-@@ -465,11 +465,13 @@ priv fn bt_prepare_shell_env(
+@@ -465,11 +465,15 @@ priv fn bt_prepare_shell_env(
      command: str,
      enable_integration: bool,
      login_shell: bool,
@@ -3736,10 +3736,12 @@ index 1eebe1757..624bae846 100644
      ]
 +    // Where this terminal's own program is, for what a shell or an agent asks of it.
 +    env.push(("HSM_BTERM", bt_myself()))
++    env.push(("TERN_EXE", bt_myself()))
++    env.push(("TERN_PANE_SOCKET", std.path.join(bt_state_dir(), "control.sock")))
      if !enable_integration || command.len() > 0u64 || (std.os.target() is .Windows) {
          return (move env, .None)
      }
-@@ -507,7 +509,7 @@ unset BTERM_ORIG_ZDOTDIR
+@@ -507,7 +511,7 @@ unset BTERM_ORIG_ZDOTDIR
  [[ -n "$__bt_user" && "$__bt_user" != "$__bt_self" && -r "$__bt_user/.zlogin" ]] && source "$__bt_user/.zlogin"
  unset __bt_self __bt_user
  "##
@@ -3748,7 +3750,7 @@ index 1eebe1757..624bae846 100644
                  && bt_write_str_file(std.text.concat(zdir, "/.zshenv"), zshenv)
                  && bt_write_str_file(std.text.concat(zdir, "/.zprofile"), zprofile)
                  && bt_write_str_file(std.text.concat(zdir, "/.zshrc"), zshrc)
-@@ -543,7 +545,7 @@ fi
+@@ -543,7 +547,7 @@ fi
  [ -n "${BTERM_BASH_HOOK:-}" ] && [ -r "$BTERM_BASH_HOOK" ] && . "$BTERM_BASH_HOOK"
  unset BTERM_LOGIN BTERM_BASH_HOOK
  "##
@@ -3757,7 +3759,7 @@ index 1eebe1757..624bae846 100644
                  && bt_write_str_file(rc_path, rc)
              {
                  let login_val: str = if login_shell { "1" } else { "" }
-@@ -560,7 +562,7 @@ unset BTERM_LOGIN BTERM_BASH_HOOK
+@@ -560,7 +564,7 @@ unset BTERM_LOGIN BTERM_BASH_HOOK
              let made: bool = try { std.sys.Fs.make_dir_all(vdir)?; true } catch { _ => false }
              if !made { return (move env, .None) }
              let hook_path: str = std.text.concat(vdir, "/bterm-shell-integration.fish")
@@ -3766,7 +3768,7 @@ index 1eebe1757..624bae846 100644
                  let prev: str = match std.sys.Env.var("XDG_DATA_DIRS") {
                      .Some(v) => if v.len() > 0u64 { v } else { "/usr/local/share:/usr/share" },
                      .None => "/usr/local/share:/usr/share",
-@@ -578,7 +580,7 @@ unset BTERM_LOGIN BTERM_BASH_HOOK
+@@ -578,7 +582,7 @@ unset BTERM_LOGIN BTERM_BASH_HOOK
  priv fn dm_open_transport(mode: DmMode, move auth_header: Option<str>, size: vt.GridSize, mut pane: ui.terminal.PaneState, now_ns: u64, mut actions: Vec<ui.terminal.PaneAction>) -> Option<DmTransport>
      needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, pty.PtySys, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
  {
@@ -3775,7 +3777,7 @@ index 1eebe1757..624bae846 100644
  }
 
  priv fn dm_open_transport_in(
-@@ -588,6 +590,10 @@ priv fn dm_open_transport_in(
+@@ -588,6 +592,10 @@ priv fn dm_open_transport_in(
      cwd: str,
      enable_shell_integration: bool,
      login_shell: bool,
@@ -3786,7 +3788,7 @@ index 1eebe1757..624bae846 100644
      mut pane: ui.terminal.PaneState,
      now_ns: u64,
      mut actions: Vec<ui.terminal.PaneAction>,
-@@ -604,7 +610,7 @@ priv fn dm_open_transport_in(
+@@ -604,7 +612,7 @@ priv fn dm_open_transport_in(
          .Local { command } => {
              dm_zeroize_auth(move auth_header)
              let is_win: bool = std.os.target() is .Windows
@@ -3795,7 +3797,7 @@ index 1eebe1757..624bae846 100644
              let shell_cmd: std.sys.Command = dm_local_shell_command(shell, command, is_win)
              let (extra_env, bash_rc) = bt_prepare_shell_env(shell, command, enable_shell_integration, login_shell)
              if command.is_empty() && !is_win {
-@@ -615,6 +621,17 @@ priv fn dm_open_transport_in(
+@@ -615,6 +623,17 @@ priv fn dm_open_transport_in(
                      shell_cmd.args = ["-l", "-i"]
                  }
              }

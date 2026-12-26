@@ -1226,6 +1226,22 @@ test("panes show the agent's chat, jobs and answers", { skip }, async (t) => {
   await says(asked, "answer-why");
 });
 
+test("direct ask prints one literal answer without a running terminal", { skip }, (t) => {
+  const m = machine(t);
+  agent(m);
+  const ask = (...words) =>
+    spawnSync(BTERM, ["ask", ...words], { cwd: m.root, env: m.env, encoding: "utf8" });
+  const result = ask("why", "$(touch unexpected)?");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /answer-why \$\(touch unexpected\)\?/);
+  assert.equal(existsSync(path.join(m.root, "unexpected")), false);
+  assert.equal(ask().status, 2);
+  writeFileSync(m.env.CODE_AGENT_BIN, "#!/bin/sh\necho unavailable >&2\nexit 42\n");
+  const failed = ask("again");
+  assert.equal(failed.status, 42);
+  assert.match(failed.stderr, /unavailable/);
+});
+
 test("ask sends one literal question and keeps the answer in its own pane", { skip }, async (t) => {
   const m = machine(t);
   agent(m);
@@ -1482,8 +1498,43 @@ test("a line that starts with ? asks the agent", { skip }, async (t) => {
     await sleep(1500);
     m.ok("type", tab, "? where-is-it", "--enter");
     await shows(m, tab, "answer-where-is-it");
+    m.ok("type", tab, "?", "--enter");
+    await shows(m, tab, "Ask:");
+    m.ok("type", tab, "a second question", "--enter");
+    await shows(m, tab, "answer-a second question");
   }
 });
+
+test(
+  "direct commands resolve pane handles and only an exact daemon stop exits",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    const direct = (args, vars = {}) =>
+      spawnSync(BTERM, args, {
+        env: { ...m.env, ...vars },
+        cwd: m.root,
+        encoding: "utf8",
+        timeout: 30_000,
+      });
+    const kept = m.pane("1.1").kept;
+    const handle = `@kept:${kept}`;
+    for (const name of ["BTERM_PANE", "TERN_PANE"]) {
+      const who = direct(["whoami", "--json"], { [name]: handle });
+      assert.equal(who.status, 0, who.stderr);
+      assert.equal(JSON.parse(who.stdout).kept, kept);
+    }
+    assert.notEqual(direct(["whoami"], { TERN_PANE: "@focused" }).status, 0);
+    assert.equal(direct(["quick"]).stdout.trim(), "shown");
+    await until(() => m.kept().length === 2, "the quick terminal to start");
+    assert.equal(direct(["quick"]).stdout.trim(), "hidden");
+    assert.notEqual(direct(["daemon", "stop", "extra"]).status, 0);
+    assert.equal(m.pane("1.1").kept, kept);
+    assert.equal(direct(["daemon", "stop"]).status, 0);
+    await until(() => m.kept().length === 0, "all kept programs to end");
+  },
+);
 
 test("a chosen closed tab comes back, and the quick terminal opens", { skip }, async (t) => {
   const m = machine(t);

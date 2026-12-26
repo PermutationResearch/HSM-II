@@ -25,7 +25,15 @@ if [ -f "$HOME/.config/look/native-chat" ] && [ -x "$__bt_look" ]; then
 fi
 # The answer is printed as it comes; a command it ends with waits to be accepted.
 __bt_ask() {
-  local out cmd sh=bash; [[ -n "$ZSH_VERSION" ]] && sh=zsh; out=$(mktemp) || return
+  local out cmd question sh=bash
+  if (( $# == 0 )); then
+    printf 'Ask: ' >&2
+    IFS= read -r question || return
+    [[ -n "$question" ]] || return 0
+    set -- "$question"
+  fi
+  [[ -n "$ZSH_VERSION" ]] && sh=zsh
+  out=$(mktemp) || return
   "${CODE_AGENT_BIN:-code-agent}" ask "$*
 (If a $sh command would do it, end with that command alone in a \`\`\` block.)" | tee "$out"
   cmd=$(awk '/^```/{n++; if(n==1){buf=""} else {last=buf; n=0} next} n==1{buf=buf (buf==""?"":"\n") $0} END{printf "%s", last}' "$out"); rm -f "$out"
@@ -79,6 +87,11 @@ if test -f "$HOME/.config/look/native-chat" -a -x "$__bt_look"
   end
 end
 function '?'
+  if not set -q argv[1]
+    read -P 'Ask: ' question; or return
+    test -n "$question"; or return 0
+    set argv "$question"
+  end
   set -l agent "$CODE_AGENT_BIN"; test -n "$agent"; or set agent code-agent
   set -l out (mktemp)
   "$agent" ask "$argv
@@ -105,6 +118,27 @@ function __bt_own --on-event fish_preexec; printf '\e[0 q'; end
 priv fn bt_lens_flag() -> str needs { std.sys.Env } {
     let .Some(root) = bt_shell_integration_root() else { return "/dev/null" }
     std.path.join(root, "lenses")
+}
+
+/// Direct `bterm ask` works in any shell, even outside the running terminal.
+/// Only `ctl ask` needs an open window to show the answer in another pane.
+priv fn bt_console_ask(words: [str]) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let question: str = ""
+    for i in 1u64..words.len() {
+        if i > 1u64 { question.push(" ") }
+        question.push(words[i])
+    }
+    if question.trim().is_empty() || question == "--help" {
+        std.sys.Stdio.eprintln("usage: bterm ask QUESTION")
+        return if question != "--help" { 2u8 } else { 0u8 }
+    }
+    let cmd = std.sys.command(std.sys.Env.var_non_empty("CODE_AGENT_BIN") ?? "code-agent")
+    cmd.args = ["ask", question]
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let .Some(out) = ran else { std.sys.Stdio.eprintln("bterm: cannot start the agent"); return 1u8 }
+    let _ = try std.sys.Stdio.write_out(out.stdout)
+    if !out.stderr.is_empty() { std.sys.Stdio.eprintln(std.text.trim_end(out.stderr)) }
+    match out.status { .Code { code } => code, _ => 1u8 }
 }
 
 /// The shell additions, with where `look` is.

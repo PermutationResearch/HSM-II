@@ -56,7 +56,7 @@ The build uses Blood 0.0.23. It takes `bterm` from a clone of github.com/anomaly
   programs run on. A locked session cannot be closed.
 - Tabs are reordered by dragging them along the bar. A pane is moved by dragging
   it with ⌘⌥: onto the middle of another the two change places, near an edge it
-  goes to that side, and onto the bar it gets a tab of its own. ⌥⇧⌘ with an arrow
+  goes to that side, and onto the bar it gets a tab of its own. ⌃⇧⌘ with an arrow
   swaps it with its neighbour.
 - Files dragged from the Finder onto a pane put their paths at its prompt.
 - ⌘⇞ ⌘⇟ ⌘↖ ⌘↘ scroll by a page and to either end. ⌘← ⌘→ ⌘⌫ go to the
@@ -156,7 +156,8 @@ The build uses Blood 0.0.23. It takes `bterm` from a clone of github.com/anomaly
   "Insert Path…" picks a file and types it, quoted, at the prompt.
 - "Waiting Cards", "Mission Control", "Parked Panes" and "Agent Job Cards" are
   `look cards`.
-- At a zsh, bash or fish prompt, `? how do I …` asks the agent. A command its
+- At a zsh, bash or fish prompt, `? how do I …` asks the agent. Type `?` by itself
+  to enter the question at an `Ask:` prompt. A command its
   answer ends with waits on the line: Enter runs it, or change it first. bash
   older than 4 (the one macOS ships) only prints it.
 - A click on a file in a pane shows it over the tab's panes until Esc.
@@ -167,11 +168,11 @@ The build uses Blood 0.0.23. It takes `bterm` from a clone of github.com/anomaly
   ("Dock Floating Pane" brings it back; corners and hide have their own entries).
   `bterm ctl pip [PANE]`, `dock`, `pip-corner`, `pip-hide`.
 - "Hibernate Pane" and "Wake Pane" stop and continue the pane's programs.
-- With shell integration the cursor is a bar at a zsh or bash prompt.
+- With shell integration the cursor is a bar at a zsh, bash or fish prompt.
 - `widgets = "dir branch clock load usage"` puts those lines under the side list.
-- `keep_lines` (3000) is how many lines of each pane's scrollback `keep` writes
-  to disk, to show again after a crash or a restart of the computer; 0 writes
-  nothing and removes what is there. See "What is kept on disk" in
+- `keep_lines` sets how much scrollback Keep saves per pane for recovery after
+  a crash or restart. It defaults to 3,000 lines and accepts up to 100,000.
+  Set it to 0 to stop saving scrollback and remove existing copies. See "What is kept on disk" in
   [`../keep/README.md`](../keep/README.md).
 - `tmux -CC` (also `tmux -CC attach`) shows each tmux window as a tab and its
   panes as panes, with what was on them. Typing goes to tmux, panes closed here
@@ -266,7 +267,17 @@ them for that commit.
 - In a new kept shell, `bterm ctl capture "$BTERM_PANE"` reads that pane even
   after a move. Both `BTERM_PANE` and `TERN_PANE` hold `@kept:NAME`. Commands
   that accept pane titles can use this handle while the session is shown.
-  `bterm ctl whoami` gives its current numeric address.
+  `bterm whoami` gives its current numeric address. Add `--json` for the pane
+  details, including quick terminals. It uses `KEEP_NAME`, then a stable handle
+  in `BTERM_PANE` or `TERN_PANE`. `TERN_EXE` points to the running terminal binary
+  and `TERN_PANE_SOCKET` names the Blood control socket.
+- `bterm ask TEXT` prints the answer in the current shell, even with no window open.
+  `bterm ctl ask TEXT` opens the answer in a separate pane.
+- The commands `quick`, `reopen N` and `whoami` can omit `ctl`.
+  Use `bterm restart` to relaunch with programs kept or `bterm restart --headless`
+  for a windowless relaunch. **`bterm daemon stop` ends all kept programs**
+  and exits the running terminal. To open a folder with a command name, give
+  its path with `./` or `--dir`.
 - `new session NAME`, `new tab [SESSION]` and `split PANE right|down` take
   `--cwd DIR`, `--keep-open`, `--end-on-success` and `-- PROGRAM`. Their pane
   closes when the program succeeds, unless kept open; `new-tab -- PROGRAM` and

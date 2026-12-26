@@ -56,6 +56,8 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl move BLOCK below|above|left-of|right-of BLOCK | tab N | new-tab
   bterm ctl move BLOCK window W [--whole-tab]    | keep-open BLOCK on|off
   bterm ctl restart-app | quit --end-programs    start over; end everything
+  bterm restart [--headless]                     relaunch and keep the running programs
+  bterm daemon stop                              quit and end all kept programs
   bterm ctl agent [WORDS]                       a pane with the agent: chat, ps, usage
   bterm ctl ask TEXT                             ask the agent in a new pane
   bterm ctl to-agent TEXT                        into the agent's prompt, not sent
@@ -160,10 +162,13 @@ priv fn bt_ctl_window(app: BtApp) -> Option<u64> {
 @derive(std.Json)
 priv struct BtSeen { panes: Vec<BtListed> = [], windows: Vec<BtSavedWindow> = [], stored: Vec<BtSavedWindow> = [] }
 
-priv fn bt_listed(app: BtApp) -> Vec<BtListed> {
+priv fn bt_listed(app: BtApp) -> Vec<BtListed> { bt_pane_rows(app, false) }
+
+/// A quick shell can identify itself without appearing in the ordinary window list.
+priv fn bt_pane_rows(app: BtApp, include_quick: bool) -> Vec<BtListed> {
     let out: Vec<BtListed> = Vec.new<BtListed>()
     for wi in 0u64..app.wins.len() {
-        if app.wins[wi].model.is_quick { continue }
+        if !include_quick && app.wins[wi].model.is_quick { continue }
         let here: LyRect = bt_ws_bounds(app.wins[wi].model)
         for t in 0u64..app.wins[wi].model.ws.tabs.len() {
             let shown: bool = t == app.wins[wi].model.ws.active
@@ -1175,7 +1180,17 @@ priv fn bt_ctl_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, st
     // `keep` names each program it holds, which is how a shell knows its pane.
     if asked.words.len() >= 1u64 && asked.words[0u64] == "whoami" && (asked.words.len() == 1u64 || asked.words[1u64] == "--json") {
         let json: bool = bt_flag(mut asked.words, "--json")
-        asked.words.push(std.sys.Env.var("KEEP_NAME") ?? "")
+        let name = std.sys.Env.var_non_empty("KEEP_NAME") ?? ""
+        if name.is_empty() {
+            for key in ["BTERM_PANE", "TERN_PANE"] {
+                let handle = std.sys.Env.var(key) ?? ""
+                if handle.starts_with("@kept:") && handle.len() > 6u64 {
+                    name = handle[6u64..handle.len()].clone()
+                    break
+                }
+            }
+        }
+        asked.words.push(name)
         if json { asked.words.push("--json") }
     }
     if asked.words.len() >= 1u64 && asked.words[0u64] == "wait" { return bt_ctl_until(asked) }

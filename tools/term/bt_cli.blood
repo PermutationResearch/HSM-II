@@ -3,6 +3,28 @@
 /// `capture`, `new`, `close`, `rename`, `run` and `kill`.
 namespace bterm
 
+/// The short commands use exactly the same control client as `bterm ctl`.
+/// Other arguments still go through the regular option and folder parser.
+priv fn bt_direct_command(argv: [str]) -> Option<Vec<str>> {
+    if argv.is_empty() { return .None }
+    let words: Vec<str> = []
+    match argv[0u64] {
+        "ctl" => {},
+        "whoami" | "quick" | "ask" | "reopen" => words.push(argv[0u64].clone()),
+        "restart" => {
+            if argv.len() > 2u64 || (argv.len() == 2u64 && argv[1u64] != "--headless") { return .Some([]) }
+            words.push("restart-app")
+        },
+        "daemon" => {
+            if argv.len() == 2u64 && argv[1u64] == "stop" { return .Some(["quit", "--end-programs"]) }
+            return .Some([])
+        },
+        _ => return .None,
+    }
+    for i in 1u64..argv.len() { words.push(argv[i].clone()) }
+    .Some(words)
+}
+
 /// Where the verbs that act on a block take its name.
 priv fn bt_block_at(verb: str, words: [str]) -> Option<u64> {
     let at: u64 = match verb {
@@ -145,7 +167,7 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
     if !json { return said }
     let text: str = said?
     if verb == "whoami" {
-        for row in bt_listed(app) {
+        for row in bt_pane_rows(app, true) {
             if text.starts_with("${row.window}.${row.pane}  ") { return bt_done("${std.json.encode(row)}\n") }
         }
     }

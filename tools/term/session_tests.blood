@@ -125,3 +125,24 @@ test "a file and its line, as an editor wants them" {
     assert bt_edit_line("/a b", .Some(3)).ends_with(" editor +3 '/a b'")
     assert bt_drop_text(["/a b", "/it's"]) == "'/a b' '/it'\\''s' "
 }
+
+test "the scrollback recovery limit round-trips beyond the default" {
+    assert cfg_default().keep_lines == 3000u64
+    for n in [0u64, 6000u64, 100000u64, 100001u64] {
+        let .Ok(load) = cfg_parse_toml("keep_lines = $n\n") else { assert false; return }
+        assert load.config.keep_lines == std.num.min(n, 100000u64)
+        let .Ok(saved) = cfg_parse_toml(cfg_render_toml(load.config)) else { assert false; return }
+        assert saved.config.keep_lines == load.config.keep_lines
+    }
+}
+
+test "direct terminal commands preserve arguments and reject malformed stop and restart" {
+    assert bt_direct_command(["./quick"]) is .None
+    assert bt_direct_command(["--dir", "ask"]) is .None
+    assert bt_direct_command(["ctl", "restart", "1.1"]) == .Some(["restart", "1.1"])
+    assert bt_direct_command(["ask", "a b"]) == .Some(["ask", "a b"])
+    assert bt_direct_command(["daemon", "stop"]) == .Some(["quit", "--end-programs"])
+    assert bt_direct_command(["daemon", "stop", "other"]) == .Some([])
+    assert bt_direct_command(["restart", "--help"]) == .Some([])
+    assert bt_direct_command(["restart", "--headless"]) == .Some(["restart-app", "--headless"])
+}
