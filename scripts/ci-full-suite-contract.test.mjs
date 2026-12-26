@@ -304,7 +304,16 @@ import assert from "node:assert/strict";
 import { appendFileSync } from "node:fs";
 globalThis.fetch = async (url, options) => {
   appendFileSync(process.env.CI_CLOCK_CALL_FILE, "fetch\\n");
-  assert.equal(String(url), "https://github-api-fixture.invalid/repos/fixture/repo/actions/runs/4294967301/attempts/1/jobs?per_page=100");
+  const base = "https://github-api-fixture.invalid/repos/fixture/repo/actions/runs/4294967301/attempts/1/jobs?per_page=100";
+  if (process.env.CI_CLOCK_PAGES) {
+    if (String(url) === base) return { ok: true, json: async () => ({
+      total_count: 101, jobs: Array.from({ length: 100 }, (_, i) => ({ id: i, name: "other" }))
+    }) };
+    assert.equal(String(url), base + "&page=2");
+    const last = { id: 100, name: "full / node:console-orphans", status: "in_progress", started_at: "1970-01-01T00:16:40.000Z" };
+    return { ok: true, json: async () => ({ total_count: 101, jobs: process.env.CI_CLOCK_PAGES === "complete" ? [last] : [] }) };
+  }
+  assert.equal(String(url), base);
   assert.equal(options.headers.Authorization, "Bearer fixture");
   if (process.env.CI_CLOCK_BAD_RESPONSE) return { ok: false, status: 503 };
   const matching = { name: "full / node:console-orphans", status: "in_progress", started_at: "1970-01-01T00:16:40.000Z" };
@@ -353,6 +362,12 @@ globalThis.fetch = async (url, options) => {
       "fetch\n",
       `${failure}: job clock cannot retry`,
     );
+  }
+  for (const page of ["complete", "truncated"]) {
+    writeFileSync(clockEnv.CI_CLOCK_CALL_FILE, "");
+    const result = shell(suiteSteps[start].run, root, { ...clockEnv, CI_CLOCK_PAGES: page });
+    assert.equal(result.status === 0, page === "complete", result.stderr);
+    assert.equal(readFileSync(clockEnv.CI_CLOCK_CALL_FILE, "utf8"), "fetch\nfetch\n");
   }
   for (const elapsed of [59, 60, 61]) {
     const child = shell(suiteSteps[complete].run, root, {
@@ -706,6 +721,36 @@ for (const [app, suite] of [
   });
 }
 
+test("only workspace PRs borrow the read-only cognitive dependency cache", (t) => {
+  const index = suiteSteps.findIndex((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+  assert.ok(index > 0 && index < prepareIndex);
+  const cache = suiteSteps[index];
+  const key = (id, event_name) =>
+    evaluate(suites.env.CI_RUST_CACHE_KEY, {
+      matrix: { suite: { id } },
+      github: { event_name },
+      format: (template, value) => template.replace("{0}", value),
+    });
+  assert.equal(cache.with["shared-key"], "${{ env.CI_RUST_CACHE_KEY }}");
+  assert.equal(key("rust:workspace", "pull_request"), "cognitive-default");
+  assert.equal(key("rust:workspace", "push"), "full-rust:workspace");
+  for (const id of ["node:scripts:desktop-binding", "package:crates/hsm-agent-bindings"]) {
+    assert.equal(key(id, "pull_request"), "full-" + id);
+  }
+  assert.equal(evaluate(cache.with["save-if"], { github: { ref: "refs/pull/1/merge" } }), false);
+  const stack = suiteSteps.findIndex((step) => step.run?.includes("echo 'RUST_MIN_STACK="));
+  assert.ok(index < stack && stack < prepareIndex);
+  assert.equal(
+    evaluate(suiteSteps[stack].if, { env: { CI_RUST_CACHE_KEY: "cognitive-default" } }),
+    true,
+  );
+  const root = fixture(t);
+  const file = join(root, "env");
+  const result = shell(suiteSteps[stack].run, root, { GITHUB_ENV: file });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(file, "utf8"), "RUST_MIN_STACK=8388608\n");
+});
+
 test("the setup clock fetches only this job and validates its identity on every attempt", (t) => {
   const root = fixture(t);
   const step = suiteSteps[0];
@@ -726,8 +771,9 @@ globalThis.fetch = async (url, options) => {
 `,
   );
   const envFile = join(root, "env");
-  const execute = (change) =>
+  const execute = (change, cache = "full-node:scripts") =>
     shell(step.run, root, {
+      CI_RUST_CACHE_KEY: cache,
       NODE_OPTIONS: "--import " + pathToFileURL(preload).href,
       CI_JOB_ID: "98765",
       GITHUB_RUN_ID: "55",
@@ -743,6 +789,14 @@ globalThis.fetch = async (url, options) => {
   assert.equal(valid.status, 0, valid.stderr);
   assert.match(readFileSync(envFile, "utf8"), /^CI_SETUP_STARTED=1767225600$/m);
   assert.equal(step.env.CI_JOB_ID, "${{ job.check_run_id }}");
+  assert.match(readFileSync(envFile, "utf8"), /^RUST_MIN_STACK=8388608$/m);
+  writeFileSync(envFile, "");
+  const workspace = execute({}, "cognitive-default");
+  assert.equal(workspace.status, 0, workspace.stderr);
+  const settings = readFileSync(envFile, "utf8");
+  assert.match(settings, /^HSM_CARGO_TEST_JOBS=(\d+)\nCARGO_BUILD_JOBS=\1$/m);
+  assert.equal(suites.env.RUST_MIN_STACK, undefined);
+  assert.doesNotMatch(settings, /RUST_MIN_STACK/);
   for (const change of [
     { id: 43 },
     { run_id: 88 },
@@ -1264,4 +1318,24 @@ exit 1
   assert.equal(result.status, 42, result.stderr);
   const pid = Number(readFileSync(join(root, "started"), "utf8"));
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+});
+
+test("both historical validators have distinct clocks for every named-case partition", (t) => {
+  const snapshots = ["fixture", "recognition-red"].map((name) => ({
+    id: "node:tasks/session-integration-recovery-01a134ae/human-inventory/" + name + "/scripts",
+    profile: "full",
+    inputs: ["inventory.test.mjs"],
+  }));
+  const result = discover(t, payload(snapshots));
+  assert.equal(result.status, 0, result.stderr);
+  const jobs = JSON.parse(result.output.match(/^suites=(.+)$/m)[1]);
+  assert.equal(jobs.length, 32);
+  for (const suite of snapshots) {
+    const selected = jobs.filter(({ id }) => id === suite.id);
+    assert.deepEqual(
+      selected.map(({ shard }) => shard),
+      Array.from({ length: 16 }, (_, i) => i + 1 + "/16"),
+    );
+    assert.equal(new Set(selected.map(({ suffix }) => suffix)).size, 16);
+  }
 });

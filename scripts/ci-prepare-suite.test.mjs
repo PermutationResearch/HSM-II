@@ -319,6 +319,31 @@ test("browser preparation publishes the verified installed executable through th
   assert.equal(verified.status, 0, verified.stderr);
 });
 
+test("workspace builds the locked test targets once with the selected Cargo runner", (t) => {
+  for (const wrapped of [true, false]) {
+    const root = fixture(t, {
+      "Cargo.toml": "[workspace]\nmembers = []\n",
+      ...(wrapped ? { "scripts/cargo-reliable.sh": 'exec cargo "$@"\n' } : {}),
+    });
+    const id = "rust:workspace";
+    const { phases } = plan(root, id, { CI_DEPENDENCIES_CACHED: "true" });
+    const args = ["test", "--workspace", "--locked", "--no-run"];
+    assert.deepEqual(phases.setup, []);
+    assert.deepEqual(phases.verify, []);
+    assert.equal(phases.build.length, 1);
+    assert.equal(phases.build[0].runner, wrapped ? "bash" : "cargo");
+    assert.deepEqual(phases.build[0].args, wrapped ? ["scripts/cargo-reliable.sh", ...args] : args);
+    const cargo = join(root, "cargo");
+    writeFileSync(cargo, '#!/bin/sh\nprintf "%s\\n" "$@" >> calls\nexit 101\n');
+    chmodSync(cargo, 0o755);
+    const result = invoke(root, ["--suite", id, "--phase", "build"], {
+      PATH: root + ":" + env.PATH,
+    });
+    assert.equal(result.status, 101, result.stderr);
+    assert.deepEqual(readFileSync(join(root, "calls"), "utf8").trim().split("\n"), args);
+  }
+});
+
 test("native binding preparation uses the gated repository Cargo wrapper", (t) => {
   const root = fixture(t, {
     "crates/hsm-agent-bindings/package.json": JSON.stringify({
@@ -692,4 +717,42 @@ test("script settlement tests require a built MCP client even on a dependency ca
   const missing = invoke(root, [...args, "--phase", "verify"], cached);
   assert.notEqual(missing.status, 0);
   assert.match(missing.stderr, /company-os-mcp-server\/dist\/client\.js/);
+});
+
+test("Market Desk joins both frozen installs before probing Chromium and propagates a renderer failure", (t) => {
+  const root = fixture(t, {
+    "web/research/core/json-runtime/package.json": packageWithDependencies,
+    "web/research/core/json-runtime/package-lock.json": "{}\n",
+    "web/market-desk/package.json": packageWithDependencies,
+    "web/market-desk/package-lock.json": "{}\n",
+  });
+  const stub = installer(root, 98);
+  writeFileSync(
+    join(root, "stubs/npm"),
+    `#!/usr/bin/env bash
+set -eu
+test "$#" = 1 && test "$1" = ci || exit 91
+case "$PWD" in
+  */web/market-desk) mine=desk; other=renderer; status=0 ;;
+  */web/research/core/json-runtime) mine=renderer; other=desk; status=73 ;;
+  *) exit 92 ;;
+esac
+echo "$mine" >> "$INSTALLER_CALLS"
+for i in {1..100}; do
+  if grep -qx "$other" "$INSTALLER_CALLS"; then exit "$status"; fi
+  sleep 0.02
+done
+exit 93
+`,
+  );
+  const result = invoke(root, ["--suite", "package:web/market-desk", "--phase", "setup"], {
+    ...stub.environment,
+    CI_CHROMIUM_CACHED: "true",
+  });
+  assert.equal(result.status, 73, result.stderr);
+  assert.deepEqual(readFileSync(stub.calls, "utf8").trim().split("\n").sort(), [
+    "desk",
+    "renderer",
+  ]);
+  assert.doesNotMatch(result.stderr, /verify or install Chromium/);
 });

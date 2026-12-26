@@ -42,10 +42,12 @@ jobs:
           // Give each scripts runner a distinct job clock and a disjoint file set.
           const suites = inventory.suites.filter(s => s.profile === 'full').flatMap(suite => {
             const anatomy = suite.id === 'node:skills/anatomy/scripts';
-            if (!anatomy && suite.id !== 'node:scripts') return [suite];
+            const recovery = /^node:tasks\/session-integration-recovery-01a134ae\/human-inventory\/(fixture|recognition-red)\/scripts$/.test(suite.id);
+            if (!anatomy && !recovery && suite.id !== 'node:scripts') return [suite];
             // Six shards keep each runner inside the 60 s PR running budget
             // (four took ~66 s each on 2026-12-21).
-            const count = Math.min(anatomy ? 3 : 6, suite.inputs.length);
+            // Each historical snapshot has one file with 87 named mutation cases.
+            const count = recovery ? 16 : Math.min(anatomy ? 3 : 6, suite.inputs.length);
             if (!count) throw new Error('Scripts suite selected zero files');
             return Array.from({ length: count }, (_, i) => ({
               ...suite, shard: `${i + 1}/${count}`, suffix: ` [${i + 1}/${count}]`,
@@ -174,7 +176,9 @@ jobs:
         /web/company-console/next.config.mjs
         /web/company-console/scripts/parakeet-redux-stt.py
         requirements*.txt
-      RUST_MIN_STACK: "8388608"
+      # Only main publishes caches. Keep this workflow's writes separate from
+      # the default cognitive job, which already builds the locked dependencies.
+      CI_RUST_CACHE_KEY: ${{ github.event_name == 'pull_request' && matrix.suite.id == 'rust:workspace' && 'cognitive-default' || format('full-{0}', matrix.suite.id) }}
       CI_TIMING_FILE: ${{ github.workspace }}/timings.jsonl
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.ci/playwright
       PYTHONPATH: ${{ github.workspace }}/scripts/lib:${{ github.workspace }}
@@ -196,17 +200,35 @@ jobs:
           // Older enterprise runners lack job.check_run_id. Never retry a failed lookup.
           const url = CI_JOB_ID ? `${actions}/jobs/${CI_JOB_ID}`
             : `${actions}/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100`;
-          const response = await fetch(url, { headers: { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: 'application/vnd.github+json' } });
-          if (!response.ok) throw new Error(`Job clock API returned ${response.status}; no retry`);
-          const data = await response.json();
+          async function readPage(page) {
+            const response = await fetch(page, { headers: { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: 'application/vnd.github+json' } });
+            if (!response.ok) throw new Error(`Job clock API returned ${response.status}; no retry`);
+            return response.json();
+          }
+          const data = await readPage(url);
           if (CI_JOB_ID && (String(data.id) !== CI_JOB_ID || String(data.run_id) !== GITHUB_RUN_ID ||
               String(data.run_attempt) !== GITHUB_RUN_ATTEMPT)) throw new Error('Unexpected job clock identity');
-          if (!CI_JOB_ID && data.total_count > data.jobs.length) throw new Error('Incomplete job clock page');
+          // The frozen inventory partitions take this workflow over 100 jobs.
+          // Read each remaining page once and require a complete attempt.
+          if (!CI_JOB_ID && data.total_count > data.jobs.length) {
+            for (let page = 2; page <= Math.ceil(data.total_count / 100); page++) {
+              const more = await readPage(url + '&page=' + page);
+              if (more.total_count !== data.total_count) throw new Error('Inconsistent job clock pages');
+              data.jobs.push(...more.jobs);
+            }
+            if (data.total_count !== data.jobs.length || new Set(data.jobs.map(job => job.id)).size !== data.total_count)
+              throw new Error('Incomplete job clock page');
+          }
           const jobs = (CI_JOB_ID ? [data] : data.jobs).filter(job => job.name === process.env.CI_JOB_NAME && job.status === 'in_progress');
           if (jobs.length !== 1) throw new Error('Cannot establish one actual running job start');
           const started = Date.parse(jobs[0].started_at);
           if (!Number.isFinite(started)) throw new Error('Job start timestamp is missing');
           appendFileSync(process.env.GITHUB_ENV, `CI_SETUP_STARTED=${Math.floor(started / 1000)}\nCI_TEST_SEED=${BigInt(process.env.GITHUB_RUN_ID) % 4294967296n}\nHSM_CARGO_TEST_JOBS=${availableParallelism()}\n`);
+          // Match the producing job's Rust cache inputs. The larger stack
+          // belongs to the test process and is restored before any Cargo build.
+          const setting = process.env.CI_RUST_CACHE_KEY === 'cognitive-default'
+            ? `CARGO_BUILD_JOBS=${availableParallelism()}` : 'RUST_MIN_STACK=8388608';
+          appendFileSync(process.env.GITHUB_ENV, setting + '\n');
           JS
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -278,9 +300,12 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         if: matrix.suite.kind == 'rust' || matrix.suite.id == 'package:crates/hsm-agent-bindings' || matrix.suite.id == 'node:scripts:desktop-binding'
         with:
-          shared-key: full-${{ matrix.suite.id }}
+          shared-key: ${{ env.CI_RUST_CACHE_KEY }}
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Set the Rust test stack after restoring the shared dependencies
+        if: env.CI_RUST_CACHE_KEY == 'cognitive-default'
+        run: echo 'RUST_MIN_STACK=8388608' >> "$GITHUB_ENV"
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         id: dependencies
         if: matrix.suite.cacheDependencies

@@ -590,7 +590,14 @@ function main(argv) {
   try {
     let args = [...suite.args];
     // Only the outer runner owns the shard. Nested test commands must run in full.
-    if (process.env.CI_SCRIPT_SHARD) {
+    if (
+      /^node:tasks\/session-integration-recovery-01a134ae\/human-inventory\/(fixture|recognition-red)\/scripts$/.test(
+        suite.id,
+      )
+    ) {
+      args = ["scripts/ci-recovery-replay.mjs", ...suite.inputs];
+      if (process.env.CI_SCRIPT_SHARD) args.push("--shard", process.env.CI_SCRIPT_SHARD);
+    } else if (process.env.CI_SCRIPT_SHARD) {
       if (suite.id === "node:scripts") {
         args = scriptShardArgs(suite, process.env.CI_SCRIPT_SHARD);
         // The release digest hashes every tracked byte, including the audio

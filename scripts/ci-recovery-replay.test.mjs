@@ -66,3 +66,70 @@ test("new recovery tests cannot be silently discarded", (t) => {
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Unexpected recovery suite inputs/);
 });
+
+test("both frozen snapshots assign every generated test to exactly one worker", async () => {
+  const { caseNames, partition } = await import("./ci-recovery-human.mjs");
+  const registered = [];
+  for (const directory of ["fixture", "recognition-red"]) {
+    const names = await caseNames(
+      join(
+        import.meta.dirname,
+        "..",
+        packet,
+        "human-inventory",
+        directory,
+        "scripts/company-os-mutation-auth-inventory.test.mjs",
+      ),
+    );
+    assert.equal(names.length, 87);
+    registered.push(names);
+    const selected = [];
+    for (let index = 1; index <= 16; ++index) {
+      const shard = partition(names, `${index}/16`);
+      for (let worker = 1; worker <= 3; ++worker) {
+        selected.push(...partition(shard, `${worker}/3`));
+      }
+    }
+    assert.deepEqual(selected.sort(), [...names].sort());
+    for (const bad of ["0/16", "17/16", "1/88", "", "1/0"]) {
+      assert.throws(() => partition(names, bad), /inventory shard/);
+    }
+  }
+  assert.deepEqual(registered[0], registered[1]);
+});
+
+test("the inventory runner rejects missing, skipped or failed cases and unrelated red failures", (t) => {
+  const { cwd, write } = fixture(t);
+  const file = join(cwd, "runner.mjs");
+  const run = (body, names, red = false) => {
+    write("contracts.test.mjs", `import test from "node:test";\n${body}`);
+    write(
+      "runner.mjs",
+      `
+      import { execute } from "${new URL("./ci-recovery-human.mjs", import.meta.url)}";
+      await execute("contracts.test.mjs", ${JSON.stringify(names)}, ${red});
+    `,
+    );
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    return spawnSync(process.execPath, [file], { cwd, encoding: "utf8", env });
+  };
+  const success = 'test("a [1]", () => {}); test("other", () => { throw Error("unselected"); });';
+  const complete = run(success, ["a [1]"]);
+  assert.equal(complete.status, 0, complete.stderr || complete.stdout);
+  assert.match(complete.stdout, /a \[1\]/);
+  assert.notEqual(run(success, ["a [1]", "missing"]).status, 0);
+  assert.notEqual(run(success, ["other"]).status, 0);
+  assert.notEqual(run('test.skip("skipped", () => {});', ["skipped"]).status, 0);
+  const boundary = "protected human authority preserves the existing public inventory boundary";
+  const wrong = run(
+    `
+    import assert from "node:assert/strict";
+    test("${boundary}", () => assert.equal(1, 0, '{"summary":{"classification_errors":15}}'));
+  `,
+    [boundary],
+    true,
+  );
+  assert.notEqual(wrong.status, 0);
+  assert.match(wrong.stderr, /different reason/);
+});

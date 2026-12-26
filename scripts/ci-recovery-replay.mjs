@@ -27,7 +27,9 @@ function replayRelease() {
 }
 
 const inputs = process.argv.slice(2);
-if (inputs.length !== 1 || inputs[0] !== `${proposal}/${verifier}`) {
-  throw new Error(`Unexpected recovery suite inputs: ${inputs.join(", ")}`);
+if (inputs.length === 1 && inputs[0] === `${proposal}/${verifier}`) {
+  process.exitCode = replayRelease();
+} else {
+  const { replayHuman } = await import("./ci-recovery-human.mjs");
+  await replayHuman(inputs);
 }
-process.exitCode = replayRelease();
