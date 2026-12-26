@@ -154,6 +154,8 @@ priv fn name_list(v: str) -> Vec<str> {
 /// The rules of the list items in `y[from..to]`, whose items are indented `ind`.
 priv fn Syntax.context(mut s: Syntax, y: Vec<YLine>, from: u64, to: u64, ind: u64, name: str) {
     let c = Context { name: name.clone() }
+    let prepend = false
+    let append = false
     let i = from
     while i < to {
         let end = i + 1
@@ -167,6 +169,8 @@ priv fn Syntax.context(mut s: Syntax, y: Vec<YLine>, from: u64, to: u64, ind: u6
             let value = y[j].value.clone()
             let deeper = j + 1
             while deeper < end && y[deeper].ind > ind { deeper += 1 }
+            if key == "meta_prepend" { prepend = value == "true" }
+            if key == "meta_append" { append = value == "true" }
             if key == "match" { pattern = value.clone() }
             if key == "scope" { rule.scope = value.clone() }
             if key == "include" { rule.include = value.clone() }
@@ -204,23 +208,75 @@ priv fn Syntax.context(mut s: Syntax, y: Vec<YLine>, from: u64, to: u64, ind: u6
         }
         i = end
     }
-    s.contexts.push(c)
+    if s.named(name) is .Some(index) {
+        if append || prepend {
+            if c.meta.is_empty() { c.meta = s.contexts[index].meta.clone() }
+            let inherited = s.contexts[index].rules.clone()
+            if prepend { c.rules.append_move(inherited) } else {
+                for r in c.rules { inherited.push(r.clone()) }
+                c.rules = inherited
+            }
+        }
+        s.contexts[index] = c
+    } else { s.contexts.push(c) }
 }
 
-/// A failed pattern invalidates the grammar so it cannot mask a working syntax.
-pub fn syntax_from(text: str) -> Syntax {
+/// Look only resolves a parent in the loaded registry. A package reference
+/// cannot cause a file outside the declared syntax folders to be opened.
+priv fn parent_syntax(reference: str, sources: Vec<(str, str)>) -> Option<str> {
+    if reference.starts_with("/") || "/$reference/".contains("/../") { return .None }
+    let file = std.path.file_name(reference) ?? return .None
+    let i = sources.len()
+    while i > 0 {
+        i -= 1
+        if (std.path.file_name(sources[i].0) ?? "") == file { return .Some(sources[i].1.clone()) }
+    }
+    match file {
+        "Rust.sublime-syntax" => .Some(RUST),
+        "Python.sublime-syntax" => .Some(PYTHON),
+        "JavaScript.sublime-syntax" => .Some(JAVASCRIPT),
+        "Shell.sublime-syntax" => .Some(SHELL),
+        "C.sublime-syntax" => .Some(C),
+        "Data.sublime-syntax" => .Some(DATA),
+        "Markdown.sublime-syntax" => .Some(MARKDOWN),
+        _ => .None,
+    }
+}
+
+/// Child variables must be visible when compiling parent patterns. Apply the
+/// parent contexts first so the child's rules can replace or extend them.
+priv fn Syntax.layer(mut s: Syntax, text: str, sources: Vec<(str, str)>, depth: u64) {
+    if depth > 16 { s.invalid = true; return }
     let y = yaml(text)
-    let s = Syntax {}
+    let parent = ""
+    for i in 0..y.len() {
+        if y[i].ind != 0 { continue }
+        if y[i].key == "extends" {
+            parent = y[i].value.clone()
+            if parent.is_empty() { s.invalid = true; return }
+        }
+        if y[i].key == "variables" {
+            let k = i + 1
+            while k < y.len() && y[k].ind > 0 {
+                s.vars.push((y[k].key.clone(), y[k].value.clone()))
+                k += 1
+            }
+        }
+    }
+    if !parent.is_empty() {
+        let .Some(base) = parent_syntax(parent, sources) else { s.invalid = true; return }
+        s.layer(base, sources, depth + 1)
+        if s.invalid { return }
+    }
     let i: u64 = 0
     while i < y.len() {
         let end = i + 1
         while end < y.len() && (y[end].ind > 0 || y[end].dash) { end += 1 }
         let key = y[i].key.clone()
-        if key == "name" { s.name = y[i].value.clone() }
-        if key == "file_extensions" {
+        if depth == 0 && key == "name" { s.name = y[i].value.clone() }
+        if depth == 0 && key == "file_extensions" {
             if !y[i].value.is_empty() { s.ext = name_list(y[i].value) } else { for k in i + 1..end { s.ext.push(y[k].value.clone()) } }
         }
-        if key == "variables" { for k in i + 1..end { s.vars.push((y[k].key.clone(), y[k].value.clone())) } }
         if key == "contexts" {
             let k = i + 1
             while k < end {
@@ -232,6 +288,12 @@ pub fn syntax_from(text: str) -> Syntax {
         }
         i = end
     }
+}
+
+/// A failed pattern invalidates the grammar so it cannot mask a working syntax.
+pub fn syntax_from(text: str, sources: Vec<(str, str)> = []) -> Syntax {
+    let s = Syntax {}
+    s.layer(text, sources, 0)
     s
 }
 

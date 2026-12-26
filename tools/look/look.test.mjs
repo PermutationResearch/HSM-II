@@ -1435,6 +1435,64 @@ process.stdin.on("data", (data) => {
   );
 }
 
+test("chat links focus a moving pane and resume closed omp sessions by ID only", () => {
+  const d = desk("chat-url", {});
+  const live = path.join(d.dir, "state/look/live/omp-s1");
+  mkdirSync(path.dirname(live), { recursive: true });
+  writeFileSync(live, JSON.stringify({ name: "omp", session: "s1", pane: "@kept:old" }));
+  standIn("omp", 'printf "%s\\n" "$@" >> "$HOME/resumed"; cat "$HOME/state/look/live/omp-$2"');
+  const terminal = standIn(
+    "link-terminal",
+    'echo "$@" >> "$HOME/focused"; test ! -e "$HOME/stale"',
+  );
+  const own = {
+    ...env,
+    ...d.own,
+    PATH: base + ":" + env.PATH,
+    HSM_BTERM: terminal,
+    HSM_PANE: "1.2",
+    BTERM_PANE: "@kept:new",
+  };
+  const link = (...args) => spawnSync(LOOK, ["chat-link", ...args], { env: own, encoding: "utf8" });
+  assert.equal(link("fake", "s1").stdout, "bterm://chat/fake/s1\n");
+  const url = link("omp", "s1").stdout.trim();
+  assert.equal(url, "tern://omp?session=s1");
+  for (const bad of [
+    "tern://omp?session=",
+    "tern://omp?session=--help",
+    "tern://omp?session=../session",
+    "tern://omp?session=s1&cwd=/",
+    "tern://omp?session=%2fhome",
+    "tern://omp?command=s1",
+    "bterm://chat/omp/a/b",
+    "bterm://chat/omp/s1;echo",
+    "bterm://chat/--assistant/s1",
+  ]) {
+    assert.equal(link(bad).status, 1, bad);
+  }
+  assert.equal(link(url).status, 0);
+  assert.equal(d.read("focused"), "ctl focus @kept:old\n");
+  assert.equal(existsSync(path.join(d.dir, "resumed")), false);
+
+  writeFileSync(path.join(d.dir, "stale"), "");
+  for (const query of [url, "tern://omp?sessionId=s1", "tern://omp?id=s1", "bterm://chat/omp/s1"]) {
+    const run = link(query);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(JSON.parse(run.stdout).pane, "@kept:new");
+    assert.equal(existsSync(live), false);
+  }
+  assert.equal(d.read("resumed"), "--resume\ns1\n".repeat(4));
+
+  const fresh = spawnSync(LOOK, ["chat", "omp"], { env: own, encoding: "utf8" });
+  assert.equal(fresh.status, 0, fresh.stderr);
+  const [printed, record] = fresh.stdout.trim().split("\n");
+  const { session } = JSON.parse(record);
+  assert.match(session, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.equal(printed, "tern://omp?session=" + session);
+  assert.ok(d.read("resumed").endsWith("--session-id\n" + session + "\n"));
+  assert.equal(existsSync(path.join(d.dir, "state/look/live/omp-" + session)), false);
+});
+
 test("chats with an agent over ACP: blocks, permission, diffs, subagents, files", async () => {
   const d = desk("acp", {});
   actor(d);
@@ -1482,7 +1540,7 @@ test("chats with an agent over ACP: blocks, permission, diffs, subagents, files"
   w.press("ctrl-q");
 
   writeFileSync(path.join(d.dir, "version"), "2.0");
-  const again = openWith("acp-2", d.own, "chat", "fake", "--load", "s1");
+  const again = openWith("acp-2", d.own, "chat-link", "bterm://chat/fake/s1");
   again.see("an earlier question");
   again.see("an earlier answer");
   assert.equal(

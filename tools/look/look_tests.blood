@@ -103,3 +103,51 @@ test "project search preserves split characters and separators in file names" {
     assert rows[0].text.ends_with("  one:é")
     assert rows[1].text == "next:2  last"
 }
+
+test "chat link targets are identifiers rather than files or command flags" {
+    let (agent, id) = chat_target(chat_url("fake", "a.2-7_q"))?
+    assert agent == "fake" && id == "a.2-7_q"
+    let (omp, session) = chat_target(chat_url("omp", "s1"))?
+    assert omp == "omp" && session == "s1"
+    for bad in ["tern://omp?session=--help", "tern://omp?id=../secret", "tern://omp?id=s1&cwd=/", "bterm://chat/x/s/1"] {
+        assert (try chat_target(bad)) is .Err(_)
+    }
+}
+
+test "syntax inheritance compiles parent patterns with child variables and rule order" {
+    let parent = r##"
+name: Base
+file_extensions: [base]
+variables:
+  word: normal
+contexts:
+  main:
+    - match: '{{word}}'
+      scope: keyword
+    - match: 'same'
+      scope: string
+"##
+    let child = r##"
+name: Child
+file_extensions: [child]
+extends: Packages/Base/base.sublime-syntax
+variables:
+  word: special
+contexts:
+  main:
+    - meta_prepend: true
+    - match: 'same'
+      scope: comment
+"##
+    let sources: Vec<(str, str)> = [("/grammars/base.sublime-syntax", parent.clone())]
+    let grammar = syntax_from(child, sources)
+    assert !grammar.invalid && grammar.ext == ["child"]
+    let stack: Vec<u64> = []
+    let colors = highlight(grammar, "same special normal", mut stack)
+    assert colors == [Ink { lo: 0, hi: 4, scope: "comment" }, Ink { lo: 5, hi: 12, scope: "keyword" }]
+    let append = syntax_from(child.replace("meta_prepend", "meta_append"), sources)
+    stack.clear()
+    assert highlight(append, "same", mut stack) == [Ink { lo: 0, hi: 4, scope: "string" }]
+    assert syntax_from(child, []).invalid
+    assert syntax_from(child, [("base.sublime-syntax", child.clone())]).invalid
+}

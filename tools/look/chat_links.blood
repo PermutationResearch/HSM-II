@@ -1,0 +1,80 @@
+/// Chat links carry identifiers only. A link never supplies a program, option,
+/// working directory or session file to open.
+namespace look
+
+priv fn chat_identifier(s: str) -> bool {
+    if s.is_empty() || s.starts_with("-") || s.starts_with(".") { return false }
+    for b in std.bytes.of_str(s).view_of() {
+        if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 45 || b == 46 { continue }
+        return false
+    }
+    true
+}
+
+priv fn chat_url(name: str, session: str) -> str {
+    if !chat_identifier(name) || !chat_identifier(session) { return "" }
+    if name == "omp" { "tern://omp?session=$session" } else { "bterm://chat/$name/$session" }
+}
+
+priv fn chat_target(url: str) -> (str, str) fails { Failed } {
+    let base = "bterm://chat/"
+    if url.starts_with(base) {
+        let parts = std.text.split(url[base.len()..url.len()].clone(), "/")
+        if parts.len() == 2 && chat_identifier(parts[0]) && chat_identifier(parts[1]) {
+            return (parts[0].clone(), parts[1].clone())
+        }
+    }
+    for prefix in ["tern://omp?session=", "tern://omp?sessionId=", "tern://omp?id="] {
+        if url.starts_with(prefix) && chat_identifier(url[prefix.len()..url.len()]) {
+            return ("omp", url[prefix.len()..url.len()].clone())
+        }
+    }
+    fail Failed { why: "expected bterm://chat/AGENT/ID or tern://omp?session=ID" }
+}
+
+priv fn chat_pane() -> str needs { std.sys.Env } {
+    // HSM_PANE points back to the pane that opened Look. Keep gives the
+    // chat itself a handle that follows it across tabs and windows.
+    std.sys.Env.var("BTERM_PANE") ?? std.sys.Env.var("TERN_PANE") ?? ""
+}
+
+priv fn chat_record(name: str, session: str) -> str needs { std.sys.Env } {
+    std.path.join(live_dir(), "$name-$session".replace("/", "_"))
+}
+
+priv fn focus_chat(name: str, session: str) -> bool needs { Disk } {
+    let body = std.sys.Fs.read_text(chat_record(name, session)) ?? return false
+    let live = std.json.decode<Live>(body) ?? return false
+    if live.name != name || live.session != session || live.pane.is_empty() || live.pane == chat_pane() { return false }
+    // If a keeper went away without clearing its record, resume instead.
+    (try bterm_says(["focus", live.pane.clone()])) is .Ok(_)
+}
+
+/// Omp accepts a lowercase UUID to identify a new session before it starts.
+priv fn new_omp_id() -> str needs { std.sys.Random } fails { Failed } {
+    let bytes = std.sys.Random.bytes(16) ?? fail Failed { why: "cannot allocate an omp session ID" }
+    bytes[6] = (bytes[6] & 15u8) | 64u8
+    bytes[8] = (bytes[8] & 63u8) | 128u8
+    let h = std.text.to_hex(bytes)
+    "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
+}
+
+/// Omp owns the TTY. Leave a record while running so another link can focus
+/// this pane instead of starting a second process.
+priv fn omp_chat(load: str) -> u8 needs { All } fails { Failed, std.sys.IoError } {
+    let session = if load.is_empty() { new_omp_id()? } else { load.clone() }
+    if !chat_identifier(session) { fail Failed { why: "expected an omp session ID" } }
+    let pane = chat_pane()
+    let cmd = std.sys.command("omp")
+    std.sys.arg(mut cmd, if load.is_empty() { "--session-id" } else { "--resume" })
+    std.sys.arg(mut cmd, session)
+    if load.is_empty() { std.sys.Stdio.write_out("${chat_url("omp", session)}\n")? }
+    if !pane.is_empty() {
+        let text = std.json.encode(Live { name: "omp", session: session.clone(), pane: pane.clone(), state: "running" })
+        let _ = try std.sys.Fs.make_dir_all(live_dir())
+        let _ = try std.sys.Fs.write(chat_record("omp", session), std.bytes.of_str(text))
+    }
+    defer { if !pane.is_empty() { let _ = try std.sys.Fs.remove(chat_record("omp", session)) } }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    match child.wait()? { .Code { code } => code, _ => 1 }
+}

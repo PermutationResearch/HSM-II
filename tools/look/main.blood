@@ -23,6 +23,10 @@ Usage:
   look chat [AGENT] [--load ID]
                           chat with an agent over the Agent Client Protocol: code (ours),
                           claude, codex, copilot, agy, vibe or one of your own
+  look chat omp [--load ID]
+                          run omp or resume a session by ID
+  look chat-link URL      focus a running chat or reopen it
+  look chat-link AGENT ID print a link to this chat
   look highlight FILE     its text with colors
   look edit FILE[:LINE]   edit a file: many cursors, undo, folding, comments, colors,
                           a language server, formatted Markdown, [[links]]
@@ -30,7 +34,7 @@ Usage:
                           a Markdown note, kept among the notes
 "
 
-priv bundle All = { Disk, std.sys.Stdio, std.sys.Tty, std.os.Libc }
+priv bundle All = { Disk, std.sys.Random, std.sys.Stdio, std.sys.Tty, std.os.Libc }
 
 /// Outside what a page shows.
 priv struct Here {
@@ -672,6 +676,17 @@ priv fn start(all: [str]) -> u8 needs { All } fails { Failed, std.sys.IoError } 
     if all.len() > 0 && (all[0] == "--help" || all[0] == "-h") { std.sys.Stdio.write_out(HELP)?; return 0u8 }
     // A picture, PDF, video or sound is shown, not read.
     if all.len() == 1 && !media_kind(all[0]).is_empty() && !is_folder(all[0]) { return preview(all[0])? }
+    if all.len() > 0 && all[0] == "chat-link" {
+        if all.len() == 3 {
+            let url = chat_url(all[1], all[2])
+            if url.is_empty() { fail Failed { why: "expected an agent name and session ID" } }
+            std.sys.Stdio.write_out("$url\n")?
+            return 0u8
+        }
+        if all.len() != 2 { fail Failed { why: "look chat-link URL or look chat-link AGENT ID" } }
+        let (name, session) = chat_target(all[1])?
+        return chat(name, session, false)?
+    }
     if all.len() > 0 && all[0] == "chat" {
         let name = if all.len() > 1 && !all[1].starts_with("--") { all[1].clone() } else { "code" }
         let assistant = all[all.len() - 1] == "--assistant"

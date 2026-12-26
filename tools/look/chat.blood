@@ -245,7 +245,7 @@ pub struct Live {
 pub fn live_dir() -> str needs { std.sys.Env } { std.path.join(state_dir(), "live") }
 
 priv fn Talk.live_file(t: Talk) -> str needs { std.sys.Env } {
-    std.path.join(live_dir(), "${t.name}-${t.session}".replace("/", "_"))
+    chat_record(t.name, t.session)
 }
 
 /// Keeps the inspector's picture of this chat up to date.
@@ -259,7 +259,7 @@ priv fn Talk.publish(mut t: Talk) needs { Disk } {
         if t.blocks[i].kind == "subagent" { subagents.push("${t.blocks[i].title}  ${if running { "running" } else { t.blocks[i].status }}") }
     }
     let state = if !t.asked.is_empty() { "needs you" } else if t.turn != 0 { "working" } else { "idle" }
-    let text = std.json.encode(Live { name: t.name.clone(), session: t.session.clone(), pane: std.sys.Env.var("HSM_PANE") ?? "", state, used: t.used, size: t.size, cost: t.cost.clone(), tools, subagents })
+    let text = std.json.encode(Live { name: t.name.clone(), session: t.session.clone(), pane: chat_pane(), state, used: t.used, size: t.size, cost: t.cost.clone(), tools, subagents })
     if text == t.told { return }
     t.told = text.clone()
     let _ = try std.sys.Fs.make_dir_all(live_dir())
@@ -446,11 +446,11 @@ priv fn Talk.picture(t: Talk, width: u64, height: u64) -> str {
         if first < top { top = first } else if first >= top + room { top = first }
     }
     let out: str = "\u{1b}[?2026h\u{1b}[?7l\u{1b}[?25l"
-    row_out(mut out, 1, "\u{1b}[1m${plain(t.name)}\u{1b}[0m \u{1b}[2mbterm://chat/${t.name}/${plain(t.session)}")
+    row_out(mut out, 1, "\u{1b}[1m${plain(t.name)}\u{1b}[0m \u{1b}[2m${chat_url(t.name, t.session)}")
     for k in 0..room {
         row_out(mut out, k + 2, if top + k < lines.len() { lines[top + k].1 } else { "" })
     }
-    let state = if !t.asked.is_empty() { "a number answers" } else if t.turn != 0 { "working… ^C stops it" } else { "↩ send   ↑↓ choose a block, space folds it   alt-w fold work   alt-t thoughts   ^Q quit" }
+    let state = if !t.asked.is_empty() { "a number answers" } else if t.turn != 0 { "working… ^C stops it" } else { "↩ send   ↑↓ choose a block, space folds it   alt-l link   alt-w fold work   alt-t thoughts   ^Q quit" }
     row_out(mut out, height - 1, "\u{1b}[1;34m›\u{1b}[0m ${plain(t.input)}▏")
     row_out(mut out, height, "\u{1b}[2m${cut(state, width)}")
     out.push("\u{1b}[?2026l")
@@ -478,6 +478,10 @@ priv fn Talk.on_key(mut t: Talk, key: Press) -> bool needs { All } {
         },
         .Rub => t.input = t.input[0..before(t.input, t.input.len())].clone(),
         .Alt(c) => match c {
+            "l" => {
+                let url = chat_url(t.name, t.session)
+                if !url.is_empty() { let _ = try std.sys.Stdio.write_out("\u{1b}]52;c;${std.enc.base64_str(url, .Standard)}\u{1b}\\") }
+            },
             "w" => { t.fold_work = !t.fold_work; keep_setting("chat-fold-work", t.fold_work) },
             "t" => {
                 t.full_thoughts = !t.full_thoughts
@@ -608,7 +612,9 @@ priv fn Talk.newer(mut t: Talk, hello: view std.json.Value) needs { Disk } {
 
 /// Chats with the agent called `name`, or one it starts from a session `load`.
 pub fn chat(name: str, load: str, assistant: bool) -> u8 needs { All } fails { Failed, std.sys.IoError } {
+    if !load.is_empty() && !assistant && focus_chat(name, load) { return 0u8 }
     let command = agent_command(name)
+    if name == "omp" && command.is_empty() && !assistant { return omp_chat(load)? }
     if command.is_empty() { fail Failed { why: "no agent is called $name; add it to ~/.config/look/agents as `$name = command`" } }
     let tty: std.os.Fd = std.os.from_raw(0i32)
     defer { let _ = std.os.into_raw(move tty) }

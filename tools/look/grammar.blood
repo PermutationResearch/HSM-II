@@ -82,7 +82,7 @@ priv fn grammars(sources: Vec<(str, str)>) -> Grammars needs { Disk } {
     for text in [RUST, PYTHON, JAVASCRIPT, SHELL, C, DATA, MARKDOWN] { g.all.push(syntax_from(text)) }
     let errors = ""
     for (path, text) in sources {
-        let syntax = syntax_from(text)
+        let syntax = syntax_from(text, sources)
         if syntax.invalid || syntax.name.is_empty() || syntax.named("main") is .None {
             errors.push("Cannot load syntax ${plain(path)}\n")
         } else { g.all.push(syntax) }

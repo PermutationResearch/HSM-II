@@ -175,8 +175,12 @@ patterns and grammars without a name or main context are skipped and listed in
 `~/.local/state/look/syntaxes.log` (under `XDG_STATE_HOME` when set).
 `look highlight FILE` prints a file colored. The reader and diff views color the
 first 3,000 rows. Look reads `variables`, `contexts`, `match`, `scope`, `captures`,
-`push`, `set`, `pop`, `include` and `meta_scope`. The Sublime directives `embed`,
-`branch_point` and `extends` remain unsupported.
+`push`, `set`, `pop`, `include` and `meta_scope`. Use `extends: Packages/Base/Base.sublime-syntax`
+to inherit a grammar by filename from the registered files or built-ins.
+Child variables override inherited patterns. Matching contexts replace the
+parent context unless they use `meta_prepend: true` or `meta_append: true`.
+A missing parent or chain deeper than 16 levels invalidates the child.
+Multiple parents, `embed` and `branch_point` remain unsupported.
 
 The language server for a file name ending is set in `~/.config/look/languages`,
 one `ending = command` per line; without it rust-analyzer, pylsp, gopls,
@@ -212,6 +216,21 @@ shown as diffs, with the files of each run under their folders; subagents have
 their own cards; a number answers a question; ^C stops a turn. The line at the
 top is the chat's link, which `bterm ctl open` or ⌘-click reopens. When the
 agent's version changes, the chat says so with the notes it sends.
+
+Press alt-l in an ACP chat to copy its link using OSC 52 in terminals that
+allow clipboard writes. `look chat-link AGENT ID` prints a link for a script.
+Open it with `look chat-link URL`. Inside Blood Terminal this focuses the
+running chat by its Keep handle, even after a move. A closed chat resumes
+through the agent's session loader.
+
+`look chat omp` starts an installed omp with a fresh `--session-id` and prints
+its link. `look chat omp --load ID` resumes it with `omp --resume ID`. An
+explicit omp ACP command in the agents file takes precedence. Tern documents
+the `tern://omp?…` scheme without specifying the query key. Look emits
+`tern://omp?session=ID` and accepts `sessionId` or `id` as aliases, as well
+as `bterm://chat/omp/ID`. Links take a single ID. Agent names and IDs may
+contain ASCII letters, digits, underscores, dots and hyphens and must start
+with a letter, digit or underscore.
 
 With the file `~/.config/look/native-chat`, typing `claude`, `codex`, `copilot`,
 `agy`, `vibe` or `code-agent` alone in a Blood Terminal shell opens this chat.
