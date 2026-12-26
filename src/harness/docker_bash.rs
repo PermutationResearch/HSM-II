@@ -322,6 +322,9 @@ async fn run_docker_stage(
     cancel: &mut oneshot::Receiver<()>,
 ) -> Result<(String, String, i32), String> {
     tokio::select! {
+        // Cancellation may already be pending after create. Poll it before
+        // run_owned_command, which spawns its supervisor on the first poll.
+        biased;
         _ = cancel => Err("docker execution cancelled by its owner".to_string()),
         result = super::owned_process::run_owned_command(command, timeout, MAX_DOCKER_OUTPUT_BYTES) => {
             result.map_err(|error| error.to_string())
@@ -392,10 +395,27 @@ mod tests {
         let started = temp.path().join("started");
         let creating = temp.path().join("creating");
         let script = format!(
-            "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$1\" in\n  create) touch '{}'; if [ \"${{FAKE_DOCKER_CREATE_SLEEP:-0}}\" = \"1\" ]; then sleep 0.3; fi; exit 0 ;;\n  start) touch '{}'; if [ \"${{FAKE_DOCKER_SLEEP:-0}}\" = \"1\" ]; then sleep 5; fi; exit 7 ;;\n  rm) exit 0 ;;\nesac\nexit 9\n",
-            log.display(),
-            creating.display(),
-            started.display()
+            r#"#!/bin/sh
+echo "$*" >> '{log}'
+case "$1" in
+  create)
+    touch '{creating}'
+    if [ -n "$FAKE_DOCKER_CREATE_RELEASE" ]; then
+      while [ ! -f "$FAKE_DOCKER_CREATE_RELEASE" ]; do sleep 0.01; done
+      echo created >> '{log}'
+    fi
+    exit 0 ;;
+  start)
+    touch '{started}'
+    if [ "${{FAKE_DOCKER_SLEEP:-0}}" = "1" ]; then sleep 5; fi
+    exit 7 ;;
+  rm) exit 0 ;;
+esac
+exit 9
+"#,
+            log = log.display(),
+            creating = creating.display(),
+            started = started.display(),
         );
         std::fs::write(&driver, script).expect("write fake docker");
         let mut permissions = std::fs::metadata(&driver)
@@ -542,7 +562,8 @@ mod tests {
         let temp = tempfile::tempdir().expect("temporary directory");
         let (driver, log, _started) = fake_docker_driver(&temp);
         let (mut create, start) = fake_docker_commands(&driver, false);
-        create.env("FAKE_DOCKER_CREATE_SLEEP", "1");
+        let release = temp.path().join("release-create");
+        create.env("FAKE_DOCKER_CREATE_RELEASE", &release);
         let (cancel_tx, cancel_rx) = oneshot::channel();
         let supervisor = tokio::spawn(run_docker_supervisor(
             create,
@@ -562,6 +583,7 @@ mod tests {
         .await
         .expect("fake create begins");
         cancel_tx.send(()).expect("cancel supervisor");
+        std::fs::write(release, b"").expect("release create after cancellation");
         let result = supervisor.await.expect("supervisor joins");
         assert!(result
             .expect_err("cancellation is an error")
@@ -569,6 +591,7 @@ mod tests {
         let calls = std::fs::read_to_string(log).expect("read driver log");
         assert!(calls.contains("create --name test-container"));
         assert!(!calls.contains("start --attach test-container"));
+        assert!(calls.contains("created\nrm -f test-container"), "{calls}");
         assert!(calls.contains("rm -f test-container"));
     }
 }
