@@ -259,6 +259,14 @@ Old records and orphan reports can lack execution details. The webhook body
 keeps the same camelCase keys as the API. It omits sandbox metadata, unlike
 vibemon's snake_case webhook payload.
 
+`GET /v2/sandboxes/ID/logs` merges the last seven days of host and guest
+console messages. Use `level` for minimum severity, `search` for a case-sensitive
+substring of the message, and `cursor` for an inclusive timestamp in milliseconds.
+After a sandbox ends, only the authenticated node routes under `/node/v1`
+serve its logs and metrics. The team keeps those files and the sandbox start
+time for seven days. Expired histories are removed hourly and when a sandbox ends.
+Command lines can appear in logs, so keep secrets out of command arguments.
+
 A machine that runs also has a socket, `ctl` in its folder under
 `MICROVM_HOME`, which only its owner may open. It takes one JSON request a line,
 `{"id":1,"method":"ping","params":{}}`: `ping`, `info`, `metrics`, `pause`,

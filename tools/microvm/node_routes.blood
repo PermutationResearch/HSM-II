@@ -249,7 +249,17 @@ priv fn node_answer(s: Server, mut c: Conn, r: Request, route: str, path: Vec<st
     if path[0] == "sandboxes" && !id.is_empty() {
         if !good_name(id) { fail wrong("Invalid sandbox ID") }
         // Dropping a copy that is not here, and taking one over, need none here.
-        if !enter_holder(id) && route != "DELETE sandboxes/*/paused" && route != "POST sandboxes/*/adopt" { fail missing("there is no sandbox $id") }
+        if !enter_holder(id) && route != "DELETE sandboxes/*/paused" && route != "POST sandboxes/*/adopt" {
+            if route == "GET sandboxes/*/logs" || route == "GET sandboxes/*/metrics" {
+                for team in team_ids() {
+                    enter(team)
+                    if !was_killed(id) || !there(retired_dir(id)) { continue }
+                    if route == "GET sandboxes/*/logs" { return node_logs(r, retired_dir(id))? }
+                    return node_metrics(s, r, id, retired_dir(id), false)?
+                }
+            }
+            fail missing("there is no sandbox $id")
+        }
     }
     if path[0] == "builds" && !id.is_empty() { let _ = node_build_here(id)? }
     if path[0] == "artifacts" && route != "POST artifacts/*/prefetch" && route != "DELETE artifacts/*" { let _ = node_artifact_of(id)? }
@@ -319,8 +329,8 @@ priv fn node_answer(s: Server, mut c: Conn, r: Request, route: str, path: Vec<st
             change_rules(id, node_rules(ask))?
         },
         "POST sandboxes/*/snapshot" => return node_snapshot(s, mut c, id)?,
-        "GET sandboxes/*/metrics" => return node_metrics(s, r, id)?,
-        "GET sandboxes/*/logs" => return node_logs(r, id)?,
+        "GET sandboxes/*/metrics" => return node_metrics(s, r, id, named(machines(), id)?, true)?,
+        "GET sandboxes/*/logs" => return node_logs(r, named(machines(), id)?)?,
         "POST sandboxes/*/processes" => return node_process(s, mut c, id)?,
         "GET sandboxes/*/tunnel/*" => return node_tunnel(s, mut c, r, id, path[3])?,
         "POST builds" => return node_begin(s, mut c)?,
@@ -496,13 +506,13 @@ priv fn node_snapshot(s: Server, mut c: Conn, id: str) -> Reply needs { Serving 
     json_reply(200u16, node_artifact(s, built(ask.buildId)?))
 }
 
-priv fn node_metrics(s: Server, r: Request, id: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
-    let life = life_in(named(machines(), id)?)
+priv fn node_metrics(s: Server, r: Request, id: str, dir: str, live: bool) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let life = life_in(dir)
     let start = count_param(r, "start", (life.started * 1000i64).to_u64())?.to_i64()
     let end = count_param(r, "end", (now_s() * 1000i64 + 999i64).to_u64())?.to_i64()
     if start > end { fail wrong("start must not be after end") }
-    let all = metrics_history(id, start / 1000i64, end / 1000i64)?
-    if found(id)?.state == "running" && end / 1000i64 >= now_s() { all.push(metrics_of(id, s.me)?) }
+    let all = readings_in(dir, start / 1000i64, end / 1000i64)
+    if live && found(id)?.state == "running" && end / 1000i64 >= now_s() { all.push(metrics_of(id, s.me)?) }
     let out: Vec<NodeSample> = []
     for m in all {
         out.push(NodeSample { timestampMs: m.timestampUnix * 1000i64, cpuCount: m.cpuCount, cpuUsedPct: m.cpuUsedPct, memUsed: m.memUsed, memTotal: m.memTotal, memCache: m.memCache, diskUsed: m.diskUsed, diskTotal: m.diskTotal })
@@ -515,22 +525,13 @@ priv fn ms_of(timestamp: str) -> i64 {
     match made { .Ok(t) => t.ns / 1_000_000i64, .Err(_) => 0i64 }
 }
 
-priv fn node_logs(r: Request, id: str) -> Reply needs { Serving } fails { Wrong, Refused } {
-    let level = r.param("level")
-    let search = r.param("search")
-    if !level.is_empty() && level != "debug" && level != "info" && level != "warn" && level != "error" { fail wrong("Invalid level: $level") }
-    let backward = match r.param("direction") { "" => true, "backward" => true, "forward" => false, other => fail wrong("Invalid direction: $other") }
-    let most = std.num.min(count_param(r, "limit", 1000u64)?, 1000u64)
-    let cursor = count_param(r, "cursor", 0u64)?.to_i64()
-    let lines = log_of_machine(id)?
+priv fn node_logs(r: Request, dir: str) -> Reply needs { Serving } fails { Wrong } {
+    let backward = r.param("direction") != "forward"
+    let most = std.num.max(count_param(r, "limit", 100u64)?, 1u64)
+    let cursor = if r.param("cursor").is_empty() { -1i64 } else { count_param(r, "cursor", 0u64)?.to_i64() }
     let out: Vec<NodeLine> = []
-    for i in 0..lines.len() {
-        if out.len() >= most { break }
-        let l = lines[if backward { lines.len() - 1u64 - i } else { i }].clone()
+    for l in sandbox_log_page(logs_in(dir), backward, cursor, most, r.param("level"), r.param("search")) {
         let at = ms_of(l.timestamp)
-        if cursor > 0i64 && (if backward { at > cursor } else { at < cursor }) { continue }
-        if level_rank(l.level) < (if level.is_empty() { 0u64 } else { level_rank(level) }) { continue }
-        if !search.is_empty() && !std.text.contains(l.message, search) { continue }
         out.push(NodeLine { timestampMs: at, level: l.level.clone(), message: l.message.clone(), fields: l.fields.clone() })
     }
     json_reply(200u16, out)

@@ -423,6 +423,7 @@ pub fn serve(listen: str, port: u16, told: ServeSettings, cluster: ClusterOption
     }
     let at_once = 0u32
     let sampled = 0i64
+    let prune_at = 0i64
     // A cluster is told when this server is asked to stop, so that it keeps the
     // sandboxes for a server that is back soon.
     if !s.secret.is_empty() { Door.watch_stop() }
@@ -430,6 +431,12 @@ pub fn serve(listen: str, port: u16, told: ServeSettings, cluster: ClusterOption
         if Door.stopped() != 0i32 {
             try { let _ = ask_member(Cmd { op: "leave" })? } catch { Refused { why } => log_line(main_home(), "error", why) }
             std.sys.Process.exit(0u8)
+        }
+        // An idle server must retire histories even if no more machines end.
+        if now_s() >= prune_at {
+            prune_at = now_s() + 3600i64
+            for team in team_ids() { enter(team); expire_retired() }
+            enter("")
         }
         // A cluster's member samples them all instead.
         if s.secret.is_empty() && now_s() >= sampled + 5i64 {

@@ -163,14 +163,41 @@ fn was_killed(id: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } 
     now_s() - when < KILLED_KEPT_S
 }
 
-/// Writes down that a sandbox was killed, and takes away what is too old.
+/// A retired machine has no disk, configuration or credentials in this folder.
+/// Only the authenticated node API can still ask for its logs and metrics.
+priv fn retired_dir(id: str) -> str needs { std.sys.Env } {
+    std.path.join(std.path.join(home(), "history"), id)
+}
+
+priv fn expire_retired() needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    for e in std.sys.Fs.list(killed_dir()) ?? [] {
+        if !good_name(e.name) || was_killed(e.name) { continue }
+        let old = retired_dir(e.name)
+        if there(old) && (try std.sys.Fs.remove_tree(old)) is .Err(_) { continue }
+        let _ = try std.sys.Fs.remove(std.path.join(killed_dir(), e.name))
+    }
+}
+
 priv fn note_killed(id: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     if !good_name(id) { return }
     let _ = try std.sys.Fs.make_dir_all(killed_dir())
-    let _ = try std.sys.Fs.write_atomic(std.path.join(killed_dir(), id), std.bytes.of_str("${now_s()}"))
-    for e in std.sys.Fs.list(killed_dir()) ?? [] {
-        if !was_killed(e.name) { let _ = try std.sys.Fs.remove(std.path.join(killed_dir(), e.name)) }
+    let marker = std.path.join(killed_dir(), id)
+    if (try std.sys.Fs.write_atomic(marker, std.bytes.of_str("${now_s()}"))) is .Err(_) { return }
+    let dir = std.path.join(machines(), id)
+    let old = retired_dir(id)
+    // Names may be reused. Never combine different executions of the same name.
+    if there(dir) {
+        if there(old) { let _ = try std.sys.Fs.remove_tree(old) }
+        let _ = try std.sys.Fs.make_dir_all(std.path.join(home(), "history"))
+        if (try std.sys.Fs.create_dir_mode(old, 448)) is .Ok(_) {
+            let life = life_in(dir)
+            let _ = try note_life(old, Life { started: life.started, started_ms: life.started_ms })
+            for file in ["log.jsonl", "console.log", "metrics.jsonl"] {
+                let _ = try std.sys.Fs.rename(std.path.join(dir, file), std.path.join(old, file))
+            }
+        }
     }
+    expire_retired()
 }
 
 /// Events, oldest first; `machine` empty for all.
@@ -214,10 +241,7 @@ priv fn console_line(text: str, fallback: i64) -> LogLine {
     let .Object { keys, .. } = v else { return plain }
     let row = LogLine { timestamp: plain.timestamp.clone() }
     if field(v, "ts").as_u64() is .Some(ms) && ms < 253402300800000u64 { row.timestamp = rfc_ms(ms.to_i64()) }
-    row.level = match std.text.lower(field(v, "level").as_str() ?? "") {
-        "trace" | "debug" => "debug", "warn" | "warning" => "warn",
-        "error" | "fatal" | "panic" => "error", _ => "info",
-    }
+    row.level = sandbox_log_level(field(v, "level").as_str() ?? "")
     for i in 0..keys.len() {
         let k = keys[i].clone()
         if k == "ts" || k == "level" { continue }
@@ -229,7 +253,10 @@ priv fn console_line(text: str, fallback: i64) -> LogLine {
 }
 
 pub fn log_of_machine(name: str) -> Vec<LogLine> needs { Stay } fails { Refused } {
-    let dir = named(machines(), name)?
+    logs_in(named(machines(), name)?)
+}
+
+priv fn logs_in(dir: str) -> Vec<LogLine> needs { Stay } {
     let cutoff = std.sys.Clock.wall().ns / 1_000_000i64 - 7i64 * 86_400_000i64
     let out: Vec<LogLine> = []
     for l in lines_in(std.path.join(dir, "log.jsonl")) {
@@ -248,5 +275,29 @@ pub fn log_of_machine(name: str) -> Vec<LogLine> needs { Stay } fails { Refused 
         if at >= cutoff { out.push(row) }
     }
     out.sort_by { a, b => std.Ord.cmp(a.timestamp, b.timestamp) }
+    out
+}
+
+priv fn sandbox_log_level(level: str) -> str {
+    match std.text.lower(level) {
+        "trace" | "debug" => "debug", "warn" | "warning" => "warn",
+        "error" | "fatal" | "panic" => "error", _ => "info",
+    }
+}
+
+/// Inclusive cursors distinguish an explicit zero from the newest record.
+priv fn sandbox_log_page(lines: Vec<LogLine>, backward: bool, cursor: i64, most: u64, level: str, search: str) -> Vec<LogLine> {
+    let rank = if level.is_empty() { 0u64 } else { level_rank(sandbox_log_level(level)) }
+    let out: Vec<LogLine> = []
+    for i in 0..lines.len() {
+        if out.len() >= std.num.min(most, 1000u64) { break }
+        let l = lines[if backward { lines.len() - 1u64 - i } else { i }].clone()
+        if cursor >= 0i64 {
+            let at = epoch_ms(l.timestamp)
+            if if backward { at > cursor } else { at < cursor } { continue }
+        }
+        if level_rank(l.level) < rank || (!search.is_empty() && !std.text.contains(l.message, search)) { continue }
+        out.push(l)
+    }
     out
 }

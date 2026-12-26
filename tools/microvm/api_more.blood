@@ -11,10 +11,6 @@ priv struct LogEntry { timestamp: str, message: str, level: str, fields: std.Map
 @derive(std.Json)
 priv struct OldLogs { logs: Vec<PlainLine>, logEntries: Vec<LogEntry> }
 
-/// What E2B's command line expects each old `line` to hold.
-@derive(std.Json)
-priv struct LogSaid { level: str, message: str, logger: str = "microvm" }
-
 @derive(std.Json)
 priv struct NewLogs { logs: Vec<LogEntry> }
 
@@ -50,16 +46,8 @@ priv fn logs_reply(id: str, r: Request) -> Reply needs { Stay } fails { Wrong, R
     }
     let all: Vec<LogEntry> = []
     let lines = log_of_machine(id)?
-    for i in 0..lines.len() {
-        let l = lines[if backward { lines.len() - 1u64 - i } else { i }].clone()
-        if all.len() >= std.num.min(most, 1000u64) { break }
-        if cursor > 0u64 {
-            let parsed = try std.time.parse_rfc3339(l.timestamp)
-            let at = match parsed { .Ok(t) => (t.ns / 1_000_000).to_u64(), .Err(_) => cursor }
-            if if backward { at > cursor } else { at < cursor } { continue }
-        }
-        if !level.is_empty() && level_rank(l.level) < level_rank(level) { continue }
-        if !search.is_empty() && !std.text.contains(l.message, search) { continue }
+    let start = if new && r.param("cursor").is_empty() { -1i64 } else { cursor.to_i64() }
+    for l in sandbox_log_page(lines, backward, start, most, level, search) {
         // The line a program reads is the fields, the level and the message.
         let fields = l.fields.clone()
         if fields.get_cloned("logger") is .None { fields.insert("logger", "microvm") }
@@ -67,7 +55,12 @@ priv fn logs_reply(id: str, r: Request) -> Reply needs { Stay } fails { Wrong, R
     }
     if new { return json_reply(200u16, NewLogs { logs: all }) }
     let plain: Vec<PlainLine> = []
-    for l in all { plain.push(PlainLine { timestamp: l.timestamp.clone(), line: std.json.encode(LogSaid { level: l.level.clone(), message: l.message.clone() }) }) }
+    for l in all {
+        let line = l.fields.clone()
+        line.insert("level", l.level.clone())
+        line.insert("message", l.message.clone())
+        plain.push(PlainLine { timestamp: l.timestamp.clone(), line: std.json.encode(line) })
+    }
     json_reply(200u16, OldLogs { logs: plain, logEntries: all })
 }
 

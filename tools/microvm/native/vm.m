@@ -3,6 +3,7 @@
 // has no network device, so the guest has no way to reach a network.
 #import <Virtualization/Virtualization.h>
 #include <poll.h>
+#include <fcntl.h>
 #include <sandbox.h>
 #include <sys/stat.h>
 #include <sys/clonefile.h>
@@ -143,6 +144,32 @@ static VZSerialPortConfiguration *port(NSFileHandle *from, NSFileHandle *to) {
   return p;
 }
 
+// The keeper owns one machine. Its initrd (or EFI variables) and console
+// live together in the machine's private directory. Drain the serial port
+// even when the host can no longer write the log.
+static NSFileHandle *console_reader;
+
+static NSFileHandle *console_output(NSURL *initrd) {
+  NSURL *url = [initrd.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"console.log"];
+  int fd = open(url.fileSystemRepresentation, O_APPEND | O_CREAT | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0600);
+  if (fd < 0) return [NSFileHandle fileHandleForWritingAtPath:@"/dev/null"];
+  NSFileHandle *log = [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
+  NSPipe *pipe = [NSPipe pipe];
+  console_reader = pipe.fileHandleForReading;
+  console_reader.readabilityHandler = ^(NSFileHandle *reader) {
+    uint8_t bytes[16384];
+    ssize_t n = read(reader.fileDescriptor, bytes, sizeof bytes);
+    if (n == 0) reader.readabilityHandler = nil;
+    if (n <= 0) return;
+    int out = log.fileDescriptor;
+    struct stat st;
+    if (fstat(out, &st)) return;
+    if (st.st_size + n > 4 * 1024 * 1024 && ftruncate(out, 0)) return;
+    (void)write(out, bytes, (size_t)n);
+  };
+  return pipe.fileHandleForWriting;
+}
+
 // `shares`: for each folder "r" or "w", its path and a zero byte.
 static NSArray *folders(const uint8_t *shares, size_t n) {
   NSMutableArray *all = [NSMutableArray new];
@@ -236,7 +263,7 @@ int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size
       console.ports[0] = agent;
       c.consoleDevices = @[ console ];
     } else {
-      c.serialPorts = @[ port(nil, [NSFileHandle fileHandleForWritingAtPath:@"/dev/null"]), port(guest_end, guest_end) ];
+      c.serialPorts = @[ port(nil, console_output(file(initrd, initrd_n))), port(guest_end, guest_end) ];
     }
     // Only when asked for, as a saved machine goes on with the same devices.
     if (balloon) c.memoryBalloonDevices = @[ [[VZVirtioTraditionalMemoryBalloonDeviceConfiguration alloc] init] ];

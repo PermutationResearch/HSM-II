@@ -99,8 +99,12 @@ priv fn record_metrics(dir: str, said: str) needs { std.sys.Fs, std.sys.Clock, s
 /// What a machine used from `from` to `until`, in seconds since 1970, oldest
 /// first. A paused one has what it had while it ran.
 pub fn metrics_history(name: str, from: i64, until: i64) -> Vec<Metrics> needs { Stay } fails { Refused } {
+    readings_in(named(machines(), name)?, from, until)
+}
+
+priv fn readings_in(dir: str, from: i64, until: i64) -> Vec<Metrics> needs { std.sys.Fs } {
     let out: Vec<Metrics> = []
-    for l in lines_in(history_of(named(machines(), name)?)) {
+    for l in lines_in(history_of(dir)) {
         let made = try std.json.decode<Metrics>(l)
         if made is .Ok(m) && m.timestampUnix >= from && m.timestampUnix <= until { out.push(m.clone()) }
     }

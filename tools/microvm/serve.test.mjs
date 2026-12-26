@@ -153,7 +153,54 @@ test("sandbox logs merge console and agent records before filtering and paging",
   const newest = await s.want(200, "GET", "/v2" + path + "?level=warn&limit=1");
   assert.equal(newest.logs[0].message, "last");
   assert.equal(newest.logs[0].fields.attempt, "2");
+  assert.equal(JSON.parse(all.logs[0].line).attempt, "2");
+  const lookup = async (query) =>
+    (await s.want(200, "GET", "/v2" + path + query)).logs.map((l) => l.message);
+  assert.deepEqual(await lookup("?cursor=0"), []);
+  assert.deepEqual(await lookup(`?cursor=${now - 2000}&limit=2`), ["agent", "kernel report"]);
+  assert.deepEqual(await lookup(`?cursor=${now - 2000}&direction=forward&limit=2`), [
+    "agent",
+    "last",
+  ]);
+  assert.deepEqual(await lookup("?search=kernel%20rep"), ["kernel report"]);
+  assert.deepEqual(await lookup("?search=Kernel"), []);
+  assert.deepEqual(await lookup("?search=attempt"), []);
   assert.equal((await s.want(200, "GET", "/v2" + path + "?search=boot")).logs.length, 0);
+});
+
+test("retired history keeps only logs, metrics and start times and expires after seven days", async (t) => {
+  const b = box(t);
+  const s = await server(b);
+  const now = Date.now();
+  const machine = (id) => {
+    const dir = join(b.home, "machines", id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "about.json"), "{}");
+    writeFileSync(join(dir, "state"), "");
+    writeFileSync(
+      join(dir, "life.json"),
+      JSON.stringify({ started_ms: now, tags: ["private=tag"] }),
+    );
+    writeFileSync(join(dir, "log.jsonl"), "host log");
+    writeFileSync(join(dir, "console.log"), "guest log");
+    writeFileSync(join(dir, "metrics.jsonl"), "reading");
+    b.ok("stop", id);
+    assert.equal(existsSync(dir), false);
+    return join(b.home, "history", id);
+  };
+  const history = machine("finished");
+  assert.equal(statSync(history).mode & 0o777, 0o700);
+  assert.equal(readFileSync(join(history, "console.log"), "utf8"), "guest log");
+  assert.equal(readFileSync(join(history, "log.jsonl"), "utf8"), "host log");
+  assert.equal(readFileSync(join(history, "metrics.jsonl"), "utf8"), "reading");
+  const life = JSON.parse(readFileSync(join(history, "life.json"), "utf8"));
+  assert.equal(life.started_ms, now);
+  assert.deepEqual(life.tags, []);
+  assert.equal(existsSync(join(history, "about.json")), false);
+  await s.want(404, "GET", "/v2/sandboxes/finished/logs");
+  writeFileSync(join(b.home, "killed", "finished"), String(Math.floor(now / 1000) - 8 * 86400));
+  assert.ok(existsSync(machine("recent")));
+  assert.equal(existsSync(history), false);
 });
 
 test("lifecycle reads report the execution and page only recent local and shared events", async (t) => {

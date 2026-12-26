@@ -1647,6 +1647,14 @@ await step("a sandbox is made, used, paused and moved by the published node rout
   await expect(409, n2, "DELETE", "/sandboxes/idriven/paused");
   await expect(204, n2, "DELETE", "/sandboxes/idriven");
   await expect(404, n2, "GET", "/sandboxes/idriven");
+  // The retired machine has no live route or process, only node history.
+  const log = "/sandboxes/idriven/logs";
+  const last = await expect(200, n2, "GET", log + "?search=machine&limit=0&level=INFO");
+  assert(last.length === 1 && last[0].message.includes("machine"), JSON.stringify(last));
+  assert((await expect(200, n2, "GET", log + "?cursor=0")).length === 0, "ignored zero cursor");
+  const history = await expect(200, n2, "GET", "/sandboxes/idriven/metrics");
+  assert(Array.isArray(history), JSON.stringify(history));
+  await expect(404, n2, "POST", "/sandboxes/idriven/processes", { cmd: "/bin/true" });
 });
 
 await step("builds, their files and volumes by the published node routes", async () => {
