@@ -716,10 +716,36 @@ framework is Objective-C and Blood cannot link Linux programs on this Mac.
 The guest is not trusted. A file copied out of it cannot land outside the folder
 you name, not even through a link.
 
+## Company OS guests
+
+On Apple Silicon, `microvm vmm` accepts the invocation that
+`crates/company-os-remote-exec` builds for a run with no shared checkout.
+The provider supplies the kernel, initramfs, command line and private socket
+directory. The VM has an entropy device and one named console port,
+`vmon.gc4`. It has no disk, network adapter or host share. The socket opens
+for one client after the guest's ready marker. Disconnecting ends the VM.
+The provider's lifetime limit also applies during boot.
+
+The guest exec server verifies each grant. The bridge passes the provider's
+frames unchanged, including the guest clock update. The default provider
+still uses `vmon`. Shared checkouts (`--remote-fs`) are rejected. The Linux
+stand-in refuses `vmm` because it runs host processes.
+
+To test the bridge after building, set `HSM_VMON_KERNEL` to the arm64 Linux
+kernel and `HSM_GUEST_EXECD` to the static Linux arm64 Company OS exec server.
+Run from this directory in the full repository with Rust's
+`aarch64-unknown-linux-musl` target installed.
+
+    node --test check-company-os.mjs
+
+The test builds the repository's isolation probe and boots the real guest
+with a temporary issuer. It checks grant rejection, the projection digest,
+artifact upload, execution as UID 1000, network and filesystem isolation,
+shutdown and socket removal. It drives the provider's wire protocol directly.
+
 ## Not carried over
 
-The Rust provider's grant protocol in `crates/company-os-remote-exec`, which
-still uses `vmon`. Copying a running machine's memory lazily, sharing equal
+Copying a running machine's memory lazily, sharing equal
 memory, moving a machine's memory to another Mac and NVIDIA cards have no
 counterpart on a Mac. `tools/parity` lists every feature.
 

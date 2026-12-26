@@ -8,6 +8,13 @@
 - The server routes requests in `serve.blood`. Its handlers share the v1, v2 and v3 path prefixes. The web page is at `/`.
 - Totals across 246 rows are 217 yes, 22 partly, 7 no.
 
+The [Company OS guest bridge](../microvm/README.md#company-os-guests) is a
+separate compatibility check. On Apple Silicon, `microvm vmm` can boot the
+provider's diskless guest and forward its framed requests over `vmon.gc4`
+(`agent_console.blood`, `native/vm.m`, `check-company-os.mjs`). This covers
+the no-checkout invocation only. The Linux stand-in rejects this mode and
+`--remote-fs` remains unsupported. The default provider still uses `vmon`.
+
 ## Machine lifecycle
 
 | feature                               | what it does (vibemon source)                                                               | in Blood | evidence                                                                               | size (lines) | Mac?                                               |

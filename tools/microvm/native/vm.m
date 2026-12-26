@@ -3,6 +3,8 @@
 // has no network device, so the guest has no way to reach a network.
 #import <Virtualization/Virtualization.h>
 #include <poll.h>
+#include <sandbox.h>
+#include <sys/stat.h>
 #include <sys/clonefile.h>
 #include <arpa/inet.h>
 #include <ifaddrs.h>
@@ -82,6 +84,31 @@ static VZNetworkDeviceAttachment *own_network(void) {
 static NSString *text(const uint8_t *p, size_t n) { return [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding]; }
 static NSURL *file(const uint8_t *p, size_t n) { return [NSURL fileURLWithPath:text(p, n)]; }
 
+// The provider creates a fresh private directory and clears its child's
+// environment. Resolve the user's home independently of HOME for the same
+// restrictions that sandbox-exec applies to an ordinary keeper.
+bool mv_agent_jail(const uint8_t *socket, size_t n, const uint8_t *profile, size_t m, uint32_t seconds) {
+  @autoreleasepool {
+    NSString *path = text(socket, n), *rules = text(profile, m);
+    NSString *dir = path.stringByDeletingLastPathComponent.stringByResolvingSymlinksInPath;
+    struct stat st;
+    if (!path.isAbsolutePath || stat(dir.fileSystemRepresentation, &st) || !S_ISDIR(st.st_mode) ||
+        st.st_uid != getuid() || (st.st_mode & 077) ||
+        !lstat(path.fileSystemRepresentation, &st) || errno != ENOENT) return false;
+    NSDictionary *params = @{@"KEPT": dir, @"HOME": NSHomeDirectory()};
+    for (NSString *key in params) {
+      NSData *quoted = [NSJSONSerialization dataWithJSONObject:params[key]
+        options:NSJSONWritingFragmentsAllowed | NSJSONWritingWithoutEscapingSlashes error:nil];
+      if (!quoted) return false;
+      rules = [rules stringByReplacingOccurrencesOfString:[NSString stringWithFormat:@"(param \"%@\")", key]
+        withString:[[NSString alloc] initWithData:quoted encoding:NSUTF8StringEncoding]];
+    }
+    umask(077);
+    alarm(seconds);
+    return sandbox_init(rules.UTF8String, 0, NULL) == 0;
+  }
+}
+
 static int refuse(NSError *e, uint8_t *log, size_t cap, uint64_t *len) {
   const char *why = (e.localizedFailureReason ?: e.localizedDescription ?: @"unknown reason").UTF8String;
   *len = MIN(strlen(why), cap);
@@ -160,14 +187,21 @@ void mv_volumes(const uint8_t *list, size_t n) {
 int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size_t initrd_n, const uint8_t *shares, size_t shares_n,
              const uint8_t *disk, size_t disk_n, bool own_disk, const uint8_t *mac, size_t mac_n, uint32_t cpus, uint64_t memory_mib,
              const uint8_t *state, size_t state_n, uint8_t *mark, size_t mark_cap, uint64_t *mark_n,
-             uint8_t *log, size_t log_cap, uint64_t *log_n, int32_t *line, bool balloon) {
+             uint8_t *log, size_t log_cap, uint64_t *log_n, int32_t *line, bool balloon, const uint8_t *agent_args, size_t agent_args_n) {
   @autoreleasepool {
     NSError *e = nil;
     int ends[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, ends)) return REFUSED;
-    // Room for a large piece, so that the machine seldom waits for us.
-    int room = 1 << 20;
-    for (int i = 0; i < 2; i++) setsockopt(ends[i], SOL_SOCKET, SO_SNDBUF, &room, sizeof room);
+    // A large write window works for ordinary serial ports. The named
+    // console emitted guest EOF mid-upload with that same window. Keep
+    // its writes below a single guest page and let the bridge poll.
+    for (int i = 0; i < 2; i++) {
+      int room = agent_args_n && i == 0 ? 2048 : 1 << 20;
+      if (setsockopt(ends[i], SOL_SOCKET, SO_SNDBUF, &room, sizeof room) && agent_args_n && i == 0) {
+        close(ends[0]); close(ends[1]);
+        return REFUSED;
+      }
+    }
     NSFileHandle *guest_end = [[NSFileHandle alloc] initWithFileDescriptor:ends[1] closeOnDealloc:YES];
 
     VZVirtualMachineConfiguration *c = [[VZVirtualMachineConfiguration alloc] init];
@@ -175,7 +209,8 @@ int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size
       VZLinuxBootLoader *boot = [[VZLinuxBootLoader alloc] initWithKernelURL:file(kernel, kernel_n)];
       boot.initialRamdiskURL = file(initrd, initrd_n);
       // The guest makes a compressed swap beside the balloon, if its kernel can.
-      boot.commandLine = balloon ? @"console=hvc0 quiet panic=-1 rdinit=/init microvm.zram=1" : @"console=hvc0 quiet panic=-1 rdinit=/init";
+      boot.commandLine = agent_args_n ? text(agent_args, agent_args_n) :
+        balloon ? @"console=hvc0 quiet panic=-1 rdinit=/init microvm.zram=1" : @"console=hvc0 quiet panic=-1 rdinit=/init";
       c.bootLoader = boot;
     } else {
       // The firmware starts the disk's own system; `initrd` is where it keeps its
@@ -192,7 +227,17 @@ int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size
     c.CPUCount = cpus;
     c.memorySize = memory_mib << 20;
     c.entropyDevices = @[ [[VZVirtioEntropyDeviceConfiguration alloc] init] ];
-    c.serialPorts = @[ port(nil, [NSFileHandle fileHandleForWritingAtPath:@"/dev/null"]), port(guest_end, guest_end) ];
+    if (agent_args_n) {
+      if (!kernel_n || shares_n || disk_n || mac_n || state_n || balloon || granted) return REFUSED;
+      VZVirtioConsoleDeviceConfiguration *console = [[VZVirtioConsoleDeviceConfiguration alloc] init];
+      VZVirtioConsolePortConfiguration *agent = [[VZVirtioConsolePortConfiguration alloc] init];
+      agent.name = @"vmon.gc4";
+      agent.attachment = [[VZFileHandleSerialPortAttachment alloc] initWithFileHandleForReading:guest_end fileHandleForWriting:guest_end];
+      console.ports[0] = agent;
+      c.consoleDevices = @[ console ];
+    } else {
+      c.serialPorts = @[ port(nil, [NSFileHandle fileHandleForWritingAtPath:@"/dev/null"]), port(guest_end, guest_end) ];
+    }
     // Only when asked for, as a saved machine goes on with the same devices.
     if (balloon) c.memoryBalloonDevices = @[ [[VZVirtioTraditionalMemoryBalloonDeviceConfiguration alloc] init] ];
     NSArray *devices = folders(shares, shares_n);
@@ -243,7 +288,7 @@ int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size
       *mark_n = m.length;
     }
     c.platform = who;
-    if (![c validateWithError:&e] || ![c validateSaveRestoreSupportWithError:&e]) return refuse(e, log, log_cap, log_n);
+    if (![c validateWithError:&e] || (!agent_args_n && ![c validateSaveRestoreSupportWithError:&e])) return refuse(e, log, log_cap, log_n);
 
     queue = dispatch_queue_create("microvm", DISPATCH_QUEUE_SERIAL);
     vm = [[VZVirtualMachine alloc] initWithConfiguration:c queue:queue];

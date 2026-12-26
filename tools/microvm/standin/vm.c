@@ -78,10 +78,16 @@ static int in_qemu(const char *program, const char *disk) {
   return line;
 }
 
+// The Linux stand-in runs a host process. Never run a caller's initrd here.
+bool mv_agent_jail(const uint8_t *socket, size_t n, const uint8_t *profile, size_t m, uint32_t seconds) {
+  return false;
+}
+
 int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size_t initrd_n, const uint8_t *shares, size_t shares_n,
              const uint8_t *disk, size_t disk_n, bool own_disk, const uint8_t *mac, size_t mac_n, uint32_t cpus, uint64_t memory_mib,
              const uint8_t *state, size_t state_n, uint8_t *mark, size_t mark_cap, uint64_t *mark_n,
-             uint8_t *log, size_t log_cap, uint64_t *log_n, int32_t *line, bool balloon) {
+             uint8_t *log, size_t log_cap, uint64_t *log_n, int32_t *line, bool balloon, const uint8_t *agent_args, size_t agent_args_n) {
+  if (agent_args_n) return 1;
   // So that a test can see starts wait for one another.
   const char *slow = getenv("MV_START_MS");
   if (slow) usleep(atoi(slow) * 1000);

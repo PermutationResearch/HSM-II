@@ -3,7 +3,8 @@ namespace microvm
 priv extern service Machine {
     fn guest(mut out: [u8]) -> u64 = "mv_guest"
     fn user() -> u32 = "getuid"
-    fn start(kernel: [u8], initrd: [u8], shares: [u8], disk: [u8], own_disk: bool, mac: [u8], cpus: u32, memory_mib: u64, state: [u8], mut mark: [u8], mut mark_n: u64, mut log: [u8], mut log_n: u64, mut line: i32, balloon: bool) -> i32 = "mv_start"
+    fn start(kernel: [u8], initrd: [u8], shares: [u8], disk: [u8], own_disk: bool, mac: [u8], cpus: u32, memory_mib: u64, state: [u8], mut mark: [u8], mut mark_n: u64, mut log: [u8], mut log_n: u64, mut line: i32, balloon: bool, agent_args: [u8]) -> i32 = "mv_start"
+    fn agent_jail(socket: [u8], profile: [u8], seconds: u32) -> bool = "mv_agent_jail"
     fn save(path: [u8], mut log: [u8], mut log_n: u64) -> i32 = "mv_save"
     fn go_on() -> bool = "mv_go_on"
     fn alive() -> bool = "mv_alive"
@@ -24,6 +25,21 @@ priv struct Cli { priv command: Command }
 
 @derive(cli.Command)
 priv enum Command {
+    /// Boot one diskless Company OS guest on a private console socket (Apple Silicon only).
+    Vmm {
+        kernel: str,
+        initrd: str,
+        cmdline: str,
+        cpus: u32,
+        mem: u64,
+        @cli.Command(long: "timeout-secs")
+        timeout_secs: u32,
+        rng: bool,
+        @cli.Command(long: "console-agent")
+        console_agent: bool,
+        @cli.Command(long: "agent-sock")
+        agent_sock: str,
+    },
     /// Teams on the server: create NAME [MOST-SANDBOXES], list, block ID,
     /// unblock ID, limit ID NAME=NUMBER..., set-system ID, unset-system ID,
     /// key ID NAME, delete ID.
@@ -566,6 +582,10 @@ priv fn start_service(machine: str, start: str, ready: str, place: str, me: str)
 priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refused, std.sys.IoError } {
     let me = std.os.self_path() ?? "microvm"
     match command {
+        .Vmm { kernel, initrd, cmdline, cpus, mem, timeout_secs, rng, console_agent, agent_sock } => {
+            if !rng || !console_agent { fail Refused { why: "vmm requires --rng and --console-agent" } }
+            agent_vm(kernel, initrd, cmdline, cpus, mem, timeout_secs, agent_sock)?
+        },
         .Run { dir, rw, share, disk, image, own_disk, net, cpus, memory, from, env, folder, user, root, input, terminal, volume, seconds, words } => {
             let o = order_of(words, env, folder, if root { "root" } else { user ?? "" }, terminal)?
             let k = kind_of(Wish { dir: dir.clone(), rw, share: share.clone(), disk: disk.clone(), image: image.clone(), own_disk, net, cpus, memory, from: from.clone(), volume: volume.clone() }, me)?

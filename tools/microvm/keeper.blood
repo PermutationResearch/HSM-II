@@ -132,7 +132,7 @@ priv fn hold_in(dir: str, name: str) needs { Stay } fails { Refused, std.sys.IoE
     let log_n: u64 = 0
     let line: i32 = -1i32
     if k.volume_slot { let list = grant_list(k); Machine.volumes(list.view_of()) }
-    let went = Machine.start(std.bytes.of_str(if k.uefi { "" } else { k.kernel.clone() }), std.bytes.of_str(initrd), share_list(k), std.bytes.of_str(disk), k.own_disk, std.bytes.of_str(k.mac), k.cpus, k.memory, std.bytes.of_str(state), mut mark, mut mark_n, mut log, mut log_n, mut line, k.mem_target > 0u64)
+    let went = Machine.start(std.bytes.of_str(if k.uefi { "" } else { k.kernel.clone() }), std.bytes.of_str(initrd), share_list(k), std.bytes.of_str(disk), k.own_disk, std.bytes.of_str(k.mac), k.cpus, k.memory, std.bytes.of_str(state), mut mark, mut mark_n, mut log, mut log_n, mut line, k.mem_target > 0u64, [])
     if went != 0i32 { fail Refused { why: "the machine did not ${if state.is_empty() { "start" } else { "go on" }}. ${std.text.from_utf8_lossy(log[0..log_n])}" } }
     let same: Vec<u8> = []
     same.push_bytes(mark[0..mark_n])
