@@ -31,13 +31,39 @@ function command(value) {
   return value?.replace(/^node (?:\.\.\/)*scripts\/ci-budget\.mjs\b.*? -- /, "");
 }
 
+function stepCommand(body) {
+  const run = body.match(/^        run: (.+)$/m)?.[1];
+  if (run !== "|") return command(run);
+  // A setup block can launch the built Console before the budgeted test.
+  // Count only a final top-level invocation, never a comment or nested branch.
+  const block = body.split(/^        run: \|\n/m)[1]?.split(/^(?!          |$)/m)[0];
+  return command(
+    block
+      ?.trimEnd()
+      .split("\n")
+      .at(-1)
+      ?.match(/^          (node .+)$/)?.[1],
+  );
+}
+
+test("job shape reads a terminal block command without counting commented or conditional runs", () => {
+  const runner = "node scripts/ci-suite-inventory.mjs run --suite example";
+  const block = "        run: |\n          set -e\n          ";
+  assert.equal(stepCommand(block + "node scripts/ci-budget.mjs --seconds 60 -- " + runner), runner);
+  assert.equal(stepCommand(block + "# " + runner), undefined);
+  assert.equal(
+    stepCommand(block + "if false; then\n            " + runner + "\n          fi"),
+    undefined,
+  );
+});
+
 function steps(job) {
   const starts = [...job.body.matchAll(/^      - /gm)];
   return starts.map((entry, index) => {
     const body = job.body.slice(entry.index, starts[index + 1]?.index ?? job.body.length);
     return {
       body,
-      run: command(body.match(/^        run: (.+)$/m)?.[1]),
+      run: stepCommand(body),
       directory: body.match(/^        working-directory: (.+)$/m)?.[1] ?? ".",
       condition: body.match(/^(?:        |      - )if: (.+)$/m)?.[1],
     };
