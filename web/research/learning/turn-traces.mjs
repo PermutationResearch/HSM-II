@@ -124,7 +124,9 @@ export function createTurnTraces({ home, now = () => Date.now(), code = null, ev
 
   /** Every known turn, traced first; a conversation turn already traced is not counted twice. */
   function list({ limit = 2000, chatsDir } = {}) {
-    const traced = db.prepare('SELECT * FROM turn_traces ORDER BY started_at DESC LIMIT ?').all(limit).map(parse), seen = new Set(traced.map(t => `${t.thread_id}\u0000${t.question}`));
+    const traced = db.prepare('SELECT * FROM turn_traces ORDER BY started_at DESC LIMIT ?').all(limit).map(parse);
+    if (traced.length === limit) return traced;
+    const seen = new Set(traced.map(t => `${t.thread_id}\u0000${t.question}`));
     return [...traced, ...historical(chatsDir).filter(t => !seen.has(`${t.thread_id}\u0000${t.question}`))].slice(0, limit);
   }
   const get = id => { const r = db.prepare('SELECT * FROM turn_traces WHERE id=?').get(id); return r ? parse(r) : null; };

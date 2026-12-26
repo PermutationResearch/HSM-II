@@ -101,6 +101,29 @@ test('traces: a turn recorded from its events, its outcome, refs to forward-grad
   assert.deepEqual([old.playbook, old.playbook_inferred, old.groups, old.tools.map(x => x.name), old.outcome], ['recall', true, [], ['recall_runs'], 'answered'], 'no route was recorded then');
 });
 
+test('a full trace page skips saved chats, but a short page fills from distinct older turns', t => {
+  const home = temp(t), id = '11111111-2222-4333-8444-555555555555', dir = join(home, 'research-chats');
+  let reads = 0;
+  const traces = createTurnTraces({ home, evidence: { get() { reads++; return { payload: { runs: [] } }; } } });
+  t.after(() => traces.close());
+  traces.begin({ threadId: id, question: 'Already traced' }).end({ answer: 'Yes.' });
+  mkdirSync(dir);
+  const db = new DatabaseSync(join(dir, `${id}.sqlite`));
+  db.exec('CREATE TABLE messages (i INTEGER PRIMARY KEY, kind TEXT, text TEXT)');
+  const insert = db.prepare('INSERT INTO messages (kind, text) VALUES (?, ?)');
+  insert.run('user', 'Already traced');
+  insert.run('user', 'Older turn');
+  insert.run('tool', JSON.stringify({ name: 'recall_runs', args: {}, evidence_id: 'ev_0123456789abcdef' }));
+  db.close();
+  assert.deepEqual(traces.list({ limit: 0 }), []);
+  assert.deepEqual(traces.list({ limit: 1 }).map(t => t.question), ['Already traced']);
+  assert.equal(reads, 0);
+  const page = traces.list({ limit: 2 });
+  assert.deepEqual(page.map(t => t.question), ['Already traced', 'Older turn']);
+  assert.equal(page[1].tools[0].name, 'recall_runs');
+  assert.equal(reads, 1);
+});
+
 test('mining sorts turns into passes and failures per artifact; a turn that read no data counts for nothing', () => {
   const turn = (q, tools, outcome = 'answered', extra = {}) => ({ id: q, question: q, tools: tools.map(n => (typeof n === 'string' ? { name: n, error: false } : n)), outcome, groups: [], playbook: null, policy: {}, ...extra });
   assert.deepEqual(classifyTurn(turn('a', ['get_funding'])), { pass: true, failure: null });
