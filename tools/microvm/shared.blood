@@ -266,18 +266,20 @@ pub fn claim_own(kind: str, name: str) needs { Stay } fails { Refused } {
     if owner_of(kind, name)? != .Some(me) { fail Refused { why: "there is a $kind $name already, on another server" } }
 }
 
-/// The ID of a volume that some server of the cluster has, and its name by ID.
+/// The ID of a node-local volume and its name by ID. A shared pool has
+/// both in its own .name records. Do not publish or consult the local index
+/// there: the leader may go away after a member removes the shared files.
 pub fn noted_volume_id(name: str) -> Option<str> needs { Stay } { noted("volume-id/${current_team()}/$name") }
 pub fn noted_volume_name(id: str) -> Option<str> needs { Stay } { noted("volume-name/${current_team()}/$id") }
 
 priv fn noted(key: str) -> Option<str> needs { Stay } {
-    if !clustered() { return .None }
+    if !clustered() || all_see("volume") { return .None }
     let asked = try shared_ask(Cmd { op: "get", key: key.clone() })
     match asked { .Ok(a) => if a.found { .Some(a.value.clone()) } else { .None }, .Err(_) => .None }
 }
 
 pub fn note_volume_id(name: str, id: str) needs { Stay } fails { Refused } {
-    if !clustered() { return }
+    if !clustered() || all_see("volume") { return }
     let _ = shared_ask(Cmd { op: "set", key: "volume-id/${current_team()}/$name", value: id.clone() })?
     let _ = shared_ask(Cmd { op: "set", key: "volume-name/${current_team()}/$id", value: name.clone() })?
 }
@@ -308,7 +310,7 @@ pub fn drop_own(kind: str, name: str) needs { Stay } fails { Refused } {
 /// The names of that kind that the team in use has on any server.
 pub fn owned_names(kind: str) -> Vec<str> needs { Stay } {
     let out: Vec<str> = []
-    if !clustered() { return out }
+    if !clustered() || all_see(kind) { return out }
     let prefix = "own/${current_team()}/$kind/"
     let said = try shared_ask(Cmd { op: "list", key: prefix.clone() })
     let .Ok(a) = said else { return out }

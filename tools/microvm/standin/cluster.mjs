@@ -800,10 +800,10 @@ await step("what one server holds is reached through every one", async () => {
   assert((await whose(user_of_it)) === "n2", "it is not where its volume is");
   assert((await call(n3, "DELETE", `/sandboxes/${user_of_it}`, own)).status === 204, "not ended");
   assert((await call(n3, "DELETE", `/volumes/${id}`, own)).status === 204, "not removed");
-  await until(
-    "the name is free",
-    async () => (await call(n3, "POST", "/volumes", own, { name: "kept" })).status === 201,
-  );
+  const localID = await until("the name is free", async () => {
+    const made = await call(n3, "POST", "/volumes", own, { name: "kept" });
+    return made.status === 201 && made.json.volumeID;
+  });
 
   // With one folder for the volumes that all servers see, no volume is one
   // server's: another removes it and makes it anew while its maker is down.
@@ -828,21 +828,36 @@ await step("what one server holds is reached through every one", async () => {
       async () => (await resp(n2, [["SET", "restarted", "yes"]]))[0] === "+OK",
     );
   };
-  await restart({ MICROVM_VOLUMES_DIR: `${root}/pool`, VMON_SHARED_VOLUMES: "true" });
-  const pooled = await call(n2, "POST", "/volumes", own, { name: "pooled" });
-  assert(pooled.status === 201, `no pooled: ${pooled.text}`);
-  kill(n2);
-  // It may have been the leader: another is elected first.
-  await until(
-    "another removes it",
-    async () => (await call(n3, "DELETE", `/volumes/${pooled.json.volumeID}`, own)).status === 204,
-  );
-  const anew = await call(n3, "POST", "/volumes", own, { name: "pooled" });
-  assert(anew.status === 201, `made anew: ${anew.status} ${anew.text}`);
-  // Another team's first, in the folder that is there by now.
-  const beside = await call(n3, "POST", "/volumes", user, { name: "beside" });
-  assert(beside.status === 201, `beside: ${beside.status} ${beside.text}`);
-  await restart(undefined);
+  try {
+    await restart({ MICROVM_VOLUMES_DIR: `${root}/pool`, VMON_SHARED_VOLUMES: "true" });
+    const pooled = await call(n2, "POST", "/volumes", own, { name: "pooled" });
+    assert(pooled.status === 201, `no pooled: ${pooled.text}`);
+    kill(n2);
+    // It may have been the leader: another is elected first.
+    await until("another removes it", async () => {
+      const removed = await call(n3, "DELETE", `/volumes/${pooled.json.volumeID}`, own);
+      assert(
+        removed.status === 204,
+        `remove pooled volume: HTTP ${removed.status} ${removed.text}`,
+      );
+      return true;
+    });
+    const anew = await call(n3, "POST", "/volumes", own, { name: "pooled" });
+    assert(anew.status === 201, `made anew: ${anew.status} ${anew.text}`);
+    // A name or ID from a node-local volume cannot refer to the shared pool.
+    const names = await call(n3, "GET", "/volumes", own);
+    assert(
+      names.status === 200 && !names.json.some((v) => v.name === "kept"),
+      "local name leaked into the shared pool",
+    );
+    const local = await call(n3, "GET", `/volumes/${localID}`, own);
+    assert(local.status === 404, `local ID in the shared pool: HTTP ${local.status}`);
+    // Another team's first, in the folder that is there by now.
+    const beside = await call(n3, "POST", "/volumes", user, { name: "beside" });
+    assert(beside.status === 201, `beside: ${beside.status} ${beside.text}`);
+  } finally {
+    await restart(undefined);
+  }
 
   // A snapshot of one server.
   const source = await box(n2);
