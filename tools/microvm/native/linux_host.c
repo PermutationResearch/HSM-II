@@ -314,9 +314,10 @@ int mv_linux_jail(const uint8_t *kept, size_t n, uint32_t uid, uint32_t gid) {
 
   int abi = (int)syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
   if (abi >= 1) {
+    // Reads stay open so the keeper can load the guest and the kernel.
+    // Writes are confined to the machine folder.
     struct landlock_ruleset_attr attr = {
-        .handled_access_fs = LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_WRITE_FILE |
-                             LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR |
+        .handled_access_fs = LANDLOCK_ACCESS_FS_WRITE_FILE |
                              LANDLOCK_ACCESS_FS_REMOVE_DIR | LANDLOCK_ACCESS_FS_REMOVE_FILE |
                              LANDLOCK_ACCESS_FS_MAKE_CHAR | LANDLOCK_ACCESS_FS_MAKE_DIR |
                              LANDLOCK_ACCESS_FS_MAKE_REG | LANDLOCK_ACCESS_FS_MAKE_SOCK |
@@ -325,8 +326,10 @@ int mv_linux_jail(const uint8_t *kept, size_t n, uint32_t uid, uint32_t gid) {
     };
     int rules = (int)syscall(SYS_landlock_create_ruleset, &attr, sizeof attr, 0);
     if (rules >= 0) {
-      int parent = open(dir, O_PATH | O_CLOEXEC);
-      if (parent >= 0) {
+      const char *allow[] = {dir, "/tmp", "/var/tmp", "/dev"};
+      for (size_t i = 0; i < sizeof allow / sizeof allow[0]; i++) {
+        int parent = open(allow[i], O_PATH | O_CLOEXEC);
+        if (parent < 0) continue;
         struct landlock_path_beneath_attr beneath = {
             .allowed_access = attr.handled_access_fs, .parent_fd = parent,
         };

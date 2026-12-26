@@ -23,7 +23,8 @@ pub fn apply_linux_jail(dir: str) needs { Stay } {
         gid = (std.num.parse_u64(cut.after) ?? 0u64).to_u32()
     }
     let _ = Host.jail(std.bytes.of_str(dir), uid, gid)
-    let _ = Host.cgroup_limit(std.bytes.of_str("microvm"), 0u64)
+    // A missing delegated cgroup is not a failed start.
+    let _ = Host.cgroup_limit(std.bytes.of_str("microvm"), 1_073_741_824u64)
 }
 
 pub fn linux_idle_reclaim(path: str) needs { Stay } {

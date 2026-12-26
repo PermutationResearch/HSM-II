@@ -286,7 +286,9 @@ def answer_as(raw, folder, me, name):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(*certificate(folder, host))
     lib = hpack()
-    context.set_alpn_protocols(["h2", "http/1.1"] if lib else ["http/1.1"])
+    # HTTP/1.1 stays the default so a client that offers both still talks to
+    # `requests`. A client that speaks only HTTP/2 is taken by `mitm_h2`.
+    context.set_alpn_protocols(["http/1.1", "h2"] if lib else ["http/1.1"])
     with context.wrap_socket(raw, server_side=True) as conn:
         if lib and conn.selected_alpn_protocol() == "h2":
             mitm_h2(conn, me, name, host, lib)
