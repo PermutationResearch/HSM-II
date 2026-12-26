@@ -6,7 +6,7 @@
 - Status tracks source coverage in the consolidated port. Yes means the operation exists. It does not certify wire compatibility, host availability or a successful live test.
 - See [microvm tests](../microvm/README.md#tests) for the distinction between local Apple Virtualization tests, Linux stand-ins and template builds.
 - The server routes requests in `serve.blood`. Its handlers share the v1, v2 and v3 path prefixes. The web page is at `/`.
-- Totals across 246 rows are 218 yes, 21 partly, 7 no.
+- Totals across 246 rows are 220 yes, 20 partly, 6 no.
 
 The [Company OS guest bridge](../microvm/README.md#company-os-guests) is a
 separate compatibility check. On Apple Silicon, `microvm vmm` can boot the
@@ -130,7 +130,7 @@ the no-checkout invocation only. The Linux stand-in rejects this mode and
 | Admin token                                                   | `X-Admin-Token` (`driver/src/auth.rs`)                                       | yes      | keys.blood, teams.blood, serve.blood                        | S         | Mac                                |
 | envd access token                                             | Per-sandbox auth (`agent/src/envd/auth.rs`)                                  | yes      | serve.blood, envd.blood, API timeout and refreshes          | S         | Mac                                |
 | Sandbox self-keepalive                                        | Guest extends its own lifetime (`driver/src/auth.rs`)                        | yes      | serve.blood, envd.blood, API timeout and refreshes          | S         | Mac                                |
-| Volume tokens                                                 | Per-volume JWT (`driver/src/api/volumes.rs`)                                 | partly   | api_volumes.blood (expiring token, custom format)           | S         | Mac                                |
+| Volume tokens                                                 | Per-volume JWT (`driver/src/api/volumes.rs`)                                 | yes      | api_volumes.blood, serve.test.mjs (HS256 volume JWT)        | S         | Mac                                |
 | Teams, limits, blocking                                       | (`driver/src/store/teams.rs`, `lifecycle/limits.rs`)                         | yes      | keys.blood, teams.blood, serve.blood                        | M (~800)  | Mac (little use for one developer) |
 | Encrypted stored data / team secrets                          | AES-GCM under cluster secret (`driver/src/crypto.rs`, `store/secrets.rs`)    | partly   | sealed.blood, secrets.blood (snapshots contain plaintext)   | M         | Mac                                |
 | `vmon admin` create/list/delete-team                          | (`src/admin.rs`)                                                             | yes      | admin.blood, standin/admin.mjs                              | S         | Mac                                |
@@ -242,35 +242,35 @@ Source files: `driver/src/api/*.rs`. Size is the handler only, assuming a server
 
 ## envd (in-guest, port 49983; `agent/src/envd/`)
 
-| endpoint                               | what it does (source)                                    | in Blood | evidence                                  | size | Mac?               |
-| -------------------------------------- | -------------------------------------------------------- | -------- | ----------------------------------------- | ---- | ------------------ |
-| process.Process/Start                  | run with streamed output (`server.rs:818`, `process.rs`) | yes      | envd_process.blood                        | M    | Mac                |
-| process.Process/Connect                | reattach (`server.rs:834`)                               | yes      | envd_process.blood                        | S    | Mac                |
-| process.Process/List                   | list (`server.rs:673`)                                   | yes      | envd_process.blood                        | S    | Mac                |
-| process.Process/Update                 | PTY resize (`server.rs:679`)                             | yes      | envd_process.blood                        | S    | Mac                |
-| process.Process/SendInput              | stdin (`server.rs:689`)                                  | yes      | envd_process.blood                        | S    | Mac                |
-| process.Process/StreamInput            | stdin stream (`server.rs:458`)                           | yes      | envd_process.blood                        | S    | Mac                |
-| process.Process/CloseStdin             | EOF (`server.rs:711`)                                    | yes      | envd_process.blood                        | S    | Mac                |
-| process.Process/SendSignal             | TERM/KILL (`server.rs:697`)                              | yes      | envd_process.blood                        | S    | Mac                |
-| filesystem.Filesystem/Stat             | (`server.rs:719`)                                        | yes      | envd_files.blood                          | S    | Mac                |
-| filesystem.Filesystem/MakeDir          | (`server.rs:727`)                                        | yes      | envd_files.blood                          | S    | Mac                |
-| filesystem.Filesystem/Move             | (`server.rs:735`)                                        | yes      | envd_files.blood                          | S    | Mac                |
-| filesystem.Filesystem/ListDir          | with depth (`server.rs:744`)                             | yes      | envd_files.blood                          | S    | Mac                |
-| filesystem.Filesystem/Remove           | (`server.rs:752`)                                        | yes      | envd_files.blood                          | S    | Mac                |
-| filesystem.Filesystem/WatchDir         | stream (`server.rs:849`, `watch.rs`)                     | yes      | envd_watch.blood                          | M    | Mac                |
-| filesystem.Filesystem/CreateWatcher    | (`server.rs:760`)                                        | yes      | envd_watch.blood                          | S    | Mac                |
-| filesystem.Filesystem/GetWatcherEvents | (`server.rs:774`)                                        | yes      | envd_watch.blood                          | S    | Mac                |
-| filesystem.Filesystem/RemoveWatcher    | (`server.rs:782`)                                        | yes      | envd_watch.blood                          | S    | Mac                |
-| GET /health                            | (`server.rs:297`)                                        | yes      | envd.blood                                | S    | Mac                |
-| GET /metrics                           | (`server.rs:303`, `metrics.rs`)                          | yes      | envd.blood                                | S    | Mac                |
-| GET /envs                              | (`server.rs:311`)                                        | yes      | envd.blood                                | S    | Mac                |
-| POST /init                             | envs, token, user, clock, mounts, CA (`init.rs`)         | yes      | envd.blood                                | M    | Mac                |
-| GET /files                             | download (`files.rs`)                                    | yes      | envd_files.blood                          | S    | Mac                |
-| POST /files                            | upload (`files.rs`)                                      | yes      | envd_files.blood                          | S    | Mac                |
-| POST /files/compose                    | join parts (`files.rs`)                                  | yes      | envd_files.blood                          | S    | Mac                |
-| POST /freeze, /unfreeze                | freeze cgroups before pause (`pause.rs`)                 | yes      | envd.blood                                | S    | Mac                |
-| POST /fsfreeze, /fsthaw                | freeze filesystem (`server.rs:335`)                      | yes      | envd.blood                                | S    | Mac                |
-| POST /collapse                         | huge-page collapse (`server.rs:354`)                     | no       | envd.blood has no host huge-page collapse | S    | Linux host benefit |
+| endpoint                               | what it does (source)                                    | in Blood | evidence                              | size | Mac?        |
+| -------------------------------------- | -------------------------------------------------------- | -------- | ------------------------------------- | ---- | ----------- |
+| process.Process/Start                  | run with streamed output (`server.rs:818`, `process.rs`) | yes      | envd_process.blood                    | M    | Mac         |
+| process.Process/Connect                | reattach (`server.rs:834`)                               | yes      | envd_process.blood                    | S    | Mac         |
+| process.Process/List                   | list (`server.rs:673`)                                   | yes      | envd_process.blood                    | S    | Mac         |
+| process.Process/Update                 | PTY resize (`server.rs:679`)                             | yes      | envd_process.blood                    | S    | Mac         |
+| process.Process/SendInput              | stdin (`server.rs:689`)                                  | yes      | envd_process.blood                    | S    | Mac         |
+| process.Process/StreamInput            | stdin stream (`server.rs:458`)                           | yes      | envd_process.blood                    | S    | Mac         |
+| process.Process/CloseStdin             | EOF (`server.rs:711`)                                    | yes      | envd_process.blood                    | S    | Mac         |
+| process.Process/SendSignal             | TERM/KILL (`server.rs:697`)                              | yes      | envd_process.blood                    | S    | Mac         |
+| filesystem.Filesystem/Stat             | (`server.rs:719`)                                        | yes      | envd_files.blood                      | S    | Mac         |
+| filesystem.Filesystem/MakeDir          | (`server.rs:727`)                                        | yes      | envd_files.blood                      | S    | Mac         |
+| filesystem.Filesystem/Move             | (`server.rs:735`)                                        | yes      | envd_files.blood                      | S    | Mac         |
+| filesystem.Filesystem/ListDir          | with depth (`server.rs:744`)                             | yes      | envd_files.blood                      | S    | Mac         |
+| filesystem.Filesystem/Remove           | (`server.rs:752`)                                        | yes      | envd_files.blood                      | S    | Mac         |
+| filesystem.Filesystem/WatchDir         | stream (`server.rs:849`, `watch.rs`)                     | yes      | envd_watch.blood                      | M    | Mac         |
+| filesystem.Filesystem/CreateWatcher    | (`server.rs:760`)                                        | yes      | envd_watch.blood                      | S    | Mac         |
+| filesystem.Filesystem/GetWatcherEvents | (`server.rs:774`)                                        | yes      | envd_watch.blood                      | S    | Mac         |
+| filesystem.Filesystem/RemoveWatcher    | (`server.rs:782`)                                        | yes      | envd_watch.blood                      | S    | Mac         |
+| GET /health                            | (`server.rs:297`)                                        | yes      | envd.blood                            | S    | Mac         |
+| GET /metrics                           | (`server.rs:303`, `metrics.rs`)                          | yes      | envd.blood                            | S    | Mac         |
+| GET /envs                              | (`server.rs:311`)                                        | yes      | envd.blood                            | S    | Mac         |
+| POST /init                             | envs, token, user, clock, mounts, CA (`init.rs`)         | yes      | envd.blood                            | M    | Mac         |
+| GET /files                             | download (`files.rs`)                                    | yes      | envd_files.blood                      | S    | Mac         |
+| POST /files                            | upload (`files.rs`)                                      | yes      | envd_files.blood                      | S    | Mac         |
+| POST /files/compose                    | join parts (`files.rs`)                                  | yes      | envd_files.blood                      | S    | Mac         |
+| POST /freeze, /unfreeze                | freeze cgroups before pause (`pause.rs`)                 | yes      | envd.blood                            | S    | Mac         |
+| POST /fsfreeze, /fsthaw                | freeze filesystem (`server.rs:335`)                      | yes      | envd.blood                            | S    | Mac         |
+| POST /collapse                         | huge-page collapse (`server.rs:354`)                     | yes      | envd.blood, native/guest.c, admin.mjs | S    | Linux guest |
 
 ## Cluster and cloud
 

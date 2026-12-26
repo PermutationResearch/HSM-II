@@ -100,10 +100,14 @@ priv fn envd_route(s: Server, mut c: Conn, r: Request, id: str, seg: Vec<str>) -
             "unfreeze" => return in_guest(id, ["\x01freeze", "0"], s.me)?,
             "fsfreeze" => return in_guest(id, ["\x01fsfreeze", "1"], s.me)?,
             "fsthaw" => return in_guest(id, ["\x01fsfreeze", "0"], s.me)?,
+            "collapse" => {
+                let said = guest_said(id, ["\x01collapse"], s.me)?
+                return Reply { status: 200u16, body: std.text.from_utf8_lossy(said.out.view_of()), headers: ["Content-Type: application/json"] }
+            },
             _ => {},
         }
     }
-    let posted: Vec<str> = ["metrics", "envs", "init", "freeze", "unfreeze", "fsfreeze", "fsthaw"]
+    let posted: Vec<str> = ["metrics", "envs", "init", "freeze", "unfreeze", "fsfreeze", "fsthaw", "collapse"]
     if seg.len() == 1 && posted.contains(first) { fail Wrong { status: 405u16, why: "method ${r.method} not allowed" } }
     if !service || seg.len() != 2 {
         let path = ""

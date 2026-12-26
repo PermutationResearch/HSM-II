@@ -29,6 +29,8 @@ extern int lsetxattr(const char *, const char *, const void *, size_t, int);
 extern void *realloc(void *, size_t);
 extern int getpagesize(void), swapon(const char *, int);
 extern long sysconf(int);
+extern int madvise(void *, size_t, int), sscanf(const char *, const char *, ...);
+extern char *strchr(const char *, int);
 extern char *strstr(const char *, const char *);
 extern int access(const char *, int);
 extern char *getenv(const char *);
@@ -1676,6 +1678,45 @@ static long read_file(const char *path, char *text, size_t cap) {
   return have;
 }
 
+// Request huge pages in the persistent guest agent, before the command forks.
+// Only complete 2 MiB spans of private anonymous writable mappings are eligible.
+static int collapse_pages(char *reply, size_t cap) {
+  const unsigned long huge = 2UL << 20;
+  unsigned long started = now_ms(), start = 0, end = 0, already = 0;
+  unsigned regions = 0, chunks = 0, collapsed = 0, present = 0, skipped = 0;
+  static char maps[256 * 1024];
+  long n = read_file("/proc/self/smaps", maps, sizeof maps);
+  if (!n || n == sizeof maps - 1) return -1;
+  for (char *row = maps; ; ) {
+    char *next = strchr(row, '\n');
+    if (next) *next++ = 0;
+    unsigned long lo, hi;
+    char perms[5], name[16];
+    int fields = sscanf(row, "%lx-%lx %4s %*s %*s %*s %15s", &lo, &hi, perms, name);
+    if (fields >= 3 || !*row) {
+      if (end > start) {
+        regions++;
+        unsigned long first = (start + huge - 1) & ~(huge - 1);
+        unsigned count = end > first ? (end - first) / huge : 0;
+        chunks += count;
+        if (already * 1024 >= count * huge) present += count;
+        else for (unsigned i = 0; i < count; i++) {
+          if (madvise((void *)(first + i * huge), huge, 25 /* MADV_COLLAPSE */)) skipped++;
+          else collapsed++;
+        }
+      }
+      if (!*row) break;
+      start = lo;
+      end = !strcmp(perms, "rw-p") && (fields == 3 || !strcmp(name, "[heap]")) ? hi : 0;
+      already = 0;
+    } else if (end) sscanf(row, "AnonHugePages: %lu", &already);
+    row = next ? next : maps + n;
+  }
+  return snprintf(reply, cap,
+    "{\"regions\":%u,\"chunks\":%u,\"collapsed\":%u,\"alreadyHuge\":%u,\"skipped\":%u,\"elapsedMs\":%lu}",
+    regions, chunks, collapsed, present, skipped, now_ms() - started);
+}
+
 // The ticks of all processors together: all, and those in which they did nothing.
 static void ticks(unsigned long *all, unsigned long *idle) {
   static char text[8192];
@@ -2148,6 +2189,14 @@ static void start(int id, char *body, unsigned n) {
   while (at < end && argc < 4095) command[argc++] = next(&at, end);
   command[argc] = 0;
   if (!argc) return;
+  if (known && !uid && (flags & (32 | 4)) == 32 && !strcmp(command[0], "\1collapse")) {
+    char reply[256];
+    int n = collapse_pages(reply, sizeof reply);
+    if (n <= 0 || n >= sizeof reply) { tell('x', id, "\1", 1); return; }
+    tell('o', id, reply, n);
+    tell('x', id, "\0", 1);
+    return;
+  }
   if (flags & TERMINAL) {
     int zero = 0;
     in[1] = open("/dev/ptmx", RDWR | NOCTTY | CLOEXEC);

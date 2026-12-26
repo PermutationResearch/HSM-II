@@ -55,6 +55,16 @@ await step("the operator's key, this node, draining it, and /init", async () => 
     204,
   );
   assert.equal((await box.commands.run("echo $LATER")).stdout, "yes\n");
+  assert.equal((await api("GET", ...own("/collapse", inside))).status, 405);
+  const collapse = await api("POST", ...own("/collapse", inside));
+  assert.equal(collapse.status, 200);
+  const { regions, chunks, collapsed, alreadyHuge, skipped, elapsedMs } = collapse.json;
+  assert.ok(regions > 0);
+  for (const n of [regions, chunks, collapsed, alreadyHuge, skipped, elapsedMs]) {
+    assert.ok(Number.isSafeInteger(n) && n >= 0);
+  }
+  assert.equal(chunks, collapsed + alreadyHuge + skipped);
+  assert.equal((await box.commands.run("echo $LATER")).stdout, "yes\n");
   // The time, a certificate, a name for the events host, the ids and a new token.
   const at = new Date(Date.now() + 100_000).toISOString();
   // A real certificate, so that the store it is added to stays readable.
