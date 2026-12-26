@@ -297,6 +297,8 @@ test(
     const browser = await launch();
     try {
       const page = await browser.newPage({ viewport: { width: 800, height: 900 } });
+      // Commit an opaque origin before Chrome creates the sandboxed child frame.
+      await page.goto("data:text/html,");
       const errors = [];
       const finishedRequests = [];
       page.on("pageerror", (error) => errors.push(error.message));
@@ -304,11 +306,13 @@ test(
       await page.setContent(document);
       const frame = page.frameLocator("iframe#visualization");
       await frame.getByRole("heading", { name: "Quarterly revenue" }).waitFor();
-      assert.equal(
-        await frame.getByRole("listitem", { name: /^Q[12]: / }).count(),
-        2,
-        "each bar renders as a labeled row",
-      );
+      // The pinned desktop renderer uses SVG bars with an accessible data table.
+      const chart = frame.getByRole("figure", { name: "Illustrative data; USD thousands" });
+      const graphic = chart.getByRole("img", { name: "Revenue. Illustrative data; USD thousands" });
+      assert.deepEqual(await graphic.locator("text").allTextContents(), ["Q1", "Q2"]);
+      assert.equal(await graphic.locator("rect").count(), 2);
+      await chart.getByText("View chart data").click();
+      assert.deepEqual(await chart.getByRole("cell").allTextContents(), ["Q1", "20", "Q2", "100"]);
       assert.equal(await frame.getByText("$120k", { exact: true }).count(), 1);
       assert.equal(
         await frame.getByText("</script><script>parent.postMessage", { exact: false }).count(),
@@ -363,6 +367,8 @@ test(
     const browser = await launch();
     try {
       const page = await browser.newPage({ viewport: { width: 800, height: 900 } });
+      // Commit an opaque origin before Chrome creates the sandboxed child frame.
+      await page.goto("data:text/html,");
       const external = [];
       page.on("request", (request) => external.push(request.url()));
       await page.setContent(document);

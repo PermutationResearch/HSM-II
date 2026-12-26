@@ -1288,6 +1288,18 @@ test("console evidence requires a verified cm executable before setup ends", (t)
   assert.equal(readFileSync(output, "utf8"), "");
 });
 
+test("the Console browser suite builds native documents from the pinned desktop checkout", () => {
+  const checkout = suiteSteps.findIndex((step) => step.uses === "./.github/actions/desktop-source");
+  const docs = suiteSteps.findIndex((step) => step.run === "bash scripts/ci-openui-documents.sh");
+  assert.ok(checkout >= 0 && checkout < docs && docs < runIndex);
+  for (const id of ["node:console-orphans", "node:console-keychain", "node:scripts"]) {
+    assert.equal(
+      evaluate(suiteSteps[docs].if, { matrix: { suite: { id } } }),
+      id === "node:console-orphans",
+    );
+  }
+});
+
 test("the console serves its built renderer to browser fixtures and preserves a red suite", (t) => {
   const root = fixture(t);
   const run = template(suiteSteps[runIndex].run, {

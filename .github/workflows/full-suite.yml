@@ -457,6 +457,9 @@ jobs:
         env:
           HSM_CARGO_TEST_JOBS: "4"
         run: bash scripts/cargo-reliable.sh test --no-run -p company-os-db-cli --bin company-os-db
+      - name: Generate native OpenUI browser documents
+        if: matrix.suite.id == 'node:console-orphans'
+        run: bash scripts/ci-openui-documents.sh
       - name: Company Console production build
         if: matrix.suite.id == 'node:console-orphans'
         working-directory: web/company-console
