@@ -146,3 +146,12 @@ test "direct terminal commands preserve arguments and reject malformed stop and 
     assert bt_direct_command(["restart", "--help"]) == .Some([])
     assert bt_direct_command(["restart", "--headless"]) == .Some(["restart-app", "--headless"])
 }
+
+test "identity chains preserve earlier hops, skip repeats and recover from malformed input" {
+    let local = BtOrigin { user: "alice", host: "desk" }
+    let first = bt_identity_chain("broken", local)
+    assert first.len() == 1u64 && first[0u64].user == "alice"
+    assert bt_identity_chain(std.json.encode(first), local).len() == 1u64
+    let second = bt_identity_chain(std.json.encode(first), BtOrigin { user: "bob", host: "work" })
+    assert second.len() == 2u64 && second[0u64].host == "desk" && second[1u64].user == "bob"
+}

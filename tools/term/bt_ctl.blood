@@ -117,6 +117,46 @@ one session. Any command takes --window W and --json.
 @derive(std.Json)
 priv struct BtAsk { words: Vec<str> = [], cwd: str = "" }
 
+/// The chain carried by a shell is descriptive. It never grants access.
+@derive(std.Json)
+priv struct BtOrigin { user: str, host: str }
+
+priv fn bt_identity_chain(parent: str, here: BtOrigin) -> Vec<BtOrigin> {
+    let chain: Vec<BtOrigin> = std.json.decode<Vec<BtOrigin>>(parent) ?? []
+    if !chain.is_empty() {
+        let last = chain.len() - 1u64
+        if chain[last].user == here.user && chain[last].host == here.host { return chain }
+    }
+    chain.push(here.clone())
+    chain
+}
+
+priv fn bt_pane_identity() -> Vec<BtOrigin> needs { std.sys.Env } {
+    let fallback = match std.os.current_euid() { .Some(id) => "uid:$id", .None => "unknown" }
+    let user = std.sys.Env.var_non_empty("USER") ?? std.sys.Env.var_non_empty("LOGNAME") ?? fallback
+    bt_identity_chain(std.sys.Env.var("TERN_IDENTITY") ?? "[]", BtOrigin { user, host: bt_local_hostname() })
+}
+
+/// Obtain the original chain from the calling shell. A later terminal process
+/// may have picked up the running pane in another window or under a new login.
+priv fn bt_whoami_reply(text: str, json: bool) -> str needs { std.sys.Env } {
+    let chain = bt_pane_identity()
+    if json {
+        let .Ok(row) = try std.json.decode<BtListed>(text) else { return text.clone() }
+        row.identity = chain
+        return "${std.json.encode(row)}\n"
+    }
+    let out = std.text.trim_end(text).clone()
+    for hop in chain {
+        // Quote control characters in user-provided names before displaying them.
+        let label = std.json.encode("${hop.user}@${hop.host}")
+        out.push("  ")
+        out.push(label[1u64..label.len() - 1u64])
+    }
+    out.push("\n")
+    out
+}
+
 /// One pane as `ls` tells it. Places and sizes are in points.
 @derive(std.Json)
 priv struct BtListed {
@@ -125,6 +165,8 @@ priv struct BtListed {
     x: u64 = 0, y: u64 = 0, w: u64 = 0, h: u64 = 0,
     /// Covers the other panes of its tab.
     zoomed: bool = false,
+    /// Only whoami supplies the caller’s identity.
+    identity: Vec<BtOrigin> = [],
 }
 
 priv fn bt_done(text: str) -> Result<str, str> { .Ok(text.clone()) }
@@ -1251,7 +1293,11 @@ priv fn bt_ctl_send(asked: BtAsk, wait: bool) -> u8 needs { std.sys.Process, std
         .Err(keep.Failed { why }) => { std.sys.Stdio.eprintln("bterm: $why"); return 1u8 },
     }
     if !done { std.sys.Stdio.eprintln("bterm: ${std.text.trim_end(text)}"); return 1u8 }
-    let _ = try std.sys.Stdio.write_out(text)
+    if !asked.words.is_empty() && asked.words[0u64] == "whoami" {
+        let _ = try std.sys.Stdio.write_out(bt_whoami_reply(text, asked.words[asked.words.len() - 1u64] == "--json"))
+    } else {
+        let _ = try std.sys.Stdio.write_out(text)
+    }
     if !wait { return 0u8 }
     // `open --wait` is over when every block it showed has closed: 1 when one
     // ended badly, which is an editor that threw its changes away.

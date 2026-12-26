@@ -765,6 +765,43 @@ test("a selection made with the mouse is pasted again", { skip }, async (t) => {
   );
 });
 
+test("whoami carries the launch identity and window through a pane move", { skip }, async (t) => {
+  const m = machine(t);
+  const parent = { user: "visitor", host: "keyboard" };
+  m.env.TERN_IDENTITY = JSON.stringify([parent]);
+  m.env.USER = "worker";
+  await m.start();
+  await run(m, "1.1", 'echo "first=[$TERN_WINDOW_KEY]"', "first=[]");
+  const window = m.ok("new-window");
+  const id = `${window}.1`;
+  const kept = m.pane(id).kept;
+  await run(m, id, 'echo "second=[$TERN_WINDOW_KEY]"', `second=[${window}]`);
+  await run(m, id, 'echo "$TERN_IDENTITY" > "$HOME/chain" && echo written-$((1+1))', "written-2");
+  const chain = JSON.parse(readFileSync(path.join(m.root, "chain"), "utf8"));
+  assert.equal(chain.length, 2);
+  assert.deepEqual(chain[0], parent);
+  assert.equal(chain[1].user, "worker");
+  assert.ok(chain[1].host);
+  m.ok("send-pane", id, "window", "1");
+  const moved = await until(
+    () => m.panes().find((p) => p.kept === kept && p.window === 1),
+    "the kept pane to move",
+  );
+  const now = `1.${moved.pane}`;
+  await run(m, now, 'echo "original=[$TERN_WINDOW_KEY]"', `original=[${window}]`);
+  await run(
+    m,
+    now,
+    'test -S "$TERN_PANE_SOCKET" && "$TERN_EXE" whoami --json > "$HOME/who" && echo done-$((2+2))',
+    "done-4",
+  );
+  const who = JSON.parse(readFileSync(path.join(m.root, "who"), "utf8"));
+  assert.equal(who.kept, kept);
+  assert.equal(who.window, 1);
+  assert.deepEqual(who.identity, chain);
+  await run(m, now, '"$TERN_EXE" whoami', "visitor@keyboard  worker@");
+});
+
 test("a pane goes to another session, and inspect shows it there", { skip }, async (t) => {
   const m = machine(t);
   await m.start();

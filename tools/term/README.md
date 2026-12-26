@@ -172,7 +172,9 @@ The build uses Blood 0.0.23. It takes `bterm` from a clone of github.com/anomaly
 - `widgets = "dir branch clock load usage"` puts those lines under the side list.
 - `keep_lines` sets how much scrollback Keep saves per pane for recovery after
   a crash or restart. It defaults to 3,000 lines and accepts up to 100,000.
-  Set it to 0 to stop saving scrollback and remove existing copies. See "What is kept on disk" in
+  Set it to 0 to stop saving scrollback and remove existing copies. Alternate
+  screens are excluded by default. To include them in recovery, start Keep
+  with `HSM_KEEP_SAVE_ALTERNATE=1`. See "What is kept on disk" in
   [`../keep/README.md`](../keep/README.md).
 - `tmux -CC` (also `tmux -CC attach`) shows each tmux window as a tab and its
   panes as panes, with what was on them. Typing goes to tmux, panes closed here
@@ -270,7 +272,12 @@ them for that commit.
   `bterm whoami` gives its current numeric address. Add `--json` for the pane
   details, including quick terminals. It uses `KEEP_NAME`, then a stable handle
   in `BTERM_PANE` or `TERN_PANE`. `TERN_EXE` points to the running terminal binary
-  and `TERN_PANE_SOCKET` names the Blood control socket.
+  and `TERN_PANE_SOCKET` names the Blood control socket. `TERN_WINDOW_KEY`
+  records the original window (empty for the first) even after a move.
+  `TERN_IDENTITY` holds a JSON array of `{user, host}` entries from the
+  inherited chain through the local shell. `whoami` appends those names and
+  `whoami --json` includes them as `identity`. Processes can change their own
+  environment, so use the chain for diagnostics only.
 - `bterm ask TEXT` prints the answer in the current shell, even with no window open.
   `bterm ctl ask TEXT` opens the answer in a separate pane.
 - The commands `quick`, `reopen N` and `whoami` can omit `ctl`.
