@@ -1171,7 +1171,7 @@ setTimeout(() => {}, 60_000);
 function forge(l) {
   const git = (...a) => execFileSync("git", a, { cwd: l.src, encoding: "utf8" }).trimEnd();
   const remote = join(l.root, "remote.git");
-  execFileSync("git", ["init", "-q", "--bare", remote]);
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
   writeFileSync(join(l.src, "add.sh"), "echo $(($1 - $2))\n");
   git("init", "-q", "-b", "main");
   git("config", "user.name", "Pat");
@@ -1273,10 +1273,9 @@ test("an issue is shown by a test, mended, and posted only after a typed yes", a
   assert.equal(no.status, 1, no.stdout);
   assert.match(no.stdout, /nothing was posted/);
   assert.ok(f.calls().every((c) => c.a[1] === "view"));
-  assert.equal(
-    execFileSync("git", ["-C", f.remote, "branch"], { encoding: "utf8" }).trim(),
-    "* main",
-  );
+  const there = (...a) => execFileSync("git", ["-C", f.remote, ...a], { encoding: "utf8" }).trim();
+  assert.equal(there("symbolic-ref", "HEAD"), "refs/heads/main");
+  assert.equal(there("for-each-ref", "--format=%(refname)", "refs/heads/"), "refs/heads/main");
 
   // The project's own hook has a say, and a second try goes on from there.
   const hook = join(l.src, ".git/hooks/pre-commit");
@@ -1308,7 +1307,6 @@ test("an issue is shown by a test, mended, and posted only after a typed yes", a
   assert.match(made.body, /^Fixes #7\.\n\nIt subtracted; now it adds\.[^]* {4}sh add\.test\.sh/);
   assert.ok(!made.body.includes(homedir()), "no folders of this computer");
   assert.match(made.body, /Before:\n\n {4}\.\n {4}~\n/);
-  const there = (...a) => execFileSync("git", ["-C", f.remote, ...a], { encoding: "utf8" }).trim();
   assert.equal(
     there("show", "--format=%an %s", "--name-only", "agent/issue-7"),
     "Pat Fix #7: add.sh subtracts\n\nadd.sh\nadd.test.sh",
