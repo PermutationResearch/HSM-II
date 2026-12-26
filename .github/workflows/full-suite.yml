@@ -132,6 +132,10 @@ jobs:
       WORKSPACE_CHECKOUT: |-
         /*
         !/claudedocs/zeron-pi-review-01a11964/verification/native-transport/transport-tests
+        !/claudedocs/2026-10-13-zeron-desktop-qa/**/*.json
+        !/web_interface/assets/
+        !/web/remotion-company-console-ad/public/
+        !/Skills-Keychain-mascot-scene.glb
         !/tasks/session-integration-recovery-01a134ae/human-inventory/
         !/dogfood-output/
       ANATOMY_CHECKOUT: |-
@@ -444,6 +448,15 @@ jobs:
         run: echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - name: Build native suite prerequisites
         run: node scripts/ci-budget.mjs --seconds 150 --label build -- node scripts/ci-prepare-suite.mjs --suite '${{ matrix.suite.id }}' --phase build
+      - name: Import the tracked ledger before read-only script tests
+        id: scripts_ledger
+        if: matrix.suite.id == 'node:scripts'
+        run: |
+          set -euo pipefail
+          test -s .beads/issues.jsonl
+          BEADS_DIR="$GITHUB_WORKSPACE/.beads" node scripts/br-governed.mjs sync --import-only --json
+          test -s .beads/beads.db
+          git diff --quiet -- .beads
       - name: Build handbook test databases from pre-handbook migrations
         if: matrix.suite.id == 'node:scripts:handbook'
         run: bash scripts/ci-handbook-baseline.sh

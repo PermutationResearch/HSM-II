@@ -127,7 +127,9 @@ class PlayerTest(unittest.TestCase):
         if self._testMethodName not in {"test_player_fills_pane", "test_side_player_launch"}:
             self.ctl("zoom")
             self.ctl("key", "d")
-            self.wait_text("Midnight & Montréal")
+            # Track and queue arrive independently. The queue replaces the
+            # controls on first render, so wait for both before the first click.
+            self.wait_text("Midnight & Montréal", also=("Next Beta", "CONNECTED / SPOTIFAST"))
 
     def tearDown(self):
         self.ctl("close")
@@ -138,17 +140,17 @@ class PlayerTest(unittest.TestCase):
         staging.write_text(json.dumps(self.data))
         staging.replace(target)
 
-    def wait_text(self, text, absent=None):
+    def wait_text(self, text, absent=None, *, also=()):
         deadline = time.monotonic() + 10
         while True:
             nodes = self.ctl("tree", ".wa-info, .wa-error, .wa-footer-status, .wa-song-label, .wa-queue-empty, .wa-queue-stamp, .wa-library-label, .wa-library-message").get("nodes", [])
             actual = " ".join(node.get("text", "") for node in nodes)
-            if text in actual and (absent is None or absent not in actual):
+            if all(item in actual for item in (text, *also)) and (absent is None or absent not in actual):
                 return actual
             if time.monotonic() > deadline:
                 self.log.flush()
                 log = (self.root / "tern.log").read_text()[-2500:]
-                self.fail(f"Expected {text!r}, absent {absent!r}, got {actual!r}\n"
+                self.fail(f"Expected {(text, *also)!r}, absent {absent!r}, got {actual!r}\n"
                           f"Window state: {self.ctl('state')}\nTern log: {log}")
             self.poll()
 

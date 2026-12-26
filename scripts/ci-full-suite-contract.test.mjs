@@ -1179,6 +1179,36 @@ test("scripts setup requires local PostgreSQL tools before publishing their path
   assert.equal(readFileSync(output, "utf8").trim(), "HSM_TEST_PG_BIN=" + root);
 });
 
+test("script suites import the tracked Beads ledger before concurrent readers start", (t) => {
+  const index = suiteSteps.findIndex((step) => step.id === "scripts_ledger");
+  assert.ok(index > suiteSteps.findIndex((step) => step.id === "scripts_br") && index < runIndex);
+  assert.ok(index > suiteSteps.findIndex((step) => step.run?.includes("CI_RUNNING_STARTED=")));
+  const step = suiteSteps[index];
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:scripts" } } }), true);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "rust:workspace" } } }), false);
+  const root = fixture(t);
+  const ledger = join(root, ".beads/issues.jsonl");
+  const wrapper = join(root, "scripts/br-governed.mjs");
+  mkdirSync(dirname(ledger), { recursive: true });
+  mkdirSync(dirname(wrapper), { recursive: true });
+  writeFileSync(ledger, '{"id":"fixture"}\n');
+  assert.equal(shell("git init -q && git add -f .beads/issues.jsonl", root).status, 0);
+  const run = (body) => {
+    writeFileSync(
+      wrapper,
+      `import {writeFileSync} from "node:fs";
+      if (process.argv.slice(2).join(" ") !== "sync --import-only --json") process.exit(2);
+      ${body}`,
+    );
+    return shell(step.run, root, { GITHUB_WORKSPACE: root });
+  };
+  assert.equal(run("process.exit(19)").status, 19);
+  assert.notEqual(run("").status, 0);
+  const create = "writeFileSync('.beads/beads.db','fixture');";
+  assert.equal(run(create).status, 0);
+  assert.notEqual(run(create + "writeFileSync('.beads/issues.jsonl','');").status, 0);
+});
+
 test("script runners verify Beads before executing or publishing it", (t) => {
   const step = suiteSteps.find((candidate) => candidate.id === "scripts_br");
   assert.ok(step && suiteSteps.indexOf(step) < prepareIndex);
