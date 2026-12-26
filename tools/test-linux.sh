@@ -20,12 +20,14 @@ done
 # Preserve every result, including a partially written log on timeout.
 failed=0
 run() {
-  local name=$1 status=0
+  local name=$1 status=0 limit=600
+  # The ARM64 agent build alone takes just over ten minutes on a cold guest.
+  if [ "$name" = agent-build ]; then limit=1200; fi
   shift
   printf '%s ' "$name"
   printf '%q ' "$@" >"$logs/$name.log"
   printf '\n' >>"$logs/$name.log"
-  timeout -k 10 "${BLOOD_TEST_SECONDS:-600}" "$@" >>"$logs/$name.log" 2>&1 || status=$?
+  timeout -k 10 "${BLOOD_TEST_SECONDS:-$limit}" "$@" >>"$logs/$name.log" 2>&1 || status=$?
   echo "$status" >"$logs/$name.exit"
   if (( status != 0 )); then
     echo "failed ($status), see $logs/$name.log" >&2
@@ -76,6 +78,13 @@ suite() {
       if [[ $part == checkout || $part == core ]]; then
         (cd checkout && run checkout node --test --test-concurrency=1 ./*.test.mjs) || failed=1
         [[ $part == checkout ]] && return 0
+      fi
+      # A container can have Bubblewrap installed but disallow namespace creation.
+      # Check before the long agent build. Never run these tests unconfined.
+      if ! run agent-sandbox /usr/bin/bwrap --die-with-parent --unshare-all \
+          --ro-bind / / --dev /dev --proc /proc -- /bin/true; then
+        echo "Agent tests require Bubblewrap with working user namespaces. See $logs/agent-sandbox.log" >&2
+        return 1
       fi
       build code-index && build agent || return 1
       if [[ $part == agent || $part == core ]]; then

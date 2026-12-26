@@ -43,6 +43,9 @@ agent CLI, and finally builds and tests issues. To repeat one stage with its
 dependencies use `checkout`, `agent` or `issues`. Checkout mount and networking
 tests need a disposable host with FUSE 3, NFS client support, sshd, iproute2,
 iptables, ping and passwordless sudo. Flywheel tests use Python 3.
+Agent and issues need `/usr/bin/bwrap` with working user namespaces. The
+runner checks this with a read-only sandbox before compiling the agent and
+saves any failure in `agent-sandbox.log`.
 
 `browser`, `desktop` and `extended` run the
 remaining agent files individually. See [agent prerequisites](agent/README.md#tests).
@@ -50,7 +53,8 @@ For browser tests install Chromium, Xvfb and tmux. Code index needs clang,
 SQLite's headers and CLI with FTS5 contentless deletion, and the repository
 Cargo.lock. The build fetches locked Blood packages and uncached grammar sources.
 
-Each command gets a separate log and exit code. Set `BLOOD_TEST_SECONDS` to
-change its 600-second limit. Collect logs before discarding the machine.
+Each command gets a separate log and exit code. The default limit is 20 minutes
+for the agent build and 10 minutes for other commands. Set `BLOOD_TEST_SECONDS`
+to override both limits. Collect logs before discarding the machine.
 Run [microVM](microvm/README.md#tests) and [terminal](term/linux-test.sh)
 separately on fresh disposable hosts. Both modify system files.
