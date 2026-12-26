@@ -102,7 +102,7 @@ jobs:
         suite: ${{ fromJSON(needs.inventory.outputs.suites) }}
     services:
       postgres:
-        image: ${{ (matrix.suite.kind == 'rust' || matrix.suite.id == 'node:scripts:handbook') && 'pgvector/pgvector:pg16' || '' }}
+        image: ${{ (matrix.suite.kind == 'rust' || matrix.suite.id == 'node:scripts:handbook' || matrix.suite.id == 'node:console-orphans' || matrix.suite.id == 'package:web/company-console') && 'pgvector/pgvector:pg16' || '' }}
         env:
           POSTGRES_USER: hsm
           POSTGRES_PASSWORD: hsm
@@ -516,6 +516,11 @@ jobs:
             curl -fsS --retry 4 --retry-connrefused --retry-delay 1 --max-time 3 \
               "$HSM_CONSOLE_URL/vendor/openui/renderer.js" -o /dev/null
             kill -0 "$server"
+            # Live admission needs a migrated Company OS API. Start it only when
+            # the binary is already present; the browser check still requires 200s.
+            if [[ -x target/debug/hsm_console || -x target/release/hsm_console ]]; then
+              . scripts/ci-console-live-admission.sh
+            fi
           fi
           node scripts/ci-budget.mjs --seconds ${{ github.event_name == 'pull_request' && '60' || '150' }} --label '${{ matrix.suite.id }}' -- node scripts/ci-suite-inventory.mjs run --suite '${{ matrix.suite.id }}'
       - name: Enforce total running budget

@@ -417,6 +417,8 @@ pub enum Command {
         to: Option<str>,
         @cli.Command(help: "Let it write too")
         rw: bool,
+        @cli.Command(help: "Serve the guest kernel client's protocol")
+        kernel: bool,
     },
     /// Machines that reach each other's checkouts through a relay:
     /// setup, join TOKEN, ls, rm MEMBER, leave, up, down, relay.
@@ -511,8 +513,16 @@ pub enum Command {
         what: str,
         @cli.Command(positional: true)
         dir: str,
-        @cli.Command(help: "nfs, fuse on Linux, or smb; nfs where `mount_nfs` is", value_name: "PROTO", default: "")
+        @cli.Command(help: "nfs, fuse on Linux, smb, or winfsp on Windows", value_name: "PROTO", default: "")
         proto: str,
+    },
+    /// Serve WinFsp operations of a checkout on a Unix socket.
+    @cli.Command(hidden: true)
+    WinFspServe {
+        @cli.Command(positional: true)
+        checkout: str,
+        @cli.Command(positional: true, default: "rw")
+        mode: str,
     },
     /// Print the command by which a machine listed with `serve --allow` mounts
     /// a checkout or snap:ID, once.

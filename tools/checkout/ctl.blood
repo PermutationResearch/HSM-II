@@ -178,7 +178,7 @@ priv fn verb_for(op: str, mut f: Map<str, std.json.Value>) -> Turned fails { Ref
     } else if op == "share" {
         w.push("share")
         switch(mut w, "--rw", yes(mut f, "writable")?)
-        if yes(mut f, "kernel")? { return bad("there is no kernel share: it needs ovnfs's own guest module")? }
+        switch(mut w, "--kernel", yes(mut f, "kernel")?)
         after.push(need(mut f, "checkout")?)
     } else if op == "land" {
         w.push("land")

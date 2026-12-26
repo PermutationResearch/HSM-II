@@ -738,8 +738,13 @@ two files, though they remain one on disk.
 
 - A hosted relay: you run `checkout mesh relay` yourself, which does the same
   work for your own machines.
-- `share --kernel`, for ovnfs's own guest kernel driver.
-- WinFsp: it is Windows only, and `checkout` does not run there.
+- A loaded guest module `ovnfs.ko`: `share --kernel` speaks that protocol, and
+  `kfs.test.mjs` is a userspace guest. A real guest still needs the module and a
+  VMM doorbell.
+- A live WinFsp drive: `win-fsp-serve` speaks the operations, and
+  `winfsp.test.mjs` checks them on Linux. Mounting `O:` needs Windows and WinFsp.
+- `checkout.exe`: `bash tools/checkout/build-windows.sh`. Blood 0.0.19 has no
+  Windows compiler archive.
 - No releases are published: `update` takes them from where you put them.
 
 Submodules and repositories inside the folder come with their files and a git

@@ -166,7 +166,10 @@ test("ctl answers the admin requests of ovnfs, one by one", (t) => {
   for (const op of ["profile", "nonsense"]) assert.equal(code(op, {}, 2), "unsupported");
   assert.equal(code("new", { session: "x" }, 2), "bad_request");
   assert.equal(code("apply", { checkout: "c", atomic: 1 }, 2), "bad_request");
-  assert.equal(code("share", { checkout: "c", kernel: true }, 2), "bad_request");
+  assert.equal(
+    ask("share", { checkout: "c", kernel: true }).socket.endsWith("/shares/kernel/c.sock"),
+    true,
+  );
   assert.equal(code("diff", {}, 2), "bad_request");
   // A value that looks like an option stays a value.
   assert.equal(code("rm", { checkout: "--force" }, 1), "failed");
