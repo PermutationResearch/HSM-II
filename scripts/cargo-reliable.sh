@@ -182,12 +182,20 @@ run_guarded_cargo() {
   # below; a mistyped filter otherwise reports success with zero tests executed.
   test_log="$(mktemp "${TMPDIR:-/tmp}/cargo-reliable-test.XXXXXX")"
 
+  # Wake the disk watchdog on completion instead of holding the shared build
+  # slot until the next poll. Open both ends before forking, then drop the name.
+  mkfifo -m 600 "${test_log}.done"
+  exec 9<>"${test_log}.done"
+  rm -f "${test_log}.done"
+
   # Run cargo in its own process group so a stop reaches rustc behind the test
   # link wrapper too; signalling only cargo orphaned a multi-GiB rustc.
   set -m
   {
-    "${cargo_command[@]}" "$@" | tee "${test_log}"
-    exit "${PIPESTATUS[0]}"
+    status=0
+    "${cargo_command[@]}" "$@" 9>&- | tee "${test_log}" 9>&- || status="${PIPESTATUS[0]}"
+    printf '\n' >&9
+    exit "$status"
   } &
   cargo_pid=$!
   set +m
@@ -205,8 +213,13 @@ run_guarded_cargo() {
       exit 75
     fi
     # The batch interval would hide the millisecond-scale warm JIT turnaround.
-    if [[ "$dev_loop" == true ]]; then sleep 0.1; else sleep 5; fi
+    if [[ "$dev_loop" == true ]]; then
+      sleep 0.1
+    elif IFS= read -r -t 5 -u 9; then
+      break
+    fi
   done
+  exec 9>&-
   cargo_status=0
   wait "${cargo_pid}" || cargo_status=$?
 
