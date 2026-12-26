@@ -118,6 +118,8 @@ pub struct Shop {
     pub tidy: bool = false
     /// Only these tools, as `read,glob`, or all but some, as `-bash,-write`.
     pub tools: str = ""
+    /// Linux UID slot for this task; 0 means none has been taken yet.
+    pub uid: u32 = 0
 }
 
 /// Whether a tool is among those it may use.
@@ -308,6 +310,13 @@ pub fn Shop.confined(s: Shop, words: [str], terminal: bool) -> std.sys.Command n
     let all: Vec<str> = []
     if std.os.linux() {
         all.push("/usr/bin/bwrap")
+        let uid = if s.uid > 0 { s.uid } else { task_uid() }
+        if uid > 0 {
+            all.push("--uid")
+            all.push("$uid")
+            all.push("--gid")
+            all.push("$uid")
+        }
         for a in s.walls(home, terminal, shut) { all.push(a.clone()) }
     } else {
         // Nor the words that open the holders of language servers.

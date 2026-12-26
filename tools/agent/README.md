@@ -1959,7 +1959,9 @@ without blaming the model, and `code-agent resume` goes on with it.
 ## What it may do
 
 Every command, read and write runs under macOS `sandbox-exec`, or `bwrap`
-(Bubblewrap) on Linux, so a link or `..` does not lead out:
+(Bubblewrap) on Linux, so a link or `..` does not lead out. On Linux each
+agent process also takes a dedicated UID slot (`AGENT_UID_SLOTS`, default
+`61000-61031`) and runs bubblewrap as that UID:
 
 - Writes only in the checkout and a temporary folder of its own.
 - No changes to the folder's Git hooks and Git settings, which would run later
