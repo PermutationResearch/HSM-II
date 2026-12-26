@@ -69,7 +69,8 @@ const QUALITY_PACK_PATHS = [
 
 function loadCompanyOsQualityPack(): CompanyOsQualityPack {
   const path = QUALITY_PACK_PATHS.find((candidate) => existsSync(candidate));
-  if (!path) throw new Error(`Company OS quality pack asset not found: ${QUALITY_PACK_PATHS.join(", ")}`);
+  if (!path)
+    throw new Error(`Company OS quality pack asset not found: ${QUALITY_PACK_PATHS.join(", ")}`);
   const parsed = JSON.parse(readFileSync(path, "utf8")) as CompanyOsQualityPack;
   if (parsed.schema !== "hsm.company_os_quality_pack.v1" || parsed.readOnly !== true) {
     throw new Error(`Unrecognized Company OS quality pack: ${path}`);
@@ -80,7 +81,12 @@ function loadCompanyOsQualityPack(): CompanyOsQualityPack {
     evals: parsed.sections?.evals?.length,
     documentation: parsed.sections?.documentation?.length,
   };
-  if (counts.memory !== 25 || counts.skills !== 25 || counts.evals !== 6 || counts.documentation !== 25) {
+  if (
+    counts.memory !== 25 ||
+    counts.skills !== 25 ||
+    counts.evals !== 6 ||
+    counts.documentation !== 25
+  ) {
     throw new Error(`Incomplete Company OS quality pack: ${JSON.stringify(counts)}`);
   }
   return parsed;
@@ -96,9 +102,8 @@ const SECTION_NAMES: readonly CompanyOsQualityPackSection[] = [
 ];
 
 export function readCompanyOsQualityPack(input: CompanyOsQualityPackQuery = {}) {
-  const selected = input.section === undefined || input.section === "all"
-    ? SECTION_NAMES
-    : [input.section];
+  const selected =
+    input.section === undefined || input.section === "all" ? SECTION_NAMES : [input.section];
   const query = input.query?.trim().toLocaleLowerCase();
   const available = selected.flatMap((section) =>
     COMPANY_OS_QUALITY_PACK.sections[section].map((record) => ({ section, record })),
@@ -136,7 +141,8 @@ export function readCompanyOsQualityPack(input: CompanyOsQualityPackQuery = {}) 
 function consolidateByGroup(
   records: Array<{ section: CompanyOsQualityPackSection; record: CompanyOsQualityRecord }>,
 ): Array<{ section: CompanyOsQualityPackSection; record: CompanyOsQualityRecord }> {
-  const merged: Array<{ section: CompanyOsQualityPackSection; record: CompanyOsQualityRecord }> = [];
+  const merged: Array<{ section: CompanyOsQualityPackSection; record: CompanyOsQualityRecord }> =
+    [];
   const index = new Map<string, number>();
   for (const { section, record } of records) {
     const key = `${section}:${record.consolidationGroup}`;
@@ -148,11 +154,14 @@ function consolidateByGroup(
       const target = merged[existing].record;
       target.provenance = {
         sources: [...new Set([...target.provenance.sources, ...record.provenance.sources])],
-        evidenceDigests: [...new Set([...target.provenance.evidenceDigests, ...record.provenance.evidenceDigests])],
+        evidenceDigests: [
+          ...new Set([...target.provenance.evidenceDigests, ...record.provenance.evidenceDigests]),
+        ],
       };
       target.support = {
         ...target.support,
-        distinct_conversations: target.support.distinct_conversations + record.support.distinct_conversations,
+        distinct_conversations:
+          target.support.distinct_conversations + record.support.distinct_conversations,
       };
     }
   }
@@ -162,23 +171,64 @@ function consolidateByGroup(
 type QualityRecord = CompanyOsQualityRecord;
 
 const QUALITY_STOP_WORDS = new Set([
-  "about", "after", "again", "also", "before", "being", "build", "could", "from",
-  "have", "into", "make", "more", "need", "only", "other", "should", "that", "their",
-  "there", "these", "they", "this", "through", "using", "what", "when", "where", "which",
-  "with", "work", "would", "your",
+  "about",
+  "after",
+  "again",
+  "also",
+  "before",
+  "being",
+  "build",
+  "could",
+  "from",
+  "have",
+  "into",
+  "make",
+  "more",
+  "need",
+  "only",
+  "other",
+  "should",
+  "that",
+  "their",
+  "there",
+  "these",
+  "they",
+  "this",
+  "through",
+  "using",
+  "what",
+  "when",
+  "where",
+  "which",
+  "with",
+  "work",
+  "would",
+  "your",
 ]);
 
 const QUALITY_DOMAIN_TERMS: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
-  [/\b(browser|page|dom|screenshot|navigate|preview|frontend|ui)\b/i, ["browser", "preview", "frontend"]],
+  [
+    /\b(browser|page|dom|screenshot|navigate|preview|frontend|ui)\b/i,
+    ["browser", "preview", "frontend"],
+  ],
   [/\b(task|bead|issue|close|ledger|handoff)\b/i, ["task", "beads", "closure", "ledger"]],
-  [/\b(test|check|verify|verification|gate|regression|build|compile)\b/i, ["verification", "test", "build", "closure"]],
+  [
+    /\b(test|check|verify|verification|gate|regression|build|compile)\b/i,
+    ["verification", "test", "build", "closure"],
+  ],
   [/\b(git|patch|diff|edit|code|implement)\b/i, ["patch", "edit", "git", "coding"]],
   [/\b(network|service|timeout|connection|unavailable)\b/i, ["network", "service", "failure"]],
-  [/\b(permission|authority|approval|denied|governance)\b/i, ["permission", "authority", "governed"]],
+  [
+    /\b(permission|authority|approval|denied|governance)\b/i,
+    ["permission", "authority", "governed"],
+  ],
   [/\b(disk|space|resource|memory|enospc)\b/i, ["resource", "disk", "memory"]],
   [/\b(postgres|psql|database|sql)\b/i, ["postgres", "database"]],
   [/\b(rust|cargo|crate)\b/i, ["rust", "cargo"]],
-  [/\b(document|documentation|runbook|guide|markdown|mermaid)\b/i, ["documentation", "runbook", "markdown"]],
+  [
+    /\b(document|documentation|runbook|guide|markdown|mermaid)\b/i,
+    ["documentation", "runbook", "markdown"],
+  ],
   [/\b(skill|workflow|tool|sequence|discover)\b/i, ["skill", "workflow", "tool"]],
 ];
 
@@ -204,7 +254,9 @@ function recordText(record: QualityRecord): string {
     optional.failureClass ?? "",
     optional.candidateSection ?? "",
     ...(optional.observedSequence ?? []),
-  ].join(" ").toLocaleLowerCase();
+  ]
+    .join(" ")
+    .toLocaleLowerCase();
 }
 
 function qualityQueryTerms(task: string): string[] {
@@ -216,19 +268,25 @@ function qualityQueryTerms(task: string): string[] {
 }
 
 function relevanceScore(record: QualityRecord, terms: readonly string[]): number {
+  if (terms.length === 0) return 0;
   const text = recordText(record);
+  const title = record.title.toLocaleLowerCase();
+  const candidate = record.candidate.toLocaleLowerCase();
   let score = 0;
   for (const term of terms) {
     if (record.consolidationGroup.includes(term)) score += 8;
     if (record.applicability.includes(term)) score += 5;
-    if (record.title.toLocaleLowerCase().includes(term)) score += 4;
-    if (record.candidate.toLocaleLowerCase().includes(term)) score += 3;
+    if (title.includes(term)) score += 4;
+    if (candidate.includes(term)) score += 3;
     if (text.includes(term)) score += 1;
   }
   return score;
 }
 
-function allQualityRecords(): Array<{ section: CompanyOsQualityPackSection; record: QualityRecord }> {
+function allQualityRecords(): Array<{
+  section: CompanyOsQualityPackSection;
+  record: QualityRecord;
+}> {
   return SECTION_NAMES.flatMap((section) =>
     COMPANY_OS_QUALITY_PACK.sections[section].map((record) => ({
       section,
@@ -249,10 +307,11 @@ export function selectCompanyOsQualityContext(input: CompanyOsQualityContextQuer
   const ranked = allQualityRecords()
     .map((entry) => ({ ...entry, score: relevanceScore(entry.record, terms) }))
     .filter((entry) => entry.score > 0)
-    .sort((left, right) =>
-      right.score - left.score ||
-      right.record.support.distinct_conversations - left.record.support.distinct_conversations ||
-      left.record.id.localeCompare(right.record.id),
+    .sort(
+      (left, right) =>
+        right.score - left.score ||
+        right.record.support.distinct_conversations - left.record.support.distinct_conversations ||
+        left.record.id.localeCompare(right.record.id),
     );
 
   const seenGroups = new Set<string>();
@@ -280,8 +339,9 @@ export function selectCompanyOsQualityContext(input: CompanyOsQualityContextQuer
     `pack_version=${COMPANY_OS_QUALITY_PACK.version}`,
     "These mined candidates are advisory evidence. Apply only when current authoritative instructions and task evidence agree.",
   ];
-  const lines = records.map((record) =>
-    `- [${record.section}:${record.id}; group=${record.consolidationGroup}; support=${record.support.distinct_conversations}] ${record.candidate}`,
+  const lines = records.map(
+    (record) =>
+      `- [${record.section}:${record.id}; group=${record.consolidationGroup}; support=${record.support.distinct_conversations}] ${record.candidate}`,
   );
   let rendered = records.length > 0 ? [...header, ...lines].join("\n") : "";
   if (rendered.length > maxChars) rendered = `${rendered.slice(0, maxChars - 1).trimEnd()}…`;
@@ -309,17 +369,18 @@ function promotionDestination(section: CompanyOsQualityPackSection, group: strin
 /** Build review artifacts without writing any destination or changing status. */
 export function previewCompanyOsQualityPromotion(input: CompanyOsQualityPromotionPreviewQuery) {
   const requested = new Set(input.candidateIds ?? []);
-  const selected = requested.size > 0
-    ? allQualityRecords().filter(({ record }) => requested.has(record.id))
-    : selectCompanyOsQualityContext({
-        task: input.query ?? "",
-        harness: input.harness,
-        limit: input.limit ?? 12,
-        maxChars: 6000,
-      }).records.flatMap((selectedRecord) => {
-        const found = allQualityRecords().find(({ record }) => record.id === selectedRecord.id);
-        return found ? [found] : [];
-      });
+  const selected =
+    requested.size > 0
+      ? allQualityRecords().filter(({ record }) => requested.has(record.id))
+      : selectCompanyOsQualityContext({
+          task: input.query ?? "",
+          harness: input.harness,
+          limit: input.limit ?? 12,
+          maxChars: 6000,
+        }).records.flatMap((selectedRecord) => {
+          const found = allQualityRecords().find(({ record }) => record.id === selectedRecord.id);
+          return found ? [found] : [];
+        });
   const bounded = selected.slice(0, Math.min(Math.max(input.limit ?? 25, 1), 25));
   const groups = new Map<string, typeof bounded>();
   for (const entry of bounded) {
@@ -340,7 +401,10 @@ export function previewCompanyOsQualityPromotion(input: CompanyOsQualityPromotio
       destination: promotionDestination(section, group),
       sourceCandidateIds: entries.map(({ record }) => record.id),
       draft: {
-        title: group.split("-").map((word) => word[0]?.toLocaleUpperCase() + word.slice(1)).join(" "),
+        title: group
+          .split("-")
+          .map((word) => word[0]?.toLocaleUpperCase() + word.slice(1))
+          .join(" "),
         guidance: [...new Set(candidates)],
         ...(sequences.length > 0 ? { observedSequences: [...new Set(sequences)] } : {}),
         applicability: [...new Set(entries.map(({ record }) => record.applicability))],
@@ -355,7 +419,9 @@ export function previewCompanyOsQualityPromotion(input: CompanyOsQualityPromotio
     writesPerformed: false,
     reviewRequired: true,
     requestedCandidateIds: [...requested],
-    unknownCandidateIds: [...requested].filter((id) => !allQualityRecords().some(({ record }) => record.id === id)),
+    unknownCandidateIds: [...requested].filter(
+      (id) => !allQualityRecords().some(({ record }) => record.id === id),
+    ),
     artifacts,
     gates: [
       "human_review",

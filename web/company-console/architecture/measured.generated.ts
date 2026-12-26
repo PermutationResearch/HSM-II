@@ -29,7 +29,7 @@ export const MEASURED: Record<string, { count: number; loc: number }> = {
   'hashline': { count: 5, loc: 3056 },
   'http-surface': { count: 104, loc: 86114 },
   'identity': { count: 36, loc: 18386 },
-  'integrations': { count: 193, loc: 94127 },
+  'integrations': { count: 193, loc: 94193 },
   'memory': { count: 44, loc: 35439 },
   'planning': { count: 30, loc: 25301 },
   'policy': { count: 122, loc: 51007 },
