@@ -22,7 +22,7 @@ change(header, "#if defined(__ELF__) && (defined(__clang__) || defined(__GNUC__)
 # keep the independent desktop, tokens and layout dependencies external.
 change(Path("workspace.blood"), 'members: ["desk"', 'members: ["ui", "desk"')
 for root in (ui, Path("term"), Path("desk"), Path("widget")):
-    for source in root.glob("*.blood"):
+    for source in root.rglob("*.blood"):
         if source.name == "package.blood":
             continue
         text = source.read_text()
@@ -45,7 +45,11 @@ change(desk, '    entry: "desk.main"\n', "")
 change(desk, '        Dep { name: "ui.app", source: .Blood, allow_ffi: true }\n', "")
 
 manifest = ui / "package.blood"
-text = manifest.read_text().split("    batches:")[0] + "}\n"
+text = manifest.read_text().split("    batches:")[0] + """    batches: [
+        Batch { name: "bui", include: ["ui/*.blood"] }
+    ]
+}
+"""
 text = text.replace('name: "ui"', 'name: "bui"')
 text = re.sub(r"    test_deps: .*\n", "", text)
 text = re.sub(r'(Dep \{ name: "[^"]+") \}', r'\1, source: .Blood }', text)

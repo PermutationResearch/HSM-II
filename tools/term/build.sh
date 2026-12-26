@@ -82,10 +82,12 @@ done
 # The distributed host emits inline assembly that the 0.0.23 compiler rejects.
 if [ "$(uname -s)" = Linux ] && [ -f /usr/local/include/webgpu/wgpu.h ]; then
   rm -rf "${work:?}/ui"
-  git -C "$source_repo" archive "$commit" ':(glob)pkg/ui/*.blood' ':(glob)pkg/ui/*.h' pkg/ui/linux ':(glob)pkg/ui/mac/*.h' | tar -x -C "$work"
+  git -C "$source_repo" archive "$commit" ':(glob)pkg/ui/*.blood' ':(glob)pkg/ui/*.h' \
+    pkg/ui/{field,gpu,host,inspect,ios,kit,motion,routing,session,slab,text,window,linux} \
+    ':(glob)pkg/ui/mac/*.h' | tar -x -C "$work"
   mv "$work/pkg/ui" "$work/ui"
   rmdir "$work/pkg"
-  rm "$work"/ui/*_tests.blood
+  find "$work/ui" -name '*_tests.blood' -delete
   (cd "$work" && python3 "$here/linux-ui.py")
 fi
 cd "$work"
