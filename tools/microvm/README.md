@@ -255,9 +255,10 @@ it gets a new one. A fork also gets its own ID.
 
 New events include the team, build and execution IDs when known, the lifecycle
 label, and CPU count, memory and elapsed milliseconds for that execution.
-Old records and orphan reports can lack execution details. The webhook body
-keeps the same camelCase keys as the API. It omits sandbox metadata, unlike
-vibemon's snake_case webhook payload.
+Old records and orphan reports can lack execution details. Webhooks include
+vibemon's snake_case fields and `events_ttl_days` alongside the existing
+camelCase keys. The `sandbox_metadata` field is always an empty object to keep
+private tags out of webhook deliveries.
 
 `GET /v2/sandboxes/ID/logs` merges the last seven days of host and guest
 console messages. Use `level` for minimum severity, `search` for a case-sensitive

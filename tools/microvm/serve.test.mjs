@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, createHmac, hkdfSync } from "node:crypto";
 import { existsSync, mkdirSync, statSync, symlinkSync, readFileSync, writeFileSync } from "node:fs";
-import { request } from "node:http";
+import { createServer, request } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
 import { box, image, server, until } from "./box.mjs";
@@ -201,6 +201,63 @@ test("retired history keeps only logs, metrics and start times and expires after
   writeFileSync(join(b.home, "killed", "finished"), String(Math.floor(now / 1000) - 8 * 86400));
   assert.ok(existsSync(machine("recent")));
   assert.equal(existsSync(history), false);
+});
+
+test("lifecycle reads keep the API shape while signed webhooks include the driver fields", async (t) => {
+  const b = box(t);
+  const s = await server(b);
+  let received;
+  const receiver = createServer((request, response) => {
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      received = { body, headers: request.headers };
+      response.writeHead(204).end();
+    });
+  });
+  await new Promise((done) => receiver.listen(0, "127.0.0.1", done));
+  t.after(() => receiver.close());
+  const url = `http://127.0.0.1:${receiver.address().port}/hook`;
+  b.ok("webhook", "add", url, "--secret", "fixture", "--event", "sandbox.lifecycle.updated");
+  const dir = join(b.home, "machines", "webhook");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "life.json"),
+    JSON.stringify({
+      started: Math.floor(Date.now() / 1000),
+      execution: "test-execution",
+      build: "test-build",
+      template: "test-template",
+      tags: ["private=hidden-tag"],
+    }),
+  );
+  b.ok("timeout", "webhook", "--minutes", "5");
+  const { body, headers } = await until(() => received);
+  const [event] = await s.want(200, "GET", "/events/sandboxes/webhook");
+  assert.equal(event.event_category, undefined);
+  assert.equal(event.events_ttl_days, undefined);
+  const payload = JSON.parse(body);
+  assert.deepEqual(payload, {
+    ...event,
+    event_category: event.eventCategory,
+    event_label: event.eventLabel,
+    event_data: { ...event.eventData, sandbox_metadata: {} },
+    sandbox_id: event.sandboxId,
+    sandbox_execution_id: event.sandboxExecutionId,
+    sandbox_template_id: event.sandboxTemplateId,
+    sandbox_build_id: event.sandboxBuildId,
+    sandbox_team_id: event.sandboxTeamId,
+    events_ttl_days: 30,
+  });
+  assert.doesNotMatch(body, /hidden-tag/);
+  const signed = createHash("sha256")
+    .update("fixture" + body)
+    .digest("base64")
+    .replace(/=+$/, "");
+  assert.equal(headers["e2b-signature"], signed);
 });
 
 test("lifecycle reads report the execution and page only recent local and shared events", async (t) => {

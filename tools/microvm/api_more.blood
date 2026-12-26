@@ -90,7 +90,7 @@ priv fn event_route(mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Ser
     }
     // Vibemon's journal covers 30 days. Keep the operator's local audit
     // history intact and apply the same window to local and shared records.
-    let cutoff = std.sys.Clock.wall().ns / 1_000_000i64 - 30i64 * 86_400_000i64
+    let cutoff = std.sys.Clock.wall().ns / 1_000_000i64 - EVENT_DAYS * 86_400_000i64
     let all = events_of(seg.get(2u64) ?? "")
     if !oldest { all.reverse() }
     let out: Vec<Event> = []

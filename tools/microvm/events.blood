@@ -2,6 +2,8 @@
 /// a log for each machine, and webhooks that are told of events.
 namespace microvm
 
+priv const EVENT_DAYS: i64 = 30i64
+
 @derive(std.Json)
 pub struct EventExecution {
     pub started_at: str

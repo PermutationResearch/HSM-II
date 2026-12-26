@@ -14,6 +14,40 @@ pub struct Hook {
     pub teamId: str = "local"
 }
 
+/// The public API and local journal use camelCase. Add the driver's E2B
+/// webhook fields only on delivery, retaining existing subscribers' keys.
+/// Tags are private. The metadata in a webhook is always an empty object.
+@derive(std.Json)
+priv struct WebhookData {
+    @std.Json(flatten: true) details: EventData
+    sandbox_metadata: std.Map<str, str> = std.Map.new()
+}
+
+@derive(std.Json)
+priv struct WebhookEvent {
+    @std.Json(flatten: true) event: Event
+    event_category: str
+    event_label: str
+    event_data: Option<WebhookData>
+    sandbox_id: str
+    sandbox_execution_id: str
+    sandbox_template_id: str
+    sandbox_build_id: str
+    sandbox_team_id: str
+    events_ttl_days: i64
+}
+
+priv fn webhook_body(e: Event) -> str {
+    let data: Option<WebhookData> = .None
+    if e.eventData is .Some(details) { data = .Some(WebhookData { details: details.clone() }) }
+    std.json.encode(WebhookEvent {
+        event: e.clone(), event_category: e.eventCategory.clone(), event_label: e.eventLabel.clone(),
+        event_data: data, sandbox_id: e.sandboxId.clone(), sandbox_execution_id: e.sandboxExecutionId.clone(),
+        sandbox_template_id: e.sandboxTemplateId.clone(), sandbox_build_id: e.sandboxBuildId.clone(),
+        sandbox_team_id: e.sandboxTeamId.clone(), events_ttl_days: EVENT_DAYS,
+    })
+}
+
 /// One try at sending an event, as E2B describes it.
 @derive(std.Json)
 pub struct Delivery {
@@ -159,7 +193,7 @@ pub fn deliver(event: str, hook: str) needs { Stay } fails { Refused, std.sys.Io
     let .Some(e) = found else { return }
     for h in hooks() {
         if h.id != hook { continue }
-        let body = std.json.encode(e)
+        let body = webhook_body(e)
         for n in 0..3u64 {
             if n > 0u64 { std.sys.Clock.sleep(std.time.millis(500i64 * n.to_i64())) }
             let d = send_once(h.clone(), e.clone(), body.clone())?
