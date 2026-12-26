@@ -1,0 +1,141 @@
+/// Follow the terminal colours selected by omp. Only the two theme keys of
+/// config.yml matter. A theme is data, never a command to run or a path to open.
+namespace bterm
+
+priv fn bt_follows_omp(name: str) -> bool {
+    name == "omp" || name == "omp-dark" || name == "omp-light"
+}
+
+/// Both nested YAML and the dotted keys used by omp's settings editor.
+priv fn bt_omp_look(source: str, side: str) -> str {
+    let in_theme = false
+    for raw in std.text.lines(source) {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let top = !raw.starts_with(" ") && !raw.starts_with("\t")
+        if top { in_theme = false }
+        let at = std.text.find(line, ":") ?? continue
+        let key = line[0u64..at].trim()
+        let tail = line[at + 1u64..line.len()].trim()
+        let text = tail[0u64..std.text.find_byte_in(tail, 0u64, tail.len(), '#')].trim()
+        if top && key == "theme" && text.is_empty() { in_theme = true; continue }
+        if !(top && key == "theme.$side" || !top && in_theme && key == side) { continue }
+        if text.len() >= 2u64 && (text.byte(0u64) == '"' || text.byte(0u64) == '\'') && text.byte(0u64) == text.byte(text.len() - 1u64) {
+            return text[1u64..text.len() - 1u64].clone()
+        }
+        return text.clone()
+    }
+    ""
+}
+
+/// Resolve a hex literal, xterm colour index, or a chain through vars and colors.
+priv fn bt_omp_rgb(theme: std.json.Value, value: std.json.Value, depth: u64) -> Option<str> {
+    if value.as_u64() is .Some(n) && n < 256u64 {
+        let c = vt.default_palette_rgb(vt.DEFAULT_ANSI_COLORS, n.to_u8())
+        return .Some("#${std.enc.hex_str([c.r, c.g, c.b])}")
+    }
+    let raw = value.as_str() ?? return .None
+    if raw.starts_with("#") {
+        let color = if raw.len() == 9u64 { raw[0u64..7u64].clone() } else { raw.clone() }
+        let .Some(c) = bt_css_color(color, [], 0u64) else { return .None }
+        return .Some("#${std.enc.hex_str([c.r, c.g, c.b])}")
+    }
+    if depth >= 8u64 || raw.is_empty() { return .None }
+    let name = if raw.starts_with("$$") { raw[1u64..raw.len()].clone() } else { raw.clone() }
+    for group in ["vars", "colors"] {
+        let map = theme.get(group) ?? continue
+        let next = map.get(name) ?? continue
+        return bt_omp_rgb(theme, next, depth + 1u64)
+    }
+    .None
+}
+
+priv fn bt_omp_token(theme: std.json.Value, group: str, name: str) -> Option<str> {
+    let map = theme.get(group) ?? return .None
+    bt_omp_rgb(theme, map.get(name) ?? return .None, 0u64)
+}
+
+/// Emit only resolved colours. The existing CSS path updates both the chrome
+/// and the terminal's palette, including responses to OSC colour queries.
+priv fn bt_omp_sheet(source: str, light: bool) -> Option<str> {
+    let theme = std.json.Value.parse(source) ?? return .None
+    if !(theme is .Object { .. }) { return .None }
+    for group in ["vars", "colors", "export", "terminal"] {
+        let map = theme.get(group) ?? continue
+        if !(map is .Object { .. }) { return .None }
+    }
+    let bg = bt_omp_token(theme, "terminal", "background") ?? bt_omp_token(theme, "export", "pageBg")
+        ?? bt_omp_token(theme, "colors", "statusLineBg") ?? if light { "#ffffff" } else { "#1e1e2e" }
+    let fg = bt_omp_token(theme, "terminal", "foreground") ?? bt_omp_token(theme, "colors", "text")
+        ?? if bt_srgb_is_dark(bt_parse_hex_color(bg) ?? bt_hex(0u32)) { "#cdd6f4" } else { "#1f2328" }
+    let accent = bt_omp_token(theme, "colors", "accent") ?? bt_omp_token(theme, "colors", "borderAccent") ?? fg
+    let cursor = bt_omp_token(theme, "terminal", "cursor") ?? accent
+    let text: str = "--tv-bg: $bg;\n--tv-fg: $fg;\n--tv-cur: $cursor;\n--tv-sel: $accent;\n--accent: $accent;\n"
+    for (token, role, index) in [("error", "--bad", 1u64), ("success", "--ok", 2u64), ("warning", "--warn", 3u64)] {
+        let c = bt_omp_token(theme, "colors", token) ?? continue
+        text.push("$role: $c;\n--ansi$index: $c;\n")
+    }
+    if (try theme.get("terminal")) is .Ok(term) && (try term.get("ansi")) is .Ok(table) {
+        let .List { items } = table else { return .None }
+        if items.len() != 16u64 { return .None }
+        let ansi: str = ""
+        for i in 0u64..16u64 {
+            let color = bt_omp_rgb(theme, items[i], 0u64) ?? return .Some(text)
+            ansi.push("--ansi$i: $color;\n")
+        }
+        text.push(ansi)
+    }
+    .Some(text)
+}
+
+priv fn bt_omp_theme(config_path: str, light: bool) -> str needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? return ""
+    let profile = std.sys.Env.var_non_empty("OMP_PROFILE") ?? ""
+    if !profile.is_empty() && !bt_theme_name_ok(profile) { return "" }
+    let dir = std.path.join(home, if profile.is_empty() { ".omp/agent" } else { ".omp/profiles/$profile/agent" })
+    let source = std.sys.Fs.read_text(std.path.join(dir, "config.yml")) ?? ""
+    let side: str = if light { "light" } else { "dark" }
+    let name = bt_omp_look(source, side)
+    let fallback: str = if light { "Blood Light" } else { "Blood Dark" }
+    let base = if name.starts_with("dark-") { name[5u64..name.len()].clone() }
+        else if name.starts_with("light-") { name[6u64..name.len()].clone() } else { name.clone() }
+    if bt_theme_name_ok(base) {
+        // A setting naming the other look selects this appearance's sibling.
+        for folder in [bt_themes_dir(config_path), std.path.join(dir, "themes")] {
+            for look in ["$side-$base", base.clone()] {
+                let file = std.sys.Fs.read_text(std.path.join(folder, "$look.json")) ?? continue
+                if bt_omp_sheet(file, light) is .Some(sheet) { return sheet }
+            }
+        }
+        let family = base.replace("-", " ")
+        let named: str = match family {
+            "tokyo night" if light => "Tokyo Night Day",
+            "catppuccin" => if light { "Catppuccin Latte" } else { "Catppuccin Mocha" },
+            "rose pine" if light => "Rose Pine Dawn",
+            _ => "$family $side",
+        }
+        for look in [named, family] {
+            if bt_theme_is_dark(look) == .Some(!light) { return "@import \"$look\";" }
+        }
+    }
+    "@import \"$fallback\";"
+}
+
+priv fn bt_follow_omp(mut app: BtApp, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.Log } {
+    let name = app.cfg.theme.trim()
+    if !bt_follows_omp(name) { return }
+    let sheet = bt_omp_theme(app.cfg_store.path, name == "omp-light")
+    if sheet == app.cfg.theme_colors { return }
+    app.cfg.theme_colors = sheet
+    bt_apply_config_all(mut app, mux, now_ns, false)
+}
+
+test "omp themes resolve profile settings, token chains and a full ANSI table" {
+    assert bt_omp_look("other:\n  dark: wrong\ntheme:\n  dark: 'night' # chosen\n  light: day", "dark") == "night"
+    assert bt_omp_look("theme.light: \"bright\"", "light") == "bright"
+    let sheet = bt_omp_sheet(r##"{"vars":{"blue":"#123","sea":"$blue"},"colors":{"accent":"sea","text":"#eeeeeeff"},"terminal":{"background":16,"ansi":[0,196,2,3,4,5,6,7,8,9,10,11,12,13,14,15]}}"##, false) ?? ""
+    assert sheet.contains("--tv-bg: #000000") && sheet.contains("--tv-fg: #eeeeee")
+    assert sheet.contains("--accent: #112233") && sheet.contains("--ansi1: #ff0000")
+    assert bt_omp_sheet(r##"{"terminal":{"ansi":[1,2]}}"##, false) is .None
+    assert bt_omp_sheet(r##"{"colors":[]}"##, false) is .None
+}

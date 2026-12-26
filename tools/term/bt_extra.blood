@@ -7,15 +7,71 @@ priv fn bt_hibernate(app: BtApp, win_id: u64, wake: bool) -> Result<str, str> ne
     let wi: u64 = bt_find_win_idx(app.wins.view_of(), win_id) ?? return .Err("there is no window")
     let pi: u64 = bt_active_index(app, wi) ?? return .Err("there is no pane")
     let kept: str = app.wins[wi].model.panes[pi].kept.clone()
+    bt_signal_kept(app, kept, wake)
+}
+
+priv fn bt_signal_kept(app: BtApp, kept: str, wake: bool) -> Result<str, str> needs { std.sys.Process } {
+    if kept.is_empty() { return .Err("the pane has no kept program") }
     let pid: u64 = 0u64
     for p in bt_programs(app) { if p.name == kept { pid = p.pid } }
     if pid == 0u64 { return .Err("its program cannot be found; hibernating needs keep") }
     let cmd: std.sys.Command = std.sys.command("/bin/sh")
-    cmd.args = ["-c", r##"walk() { for c in $(pgrep -P "$1"); do walk "$c"; done; kill -"$2" "$1" 2>/dev/null; }; walk "$0" "$1""##, "$pid", if wake { "CONT" } else { "STOP" }]
+    cmd.args = ["-c", r##"walk() {
+    for c in $(pgrep -P "$1"); do walk "$c" "$2"; done
+    kill -"$2" "$1" 2>/dev/null
+}
+walk "$0" "$1""##, "$pid", if wake { "CONT" } else { "STOP" }]
     cmd.timeout_ns = 5_000_000_000u64
     let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
     if ran is .None { return .Err("its processes could not be signalled") }
     .Ok(if wake { "awake\n" } else { "asleep\n" })
+}
+
+/// Only an explicit idle report from an unfocused agent starts the clock.
+/// Silence from an ordinary program does not mean it is safe to suspend.
+priv struct BtIdlePane { name: str, since: u64, asleep: bool = false }
+
+priv fn bt_toggle_awake(mut app: BtApp, win_id: u64) -> Result<str, str> {
+    let wi = bt_find_win_idx(app.wins.view_of(), win_id) ?? return .Err("there is no window")
+    let pi = bt_active_index(app, wi) ?? return .Err("there is no pane")
+    let name = app.wins[wi].model.panes[pi].kept.clone()
+    if name.is_empty() { return .Err("the pane has no kept program") }
+    let old = std.mem.replace(mut app.extra.awake, Vec.new<str>())
+    for k in old { if k != name { app.extra.awake.push(k.clone()) } }
+    if old.len() != app.extra.awake.len() { return .Ok("automatic\n") }
+    app.extra.awake.push(name)
+    .Ok("keep awake\n")
+}
+
+priv fn bt_idle_tick(mut app: BtApp, now: u64) needs { std.sys.Process } {
+    let delay = app.extra.hibernate_ns
+    if delay == 0u64 && app.extra.idle_panes.is_empty() { return }
+    let next: Vec<BtIdlePane> = []
+    if delay > 0u64 && !app.quitting {
+        for w in app.wins {
+            let focused = ly_active_pane(w.model.ws)
+            for p in w.model.panes {
+                if p.kept.is_empty() || focused == .Some(p.id) || bt_has_name(app.extra.awake.view_of(), p.kept) { continue }
+                let .Some(r) = keep.most_urgent(p.reports) else { continue }
+                if r.mood != .Idle { continue }
+                let idle = BtIdlePane { name: p.kept.clone(), since: now }
+                for old in app.extra.idle_panes { if old.name == p.kept { idle = old.clone(); break } }
+                if !idle.asleep && now >= idle.since.saturating_add(delay) {
+                    idle.asleep = bt_signal_kept(app, idle.name, false) is .Ok(_)
+                    idle.since = now
+                }
+                next.push(idle)
+            }
+        }
+    }
+    // Resume on focus, exemption, parking, disabling the option or closing the app.
+    for old in app.extra.idle_panes {
+        if !old.asleep { continue }
+        let remains = false
+        for idle in next { if idle.name == old.name { remains = true; break } }
+        if !remains { let _ = bt_signal_kept(app, old.name, true) }
+    }
+    app.extra.idle_panes = next
 }
 
 /// Runs `script` by itself, so that the app does not wait for it.

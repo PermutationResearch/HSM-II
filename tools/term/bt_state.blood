@@ -15,6 +15,9 @@ priv struct BtExtra {
     /// When the remote is next asked for something newer, and what was last told of.
     update_ns: u64 = 0u64,
     omp_check_ns: u64 = 0u64,
+    hibernate_ns: u64 = 0u64,
+    idle_panes: Vec<BtIdlePane> = [],
+    awake: Vec<str> = [],
     update_told: str = "",
     /// Run with `--headless`: the windows have no surface.
     hostless: bool = false,

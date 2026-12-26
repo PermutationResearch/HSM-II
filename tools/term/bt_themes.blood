@@ -315,6 +315,7 @@ priv fn bt_load_theme(mut cfg: BtConfig, config_path: str) needs { std.sys.Env, 
     cfg.theme_colors = ""
     let named: str = cfg.theme.trim().clone()
     if named == "agent" { cfg.theme_colors = bt_agent_theme(); return }
+    if bt_follows_omp(named) { cfg.theme_colors = bt_omp_theme(config_path, named == "omp-light"); return }
     if named.starts_with("plugin.") {
         for (name, dir, p) in bt_plugins() {
             if "plugin.$name" == named && !p.theme.is_empty() { cfg.theme_colors = std.sys.Fs.read_text(std.path.join(dir, p.theme)) ?? "" }
@@ -326,7 +327,7 @@ priv fn bt_load_theme(mut cfg: BtConfig, config_path: str) needs { std.sys.Env, 
 }
 
 priv fn bt_custom_themes(config_path: str) -> Vec<str> needs { std.sys.Fs } {
-    let out: Vec<str> = Vec.new<str>()
+    let out: Vec<str> = ["agent", "omp", "omp-dark", "omp-light"]
     if config_path.is_empty() { return out }
     for e in std.sys.Fs.list(bt_themes_dir(config_path)) ?? [] { if !e.name.starts_with(".") { out.push(e.name.clone()) } }
     out.sort_by { a, b => std.Ord.cmp(a, b) }

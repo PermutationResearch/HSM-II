@@ -1790,6 +1790,43 @@ test("a pane is hibernated and woken", { skip }, async (t) => {
   await until(() => statSync(file).size > still, "ticks again");
 });
 
+test(
+  "only idle background agents hibernate and a kept-awake pane stays running",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    await shows(m, "1.1", "$");
+    const file = path.join(m.root, "child.pid");
+    m.ok(
+      "type",
+      "1.1",
+      `${report("idle", "waiting")}; sh -c 'echo $$ > "${file}"; sleep 120; echo finished'`,
+      "--enter",
+    );
+    await until(() => existsSync(file) && readFileSync(file, "utf8").trim(), "child PID");
+    const pid = readFileSync(file, "utf8").trim();
+    const stopped = () =>
+      execFileSync("ps", ["-p", pid, "-o", "stat="], { encoding: "utf8" }).includes("T");
+    assert.equal(m.ctl("idle-hibernate", "-1").status, 1);
+    m.ok("idle-hibernate", "1");
+    assert.equal(m.ok("keep-awake"), "keep awake");
+    const other = m.ok("new-tab");
+    await shows(m, other, "$");
+    await sleep(2100);
+    assert.ok(!stopped());
+    assert.equal(m.ok("keep-awake", "1.1"), "automatic");
+    m.ok("focus", other);
+    await until(stopped, "the agent's child to stop");
+    m.ok("focus", "1.1");
+    await until(() => !stopped(), "the agent's child to wake on focus");
+    m.ok("focus", other);
+    await until(stopped, "the agent's child to stop again");
+    m.ok("idle-hibernate", "off");
+    await until(() => !stopped(), "turning off hibernation to resume the process tree");
+  },
+);
+
 test("the cursor is a bar at a prompt and not while a command runs", { skip }, async (t) => {
   const m = machine(t);
   await m.start();
@@ -3393,6 +3430,81 @@ test("a CSS theme's variables colour the terminal and the interface", { skip }, 
     ].join("\n"),
   );
 });
+
+test("follows omp theme edits, named profiles and local overrides", { skip }, async (t) => {
+  const m = machine(t);
+  m.env.OMP_PROFILE = "work";
+  const profile = path.join(m.root, ".omp/profiles/work/agent");
+  const local = path.join(m.root, "config/bterm/themes");
+  mkdirSync(path.join(profile, "themes"), { recursive: true });
+  mkdirSync(local, { recursive: true });
+  const settings = path.join(profile, "config.yml");
+  writeFileSync(
+    settings,
+    "theme:\n  dark: 'light-mine' # matched by family\n  light: light-mine\n",
+  );
+  const dark = path.join(profile, "themes/dark-mine.json");
+  writeFileSync(
+    dark,
+    JSON.stringify({
+      vars: { sea: "#123" },
+      colors: { accent: "sea" },
+      terminal: {
+        background: "$sea",
+        foreground: "#eeeeeeff",
+        cursor: 196,
+        ansi: Array.from({ length: 16 }, (_, i) => i),
+      },
+    }),
+  );
+  writeFileSync(
+    path.join(profile, "themes/light-mine.json"),
+    JSON.stringify({ export: { pageBg: "#fefefe" }, colors: { text: "#333" } }),
+  );
+  await m.start();
+  const colors = () => m.ok("theme", "colors");
+  m.ok("theme", "set", "omp");
+  assert.match(m.ok("theme", "list"), /^omp \*$/m);
+  assert.match(colors(), /^background 17 34 51\nforeground 238 238 238\ncursor 255 0 0/);
+  assert.match(colors(), /red 205 0 0\naccent 17 34 51$/);
+  writeFileSync(dark, JSON.stringify({ terminal: { background: "#224466" } }));
+  await until(() => colors().startsWith("background 34 68 102\n"), "the changed omp palette");
+  const mine = path.join(local, "dark-mine.json");
+  writeFileSync(mine, JSON.stringify({ terminal: { background: "#335577" } }));
+  await until(() => colors().startsWith("background 51 85 119\n"), "the terminal's own theme");
+  writeFileSync(mine, JSON.stringify({ terminal: { ansi: [1, 2] } }));
+  await until(
+    () => colors().startsWith("background 34 68 102\n"),
+    "the valid theme after a bad edit",
+  );
+  m.ok("theme", "set", "omp-light");
+  assert.match(colors(), /^background 254 254 254\nforeground 51 51 51/);
+  writeFileSync(settings, 'theme.light: "dark-github"\n');
+  await until(
+    () => colors().startsWith("background 255 255 255\nforeground 31 35 40"),
+    "GitHub Light",
+  );
+});
+
+test(
+  "omp reads the default profile and stops following when another theme is picked",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    const dir = path.join(m.root, ".omp/agent");
+    mkdirSync(dir, { recursive: true });
+    const settings = path.join(dir, "config.yml");
+    writeFileSync(settings, "theme.dark: dark-github\n");
+    await m.start();
+    m.ok("theme", "set", "omp-dark");
+    assert.match(m.ok("theme", "colors"), /^background 13 17 23\nforeground 230 237 243/);
+    m.ok("theme", "set", "Blood Light");
+    const fixed = m.ok("theme", "colors");
+    writeFileSync(settings, "theme.dark: dark-nord\n");
+    await sleep(1100);
+    assert.equal(m.ok("theme", "colors"), fixed);
+  },
+);
 
 test("follows the agent's theme, and keeps a log", { skip }, async (t) => {
   const m = machine(t);

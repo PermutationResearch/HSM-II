@@ -26,6 +26,8 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl command [PANE] | output [PANE]       a marked shell's command and its output
   bterm ctl whoami                               the pane this shell is in
   bterm ctl completions                          the current shell completion menu
+  bterm ctl idle-hibernate SECONDS|off           pause unfocused agents reporting idle
+  bterm ctl keep-awake [PANE]                    toggle exemption from idle hibernation
   bterm ctl new-tab [--dir FOLDER] [-- PROGRAM ARGS]
   bterm ctl split right|down [PANE] [-- PROGRAM ARGS]
   bterm ctl focus PANE
@@ -759,12 +761,22 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
             if verb == "pip" { bt_pip(mut app, here, mux, now_ns)? } else { bt_dock(mut app, mux, now_ns)? }
             bt_done("")
         },
-        "hibernate" | "wake" => {
+        "idle-hibernate" => {
+            if words.len() != 1u64 { return bt_refuse("idle-hibernate SECONDS|off") }
+            let seconds = if first == "off" { 0u64 } else { std.num.parse_u64(first) ?? return bt_refuse("idle-hibernate SECONDS|off") }
+            if seconds > 86_400u64 { return bt_refuse("expected at most 86400 seconds") }
+            app.extra.hibernate_ns = seconds * 1_000_000_000u64
+            bt_idle_tick(mut app, now_ns)
+            bt_done("")
+        },
+        "hibernate" | "wake" | "keep-awake" => {
             if !first.is_empty() {
                 let (at, pane) = bt_pane_numbered(app.wins.view_of(), first) ?? return bt_refuse("there is no pane $first")
                 bt_go_to(mut app, at, pane, mux, now_ns)
             }
-            bt_hibernate(app, bt_ctl_window(app) ?? win_id, verb == "wake")
+            let here = bt_ctl_window(app) ?? win_id
+            if verb == "keep-awake" { return bt_toggle_awake(mut app, here) }
+            bt_hibernate(app, here, verb == "wake")
         },
         "login-item" => bt_login_item(app, if first.is_empty() { "status" } else { first }),
         "pip-corner" | "pip-hide" => bt_pip_turn(mut app, verb == "pip-hide"),
@@ -1137,6 +1149,8 @@ priv fn bt_ctl_listen(mut app: BtApp) needs { ui.WindowHost, std.sys.Fs, std.sys
 
 /// Answers whoever waits at the door.
 priv fn bt_ctl_serve(mut app: BtApp, mux: view BtMux, now_ns: u64) needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    if now_ns >= app.extra.next_ns { bt_follow_omp(mut app, mux, now_ns) }
+    if now_ns >= app.extra.next_ns { bt_idle_tick(mut app, now_ns) }
     if app.extra.door < 0i32 { return }
     while keep.visitor(app.extra.door) is .Some(who) {
         let read = try std.json.decode<BtAsk>(std.text.from_utf8_lossy(who.body.view_of()))
@@ -1148,6 +1162,7 @@ priv fn bt_ctl_serve(mut app: BtApp, mux: view BtMux, now_ns: u64) needs { web.W
         match came { .Ok(text) => keep.reply(who, true, text), .Err(why) => keep.reply(who, false, why) }
         if app.wins.is_empty() { break }
     }
+    if app.quitting || app.wins.is_empty() { bt_idle_tick(mut app, now_ns) }
     for w in app.extra.wake { let _ = w.rearm() }
 }
 

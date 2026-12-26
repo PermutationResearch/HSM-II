@@ -97,6 +97,18 @@ The build uses Blood 0.0.23. It takes `bterm` from a clone of github.com/anomaly
   folder beside the settings. `bterm ctl theme import SOURCE` takes a file, a
   web address, a GitHub file page or a terminalcolors.com theme page.
   `theme list` and `theme set NAME` choose.
+- `bterm ctl theme set omp` or `theme = "omp"` follows `theme.dark` in
+  `~/.omp/agent/config.yml`. `omp-dark` is equivalent. Choose `omp-light`
+  for `theme.light`. Set `OMP_PROFILE` before launching the terminal to use
+  `~/.omp/profiles/NAME/agent/` instead. Both nested and dotted keys work.
+  The terminal checks for changes twice a second. To stop following, choose
+  another theme. `theme = "agent"` still reads Blood Agent’s `config.json`.
+  For a theme called `mine`, the dark appearance checks `dark-mine.json`
+  then `mine.json` in the terminal’s `themes` folder, then in the profile’s
+  `themes` folder. These files can supply terminal colours and a 16-entry
+  ANSI palette, token references, hex colours and xterm indexes. Matching
+  built-in names use Blood’s palette. Other names fall back to Blood Dark
+  or Blood Light.
 - `bterm ctl set KEY VALUE` changes a setting and it applies at once.
 - `bterm ctl send-pane PANE session NAME` or `window N` takes a pane to another
   session or window while its program runs on; `bterm ctl inspect` lists every
@@ -290,10 +302,20 @@ them for that commit.
 - `bterm ask TEXT` prints the answer in the current shell, even with no window open.
   `bterm ctl ask TEXT` opens the answer in a separate pane.
 - The commands `quick`, `reopen N` and `whoami` can omit `ctl`.
+  `bterm ctl idle-hibernate SECONDS` opts the running app into pausing
+  unfocused agents that have continuously reported idle for that long.
+  Quiet programs without an idle report keep running. Use **Keep Pane Awake**
+  or `bterm ctl keep-awake [PANE]` to toggle an exemption. Focusing a pane
+  resumes its automatically suspended process tree. Turning the feature
+  off with `bterm ctl idle-hibernate off` resumes all such panes. Manual
+  `hibernate` and `wake` remain available without this option. These actions
+  pause execution and preserve scrollback, without paging memory to disk.
+
   Use `bterm restart` to relaunch with programs kept or `bterm restart --headless`
   for a windowless relaunch. **`bterm daemon stop` ends all kept programs**
   and exits the running terminal. To open a folder with a command name, give
   its path with `./` or `--dir`.
+
 - `new session NAME`, `new tab [SESSION]` and `split PANE right|down` take
   `--cwd DIR`, `--keep-open`, `--end-on-success` and `-- PROGRAM`. Their pane
   closes when the program succeeds, unless kept open; `new-tab -- PROGRAM` and
