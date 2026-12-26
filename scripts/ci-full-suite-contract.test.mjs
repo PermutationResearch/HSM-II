@@ -1048,6 +1048,10 @@ test("focused setup checkouts retain inventory, runtime dependencies and cross-p
   const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
   for (const [id, files] of [
     [
+      "rust:workspace",
+      "Cargo.toml Cargo.lock .cargo/config.toml src/lib.rs crates/a/src/lib.rs tests/workspace.rs claudedocs/runtime-baseline.json",
+    ],
+    [
       "node:skills/anatomy/scripts",
       "skills/anatomy/scripts/drive.mjs web/company-console/bun.lock",
     ],

@@ -219,6 +219,28 @@ test(
             },
           ],
         });
+      // Refresh invalidates the inbox too. Its decoder rejects a generic
+      // list response, triggering three retries for every readiness scenario.
+      if (path === `/api/company/companies/${companyId}/operator-inbox`)
+        return json(route, {
+          company_id: companyId,
+          profile: {
+            company_id: companyId,
+            industry: "software",
+            business_model: "services",
+            channel_mix: [],
+            compliance_level: "standard",
+            size_tier: "team",
+            inferred: false,
+            profile_source: "fixture",
+            metadata: {},
+            created_at: checkedAt,
+            updated_at: checkedAt,
+          },
+          lanes: [],
+          counts: { tasks: 0, emails: 0, failures: 0, total: 0 },
+          items: [],
+        });
       if (path.endsWith("/health"))
         return json(route, { postgres_configured: true, postgres_ok: true });
       return json(route, {
