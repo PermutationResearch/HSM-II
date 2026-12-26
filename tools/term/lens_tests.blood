@@ -1,0 +1,17 @@
+namespace bterm
+
+test "extra command lenses claim cargo, npm, pytest, kubectl and ps" {
+    assert bt_table_for("cargo test") == "cargo"
+    assert bt_table_for("npm ls") == "npm.ls"
+    assert bt_table_for("pytest -q") == "pytest"
+    assert bt_table_for("kubectl get pods") == "kubectl"
+    assert bt_table_for("ps aux") == "ps"
+    assert bt_table_for("cargo test | cat") == ""
+}
+
+test "pytest and kubectl output become tables" {
+    let py = bt_pytest(["tests/test_a.py::test_ok PASSED", "tests/test_a.py::test_bad FAILED"])
+    assert py.len() >= 2u64
+    let kube = bt_kubectl(["NAME READY STATUS", "web 1/1 Running", "db 0/1 CrashLoopBackOff"])
+    assert kube.len() >= 2u64
+}

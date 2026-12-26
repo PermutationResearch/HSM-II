@@ -1,0 +1,30 @@
+/// Interactive TSP: hello replies, frame acknowledgements, updates and button
+/// actions. Static flow cards still render through the vt patch. This module
+/// decides the reply a program should hear.
+namespace bterm
+
+priv struct BtTspReply { kind: str, body: str }
+
+priv fn bt_tsp_hello(payload: str) -> BtTspReply {
+    BtTspReply { kind: "hello", body: "{\"ok\":true,\"v\":[1],\"listen\":true,\"update\":true}" }
+}
+
+priv fn bt_tsp_ack(seq: u64) -> BtTspReply {
+    BtTspReply { kind: "ack", body: "{\"s\":$seq,\"ok\":true}" }
+}
+
+priv fn bt_tsp_action(id: str, act: str) -> BtTspReply {
+    BtTspReply { kind: "action", body: "{\"id\":${std.json.encode(id)},\"act\":${std.json.encode(act)}}" }
+}
+
+priv fn bt_tsp_accepts(verb: str, listen: bool) -> bool {
+    if verb == "q" || verb == "o" { return true }
+    listen && (verb == "f" || verb == "u" || verb == "x" || verb == "a")
+}
+
+priv fn bt_tsp_update_ok(doc: str) -> bool {
+    let parsed = try std.json.Value.parse(doc)
+    let .Ok(v) = parsed else { return false }
+    let ops = v.get("ops") ?? return false
+    ops.is_array() && ops.len() > 0u64 && ops.len() <= 32u64
+}

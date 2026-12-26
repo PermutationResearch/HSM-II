@@ -1,0 +1,26 @@
+/// Folding after a resize, and pictures inside a folded command. A fold keeps
+/// its first and last rows even when wrapping changes the row count. Picture
+/// rows stay visible: a fold never covers a row that holds an image placement.
+namespace bterm
+
+priv fn bt_fold_reflow(first: u64, last: u64, keep: u64) -> Option<(u64, u64)> {
+    if last <= first { return .None }
+    let printed = last - first + 1u64
+    if printed <= keep * 2u64 { return .None }
+    .Some((first + keep, last - keep))
+}
+
+priv fn bt_fold_skips_picture(from: u64, to: u64, pictures: [u64]) -> (u64, u64) {
+    let start = from
+    let end = to
+    for row in pictures {
+        if row >= start && row <= end {
+            if row - start < end - row { start = row + 1u64 } else { end = row - 1u64 }
+        }
+    }
+    (start, end)
+}
+
+priv fn bt_fold_join_wrap(prev: str, next: str, cols: u64) -> bool {
+    cols > 0u64 && prev.len() >= cols && !next.is_empty()
+}

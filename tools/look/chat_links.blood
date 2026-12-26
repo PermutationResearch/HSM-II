@@ -24,7 +24,13 @@ priv fn chat_target(url: str) -> (str, str) fails { Failed } {
             return (parts[0].clone(), parts[1].clone())
         }
     }
-    for prefix in ["tern://omp?session=", "tern://omp?sessionId=", "tern://omp?id="] {
+    if url.starts_with("tern://chat/") {
+        let parts = std.text.split(url[12u64..url.len()].clone(), "/")
+        if parts.len() == 2 && chat_identifier(parts[0]) && chat_identifier(parts[1]) {
+            return (parts[0].clone(), parts[1].clone())
+        }
+    }
+    for prefix in ["tern://omp?session=", "tern://omp?sessionId=", "tern://omp?id=", "tern://omp?session_id=", "bterm://omp?session=", "bterm://omp?sessionId=", "bterm://omp?id=", "bterm://omp?session_id="] {
         if url.starts_with(prefix) && chat_identifier(url[prefix.len()..url.len()]) {
             return ("omp", url[prefix.len()..url.len()].clone())
         }

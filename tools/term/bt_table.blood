@@ -64,6 +64,11 @@ priv fn bt_table_for(line: str) -> str {
         return ""
     }
     if program == "docker" && (first == "ps" || (first == "container" && rest.len() > 1u64 && rest[1u64] == "ls")) { return "docker.ps" }
+    if program == "cargo" && (first == "test" || first == "build" || first == "check") { return "cargo" }
+    if (program == "npm" || program == "pnpm" || program == "yarn") && (first == "ls" || first == "list" || first.is_empty()) { return "npm.ls" }
+    if program == "pytest" || (program == "python" && first == "-m" && rest.len() > 1u64 && rest[1u64] == "pytest") { return "pytest" }
+    if program == "kubectl" && (first == "get" || first == "pods") { return "kubectl" }
+    if program == "ps" { return "ps" }
     ""
 }
 
@@ -263,8 +268,94 @@ priv fn bt_table_rows(lens: str, lines: [str]) -> Vec<vt.TableRow> {
         "git.status" => bt_git_status(lines),
         "git.log" => bt_git_log(lines),
         "docker.ps" => bt_docker_ps(lines),
+        "cargo" => bt_cargo(lines),
+        "npm.ls" => bt_npm_ls(lines),
+        "pytest" => bt_pytest(lines),
+        "kubectl" => bt_kubectl(lines),
+        "ps" => bt_ps(lines),
         _ => [],
     }
+}
+
+/// Cargo test and build lines as a status table.
+priv fn bt_cargo(lines: [str]) -> Vec<vt.TableRow> {
+    let table: Vec<Vec<(str, u32)>> = []
+    table.push([("status", BT_MUTED), ("what", BT_MUTED)])
+    for line in lines {
+        let text = line.trim()
+        if text.is_empty() { continue }
+        let ink: u32 = if text.contains("FAILED") || text.starts_with("error") { BT_RED } else if text.contains("ok") || text.starts_with("Finished") || text.contains("passed") { BT_GREEN } else { BT_PLAIN }
+        let kind = if text.starts_with("test ") { "test" } else if text.starts_with("error") { "error" } else { "log" }
+        table.push([(kind, ink), (text.clone(), ink)])
+    }
+    if table.len() < 2u64 { return [] }
+    vt.table_columns(table.view_of(), 2u64)
+}
+
+priv fn bt_npm_ls(lines: [str]) -> Vec<vt.TableRow> {
+    let table: Vec<Vec<(str, u32)>> = []
+    table.push([("package", BT_MUTED)])
+    for line in lines {
+        let text = line.trim()
+        if text.is_empty() { continue }
+        table.push([(text.clone(), if text.contains("UNMET") || text.contains("invalid") { BT_RED } else { BT_PLAIN })])
+    }
+    if table.len() < 2u64 { return [] }
+    vt.table_columns(table.view_of(), 1u64)
+}
+
+priv fn bt_pytest(lines: [str]) -> Vec<vt.TableRow> {
+    let table: Vec<Vec<(str, u32)>> = []
+    table.push([("result", BT_MUTED), ("case", BT_MUTED)])
+    for line in lines {
+        let text = line.trim()
+        if !(text.contains("PASSED") || text.contains("FAILED") || text.contains("ERROR") || text.contains("SKIPPED")) { continue }
+        let ink: u32 = if text.contains("FAILED") || text.contains("ERROR") { BT_RED } else if text.contains("SKIPPED") { BT_YELLOW } else { BT_GREEN }
+        let mark = if text.contains("FAILED") { "FAILED" } else if text.contains("ERROR") { "ERROR" } else if text.contains("SKIPPED") { "SKIPPED" } else { "PASSED" }
+        table.push([(mark, ink), (text.clone(), BT_PLAIN)])
+    }
+    if table.len() < 2u64 { return [] }
+    vt.table_columns(table.view_of(), 2u64)
+}
+
+priv fn bt_kubectl(lines: [str]) -> Vec<vt.TableRow> {
+    if lines.is_empty() { return [] }
+    let heads = std.text.split_whitespace(lines[0u64])
+    if heads.len() < 2u64 { return [] }
+    let table: Vec<Vec<(str, u32)>> = []
+    let header: Vec<(str, u32)> = []
+    for h in heads { header.push((h.clone(), BT_MUTED)) }
+    table.push(header)
+    for n in 1u64..lines.len() {
+        let cols = std.text.split_whitespace(lines[n])
+        if cols.is_empty() { continue }
+        let row: Vec<(str, u32)> = []
+        for i in 0u64..heads.len() {
+            let cell = if i < cols.len() { cols[i].clone() } else { "" }
+            let ink: u32 = if cell == "Running" || cell == "Ready" { BT_GREEN } else if cell == "Error" || cell == "CrashLoopBackOff" { BT_RED } else { BT_PLAIN }
+            row.push((cell, ink))
+        }
+        table.push(row)
+    }
+    if table.len() < 2u64 { return [] }
+    vt.table_columns(table.view_of(), heads.len())
+}
+
+priv fn bt_ps(lines: [str]) -> Vec<vt.TableRow> {
+    if lines.len() < 2u64 { return [] }
+    let table: Vec<Vec<(str, u32)>> = []
+    for n in 0u64..lines.len() {
+        let cols = std.text.split_whitespace(lines[n])
+        if cols.len() < 2u64 { continue }
+        let ink: u32 = if n == 0u64 { BT_MUTED } else { BT_PLAIN }
+        let row: Vec<(str, u32)> = []
+        let take = std.num.min(cols.len(), 4u64)
+        for i in 0u64..take { row.push((cols[i].clone(), ink)) }
+        while row.len() < 4u64 { row.push(("", ink)) }
+        table.push(row)
+    }
+    if table.len() < 2u64 { return [] }
+    vt.table_columns(table.view_of(), 4u64)
 }
 
 /// Reads what the commands that have just ended printed. `off` lists the lenses

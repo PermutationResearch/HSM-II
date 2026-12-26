@@ -359,7 +359,7 @@ priv const BT_CHAT_LINK: str = "bterm://chat/"
 priv const BT_OMP_LINK: str = "tern://omp?"
 
 priv fn bt_is_chat_link(url: str) -> bool {
-    url.starts_with(BT_CHAT_LINK) || url.starts_with(BT_OMP_LINK)
+    url.starts_with(BT_CHAT_LINK) || url.starts_with(BT_OMP_LINK) || url.starts_with("tern://chat/") || url.starts_with("bterm://omp?")
 }
 
 priv fn bt_chat_name(name: str) -> bool {
@@ -378,9 +378,17 @@ priv fn bt_valid_chat_link(url: str) -> bool {
         let parts = std.text.split(url[BT_CHAT_LINK.len()..url.len()].clone(), "/")
         return parts.len() == 2 && bt_chat_name(parts[0]) && bt_chat_name(parts[1])
     }
-    if !url.starts_with(BT_OMP_LINK) { return false }
-    let parts = std.text.split(url[BT_OMP_LINK.len()..url.len()].clone(), "=")
-    parts.len() == 2 && (parts[0] == "session" || parts[0] == "sessionId" || parts[0] == "id") && bt_chat_name(parts[1])
+    if url.starts_with("tern://chat/") {
+        let parts = std.text.split(url[12u64..url.len()].clone(), "/")
+        return parts.len() == 2 && bt_chat_name(parts[0]) && bt_chat_name(parts[1])
+    }
+    if url.starts_with("bterm://omp?") || url.starts_with(BT_OMP_LINK) {
+        let cut = std.text.find(url, "?") ?? return false
+        let query = url[cut + 1u64..url.len()].clone()
+        let parts = std.text.split(query, "=")
+        return parts.len() == 2 && (parts[0] == "session" || parts[0] == "sessionId" || parts[0] == "id" || parts[0] == "session_id") && bt_chat_name(parts[1])
+    }
+    false
 }
 
 priv fn bt_chat_link(mut app: BtApp, win_id: u64, url: str, mux: view BtMux, now_ns: u64) -> Result<(), str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
