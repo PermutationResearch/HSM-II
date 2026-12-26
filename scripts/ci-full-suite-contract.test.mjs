@@ -1152,6 +1152,24 @@ test("scripts setup requires local PostgreSQL tools before publishing their path
   assert.equal(readFileSync(output, "utf8").trim(), "HSM_TEST_PG_BIN=" + root);
 });
 
+test("script jobs initialize the tracked Beads snapshot before the parallel report readers", () => {
+  const step = suiteSteps.find((candidate) => candidate.id === "scripts_beads_snapshot");
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:scripts" } } }), true);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:console-orphans" } } }), false);
+  assert.ok(
+    suiteSteps.findIndex((candidate) => candidate.id === "scripts_br") < suiteSteps.indexOf(step),
+  );
+  assert.ok(
+    suiteSteps.indexOf(step) <
+      suiteSteps.findIndex((candidate) => candidate.run?.includes("ci-suite-inventory.mjs run")),
+  );
+  assert.match(
+    step.run,
+    /node scripts\/br-governed\.mjs list --all --json[^\n]*\n\s*br --no-auto-flush --no-auto-import list --all --json/,
+  );
+  assert.match(step.run, /git diff --exit-code --quiet -- \.beads\/issues\.jsonl/);
+});
+
 test("script runners verify Beads before executing or publishing it", (t) => {
   const step = suiteSteps.find((candidate) => candidate.id === "scripts_br");
   assert.ok(step && suiteSteps.indexOf(step) < prepareIndex);

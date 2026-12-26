@@ -350,6 +350,16 @@ jobs:
           tar -xzf "$bin/bv.tar.gz" -C "$bin" bv
           test "$("$bin/bv" --version)" = "bv v0.26.0"
           echo "$bin" >> "$GITHUB_PATH"
+      - name: Initialize Beads from the checkout before parallel read-only reports
+        id: scripts_beads_snapshot
+        if: matrix.suite.id == 'node:scripts'
+        run: |
+          set -euo pipefail
+          export BEADS_DIR="$GITHUB_WORKSPACE/.beads"
+          test -s "$BEADS_DIR/issues.jsonl"
+          node scripts/br-governed.mjs list --all --json > /dev/null
+          br --no-auto-flush --no-auto-import list --all --json > /dev/null
+          git diff --exit-code --quiet -- .beads/issues.jsonl
       - name: Install verified CASS Memory CLI for console evidence
         id: console_cm
         if: matrix.suite.id == 'node:console-evidence'
