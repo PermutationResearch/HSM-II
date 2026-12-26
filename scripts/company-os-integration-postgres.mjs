@@ -4,6 +4,41 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 
+// Read the pinned tree independently of the candidate checkout. Git frames each
+// blob with a byte count and a trailing LF, even for empty or non-UTF-8 content.
+export function readBaselineMigrations(checkout, base, rows) {
+  if (!rows.length) return [];
+  const refs = rows.map(({ name }) => `${base}:migrations/${name}`);
+  const options = { cwd: checkout, maxBuffer: 32 * 1024 * 1024 };
+  const { stdout, status, error } = spawnSync(
+    "git",
+    ["cat-file", "--batch=%(objecttype) %(objectsize)"],
+    {
+      ...options,
+      input: refs.join("\n") + "\n",
+    },
+  );
+  // Keep the old per-file limit if the combined response exceeds it.
+  if (error?.code === "ENOBUFS") {
+    return refs.map((ref, i) => {
+      const result = spawnSync("git", ["show", ref], options);
+      if (result.error || result.status !== 0)
+        throw new Error(`cannot read baseline migration ${rows[i].name}`);
+      return result.stdout;
+    });
+  }
+  if (error || status !== 0) throw new Error(`cannot read baseline migrations from ${base}`);
+  let offset = 0;
+  return rows.map(({ name }) => {
+    const lf = stdout.indexOf(10, offset);
+    const header = lf < 0 ? null : /^blob (\d+)$/.exec(stdout.toString("utf8", offset, lf));
+    const end = lf + 1 + Number(header?.[1]);
+    if (!header || stdout[end] !== 10) throw new Error(`cannot read baseline migration ${name}`);
+    offset = end + 1;
+    return stdout.subarray(lf + 1, end);
+  });
+}
+
 function postgresBin() {
   const candidates = [
     process.env.HSM_TEST_PG_BIN,
@@ -176,16 +211,11 @@ export async function verifyPostgres({ checkout, out, manifest, checks, gate, as
     }
     function apply(name, database, rows, baseline = false) {
       let sql = "SET ROLE hsm_company_migration_owner;\n";
-      for (const row of rows) {
-        const bytes = baseline
-          ? spawnSync("git", ["show", `${manifest.base}:migrations/${row.name}`], {
-              cwd: checkout,
-              maxBuffer: 32 * 1024 * 1024,
-            })
-          : { status: 0, stdout: readFileSync(join(checkout, "migrations", row.name)) };
-        if (bytes.status !== 0) throw new Error(`cannot read baseline migration ${row.name}`);
-        const text = bytes.stdout.toString("utf8");
-        if (createHash("sha384").update(bytes.stdout).digest("hex") !== row.checksum)
+      const blobs = baseline ? readBaselineMigrations(checkout, manifest.base, rows) : null;
+      for (const [i, row] of rows.entries()) {
+        const bytes = blobs ? blobs[i] : readFileSync(join(checkout, "migrations", row.name));
+        const text = bytes.toString("utf8");
+        if (createHash("sha384").update(bytes).digest("hex") !== row.checksum)
           throw new Error(`migration checksum changed: ${row.name}`);
         if (/^\s*\\/m.test(text))
           throw new Error(`psql meta commands are not allowed in migration ${row.name}`);

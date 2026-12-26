@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { acceptanceChecks } from "./company-os-integrate.mjs";
+import { readBaselineMigrations } from "./company-os-integration-postgres.mjs";
 
 const cli = resolve(import.meta.dirname, "company-os-integrate.mjs");
 function git(root, ...args) {
@@ -163,6 +164,29 @@ test("prepare refuses to overwrite an existing output directory", (t) => {
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /output already exists/i);
   assert.equal(readFileSync(join(f.out, "keep"), "utf8"), "important");
+});
+
+test("baseline reads pinned Git bytes in order across empty and multiline blobs", (t) => {
+  const { source } = fixture(t);
+  const names = ["2__with space.sql", "3__empty.sql", "4__no_final_lf.sql"];
+  const contents = [
+    Buffer.from("-- é\nblob 7\n\n"),
+    Buffer.alloc(0),
+    Buffer.from([0xff, 0x0a, 0x61]),
+  ];
+  for (const [i, name] of names.entries())
+    writeFileSync(join(source, "migrations", name), contents[i]);
+  git(source, "add", "migrations");
+  git(source, "commit", "-qm", "baseline blobs");
+  const base = git(source, "rev-parse", "HEAD");
+  commit(source, `migrations/${names[0]}`, "different candidate bytes");
+  const rows = names.map((name) => ({ name }));
+  assert.deepEqual(readBaselineMigrations(source, base, rows), contents);
+  assert.deepEqual(readBaselineMigrations(source, base, []), []);
+  assert.throws(
+    () => readBaselineMigrations(source, base, [...rows, { name: "5__missing.sql" }]),
+    /cannot read baseline migration 5__missing.sql/,
+  );
 });
 
 test("prepare rejects rewriting a baseline migration", (t) => {
