@@ -1,9 +1,9 @@
 // A stand-in HTTPS transport. No network service, login or real token is used.
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { at, lab, sorted } from "./lab.mjs";
+import { at, lab, REAL_AGENT, sorted } from "./lab.mjs";
 
 const host = "forge.example.test";
 const base = `https://${host}/o/r`;
@@ -49,11 +49,11 @@ const url = new URL(a.at(-1));
 assert.equal(url.origin, "https://forge.example.test");
 assert.ok(url.pathname.startsWith("/api/v1/repos/o/r"));
 const path = url.pathname.slice("/api/v1/repos/o/r".length);
-const method = a[a.indexOf("--request")+1];
+const method = a.includes("--request") ? a[a.indexOf("--request")+1] : "POST";
 const body = a.includes("--data-binary") ? JSON.parse(fs.readFileSync(a[a.indexOf("--data-binary")+1].slice(1))) : null;
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ method, path, body })+"\\n");
 const response = ${JSON.stringify(routes)}[method+" "+path];
-process.stdout.write(response === undefined ? "{}\\n404" : JSON.stringify(response)+"\\n200");
+process.stdout.write(response === undefined ? "{}\\n404" : JSON.stringify(response)+(a.includes("--write-out") ? "\\n200" : ""));
 `,
     { mode: 0o755 },
   );
@@ -125,5 +125,34 @@ test("Forgejo rejects a read-only operator and a changed destination", (t) => {
     delete r.forgejo;
   });
   assert.match(l.post("answer", "yes").stdout, /forge of this draft has changed/);
+  assert.deepEqual(l.gh(), []);
+});
+
+test("a Code Agent draft for Forgejo still requires the operator's confirmation", (t) => {
+  const l = forge(t);
+  l.env.AGENT_BIN = REAL_AGENT;
+  const run = "issue-7-forge";
+  const root = join(l.env.AGENT_STATE, run);
+  mkdirSync(root, { recursive: true });
+  writeFileSync(
+    join(root, "draft.json"),
+    JSON.stringify({
+      forgejo: host,
+      repo: "o/r",
+      number: 7,
+      source: l.src,
+      root,
+      into: "main",
+      body: "Please clarify.",
+    }),
+  );
+  l.draft({ id: "repair", kind: "run", number: 7, run });
+  assert.equal(l.post("repair", "no").status, 1);
+  assert.deepEqual(l.writes(), []);
+  const result = l.post("repair", "yes");
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(l.writes(), [
+    { method: "POST", path: "/issues/7/comments", body: { body: "Please clarify." } },
+  ]);
   assert.deepEqual(l.gh(), []);
 });
