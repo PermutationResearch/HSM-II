@@ -3624,6 +3624,15 @@ test("follows omp theme edits, named profiles and local overrides", { skip }, as
   );
   m.ok("theme", "set", "omp-light");
   assert.match(colors(), /^background 254 254 254\nforeground 51 51 51/);
+  if (process.platform === "linux") {
+    const kde = path.join(m.env.XDG_CONFIG_HOME, "kdeglobals");
+    writeFileSync(kde, "[General]\nColorScheme=BreezeLight\n");
+    m.ok("theme", "set", "omp-auto");
+    await until(() => colors().startsWith("background 254 254 254\n"), "light desktop");
+    writeFileSync(kde, "[General]\nColorScheme=BreezeDark\n");
+    await until(() => colors().startsWith("background 34 68 102\n"), "dark desktop");
+    m.ok("theme", "set", "omp-light");
+  }
   writeFileSync(settings, 'theme.light: "dark-github"\n');
   await until(
     () => colors().startsWith("background 255 255 255\nforeground 31 35 40"),

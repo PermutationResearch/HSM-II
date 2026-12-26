@@ -15,6 +15,13 @@ static const CGFloat BAR = 34;
 /// Views from here up are panes, whose tabs Blood keeps. Below, the one beside a window.
 static const uint64_t PANES = 1ULL << 40;
 
+// Read the system preference independently of the appearance we set on
+// the terminal window, which may still be displaying the previous theme.
+uint32_t hsm_web_appearance(void) {
+    NSString *style = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleInterfaceStyle"];
+    return [style isEqualToString:@"Dark"] ? 2 : 1;
+}
+
 /// What is typed as an address. A bare name gets https, this Mac gets http.
 /// Anything else is nil: words are not sent to a search engine.
 NSURL *hsm_web_address(NSString *typed) {

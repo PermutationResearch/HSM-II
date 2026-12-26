@@ -1082,12 +1082,14 @@ index 85d539ba3..415dd36ad 100644
          }
          i += 1u64
      }
-@@ -352,7 +354,10 @@ test "bt_fmt_cli_show_config diffs defaults, lists all fields, clamps, and forma
+@@ -352,7 +354,12 @@ test "bt_fmt_cli_show_config diffs defaults, lists all fields, clamps, and forma
 
      let full: str = bt_fmt_cli_show_config(cfg_default(), true, defs)
      let full_lines: Vec<str> = std.text.lines(full)
 -    assert full_lines.len() == 21u64
-+    assert full_lines.len() == 63u64
++    assert full_lines.len() == 65u64
++    assert full.contains("smooth_scroll = false\n")
++    assert full.contains("scrollbar = \"auto\"\n")
 +    assert full.contains("native_completion = false\n")
 +    assert full.contains("keep_lines = 3000\n")
 +    assert full.contains("pane_gap = 8.0\n")

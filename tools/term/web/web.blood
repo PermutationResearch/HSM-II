@@ -3,6 +3,7 @@
 namespace web
 
 pub extern service Web {
+    priv fn appearance() -> u32 = "hsm_web_appearance"
     /// Puts view `view` there in window `host`, or hides it, and makes it when
     /// it is first shown. `wake` is the event the window is sent when something
     /// happened in the view.
@@ -14,6 +15,14 @@ pub extern service Web {
     priv fn state(mut into: [u8]) -> u64 = "hsm_web_state"
     priv fn drop_watch(host: u64, wake: u64) -> u32 = "hsm_drop_watch"
     priv fn drop_take(host: u64, mut into: [u8]) -> u64 = "hsm_drop_take"
+}
+
+pub fn system_light() -> Option<bool> needs { Web } {
+    match Web.appearance() {
+        1u32 => .Some(true),
+        2u32 => .Some(false),
+        _ => .None,
+    }
 }
 
 /// Where a view is, from the window's top left corner.

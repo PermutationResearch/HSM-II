@@ -3,7 +3,37 @@
 namespace bterm
 
 priv fn bt_follows_omp(name: str) -> bool {
-    name == "omp" || name == "omp-dark" || name == "omp-light"
+    name == "omp" || name == "omp-dark" || name == "omp-light" || name == "omp-auto"
+}
+
+priv fn bt_omp_preference(source: str) -> Option<bool> {
+    let section = ""
+    for raw in std.text.lines(source) {
+        let line = raw.trim()
+        if line.starts_with("[") { section = line.clone(); continue }
+        let at = std.text.find(line, "=") ?? continue
+        let key = line[0u64..at].trim()
+        let value = std.text.lower(line[at + 1u64..line.len()].trim())
+        if section == "[Settings]" && key == "gtk-application-prefer-dark-theme" {
+            if value == "true" || value == "1" { return .Some(false) }
+            if value == "false" || value == "0" { return .Some(true) }
+        }
+        if section == "[General]" && key == "ColorScheme" {
+            if value.contains("dark") { return .Some(false) }
+            if value.contains("light") { return .Some(true) }
+        }
+    }
+    .None
+}
+
+priv fn bt_omp_light() -> bool needs { web.Web, std.sys.Env, std.sys.Fs } {
+    if web.system_light() is .Some(light) { return light }
+    let base = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? std.path.join(std.sys.Env.var_non_empty("HOME") ?? return false, ".config")
+    for file in ["kdeglobals", "gtk-4.0/settings.ini", "gtk-3.0/settings.ini"] {
+        let source = std.sys.Fs.read_text(std.path.join(base, file)) ?? continue
+        if bt_omp_preference(source) is .Some(light) { return light }
+    }
+    false
 }
 
 /// Both nested YAML and the dotted keys used by omp's settings editor.
@@ -121,16 +151,19 @@ priv fn bt_omp_theme(config_path: str, light: bool) -> str needs { std.sys.Env, 
     "@import \"$fallback\";"
 }
 
-priv fn bt_follow_omp(mut app: BtApp, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.Log } {
+priv fn bt_follow_omp(mut app: BtApp, mux: view BtMux, now_ns: u64) needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.Log } {
     let name = app.cfg.theme.trim()
     if !bt_follows_omp(name) { return }
-    let sheet = bt_omp_theme(app.cfg_store.path, name == "omp-light")
+    let sheet = bt_omp_theme(app.cfg_store.path, name == "omp-light" || (name == "omp-auto" && bt_omp_light()))
     if sheet == app.cfg.theme_colors { return }
     app.cfg.theme_colors = sheet
     bt_apply_config_all(mut app, mux, now_ns, false)
 }
 
 test "omp themes resolve profile settings, token chains and a full ANSI table" {
+    assert bt_omp_preference("[General]\nColorScheme=BreezeLight") == .Some(true)
+    assert bt_omp_preference("[Settings]\ngtk-application-prefer-dark-theme = 1") == .Some(false)
+    assert bt_omp_preference("[Other]\nColorScheme=BreezeLight") is .None
     assert bt_omp_look("other:\n  dark: wrong\ntheme:\n  dark: 'night' # chosen\n  light: day", "dark") == "night"
     assert bt_omp_look("theme.light: \"bright\"", "light") == "bright"
     let sheet = bt_omp_sheet(r##"{"vars":{"blue":"#123","sea":"$blue"},"colors":{"accent":"sea","text":"#eeeeeeff"},"terminal":{"background":16,"ansi":[0,196,2,3,4,5,6,7,8,9,10,11,12,13,14,15]}}"##, false) ?? ""

@@ -327,7 +327,7 @@ priv fn bt_load_theme(mut cfg: BtConfig, config_path: str) needs { std.sys.Env, 
 }
 
 priv fn bt_custom_themes(config_path: str) -> Vec<str> needs { std.sys.Fs } {
-    let out: Vec<str> = ["agent", "omp", "omp-dark", "omp-light"]
+    let out: Vec<str> = ["agent", "omp", "omp-auto", "omp-dark", "omp-light"]
     if config_path.is_empty() { return out }
     for e in std.sys.Fs.list(bt_themes_dir(config_path)) ?? [] { if !e.name.starts_with(".") { out.push(e.name.clone()) } }
     out.sort_by { a, b => std.Ord.cmp(a, b) }

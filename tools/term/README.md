@@ -99,7 +99,11 @@ The build uses Blood 0.0.23. It takes `bterm` from a clone of github.com/anomaly
   `theme list` and `theme set NAME` choose.
 - `bterm ctl theme set omp` or `theme = "omp"` follows `theme.dark` in
   `~/.omp/agent/config.yml`. `omp-dark` is equivalent. Choose `omp-light`
-  for `theme.light`. Set `OMP_PROFILE` before launching the terminal to use
+  for `theme.light`. Choose `omp-auto` to follow macOS appearance changes.
+  On Linux the same option watches `kdeglobals` for a light or dark ColorScheme
+  and GTK 4 and 3 settings.ini for an explicit `gtk-application-prefer-dark-theme`.
+  It starts dark and stays dark if no preference is available.
+  Set `OMP_PROFILE` before launching the terminal to use
   `~/.omp/profiles/NAME/agent/` instead. Both nested and dotted keys work.
   The terminal checks for changes twice a second. To stop following, choose
   another theme. `theme = "agent"` still reads Blood Agent’s `config.json`.

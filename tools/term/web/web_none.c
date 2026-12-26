@@ -12,6 +12,9 @@
 static char *queue[MOST];
 static int first, held;
 
+/* Blood reads the desktop settings files on Linux. */
+uint32_t hsm_web_appearance(void) { return 0; }
+
 static void report(const char *line) {
     if (held < MOST) queue[(first + held++) % MOST] = strdup(line);
 }
