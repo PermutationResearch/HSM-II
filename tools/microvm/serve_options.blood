@@ -134,6 +134,7 @@ priv fn serve_command(o: ServeOptions, me: str) needs { Serving } fails { Refuse
     serve_override("AGENT", o.agent)?
     serve_override("STEP_CACHE_MB", o.step_cache_mb)?
     serve_override("EGRESS_INTERNAL_ALLOW", o.egress_internal_allow)?
+    let _ = internal_ranges(env_of("EGRESS_INTERNAL_ALLOW") ?? "")?
     serve_override("MIRROR", o.registry_mirror)?
     serve_override("STORE", o.object_store.clone())?
     serve_override("LAZY_RESUME", o.lazy_resume)?

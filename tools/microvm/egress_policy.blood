@@ -55,6 +55,7 @@ fn in_blocks(ip: u32, entries: Vec<str>) -> bool {
 
 /// `*.example.com` covers what is below example.com, not that name itself.
 pub fn name_fits(pattern: str, name: str) -> bool {
+    if name.is_empty() || name.starts_with(".") { return false }
     let p = std.text.lower(pattern)
     let n = std.text.lower(name)
     if p == "*" { return true }
@@ -62,7 +63,7 @@ pub fn name_fits(pattern: str, name: str) -> bool {
     p == n
 }
 
-/// The Mac, its network and other places that are not the internet. Never open.
+/// Private ranges denied before sandbox rules, unless the operator exempts them.
 pub fn private(ip: u32) -> bool {
     let never: Vec<str> = [
         "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
@@ -120,6 +121,19 @@ priv fn v6_block(entry: str) -> bool {
     if (std.num.parse_u64(p.after) ?? 129u64) > 128u64 || !std.text.contains(p.before, ":") { return false }
     let made = try std.sys.Ipv6Addr.parse(p.before)
     made is .Ok(_)
+}
+
+/// Only the node operator can exempt an internal range. Reject the whole
+/// list on malformed input so a worker never applies a partial exemption.
+priv fn internal_ranges(text: str) -> Vec<str> fails { Refused } {
+    let blocks: Vec<str> = []
+    if text.is_empty() { return blocks }
+    for part in std.text.split(text, ",") {
+        let entry = std.text.trim(part)
+        if block_of(entry) is .None && !v6_block(entry) { fail Refused { why: "invalid internal CIDR $entry" } }
+        blocks.push(entry.clone())
+    }
+    blocks
 }
 
 /// An entry as it is kept and told: a bare address is a block of one, and a name
@@ -259,6 +273,31 @@ test "where a machine may go" {
     assert(!may_go(p, "inside.example.com", v4_of("10.0.0.1") ?? 0u32))
     let none = Policy { internet: false }
     assert(!may_go(none, "example.com", ip))
+}
+
+test "private addresses need a node exemption and still obey the sandbox rules" {
+    let p = Policy { allowOut: ["0.0.0.0/0", "inside.example.com"] }
+    for inside in ["10.1.2.3", "100.64.0.1", "100.127.255.255", "127.0.0.1", "169.254.169.254", "172.16.0.1", "172.31.255.255", "192.168.1.1"] {
+        let ip = v4_of(inside) ?? 0u32
+        assert(!reachable(p, ip) && !may_go(p, "inside.example.com", ip))
+    }
+    for outside in ["11.0.0.1", "100.63.255.255", "100.128.0.1", "172.15.255.255", "172.32.0.1"] {
+        assert(may_go(p, "", v4_of(outside) ?? 0u32))
+    }
+    let ok = try internal_ranges("10.9.0.0/16, 127.0.0.2,fd00::/8")
+    assert(ok is .Ok(_))
+    p.openInside = match ok { .Ok(ranges) => ranges.clone(), .Err(_) => [] }
+    let inside = v4_of("10.9.1.1") ?? 0u32
+    assert(may_go(p, "", inside))
+    assert(!may_go(p, "", v4_of("10.8.1.1") ?? 0u32))
+    p.allowOut = ["*"]
+    p.denyOut = ["0.0.0.0/0"]
+    assert(!may_go(p, "", inside) && !may_go(p, ".example.com", inside))
+    assert(may_go(p, "inside.example.com", inside))
+    assert(!may_go(p, "inside.example.com", v4_of("127.0.0.1") ?? 0u32))
+    assert(normalized(p).openInside.is_empty())
+    assert((try internal_ranges("10.9.0.0/16,10.0.0.0/33")) is .Err(_))
+    assert((try internal_ranges("fd00::/129")) is .Err(_))
 }
 
 test "which header rule, and which policies are refused" {

@@ -93,6 +93,7 @@ test("serve settings prefer flags over both environment names and pass them to w
   b.env.VMON_MAX_VCPUS = "7";
   b.env.VMON_MAX_MEMORY_MB = "1234";
   b.env.MICROVM_NET = "tap";
+  b.env.VMON_EGRESS_INTERNAL_ALLOW = "invalid";
   const volumeDir = join(b.top, "shared");
   const s = await server(b, [
     "--listen",
@@ -111,6 +112,8 @@ test("serve settings prefer flags over both environment names and pass them to w
     "https://proxy.example.test/",
     "--volumes-dir",
     volumeDir,
+    "--egress-internal-allow",
+    "10.9.0.0/16,fd00::/8",
     "--step-cache-mb",
     "8",
   ]);
@@ -142,6 +145,8 @@ test("serve settings reject invalid ports, unsafe base URLs and unsupported host
     ["--hugepage-pool-mb", "1", /no pool/],
     ["--step-cache-mb", "lots", /number/],
     ["--lazy-resume", "maybe", /true or false/],
+    ["--egress-internal-allow", "10.9.0.0/16,10.1.0.0/33", /invalid internal CIDR/],
+    ["--egress-internal-allow", "fe80::/129", /invalid internal CIDR/],
   ]) {
     const result = spawnSync(BIN, ["serve", flag, value], {
       env: b.env,

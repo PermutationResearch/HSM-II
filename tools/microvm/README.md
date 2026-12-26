@@ -330,7 +330,10 @@ routes lead to a `tun` device in the machine (`198.18.0.1`), which gives their
 TCP connections to the same process and has their names looked up on the Mac.
 
 - the Mac, its network and other private addresses are shut, but for the blocks
-  the operator names in `MICROVM_EGRESS_INTERNAL_ALLOW=CIDR,...`;
+  the operator names in `MICROVM_EGRESS_INTERNAL_ALLOW=CIDR,...`. The
+  server rejects invalid entries at startup. An exemption still has to
+  pass the sandbox’s own rules. A wildcard hostname never matches an
+  unnamed datagram or ping.
 - `allowOut` (addresses, blocks, names, `*.name`) goes before `denyOut`
   (addresses and blocks);
 - names in `allowOut` need `denyOut` to hold `0.0.0.0/0`, and what is written

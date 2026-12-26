@@ -40,8 +40,8 @@ priv fn policy_in(dir: str) -> Policy needs { std.sys.Env, std.sys.Fs } {
     match made {
         .Ok(p) => {
             let out = p.clone()
-            out.openInside = []
-            for e in std.text.split(env_of("EGRESS_INTERNAL_ALLOW") ?? "", ",") { if !e.is_empty() { out.openInside.push(std.text.trim(e).clone()) } }
+            let ranges = try internal_ranges(env_of("EGRESS_INTERNAL_ALLOW") ?? "")
+            out.openInside = match ranges { .Ok(entries) => entries.clone(), .Err(_) => return closed }
             out
         },
         .Err(_) => closed,
