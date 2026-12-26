@@ -66,8 +66,15 @@ pub fn unescaped(text: str) -> str {
 /// Takes in more of what the other side sends. False when it has left, or said
 /// nothing for `ms`.
 priv fn more(mut c: Conn, ms: i64) -> bool needs { std.sys.Net, std.sys.Clock, Machine } {
+    receive_while(mut c, ms, 0i32)
+}
+
+// Retire idle keep-alive sockets on the next poll when the listener exits.
+// Otherwise pooled clients can select a stale socket after a restart.
+priv fn receive_while(mut c: Conn, ms: i64, listener: i32) -> bool needs { std.sys.Net, std.sys.Clock, Machine } {
     let end = std.sys.Clock.wall().ns + ms * 1_000_000
     while true {
+        if listener != 0i32 && Machine.parent() != listener { return false }
         // Rounded up, so that a short wait looks at least once.
         let left = (end - std.sys.Clock.wall().ns + 999_999) / 1_000_000
         if left <= 0 { return false }
@@ -102,8 +109,8 @@ priv fn line_of(mut c: Conn) -> Option<str> needs { std.sys.Net, std.sys.Clock, 
 }
 
 /// The next request, or nothing when there is none that can be answered.
-pub fn read_request(mut c: Conn) -> Option<Request> needs { std.sys.Net, std.sys.Clock, Machine } {
-    if c.held.len() == 0u64 && !more(mut c, 60_000) { return .None }
+pub fn read_request(mut c: Conn, listener: i32) -> Option<Request> needs { std.sys.Net, std.sys.Clock, Machine } {
+    if c.held.len() == 0u64 && !receive_while(mut c, 60_000, listener) { return .None }
     let first = line_of(mut c) ?? return .None
     let words = std.text.split(first, " ")
     if words.len() != 3 || !words[2].starts_with("HTTP/1.") || !words[1].starts_with("/") { return .None }

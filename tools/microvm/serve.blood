@@ -379,7 +379,7 @@ priv fn read_json<T: std.Json + std.Clone>(mut c: Conn) -> T needs { std.sys.Net
 priv fn talk(s: Server, sock: i32, listener: i32) needs { Serving } {
     let c = Conn { sock }
     while c.open {
-        let .Some(r) = read_request(mut c) else { break }
+        let .Some(r) = read_request(mut c, listener) else { break }
         // A keep-alive worker can outlive a restarted listener. Complete
         // existing requests, but never use its old credentials for a new one.
         if Machine.parent() != listener { break }
