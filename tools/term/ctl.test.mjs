@@ -277,6 +277,45 @@ test("the terminal's own prompt shows the parts the settings name", { skip }, as
   }
 });
 
+test("Tab shows shell matches and accepts one without running the command", { skip }, async (t) => {
+  const m = machine(t);
+  for (const name of ["airfield", "airport"]) writeFileSync(path.join(m.root, name), "");
+  await m.start();
+  m.ok("set", "native_completion", "true");
+  m.ok("set", "native_prompt", "true");
+  for (const shell of SHELLS) {
+    if (shell.endsWith("bash") && /version 3\./.test(execFileSync(shell, ["--version"]))) continue;
+    m.ok("set", "shell", shell);
+    const tab = m.ok("new-tab");
+    await shows(m, tab, "❯");
+    m.ok("type", tab, "cd ~; echo Shell''Ready", "--enter");
+    await shows(m, tab, "ShellReady");
+    m.ok("type", tab, "printf 'picked-%s\\n' air");
+    m.ok("press", "tab");
+    const menu = await until(
+      () => m.ok("completions").includes("airport") && m.ok("completions"),
+      `the ${shell} completion menu`,
+    );
+    const [first, second] = menu.split("\n").map((row) => row.slice(2));
+    assert.deepEqual([first, second].sort(), ["airfield", "airport"]);
+    m.ok("press", "tab");
+    assert.ok(m.ok("completions").includes(`> ${second}`));
+    m.ok("press", "up");
+    assert.ok(m.ok("completions").includes(`> ${first}`));
+    m.ok("press", "escape");
+    assert.equal(m.ok("completions"), "");
+    m.ok("press", "tab");
+    await until(() => m.ok("completions").includes(first), "the menu to reopen");
+    m.ok("press", "down");
+    m.ok("press", "enter");
+    assert.equal(m.ok("completions"), "");
+    await shows(m, tab, second);
+    assert.ok(!m.ok("text", tab).includes(`picked-${second}`));
+    m.ok("press", "enter");
+    await shows(m, tab, `picked-${second}`);
+  }
+});
+
 test("the files pane follows the folder of the pane you work in", { skip }, async (t) => {
   const m = machine(t);
   for (const name of ["one", "two"]) {
@@ -1267,7 +1306,12 @@ test("direct ask prints one literal answer without a running terminal", { skip }
   const m = machine(t);
   agent(m);
   const ask = (...words) =>
-    spawnSync(BTERM, ["ask", ...words], { cwd: m.root, env: m.env, encoding: "utf8" });
+    spawnSync(BTERM, ["ask", ...words], {
+      cwd: m.root,
+      env: m.env,
+      encoding: "utf8",
+      timeout: 30_000,
+    });
   const result = ask("why", "$(touch unexpected)?");
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /answer-why \$\(touch unexpected\)\?/);

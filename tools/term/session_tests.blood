@@ -155,3 +155,14 @@ test "identity chains preserve earlier hops, skip repeats and recover from malfo
     let second = bt_identity_chain(std.json.encode(first), BtOrigin { user: "bob", host: "work" })
     assert second.len() == 2u64 && second[0u64].host == "desk" && second[1u64].user == "bob"
 }
+
+test "native completion config round trips and the menu inserts a single literal suffix" {
+    assert !cfg_default().native_completion
+    let .Ok(load) = cfg_parse_toml("native_completion = true\n") else { assert false; return }
+    assert load.config.native_completion && cfg_render_toml(load.config).contains("native_completion = true")
+    let menu = bt_completion_list(2u64, ["fo", "fox", "fox", "food store", "other", "fo", "foo\nbar", "fo\tbar", "foo\x1b"])
+    assert menu.items.len() == 2u64 && menu.pane == 2u64
+    assert bt_completion_suffix(menu) == "x"
+    menu.selected = 1u64
+    assert bt_completion_suffix(menu) == "'od store'"
+}

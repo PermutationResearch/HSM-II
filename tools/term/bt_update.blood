@@ -70,6 +70,7 @@ printf '%s' "$there" >"$0"
 
 /// With `update_check`, asks the remote every hour and says when it has more.
 priv fn bt_update_watch(mut app: BtApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    bt_omp_watch(mut app)
     if !app.cfg.update_check || app.wins.is_empty() { return }
     let file: str = std.path.join(app.extra.dir, "update.there")
     let now: u64 = std.sys.Clock.now()

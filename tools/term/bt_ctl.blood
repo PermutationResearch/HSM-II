@@ -13,6 +13,7 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl type PANE TEXT [--enter]             type into a pane
   bterm ctl text [PANE] | view [PANE]            all the pane holds, or what it shows
   bterm ctl update [from FOLDER|off] | [apply|back]  new commits of your own checkout
+  bterm ctl omp [install|check|stop|status]  manage the stable omp in terminal shells
   bterm ctl picture FILE.png                       the window as drawn, not the screen
   bterm ctl widgets                                the widget bar, and where each is
   bterm ctl notified                              what was handed to the system's notifications
@@ -24,6 +25,7 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl bar [PANE]                           the bar under an agent's pane, and where Send is
   bterm ctl command [PANE] | output [PANE]       a marked shell's command and its output
   bterm ctl whoami                               the pane this shell is in
+  bterm ctl completions                          the current shell completion menu
   bterm ctl new-tab [--dir FOLDER] [-- PROGRAM ARGS]
   bterm ctl split right|down [PANE] [-- PROGRAM ARGS]
   bterm ctl focus PANE
@@ -494,6 +496,11 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
         "ls" => if bt_flag(mut words, "--json") { bt_done("${std.json.encode(bt_listed(app))}\n") } else { bt_done(bt_listed_text(bt_listed(app).view_of(), false)) },
         "backdrop" => bt_done(bt_backdrop_said(app.extra.backdrop)),
         "lens" => bt_done(bt_lens_told(app.wins[wi].model)),
+        "completions" => bt_done(bt_completions_text(app.wins[wi].model)),
+        "offer-completions" => {
+            let .Some((at, pane)) = bt_pane_numbered(app.wins.view_of(), first) else { return bt_refuse("there is no pane $first") }
+            bt_offer_completions(mut app.wins[at].model, pane, program.view_of())
+        },
         "quick" => {
             if words.len() == 1u64 && first == "keep" && program.is_empty() {
                 return match bt_keep_quick_tab(mut app, mux, now_ns) { .Ok(_) => bt_done("kept\n"), .Err(why) => bt_refuse(why.clone()) }
@@ -1152,6 +1159,7 @@ priv fn bt_ctl_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, st
     }
     if words[0u64] == "events" { return bt_ctl_events(words) }
     if words[0u64] == "remote" { return bt_ctl_remote(words) }
+    if words[0u64] == "omp" { return bt_ctl_omp(words) }
     if words[0u64] == "share" { return bt_ctl_share(words) }
     if words[0u64] == "restart-app" { return bt_ctl_restart(words) }
     let asked: BtAsk = BtAsk { cwd: std.sys.Env.var("PWD") ?? "" }

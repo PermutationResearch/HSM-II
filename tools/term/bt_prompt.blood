@@ -9,6 +9,7 @@ priv fn bt_write_prompt(cfg: BtConfig) needs { std.sys.Env, std.sys.Fs } {
     let line: str = if !cfg.native_prompt { "" } else { "${cfg.prompt_style} ${cfg.prompt_segments}\n" }
     let made = try std.sys.Fs.make_dir_all(root)
     let _ = try std.sys.Fs.write(std.path.join(root, "prompt"), std.bytes.of_str(line))
+    let _ = try std.sys.Fs.write(std.path.join(root, "completion"), std.bytes.of_str(if cfg.native_completion { "on\n" } else { "" }))
     let _ = try std.sys.Fs.write(std.path.join(root, "lenses"), std.bytes.of_str(if cfg.command_lenses { "on\n" } else { "" }))
 }
 
@@ -137,5 +138,6 @@ priv fn bt_prompt_hook(hook: str, fish: bool) -> str needs { std.sys.Env } {
     let .Some(root) = bt_shell_integration_root() else { return "" }
     let file: str = desk.quoted(std.path.join(root, "prompt"))
     let set: str = if fish { "set -g __bt_prompt_file $file" } else { "__bt_prompt_file=$file" }
-    "\n$set$hook"
+    let completion: str = if fish { BT_COMPLETE_FISH } else if hook == BT_PROMPT_ZSH { BT_COMPLETE_ZSH } else { BT_COMPLETE_BASH }
+    "\n$set$hook$completion"
 }

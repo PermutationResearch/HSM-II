@@ -186,6 +186,15 @@ The build uses Blood 0.0.23. It takes `bterm` from a clone of github.com/anomaly
   in `prompt_segments` (`dir,git,status,duration,host,time`; bash has no
   duration) in the `prompt_style` `lean` or `blocks`. A change shows at the next
   prompt of shells that already run.
+- `native_completion = true` shows shell matches in a popover beside the
+  cursor in new, integrated Keep shells. Tab opens it, Tab or Down selects
+  the next match, Shift+Tab or Up selects the previous one, Enter inserts
+  the suffix without running the command, and Escape closes the list.
+  `bterm ctl completions` prints the current choices. The menu shows up to
+  128 distinct prefix matches for ordinary unquoted words. It uses fish
+  completions, zsh's configured completers or command and file matches, and
+  Bash 4+ command, file, function and word-list completions. Older Bash
+  keeps its usual Tab binding.
 - `command_blocks = true` draws a line over each command of a shell that marks
   them. Point at a command's block for how it ended and how long it ran;
   scrolled into its output, that stays at the top. Click it to copy the output,
@@ -440,6 +449,18 @@ seconds (15). A video plays without sound through `ffmpeg`, which is stopped
 while no window can be seen.
 
 ## The agent's bar, and updates
+
+Run `bterm ctl omp install` to opt into automatic updates of the stable
+`omp` command. The installer downloads the binary for this Mac or Linux
+machine from the oh-my-pi GitHub release and compares its SHA-256 digest
+with that release's manifest before replacing the command. A failed
+download or checksum leaves the installed command in place.
+
+New integrated Bash, zsh and fish shells prefer the managed command.
+Blood Terminal checks for updates at startup and every six hours while
+running. Use `bterm ctl omp check` to check now, `bterm ctl omp status`
+to print the installed tag, or `bterm ctl omp stop` to stop updating and
+return new shells to the previous PATH. Other installations are untouched.
 
 A program that reports `composer` over OSC 7501 (`tools/agent` does) gets a bar
 under its pane: the provider's first letter, then folder, branch, pull request and

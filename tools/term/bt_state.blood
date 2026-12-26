@@ -14,6 +14,7 @@ priv struct BtExtra {
     closed_read: bool = false,
     /// When the remote is next asked for something newer, and what was last told of.
     update_ns: u64 = 0u64,
+    omp_check_ns: u64 = 0u64,
     update_told: str = "",
     /// Run with `--headless`: the windows have no surface.
     hostless: bool = false,

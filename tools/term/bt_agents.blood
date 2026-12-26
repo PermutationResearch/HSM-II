@@ -134,16 +134,16 @@ priv fn bt_console_ask(words: [str]) -> u8 needs { std.sys.Env, std.sys.Process,
     }
     let cmd = std.sys.command(std.sys.Env.var_non_empty("CODE_AGENT_BIN") ?? "code-agent")
     cmd.args = ["ask", question]
-    let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    let ran: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
     let .Some(out) = ran else { std.sys.Stdio.eprintln("bterm: cannot start the agent"); return 1u8 }
-    let _ = try std.sys.Stdio.write_out(out.stdout)
-    if !out.stderr.is_empty() { std.sys.Stdio.eprintln(std.text.trim_end(out.stderr)) }
     match out.status { .Code { code } => code, _ => 1u8 }
 }
 
 /// The shell additions, with where `look` is.
-priv fn bt_shell_extras() -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs } { "__bt_lenses=${desk.quoted(bt_lens_flag())}\n__bt_look=${desk.quoted(bt_beside_me("look"))}\n__bt_term=${desk.quoted(bt_myself())}\n$BT_ASK_LINE" }
-priv fn bt_fish_extras() -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs } { "set -g __bt_lenses ${desk.quoted(bt_lens_flag())}\nset -g __bt_look ${desk.quoted(bt_beside_me("look"))}\n$BT_ASK_FISH" }
+priv fn bt_shell_extras() -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs } { "__bt_lenses=${desk.quoted(bt_lens_flag())}\n__bt_look=${desk.quoted(bt_beside_me("look"))}\n__bt_term=${desk.quoted(bt_myself())}\nif [ -x ${desk.quoted(bt_omp_bin())}/omp ]; then export PATH=${desk.quoted(bt_omp_bin())}:\"$$PATH\"; fi\n$BT_ASK_LINE" }
+priv fn bt_fish_extras() -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs } { "set -g __bt_lenses ${desk.quoted(bt_lens_flag())}\nset -g __bt_look ${desk.quoted(bt_beside_me("look"))}\nif test -x ${desk.quoted(bt_omp_bin())}/omp; set -gx PATH ${desk.quoted(bt_omp_bin())} $$PATH; end\n$BT_ASK_FISH" }
 
 /// Runs a script in the owner's own shell, as a login shell, so that their
 /// startup files have said where programs are. A shell that reads other words

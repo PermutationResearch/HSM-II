@@ -28,7 +28,7 @@ priv fn bt_direct_command(argv: [str]) -> Option<Vec<str>> {
 /// Where the verbs that act on a block take its name.
 priv fn bt_block_at(verb: str, words: [str]) -> Option<u64> {
     let at: u64 = match verb {
-        "focus" | "gone" | "move" | "text" | "view" | "command" | "output" | "images" | "bar" | "blocks" | "composing" | "close-pane" | "close" | "send" | "capture" | "state" | "run" | "process" | "restart" | "park" | "keep-open" | "type" | "send-pane" | "clip" | "pip" | "hibernate" | "wake" => if verb == "clip" { 1u64 } else { 0u64 },
+        "focus" | "gone" | "move" | "offer-completions" | "text" | "view" | "command" | "output" | "images" | "bar" | "blocks" | "composing" | "close-pane" | "close" | "send" | "capture" | "state" | "run" | "process" | "restart" | "park" | "keep-open" | "type" | "send-pane" | "clip" | "pip" | "hibernate" | "wake" => if verb == "clip" { 1u64 } else { 0u64 },
         "cd" => 1u64,
         // `split BLOCK right|down` as Tern writes it, `split right|down BLOCK` as before.
         "split" => if words.len() > 0u64 && (words[0u64] == "right" || words[0u64] == "down") { 1u64 } else { 0u64 },
