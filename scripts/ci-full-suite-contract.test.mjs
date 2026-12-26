@@ -1112,6 +1112,10 @@ test("focused setup checkouts retain inventory, runtime dependencies and cross-p
       ].join(" "),
     ]),
     [
+      "python:services/agent-decision-audit/tests:unittest",
+      "services/agent-decision-audit/decision-audit.py services/agent-decision-audit/decision_audit/audit.py services/agent-decision-audit/examples/synthetic.trace-pack.json services/agent-decision-audit/tests/test_audit.py services/requirements.txt",
+    ],
+    [
       "node:web/research/sources/espn",
       "web/research/sources/espn/espn.mjs web/research/sources/espn/manifest.json",
     ],

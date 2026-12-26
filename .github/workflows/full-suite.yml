@@ -177,6 +177,9 @@ jobs:
         /web/company-console/app/lib/
         /install.sh
         /docker-compose.company-os.yml
+      DECISION_AUDIT_CHECKOUT: |-
+        /services/agent-decision-audit/
+        requirements*.txt
       PYTHON_CHECKOUT: |-
         /scripts/
         /tests/
@@ -252,7 +255,7 @@ jobs:
           filter: blob:none
           fetch-depth: 0
           sparse-checkout-cone-mode: false
-          sparse-checkout: "${{ matrix.suite.id == 'rust:workspace' && env.WORKSPACE_CHECKOUT || startsWith(matrix.suite.id, 'node:tasks/session-integration-recovery-01a134ae/human-inventory/') && env.RECOVERY_CHECKOUT || matrix.suite.id == 'node:services/executor/seatbelt' && env.NATIVE_CHECKOUT || matrix.suite.id == 'node:skills/anatomy/scripts' && env.ANATOMY_CHECKOUT || matrix.suite.id == 'package:services/companyos-pi-durable' && env.DURABLE_CHECKOUT || matrix.suite.id == 'package:web/market-desk' && env.MARKET_CHECKOUT || startsWith(matrix.suite.id, 'node:web/research/sources/') && env.RESEARCH_SOURCES_CHECKOUT || (matrix.suite.id == 'node:console-orphans' || matrix.suite.id == 'package:web/company-console') && env.CONSOLE_CHECKOUT || (matrix.suite.id == 'package:services/company-os-mcp-server' || matrix.suite.id == 'package:integrations/company-os-chatgpt') && env.MCP_CHECKOUT || (matrix.suite.id == 'python:scripts/meta-harness:pytest' || matrix.suite.id == 'python:scripts/meta-harness:unittest' || matrix.suite.id == 'python:scripts/overeasy_experiment:unittest' || matrix.suite.id == 'python:tests:unittest') && env.PYTHON_CHECKOUT || '/*' }}\n${{ env.INVENTORY_CHECKOUT }}\n!/web/remotion-company-console-ad/public/**/*.wav"
+          sparse-checkout: "${{ matrix.suite.id == 'rust:workspace' && env.WORKSPACE_CHECKOUT || startsWith(matrix.suite.id, 'node:tasks/session-integration-recovery-01a134ae/human-inventory/') && env.RECOVERY_CHECKOUT || matrix.suite.id == 'node:services/executor/seatbelt' && env.NATIVE_CHECKOUT || matrix.suite.id == 'node:skills/anatomy/scripts' && env.ANATOMY_CHECKOUT || matrix.suite.id == 'package:services/companyos-pi-durable' && env.DURABLE_CHECKOUT || matrix.suite.id == 'package:web/market-desk' && env.MARKET_CHECKOUT || startsWith(matrix.suite.id, 'node:web/research/sources/') && env.RESEARCH_SOURCES_CHECKOUT || (matrix.suite.id == 'node:console-orphans' || matrix.suite.id == 'package:web/company-console') && env.CONSOLE_CHECKOUT || (matrix.suite.id == 'package:services/company-os-mcp-server' || matrix.suite.id == 'package:integrations/company-os-chatgpt') && env.MCP_CHECKOUT || matrix.suite.id == 'python:services/agent-decision-audit/tests:unittest' && env.DECISION_AUDIT_CHECKOUT || (matrix.suite.id == 'python:scripts/meta-harness:pytest' || matrix.suite.id == 'python:scripts/meta-harness:unittest' || matrix.suite.id == 'python:scripts/overeasy_experiment:unittest' || matrix.suite.id == 'python:tests:unittest') && env.PYTHON_CHECKOUT || '/*' }}\n${{ env.INVENTORY_CHECKOUT }}\n!/web/remotion-company-console-ad/public/**/*.wav"
           # The SDK is needed by cross-package contracts and the Rust workspace.
           submodules: ${{ (matrix.suite.kind == 'rust' || contains(fromJSON('["node:console-orphans","node:scripts","package:web/company-console","package:integrations/company-os-openui"]'), matrix.suite.id)) && 'recursive' || 'false' }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
