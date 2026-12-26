@@ -1238,10 +1238,18 @@ const vanish = (one) => {
 };
 const ready = (via) =>
   until(
-    "all are ready",
+    "all are ready and the drivers agree on a writable leader",
     async () => {
       const all = await members(via);
-      return all?.length === 4 && all.every((m) => m.status === "ready");
+      if (all?.length !== 4 || !all.every((m) => m.status === "ready")) return false;
+      // Gossip can report every node ready while the drivers are still
+      // electing a leader after a partition. Verify the write path too.
+      const leader = all.find((m) => m.leader)?.nodeID;
+      if (!leader) return false;
+      const peers = [n1, n2, n3].filter((one) => one !== via);
+      const leaders = await Promise.all(peers.map(leaderSeenBy));
+      if (!leaders.every((id) => id === leader)) return false;
+      return (await resp(via, [["SET", "cluster-ready", leader, "PX", "1000"]]))[0] === "+OK";
     },
     60_000,
   );
