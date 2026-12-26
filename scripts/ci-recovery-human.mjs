@@ -59,9 +59,11 @@ export async function caseNames(file) {
   return [...names];
 }
 
-// These frozen cases restore the fixture and run a second full validation.
-// Balance validator invocations at both the shard and worker levels.
-const doubleScans = new Set([
+// Most mutations run the validator twice (baseline and rejection). Each of
+// these runs it three times, so reserve both slots of a two-case worker.
+const threeScans = new Set([
+  "gate fails closed when the handler-owned registry pattern is too wide",
+  "human write authority cannot delegate to the standing-grant expiry policy",
   "nested navigator admission still requires the actual scoped lock and revalidation",
   "world grant child routes require their parent helper to revalidate live human authority",
 ]);
@@ -71,12 +73,12 @@ export function partition(names, shard) {
   if (!match) throw new Error(`Invalid inventory shard: ${shard}`);
   const [, index, count] = match.map(Number);
   if (index > count || count > names.length) throw new Error(`Empty inventory shard: ${shard}`);
-  const scans = (name) => (doubleScans.has(name) ? 2 : 1);
+  const slots = (name) => (threeScans.has(name) ? 2 : 1);
   const groups = Array.from({ length: count }, () => ({ load: 0, cases: [] }));
-  for (const name of [...names].sort((a, b) => scans(b) - scans(a))) {
+  for (const name of [...names].sort((a, b) => slots(b) - slots(a))) {
     const group = groups.reduce((best, next) => (next.load < best.load ? next : best));
     group.cases.push(name);
-    group.load += scans(name);
+    group.load += slots(name);
   }
   return groups[index - 1].cases;
 }

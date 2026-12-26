@@ -83,15 +83,22 @@ test("both frozen snapshots assign every generated test to exactly one worker", 
     );
     assert.equal(names.length, 87);
     registered.push(names);
+    const heavy = names.filter((name) =>
+      [
+        "nested navigator admission",
+        "world grant child routes",
+        "gate fails closed when the handler-owned registry pattern",
+        "human write authority cannot delegate",
+      ].some((prefix) => name.startsWith(prefix)),
+    );
+    assert.equal(heavy.length, 4);
     const selected = [];
     for (let index = 1; index <= 16; ++index) {
       const shard = partition(names, `${index}/16`);
       for (let worker = 1; worker <= 3; ++worker) {
         const cases = partition(shard, `${worker}/3`);
-        const extra = cases.filter((name) =>
-          /^(nested navigator admission|world grant child routes)/.test(name),
-        );
-        assert.ok(cases.length + extra.length <= 2, `Overloaded worker: ${cases}`);
+        const limit = cases.some((name) => heavy.includes(name)) ? 1 : 2;
+        assert.ok(cases.length <= limit, `Overloaded worker: ${cases}`);
         selected.push(...cases);
       }
     }
