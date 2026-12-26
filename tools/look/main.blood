@@ -288,6 +288,12 @@ priv fn ask_discard(mut s: State, here: Here) needs { Disk } {
 /// Lends the terminal to another program.
 priv fn lend(program: str, args: [str], dir: str, tty: std.os.Fd, before: std.sys.TtyMode) -> bool needs { All } fails { std.sys.IoError } {
     std.sys.Stdio.write_out(CLOSE)?
+    run_with_tty(program, args, dir, tty, before)?
+}
+
+/// Pass through keys and output, restoring Look's input mode on return.
+/// A preview can do this without leaving the terminal's alternate screen.
+priv fn run_with_tty(program: str, args: [str], dir: str, tty: std.os.Fd, before: std.sys.TtyMode) -> bool needs { All } fails { std.sys.IoError } {
     std.sys.Tty.restore(tty, before)?
     let cmd = std.sys.command(program)
     for a in args { std.sys.arg(mut cmd, a) }

@@ -421,6 +421,44 @@ function stubs(name, scripts) {
   return bin;
 }
 
+test("hands the same terminal to the audio and video player, then redraws the preview", () => {
+  const calls = path.join(base, "media-player");
+  const bin = stubs("media-bin", {
+    ffprobe: "echo duration=2",
+    ffmpeg: "exit 1",
+    mpv: `case "$*" in *--vo=help*) echo 'kitty tct'; exit 0;; esac
+test -t 0 && test -t 1 || exit 1
+printf '%s\\n' "$@" > "${calls}"
+echo 'player has the terminal'
+read -r key
+test "$key" = q`,
+  });
+  for (const [name, extension, term, driver] of [
+    ["movie", ".mp4", "BloodTerminal", "--vo=kitty"],
+    ["other", ".mov", "xterm", "--vo=tct"],
+    ["song", ".wav", "BloodTerminal", "--video=no"],
+  ]) {
+    const file = path.join(base, `sample media${extension}`);
+    writeFileSync(file, "");
+    const w = openWith(name, { PATH: `${bin}:${env.PATH}`, TERM_PROGRAM: term }, "preview", file);
+    w.see("space plays");
+    w.press("space");
+    w.see("player has the terminal");
+    assert.deepEqual(readFileSync(calls, "utf8").trim().split("\n"), [
+      "--no-config",
+      "--input-terminal=yes",
+      driver,
+      ...(name === "song" ? [] : ["--really-quiet"]),
+      "--",
+      file,
+    ]);
+    w.type("q");
+    w.press("enter");
+    w.see("space plays");
+    w.type("q");
+  }
+});
+
 test("marks what Git says of files, and makes, renames and sorts them", () => {
   const dir = repo("manage");
   writeFileSync(path.join(dir, "a.txt"), "changed\n");

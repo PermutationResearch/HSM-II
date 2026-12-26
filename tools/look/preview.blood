@@ -125,6 +125,28 @@ priv fn screen_of(path: str, kind: str, page: u64, pages: u64, cols: u64, rows: 
     out
 }
 
+/// Built-in terminal drivers keep the movie beside the files. Older mpv
+/// versions support true-color blocks even when they lack Kitty graphics.
+priv fn play_here(path: str, kind: str, tty: std.os.Fd, before: std.sys.TtyMode) -> bool needs { All } fails { std.sys.IoError } {
+    if std.sys.Env.var("LOOK_PLAYER") is .Some(_) || !has("mpv") { return false }
+    let args: Vec<str> = ["--no-config", "--input-terminal=yes"]
+    if kind == "audio" {
+        args.push("--video=no")
+    } else {
+        let outputs = ran(["mpv", "--no-config", "--vo=help"]) ?? ""
+        let kitty = std.sys.Env.var("TERM_PROGRAM") == .Some("BloodTerminal") && outputs.contains("kitty")
+        if !kitty && !outputs.contains("tct") { return false }
+        args.push(if kitty { "--vo=kitty" } else { "--vo=tct" })
+        args.push("--really-quiet")
+    }
+    args.push("--")
+    args.push(path.clone())
+    std.sys.Stdio.write_out("\u{1b}_Ga=d,q=2\u{1b}\\\u{1b}[2J\u{1b}[H\u{1b}[?25h")?
+    let played = run_with_tty("mpv", args.view_of(), "/", tty, before)?
+    std.sys.Stdio.write_out("\u{1b}[?1049h\u{1b}[?25l")?
+    played
+}
+
 /// Shows a picture, PDF, video or sound until the person leaves.
 pub fn preview(path: str) -> u8 needs { All } fails { Failed, std.sys.IoError } {
     if !(std.sys.Fs.exists(path)?) { fail Failed { why: "$path is not there" } }
@@ -153,11 +175,13 @@ pub fn preview(path: str) -> u8 needs { All } fails { Failed, std.sys.IoError } 
         if (got == "\u{1b}[C" || got == "n") && page < pages { page += 1; drawn = false }
         if (got == "\u{1b}[D" || got == "p") && page > 1 { page -= 1; drawn = false }
         if got == " " && (kind == "audio" || kind == "video") {
+            let full = std.sys.Fs.resolve(path)?
+            drawn = false
+            if play_here(full, kind, tty, before)? { continue }
             // LOOK_PLAYER and LOOK_OPENER name other programs for these.
             let player: Vec<str> = if std.sys.Env.var("LOOK_PLAYER") is .Some(own) { [own.clone(), path.clone()] } else if has("afplay") && kind == "audio" { ["afplay", path.clone()] } else if has("open") { ["open", path.clone()] } else if has("ffplay") { ["ffplay", "-autoexit", "-loglevel", "quiet", path.clone()] } else { ["xdg-open", path.clone()] }
             // Inside Blood Terminal it plays in a pane beside, which a web view does.
             let inside = std.sys.Env.var("TERM_PROGRAM") == .Some("BloodTerminal") && std.sys.Env.var("LOOK_PLAYER") is .None
-            let full = if path.starts_with("/") { path.clone() } else { std.path.join(std.sys.Env.var("PWD") ?? "", path) }
             // The terminal is the program beside this one.
             let beside = std.path.join(std.path.parent(std.os.args()[0u64]) ?? "", "bterm")
             if inside && ran([std.sys.Env.var("HSM_BTERM") ?? beside, "ctl", "browser", "open", "file://$full", "--down"]) is .Some(_) { continue }

@@ -159,12 +159,17 @@ notes in `~/.local/share/look/notes`.
 
 ## Pictures, PDFs, video and sound
 
-`look FILE` (or Enter on it) shows a picture, a PDF page or a video's first frame
-with the kitty graphics protocol; ←→ turn PDF pages, `o` opens the file in its
-usual program, and space plays sound or video there. PNG is shown as it is. For
-the rest the system's tools make the picture: `sips` and `qlmanage` on macOS,
-ImageMagick, `pdftoppm` and `ffmpeg` elsewhere. Turning pages needs `pdftoppm`.
-Video is not played inside the pane.
+`look FILE` (or Enter on it) shows a picture, a PDF page or a video's first
+frame with the Kitty graphics protocol. ←→ turn PDF pages and `o` opens the file
+in its usual program. Look displays PNG directly and uses `sips`, `qlmanage`,
+ImageMagick, `pdftoppm` or `ffmpeg` for other formats. Turning pages needs
+`pdftoppm`.
+
+Space plays video or audio in the same pane when `mpv` is installed. During
+playback, Space pauses, ←→ seek and `q` returns to the preview. Look selects
+mpv's [Kitty or true-color terminal output](https://mpv.io/manual/stable/#video-output-drivers)
+for video. Without a supported player it uses a browser pane in Blood Terminal
+or the system player elsewhere. Set `LOOK_PLAYER` to choose another player.
 
 ## Native chat
 
