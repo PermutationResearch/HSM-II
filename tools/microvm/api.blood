@@ -697,9 +697,7 @@ priv fn wake_sandbox(id: str, seconds: u64, memory: bool, me: str) -> bool needs
     team_has_room(1u64)?
     let dir = named(machines(), id)?
     if disk_is_lazy(dir) && !yes_or_no(env_of("LAZY_RESUME") ?? "true", "LAZY_RESUME")? {
-        let held = machine_lock(dir)?
-        defer { let _ = try std.sys.Fs.close(move held) }
-        if there(std.path.join(dir, "cold")) && disk_is_lazy(dir) { fetch_disk(dir)? }
+        hydrate_paused_disk(dir)?
     }
     let life = life_in(dir)
     life.seconds = seconds

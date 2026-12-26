@@ -993,7 +993,7 @@ priv fn files_of(dir: str) -> Vec<str> needs { std.sys.Fs } {
     for e in std.sys.Fs.list(dir) ?? [] {
         let what = try std.sys.Fs.stat(std.path.join(dir, e.name))
         // Sockets and locks belong to this host.
-        if what is .Ok(x) && x.kind is .File && e.name != "waking" && e.name != "moving" && e.name != "routed" { out.push(e.name.clone()) }
+        if what is .Ok(x) && x.kind is .File && e.name != "waking" && e.name != "nbd.lock" && e.name != "moving" && e.name != "routed" { out.push(e.name.clone()) }
     }
     out
 }
@@ -1158,7 +1158,7 @@ priv fn fetch_upload(s: Server, hash: str) needs { Serving } fails { Wrong, Refu
 priv fn held_here(dir: str) -> str needs { Stay } {
     let k = kind_in(dir) ?? return "it has no record"
     if !k.own_disk { return "it has no disk of its own" }
-    if disk_is_lazy(dir) { return "some of its disk is still in the object store" }
+    if disk_is_lazy(dir) && !there(std.path.join(dir, "cold")) { return "pause the machine to its disk before moving it" }
     if !k.shares.is_empty() || !k.granted.is_empty() { return "a folder of this host is shared with it" }
     if !life_in(dir).mounts.is_empty() { return "it has a volume of this host" }
     ""
@@ -1170,6 +1170,7 @@ priv fn put_away(s: Server, id: str) -> Folder needs { Serving } fails { Wrong, 
     let dir = folder_for("machines", id)?
     let why = held_here(dir)
     if !why.is_empty() { fail Wrong { status: 409u16, why: "$id cannot move: $why" } }
+    hydrate_paused_disk(dir)?
     let running = doing(id) is .Some(_)
     // One paused with its memory goes on once, to write its disk out.
     if !running && there(std.path.join(dir, "state")) { go_on(id, s.me)? }

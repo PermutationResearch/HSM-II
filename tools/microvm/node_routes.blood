@@ -315,7 +315,11 @@ priv fn node_answer(s: Server, mut c: Conn, r: Request, route: str, path: Vec<st
         "DELETE sandboxes/*/paused" => {
             if enter_holder(id) {
                 if found(id)?.state == "running" { fail Wrong { status: 409u16, why: "$id is running" } }
-                std.sys.Fs.remove_tree(named(machines(), id)?)?
+                let dir = named(machines(), id)?
+                let held = machine_lock(dir)?
+                defer { let _ = try std.sys.Fs.close(move held) }
+                abandon_disk(dir)
+                std.sys.Fs.remove_tree(dir)?
                 drop_route(id)
             }
         },
@@ -483,9 +487,11 @@ priv fn node_resume(s: Server, mut c: Conn, id: str) -> Reply needs { Serving } 
 }
 
 /// The folder of a sandbox that is paused and may be read by a peer.
-priv fn node_paused(id: str) -> str needs { Stay } fails { Wrong, Refused } {
+priv fn node_paused(id: str) -> str needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
     if found(id)?.state == "running" { fail Wrong { status: 409u16, why: "$id is not paused" } }
-    named(machines(), id)?
+    let dir = named(machines(), id)?
+    hydrate_paused_disk(dir)?
+    dir
 }
 
 priv fn node_snapshot(s: Server, mut c: Conn, id: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {

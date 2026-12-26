@@ -527,6 +527,10 @@ Without either setting, disk-only pauses remain local. A failed upload
 also leaves the local disk in place. This does not move guest memory or
 the sandbox to another node.
 
+Before moving a partly restored machine, pause it with `--disk-only`.
+Cluster migration, node handover and `pause --to-store` can then fetch
+the missing parts and include local writes in the transferred disk.
+
 With `--volumes-dir DIR`, the operator's volumes live in `DIR/local`. Each
 other team uses its own team ID under `DIR`. The default location without
 this option is unchanged. If an earlier build wrote operator volumes directly
@@ -739,7 +743,8 @@ without it macOS refuses to start a machine.
 
 ## How it works
 
-`start --mem-target MIB` gives the machine a balloon: after a few seconds with
+`start --mem-target MIB` (also `--mem-target-mib MIB`) sets the minimum
+memory the guest keeps when it uses a balloon. After a few seconds with
 nothing to do it keeps what it uses and 128 MiB more, and no less than MIB; the
 rest goes back to the Mac until there is work again. With a kernel of
 `kernel/build.sh`, the guest then also has a compressed swap (zram) of half its

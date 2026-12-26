@@ -181,7 +181,7 @@ priv enum Command {
         volume: Vec<str>,
         @cli.Command(help: "A bucket, as s3://BUCKET/PREFIX:/PLACE[:ro|:overlay|:rw]; may be given again")
         bucket: Vec<str>,
-        @cli.Command(help: "While it has nothing to do, give back memory down to what it uses, but keep this much in MiB; 0 for never", long: "mem-target", default: "0")
+        @cli.Command(help: "While it has nothing to do, give back memory down to what it uses, but keep this much in MiB; 0 for never", long: "mem-target", alias: "mem-target-mib", default: "0")
         mem_target: u64,
         @cli.Command(help: "linux: the guest kernel; uefi: a firmware starts the system of the disk", long: "boot-mode", default: "linux")
         boot_mode: str,

@@ -3048,12 +3048,12 @@ await step("an idle machine gives back memory, and has it again for work", async
       .map(Number);
   execSync("sudo rm -f /tmp/balloon");
   // More than the test machine uses, which is what the stand-in's guest reports.
-  run("start saver --memory 65536 --mem-target 100 --dir /tmp");
+  run("start saver --memory 65536 --mem-target-mib 32768 --dir /tmp");
   try {
     for (let i = 0; i < 40 && sizes().length < 2; i++) await pause(500);
     const [whole, shrunk] = sizes();
     assert.equal(whole, 65536);
-    assert.ok(shrunk >= 128 && shrunk < 65536, `${sizes()}`);
+    assert.ok(shrunk >= 32768 && shrunk < 65536, `${sizes()}`);
     run("exec saver -- true");
     assert.equal(sizes().at(-1), 65536);
     assert.throws(
@@ -3572,6 +3572,17 @@ await step(
     await run(program, "resume", id, "--from-store", "--lazy");
     await gone();
     assert.ok(contents(`${dir}/disk`).equals(expected));
+    // A cold re-export combines local writes with the still unread parts.
+    await run(program, "pause", id, "--to-store");
+    await run("MICROVM_LAZY_FILL=0", program, "resume", id, "--from-store", "--lazy");
+    await io("write -P 0x5b 8192 4k", "flush");
+    expected.fill(0x5b, 8192, 8192 + 4096);
+    assert.deepEqual(await here(), [1, 1, 0, 1, 0]);
+    await run(program, "pause", id, "--disk-only");
+    await run(program, "pause", id, "--to-store");
+    await run(program, "resume", id, "--from-store");
+    assert.ok(contents(`${dir}/disk`).equals(expected), "re-export lost a local or remote block");
+    assert.ok(!store.held.has(object));
     // Thrown away before it is all here: the store's copy goes too.
     await run(program, "pause", id, "--to-store");
     await run("MICROVM_LAZY_FILL=0", program, "resume", id, "--from-store", "--lazy");

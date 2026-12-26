@@ -93,6 +93,7 @@ pub fn pause_to_store(name: str, me: str) needs { Stay, std.sys.Tty } fails { Re
     let dir = named(machines(), name)?
     let k = kind_in(dir) ?? fail Refused { why: "there is no machine $name" }
     if !k.shares.is_empty() || !k.granted.is_empty() { fail Refused { why: "$name has a folder or a volume of this host, which stays here" } }
+    if there(std.path.join(dir, "cold")) { hydrate_paused_disk(dir)? }
     whole_disk(dir, name)?
     // One that is paused to its disk already is taken as it is.
     if !there(std.path.join(dir, "cold")) { pause_disk(name, me)? }

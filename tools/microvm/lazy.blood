@@ -162,12 +162,31 @@ priv fn store_cold_disk(dir: str) needs { Serving } fails { Refused, std.sys.IoE
     std.sys.Fs.remove(path)?
 }
 
+/// Handover and re-export need one complete disk, including blocks that
+/// were changed locally after a lazy resume. Never fetch over a live disk.
+priv fn hydrate_paused_disk(dir: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    if !disk_is_lazy(dir) { return }
+    let held = machine_lock(dir)?
+    defer { let _ = try std.sys.Fs.close(move held) }
+    if !there(std.path.join(dir, "cold")) && !there(std.path.join(dir, "state")) {
+        fail Refused { why: "pause the machine before fetching its disk" }
+    }
+    fetch_disk(dir)?
+}
+
 /// Fetches all that is missing, for a machine that is to start with its whole
 /// disk.
 pub fn fetch_disk(dir: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let held = std.sys.Fs.open(std.path.join(dir, "nbd.lock"), .ReadWriteCreate)?
     defer { let _ = try std.sys.Fs.close(move held) }
-    std.sys.Fs.lock(held, .Exclusive)?
+    // A keeper that just paused may still have its disk server closing.
+    for attempt in 0..41 {
+        let locked = try std.sys.Fs.lock(held, .Exclusive)
+        if locked is .Ok(_) { break }
+        if locked is .Err(e) && (attempt == 40 || !(e.kind is .WouldBlock)) { fail e.clone() }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    if !disk_is_lazy(dir) && there(std.path.join(dir, "disk")) { return }
     let r = open_remote(dir)?
     defer { shut_file(r.data); shut_file(r.marks); let _ = try std.sys.Fs.remove_tree(r.work) }
     for i in 0..r.disk.at.len() { fetch_part(mut r, i)? }
