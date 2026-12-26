@@ -1,0 +1,161 @@
+namespace checkout
+
+// WinFsp serves a checkout as a Windows drive. WinFsp is a user-mode
+// filesystem driver (https://winfsp.dev). This file holds the operations the
+// driver asks for, a Unix-socket server that speaks them for tests on any
+// host, and the drive-letter rules Windows uses. A live drive mount still
+// needs Windows and the WinFsp driver.
+
+priv const WINFSP_LISTENER: u64 = 1000000003
+
+@derive(std.Json)
+struct WinFspAsk { op: str, path: str = "", data: str = "", offset: u64 = 0 }
+
+@derive(std.Json)
+struct WinFspStat { kind: str, size: u64, mode: u32 }
+
+@derive(std.Json)
+struct WinFspList { names: Vec<str> }
+
+/// `O:` or `O:\` is a Windows drive root.
+pub fn drive_letter(dir: str) -> Option<str> {
+    let text = std.text.trim(dir)
+    if text.len() < 2 || text.len() > 3 { return .None }
+    let letter = text.byte(0)
+    if !((letter >= 65 && letter <= 90) || (letter >= 97 && letter <= 122)) { return .None }
+    if text.byte(1) != 58 { return .None }
+    if text.len() == 3 && text.byte(2) != 92 && text.byte(2) != 47 { return .None }
+    let upper = if letter >= 97 { letter - 32 } else { letter }
+    .Some("${std.text.from_utf8_slice([upper]) catch { std.Malformed { .. } => "O" }}:")
+}
+
+pub fn winfsp_installed() -> bool needs { Disk } {
+    kind_of("/usr/local/bin/winfsp-tests") is .Some(_) || kind_of("C:/Program Files (x86)/WinFsp/bin/launchctl-x64.exe") is .Some(_) || (std.sys.Env.var("WINFSP_DLL") ?? "") != ""
+}
+
+struct WinFspOne { x: Export, cache: Cache, writable: bool }
+
+priv fn WinFspOne.answer(mut s: WinFspOne, raw: [u8]) -> str needs { Disk } {
+    let asked = std.json.decode<WinFspAsk>(std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => "" }) ?? WinFspAsk { op: "" }
+    if asked.op == "stat" {
+        let node = s.x.find(asked.path) ?? return "{\"error\":\"not_found\"}"
+        return std.json.encode(WinFspStat { kind: if node.kind == DIR { "dir" } else { "file" }, size: node.size, mode: node.mode })
+    }
+    if asked.op == "list" {
+        let node = s.x.find(asked.path) ?? return "{\"error\":\"not_found\"}"
+        if node.kind != DIR { return "{\"error\":\"not_dir\"}" }
+        return std.json.encode(WinFspList { names: s.x.names(asked.path) })
+    }
+    if asked.op == "read" {
+        let node = s.x.find(asked.path) ?? return "{\"error\":\"not_found\"}"
+        if node.kind == DIR { return "{\"error\":\"is_dir\"}" }
+        let bytes: Vec<u8> = if node.disk.is_empty() {
+            let b: Vec<u8> = []
+            try { b = s.cache.content(s.x.store, node.oid)? } catch { Refused { .. } => return "{\"error\":\"io\"}", std.sys.IoError { .. } => return "{\"error\":\"io\"}" }
+            b
+        } else {
+            let read: Option<Vec<u8>> = try std.sys.Fs.read(node.disk)
+            match read { .Some(b) => b, .None => return "{\"error\":\"io\"}" }
+        }
+        let from = std.num.min(asked.offset, bytes.len())
+        return std.json.encode(std.text.from_utf8_slice(bytes.view_of()[from..bytes.len()]) catch { std.Malformed { .. } => "" })
+    }
+    if asked.op == "write" || asked.op == "create" || asked.op == "mkdir" || asked.op == "unlink" {
+        if !s.writable || s.x.closed() { return "{\"error\":\"rofs\"}" }
+        if asked.op == "create" || asked.op == "mkdir" {
+            try { make(mut s.x, parent_of(asked.path), std.path.file_name(asked.path) ?? asked.path.clone(), if asked.op == "mkdir" { DIR } else { FILE }, 420, "", true)? } catch { _ => return "{\"error\":\"io\"}" }
+        }
+        if asked.op == "write" || asked.op == "create" {
+            try { s.x.own(asked.path, mut s.cache)? } catch { _ => return "{\"error\":\"io\"}" }
+            let node = s.x.find(asked.path) ?? return "{\"error\":\"not_found\"}"
+            try { write_file(node, asked.offset, std.bytes.of_str(asked.data).view_of(), .None)? } catch { _ => return "{\"error\":\"io\"}" }
+        }
+        if asked.op == "unlink" {
+            try { s.x.erase(asked.path, false)? } catch { _ => return "{\"error\":\"io\"}" }
+        }
+        return "{\"ok\":true}"
+    }
+    "{\"error\":\"bad_request\"}"
+}
+
+priv fn WinFspOne.drain(mut s: WinFspOne, fd: std.os.Fd, mut inbox: std.bytes.Bytes) -> bool needs { Disk, std.sys.Net } fails { std.sys.IoError } {
+    if std.sys.Net.recv_upto(fd, mut inbox, 1048576)? == 0 { return false }
+    while inbox.len() >= 4 {
+        let n = inbox.view_of()[0].to_u64() + inbox.view_of()[1].to_u64() * 256 + inbox.view_of()[2].to_u64() * 65536 + inbox.view_of()[3].to_u64() * 16777216
+        if n > 1_048_576 { return false }
+        if inbox.len() < 4 + n { break }
+        let body = inbox.view_of()[4..4 + n].to_vec()
+        inbox.consume(4 + n)
+        let reply = std.bytes.of_str(s.answer(body.view_of()))
+        let frame = std.bytes.Bytes.new()
+        frame.push_u32_le(reply.len().to_u32())
+        frame.push_bytes(reply.view_of())
+        std.sys.Net.send(fd, frame.view_of())?
+    }
+    true
+}
+
+/// Serves the WinFsp operations of a checkout on a Unix socket, for tests and
+/// for a Windows host that will load the driver against this process.
+pub fn Places.winfsp_serve(p: Places, what: str, writable: bool) needs { Disk, std.sys.Poll, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let _ = p.record(what)?
+    let dir = std.path.join(p.state, "winfsp")
+    folder(dir)?
+    let sock = std.path.join(dir, "$what.sock")
+    if sock.len() > 103 { fail Refused { why: "the path is too long for a socket: $sock" } }
+    if kind_of(sock) is .Some(_) { std.sys.Fs.remove(sock)? }
+    let listener = std.sys.Unix.listen(sock, 16)?
+    defer std.sys.Net.close_quiet(move listener)
+    set_mode(sock, 384) catch { std.os.Errno { .. } => fail Refused { why: "cannot keep others out of $sock" } }
+    let x = p.export(what)?
+    x.apart = true
+    let served = WinFspOne { x, cache: Cache { blobs: Map.new(), bytes: 0, limit: p.memory, dir: std.path.join(dir, "$what.cache"), held: Unwritten.none(0) }, writable }
+    folder(served.cache.dir)?
+    say(sock)?
+    let poll = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poll) }
+    std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: WINFSP_LISTENER }, std.sys.Interest.of(.Readable))?
+    let conns: Map<i32, std.bytes.Bytes> = Map.new()
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    let until = std.sys.Clock.wall().ns + 30_000_000_000
+    while std.sys.Clock.wall().ns < until {
+        let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(200_000_000))?
+        for i in 0..ready.len() {
+            let token = ready[i].token.raw
+            if token == WINFSP_LISTENER {
+                let .Some(client) = accepted(try std.sys.Unix.accept(listener)) else { continue }
+                let fd = std.os.into_raw(move client)
+                let added = try std.sys.Poll.register(mut poll, fd, std.sys.Token { raw: fd.to_i64().to_u64() }, std.sys.Interest.of(.Readable))
+                if added is .Err(_) { std.sys.Net.close_quiet(std.os.from_raw(fd)); continue }
+                conns.insert(fd, std.bytes.Bytes.new())
+                continue
+            }
+            let fd = token.to_i32()
+            let inbox = conns.shift_remove(fd) ?? continue
+            let f = std.os.from_raw(fd)
+            let got = try served.drain(f, mut inbox)
+            if got is .Ok(true) {
+                let _ = std.os.into_raw(move f)
+                conns.insert(fd, move inbox)
+            } else {
+                let gone = try std.sys.Poll.deregister(mut poll, fd)
+                if gone is .Err(_) {}
+                std.sys.Net.close_quiet(move f)
+            }
+        }
+    }
+}
+
+/// Mounts a checkout on a Windows drive letter through WinFsp.
+pub fn Places.mount_winfsp(p: Places, what: str, drive: str) -> str needs { Disk } fails { Refused, std.sys.IoError } {
+    let letter = drive_letter(drive) ?? fail Refused { why: "$drive is not a drive root: checkouts on Windows mount on a free drive letter such as O:" }
+    if !std.os.linux() && kind_of("/sbin/mount_nfs") is .Some(_) {
+        fail Refused { why: "WinFsp drive mounting is for Windows; this host is not Windows", exit: 1 }
+    }
+    if std.os.linux() {
+        fail Refused { why: "WinFsp drive $letter needs Windows and the WinFsp driver; the protocol server is `checkout win-fsp-serve $what`", exit: 1 }
+    }
+    if !winfsp_installed() { fail Refused { why: "WinFsp is not installed", exit: 1 } }
+    let _ = p.export(what)?
+    fail Refused { why: "WinFsp is present but this build has no Windows driver binding yet", exit: 1 }
+}

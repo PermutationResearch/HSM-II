@@ -1,0 +1,16 @@
+namespace checkout
+
+// Windows drive mounting for checkout. NFS is not a Windows mount; ovnfs maps
+// a drive to its SMB share or to WinFsp. This file holds those rules so a
+// Windows build of checkout.exe can mount `O:` and so unit tests on Linux can
+// check the drive-letter and protocol choices.
+
+/// How a Windows host mounts a checkout: WinFsp when asked, else SMB.
+pub fn windows_mount_proto(proto: str) -> str fails { Refused } {
+    if proto.is_empty() || proto == "smb" { return "smb" }
+    if proto == "winfsp" { return "winfsp" }
+    fail Refused { why: "NFS mounts unsupported on Windows; use --proto smb or --proto winfsp" }
+}
+
+/// The `checkout.exe` name a Windows build writes.
+pub fn windows_exe_name() -> str { "checkout.exe" }

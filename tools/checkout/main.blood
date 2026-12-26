@@ -56,7 +56,7 @@ priv fn runs_alone(command: Command) -> bool {
     match command {
         .Serve { action, .. } => action == "run" || action == "keep" || action == "guard" || action == "admin",
         .Mesh { action, .. } => action == "run",
-        .LinkServe { .. } | .ShareServe { .. } => true,
+        .LinkServe { .. } | .ShareServe { .. } | .WinFspServe { .. } => true,
         .Smb { wanted, .. } => wanted is .Some(_),
         _ => false,
     }
@@ -193,11 +193,14 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         .Unmount { dir } => p.unmount(dir)?,
         .Ticket { what } => say(p.client_command(what)?)?,
         .Subscribe => p.subscribe()?,
-        .Share { checkout, to, rw } => {
+        .Share { checkout, to, rw, kernel } => {
             let _ = p.record(checkout)?
             match to {
-                .Some(there) => p.attach_there(checkout, there, .None, !rw, .None)?,
-                .None => p.share(checkout, rw, c.json)?,
+                .Some(there) => {
+                    if kernel { fail Refused { why: "--kernel shares a checkout with a virtual machine, not with HOST" } }
+                    p.attach_there(checkout, there, .None, !rw, .None)?
+                },
+                .None => if kernel { p.share_kernel(checkout, rw, c.json)? } else { p.share(checkout, rw, c.json)? },
             }
         },
         .Mesh { action, arg, relay, direct, name, listen } => p.mesh_command(action, arg, relay, direct ?? "", name, listen, c.json)?,
@@ -249,7 +252,11 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         .LinkServe { name, socket } => p.link_serve(name, socket)?,
         .LinkPipe { .. } => {},
         .FuseRelay { .. } => {},
-        .ShareServe { checkout, mode } => p.share_serve(checkout, mode == "rw")?,
+        .WinFspServe { checkout, mode } => p.winfsp_serve(checkout, mode != "ro")?,
+        .ShareServe { checkout, mode } => {
+            if mode == "kernel-rw" || mode == "kernel-ro" { p.kernel_serve(checkout, mode == "kernel-rw")? }
+            else { p.share_serve(checkout, mode == "rw")? }
+        },
         .Fill { name } => p.fetch_rest(name)?,
         .Receive { name, source, socket, tree, listing, url, commit } => {
             let upstream: Option<(str, str)> = if url is .Some(u) && commit is .Some(id) { .Some((u.clone(), id.clone())) } else { .None }

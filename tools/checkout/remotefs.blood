@@ -302,6 +302,10 @@ pub fn Places.unshare_all(p: Places) needs { Disk } fails { std.sys.IoError } {
     let dir = std.path.join(p.state, "shares")
     if kind_of(dir) is .None { return }
     for f in std.sys.Fs.list(dir)? { if f.name.ends_with(".want") { std.sys.Fs.remove(std.path.join(dir, f.name))? } }
+    let kernel = std.path.join(dir, "kernel")
+    if kind_of(kernel) is .Some(_) {
+        for f in std.sys.Fs.list(kernel)? { if f.name.ends_with(".want") { std.sys.Fs.remove(std.path.join(kernel, f.name))? } }
+    }
 }
 
 /// `share CHECKOUT`: starts serving it in the background, if that is not being
