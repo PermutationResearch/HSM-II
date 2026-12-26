@@ -1974,7 +1974,7 @@ index 8bc8e697b..53ab4ec82 100644
          if ly_find_pane_in_tab(ws.tabs[active], z_pane) is .Some(_) {
              panes.push(LyPaneRect { pane: z_pane, rect: safe_bounds })
 diff --git a/main.blood b/main.blood
-index dc0518cc5..55d434805 100644
+index dc0518cc5..1b5d601ff 100644
 --- a/main.blood
 +++ b/main.blood
 @@ -1373,7 +1373,7 @@ priv fn dm_run_single(parsed: DmArgs) -> u8
@@ -3105,7 +3105,14 @@ index dc0518cc5..55d434805 100644
          app.wins[wi].model.is_focused = false
          app.wins[wi].ime_has_state = false
          app.wins[wi].tracker = ui.terminal.InputTracker.new()
-@@ -5289,6 +5778,15 @@ priv fn bt_handle_host_event(
+@@ -5283,12 +5772,22 @@ priv fn bt_handle_host_event(
+             return true
+         }
+         if ev.kind == ui.engine.EV_UP {
++            bt_tmux_release(mut app, wi, mux)
+             app.wins[wi].dragging = false
+             app.wins[wi].drag_split = .None
+             app.wins[wi].model.dirty = true
              return true
          }
      }
@@ -3121,7 +3128,7 @@ index dc0518cc5..55d434805 100644
      if !(app.wins[wi].model.overlay is BtOverlay.None) {
          if ev.kind == ui.engine.EV_MODS {
              bt_sync_tracker_mods(mut app.wins[wi].tracker, ev, app.platform)
-@@ -5298,9 +5796,30 @@ priv fn bt_handle_host_event(
+@@ -5298,9 +5797,30 @@ priv fn bt_handle_host_event(
          return true
      }
      let bar_h: f32 = bt_chrome_bar_height(app.wins[wi].model)
@@ -3152,7 +3159,7 @@ index dc0518cc5..55d434805 100644
                  bt_exec_action(mut app, win_id, action, mux, now_ns)
                  return true
              }
-@@ -5310,6 +5829,11 @@ priv fn bt_handle_host_event(
+@@ -5310,6 +5830,11 @@ priv fn bt_handle_host_event(
              .Unmatched => {}
          }
      }
@@ -3164,7 +3171,7 @@ index dc0518cc5..55d434805 100644
      if ev.kind == ui.engine.EV_KEY {
          if ly_active_pane(app.wins[wi].model.ws) is .Some(pid) {
              if bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pid) is .Some(pi) {
-@@ -5324,7 +5848,7 @@ priv fn bt_handle_host_event(
+@@ -5324,7 +5849,7 @@ priv fn bt_handle_host_event(
                      }
                  }
              }
@@ -3173,7 +3180,7 @@ index dc0518cc5..55d434805 100644
              let lx: f32 = app.wins[wi].pointer_x - rect.x
              let ly: f32 = app.wins[wi].pointer_y - rect.y
              bt_forward_ev_to_pane(mut app, win_id, pid, ev, lx, ly, ime_text, mux, now_ns)
-@@ -5335,7 +5859,7 @@ priv fn bt_handle_host_event(
+@@ -5335,7 +5860,7 @@ priv fn bt_handle_host_event(
          || ev.kind == ui.engine.EV_KEY_UP || ev.kind == ui.engine.EV_MODS
      {
          if ly_active_pane(app.wins[wi].model.ws) is .Some(pid) {
@@ -3182,7 +3189,7 @@ index dc0518cc5..55d434805 100644
              let lx: f32 = app.wins[wi].pointer_x - rect.x
              let ly: f32 = app.wins[wi].pointer_y - rect.y
              bt_forward_ev_to_pane(mut app, win_id, pid, ev, lx, ly, ime_text, mux, now_ns)
-@@ -5343,12 +5867,15 @@ priv fn bt_handle_host_event(
+@@ -5343,12 +5868,15 @@ priv fn bt_handle_host_event(
          return ev.kind != ui.engine.EV_MODS
      }
      if ev.kind == ui.engine.EV_DOWN {
@@ -3199,7 +3206,7 @@ index dc0518cc5..55d434805 100644
              app.wins[wi].bar_press_active = true
              app.wins[wi].last_ptr_in_bar = true
              let _ = bt_scene_input(mut app.wins[wi], ev, px, py)
-@@ -5357,7 +5884,13 @@ priv fn bt_handle_host_event(
+@@ -5357,8 +5885,15 @@ priv fn bt_handle_host_event(
              return true
          }
          let bounds: LyRect = bt_ws_bounds(app.wins[wi].model)
@@ -3212,9 +3219,11 @@ index dc0518cc5..55d434805 100644
 +            return true
 +        }
          if bt_hit_divider(res.dividers.view_of(), px, py) is .Some(div) {
++            bt_tmux_grab(mut app, win_id, res.panes.view_of(), div, px, py)
              app.wins[wi].dragging = true
              app.wins[wi].drag_split = .Some(div.split)
-@@ -5367,6 +5900,13 @@ priv fn bt_handle_host_event(
+             app.wins[wi].drag_dir = div.dir
+@@ -5367,6 +5902,13 @@ priv fn bt_handle_host_event(
              return true
          }
          if bt_hit_pane(res.panes.view_of(), px, py) is .Some(pr) {
@@ -3228,7 +3237,7 @@ index dc0518cc5..55d434805 100644
              let cur_active: Option<PaneId> = ly_active_pane(app.wins[wi].model.ws)
              if cur_active != .Some(pr.pane) {
                  if ly_focus_pane(mut app.wins[wi].model.ws, pr.pane) {
-@@ -5376,8 +5916,18 @@ priv fn bt_handle_host_event(
+@@ -5376,8 +5918,18 @@ priv fn bt_handle_host_event(
              if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi2) {
                  app.wins[wi2].pane_drag_active = true
              }
@@ -3249,7 +3258,7 @@ index dc0518cc5..55d434805 100644
          }
          return true
      }
-@@ -5387,15 +5937,16 @@ priv fn bt_handle_host_event(
+@@ -5387,15 +5939,16 @@ priv fn bt_handle_host_event(
          app.wins[wi].has_ptr = true
          app.wins[wi].pointer_x = px
          app.wins[wi].pointer_y = py
@@ -3268,7 +3277,7 @@ index dc0518cc5..55d434805 100644
          let bar_pressed: bool = app.wins[wi].bar_press_active
          if in_bar || bar_pressed || app.wins[wi].last_ptr_in_bar {
              app.wins[wi].last_ptr_in_bar = in_bar
-@@ -5407,10 +5958,11 @@ priv fn bt_handle_host_event(
+@@ -5407,10 +5960,11 @@ priv fn bt_handle_host_event(
              if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi2) {
                  if !app.wins[wi2].bar_press_active && (app.wins[wi2].model.overlay is BtOverlay.None) {
                      let bounds: LyRect = bt_ws_bounds(app.wins[wi2].model)
@@ -3283,7 +3292,7 @@ index dc0518cc5..55d434805 100644
                      }
                  }
              }
-@@ -5423,6 +5975,28 @@ priv fn bt_handle_host_event(
+@@ -5423,6 +5977,28 @@ priv fn bt_handle_host_event(
          app.wins[wi].has_ptr = true
          app.wins[wi].pointer_x = px
          app.wins[wi].pointer_y = py
@@ -3312,7 +3321,7 @@ index dc0518cc5..55d434805 100644
          if app.wins[wi].bar_press_active {
              app.wins[wi].bar_press_active = false
              let _ = bt_scene_input(mut app.wins[wi], ev, px, py)
-@@ -5433,7 +6007,7 @@ priv fn bt_handle_host_event(
+@@ -5433,7 +6009,7 @@ priv fn bt_handle_host_event(
          if app.wins[wi].pane_drag_active {
              app.wins[wi].pane_drag_active = false
              if ly_active_pane(app.wins[wi].model.ws) is .Some(pid) {
@@ -3321,7 +3330,7 @@ index dc0518cc5..55d434805 100644
                  let shifted: ui.engine.HostEvent = bt_shift_ev_xy(ev, rect.x, rect.y)
                  bt_forward_ev_to_pane(mut app, win_id, pid, shifted, px - rect.x, py - rect.y, ime_text, mux, now_ns)
              }
-@@ -5444,9 +6018,15 @@ priv fn bt_handle_host_event(
+@@ -5444,9 +6020,15 @@ priv fn bt_handle_host_event(
      if ev.kind == ui.engine.EV_SCROLL {
          let px: f32 = app.wins[wi].pointer_x
          let py: f32 = app.wins[wi].pointer_y
@@ -3338,7 +3347,7 @@ index dc0518cc5..55d434805 100644
              let target_opt: Option<LyPaneRect> = if app.wins[wi].has_ptr {
                  match bt_hit_pane(res.panes.view_of(), px, py) {
                      .Some(pr) => .Some(pr),
-@@ -5462,7 +6042,8 @@ priv fn bt_handle_host_event(
+@@ -5462,7 +6044,8 @@ priv fn bt_handle_host_event(
                  }
              }
              if target_opt is .Some(pr) {
@@ -3348,7 +3357,7 @@ index dc0518cc5..55d434805 100644
                  return true
              }
          }
-@@ -5477,9 +6058,9 @@ priv fn bt_sync_cursor_and_ime(mut win: BtWin, update_ime: bool) needs { ui.Wind
+@@ -5477,9 +6060,9 @@ priv fn bt_sync_cursor_and_ime(mut win: BtWin, update_ime: bool) needs { ui.Wind
          want_cursor = if win.drag_dir == .Horizontal { .ResizeEW } else { .ResizeNS }
      } else if win.model.overlay is BtOverlay.None {
          let bar_h: f32 = bt_chrome_bar_height(win.model)
@@ -3360,7 +3369,7 @@ index dc0518cc5..55d434805 100644
              let hit_div: Option<LyDivider> = if !win.pane_drag_active && win.has_ptr {
                  bt_hit_divider(res.dividers.view_of(), win.pointer_x, win.pointer_y)
              } else {
-@@ -5510,7 +6091,13 @@ priv fn bt_sync_cursor_and_ime(mut win: BtWin, update_ime: bool) needs { ui.Wind
+@@ -5510,7 +6093,13 @@ priv fn bt_sync_cursor_and_ime(mut win: BtWin, update_ime: bool) needs { ui.Wind
          return
      }
      let next_ime: DmImeSnap = DmImeSnap {}
@@ -3375,7 +3384,7 @@ index dc0518cc5..55d434805 100644
          if ly_active_pane(win.model.ws) is .Some(pid) {
              if bt_find_pane_idx(win.model.panes.view_of(), pid) is .Some(pi) {
                  let rect: LyRect = bt_pane_rect_for(win.model, pid)
-@@ -5735,12 +6322,41 @@ priv fn bt_poll_inline_locals(
+@@ -5735,12 +6324,41 @@ priv fn bt_poll_inline_locals(
      }
  }
 
@@ -3418,7 +3427,7 @@ index dc0518cc5..55d434805 100644
      if events.len() == 0u64 {
          return
      }
-@@ -5756,12 +6372,30 @@ priv fn bt_apply_mux_events(
+@@ -5756,12 +6374,30 @@ priv fn bt_apply_mux_events(
                      let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { continue }
                      let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane_id) else { continue }
                      let actions: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
@@ -3449,7 +3458,7 @@ index dc0518cc5..55d434805 100644
                      let is_active_tab: bool = match ly_find_pane(app.wins[wi].model.ws, pane_id) {
                          .Some(loc) => loc.tab_idx == app.wins[wi].model.ws.active,
                          .None => true,
-@@ -5787,15 +6421,19 @@ priv fn bt_apply_mux_events(
+@@ -5787,15 +6423,19 @@ priv fn bt_apply_mux_events(
              }
              .Exited { mux_id, exit_status, status } => {
                  if bt_find_pane_by_mux(app.wins.view_of(), mux_id) is .Some((win_id, pane_id)) {
@@ -3470,7 +3479,7 @@ index dc0518cc5..55d434805 100644
                          bt_close_pane_force(mut app, win_id, pane_id, mux, now_ns)
                      } else if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi2) {
                          if bt_find_pane_idx(app.wins[wi2].model.panes.view_of(), pane_id) is .Some(pi2) {
-@@ -5843,6 +6481,8 @@ priv fn bt_tick_windows(
+@@ -5843,6 +6483,8 @@ priv fn bt_tick_windows(
              app.wins[wi].toast_until_ns = 0u64
              app.wins[wi].model.dirty = true
          }
@@ -3479,7 +3488,7 @@ index dc0518cc5..55d434805 100644
          let pi: u64 = 0u64
          while pi < app.wins[wi].model.panes.len() {
              let pid: PaneId = app.wins[wi].model.panes[pi].id
-@@ -5862,6 +6502,7 @@ priv fn bt_win_wait_ms(w: BtWin, now_ns: u64, cur_wait: u64) -> u64 {
+@@ -5862,6 +6504,7 @@ priv fn bt_win_wait_ms(w: BtWin, now_ns: u64, cur_wait: u64) -> u64 {
          return 0u64
      }
      let wait: u64 = if w.scene.wants_frame() && cur_wait > 16u64 { 16u64 } else { cur_wait }
@@ -3487,7 +3496,7 @@ index dc0518cc5..55d434805 100644
      if w.model.bell_flash {
          wait = dm_clamp_deadline_ms(wait, now_ns, .Some(w.bell_until_ns))
      }
-@@ -5904,9 +6545,13 @@ priv fn bt_compute_wait_ms(app: BtApp, now_ns: u64) -> u64 {
+@@ -5904,9 +6547,13 @@ priv fn bt_compute_wait_ms(app: BtApp, now_ns: u64) -> u64 {
          }
          wi += 1u64
      }
@@ -3501,7 +3510,7 @@ index dc0518cc5..55d434805 100644
      wait
  }
 
-@@ -5992,14 +6637,15 @@ priv fn bt_run_headless_demo(
+@@ -5992,14 +6639,15 @@ priv fn bt_run_headless_demo(
      }
      match parsed.headless_mode {
          .Terminal => {}
@@ -3519,7 +3528,7 @@ index dc0518cc5..55d434805 100644
              bt_sync_window_layout(mut app, win_id, mux, now0, true)
          }
          .Settings => {
-@@ -6040,7 +6686,7 @@ priv fn bt_run_app_inner(
+@@ -6040,7 +6688,7 @@ priv fn bt_run_app_inner(
      mut app: BtApp,
      parsed: DmArgs,
      mux: view BtMux,
@@ -3528,7 +3537,7 @@ index dc0518cc5..55d434805 100644
      let now0: u64 = std.sys.Clock.now()
      app.last_cfg_poll_ns = now0
      if app.is_demo {
-@@ -6050,10 +6696,27 @@ priv fn bt_run_app_inner(
+@@ -6050,10 +6698,27 @@ priv fn bt_run_app_inner(
      }
      let init_cmd: str = app.initial_cmd.clone()
      let init_cwd: str = app.initial_cwd.clone()
@@ -3556,7 +3565,7 @@ index dc0518cc5..55d434805 100644
      if bt_find_win_idx(app.wins.view_of(), first_id) is .Some(wi) {
          if app.initial_cmd.len() > 0u64 && app.wins[wi].model.panes.len() > 0u64 {
              app.initial_cmd_mux_id = app.wins[wi].model.panes[0u64].mux_id
-@@ -6063,7 +6726,22 @@ priv fn bt_run_app_inner(
+@@ -6063,7 +6728,22 @@ priv fn bt_run_app_inner(
      bt_sync_hotkey(mut app, mux, now0)
      while !app.quitting && app.wins.len() > 0u64 {
          app.quit_prompted_this_tick = false
@@ -3579,7 +3588,7 @@ index dc0518cc5..55d434805 100644
          let mux_events: Vec<BtMuxEvent> = match mux {
              .Active { shared, waker } => bt_mux_drain_events(shared, waker),
              .None => Vec.new<BtMuxEvent>(),
-@@ -6074,6 +6752,7 @@ priv fn bt_run_app_inner(
+@@ -6074,6 +6754,7 @@ priv fn bt_run_app_inner(
          if mux_events.len() > 0u64 {
              bt_apply_mux_events(mut app, move mux_events, mux, now_ns)
          }
@@ -3587,7 +3596,7 @@ index dc0518cc5..55d434805 100644
          bt_reconcile_hotkey_and_liveness(mut app, mux, now_ns)
          if app.quitting || app.wins.len() == 0u64 {
              break
-@@ -6081,6 +6760,8 @@ priv fn bt_run_app_inner(
+@@ -6081,6 +6762,8 @@ priv fn bt_run_app_inner(
          let wait_ms: u64 = bt_compute_wait_ms(app, std.sys.Clock.now())
          let polled: Vec<(u64, Vec<(ui.engine.HostEvent, str)>)> = Vec.new<(u64, Vec<(ui.engine.HostEvent, str)>)>()
          bt_poll_all_windows(mut app, wait_ms, mut polled)
@@ -3596,7 +3605,7 @@ index dc0518cc5..55d434805 100644
          let ev_now_ns: u64 = std.sys.Clock.now()
          for pair in move polled {
              let (wid, evs) = move pair
-@@ -6121,6 +6802,8 @@ priv fn bt_run_app_inner(
+@@ -6121,6 +6804,8 @@ priv fn bt_run_app_inner(
              break
          }
          bt_tick_windows(mut app, mux, post_ns)
@@ -3605,7 +3614,7 @@ index dc0518cc5..55d434805 100644
          if !app.cfg_store.path.is_empty() && dm_elapsed_ns(app.last_cfg_poll_ns, post_ns) >= bt_CONFIG_POLL_NS {
              app.last_cfg_poll_ns = post_ns
              let target_id: u64 = if app.focused_win_id != 0u64 { app.focused_win_id } else { app.wins[0u64].model.win_id }
-@@ -6143,7 +6826,16 @@ priv fn bt_run_app_inner(
+@@ -6143,7 +6828,16 @@ priv fn bt_run_app_inner(
          }
          bt_reconcile_hotkey_and_liveness(mut app, mux, post_ns)
      }
@@ -3622,7 +3631,7 @@ index dc0518cc5..55d434805 100644
      dm_finish_cmd_exit_code(true, app.initial_cmd_exit_code)
  }
 
-@@ -6168,11 +6860,20 @@ priv fn bt_consume_app(move app: BtApp) needs { ui.WindowHost, pty.PtySys, std.o
+@@ -6168,11 +6862,20 @@ priv fn bt_consume_app(move app: BtApp) needs { ui.WindowHost, pty.PtySys, std.o
      }
  }
 
@@ -3645,7 +3654,7 @@ index dc0518cc5..55d434805 100644
      let platform: ui.terminal.HostPlatform = ui.terminal.HostPlatform.current()
      let home: str = match std.sys.Env.var_non_empty("HOME") {
          .Some(h) => h,
-@@ -6203,14 +6904,18 @@ priv fn bt_run_app(parsed: DmArgs) -> u8
+@@ -6203,14 +6906,18 @@ priv fn bt_run_app(parsed: DmArgs) -> u8
      } else {
          .None
      }
@@ -3666,7 +3675,7 @@ index dc0518cc5..55d434805 100644
      }
      let app: BtApp = BtApp {
          is_demo,
-@@ -6230,12 +6935,16 @@ priv fn bt_run_app(parsed: DmArgs) -> u8
+@@ -6230,12 +6937,16 @@ priv fn bt_run_app(parsed: DmArgs) -> u8
          wins: Vec.new<BtWin>(),
          hotkey_raw: "",
          inline_locals: Vec.new<BtInlineLocal>(),
@@ -3683,7 +3692,7 @@ index dc0518cc5..55d434805 100644
      if !is_demo && !is_headless && std.os.target_os() < 2u8 && std.tasks.Tasks.width() > 1u64 {
          let setup: Option<(std.sys.Poller, std.sys.Waker)> = try {
              let poller: std.sys.Poller = std.sys.Poll.open()?
-@@ -6288,7 +6997,7 @@ priv fn bt_run_app(parsed: DmArgs) -> u8
+@@ -6288,7 +6999,7 @@ priv fn bt_run_app(parsed: DmArgs) -> u8
  }
 
  priv fn dm_run(parsed: DmArgs) -> u8
@@ -3692,7 +3701,7 @@ index dc0518cc5..55d434805 100644
  {
      if parsed.error is .Some(msg) {
          dm_write_stderr(std.text.concat("bterm: ", std.text.concat(msg, "\n")))
-@@ -6310,6 +7019,12 @@ priv fn dm_run(parsed: DmArgs) -> u8
+@@ -6310,6 +7021,12 @@ priv fn dm_run(parsed: DmArgs) -> u8
 
  /// Executable entry point (`blood build --dev bterm.main -o /tmp/bterm`).
  pub fn main() -> u8 {
@@ -3705,7 +3714,7 @@ index dc0518cc5..55d434805 100644
      provide {
          std.sys.SystemEnv,
          std.sys.FsSys,
-@@ -6318,6 +7033,7 @@ pub fn main() -> u8 {
+@@ -6318,6 +7035,7 @@ pub fn main() -> u8 {
          std.sys.SystemProcess,
          std.sys.Clock.Live,
          std.sys.Net.Live,
@@ -3713,7 +3722,7 @@ index dc0518cc5..55d434805 100644
          std.sys.Poll.Live,
          std.sys.Random.Live,
          std.sys.TlsRoots.Live,
-@@ -6327,6 +7043,7 @@ pub fn main() -> u8 {
+@@ -6327,6 +7045,7 @@ pub fn main() -> u8 {
          ui.terminal.KittyTransferSys,
          ui.WindowHost,
          ui.desktop.DesktopSys,

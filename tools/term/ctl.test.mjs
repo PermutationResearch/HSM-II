@@ -456,6 +456,15 @@ test(
       const seen = m.ctl("text", id(right));
       return seen.status === 0 && seen.stdout.includes("typed-44");
     }, "what was typed");
+    // Dragging the split here must move the actual divider in tmux.
+    const width = () =>
+      Number(tmux("display-message", "-p", "-t", "work:first.0", "#{pane_width}"));
+    const initial = width();
+    const x = Math.floor((left.x + left.w + right.x) / 2);
+    const y = left.y + Math.floor(left.h / 2);
+    m.ok("drag", x, y, x + 80, y);
+    await until(() => width() > initial, "the divider to move in tmux");
+    await until(() => tab("first").some((pane) => pane.x > right.x), "the resized layout");
     // Changes made in tmux show.
     tmux("split-window", "-v", "-t", "work:second", "/bin/sh");
     await until(() => tab("second").length === 2, "the split made in tmux");

@@ -18,6 +18,8 @@ priv struct BtTmux {
     gate_mux: u64,
     /// How big a cell is in that window, for the size tmux is told.
     cell: ui.terminal.CellMetrics,
+    /// Pane just before the divider, and pointer position at button down.
+    drag: Option<(u64, f32)> = .None,
     windows: Vec<BtTmuxWindow> = [],
     panes: Vec<BtTmuxPane> = [],
     /// The panes whose earlier screen is asked for, in the order of the asking.
@@ -150,6 +152,45 @@ priv fn bt_tmux_closed(mut app: BtApp, mux_id: u64, mux: view BtMux) needs { pty
             bt_tmux_send(mut app, gate, "kill-pane -t %$id\n", mux)
             return
         }
+    }
+}
+
+/// Track the pane touching the divider on its left or top, including in
+/// nested splits. Window movement previews the split locally until release.
+priv fn bt_tmux_grab(mut app: BtApp, win: u64, panes: [LyPaneRect], div: LyDivider, x: f32, y: f32) {
+    let across: bool = div.dir == .Horizontal
+    let hit = if across { bt_hit_pane(panes, div.rect.x - 0.5, y) } else { bt_hit_pane(panes, x, div.rect.y - 0.5) }
+    for i in 0u64..app.extra.tmux.len() {
+        if app.extra.tmux[i].win != win { continue }
+        app.extra.tmux[i].drag = .None
+        let .Some(pr) = hit else { continue }
+        for p in app.extra.tmux[i].panes {
+            if p.pane == pr.pane {
+                app.extra.tmux[i].drag = .Some((p.id, if across { x } else { y }))
+                break
+            }
+        }
+    }
+}
+
+/// One resize per drag. Sending intermediate sizes lets tmux's layout
+/// notifications rebuild the tab while its divider is still being dragged.
+priv fn bt_tmux_release(mut app: BtApp, wi: u64, mux: view BtMux) needs { pty.PtySys, std.os.Libc, std.Log } {
+    let across: bool = app.wins[wi].drag_dir == .Horizontal
+    let pos: f32 = if across { app.wins[wi].pointer_x } else { app.wins[wi].pointer_y }
+    for i in 0u64..app.extra.tmux.len() {
+        if app.extra.tmux[i].win != app.wins[wi].model.win_id { continue }
+        let .Some((id, start)) = app.extra.tmux[i].drag else { continue }
+        app.extra.tmux[i].drag = .None
+        let cell: f32 = if across { app.extra.tmux[i].cell.cell_w } else { app.extra.tmux[i].cell.cell_h }
+        if cell <= 0.0 { return }
+        let steps: u64 = (std.f32.abs(pos - start) / cell + 0.5).to_u64()
+        if steps == 0u64 { return }
+        let dir: str = if across { if pos > start { "R" } else { "L" } } else { if pos > start { "D" } else { "U" } }
+        let gate: u64 = app.extra.tmux[i].gate_mux
+        app.extra.tmux[i].asked.push(.None)
+        bt_tmux_send(mut app, gate, "resize-pane -t %$id -$dir $steps\n", mux)
+        return
     }
 }
 

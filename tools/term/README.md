@@ -211,7 +211,7 @@ The build uses Blood 0.0.23. It takes `bterm` from a clone of github.com/anomaly
 - `tmux -CC` (also `tmux -CC attach`) shows each tmux window as a tab and its
   panes as panes, with what was on them. Typing goes to tmux, panes closed here
   are killed there, and Escape in the pane tmux runs in detaches. Dragging a
-  divider does not resize tmux's panes.
+  divider previews the split locally and resizes the panes in tmux on release.
 - A pane that runs tmux has a line of the session's windows under it; a click
   shows one. `tmux_status = false` leaves it out. It needs `keep`.
 - `native_prompt = true` draws the prompt in zsh, bash and fish from the parts
