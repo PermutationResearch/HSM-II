@@ -532,20 +532,10 @@ jobs:
       OLLAMA_URL: ${{ matrix.provider == 'ollama' && (secrets.OLLAMA_URL || 'http://127.0.0.1:11434') || '' }}
       LOCAL_OLLAMA: ${{ matrix.provider == 'ollama' && !secrets.OLLAMA_URL }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 1
-          filter: blob:none
-          persist-credentials: false
-          sparse-checkout: |
-            scripts/ci-provider-lane.sh
-            scripts/ci-mock-provider.mjs
-          sparse-checkout-cone-mode: false
-      - name: Require a live credential or a local mock endpoint
+      - name: Require the selected provider credential
         shell: bash
         run: |
           set -euo pipefail
-          . scripts/ci-provider-lane.sh "${{ matrix.provider }}"
           case "${{ matrix.provider }}" in
             openai) key=OPENAI_API_KEY ;;
             anthropic) key=ANTHROPIC_API_KEY ;;
@@ -558,6 +548,14 @@ jobs:
 
       # In the absence of a configured service, localhost is valid only
       # after a real generation with the same default model as the smoke.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: env.LOCAL_OLLAMA == 'true'
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout: scripts/ci-local-ollama.sh
+          sparse-checkout-cone-mode: false
       - name: Verify local Ollama inference
         if: env.LOCAL_OLLAMA == 'true'
         run: bash scripts/ci-local-ollama.sh probe
@@ -715,7 +713,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          . scripts/ci-provider-lane.sh "${{ matrix.provider }}"
           export SMOKE_PROVIDER="${{ matrix.provider }}"
           case "${{ matrix.provider }}" in
             openai)
@@ -827,7 +824,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          . scripts/ci-provider-lane.sh "${{ matrix.provider }}"
           export HSM_LLM_PROVIDER_ORDER="${{ matrix.provider }}" HSM_LLM_MAX_RETRIES=0 HSM_EVAL_CACHE_DIR=""
           case "${{ matrix.provider }}" in
             openai)

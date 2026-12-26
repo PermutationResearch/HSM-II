@@ -4261,6 +4261,12 @@ test("the patches of the toolkit's parts take its files as they are, and no othe
     const files = [...String(patch).matchAll(/^\+\+\+ b\/(.+)$/gm)].map((found) => found[1]);
     assert.ok(files.length > 0);
     for (const name of files) {
+      // New files are added from /dev/null; the pinned Blood commit has no copy.
+      const created = new RegExp(
+        `^--- /dev/null\\n\\+\\+\\+ b/${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
+        "m",
+      ).test(String(patch));
+      if (created) continue;
       const file = execFileSync("git", ["-C", source, "show", `${commit}:${dir}/${name}`], {
         maxBuffer: 1 << 26,
       });
