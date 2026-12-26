@@ -41,6 +41,7 @@
     "owns": [
       "src/company_os/http_*.rs",
       "src/company_os/http_api/**",
+      "src/company_os/http_companies/**",
       "src/company_os/http_tasks/**",
       "src/company_os/http_worker/**",
       "src/company_os/control_plane.rs",
