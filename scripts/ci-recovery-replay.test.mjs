@@ -87,7 +87,12 @@ test("both frozen snapshots assign every generated test to exactly one worker", 
     for (let index = 1; index <= 16; ++index) {
       const shard = partition(names, `${index}/16`);
       for (let worker = 1; worker <= 3; ++worker) {
-        selected.push(...partition(shard, `${worker}/3`));
+        const cases = partition(shard, `${worker}/3`);
+        const extra = cases.filter((name) =>
+          /^(nested navigator admission|world grant child routes)/.test(name),
+        );
+        assert.ok(cases.length + extra.length <= 2, `Overloaded worker: ${cases}`);
+        selected.push(...cases);
       }
     }
     assert.deepEqual(selected.sort(), [...names].sort());
