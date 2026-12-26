@@ -1,0 +1,9 @@
+/// A framed standard-stream client for an operator's local ABHost.
+Package {
+    name: "abhost"
+    version: "0.1.0"
+    toolchain: "0.0.19"
+    entry: "abhost.main"
+    // Deadline-aware reads from standard input through std.os.Libc.
+    ffi: Ffi {}
+}

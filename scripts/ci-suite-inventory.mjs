@@ -23,10 +23,12 @@ const exclusions = [
 // the inventory as scenarios, with what each one needs.
 const blood = "The program built with the Blood compiler; see the tool's README";
 const localSuites = new Map([
+  ["node:tools/abhost", blood],
   ["node:tools/agent", blood],
   ["node:tools/checkout", blood],
   ["node:tools/code-index", blood],
   ["node:tools/desk", blood],
+  ["node:tools/durable-js", `${blood}; also needs the pinned dquickts library`],
   ["node:tools/e2b", blood],
   ["node:tools/flywheel", blood],
   ["node:tools/issues", `${blood}; also needs CHECKOUT_BIN and AGENT_BIN`],

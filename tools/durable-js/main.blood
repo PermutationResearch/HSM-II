@@ -1,0 +1,153 @@
+namespace durable
+
+@derive(cli.Command)
+@cli.Command(name: "durable-js", version: "0.1.0")
+priv struct Cli { priv command: Command }
+
+@derive(cli.Command)
+priv enum Command {
+    /// A durable JS/TS session. Each complete line is one cell.
+    Repl {
+        @cli.Command(positional: true, help: "A private checkpoint file to create or reopen")
+        file: str,
+    },
+    /// Execute a JS or TS file, optionally in a previously saved global scope.
+    Run {
+        @cli.Command(positional: true)
+        file: str,
+        @cli.Command(help: "An idle checkpoint you created with this build")
+        from: Option<str>,
+        @cli.Command(help: "Save the heap here after successful execution or pause()")
+        save: Option<str>,
+        @cli.Command(help: "Suspend at a safe point after this many JS branches (0 runs through)", default: "0")
+        branches: u64,
+    },
+    /// Continue a suspended call. An omitted value resumes with undefined.
+    Resume {
+        @cli.Command(positional: true, help: "Trusted checkpoint created with this build")
+        file: str,
+        value: Option<str>,
+        save: Option<str>,
+        @cli.Command(help: "New branch budget for this slice (0 runs through)", default: "0")
+        branches: u64,
+    },
+}
+
+@repr(transparent)
+pub linear struct Machine { priv raw: u64 }
+
+pub extern service Engine {
+    priv fn open(data: [u8]) -> Option<Machine> = "dq_open"
+    priv fn suspended(m: Machine) -> i32 = "dq_suspended"
+    priv fn slice(m: Machine, branches: u64) = "dq_slice"
+    priv fn eval(m: Machine, source: [u8], typescript: i32) -> i32 = "dq_eval"
+    priv fn cell(m: Machine, source: [u8]) -> i32 = "dq_cell"
+    priv fn resume(m: Machine, value: [u8], supplied: i32) -> i32 = "dq_resume"
+    priv fn snapshot(m: Machine) -> u64 = "dq_snapshot"
+    priv fn copy(m: Machine, mut out: [u8]) -> i32 = "dq_copy"
+    priv fn close(raw: u64) = "dq_close"
+}
+
+priv fn Machine.close(move m: Machine) needs { Engine } {
+    let Machine { raw } = move m
+    Engine.close(raw)
+}
+
+priv struct Failed { why: str }
+
+priv fn open(path: Option<str>) -> Machine needs { Engine, std.sys.Fs } fails { Failed, std.sys.IoError } {
+    if path is .Some(name) {
+        let bytes = std.sys.Fs.read(name)?
+        if bytes.len() == 0 { fail Failed { why: "empty checkpoint" } }
+        return Engine.open(bytes.view_of()) ?? fail Failed { why: "cannot restore $name" }
+    }
+    Engine.open("") ?? fail Failed { why: "cannot create runtime" }
+}
+
+priv fn finish(m: Machine, save: Option<str>) -> u8 needs { Engine, std.os.Libc, std.sys.Stdio } fails { Failed } {
+    let paused = Engine.suspended(m) != 0
+    if save is .Some(path) {
+        let size = Engine.snapshot(m)
+        if size == 0 { fail Failed { why: "cannot serialize runtime" } }
+        let bytes: Vec<u8> = Vec.filled(size, 0u8)
+        if Engine.copy(m, mut bytes) != 0 { fail Failed { why: "incomplete snapshot" } }
+        try { std.os.save_atomic(path, bytes.view_of())? } catch {
+            std.os.Errno { code } => fail Failed { why: "cannot save $path (errno $code)" },
+        }
+    } else if paused {
+        fail Failed { why: "execution paused without --save FILE" }
+    }
+    if paused { std.sys.Stdio.eprintln("durable-js: suspended") }
+    0
+}
+
+priv fn repl(file: str) -> u8 needs { Engine, std.os.Libc, std.sys.Fs, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let previous: Option<str> = if std.sys.Fs.exists(file)? { .Some(file.clone()) } else { .None }
+    let m = open(previous)?
+    defer m.close()
+    if Engine.suspended(m) != 0 { fail Failed { why: "checkpoint is suspended, use resume" } }
+    let input = std.bytes.Bytes.new()
+    let interactive = std.sys.Stdio.is_tty(0)
+    let more = true
+    while more {
+        if interactive { std.sys.Stdio.write_out("> ")? }
+        let seen = input.len()
+        more = std.sys.Stdio.read_in(mut input)? > 0
+        if !more && input.len() > 0 { input.push_byte('\n') }
+        let start = 0u64
+        let end = std.bytes.find_byte(input, seen, input.len(), '\n')
+        while end < input.len() {
+            let line = input.view_range(start, end)
+            if std.bytes.eq(line, ".exit") { return 0 }
+            if !line.is_empty() {
+                if Engine.cell(m, line) != 0 { return 1 }
+                let _ = finish(m, .Some(file.clone()))?
+                if Engine.suspended(m) != 0 { return 0 }
+            }
+            start = end + 1
+            end = std.bytes.find_byte(input, start, input.len(), '\n')
+        }
+        input.consume(start)
+    }
+    0
+}
+
+priv fn run(command: Command) -> u8 needs { Engine, std.os.Libc, std.sys.Fs, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    match command {
+        .Repl { file } => repl(file)?,
+        .Run { file, from, save, branches } => {
+            if branches > 0 && save is .None { fail Failed { why: "--branches requires --save" } }
+            if save is .Some(path) && path == file { fail Failed { why: "choose a checkpoint path different from the script" } }
+            let source = std.sys.Fs.read(file)?
+            let m = open(from)?
+            defer m.close()
+            if Engine.suspended(m) != 0 { fail Failed { why: "checkpoint is suspended, use resume" } }
+            if branches > 0 { Engine.slice(m, branches) }
+            if Engine.eval(m, source.view_of(), if file.ends_with(".ts") { 1 } else { 0 }) != 0 { return 1 }
+            finish(m, save)?
+        },
+        .Resume { file, value, save, branches } => {
+            if branches > 0 && save is .None { fail Failed { why: "--branches requires --save" } }
+            let m = open(.Some(file.clone()))?
+            defer m.close()
+            if Engine.suspended(m) == 0 { fail Failed { why: "checkpoint is idle, use run --from" } }
+            if branches > 0 { Engine.slice(m, branches) }
+            let result = match value {
+                .Some(text) => Engine.resume(m, text, 1),
+                .None => Engine.resume(m, "", 0),
+            }
+            if result != 0 { return 1 }
+            finish(m, save)?
+        },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host, std.os.Libc } {
+    provide { Engine } {
+        try { run(cli.parse<Cli>(std.os.args())?.command)? } catch {
+            Failed { why } => { std.sys.Stdio.eprintln("durable-js: $why"); 1 },
+            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("durable-js: ${kind.message()}"); 1 },
+            err => cli.report(err),
+        }
+    }
+}

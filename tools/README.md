@@ -13,6 +13,8 @@ Our local coding stack, written in [Blood](https://github.com/anomalyco/blood) 0
 | [keep](keep/README.md)             | keeps the terminal's programs running with no window (part of `term`) | Tern's kept sessions         |
 | [microvm](microvm/README.md)       | one command in a throwaway Linux machine                              | `vmon vmm`                   |
 | [issues](issues/README.md)         | watches GitHub repositories: sorts, mends, reviews; a person posts    | `roboomp`                    |
+| [durable-js](durable-js/README.md) | checkpoint JS and TypeScript jobs and resume them in new processes    | dquickts host                |
+| [abhost-client](abhost/README.md)  | send browser commands to a separately installed ABHost                | ABHost client                |
 | [e2b](e2b/README.md)               | commands in Linux sandboxes at E2B                                    | `scripts/e2b/sandbox.py run` |
 
     bash tools/install.sh               # build and install into ~/.local/bin
@@ -59,6 +61,8 @@ On Debian install both `chromium` and `chromium-sandbox`.
 Code index needs clang,
 SQLite's headers and CLI with FTS5 contentless deletion, and the repository
 Cargo.lock. The build fetches locked Blood packages and uncached grammar sources.
+
+Run `bash tools/test-linux.sh durable-js abhost` for the runtime and browser protocol tests. The first build checks and compiles the pinned native dquickts source.
 
 Each command gets a separate log and exit code. The default limit is 20 minutes
 for the agent build and 10 minutes for other commands. Set `BLOOD_TEST_SECONDS`

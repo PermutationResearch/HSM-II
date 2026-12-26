@@ -96,6 +96,8 @@ test("suites that need local programs are scenarios and leave the full profile a
     fixture(t, {
       "scripts/a.test.mjs": pass,
       "scripts/agent-stack.test.mjs": pass,
+      "tools/abhost/cli.test.mjs": pass,
+      "tools/durable-js/runtime.test.mjs": pass,
       "tools/checkout/cli.test.mjs": pass,
       "tools/issues/cli.test.mjs": pass,
       "tools/look/look.test.mjs": pass,
@@ -112,7 +114,9 @@ test("suites that need local programs are scenarios and leave the full profile a
     full: ["node:scripts", "node:tools/other", "python:bench/binary-triage:unittest"],
     scenario: [
       "node:scripts:agent-stack",
+      "node:tools/abhost",
       "node:tools/checkout",
+      "node:tools/durable-js",
       "node:tools/issues",
       "node:tools/look",
       "node:tools/term",

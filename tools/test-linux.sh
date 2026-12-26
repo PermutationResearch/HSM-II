@@ -12,7 +12,7 @@ echo "Logs: $logs"
 [ "$#" -gt 0 ] || set -- core
 for part; do
   case "$part" in
-    core|checkout|agent|issues|relay|browser|desktop|extended|desk|code-index|flywheel|e2b) ;;
+    core|checkout|agent|issues|relay|browser|desktop|extended|desk|code-index|flywheel|e2b|durable-js|abhost) ;;
     *) echo "Unknown suite: $part" >&2; exit 2 ;;
   esac
 done
@@ -53,6 +53,9 @@ build() {
     need clang shasum sqlite3 || return 1
     run sqlite-fts5 sqlite3 :memory: 'CREATE VIRTUAL TABLE probe USING fts5(body,content="",contentless_delete=1);' || return 1
     run code-index-native bash code-index/build-native.sh || return 1
+  elif [ "$tool" = durable-js ]; then
+    need cc make ar shasum curl tar || return 1
+    run durable-js-native bash durable-js/build-native.sh || return 1
   fi
   pushd "$tool" >/dev/null || return 1
   if grep -q 'LockedDep' package.lock && ! run "$tool-fetch" blood pkg fetch; then

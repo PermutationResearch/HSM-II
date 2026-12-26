@@ -1,0 +1,25 @@
+namespace abhost
+
+test "frame length counts UTF-8 bytes in little endian" {
+    let wire = frame("\"é\"")?
+    assert wire.len() == 8
+    assert std.bytes.load_u32_le(wire.view_of(), 0) == 4u32
+    assert std.text.from_utf8_lossy(wire.view_of()[4..8]) == "\"é\""
+    assert (try frame("")) is .Err(_)
+}
+
+test "an older welcome without revision counts as revision zero" {
+    let old = std.json.Value.parse(r#"{"welcome":{"ops":["browser"]}}"#)?
+    check_welcome(old, 0)?
+    assert (try check_welcome(old, 1)) is .Err(_)
+    let other = std.json.Value.parse(r#"{"welcome":{"revision":2,"ops":["dom"]}}"#)?
+    assert (try check_welcome(other, 1)) is .Err(_)
+}
+
+test "a browser reply needs one result matching the pending ID" {
+    let reply = std.json.Value.parse(r#"{"id":2,"browser":{"ok":null}}"#)?
+    check_reply(reply, 2)?
+    assert (try check_reply(reply, 3)) is .Err(_)
+    let bad = std.json.Value.parse(r#"{"id":1,"browser":{"ok":{},"error":{}}}"#)?
+    assert (try check_reply(bad, 1)) is .Err(_)
+}
