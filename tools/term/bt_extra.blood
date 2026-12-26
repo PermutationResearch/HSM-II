@@ -232,6 +232,7 @@ priv fn bt_refresh_widgets(mut app: BtApp) needs { std.sys.Env, std.sys.Fs, std.
                 "usage" => {
                     let said: Option<str> = try std.sys.Fs.read_text(usage_file)
                     if said is .Some(text) { for l in std.text.split(text, "\n") { if !l.trim().is_empty() { lines.push(l.clone()) } } }
+                    for l in bt_usage_lines() { lines.push(l.clone()) }
                 },
                 _ => {},
             }
