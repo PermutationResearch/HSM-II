@@ -1,0 +1,31 @@
+/// Settings coverage: every known key has a page, a kind and a default.
+namespace bterm
+
+priv struct BtSettingInfo { key: str, page: str, kind: str }
+
+priv fn bt_setting_catalog() -> Vec<BtSettingInfo> {
+    [
+        BtSettingInfo { key: "theme", page: "Appearance", kind: "text" },
+        BtSettingInfo { key: "font_size", page: "Appearance", kind: "number" },
+        BtSettingInfo { key: "shell", page: "Terminal", kind: "text" },
+        BtSettingInfo { key: "scrollback_lines", page: "Terminal", kind: "number" },
+        BtSettingInfo { key: "command_lenses", page: "Terminal", kind: "bool" },
+        BtSettingInfo { key: "fold_output", page: "Terminal", kind: "number" },
+        BtSettingInfo { key: "tabs", page: "Tabs and windows", kind: "text" },
+        BtSettingInfo { key: "widgets", page: "Tabs and windows", kind: "text" },
+        BtSettingInfo { key: "update_check", page: "Other", kind: "bool" },
+        BtSettingInfo { key: "voice_record", page: "Agents and Git", kind: "text" },
+        BtSettingInfo { key: "voice_transcribe", page: "Agents and Git", kind: "text" },
+        BtSettingInfo { key: "shell_integration", page: "Terminal", kind: "bool" },
+    ]
+}
+
+priv fn bt_setting_known(key: str) -> bool {
+    for item in bt_setting_catalog() { if item.key == key { return true } }
+    false
+}
+
+priv fn bt_setting_page(key: str) -> str {
+    for item in bt_setting_catalog() { if item.key == key { return item.page.clone() } }
+    "Other"
+}

@@ -1,0 +1,7 @@
+namespace look
+
+test "Carly only forwards window commands it is allowed to run" {
+    assert carly_allowed("focus") && carly_allowed("open") && carly_allowed("answer")
+    assert !carly_allowed("quit") && !carly_allowed("rm")
+    assert carly_ctl(["focus", "1.1"]) == ["ctl", "focus", "1.1"]
+}

@@ -1,0 +1,9 @@
+namespace keep
+
+test "a blocked session asks the phone for allow or deny" {
+    let alert = mobile_alert("agent", "blocked", "Allow the edit?")
+    assert alert.action == "allow-deny"
+    assert mobile_decide("agent", true).contains(" y ")
+    assert mobile_decide("agent", false).contains(" n ")
+    assert mobile_alert("agent", "done", "").action == ""
+}

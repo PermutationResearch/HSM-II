@@ -1,0 +1,9 @@
+namespace bterm
+
+test "plugin lifecycle reload counts and chrome kinds" {
+    let life = bt_plugin_reload(move bt_plugin_load("demo"))
+    assert life.loaded && life.reloads == 1u64
+    assert !bt_plugin_unload(move life).loaded
+    assert bt_plugin_block_kinds().contains("button")
+    assert bt_plugin_chrome_ok("css") && !bt_plugin_chrome_ok("eval")
+}

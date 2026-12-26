@@ -1,0 +1,7 @@
+namespace bterm
+
+test "desktop and Windows registration name folders, files and links" {
+    let desk = bt_desktop_entry("/usr/bin/bterm")
+    assert desk.contains("inode/directory") && desk.contains("x-scheme-handler/bterm")
+    assert bt_windows_register_cmd("C:\\bterm.exe").contains("BloodTerminal")
+}
