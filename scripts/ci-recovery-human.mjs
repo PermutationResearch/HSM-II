@@ -67,6 +67,39 @@ export function partition(names, shard) {
   return names.filter((_, i) => i % count === index - 1);
 }
 
+// Most mutations run the validator once before and once after patching.
+// The frozen tests below run it three times. Weight only the scheduling,
+// leaving the job partition, source hashes and assertions unchanged.
+const tripleChecks = new Set([
+  "gate fails closed when the handler-owned registry pattern is too wide",
+  "nested navigator admission still requires the actual scoped lock and revalidation",
+  "world grant child routes require their parent helper to revalidate live human authority",
+  "human write authority cannot delegate to the standing-grant expiry policy",
+]);
+
+function validatorCalls(name) {
+  if (
+    name === boundary ||
+    name.startsWith("inventory ") ||
+    name.startsWith("mutation authorization inventory proves ")
+  )
+    return 1;
+  return tripleChecks.has(name) ? 3 : 2;
+}
+
+export function workerGroups(selected) {
+  const workers = Array.from({ length: Math.min(3, selected.length) }, () => ({
+    calls: 0,
+    names: [],
+  }));
+  for (const name of selected.toSorted((a, b) => validatorCalls(b) - validatorCalls(a))) {
+    const next = workers.reduce((a, b) => (a.calls <= b.calls ? a : b));
+    next.names.push(name);
+    next.calls += validatorCalls(name);
+  }
+  return workers.map((worker) => worker.names);
+}
+
 export async function execute(file, names, red = false) {
   const events = run({
     files: [file],
@@ -129,10 +162,7 @@ export async function replayHuman(inputs) {
       copyFileSync(join(inventory, "fixture", validator), join(overlay, validator));
     }
     const target = overlay ? join(overlay, tests) : resolve(file);
-    const n = Math.min(3, selected.length);
-    const jobs = Array.from({ length: n }, (_, i) =>
-      execute(target, partition(selected, `${i + 1}/${n}`)),
-    );
+    const jobs = workerGroups(selected).map((group) => execute(target, group));
     const results = await Promise.allSettled(jobs);
     for (const result of results) if (result.status === "rejected") throw result.reason;
   } finally {

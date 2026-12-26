@@ -1096,7 +1096,21 @@ test("scripts shards keep the slowest files apart wherever their names sort", (t
 
 test("focused setup checkouts retain inventory, runtime dependencies and cross-package fixtures", (t) => {
   const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+  const archived = "tasks/session-integration-recovery-01a134ae/human-inventory";
   for (const [id, files] of [
+    ...["fixture", "recognition-red"].map((snapshot) => [
+      `node:${archived}/${snapshot}/scripts`,
+      [
+        "scripts/ci-recovery-human.mjs",
+        "scripts/ci-recovery-replay.mjs",
+        `${archived}/frozen-input-pins.json`,
+        `${archived}/proof.json`,
+        `${archived}/fixture/scripts/company-os-mutation-auth-inventory.mjs`,
+        `${archived}/recognition-red/scripts/company-os-mutation-auth-inventory.mjs`,
+        `${archived}/${snapshot}/migrations/001.sql`,
+        `${archived}/${snapshot}/src/company_os/http_ops.rs`,
+      ].join(" "),
+    ]),
     [
       "node:web/research/sources/espn",
       "web/research/sources/espn/espn.mjs web/research/sources/espn/manifest.json",

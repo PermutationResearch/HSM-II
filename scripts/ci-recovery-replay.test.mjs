@@ -68,7 +68,7 @@ test("new recovery tests cannot be silently discarded", (t) => {
 });
 
 test("both frozen snapshots assign every generated test to exactly one worker", async () => {
-  const { caseNames, partition } = await import("./ci-recovery-human.mjs");
+  const { caseNames, partition, workerGroups } = await import("./ci-recovery-human.mjs");
   const registered = [];
   for (const directory of ["fixture", "recognition-red"]) {
     const names = await caseNames(
@@ -86,8 +86,21 @@ test("both frozen snapshots assign every generated test to exactly one worker", 
     const selected = [];
     for (let index = 1; index <= 16; ++index) {
       const shard = partition(names, `${index}/16`);
-      for (let worker = 1; worker <= 3; ++worker) {
-        selected.push(...partition(shard, `${worker}/3`));
+      const workers = workerGroups(shard);
+      assert.equal(workers.length, 3);
+      assert.deepEqual(workers.flat().sort(), [...shard].sort());
+      // Independent counts from the pinned file's registration order.
+      // The original fourth shard paired cases 20 and 68 (five invocations).
+      for (const worker of workers) {
+        assert.ok(worker.length);
+        const calls = worker.reduce((total, name) => {
+          const number = names.indexOf(name) + 1;
+          if ([1, 2, 3, 4, 48].includes(number)) return total + 1;
+          if ([25, 45, 68, 75].includes(number)) return total + 3;
+          return total + 2;
+        }, 0);
+        assert.ok(calls <= 4, `shard ${index} assigned ${calls} calls to one worker`);
+        selected.push(...worker);
       }
     }
     assert.deepEqual(selected.sort(), [...names].sort());
