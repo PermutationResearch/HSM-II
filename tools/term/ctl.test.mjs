@@ -4721,3 +4721,107 @@ test("a command that fails out of sight stays as a card", { skip }, async (t) =>
   m.ok("click", String(x + w - 100), String(y + 30));
   await until(() => m.ok("cards") === "" && m.pane(two).focused, "the click on the card");
 });
+
+test(
+  "trusted scenario files drive an isolated serve endpoint and stop at the first error",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    const ep = path.join(m.root, "control.sock");
+    const app = spawn(BTERM, ["serve", "--control", ep, "--out", m.root], {
+      cwd: m.root,
+      env: m.env,
+      stdio: "ignore",
+    });
+    const send = (...args) => m.ctl("--control", ep, ...args);
+    const gone = new Promise((done) => app.once("exit", done));
+    t.after(async () => {
+      if (app.exitCode === null) {
+        send("quit");
+        const late = setTimeout(() => app.kill("SIGKILL"), 5000);
+        await gone;
+        clearTimeout(late);
+      }
+    });
+    await until(() => send("state").status === 0, "private endpoint");
+    assert.notEqual(m.ctl("ls").status, 0);
+    const file = path.join(m.root, "test.txt");
+    writeFileSync(
+      file,
+      [
+        "size 640 480 1",
+        "ready",
+        'expect "scenario >"',
+        'run "echo $TERN_PANE_SOCKET" done',
+        `expect "${ep}"`,
+        'rename "a # name"  # only this is a comment',
+        'run "printf %s%s hello world" done',
+        'expect "helloworld"',
+        "split right",
+        "focus left",
+        "ready",
+        "shot result",
+      ].join("\n"),
+    );
+    const played = send("--file", file);
+    assert.equal(played.status, 0, played.stderr);
+    const panes = JSON.parse(readFileSync(path.join(m.root, "result.json"), "utf8"));
+    assert.equal(panes.length, 2);
+    assert.equal(panes.find((pane) => pane.focused).x, Math.min(...panes.map((pane) => pane.x)));
+    assert.equal(panes[0].tab_name, "a # name");
+    const shot = readFileSync(path.join(m.root, "result.png"));
+    assert.deepEqual([shot.readUInt32BE(16), shot.readUInt32BE(20)], [640, 480]);
+    writeFileSync(file, 'state\ntype "no end\nshot unwanted');
+    const failed = send("--file", file);
+    assert.equal(failed.status, 1);
+    assert.match(failed.stderr, /test.txt:2: unclosed quote/);
+    assert.equal(existsSync(path.join(m.root, "unwanted.png")), false);
+    assert.equal(send("quit").status, 0);
+    assert.equal(await gone, 0);
+    assert.equal(existsSync(ep), false);
+  },
+);
+
+test("shot and film capture real headless frames, layouts and named stills", { skip }, (t) => {
+  const m = machine(t);
+  const file = path.join(m.root, "demo.txt");
+  writeFileSync(file, "shot initial\nsplit right\nready\nshot pair\n");
+  const run = (...args) =>
+    execFileSync(BTERM, args, {
+      cwd: m.root,
+      env: m.env,
+      encoding: "utf8",
+      timeout: 45_000,
+    });
+  const options = ["--size", "540x360@1"];
+  run("shot", file, "--out", m.root, ...options);
+  for (const [name, count] of [
+    ["initial", 1],
+    ["pair", 2],
+  ]) {
+    const base = path.join(m.root, "demo", name);
+    assert.equal(JSON.parse(readFileSync(base + ".json", "utf8")).length, count);
+    const png = readFileSync(base + ".png");
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [540, 360]);
+  }
+  const still = path.join(m.root, "still.png");
+  run("film", file, "--still", "pair", "--out", still, ...options);
+  assert.equal(readFileSync(still).subarray(1, 4).toString(), "PNG");
+  const movie = path.join(m.root, "example.mp4");
+  run("film", file, "--out", movie, ...options);
+  const data = execFileSync("ffprobe", [
+    "-loglevel",
+    "error",
+    "-select_streams",
+    "v:0",
+    "-show_entries",
+    "stream=width,height,nb_frames",
+    "-of",
+    "json",
+    movie,
+  ]);
+  const [stream] = JSON.parse(data).streams;
+  assert.deepEqual([stream.width, stream.height], [540, 360]);
+  assert.ok(Number(stream.nb_frames) >= 2);
+  assert.equal(m.ctl("ls").status, 1);
+});

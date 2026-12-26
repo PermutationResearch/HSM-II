@@ -20,6 +20,7 @@ priv struct BtExtra {
     update_told: str = "",
     /// Run with `--headless`: the windows have no surface.
     hostless: bool = false,
+    picture_scale: ui.BackingScale = .Retina2x,
     /// The presses of a sequence so far, and whether the next text is part of one.
     pending: Vec<BtChord> = [],
     swallow: bool = false,

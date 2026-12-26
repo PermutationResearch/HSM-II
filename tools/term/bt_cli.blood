@@ -10,7 +10,7 @@ priv fn bt_direct_command(argv: [str]) -> Option<Vec<str>> {
     let words: Vec<str> = []
     match argv[0u64] {
         "ctl" => {},
-        "whoami" | "quick" | "ask" => words.push(argv[0u64].clone()),
+        "shot" | "serve" | "film" | "whoami" | "quick" | "ask" => words.push(argv[0u64].clone()),
         "reopen" => words.push("reopen-window"),
         "restart" => {
             if argv.len() > 2u64 || (argv.len() == 2u64 && argv[1u64] != "--headless") { return .Some([]) }
@@ -392,7 +392,7 @@ priv fn bt_ctl_block(mut app: BtApp, win_id: u64, verb: str, mut words: Vec<str>
 }
 
 priv fn bt_ask_state(words: [str]) -> Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
-    let path: str = std.path.join(bt_state_dir(), "control.sock")
+    let path: str = bt_ctl_socket()
     let got = try keep.ask_door(path, std.json.encode(BtAsk { words: bt_owned(words) }))
     let .Ok(pair) = got else { return .Err("the terminal does not answer") }
     let (done, said) = pair

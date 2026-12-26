@@ -534,3 +534,48 @@ there before. Nothing is checked or installed on its own.
 Drag a tab along the bar to change its place. Drag a pane with Cmd and Option
 held, or by its header once `pane_headers = true`, onto another pane: the middle
 swaps them, an edge splits there, and the tab bar gives it a tab of its own.
+
+## Headless scenarios
+
+Run only scripts you trust. A script can start real programs and record private
+output. Each `shot`, `film` or `serve` session uses a fresh home directory and
+its own Keep processes. `ctl --file` drives the selected live terminal instead.
+
+Save this as `demo.txt` and run `bterm shot demo.txt --out shots`. The window
+image goes to `shots/demo/example.png`. Beside it, `example.json` records the
+tabs, focus and pane rectangles in points, using the same fields as `ctl ls --json`.
+
+```text
+size 960 600 1
+ready
+run "printf %s%s hello world" done
+expect "helloworld"
+split right
+ready
+focus left
+shot example
+```
+
+- Supply several files, a directory of `.txt` files, or a built-in name
+  (`single`, `split`, `palette`, `find`, `tabs`). With no names, all five run.
+  `--flat` writes directly into the output folder. `--theme both` renders light
+  and dark versions, marking the dark one with `-dark`. Set the initial size
+  with `--size 960x600@2` or `--scale 1`. `--prelude FILE` runs before each script.
+- Use one command per line. Double quotes preserve spaces and accept JSON
+  escapes. Outside quotes `#` starts a comment. Scripts stop on the first
+  error and report its line number. `ready` waits for visible shells to reach
+  their prompts. `finished` also checks background tabs. `run "COMMAND"` waits
+  up to 1.2 seconds. Add `done` to require completion within about 20 seconds.
+  `expect` and `expect-gone` check visible
+  text. `wait MS` uses real time. Other commands include `key`, `type`, `click`,
+  `tab new`, `rename`, `zoom`, `equalize`, `palette`, `find` and server-side
+  `ctl` commands.
+- Start `bterm serve --control /path/to/private/term.sock --out shots` and send
+  `bterm ctl --control /path/to/private/term.sock --file demo.txt`. Replace
+  `--file demo.txt` with `state` to inspect the panes or `quit` to end the session.
+  Choose a new Unix socket path inside a private folder.
+- `bterm film demo.txt --out demo.mp4 --fps 4` renders one frame per command
+  through ffmpeg. Keep the viewport fixed throughout a film. Use
+  `--still example --out example.png` to stop at one named shot. This records
+  a silent sequence of command results. Lua production projects, continuous
+  animation capture and audio tracks remain unsupported.

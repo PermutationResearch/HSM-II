@@ -7,6 +7,7 @@ priv const BT_EV_DROP: u32 = 0x4004u32
 
 priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
 
+  bterm ctl [--control SOCKET] --file SCENARIO   run a trusted script one command at a time
   bterm ctl ls [--json]                          windows, tabs and panes
   bterm ctl copy-link                            copy and print the active chat link
   bterm ctl agents                               panes that say how they are doing
@@ -461,7 +462,7 @@ priv fn bt_picture(mut app: BtApp, wi: u64, full: str, now_ns: u64) -> bool need
     let kept: Option<ui.Window> = .None
     if app.extra.hostless {
         let dark: bool = app.wins[wi].model.cfg.theme != "light"
-        let drawn: ui.Window = ui.Window.open(app.wins[wi].model.win_w, app.wins[wi].model.win_h, "picture", bt_ui_theme_for(dark), ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
+        let drawn: ui.Window = ui.Window.open(app.wins[wi].model.win_w, app.wins[wi].model.win_h, "picture", bt_ui_theme_for(dark), ui.SurfaceMode.Headless { scale: app.extra.picture_scale })
         if !drawn.is_open() { return false }
         kept = .Some(std.mem.replace(mut app.wins[wi].sh, drawn))
         // A new surface has no images yet.
@@ -851,6 +852,28 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
             bt_done("${match cursor.shape { .Block => "block", .Underline => "underline", .Bar => "bar" }}${if cursor.blink { " blinking" } else { "" }}\n")
         },
         // This window as it is drawn, and nothing else of the screen.
+        "size" | "resize" => {
+            if !app.extra.hostless || words.len() < 2u64 || words.len() > 3u64 { return bt_refuse("headless size WIDTH HEIGHT [1|2]") }
+            let width = bt_number(first) ?? 0u64
+            let height = bt_number(words[1u64]) ?? 0u64
+            if width < 100u64 || height < 100u64 || width > 4096u64 || height > 4096u64 { return bt_refuse("size must be 100 to 4096 points") }
+            if words.len() == 3u64 {
+                app.extra.picture_scale = match words[2u64] { "1" => .Scale1x, "2" => .Retina2x, _ => return bt_refuse("scale must be 1 or 2") }
+            }
+            let ev = ui.engine.HostEvent { kind: ui.engine.EV_RESIZE, mods: 0u32, a: width.to_i32() * 16i32, b: height.to_i32() * 16i32, t_ns: now_ns }
+            let _ = bt_handle_host_event(mut app, win_id, ev, "", mux, now_ns)
+            bt_done("")
+        },
+        "shot" => {
+            if words.len() != 1u64 || !bt_session_name_ok(first) { return bt_refuse("shot NAME") }
+            let dir = std.sys.Env.var_non_empty("HSM_TERM_SHOTS") ?? std.path.join(asked.cwd, "target/shots/bterm")
+            if (try std.sys.Fs.make_dir_all(dir)) is .Err(_) { return bt_refuse("cannot create $dir") }
+            let base = std.path.join(dir, first)
+            if !bt_picture(mut app, wi, "$base.png", now_ns) { return bt_refuse("cannot draw $base.png") }
+            let layout = std.json.encode(bt_listed(app))
+            if (try std.sys.Fs.write("$base.json", std.bytes.of_str(layout))) is .Err(_) { return bt_refuse("cannot write $base.json") }
+            bt_done("$base.png\n")
+        },
         "picture" => {
             if first.is_empty() { return bt_refuse("picture FILE.png") }
             let full: str = if first.starts_with("/") { first.clone() } else { std.path.join(asked.cwd, first) }
@@ -1051,7 +1074,7 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
             bt_done("")
         },
         "quit" => {
-            if bt_flag(mut words, "--end-programs") { for k in bt_programs(app) { app.to_end.push(k.name.clone()) }; bt_end_kept(mut app) }
+            if bt_flag(mut words, "--end-programs") || std.sys.Env.var_non_empty("HSM_TERM_SOCKET") is .Some(_) { for k in bt_programs(app) { app.to_end.push(k.name.clone()) }; bt_end_kept(mut app) }
             bt_write_state(mut app)
             app.quitting = true
             bt_done("")
@@ -1148,12 +1171,16 @@ priv fn bt_chord_mods(chord: BtChord, platform: ui.terminal.HostPlatform) -> u32
     shift | alt | ctrl | cmd_key
 }
 
+priv fn bt_ctl_socket() -> str needs { std.sys.Env } {
+    std.sys.Env.var_non_empty("HSM_TERM_SOCKET") ?? std.path.join(bt_state_dir(), "control.sock")
+}
+
 /// Opens the door `bterm ctl` asks through, once there is a window to be woken.
 priv fn bt_ctl_listen(mut app: BtApp) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.os.Libc, std.Log } {
     if app.extra.dir.is_empty() || app.wins.is_empty() { return }
     if app.extra.door < 0i32 {
         if !bt_make_state_dir(app.extra.dir) { return }
-        app.extra.door = keep.open_door(std.path.join(app.extra.dir, "control.sock")) ?? return
+        app.extra.door = keep.open_door(bt_ctl_socket()) ?? return
     }
     // The window that was woken may have been closed.
     if !app.extra.wake.is_empty() && bt_find_win_idx(app.wins.view_of(), app.extra.wake_win) is .Some(_) { return }
@@ -1188,6 +1215,9 @@ priv fn bt_ctl_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, st
     if words.is_empty() || words[0u64] == "--help" || words[0u64] == "-h" {
         let _ = try std.sys.Stdio.write_out(BT_CTL_HELP)
         return if words.is_empty() { 2u8 } else { 0u8 }
+    }
+    if words[0u64] == "--file" || words[0u64] == "--control" {
+        return bt_scenarios(words)
     }
     if words[0u64] == "events" { return bt_ctl_events(words) }
     if words[0u64] == "remote" { return bt_ctl_remote(words) }
@@ -1301,7 +1331,7 @@ priv fn bt_ctl_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, st
 
 /// `bterm ctl browser wait PANE [--timeout SECONDS]`: until the page has arrived.
 priv fn bt_ctl_wait(asked: BtAsk) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
-    let path: str = std.path.join(bt_state_dir(), "control.sock")
+    let path: str = bt_ctl_socket()
     let words: Vec<str> = []
     for i in 2u64..asked.words.len() { words.push(asked.words[i].clone()) }
     let seconds: u64 = bt_number(bt_flag_value(mut words, "--timeout") ?? "") ?? 30u64
@@ -1320,7 +1350,7 @@ priv fn bt_ctl_wait(asked: BtAsk) -> u8 needs { std.sys.Process, std.sys.Env, st
 
 /// `bterm ctl browser …`: an answer that a page owes is waited for.
 priv fn bt_ctl_browser(asked: BtAsk) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
-    let path: str = std.path.join(bt_state_dir(), "control.sock")
+    let path: str = bt_ctl_socket()
     let got = try keep.ask_door(path, std.json.encode(asked))
     let (done, text) = match got {
         .Ok(pair) => pair,
@@ -1343,7 +1373,7 @@ priv fn bt_ctl_browser(asked: BtAsk) -> u8 needs { std.sys.Process, std.sys.Env,
 
 /// Hands one request to the running terminal and says what came back.
 priv fn bt_ctl_send(asked: BtAsk, wait: bool) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
-    let path: str = std.path.join(bt_state_dir(), "control.sock")
+    let path: str = bt_ctl_socket()
     let got = try keep.ask_door(path, std.json.encode(asked))
     let (done, text) = match got {
         .Ok(pair) => pair,
@@ -1371,7 +1401,7 @@ priv fn bt_ctl_send(asked: BtAsk, wait: bool) -> u8 needs { std.sys.Process, std
 
 /// The panes as the running terminal tells them; none once it has quit.
 priv fn bt_ask_panes() -> Option<Vec<BtListed>> needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
-    let path: str = std.path.join(bt_state_dir(), "control.sock")
+    let path: str = bt_ctl_socket()
     let got = try keep.ask_door(path, std.json.encode(BtAsk { words: ["ls", "--json"] }))
     let .Ok(pair) = got else { return .None }
     let (done, text) = pair
