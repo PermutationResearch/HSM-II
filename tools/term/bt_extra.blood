@@ -175,10 +175,6 @@ priv fn bt_system_tick(mut app: BtApp) needs { web.Web, ui.WindowHost, std.sys.F
     }
     let title: str = if !app.cfg.menu_bar { "" } else if needs > 0u64 { "❯ $needs needs you" } else if working > 0u64 { "❯ $working working" } else { "❯" }
     let secure: str = if app.cfg.secure_keyboard_entry { "1" } else { "0" }
-    if !app.extra.closed_read && !app.extra.dir.is_empty() {
-        app.extra.closed_read = true
-        for w in bt_closed_windows(app.extra.dir) { app.extra.closed.push(.Window(w.clone())) }
-    }
     let menu: str = if title.is_empty() { "" } else { bt_closed_menu(app) }
     let told: str = "$secure $title $menu"
     if told == app.extra.system_told { return }

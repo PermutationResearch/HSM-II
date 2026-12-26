@@ -214,6 +214,63 @@ test(
   },
 );
 
+test("reopen by window key restores the live splits after a restart", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  const key = m.ok("new-window");
+  m.ok("rename-tab", "logs");
+  const split = m.ok("split", "right");
+  await run(m, split, "x=42; echo saved$x", "saved42");
+  const kept = m.pane(split).kept;
+  m.ok("close-window", key);
+  await m.stop();
+  await m.start();
+  assert.ok(JSON.parse(m.ok("inspect", "--json")).closed.some((w) => String(w.key) === key));
+  const reopen = (...keys) =>
+    spawnSync(BTERM, ["reopen", ...keys, "--json"], {
+      env: m.env,
+      cwd: m.root,
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+  assert.match(reopen(key, "999").stderr, /available keys/);
+  assert.equal(m.panes().length, 1);
+  const result = reopen(key);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).reopened, [key]);
+  const restored = () => m.panes().find((p) => p.kept === kept);
+  assert.equal(String(restored().window), key);
+  assert.equal(restored().tab_name, "logs");
+  await run(m, `${key}.${restored().pane}`, "echo revived$x", "revived42");
+  assert.deepEqual(JSON.parse(reopen("", key).stdout).reopened, ["", key]);
+  assert.equal(m.panes().length, 3);
+  m.ok("close-window", key);
+  assert.deepEqual(JSON.parse(reopen().stdout).reopened, [key]);
+  assert.equal(String(restored().window), key);
+});
+
+test("reopen can start the terminal headlessly and focus its first window", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  await shows(m, "1.1", "$");
+  const kept = m.pane("1.1").kept;
+  await m.stop();
+  try {
+    const direct = spawnSync(BTERM, ["reopen", "", "--headless", "--json"], {
+      env: m.env,
+      cwd: m.root,
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    assert.equal(direct.status, 0, direct.stderr);
+    assert.deepEqual(JSON.parse(direct.stdout), { reopened: [""], started: true });
+    assert.equal(m.panes()[0].kept, kept);
+  } finally {
+    m.ctl("quit");
+    await until(() => m.ctl("ls").status !== 0, "the detached app to stop");
+  }
+});
+
 test("after the keepers are killed the panes show their old lines", { skip }, async (t) => {
   const m = machine(t);
   await m.start();
@@ -2054,6 +2111,28 @@ process.stdin.on("data", (d) => {
   writeFileSync(path.join(m.root, ".config/look/agents"), `claude = ${process.execPath} ${file}\n`);
 }
 
+test("copy-link reads only the focused chat and validates its session ID", { skip }, async (t) => {
+  const m = machine(t);
+  m.env.XDG_STATE_HOME = path.join(m.root, "state-home");
+  const live = path.join(m.env.XDG_STATE_HOME, "look/live");
+  mkdirSync(live, { recursive: true });
+  await m.start();
+  const pane = `@kept:${m.pane("1.1").kept}`;
+  const publish = (name, session) =>
+    writeFileSync(
+      path.join(live, "chat"),
+      JSON.stringify({ name, session, pane, state: "running" }),
+    );
+  publish("omp", "bad/id");
+  assert.notEqual(m.ctl("copy-link").status, 0);
+  publish("omp", "abc-12");
+  assert.equal(m.ok("copy-link"), "tern://omp?session=abc-12");
+  publish("claude", "old1");
+  assert.equal(m.ok("copy-link"), "bterm://chat/claude/old1");
+  m.ok("new-tab");
+  assert.notEqual(m.ctl("copy-link").status, 0);
+});
+
 test("an agent's name opens its native chat, and a chat link reopens it", { skip }, async (t) => {
   const m = machine(t);
   acpAgent(m);
@@ -2069,7 +2148,15 @@ test("an agent's name opens its native chat, and a chat link reopens it", { skip
   }
   const again = m.ok("open", "bterm://chat/claude/old1");
   await shows(m, again, "bterm://chat/claude/old1");
-  assert.match(m.ctl("open", "bterm://chat/claude").stderr, /a chat link is/);
+  for (const url of [
+    "bterm://chat/claude",
+    "bterm://chat/--run/id",
+    "tern://omp?session=../file",
+    "tern://omp?session=valid&cwd=/tmp",
+    "tern://omp?session=%2Ftmp",
+  ]) {
+    assert.match(m.ctl("open", url).stderr, /a chat link is/);
+  }
 });
 
 test(

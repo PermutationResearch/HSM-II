@@ -8,6 +8,7 @@ priv const BT_EV_DROP: u32 = 0x4004u32
 priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
 
   bterm ctl ls [--json]                          windows, tabs and panes
+  bterm ctl copy-link                            copy and print the active chat link
   bterm ctl agents                               panes that say how they are doing
   bterm ctl peek [next|previous]                cycle waiting panes over this tab
   bterm ctl answer [PANE] TEXT                   type TEXT and Enter into the pane that needs you
@@ -34,7 +35,8 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl focus PANE
   bterm ctl find [--running] [--go] WORDS...      a pane in any window or session
   bterm ctl select-tab N | rename-tab NAME [N] | move-tab FROM TO
-  bterm ctl close-pane [PANE] | close-tab [N] | reopen
+  bterm ctl close-pane [PANE] | close-tab [N] | reopen [N]
+  bterm reopen [KEY...] [--json]                 reopen saved windows, or all if no key
   bterm ctl move-pane left|right|up|down [PANE]  swap with the neighbour
   bterm ctl drop-pane PANE ONTO swap|left|right|up|down
   bterm ctl break-pane [PANE] | join-pane N      to a tab of its own, or into tab N
@@ -120,7 +122,7 @@ one session. Any command takes --window W and --json.
 "
 
 @derive(std.Json)
-priv struct BtAsk { words: Vec<str> = [], cwd: str = "" }
+priv struct BtAsk { words: Vec<str> = [], cwd: str = "", started: bool = false }
 
 /// The chain carried by a shell is descriptive. It never grants access.
 @derive(std.Json)
@@ -207,7 +209,7 @@ priv fn bt_ctl_window(app: BtApp) -> Option<u64> {
 /// Everything `inspect` tells: the panes on screen, the windows' layouts and the
 /// sessions that no window shows.
 @derive(std.Json)
-priv struct BtSeen { panes: Vec<BtListed> = [], windows: Vec<BtSavedWindow> = [], stored: Vec<BtSavedWindow> = [] }
+priv struct BtSeen { closed: Vec<BtSavedWindow> = [], panes: Vec<BtListed> = [], windows: Vec<BtSavedWindow> = [], stored: Vec<BtSavedWindow> = [] }
 
 priv fn bt_listed(app: BtApp) -> Vec<BtListed> { bt_pane_rows(app, false) }
 
@@ -520,6 +522,7 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
             let at = bt_find_win_idx(app.wins.view_of(), id) ?? return bt_refuse("the quick terminal closed")
             bt_done(if app.wins[at].visible { "shown\n" } else { "hidden\n" })
         },
+        "copy-link" => bt_copy_chat_link(mut app, win_id),
         "agents" => bt_done(bt_listed_text(bt_listed(app).view_of(), true)),
         // The agents that run in a terminal, from what they report, a line of
         // JSON each as the inspector reads a chat.
@@ -669,7 +672,7 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
             for i in 0u64..n {
                 match app.extra.closed[n - 1u64 - i] {
                     .Tab(t) => out.push("${i + 1u64}  tab ${t.name} ${if t.nodes.is_empty() { "" } else { t.nodes[t.nodes.len() - 1u64].cwd.clone() }}\n"),
-                    .Window(w) => out.push("${i + 1u64}  window of ${w.tabs.len()} tabs\n"),
+                    .Window(w) => out.push("${i + 1u64}  window of ${w.tabs.len()} tabs  key ${w.key}\n"),
                 }
             }
             bt_done(out)
@@ -908,6 +911,7 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
         "inspect" => {
             let json: bool = bt_flag(mut words, "--json")
             let seen: BtSeen = BtSeen { panes: bt_listed(app) }
+            for c in app.extra.closed { if c is .Window(w) { seen.closed.push(w.clone()) } }
             for i in 0u64..app.wins.len() {
                 if !app.wins[i].model.is_quick { seen.windows.push(bt_save_window(app.wins[i].model)) }
             }
@@ -1212,6 +1216,23 @@ priv fn bt_ctl_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, st
         if w == "--" { past = true }
         if !past && w == "--wait" && words[0u64] == "open" { wait = true } else { asked.words.push(w.clone()) }
     }
+    if words[0u64] == "reopen-window" {
+        let headless = bt_flag(mut asked.words, "--headless")
+        if bt_flag(mut asked.words, "--help") {
+            let _ = try std.sys.Stdio.write_out("bterm reopen [KEY...] [--json] [--headless]\n")
+            return 0u8
+        }
+        if bt_ask_panes() is .None {
+            let args: Vec<str> = if headless { ["--headless"] } else { [] }
+            let me = provide { std.os.Libc } { std.os.self_path() ?? "" }
+            if me.is_empty() || bt_launch_app(me, args.view_of()) != 0u8 { return 1u8 }
+            asked.started = true
+            for _ in 0u64..100u64 {
+                std.sys.Clock.sleep(std.time.millis(100))
+                if bt_ask_panes() is .Some(_) { break }
+            }
+        }
+    }
     // A plugin runs as the person, so putting one in takes their yes: its name,
     // typed at a terminal. A tool an agent runs has none.
     if asked.words.len() >= 2u64 && asked.words[0u64] == "plugin" && (asked.words[1u64] == "install" || asked.words[1u64] == "link") {
@@ -1431,8 +1452,12 @@ priv fn bt_ctl_restart(words: [str]) -> u8 needs { std.sys.Process, std.sys.Env,
         std.sys.Clock.sleep(std.time.millis(100))
         tries += 1u64
     }
+    bt_launch_app(me, words[1u64..words.len()])
+}
+
+priv fn bt_launch_app(me: str, args: [str]) -> u8 needs { std.sys.Process, std.sys.Stdio } {
     let cmd: std.sys.Command = std.sys.command(me)
-    for i in 1u64..words.len() { cmd.args.push(words[i].clone()) }
+    for arg in args { cmd.args.push(arg.clone()) }
     try {
         let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })?
         match child.detach() {

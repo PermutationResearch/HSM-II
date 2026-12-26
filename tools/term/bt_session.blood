@@ -14,7 +14,7 @@ priv struct BtSavedNode { kept: str = "", cwd: str = "", dir: str = "", permille
 priv struct BtSavedTab { name: str = "", root: u64 = 0, focused: u64 = 0, nodes: Vec<BtSavedNode> = [] }
 
 @derive(std.Json)
-priv struct BtSavedWindow { session: str = "main", locked: bool = false, active: u64 = 0, tabs: Vec<BtSavedTab> = [] }
+priv struct BtSavedWindow { key: u64 = 0, session: str = "main", locked: bool = false, active: u64 = 0, tabs: Vec<BtSavedTab> = [] }
 
 @derive(std.Json)
 priv struct BtSaved { windows: Vec<BtSavedWindow> = [] }
@@ -58,7 +58,7 @@ priv fn bt_save_tab(m: BtWinModel, idx: u64) -> BtSavedTab {
 }
 
 priv fn bt_save_window(m: BtWinModel) -> BtSavedWindow {
-    let out: BtSavedWindow = BtSavedWindow { session: m.session.clone(), locked: m.locked, active: m.ws.active }
+    let out: BtSavedWindow = BtSavedWindow { key: m.win_id, session: m.session.clone(), locked: m.locked, active: m.ws.active }
     for i in 0u64..m.ws.tabs.len() { out.tabs.push(bt_save_tab(m, i)) }
     out
 }

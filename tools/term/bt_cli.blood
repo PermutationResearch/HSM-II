@@ -10,7 +10,8 @@ priv fn bt_direct_command(argv: [str]) -> Option<Vec<str>> {
     let words: Vec<str> = []
     match argv[0u64] {
         "ctl" => {},
-        "whoami" | "quick" | "ask" | "reopen" => words.push(argv[0u64].clone()),
+        "whoami" | "quick" | "ask" => words.push(argv[0u64].clone()),
+        "reopen" => words.push("reopen-window"),
         "restart" => {
             if argv.len() > 2u64 || (argv.len() == 2u64 && argv[1u64] != "--headless") { return .Some([]) }
             words.push("restart-app")
@@ -132,11 +133,15 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
     let win_id: u64 = bt_ctl_window(app) ?? return bt_refuse("there is no window")
     // The window's key, as `inspect` shows it; empty is the first one.
     if verb != "move-tab-window" && bt_flag_value(mut words, "--window") is .Some(key) {
-        win_id = if key.is_empty() { app.wins[0u64].model.win_id } else { bt_number(key) ?? 0u64 }
+        win_id = if key.is_empty() { 1u64 } else { bt_number(key) ?? 0u64 }
         if bt_find_win_idx(app.wins.view_of(), win_id) is .None { return bt_refuse("there is no window $key") }
         app.focused_win_id = win_id
     }
     let json: bool = verb != "ls" && verb != "inspect" && bt_flag(mut words, "--json")
+    if verb == "reopen-window" {
+        if !program.is_empty() { return bt_refuse("reopen [KEY...] [--json]") }
+        return bt_reopen_windows(mut app, win_id, words.view_of(), json, asked.started, mux, now_ns)
+    }
     let named: str = ""
     if bt_block_at(verb, words.view_of()) is .Some(i) && !words[i].is_empty() {
         if bt_block_named(app, win_id, words[i]) is .Some(found) {
@@ -468,7 +473,7 @@ priv fn bt_ctl_open(mut app: BtApp, win_id: u64, mut words: Vec<str>, from: str,
     if words.is_empty() || (preview && (words.len() != 1u64 || in_tab)) { return bt_refuse(how) }
     let out: str = ""
     for word in words {
-        if word.starts_with(BT_CHAT_LINK) {
+        if bt_is_chat_link(word) {
             bt_chat_link(mut app, win_id, word, mux, now_ns)?
             out.push(bt_focused_text(app, win_id))
             continue

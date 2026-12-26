@@ -28,6 +28,7 @@ priv fn bt_do_list() -> Vec<BtDo> {
         BtDo { name: "open_file", title: "Open File by Name…", group: "Files" },
         BtDo { name: "new_note", title: "New Note", group: "Files" },
         BtDo { name: "peek_waiting", title: "Peek What Needs You", group: "Agents" },
+        BtDo { name: "copy_chat_link", title: "Copy Chat Link", group: "Agents" },
         BtDo { name: "chat_code", title: "Native Chat", group: "Agents" },
         BtDo { name: "chat_claude", title: "Native Chat with Claude", group: "Agents" },
         BtDo { name: "chat_codex", title: "Native Chat with Codex", group: "Agents" },
@@ -188,6 +189,10 @@ priv fn bt_do(mut app: BtApp, win_id: u64, n: u64, mux: view BtMux, now_ns: u64)
         "send_to_agent" => bt_send_selection(mut app, win_id, mux, now_ns),
         "open_file" => bt_look_open(mut app, win_id, ["find"], mux, now_ns),
         "peek_waiting" => { let went = bt_peek(mut app, mux, now_ns); if went is .Err(e) { bt_set_toast(mut app, win_id, e.clone(), now_ns) } },
+        "copy_chat_link" => {
+            let message = match bt_copy_chat_link(mut app, win_id) { .Ok(_) => "Chat link copied", .Err(why) => why.clone() }
+            bt_set_toast(mut app, win_id, message, now_ns)
+        },
         "chat_code" => bt_look_open(mut app, win_id, ["chat", "code"], mux, now_ns),
         "chat_claude" => bt_look_open(mut app, win_id, ["chat", "claude"], mux, now_ns),
         "chat_codex" => bt_look_open(mut app, win_id, ["chat", "codex"], mux, now_ns),

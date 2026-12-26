@@ -145,6 +145,13 @@ The build uses Blood 0.0.23. It takes `bterm` from a clone of github.com/anomaly
   `bterm ctl ask "What changed?"` opens a pane and leaves the answer there.
   "Send Selection to Agent" (or the last command and its output) puts the text
   in the agent's prompt, unsent; `bterm ctl to-agent TEXT` does the same.
+- `bterm ctl open 'tern://omp?session=ID'` and `bterm://chat/AGENT/ID`
+  route to Look's chat handler. Use **Copy Chat Link** (⌥⇧⌘C on Mac or
+  Ctrl+Alt+Shift+C on Linux) for the active chat. `bterm ctl copy-link`
+  prints the URL and copies it when running with a display.
+  The terminal accepts identifiers containing
+  ASCII letters, digits, underscores, periods and hyphens, with no leading
+  period or hyphen. Links cannot supply a path or extra arguments.
 - An agent in another tab that starts waiting comes to the middle of the window,
   over the dimmed tab, with the keys; once it no longer waits it is back in its
   tab. Click the strip above it or press Cmd+Shift+U (Ctrl+Alt+U on Linux)
@@ -305,7 +312,15 @@ them for that commit.
   environment, so use the chain for diagnostics only.
 - `bterm ask TEXT` prints the answer in the current shell, even with no window open.
   `bterm ctl ask TEXT` opens the answer in a separate pane.
-- The commands `quick`, `reopen N` and `whoami` can omit `ctl`.
+- `bterm reopen [KEY...] [--json]` restores windows by their saved keys.
+  It starts the terminal when needed. Add `--headless` to start it without
+  a display. The JSON reply includes `started` and the `reopened` keys.
+  Use `""` for the first window and omit keys for all closed windows.
+  `bterm ctl inspect --json` lists the keys in `windows` and `closed`.
+  Launch restores up to eight windows. With more than eight, only the first
+  opens and the rest stay available through `reopen`. The numbered history
+  command `bterm ctl reopen N` still handles both closed tabs and windows.
+- The commands `quick` and `whoami` can omit `ctl`.
   `bterm ctl idle-hibernate SECONDS` opts the running app into pausing
   unfocused agents that have continuously reported idle for that long.
   Quiet programs without an idle report keep running. Use **Keep Pane Awake**

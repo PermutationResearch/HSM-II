@@ -166,3 +166,31 @@ test "native completion config round trips and the menu inserts a single literal
     menu.selected = 1u64
     assert bt_completion_suffix(menu) == "'od store'"
 }
+
+test "window keys survive layout restoration and launches above eight defer all but one" {
+    let windows: Vec<BtSavedWindow> = []
+    for i in 1u64..9u64 { windows.push(BtSavedWindow { key: i }) }
+    let eight = BtExtra {}
+    assert bt_plan_windows(mut eight, windows.view_of(), []) == 9u64
+    assert eight.plans.len() == 8u64 && eight.closed.is_empty()
+    windows.push(BtSavedWindow { key: 11 })
+    let many = BtExtra {}
+    assert bt_plan_windows(mut many, windows.view_of(), [BtSavedWindow { key: 14 }]) == 15u64
+    assert many.plans.len() == 1u64 && many.plans[0u64].key == 1u64
+    assert many.closed.len() == 9u64 && many.closed[7u64] is .Window(w) && w.key == 11u64
+    let old = BtExtra {}
+    assert bt_plan_windows(mut old, [BtSavedWindow {}], [BtSavedWindow {}]) == 3u64
+    assert old.plans[0u64].key == 1u64 && old.closed[0u64] is .Window(c) && c.key == 2u64
+    assert bt_direct_command(["reopen", "", "2"]) == .Some(["reopen-window", "", "2"])
+    assert bt_direct_command(["ctl", "reopen", "2"]) == .Some(["reopen", "2"])
+}
+
+test "chat links accept only named agents and safe session IDs" {
+    assert bt_valid_chat_link("bterm://chat/claude/old1")
+    for key in ["session", "sessionId", "id"] {
+        assert bt_valid_chat_link("tern://omp?$key=abc-1.test_2")
+    }
+    for url in ["tern://omp?session=--run", "tern://omp?session=.", "tern://omp?id=../tmp", "tern://omp?session=x&cmd=y", "bterm://chat/cli/../file"] {
+        assert !bt_valid_chat_link(url)
+    }
+}

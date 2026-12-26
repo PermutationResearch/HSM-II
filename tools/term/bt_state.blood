@@ -11,7 +11,6 @@ priv struct BtExtra {
     dictation: BtDictation = BtDictation {},
     /// The pane being let go on a tab, while the tab under it is found.
     dropping: Option<PaneId> = .None,
-    closed_read: bool = false,
     /// When the remote is next asked for something newer, and what was last told of.
     update_ns: u64 = 0u64,
     omp_check_ns: u64 = 0u64,
@@ -259,6 +258,43 @@ priv fn bt_reopen_numbered(mut app: BtApp, win_id: u64, n: u64, mux: view BtMux,
     true
 }
 
+/// Window keys are independent of the numbered, most-recent-first tab history.
+priv fn bt_reopen_windows(mut app: BtApp, win_id: u64, keys: [str], json: bool, started: bool, mux: view BtMux, now_ns: u64) -> Result<str, str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let available: Vec<u64> = []
+    for w in app.wins { if !w.model.is_quick { available.push(w.model.win_id) } }
+    let wanted: Vec<u64> = []
+    for c in app.extra.closed {
+        if c is .Window(w) {
+            available.push(w.key)
+            if keys.is_empty() { wanted.push(w.key) }
+        }
+    }
+    for key in keys {
+        let id = if key.is_empty() { 1u64 } else { bt_number(key) ?? 0u64 }
+        if !available.contains(id) { return bt_refuse("no window $key, available keys ${std.json.encode(available)}") }
+        if !wanted.contains(id) { wanted.push(id) }
+    }
+    let reopened: Vec<str> = []
+    for id in wanted {
+        if bt_find_win_idx(app.wins.view_of(), id) is .Some(i) {
+            app.focused_win_id = id
+            if !app.is_headless { app.wins[i].sh.set_visible(true); app.wins[i].visible = true }
+        } else {
+            let n = app.extra.closed.len()
+            for i in 0u64..n {
+                if app.extra.closed[i] is .Window(w) && w.key == id {
+                    let _ = bt_reopen_numbered(mut app, win_id, n - i, mux, now_ns)
+                    break
+                }
+            }
+            if bt_find_win_idx(app.wins.view_of(), id) is .None { return bt_refuse("could not reopen window $id") }
+        }
+        reopened.push(if id == 1u64 { "" } else { "$id" })
+    }
+    if json { return bt_done("{\"reopened\":${std.json.encode(reopened)},\"started\":${std.json.encode(started)}}\n") }
+    bt_done("")
+}
+
 /// Called before a tab is closed for good. Its programs end, so it comes back
 /// with new shells in the same folders.
 priv fn bt_note_closed_tab(mut app: BtApp, wi: u64, idx: u64) needs { std.sys.Fs, std.Log } {
@@ -268,15 +304,54 @@ priv fn bt_note_closed_tab(mut app: BtApp, wi: u64, idx: u64) needs { std.sys.Fs
     bt_note_closed(mut app, .Tab(saved))
 }
 
-/// Reads what was written at the last start. Kept programs that the layout shows
-/// go to their panes; the others are left for tabs of their own.
-priv fn bt_load_state(mut app: BtApp) needs { std.sys.Fs, std.Log } {
+/// Keep the same window numbers on restart. Old layout files have no keys.
+priv fn bt_plan_windows(mut extra: BtExtra, opened: [BtSavedWindow], closed: [BtSavedWindow]) -> u64 {
+    let next: u64 = 1u64
+    for w in opened { next = std.num.max(next, w.key.saturating_add(1u64)) }
+    for w in closed { next = std.num.max(next, w.key.saturating_add(1u64)) }
+    let used: Vec<u64> = []
+    for i in 0u64..opened.len() + closed.len() {
+        let w = if i < opened.len() { opened[i].clone() } else { closed[i - opened.len()].clone() }
+        if w.key == 0u64 { w.key = next; next += 1u64 }
+        if used.contains(w.key) { continue }
+        used.push(w.key)
+        if i < opened.len() && (i == 0u64 || opened.len() <= 8u64) { extra.plans.push(w) }
+        else { extra.closed.push(.Window(w)) }
+    }
+    next
+}
+
+priv fn bt_allocate_window(mut app: BtApp, quick: bool) -> u64 {
+    if !quick && !app.extra.plans.is_empty() {
+        let key = app.extra.plans[0u64].key
+        if key > 0u64 && bt_find_win_idx(app.wins.view_of(), key) is .None { return key }
+    }
+    let id = app.next_win_id
+    app.next_win_id += 1u64
+    id
+}
+
+priv fn bt_load_state(mut app: BtApp, restore: bool) needs { std.sys.Fs, std.Log } {
     if app.extra.dir.is_empty() { return }
-    let text: str = std.sys.Fs.read_text(std.path.join(app.extra.dir, "layout.json")) ?? return
-    let read = try std.json.decode<BtSaved>(text)
-    let .Ok(all) = read else { std.Log.log(.Warn, "bterm", "the written layout cannot be read", []); return }
-    for w in all.windows { app.extra.plans.push(w.clone()) }
-    app.extra.alive = std.mem.replace(mut app.to_show, Vec.new<BtKept>())
+    let all = BtSaved {}
+    let layout: Option<str> = if restore { try std.sys.Fs.read_text(std.path.join(app.extra.dir, "layout.json")) } else { .None }
+    if layout is .Some(text) {
+        let read = try std.json.decode<BtSaved>(text)
+        if read is .Ok(saved) { all = saved.clone() }
+        else { std.Log.log(.Warn, "bterm", "the written layout cannot be read", []) }
+    }
+    let closed = bt_closed_windows(app.extra.dir)
+    app.next_win_id = bt_plan_windows(mut app.extra, all.windows.view_of(), closed.view_of())
+    if all.windows.is_empty() { return }
+    // Programs of windows deferred at launch must not appear in the first window.
+    let deferred: Vec<str> = []
+    if all.windows.len() > 8u64 {
+        for i in 1u64..all.windows.len() { bt_kept_in(all.windows[i], mut deferred) }
+        bt_write_closed(app)
+    }
+    for k in std.mem.replace(mut app.to_show, Vec.new<BtKept>()) {
+        if !deferred.contains(k.name) { app.extra.alive.push(k.clone()) }
+    }
 }
 
 /// Makes the program or shell of one pane that is being brought back.
@@ -356,7 +431,10 @@ priv fn bt_reopen(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) nee
         .Window(w) => {
             app.extra.alive = bt_all_kept(app)
             app.extra.plans.push(w.clone())
-            let _ = bt_open_window(mut app, mux, false, app.default_cols, app.default_rows, app.initial_cwd.clone(), "", true, now_ns)
+            if bt_open_window(mut app, mux, false, app.default_cols, app.default_rows, app.initial_cwd.clone(), "", true, now_ns) is .None {
+                app.extra.plans.clear()
+                bt_note_closed(mut app, .Window(w.clone()))
+            }
         },
     }
 }

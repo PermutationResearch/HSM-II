@@ -301,7 +301,8 @@ priv fn bt_hand(mut m: BtWinModel, title: str, body: str) {
 /// A web link that was clicked. Gives whether the system should open it: not if
 /// it is held back because its address was hidden, nor if it goes to a pane.
 priv fn bt_take_url(mut app: BtApp, win_id: u64, uri: str, screen: str, now_ns: u64) -> bool {
-    if !uri.starts_with("http://") && !uri.starts_with("https://") { return true }
+    let chat = bt_is_chat_link(uri)
+    if !chat && !uri.starts_with("http://") && !uri.starts_with("https://") { return true }
     // A wrapped address is still on screen.
     if app.cfg.hidden_links != "open" && !screen.replace("\n", "").contains(uri) {
         if app.cfg.hidden_links == "ignore" { bt_set_toast(mut app, win_id, "Hidden link not opened: $uri", now_ns); return false }
@@ -313,7 +314,7 @@ priv fn bt_take_url(mut app: BtApp, win_id: u64, uri: str, screen: str, now_ns: 
         }
     }
     // Alt picks the other of the two.
-    if (app.cfg.web_links == "pane") == app.extra.alt_click { return true }
+    if !chat && (app.cfg.web_links == "pane") == app.extra.alt_click { return true }
     app.extra.link = .Some((uri.clone(), 0u64, 0u64))
     false
 }
@@ -326,7 +327,7 @@ priv fn bt_follow_link(mut app: BtApp, mux: view BtMux, now_ns: u64) needs { web
         if bt_web_open(mut app, win_id, path, "", "", false, false, false, mux, now_ns) is .Err(why) { bt_set_toast(mut app, win_id, why, now_ns) }
         return
     }
-    if path.starts_with(BT_CHAT_LINK) { let _ = bt_chat_link(mut app, win_id, path, mux, now_ns); return }
+    if bt_is_chat_link(path) { let _ = bt_chat_link(mut app, win_id, path, mux, now_ns); return }
     if app.cfg.file_links == "editor" {
         let words: str = bt_login_line(["/bin/sh", "-c", BT_EDITOR, path, "${if line == 0u64 { 1u64 } else { line }}", "${if col == 0u64 { 1u64 } else { col }}"])
         let _ = bt_run_beside(mut app, win_id, words, false, mux, now_ns)
@@ -338,13 +339,56 @@ priv fn bt_follow_link(mut app: BtApp, mux: view BtMux, now_ns: u64) needs { web
 
 priv const BT_CHAT_LINK: str = "bterm://chat/"
 
-/// Opens the chat a `bterm://chat/AGENT/ID` link names.
+priv const BT_OMP_LINK: str = "tern://omp?"
+
+priv fn bt_is_chat_link(url: str) -> bool {
+    url.starts_with(BT_CHAT_LINK) || url.starts_with(BT_OMP_LINK)
+}
+
+priv fn bt_chat_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    for i in 0u64..name.len() {
+        let c = name.byte(i)
+        if (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' { continue }
+        if i == 0u64 || (c != '-' && c != '.') { return false }
+    }
+    true
+}
+
+/// Accept identifiers only. Look resolves them against its chat sessions.
+priv fn bt_valid_chat_link(url: str) -> bool {
+    if url.starts_with(BT_CHAT_LINK) {
+        let parts = std.text.split(url[BT_CHAT_LINK.len()..url.len()].clone(), "/")
+        return parts.len() == 2 && bt_chat_name(parts[0]) && bt_chat_name(parts[1])
+    }
+    if !url.starts_with(BT_OMP_LINK) { return false }
+    let parts = std.text.split(url[BT_OMP_LINK.len()..url.len()].clone(), "=")
+    parts.len() == 2 && (parts[0] == "session" || parts[0] == "sessionId" || parts[0] == "id") && bt_chat_name(parts[1])
+}
+
 priv fn bt_chat_link(mut app: BtApp, win_id: u64, url: str, mux: view BtMux, now_ns: u64) -> Result<(), str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
-    let rest: str = url[BT_CHAT_LINK.len()..url.len()].clone()
-    let parts = std.text.split(rest, "/")
-    if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() { return .Err("a chat link is bterm://chat/AGENT/ID") }
-    bt_look_open(mut app, win_id, ["chat", parts[0].clone(), "--load", parts[1].clone()], mux, now_ns)
+    if !bt_valid_chat_link(url) { return .Err("a chat link is bterm://chat/AGENT/ID or tern://omp?session=ID") }
+    bt_look_open(mut app, win_id, ["chat-link", url.clone()], mux, now_ns)
     .Ok(())
+}
+
+/// Only a live chat in this exact Keep pane may supply its link.
+priv fn bt_copy_chat_link(mut app: BtApp, win_id: u64) -> Result<str, str> needs { ui.WindowHost, std.sys.Env, std.sys.Fs } {
+    let wi = bt_find_win_idx(app.wins.view_of(), win_id) ?? return bt_refuse("there is no window")
+    let pi = bt_active_index(app, wi) ?? return bt_refuse("there is no active pane")
+    let kept = app.wins[wi].model.panes[pi].kept.clone()
+    if kept.is_empty() { return bt_refuse("this pane is not kept") }
+    let state = std.sys.Env.var("XDG_STATE_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/state")
+    let dir = std.path.join(state, "look/live")
+    for file in std.sys.Fs.list(dir) ?? [] {
+        let text = std.sys.Fs.read_text(std.path.join(dir, file.name)) ?? continue
+        let live = std.json.decode<BtTerminalChat>(text) ?? continue
+        if live.pane != "@kept:$kept" || !bt_chat_name(live.name) || !bt_chat_name(live.session) { continue }
+        let url = if live.name == "omp" { "tern://omp?session=${live.session}" } else { "bterm://chat/${live.name}/${live.session}" }
+        if !app.is_headless { let _ = app.wins[wi].sh.clipboard_write(url) }
+        return bt_done("$url\n")
+    }
+    bt_refuse("no live chat in this pane")
 }
 
 /// The person's editor at a line and column, each family spelled its own way.
