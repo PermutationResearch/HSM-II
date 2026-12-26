@@ -88,7 +88,7 @@ jobs:
       console_modules: ${{ steps.cold_console.outputs.modules }}
       console_browser: ${{ steps.cold_console.outputs.browser }}
     # The locked Playwright release has Chromium dependencies for 24.04.
-    runs-on: ${{ matrix.suite && matrix.suite.id == 'node:services/executor/seatbelt' && (vars.CI_RUNNER_MACOS_ARM64 || 'macos-15') || vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-24.04' }}
+    runs-on: ${{ matrix.suite && (matrix.suite.id == 'node:services/executor/seatbelt' || matrix.suite.id == 'node:tools/term/web') && (vars.CI_RUNNER_MACOS_ARM64 || 'macos-15') || vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-24.04' }}
     timeout-minutes: 4
     strategy:
       fail-fast: false
@@ -212,7 +212,7 @@ jobs:
           filter: blob:none
           fetch-depth: 0
           sparse-checkout-cone-mode: false
-          sparse-checkout: "${{ matrix.suite.id == 'node:services/executor/seatbelt' && env.NATIVE_CHECKOUT || matrix.suite.id == 'node:skills/anatomy/scripts' && env.ANATOMY_CHECKOUT || matrix.suite.id == 'package:services/companyos-pi-durable' && env.DURABLE_CHECKOUT || matrix.suite.id == 'package:web/market-desk' && env.MARKET_CHECKOUT || (matrix.suite.id == 'node:console-orphans' || matrix.suite.id == 'package:web/company-console') && env.CONSOLE_CHECKOUT || (matrix.suite.id == 'package:services/company-os-mcp-server' || matrix.suite.id == 'package:integrations/company-os-chatgpt') && env.MCP_CHECKOUT || (matrix.suite.id == 'python:scripts/meta-harness:pytest' || matrix.suite.id == 'python:scripts/meta-harness:unittest' || matrix.suite.id == 'python:scripts/overeasy_experiment:unittest' || matrix.suite.id == 'python:tests:unittest') && env.PYTHON_CHECKOUT || '/*' }}\n${{ env.INVENTORY_CHECKOUT }}\n!/web/remotion-company-console-ad/public/**/*.wav"
+          sparse-checkout: "${{ matrix.suite.id == 'node:services/executor/seatbelt' && env.NATIVE_CHECKOUT || matrix.suite.id == 'node:tools/term/web' && '/tools/term/web/' || matrix.suite.id == 'node:skills/anatomy/scripts' && env.ANATOMY_CHECKOUT || matrix.suite.id == 'package:services/companyos-pi-durable' && env.DURABLE_CHECKOUT || matrix.suite.id == 'package:web/market-desk' && env.MARKET_CHECKOUT || (matrix.suite.id == 'node:console-orphans' || matrix.suite.id == 'package:web/company-console') && env.CONSOLE_CHECKOUT || (matrix.suite.id == 'package:services/company-os-mcp-server' || matrix.suite.id == 'package:integrations/company-os-chatgpt') && env.MCP_CHECKOUT || (matrix.suite.id == 'python:scripts/meta-harness:pytest' || matrix.suite.id == 'python:scripts/meta-harness:unittest' || matrix.suite.id == 'python:scripts/overeasy_experiment:unittest' || matrix.suite.id == 'python:tests:unittest') && env.PYTHON_CHECKOUT || '/*' }}\n${{ env.INVENTORY_CHECKOUT }}\n!/web/remotion-company-console-ad/public/**/*.wav"
           # The SDK is needed by cross-package contracts and the Rust workspace.
           submodules: ${{ (matrix.suite.kind == 'rust' || contains(fromJSON('["node:console-orphans","node:scripts","package:web/company-console","package:integrations/company-os-openui"]'), matrix.suite.id)) && 'recursive' || 'false' }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4

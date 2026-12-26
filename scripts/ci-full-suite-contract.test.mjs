@@ -581,6 +581,15 @@ test("native checkout retains inventory inputs and executor code without unrelat
   assert.equal(result.status, 0, result.stderr);
 });
 
+test("WebKit checkout includes the native sources needed to compile the browser test", () => {
+  const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+  const paths = template(checkout["sparse-checkout"], {
+    matrix: { suite: { id: "node:tools/term/web" } },
+    env: suites.env,
+  });
+  assert.ok(paths.split("\n").includes("/tools/term/web/"));
+});
+
 test("shared prepared modules require identical install directories and scoped digest", () => {
   const run = spawnSync(process.execPath, ["scripts/ci-suite-inventory.mjs", "list"], {
     cwd: new URL("../", import.meta.url),
@@ -771,7 +780,7 @@ esac
   assert.equal(readFileSync(output, "utf8").trim(), "CHROME_PATH=" + bin);
 });
 
-test("the full matrix runs the executor package on Linux and its Seatbelt cases on macOS", () => {
+test("the full matrix runs the executor on Linux and Seatbelt and WebKit on macOS", () => {
   const result = spawnSync(process.execPath, ["scripts/ci-suite-inventory.mjs", "list"], {
     cwd: new URL("../", import.meta.url),
     env,
@@ -785,12 +794,15 @@ test("the full matrix runs the executor package on Linux and its Seatbelt cases 
   };
   const linux = select("package:services/executor");
   const mac = select("node:services/executor/seatbelt");
+  const webkit = select("node:tools/term/web");
   const host = (suite, vars = {}) => evaluate(suites["runs-on"], { matrix: { suite }, vars });
   assert.equal(host(linux), "ubuntu-24.04");
   assert.equal(host(mac), "macos-15");
+  assert.equal(host(webkit), "macos-15");
   const configured = { CI_RUNNER_MACOS_ARM64: "mac", CI_RUNNER_LINUX_8_CORE: "linux" };
   assert.equal(host(linux, configured), "linux");
   assert.equal(host(mac, configured), "mac");
+  assert.equal(host(webkit, configured), "mac");
   assert.deepEqual(linux.args, ["run", "test"]);
   assert.deepEqual(mac.installDirectories, ["services/executor"]);
   assert.equal(mac.dependencyDigest, linux.dependencyDigest);
