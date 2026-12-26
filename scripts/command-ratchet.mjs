@@ -252,7 +252,7 @@ function main() {
     failures: [...failures, ...baselineFailures],
   };
   console.log(JSON.stringify(report, null, 2));
-  if (failures.length > 0) process.exitCode = 1;
+  if (report.failures.length > 0) process.exitCode = 1;
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) main();

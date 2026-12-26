@@ -10,7 +10,7 @@ from playlist_titles import BATCH, MAX_BYTES, enabled, load, resolve, store
 
 class PlaylistTitlesTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="spoti-titles-", dir="/private/tmp")
+        self.tmp = tempfile.TemporaryDirectory(prefix="spoti-titles-")
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / "titles.json"
         self.uri = "spotify:playlist:" + "A" * 22

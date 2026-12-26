@@ -4,6 +4,7 @@ import {
   ELICITATION_TTL_MS,
   clearElicitationState,
   checkElicitResponse,
+  getPendingElicitation,
   isElicitAction,
   prepareElicitResume,
   storeElicitResponse,
@@ -53,8 +54,12 @@ test('elicitation actions are runtime validated', () => {
 
 test('expiry reports execution ids so saved reruns and scoped sources can be reaped', () => {
   const executionId = 'exec-expired-elicitation';
-  const now = Date.now();
   storePendingElicitation(executionId, interaction(executionId));
-  assert.deepEqual(sweepExpired(now + ELICITATION_TTL_MS + 1), [executionId]);
+  const pending = getPendingElicitation(executionId);
+  assert.ok(pending);
+  const expiry = pending.storedAt + ELICITATION_TTL_MS;
+  assert.deepEqual(sweepExpired(expiry), []);
+  assert.deepEqual(sweepExpired(expiry + 1), [executionId]);
+  assert.equal(getPendingElicitation(executionId), undefined);
   assert.deepEqual(checkElicitResponse(executionId), { status: 'needs_response' });
 });

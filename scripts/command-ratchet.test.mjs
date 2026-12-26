@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -109,6 +110,36 @@ test("ratchet baselines may fall but never rise or disappear", () => {
     compareBaselineToBase({ script_owned: 1 }, { script_owned: 1, delegated_timeout: 1 }),
     ["ratchet category delegated_timeout was removed from the current baseline"],
   );
+});
+
+test("CLI rejects a raised baseline even when all measurements pass", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "ratchet-base-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const env = { PATH: process.env.PATH, HOME: cwd, TMPDIR: tmpdir() };
+  const git = (...args) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
+  const writeConfig = (ceiling) => writeFileSync(
+    join(cwd, "ratchet.json"),
+    JSON.stringify({ registry: "registry.json", baselines: { script_owned: ceiling } }),
+  );
+  writeFileSync(join(cwd, "registry.json"), JSON.stringify({ commands: [] }));
+  writeConfig(1);
+  git("init", "-q");
+  git("add", "--", "ratchet.json");
+  const base = git("write-tree");
+  const run = () => spawnSync(
+    process.execPath,
+    [join(import.meta.dirname, "command-ratchet.mjs"), "ratchet.json"],
+    { cwd, env: { ...env, HSM_COMMAND_RATCHET_BASE_REF: base }, encoding: "utf8" },
+  );
+
+  const unchanged = run();
+  assert.equal(unchanged.status, 0, unchanged.stderr || unchanged.stdout);
+  writeConfig(2);
+  const raised = run();
+  assert.deepEqual(JSON.parse(raised.stdout).failures, [
+    "ratchet ceiling script_owned increased from base 1 to 2",
+  ]);
+  assert.equal(raised.status, 1, raised.stderr || raised.stdout);
 });
 
 test("usage telemetry is receipt-backed and excludes raw inputs", () => {

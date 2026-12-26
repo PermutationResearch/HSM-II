@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -23,7 +24,14 @@ test("standalone resolves omitted Next runtime modules locally with symlinked bu
     fs.writeFileSync(path.join(standalone, "package.json"), "{}");
     fs.writeFileSync(path.join(standalone, "node_modules/next/package.json"), '{"name":"next"}');
     const deployedRequire = createRequire(path.join(standalone, "server.js"));
-    assert.throws(() => deployedRequire(moduleName), { code: "MODULE_NOT_FOUND" });
+    // Model a fresh deployment without the test runner's NODE_PATH or module cache.
+    const probe = (assertion) => execFileSync(process.execPath, [
+      "--no-global-search-paths",
+      "-e",
+      `const assert = require("node:assert/strict"); const load = () => require(process.argv[1]); ${assertion}`,
+      moduleName,
+    ], { cwd: standalone });
+    probe('assert.throws(load, { code: "MODULE_NOT_FOUND" })');
     copyNextRuntime(app, standalone);
     assert.equal(deployedRequire(moduleName), "local runtime");
     const resolved = fs.realpathSync(deployedRequire.resolve(moduleName));
@@ -31,6 +39,7 @@ test("standalone resolves omitted Next runtime modules locally with symlinked bu
     fs.rmSync(path.join(root, "external"), { recursive: true });
     assert.equal(deployedRequire(moduleName), "local runtime");
     assert.ok(fs.existsSync(resolved), "deployment must retain runtime after build dependencies disappear");
+    probe('assert.equal(load(), "local runtime")');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

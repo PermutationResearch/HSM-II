@@ -36,6 +36,8 @@ const required = [
   "crates/update/src/lib.rs",
   "edge/src/update-log.test.ts",
   "scripts/e2e-smoke-contract.test.sh",
+  // The release manifest digests the desktop lockfile.
+  "Cargo.lock",
 ];
 const cleanEnv = Object.fromEntries(
   Object.entries(process.env).filter(

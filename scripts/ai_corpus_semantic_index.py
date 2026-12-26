@@ -311,8 +311,10 @@ def _database_schema(connection):
         CREATE INDEX documents_conversation_order
             ON documents(conversation_id, ordinal, chunk_index);
         CREATE INDEX documents_kind_source ON documents(kind, conversation_id);
+        -- BM25 needs term occurrences. A contentless index cannot retokenize
+        -- the document to recover them from a column-only posting.
         CREATE VIRTUAL TABLE document_fts USING fts5(
-            text, content='', detail=column, tokenize='unicode61 remove_diacritics 2'
+            text, content='', detail=full, tokenize='unicode61 remove_diacritics 2'
         );
         CREATE TABLE conversation_vectors(
             conversation_id TEXT PRIMARY KEY,

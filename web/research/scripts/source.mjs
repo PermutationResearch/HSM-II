@@ -30,7 +30,15 @@ export async function checkSource(id, {dir = ROOT, runTests = true} = {}) {
   if (!existsSync(test)) fail(`${id}: contract.test.mjs is required (success, malformed data, missing values and failures)`);
   if (runTests) {
     const env = {...process.env}; delete env.NODE_TEST_CONTEXT;
-    const result = spawnSync(process.execPath,['--test','--test-reporter=tap',test],{env,encoding:'utf8',maxBuffer:2*1024*1024});
+    // Keep the inherited CI reporter active. Node requires one destination
+    // per reporter, and only the TAP stream belongs on the parser's stdout.
+    const reporters = ['--test-reporter=tap'];
+    if (/(?:^|\s)--test-reporter(?:=|\s)/.test(env.NODE_OPTIONS ?? '')) {
+      if (!/(?:^|\s)--test-reporter-destination(?:=|\s)/.test(env.NODE_OPTIONS))
+        reporters.push('--test-reporter-destination=stderr');
+      reporters.push('--test-reporter-destination=stdout');
+    }
+    const result = spawnSync(process.execPath,['--test',...reporters,test],{env,encoding:'utf8',maxBuffer:2*1024*1024});
     process.stdout.write(result.stdout ?? ''); process.stderr.write(result.stderr ?? '');
     if (result.status !== 0 || !/^# tests [1-9][0-9]*$/m.test(result.stdout ?? '') || !/^# pass [1-9][0-9]*$/m.test(result.stdout ?? '')) fail(`${id}: adapter tests failed; source stays unchanged`);
   }

@@ -182,6 +182,8 @@ class SemanticCorpusIndexTests(unittest.TestCase):
             self.assertEqual(len(results), 2)
             self.assertIn("needle needle needle", results[0]["excerpt"])
             self.assertIn("needle haystack", results[1]["excerpt"])
+            self.assertGreater(results[0]["lexical_score"], results[1]["lexical_score"])
+            self.assertGreater(results[1]["lexical_score"], 0)
 
     def test_normalized_build_retains_distinct_source_versions_and_skips_repeats(self):
         with tempfile.TemporaryDirectory() as directory:

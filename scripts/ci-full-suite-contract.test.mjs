@@ -111,6 +111,28 @@ test("script tests get verified ripgrep before setup finishes", (t) => {
   assert.equal(readFileSync(path, "utf8"), "");
 });
 
+test("a corrupt Git Bolt download cannot reach release-pin tests", (t) => {
+  const index = suiteSteps.findIndex((step) => step.id === "scripts_bolt");
+  assert.ok(index >= 0 && index < prepareIndex);
+  const step = suiteSteps[index];
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:scripts" } } }), true);
+  const root = fixture(t);
+  const path = join(root, "path");
+  writeFileSync(path, "");
+  writeFileSync(join(root, "curl"), "#!/bin/sh\necho corrupted\n", { mode: 0o755 });
+  for (const arch of ["X64", "ARM64"]) {
+    const child = shell(step.run, root, {
+      PATH: `${root}:${env.PATH}`,
+      RUNNER_TEMP: root,
+      RUNNER_ARCH: arch,
+      GITHUB_PATH: path,
+    });
+    assert.notEqual(child.status, 0);
+    assert.match(child.stdout + child.stderr, /FAILED|checksum did NOT match/i);
+    assert.equal(readFileSync(path, "utf8"), "");
+  }
+});
+
 test("desktop suites fetch public pinned inputs with the read-only job token", () => {
   const index = suiteSteps.findIndex((step) => step.uses === "./.github/actions/desktop-source");
   assert.ok(index >= 0 && index < prepareIndex);
@@ -791,6 +813,13 @@ test("the full matrix runs the executor package on Linux and its Seatbelt cases 
   const configured = { CI_RUNNER_MACOS_ARM64: "mac", CI_RUNNER_LINUX_8_CORE: "linux" };
   assert.equal(host(linux, configured), "linux");
   assert.equal(host(mac, configured), "mac");
+  for (const id of [
+    "python:scripts/macos-workspace-pilot:unittest",
+    "python:integrations/tern-spotifast:unittest",
+  ]) {
+    assert.equal(host(select(id)), "macos-15");
+    assert.equal(host(select(id), configured), "mac");
+  }
   assert.deepEqual(linux.args, ["run", "test"]);
   assert.deepEqual(mac.installDirectories, ["services/executor"]);
   assert.equal(mac.dependencyDigest, linux.dependencyDigest);
@@ -865,52 +894,54 @@ test("MCP checkout includes cross-language contracts and omits unrelated media",
   assert.equal(result.status, 0, result.stderr);
 });
 
-test("scripts shards run each tracked file once even when Node randomizes execution", (t) => {
-  const root = fixture(t);
-  const files = Array.from({ length: 11 }, (_, i) => `scripts/case-${i}.test.mjs`);
-  mkdirSync(join(root, "scripts"));
-  for (const file of files)
-    writeFileSync(
-      join(root, file),
-      `import test from "node:test";
-      import { appendFileSync } from "node:fs";
-      test("fixture", () => appendFileSync("seen", "${file}\\n"));`,
+for (const directory of ["scripts", "skills/anatomy/scripts"]) {
+  test(`${directory} shards run each tracked file once even when Node randomizes execution`, (t) => {
+    const root = fixture(t);
+    const files = Array.from({ length: 11 }, (_, i) => `${directory}/case-${i}.test.mjs`);
+    mkdirSync(join(root, directory), { recursive: true });
+    for (const file of files)
+      writeFileSync(
+        join(root, file),
+        `import test from "node:test";
+        import { appendFileSync } from "node:fs";
+        test("fixture", () => appendFileSync("seen", "${file}\\n"));`,
+      );
+    assert.equal(shell("git init -q && git add .", root).status, 0);
+    const discovered = discover(t, payload([{ id: `node:${directory}`, profile: "full", inputs: files }]));
+    assert.equal(discovered.status, 0, discovered.stderr);
+    const jobs = JSON.parse(discovered.output.match(/^suites=(.+)$/m)[1]);
+    assert.ok(jobs.length > 1);
+    const names = new Set();
+    for (const suite of jobs) {
+      const matrix = { suite };
+      const name = template(suites.name, { matrix });
+      assert.equal(template(suiteSteps[0].env.CI_JOB_NAME, { matrix }), name);
+      names.add(name);
+      const shard = template(suiteSteps[runIndex].env.CI_SCRIPT_SHARD, { matrix });
+      const result = spawnSync(
+        process.execPath,
+        [
+          new URL("./ci-suite-inventory.mjs", import.meta.url).pathname,
+          "run",
+          "--root",
+          root,
+          "--suite",
+          suite.id,
+        ],
+        {
+          encoding: "utf8",
+          env: { ...env, CI_SCRIPT_SHARD: shard, NODE_OPTIONS: "--test-randomize" },
+        },
+      );
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+    }
+    assert.equal(names.size, jobs.length);
+    assert.deepEqual(
+      readFileSync(join(root, "seen"), "utf8").trim().split("\n").sort(),
+      files.sort(),
     );
-  assert.equal(shell("git init -q && git add scripts", root).status, 0);
-  const discovered = discover(t, payload([{ id: "node:scripts", profile: "full", inputs: files }]));
-  assert.equal(discovered.status, 0, discovered.stderr);
-  const jobs = JSON.parse(discovered.output.match(/^suites=(.+)$/m)[1]);
-  assert.ok(jobs.length > 1);
-  const names = new Set();
-  for (const suite of jobs) {
-    const matrix = { suite };
-    const name = template(suites.name, { matrix });
-    assert.equal(template(suiteSteps[0].env.CI_JOB_NAME, { matrix }), name);
-    names.add(name);
-    const shard = template(suiteSteps[runIndex].env.CI_SCRIPT_SHARD, { matrix });
-    const result = spawnSync(
-      process.execPath,
-      [
-        new URL("./ci-suite-inventory.mjs", import.meta.url).pathname,
-        "run",
-        "--root",
-        root,
-        "--suite",
-        suite.id,
-      ],
-      {
-        encoding: "utf8",
-        env: { ...env, CI_SCRIPT_SHARD: shard, NODE_OPTIONS: "--test-randomize" },
-      },
-    );
-    assert.equal(result.status, 0, result.stdout + result.stderr);
-  }
-  assert.equal(names.size, jobs.length);
-  assert.deepEqual(
-    readFileSync(join(root, "seen"), "utf8").trim().split("\n").sort(),
-    files.sort(),
-  );
-});
+  });
+}
 
 test("scripts shards keep the slowest files apart wherever their names sort", (t) => {
   const root = fixture(t);

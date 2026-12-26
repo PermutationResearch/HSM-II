@@ -571,14 +571,17 @@ test("ChatGPT build failure remains its original exit and is never retried", (t)
   );
 });
 
-test("the Research core package prepares both its own imports and the shared JSON runtime", (t) => {
+test("Research core prepares its own imports, the JSON runtime and the composer UI", (t) => {
   const pkg = "web/research/core";
   const runtime = pkg + "/json-runtime";
+  const ui = "web/research/ui";
   const root = fixture(t, {
     [pkg + "/package.json"]: packageWithDependencies,
     [pkg + "/package-lock.json"]: "{}",
     [runtime + "/package.json"]: JSON.stringify({ dependencies: { react: "fixture" } }),
     [runtime + "/package-lock.json"]: "{}",
+    [ui + "/package.json"]: JSON.stringify({ devDependencies: { esbuild: "fixture" } }),
+    [ui + "/package-lock.json"]: "{}",
   });
   const id = "package:" + pkg;
   assert.deepEqual(
@@ -586,17 +589,23 @@ test("the Research core package prepares both its own imports and the shared JSO
     [
       ["npm", ["ci"], pkg],
       ["npm", ["ci"], runtime],
+      ["npm", ["ci"], ui],
     ],
   );
   const cached = { CI_DEPENDENCIES_CACHED: "true" };
   assert.deepEqual(plan(root, id, cached).requiredDependencyRoots, [
     pkg + "/node_modules",
     runtime + "/node_modules",
+    ui + "/node_modules",
   ]);
   mkdirSync(join(root, pkg, "node_modules"));
   const missing = invoke(root, ["--suite", id, "--phase", "verify"], cached);
   assert.equal(missing.status, 2);
   assert.match(missing.stderr, /json-runtime\/node_modules/);
+  mkdirSync(join(root, runtime, "node_modules"));
+  const noUI = invoke(root, ["--suite", id, "--phase", "verify"], cached);
+  assert.equal(noUI.status, 2);
+  assert.match(noUI.stderr, /ui\/node_modules/);
 });
 
 test("cold Market Desk setup overlaps only the locked browser and still requires npm ci", (t) => {

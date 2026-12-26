@@ -41,10 +41,11 @@ jobs:
           // Preserve the original suite ID for dependencies and preparation.
           // Give each scripts runner a distinct job clock and a disjoint file set.
           const suites = inventory.suites.filter(s => s.profile === 'full').flatMap(suite => {
-            if (suite.id !== 'node:scripts') return [suite];
+            const anatomy = suite.id === 'node:skills/anatomy/scripts';
+            if (!anatomy && suite.id !== 'node:scripts') return [suite];
             // Six shards keep each runner inside the 60 s PR running budget
             // (four took ~66 s each on 2026-12-21).
-            const count = Math.min(6, suite.inputs.length);
+            const count = Math.min(anatomy ? 3 : 6, suite.inputs.length);
             if (!count) throw new Error('Scripts suite selected zero files');
             return Array.from({ length: count }, (_, i) => ({
               ...suite, shard: `${i + 1}/${count}`, suffix: ` [${i + 1}/${count}]`,
@@ -88,7 +89,7 @@ jobs:
       console_modules: ${{ steps.cold_console.outputs.modules }}
       console_browser: ${{ steps.cold_console.outputs.browser }}
     # The locked Playwright release has Chromium dependencies for 24.04.
-    runs-on: ${{ matrix.suite && matrix.suite.id == 'node:services/executor/seatbelt' && (vars.CI_RUNNER_MACOS_ARM64 || 'macos-15') || vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-24.04' }}
+    runs-on: ${{ matrix.suite && (matrix.suite.id == 'node:services/executor/seatbelt' || matrix.suite.id == 'python:scripts/macos-workspace-pilot:unittest' || matrix.suite.id == 'python:integrations/tern-spotifast:unittest') && (vars.CI_RUNNER_MACOS_ARM64 || 'macos-15') || vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-24.04' }}
     timeout-minutes: 4
     strategy:
       fail-fast: false
@@ -239,6 +240,23 @@ jobs:
           tar -xzf "$bin/rg.tar.gz" -C "$bin" --strip-components=1 "$release/rg"
           "$bin/rg" --version
           echo "$bin" >> "$GITHUB_PATH"
+      - name: Install verified Git Bolt for release-pin tests
+        id: scripts_bolt
+        if: matrix.suite.id == 'node:scripts'
+        run: |
+          set -euo pipefail
+          case "$RUNNER_ARCH" in
+            X64) target=x86_64-unknown-linux-gnu; digest=0fc57fbccdff8dda53f429a80b6c857e35bc8634b23b8fc73655df76df7b25b9 ;;
+            ARM64) target=aarch64-unknown-linux-gnu; digest=d4f0c07193fb1e3f483abf0f81a991ba7a855128040337c7c8884f3cf06ab0cf ;;
+            *) echo "Unsupported Git Bolt architecture $RUNNER_ARCH" >&2; exit 1 ;;
+          esac
+          bin=$(mktemp -d "$RUNNER_TEMP/git-bolt.XXXXXXXX")
+          version=v1.2.1+blake3-2568db003072d1873a5421bb06fb47605848f7589e3de23265c790e6154ee8cd
+          curl --proto '=https' -fsSL "https://github.com/servil-software-factory/git-bolt/releases/download/$version/git-bolt-$target" > "$bin/git-bolt"
+          echo "$digest  $bin/git-bolt" | sha256sum -c -
+          chmod +x "$bin/git-bolt"
+          "$bin/git-bolt" --version
+          echo "$bin" >> "$GITHUB_PATH"
       - name: Fetch pinned public desktop contract inputs
         if: contains(fromJSON('["node:console-orphans","node:scripts","package:web/company-console","package:integrations/company-os-openui"]'), matrix.suite.id)
         uses: ./.github/actions/desktop-source
@@ -248,6 +266,9 @@ jobs:
         if: matrix.suite.kind == 'python'
         with:
           python-version: ${{ matrix.suite.id == 'python:tests:unittest' && '3.14' || '3.12' }}
+      - name: Install pinned test tools for Python integration suites
+        if: matrix.suite.id == 'python:tests:unittest' || matrix.suite.id == 'python:integrations/tern-spotifast:unittest'
+        run: bash scripts/ci-python-tools.sh '${{ matrix.suite.id }}'
       # desktop-binding runs typed commands through company-os-command-bootstrap.sh,
       # which pins RUSTUP_TOOLCHAIN and forbids auto-install; install that pin.
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable

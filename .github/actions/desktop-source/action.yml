@@ -49,6 +49,7 @@ runs:
           /crates/update/src/lib.rs
           /edge/src/update-log.test.ts
           /scripts/e2e-smoke-contract.test.sh
+          /Cargo.lock
     - id: verify
       shell: bash
       working-directory: ${{ github.workspace }}
@@ -81,7 +82,8 @@ runs:
           crates/ui/src/company/first_run.rs \
           crates/update/src/lib.rs \
           edge/src/update-log.test.ts \
-          scripts/e2e-smoke-contract.test.sh
+          scripts/e2e-smoke-contract.test.sh \
+          Cargo.lock
         do
           if [[ ! -f "$source/$file" ]]; then
             echo "::error::Pinned desktop source is missing required file: $file"
