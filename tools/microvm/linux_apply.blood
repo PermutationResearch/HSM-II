@@ -1,0 +1,52 @@
+/// Apply Linux host settings when a server or keeper starts. Failures that
+/// come from missing privilege or hardware are recorded, not treated as a
+/// successful device assignment.
+namespace microvm
+
+pub fn apply_linux_host() needs { Stay } {
+    if !host_is_linux() { return }
+    let _ = Host.ksm_set(1i32)
+    let pages = env_of("HUGEPAGE_POOL_MB") ?? ""
+    if !pages.is_empty() && pages != "0" {
+        let mb = std.num.parse_u64(pages) ?? 0u64
+        let _ = Host.hugepage_reserve(mb)
+    }
+}
+
+pub fn apply_linux_jail(dir: str) needs { Stay } {
+    if !host_is_linux() { return }
+    let user = env_of("VMM_USER") ?? ""
+    let uid = 0u32
+    let gid = 0u32
+    if (try std.text.split_once(user, ":")) is .Ok(cut) {
+        uid = (std.num.parse_u64(cut.before) ?? 0u64).to_u32()
+        gid = (std.num.parse_u64(cut.after) ?? 0u64).to_u32()
+    }
+    let _ = Host.jail(std.bytes.of_str(dir), uid, gid)
+    let _ = Host.cgroup_limit(std.bytes.of_str("microvm"), 0u64)
+}
+
+pub fn linux_idle_reclaim(path: str) needs { Stay } {
+    if host_is_linux() && there(path) { let _ = Host.pageout_file(std.bytes.of_str(path)) }
+}
+
+pub fn linux_cow_ready(path: str) -> bool needs { Stay } {
+    host_is_linux() && there(path) && Host.cow_check(std.bytes.of_str(path)) == 0i32
+}
+
+pub fn gpu_count() -> u32 needs { Stay } {
+    if !host_is_linux() { return 0u32 }
+    let listed = zeros(256)
+    let n = Host.vfio_list(mut listed)
+    let text = std.text.from_utf8_lossy(listed[0..n])
+    if text == "none" || Host.vfio_open() < 0i32 { return 0u32 }
+    let lines = std.text.split(std.text.trim(text), "\n")
+    let count = 0u32
+    for line in lines { if line != "vfio" && !line.is_empty() { count += 1u32 } }
+    count
+}
+
+pub fn tap_prepare(name: str) -> i32 needs { Stay } {
+    if !host_is_linux() { return -1i32 }
+    Host.tap_open(std.bytes.of_str(name))
+}

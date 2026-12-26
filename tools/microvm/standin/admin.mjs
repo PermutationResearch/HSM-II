@@ -4020,11 +4020,17 @@ await step("a setting of vibemon's that means nothing here is refused with why",
     assert.equal(ran.status, 125, `${setting}: ${ran.status} ${ran.stderr}`);
     return ran.stderr;
   };
-  assert.match(refused("MICROVM_NET=tap"), /tap is a Linux host's network/);
-  assert.match(refused("VMON_NET_POOL=172.20.0.0/16"), /NET_POOL .*macOS gives/);
-  assert.match(refused("VMON_GPU_DRIVER=/opt/gpu"), /cannot be given an NVIDIA GPU/);
-  assert.match(refused("MICROVM_VMM_USER=1000:1000"), /only Linux's root/);
-  assert.match(refused("VMON_HUGEPAGE_POOL_MB=64"), /no pool of huge pages/);
+  if (process.platform === "linux") {
+    // Linux takes TAP, a pool, a VMM user, a GPU driver and huge pages.
+    await restart("MICROVM_NET=tap VMON_NET_POOL=172.20.0.0/16 MICROVM_VMM_USER=1000:1000 VMON_HUGEPAGE_POOL_MB=0");
+    await restart("VMON_GPU_DRIVER=/opt/gpu");
+  } else {
+    assert.match(refused("MICROVM_NET=tap"), /tap is a Linux host's network/);
+    assert.match(refused("VMON_NET_POOL=172.20.0.0/16"), /NET_POOL .*macOS gives/);
+    assert.match(refused("VMON_GPU_DRIVER=/opt/gpu"), /cannot be given an NVIDIA GPU/);
+    assert.match(refused("MICROVM_VMM_USER=1000:1000"), /only Linux's root/);
+    assert.match(refused("VMON_HUGEPAGE_POOL_MB=64"), /no pool of huge pages/);
+  }
   assert.match(refused("VMON_GOSSIP_LISTEN=0.0.0.0:7946"), /--cluster-listen/);
   // What they say where nothing is asked for is taken.
   await restart("VMON_NET=user VMON_HUGEPAGE_POOL_MB=0");

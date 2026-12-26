@@ -564,9 +564,12 @@ Some settings also affect other commands.
   networks for whoever asks; the name is looked up when the mount is asked for
   and at each mounting, and only its IPv4 addresses are judged.
 
-`serve` refuses `NET=tap`, `NET_POOL`, `GPU_DRIVER`, `VMM_USER`,
-and `HUGEPAGE_POOL_MB` above 0. The corresponding CLI flags report
-the same platform limits.
+On a Mac, `serve` refuses `NET=tap`, `NET_POOL`, `GPU_DRIVER`, `VMM_USER`,
+and `HUGEPAGE_POOL_MB` above 0. On Linux those settings are accepted: TAP
+devices come from `/dev/net/tun`, addresses from `NET_POOL`, KSM and the
+huge-page pool are asked of the kernel, and a GPU is given only when
+`/dev/vfio/vfio` opens. Saved memory is sealed with AES-256-GCM unless
+`MICROVM_SEAL_SNAPSHOTS=false`.
 
 `/docs/api/cli?next=http://localhost:PORT` asks for the email and password and
 sends the browser back with a token that holds for an hour and one for getting
@@ -813,11 +816,20 @@ with a temporary issuer. It checks grant rejection, the projection digest,
 artifact upload, execution as UID 1000, network and filesystem isolation,
 shutdown and socket removal. It drives the provider's wire protocol directly.
 
+## Linux host and what a Mac cannot do
+
+`native/linux_host.c` is the Linux backend: KSM, hugepages, TAP, conntrack,
+copy-on-write RAM mappings, userfaultfd fills, VFIO, Landlock, seccomp and
+cgroups. `native/windows_host.c` is the Windows Hypervisor Platform probe.
+This tree's Linux stand-in still runs the guest as a host process. Nested
+KVM, a Windows host and an NVIDIA VFIO device were not present on the
+verification machine, so those paths are compiled and probed, not booted.
+
 ## Not carried over
 
-Copying a running machine's memory lazily, sharing equal
+On a Mac, copying a running machine's memory lazily, sharing equal
 memory, moving a machine's memory to another Mac and NVIDIA cards have no
-counterpart on a Mac. `tools/parity` lists every feature.
+counterpart. `tools/parity` lists every feature.
 
 ## Tests
 

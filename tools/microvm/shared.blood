@@ -39,7 +39,8 @@ priv fn replicated(rel: str) -> bool {
     if at == 0u64 && n == 2u64 && first == "templates" { return named }
     if n == 1u64 { return first == "webhooks.json" }
     if n == 2u64 && first == "secrets" { return named }
-    n == 3u64 && first == "builds" && good_name(w[at + 1u64]) && (last == "build.json" || last == "log")
+    if n == 3u64 && first == "builds" && good_name(w[at + 1u64]) && (last == "build.json" || last == "log") { return true }
+    n >= 3u64 && first == "volumes" && good_name(w[at + 1u64])
 }
 
 /// The files of that kind that are in this server's folders.
