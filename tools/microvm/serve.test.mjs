@@ -2,7 +2,7 @@
 // this computer, so these are plain requests in its documented shapes.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, hkdfSync } from "node:crypto";
 import { existsSync, mkdirSync, statSync, symlinkSync, readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
@@ -389,6 +389,51 @@ test(
     await s.want(404, "GET", "/templates/mine");
   },
 );
+
+test("volume JWTs bind team, volume, audience and lifetime", async (t) => {
+  const b = box(t);
+  const s = await server(b);
+  const { volumeID, token } = await s.want(201, "POST", "/volumes", { name: "private" });
+  const [header, body, signature] = token.split(".");
+  const decode = (v) => JSON.parse(Buffer.from(v, "base64url"));
+  assert.deepEqual(decode(header), { alg: "HS256", typ: "JWT" });
+  const claims = decode(body);
+  assert.equal(claims.volid, volumeID);
+  assert.equal(claims.sub, "local");
+  assert.equal(claims.teamid, claims.sub);
+  assert.equal(claims.iss, "vmon");
+  assert.equal(claims.aud, "vmon-volume");
+  assert.equal(claims.voltype, "local");
+  assert.equal(claims.exp - claims.iat, 86400);
+  assert.equal(claims.nbf, claims.iat);
+  const seed = readFileSync(join(b.home, "volume-key"), "utf8").trim();
+  const key = hkdfSync("sha256", seed, "", "jwt", 32);
+  const mac = (text) => createHmac("sha256", key).update(text).digest("base64url");
+  assert.equal(signature, mac(header + "." + body));
+  const content = (status, value) =>
+    s.want(status, "GET", `/volumecontent/${volumeID}/dir?path=/`, undefined, {
+      "X-API-KEY": "",
+      Authorization: `Bearer ${value}`,
+    });
+  await content(200, token);
+  const sign = (fields) => {
+    const text =
+      header + "." + Buffer.from(JSON.stringify({ ...claims, ...fields })).toString("base64url");
+    return text + "." + mac(text);
+  };
+  await content(200, sign({ exp: claims.iat + 300 }));
+  for (const bad of [
+    { exp: claims.iat },
+    { nbf: claims.exp },
+    { iss: "other" },
+    { aud: "access" },
+    { teamid: "other" },
+    { volid: "other" },
+  ]) {
+    await content(401, sign(bad));
+  }
+  await content(401, token + "x");
+});
 
 test("volumes and webhooks are made and used through the server", { skip }, async (t) => {
   const b = box(t);

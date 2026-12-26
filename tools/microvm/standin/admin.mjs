@@ -713,11 +713,15 @@ await step("a volume's token, which holds for a day", async () => {
     await as({ "X-Admin-Token": process.env.ADMIN_KEY }),
     /X-Team-ID header is required/,
   );
-  const [until, mac] = given.split(".");
+  const [header, payload, mac] = given.split(".");
+  const claims = JSON.parse(Buffer.from(payload, "base64url"));
+  assert.equal(claims.volid, first);
+  assert.equal(claims.aud, "vmon-volume");
   const now = Math.floor(Date.now() / 1000);
-  assert.ok(Math.abs(Number(until) - now - 86_400) < 60, until);
-  assert.equal((await list(`${Number(until) + 9}.${mac}`)).status, 401);
-  // Signed as the server signs, so only its time is wrong.
+  assert.ok(Math.abs(claims.exp - now - 86_400) < 60);
+  const changed = Buffer.from(JSON.stringify({ ...claims, volid: tok })).toString("base64url");
+  assert.equal((await list(`${header}.${changed}.${mac}`)).status, 401);
+  // Existing clients retain legacy tokens up to their signed expiry.
   const key = cli("key");
   const signed = (at) =>
     `${at}.${createHmac("sha256", key).update(`:volume:${tok}:${at}`).digest("hex")}`;

@@ -30,9 +30,31 @@ priv struct Info {
 @derive(std.Json)
 priv struct VolumeFault { code: str, message: str }
 
+@derive(std.Json)
+priv struct VolumeClaims {
+    sub: str, teamid: str, volid: str, voltype: str, jti: str,
+    iss: str, aud: str, iat: i64, nbf: i64, exp: i64
+}
+
+priv fn volume_signature(s: Server, text: str) -> str {
+    part(std.crypto.hmac_sha256(s.volume_key.view_of(), std.bytes.of_str(text)))
+}
+
+priv fn volume_team() -> str needs { std.sys.Env } {
+    let team = current_team()
+    if team.is_empty() { "local" } else { team }
+}
+
 priv fn with_token(s: Server, name: str) -> WithToken needs { Stay } {
     let id = volume_id(name)
-    WithToken { volumeID: id.clone(), name: name.clone(), token: volume_token(s, id, std.sys.Clock.wall().ns / 1_000_000_000 + 86_400), domain: domain_of(s) }
+    let now = now_s()
+    let team = volume_team()
+    let claims = VolumeClaims {
+        sub: team.clone(), teamid: team, volid: id.clone(), voltype: "local", jti: new_uuid(),
+        iss: "vmon", aud: "vmon-volume", iat: now, nbf: now, exp: now + 86_400i64,
+    }
+    let text = "${url64("{\"alg\":\"HS256\",\"typ\":\"JWT\"}")}.${url64(std.json.encode(claims))}"
+    WithToken { volumeID: id, name: name.clone(), token: "$text.${volume_signature(s, text)}", domain: domain_of(s) }
 }
 
 /// A volume's token holds for a day; its time is in it, under the signature. It
@@ -42,6 +64,20 @@ priv fn volume_token(s: Server, id: str, until: i64) -> str needs { Stay } { "$u
 priv fn volume_token_fits(s: Server, id: str, bearer: str) -> bool needs { Stay } {
     if !bearer.starts_with("Bearer ") { return false }
     let token = bearer[7..bearer.len()].clone()
+    let pieces = std.text.split(token, ".")
+    if pieces.len() == 3 {
+        if !same(pieces[2], volume_signature(s, "${pieces[0]}.${pieces[1]}")) { return false }
+        let header = std.enc.base64_decode_vec(std.bytes.of_str(pieces[0]), .UrlNoPad) ?? return false
+        let fields = std.json.decode<std.Map<str, str>>(std.text.from_utf8_lossy(header.view_of())) ?? return false
+        if (fields.get_cloned("alg") ?? "") != "HS256" { return false }
+        let payload = std.enc.base64_decode_vec(std.bytes.of_str(pieces[1]), .UrlNoPad) ?? return false
+        let c = std.json.decode<VolumeClaims>(std.text.from_utf8_lossy(payload.view_of())) ?? return false
+        let now = now_s()
+        return c.iss == "vmon" && c.aud == "vmon-volume" && c.sub == volume_team() && c.teamid == c.sub
+            && c.volid == id && c.voltype == "local" && c.nbf <= now && now < c.exp
+    }
+    // Existing clients may still hold a one-day token from before the upgrade.
+    if pieces.len() != 2 { return false }
     let p = std.text.split_once(token, ".") ?? std.text.Pair { before: "", after: "" }
     let until = std.num.parse_u64(p.before) ?? return false
     until.to_i64() > std.sys.Clock.wall().ns / 1_000_000_000 && same(token, volume_token(s, id, until.to_i64()))
