@@ -73,6 +73,13 @@ empty=$'running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 mea
 ran=$'running 2 tests\ntest a ... ok\ntest b ... ok\n\ntest result: \e[32mok\e[0m. 2 passed; 0 failed; 0 ignored; 0 measured; 810 filtered out; finished in 0.01s\n'
 ignored_only=$'running 1 test\ntest a ... ignored\n\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 811 filtered out; finished in 0.00s\n'
 
+# Two short invocations should finish within one five-second watchdog tick,
+# even when the compiler fails. A short sleep ensures the poll has started.
+SECONDS=0
+expect_status 0 'quick success' FAKE_CARGO_SLEEP=0.2 FAKE_LIBTEST_STDOUT="${ran}"
+expect_status 101 'quick failure' FAKE_CARGO_SLEEP=0.2 FAKE_CARGO_STATUS=101
+(( SECONDS < 5 )) || { echo 'build slot held until watchdog timeout' >&2; exit 1; }
+
 expect_status 66 'empty selection must fail' FAKE_LIBTEST_STDOUT="${empty}"
 expect_status 66 'ignored-only selection executed nothing' FAKE_LIBTEST_STDOUT="${ignored_only}"
 expect_status 0 'colored summary with executed tests passes' FAKE_LIBTEST_STDOUT="${empty}${ran}"
