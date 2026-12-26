@@ -94,7 +94,8 @@ function machine(t) {
     await m.stop();
     if (existsSync(env.HSM_KEEP_DIR))
       for (const k of m.kept()) spawnSync(KEEP, ["end", k.name], { env });
-    rmSync(root, { recursive: true, force: true });
+    // A shell can finish writing .bash_history as Keep exits.
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   });
   return m;
 }
