@@ -84,7 +84,7 @@ priv fn run_in(dir: str, words: Vec<str>) -> (str, Vec<str>) needs { std.sys.Env
 priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.Poll } fails { Refused, std.sys.IoError } {
     // Before `places`, which makes the folders.
     if c.command is .Version {
-        say(if c.json { "{\"version\":\"$VERSION\",\"toolchain\":\"blood 0.0.19\"}" } else { "checkout $VERSION, built with blood 0.0.19" })?
+        say(if c.json { "{\"version\":\"$VERSION\",\"toolchain\":\"blood 0.0.23\"}" } else { "checkout $VERSION, built with blood 0.0.23" })?
         return 0
     }
     let color = colored(c.color)?

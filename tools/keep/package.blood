@@ -2,7 +2,7 @@
 Package {
     name: "keep"
     version: "0.1.0"
-    toolchain: "0.0.19"
+    toolchain: "0.0.23"
     entry: "keep.main"
     deps: [
         Dep { name: "pty", source: .Blood, allow_ffi: true }

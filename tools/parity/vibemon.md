@@ -6,7 +6,7 @@
 - Status tracks source coverage in the consolidated port. Yes means the operation exists. It does not certify wire compatibility, host availability or a successful live test.
 - See [microvm tests](../microvm/README.md#tests) for the distinction between local Apple Virtualization tests, Linux stand-ins and template builds.
 - The server routes requests in `serve.blood`. Its handlers share the v1, v2 and v3 path prefixes. The web page is at `/`.
-- Totals across 246 rows are 217 yes, 22 partly, 7 no.
+- Totals across 246 rows are 218 yes, 21 partly, 7 no.
 
 The [Company OS guest bridge](../microvm/README.md#company-os-guests) is a
 separate compatibility check. On Apple Silicon, `microvm vmm` can boot the
@@ -182,7 +182,7 @@ Source files: `driver/src/api/*.rs`. Size is the handler only, assuming a server
 | PATCH /templates/{id}                       | public toggle (`api/templates.rs`)                        | yes      | api_templates.blood                                     | S        | Mac   |
 | PATCH /v2/templates/{id}                    | public toggle (`api/templates.rs`)                        | yes      | api_templates.blood                                     | S        | Mac   |
 | GET /templates/{id}/files/{hash}            | upload link (`api/templates.rs`)                          | yes      | api_templates.blood                                     | S        | Mac   |
-| PUT /templates/{id}/files/{hash}/upload     | signed upload (`api/templates.rs`, `builds/files.rs`)     | partly   | api_templates.blood returns a signed /uploads URL       | S        | Mac   |
+| PUT /templates/{id}/files/{hash}/upload     | signed upload (`api/templates.rs`, `builds/files.rs`)     | yes      | api_templates.blood, serve.test.mjs (template-scoped)   | S        | Mac   |
 | POST /v2/templates/{id}/builds/{buildID}    | start build (`api/templates.rs`, `builds/start.rs`)       | yes      | api_templates.blood                                     | M        | Mac   |
 | GET /templates/{id}/builds/{buildID}/status | status (`api/templates.rs`)                               | yes      | api_templates.blood                                     | S        | Mac   |
 | GET /templates/{id}/builds/{buildID}/logs   | logs (`api/templates.rs`)                                 | yes      | api_templates.blood                                     | S        | Mac   |

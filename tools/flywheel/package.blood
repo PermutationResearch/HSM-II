@@ -2,7 +2,7 @@
 Package {
     name: "flywheel"
     version: "0.1.0"
-    toolchain: "0.0.19"
+    toolchain: "0.0.23"
     entry: "flywheel.main"
     deps: [Dep { name: "regex", source: .Blood }]
     ffi: Ffi { symbols: ["getppid"] }

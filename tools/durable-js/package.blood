@@ -1,7 +1,7 @@
 Package {
     name: "durable"
     version: "0.1.0"
-    toolchain: "0.0.19"
+    toolchain: "0.0.23"
     entry: "durable.main"
     ffi: Ffi {
         symbols: ["dq_*"]

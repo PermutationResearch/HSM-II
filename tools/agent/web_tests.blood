@@ -1,5 +1,10 @@
 namespace agent
 
+test "visible text resumes after each script and style block" {
+    let text = "<p>one</p><script type='module'>a < b</script> &amp; <style>b { color:red }</style><b>two</b>"
+    assert without_tags(text) == "one & two"
+}
+
 test "a note is opened, and a sidebar stays one" {
     assert notes_opened("<p>a</p><aside class=\"note\"><b>Note</b></aside>") == "<p>a</p><div><b>Note</b></div>"
     assert notes_opened("<aside aria-label=\"Tip\" class=\"starlight-aside starlight-aside--tip\">x</aside>") == "<div>x</div>"

@@ -801,8 +801,7 @@ more), three runs each: `new` 5.2 to 6.1 s, `rm` 0.2 to 0.3 s; `ovnfs new` took
 
 ## Tests
 
-The official Blood 0.0.19 release builds `checkout` on Linux ARM64 and macOS
-ARM64. Use Git 2.50 or newer for `apply`.
+Build `checkout` with Blood 0.0.23. Use Git 2.50 or newer for `apply`.
 
     blood build -o checkout && node --test --test-concurrency=1 *.test.mjs
 

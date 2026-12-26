@@ -2,7 +2,7 @@
 Package {
     name: "codeindex"
     version: "0.2.0"
-    toolchain: "0.0.19"
+    toolchain: "0.0.23"
     entry: "codeindex.main"
     deps: [
         Dep { name: "regex", source: .Blood }

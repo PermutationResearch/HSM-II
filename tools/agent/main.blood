@@ -228,82 +228,7 @@ priv enum Command {
     },
     /// Talk with a model that works in a folder, with the same confined tools.
     /// What is not given here comes from `agent config`.
-    Chat {
-        @cli.Command(positional: true, help: "The folder to work in. Its files are changed directly")
-        dir: str = ".",
-        @cli.Command(help: "Ask this at once")
-        say: str = "",
-        @cli.Command(help: "Go on with an earlier chat: its name, or `last` for the newest in this folder")
-        resume: str = "",
-        @cli.Command(help: "Go on with the chat of this folder that was cut off in the middle")
-        restore: bool = false,
-        @cli.Command(help: "Go on in a copy of an earlier chat")
-        fork: str = "",
-        @cli.Command(help: "What commands may reach: none, local (this computer) or all")
-        network: str = "",
-        @cli.Command(help: "local (any OpenAI-style server), claude, codex or omp")
-        engine: str = "",
-        @cli.Command(help: "Default for local: deepseek-flash")
-        model: str = "",
-        @cli.Command(help: "How much to think, in the engine's own words, such as low or high")
-        think: str = "",
-        @cli.Command(help: "For local: the server. $$AGENT_API_KEY is its key, or $$DEEPSEEK_API_KEY")
-        url: str = "",
-        @cli.Command(help: "Stop the chat at this many dollars (5), where the price is known")
-        budget: f64 = -1.0,
-        @cli.Command(help: "Say so when it has cost this many dollars")
-        warn: f64 = -1.0,
-        @cli.Command(help: "Stop the chat after this many minutes")
-        minutes: f64 = -1.0,
-        @cli.Command(help: "Work in a new checkout of the folder with this name, not in the folder")
-        worktree: str = "",
-        @cli.Command(help: "Let the model ask up to this many others at once, which only look. A quarter of the budget is theirs")
-        helpers: f64 = -1.0,
-        @cli.Command(help: "A file with the MCP servers to offer. They run without our limits")
-        mcp: str = "",
-        @cli.Command(help: "Ask you before: never, changes or always")
-        approve: str = "",
-        @cli.Command(help: "Another folder the tools may change")
-        add: Vec<str> = [],
-        @cli.Command(help: "Let the model search and read the web")
-        web: bool = false,
-        @cli.Command(help: "Only these tools, as read,glob, or all but some, as -bash,-write; none for no tools")
-        tools: str = "",
-        @cli.Command(help: "Another model that looks at every change, such as codex or claude:opus")
-        advisor: str = "",
-        @cli.Command(help: "The model for plan mode")
-        planner: str = "",
-        @cli.Command(help: "Instructions in place of ours: the text, or a file")
-        system: str = "",
-        @cli.Command(help: "Settings from profiles/NAME.json")
-        profile: str = "",
-        @cli.Command(help: "Keep nothing of this chat")
-        fleeting: bool = false,
-        @cli.Command(help: "Talk with a program: a line in is {\"say\": TEXT}, and each line out is an event")
-        json: bool = false,
-        @cli.Command(help: "Serve an editor, over stdio (Agent Client Protocol)")
-        acp: bool = false,
-        @cli.Command(short: "e", help: "A TypeScript or JavaScript extension to load. May be repeated")
-        extension: Vec<str> = [],
-        @cli.Command(help: "A flag of an extension, as NAME or NAME=VALUE. May be repeated")
-        flag: Vec<str> = [],
-        @cli.Command(help: "The same as -e")
-        hook: Vec<str> = [],
-        @cli.Command(help: "Load these extension files and no others, each by its full path")
-        trusted_extension: Vec<str> = [],
-        @cli.Command(help: "Load only the extensions named with -e")
-        no_extensions: bool = false,
-        @cli.Command(help: "How much moves on the screen: full, reduced or none")
-        motion: str = "",
-        @cli.Command(help: "Milliseconds between frames of the working line; 0 holds it still")
-        spinner_interval: str = "",
-        @cli.Command(help: "The most frames a second, 1 to 120")
-        max_fps: str = "",
-        @cli.Command(help: "Show the prompt before startup is done: on, off or force; on under defaults.set omp")
-        prepaint: str = "",
-        @cli.Command(help: "Do not show what the model thinks, whatever the settings say")
-        hide_thinking: bool = false,
-    },
+    Chat(ChatOptions),
     /// The MCP servers for every chat: list, add, remove, on, off, test, login.
     Mcp {
         @cli.Command(positional: true)
@@ -1125,7 +1050,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Ask { question, dir, budget, minutes, engine, model, url, json, schema, think, schema_mode, network } => {
             ask(question, dir, engine_of(engine)?, model, outer_or(engine, url), Limits { budget, minutes }, json, me, schema, think, schema_mode, network)?
         },
-        .Chat { dir, say, resume, restore, fork: from, network, engine, model, think, url, budget, warn, minutes, worktree, helpers, mcp, approve, add, web, tools, advisor, planner, system, profile, fleeting, json, acp, extension, flag, hook, trusted_extension, no_extensions, motion, spinner_interval, max_fps, prepaint, hide_thinking } => {
+        .Chat(ChatOptions { dir, say, resume, restore, fork: from, network, engine, model, think, url, budget, warn, minutes, worktree, helpers, mcp, approve, add, web, tools, advisor, planner, system, profile, fleeting, json, acp, extension, flag, hook, trusted_extension, no_extensions, motion, spinner_interval, max_fps, prepaint, hide_thinking }) => {
             // An exact list: what it names, and nothing that is found by itself.
             let exact = !trusted_extension.is_empty()
             if exact && (!extension.is_empty() || !hook.is_empty()) { fail Failed { why: "--trusted-extension cannot go with -e or --hook" } }
@@ -1294,7 +1219,7 @@ priv fn stoppable(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std
     if c.command is .Sessions { what, .. } && one_of(["share", "record", "play"], what) { return run(c, me, natives)? }
     // `broker serve` ends itself, once a sign-in being renewed is kept.
     if c.command is .Broker { what, .. } && what != "serve" { return run(c, me, natives)? }
-    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } | .BrowserKeep { .. } | .BrowserRelay { .. } | .McpShare { .. } | .MemoryWork { .. } | .Say { .. } | .Login { .. } | .Logout { .. } | .Voice { .. } | .Predict { .. } | .TinyModels { .. } | .Shell { .. } | .Gateway { .. } | .Relay { .. } | .Stats { .. } | .Bench { .. } | .IfBench { .. } | .WmBench { .. } | .SizeBench { .. } | .Room { .. } | .Shim { .. } | .Images { .. } | .Grievances { .. } { return run(c, me, natives)? }
+    if c.command is .Chat(_) | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } | .BrowserKeep { .. } | .BrowserRelay { .. } | .McpShare { .. } | .MemoryWork { .. } | .Say { .. } | .Login { .. } | .Logout { .. } | .Voice { .. } | .Predict { .. } | .TinyModels { .. } | .Shell { .. } | .Gateway { .. } | .Relay { .. } | .Stats { .. } | .Bench { .. } | .IfBench { .. } | .WmBench { .. } | .SizeBench { .. } | .Room { .. } | .Shim { .. } | .Images { .. } | .Grievances { .. } { return run(c, me, natives)? }
     let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { let _ = try std.sys.Signals.close(move watch) }
     let wanted = std.sync.Shared.new_atomic(false)

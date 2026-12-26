@@ -323,9 +323,31 @@ priv const UPLOAD_S: i64 = 1800
 
 priv fn upload_token(s: Server, hash: str, until: str) -> str needs { std.sys.Env } { token_for(s, "upload:$hash:$until") }
 
-priv fn upload_url(s: Server, r: Request, hash: str) -> str needs { std.sys.Env, std.sys.Clock } {
+priv fn upload_key(id: str, hash: str) -> str {
+    hex_of(std.crypto.sha256(std.bytes.of_str("template:$id:$hash")))
+}
+
+priv fn upload_url(s: Server, r: Request, id: str, hash: str) -> str needs { std.sys.Env, std.sys.Clock } {
     let until = "${std.sys.Clock.wall().ns / 1_000_000_000i64 + UPLOAD_S}"
-    "${scheme(s, r.header("host"))}://${r.header("host")}/uploads/${upload_token(s, hash, until)}/$hash?expires=$until"
+    let path = "/templates/$id/files/$hash/upload"
+    let signature = token_for(s, "upload:$path:$until")
+    "${scheme(s, r.header("host"))}://${r.header("host")}$path?expires=$until&signature=$signature"
+}
+
+priv fn take_template_upload(s: Server, mut c: Conn, r: Request, id: str, hash: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let until = r.param("expires")
+    if (std.num.parse_i64(until) ?? 0i64) >= std.sys.Clock.wall().ns / 1_000_000_000i64 {
+        for team in team_ids() {
+            enter(team)
+            if !same(r.param("signature"), token_for(s, "upload:${r.path}:$until")) { continue }
+            if !good_hash(hash) { fail wrong("Invalid files hash") }
+            let name = template_named(id)
+            if !template_names_all().contains(name) || template_id(name) != id || !may_change(name) { fail missing("template '$id' not found") }
+            store_upload(mut c, upload_key(id, hash))?
+            return empty_reply(200u16)
+        }
+    }
+    fail Wrong { status: 403u16, why: "invalid or expired upload signature" }
 }
 
 /// A tar file, packed with gzip or not, by its first bytes.
@@ -601,6 +623,12 @@ priv fn begin_build(s: Server, mut c: Conn, agent: str, name: str, id: str) -> R
     if unfinished().len() >= most {
         fail Wrong { status: 429u16, why: "you have reached the maximum number of concurrent template builds ($most). Please wait for existing builds to complete or contact support if you need more concurrent builds." }
     }
+    // Resolve public COPY references before the node fetches or caches the archive.
+    let template = template_id(name)
+    for i in 0..ask.steps.len() {
+        let hash = ask.steps[i].filesHash.clone()
+        if good_hash(hash) { ask.steps[i].filesHash = upload_key(template, hash) }
+    }
     run_build(s, ask, name, id, before_2_3(agent)?)?
     empty_reply(202u16)
 }
@@ -763,10 +791,11 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
         if !template_names_all().contains(name) { fail missing("template '$name' not found") }
         // One that is halfway to being thrown away is asked for again, so that it
         // is not gone before the build that wants it.
-        let at = upload_path(hash)
+        let template = template_id(name)
+        let at = upload_path(upload_key(template, hash))
         let found: Option<std.sys.Stat> = try std.sys.Fs.stat(at)
         let fresh = found is .Some(st) && std.sys.Clock.wall().ns - st.modified.ns <= kept_for() / 2i64
-        return json_reply(201u16, Upload { present: fresh, url: upload_url(s, r, hash) })
+        return json_reply(201u16, Upload { present: fresh, url: upload_url(s, r, template, hash) })
     }
     if seg.len() >= 4 && seg[2] == "builds" {
         let id = seg[3].clone()

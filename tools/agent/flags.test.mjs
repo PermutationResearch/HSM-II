@@ -33,7 +33,8 @@ async function lab(t) {
       );
     }
     res.setHeader("content-type", "text/event-stream");
-    const delta = thinks.calls.shift();
+    const reply = thinks.calls.shift();
+    const delta = typeof reply === "function" ? reply(got.at(-1).body) : reply;
     if (delta && !got.at(-1).body.stream) {
       res.setHeader("content-type", "application/json");
       return res.end(JSON.stringify({ choices: [{ message: delta, finish_reason: "stop" }] }));
@@ -498,11 +499,16 @@ test("find judges passages with the model", async (t) => {
   const l = await lab(t);
   execFileSync("git", ["init", "-q"], { cwd: l.work });
   writeFileSync(join(l.work, "retry.js"), "function retryRequest() {}\n");
-  // Two requests to choose, then one for each file: the second does not fit.
-  for (const p of [0.9, 0.9, 0.9, 0]) l.thinks.calls.push({ content: `{"1":${p}}` });
+  // Names and sketches are batched. Full passages arrive in parallel, in either order.
+  const shortlist = { content: '{"1":0.9,"2":0.9}' };
+  const judge = ({ messages }) => ({
+    content: messages.at(-1).content.includes("function retryRequest") ? '{"1":0.9}' : '{"1":0}',
+  });
+  l.thinks.calls.push(shortlist, shortlist, judge, judge);
   const r = await l.run(["find", "retryRequest", "--model", "stand/m", "-q"]);
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /1 hit[^]*retry\.js/);
+  assert.doesNotMatch(r.out, /AGENTS\.md/);
 });
 
 test("find --hidden, --json and -q", async (t) => {

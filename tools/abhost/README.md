@@ -4,7 +4,7 @@ This Blood client runs an operator-selected [ABHost](https://github.com/stencil-
 
 ## Build and use
 
-From `tools/abhost`, use Blood 0.0.19. The local executable is `./abhost`. The tools installer names the command `abhost-client`.
+From `tools/abhost`, use Blood 0.0.23. The local executable is `./abhost`. The tools installer names the command `abhost-client`.
 
 ```sh
 blood build -o abhost

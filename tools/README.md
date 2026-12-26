@@ -1,6 +1,6 @@
 # Blood tools
 
-Our local coding stack, written in [Blood](https://github.com/anomalyco/blood) 0.0.19.
+Our local coding stack, written in [Blood](https://github.com/anomalyco/blood) 0.0.23.
 
 | Program                            | What it does                                                          | Instead of                   |
 | ---------------------------------- | --------------------------------------------------------------------- | ---------------------------- |
@@ -33,7 +33,7 @@ The other folders here are unrelated.
 
 ## Linux verification
 
-Use a disposable Linux checkout and an unprivileged user with Blood 0.0.19,
+Use a disposable Linux checkout and an unprivileged user with Blood 0.0.23,
 Node 24, GNU timeout, Git 2.50+ and lsof installed. Run from the repo root.
 
     BLOOD_TEST_LOGS="$PWD/linux-logs" bash tools/test-linux.sh core

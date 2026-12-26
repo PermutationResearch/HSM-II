@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Blood 0.0.19 accepts system headers under /usr/include. Debian links
+# Blood 0.0.23 accepts system headers under /usr/include. Debian links
 # some of them to /usr/lib/linux/uapi. Keep the originals on the host.
 set -euo pipefail
 cd "$(dirname "$0")"

@@ -279,6 +279,9 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
     }
     if !s.secret.is_empty() { if cluster_route(s, mut c, r, seg, "")? is .Some(done) { return done } }
     // The address of an upload holds its own token.
+    if seg.len() == 5 && seg[0] == "templates" && seg[2] == "files" && seg[4] == "upload" && r.method == "PUT" {
+        return take_template_upload(s, mut c, r, seg[1], seg[3])?
+    }
     if seg.len() == 3 && seg[0] == "uploads" && r.method == "PUT" {
         for team in team_ids() {
             enter(team)

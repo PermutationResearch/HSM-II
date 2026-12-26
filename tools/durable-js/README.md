@@ -8,7 +8,7 @@ source replay on resume.
 
 ## Build and test
 
-Run these commands in `tools/durable-js` with Blood 0.0.19, a C compiler,
+Run these commands in `tools/durable-js` with Blood 0.0.23, a C compiler,
 make, ar, tar, curl and shasum.
 
 ```sh

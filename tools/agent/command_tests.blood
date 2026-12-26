@@ -1,0 +1,9 @@
+namespace agent
+
+test "chat accepts its folder and flags without a nested command" {
+    let words: Vec<str> = ["chat", "work", "-e", "one.js", "--extension", "two.js", "--max-fps", "60"]
+    assert (try parsed_command(words)) is .Ok(c) && c.command is .Chat(o) &&
+        o.dir == "work" && o.extension == ["one.js", "two.js"] && o.max_fps == "60"
+    assert (try parsed_command(["chat"])) is .Ok(defaults) && defaults.command is .Chat(d) &&
+        d.dir == "." && d.extension.is_empty() && d.max_fps.is_empty()
+}

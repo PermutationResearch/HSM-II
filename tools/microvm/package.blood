@@ -2,7 +2,7 @@
 Package {
     name: "microvm"
     version: "0.2.0"
-    toolchain: "0.0.19"
+    toolchain: "0.0.23"
     entry: "microvm.main"
     ffi: Ffi {
         symbols: ["mv_*", "getuid", "getppid", "kill"]

@@ -128,8 +128,9 @@ pub fn Shop.sheets(s: Shop, path: str, part: str) -> str needs { Machine } fails
 priv fn without_tags(text: str) -> str {
     let out: str = ""
     let from: u64 = 0
-    while place(text, "<", from) is .Some(at) {
-        out.push(text[from..at])
+    while place(text, "<", from) is .Some(start) {
+        out.push(text[from..start])
+        let at = start
         // What a page runs, and how it looks, is not text.
         for own in ["script", "style"] {
             if text[at..text.len()].starts_with("<$own>") || text[at..text.len()].starts_with("<$own ") { at = place(text, "</$own", at) ?? (text.len() - 1) }

@@ -61,6 +61,29 @@ test("only a caller with the key, and no web page from elsewhere, gets an answer
   await s.want(401, "GET", "/sandboxes", undefined, { "X-API-KEY": made.key });
 });
 
+test("signed uploads bind the template, archive and expiry without a client key", async (t) => {
+  const s = await server(box(t));
+  const make = (name) => s.want(202, "POST", "/v3/templates", { name });
+  const { templateID: id } = await make("source");
+  const { templateID: other } = await make("other");
+  const hash = "ab".repeat(32);
+  const file = (name) => s.want(201, "GET", `/templates/${name}/files/${hash}`);
+  const { url } = await file("source");
+  const target = new URL(url);
+  assert.equal(target.pathname, `/templates/${id}/files/${hash}/upload`);
+  assert.ok(target.searchParams.has("signature"));
+  const put = async (address) =>
+    (await fetch(address, { method: "PUT", body: Buffer.alloc(1024) })).status;
+  assert.equal(await put(url.replace(id, other)), 403);
+  assert.equal(await put(url.replace(hash, "cd".repeat(32))), 403);
+  assert.equal(await put(url.replace(/expires=\d+/, "expires=1")), 403);
+  assert.equal(await put(url), 200);
+  assert.equal((await file(id)).present, true);
+  assert.equal((await file(other)).present, false);
+  await s.want(204, "DELETE", `/templates/${id}`);
+  assert.equal(await put(url), 404);
+});
+
 test("operator controls local node health and admission across the node and cluster APIs", async (t) => {
   const b = box(t);
   const s = await server(b);
@@ -317,7 +340,7 @@ test(
     const upload = await s.want(201, "GET", `/templates/${id}/files/${hash}`);
     assert.equal(upload.present, false);
     assert.equal(
-      (await fetch(upload.url.replace("/uploads/", "/uploads/x"), { method: "PUT", body: tar }))
+      (await fetch(upload.url.replace("signature=", "signature=x"), { method: "PUT", body: tar }))
         .status,
       403,
     );

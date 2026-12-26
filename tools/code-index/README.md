@@ -2,7 +2,7 @@
 
 Local code search for agents and people. Finds code by meaning, by keyword and by exact text. Nothing leaves the machine and there is no service to run.
 
-Written in [Blood](https://github.com/anomalyco/blood) 0.0.19. It replaces the Rust version in `crates/company-os-code-index` and reads and writes the same index file.
+Written in [Blood](https://github.com/anomalyco/blood) 0.0.23. It replaces the Rust version in `crates/company-os-code-index` and reads and writes the same index file.
 
 ```bash
 bash tools/code-index/build-native.sh             # once: Tree-sitter and its nine grammars, as C
