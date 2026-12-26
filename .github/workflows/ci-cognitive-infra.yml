@@ -21,6 +21,15 @@ permissions:
   contents: read
   actions: read
 
+env:
+  # Both producers keep all workspace manifests, build inputs and migrations.
+  # Frozen authorization tests replay on dedicated runners in the full suite.
+  COGNITIVE_BUILD_CHECKOUT: |
+    /*
+    !/web/remotion-company-console-ad/public/**/*.wav
+    !/claudedocs/zeron-pi-review-01a11964/verification/native-transport/transport-tests
+    !/tasks/session-integration-recovery-01a134ae/human-inventory/
+
 jobs:
   clippy:
     runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
@@ -352,6 +361,8 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ env.COGNITIVE_BUILD_CHECKOUT }}
       # This Cargo-only job uses the runner's Node for both its setup clock
       # and ci-budget.mjs. No JS dependencies need a second Node installation.
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
@@ -401,6 +412,8 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ env.COGNITIVE_BUILD_CHECKOUT }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24.22.1"

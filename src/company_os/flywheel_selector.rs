@@ -26,6 +26,10 @@ use super::work_package_governance::{
 };
 use super::{db_err, no_db, verify_company};
 
+mod bead_evidence;
+pub(super) use bead_evidence::valid_beads_source_revision;
+pub use bead_evidence::BeadEvidenceProjection;
+
 pub(crate) mod canary;
 pub(crate) mod choice_classes;
 pub(crate) mod exploration;
@@ -35,21 +39,6 @@ pub const SELECTOR_VERSION: &str = "hsm.flywheel.selector.v1";
 const MAX_RECOMMENDATIONS: i64 = 50;
 const MAX_IDEMPOTENCY_KEY_BYTES: usize = 256;
 const MAX_BEAD_EVIDENCE_BYTES: usize = 32 * 1024;
-
-pub(super) fn valid_beads_source_revision(value: &str) -> bool {
-    let Some(rest) = value.strip_prefix("beads-snapshot-sha256:") else {
-        return false;
-    };
-    let Some((snapshot_digest, epoch_digest)) = rest.split_once(";epoch-sha256:") else {
-        return false;
-    };
-    [snapshot_digest, epoch_digest].iter().all(|digest| {
-        digest.len() == 64
-            && digest
-                .bytes()
-                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-    })
-}
 
 #[derive(Debug, Deserialize)]
 struct RecommendationQuery {
@@ -299,18 +288,6 @@ pub struct FlywheelRecommendation {
 pub(crate) struct RankedReadyTasks {
     pub recommendations: Vec<FlywheelRecommendation>,
     pub eligible_candidate_count: i32,
-}
-
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
-pub struct BeadEvidenceProjection {
-    pub status: String,
-    pub bead_id: Option<String>,
-    pub snapshot_digest: Option<String>,
-    pub captured_at: Option<DateTime<Utc>>,
-    pub expires_at: Option<DateTime<Utc>>,
-    pub source_revision: Option<String>,
-    pub gate_summary: Option<Value>,
-    pub capacity_summary: Option<Value>,
 }
 
 fn normalized_skill_set(values: impl IntoIterator<Item = String>) -> BTreeSet<String> {
