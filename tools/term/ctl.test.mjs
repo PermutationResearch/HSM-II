@@ -340,14 +340,25 @@ test(
     assert.equal(tab("first").length, 2);
     assert.equal(tab("second").length, 1);
     // Side by side, as tmux has them, and the session's window shows.
-    const [left, right] = tab("first").sort((a, b) => a.x - b.x);
+    let [left, right] = tab("first").sort((a, b) => a.x - b.x);
     assert.equal(left.y, right.y);
     assert.ok(left.x < right.x && left.shown);
     const id = (p) => `${p.window}.${p.pane}`;
     // What was on the screen before, and what is typed now.
-    await until(() => m.ok("text", id(left)).includes("before-42"), "the earlier screen");
+    await until(() => {
+      [left, right] = tab("first").sort((a, b) => a.x - b.x);
+      if (!left || !right) return false;
+      const seen = m.ctl("text", id(left));
+      return seen.status === 0 && seen.stdout.includes("before-42");
+    }, "the earlier screen");
+    [left, right] = tab("first").sort((a, b) => a.x - b.x);
     m.ok("type", id(right), "echo typed-$((40 + 4))", "--enter");
-    await until(() => m.ok("text", id(right)).includes("typed-44"), "what was typed");
+    await until(() => {
+      [left, right] = tab("first").sort((a, b) => a.x - b.x);
+      if (!right) return false;
+      const seen = m.ctl("text", id(right));
+      return seen.status === 0 && seen.stdout.includes("typed-44");
+    }, "what was typed");
     // Changes made in tmux show.
     tmux("split-window", "-v", "-t", "work:second", "/bin/sh");
     await until(() => tab("second").length === 2, "the split made in tmux");
@@ -2116,7 +2127,10 @@ test("every bash marks commands, their output and how they ended", { skip }, asy
     const tab = m.ok("new-tab");
     await sleep(1500);
     m.ok("type", tab, "printf 'a%s\\n' 1 2", "--enter");
-    await until(() => m.ok("output", tab) === "a1\na2", `${shell}'s output`);
+    await until(() => {
+      const r = m.ctl("output", tab);
+      return r.status === 0 && r.stdout.trim() === "a1\na2";
+    }, `${shell}'s output`);
     m.ok("type", tab, "sh -c 'exit 7'", "--enter");
     await until(
       () => existsSync(hooked) && /^7 sh -c 'exit 7'$/m.test(readFileSync(hooked, "utf8")),
@@ -2137,7 +2151,10 @@ test("a plugin hears of finished commands and reads what they printed", { skip }
     /tools-plugin is installed/,
   );
   m.ok("type", pane, "seq 3", "--enter");
-  await until(() => m.ok("output", pane) === "1\n2\n3", "bash marking what the command printed");
+  await until(() => {
+    const r = m.ctl("output", pane);
+    return r.status === 0 && r.stdout.trim() === "1\n2\n3";
+  }, "bash marking what the command printed");
   // What the lens made of it lies over the output, in the pane that printed it.
   const panes = m.panes().length;
   await until(() => m.ok("lens").includes("lens counted 3 lines"), "what the lens made of it");
@@ -4008,15 +4025,18 @@ test("after clear, a command's block has its own ends", { skip }, async (t) => {
   // Fill rows with commands, so that the erased screen held marks further down.
   for (const n of [1, 2, 3]) {
     sh(`printf 'old${n}\\n'`);
-    await until(() => m.ok("output", tab) === `old${n}`, `old${n}`);
+    await until(() => {
+      const r = m.ctl("output", tab);
+      return r.status === 0 && r.stdout.trim() === `old${n}`;
+    }, `old${n}`);
   }
   sh("clear");
   await sleep(500);
   sh("printf 'new%s\\n' a b c d e");
-  await until(
-    () => m.ok("output", tab) === "newa\nnewb\nnewc\nnewd\nnewe",
-    "all of the new output",
-  );
+  await until(() => {
+    const r = m.ctl("output", tab);
+    return r.status === 0 && r.stdout.trim() === "newa\nnewb\nnewc\nnewd\nnewe";
+  }, "all of the new output");
 });
 
 test(

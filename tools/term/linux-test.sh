@@ -56,6 +56,8 @@ done
 # resized window is heard through signalfd instead, and a program's end when its
 # terminal closes. Only the window that shows asks for resizes, and it starts no
 # programs afterwards, so the signal it holds back is inherited by none.
+# Skip the patch when keep already watches Linux with signalfd.
+if ! grep -q 'std.os.linux()' keep/wire.blood; then
 python3 - <<'PY'
 import re
 p = "keep/wire.blood"
@@ -79,10 +81,14 @@ for p, line in (("keep/wire.blood", "pub bundle Keep = {"), ("keep/main.blood", 
     s = s.replace(line, line + " std.sys.ProcSys, std.os.EpollSys,", 1)
     open(p, "w").write(s)
 PY
+fi
 
 if [ -n "${1:-}" ]; then eval "$1"; exit; fi
 for p in bterm keep look; do blood test "$p" 2>&1 | tail -15 || failed=1; done
 blood build bterm.main -o bterm && blood build keep.main -o keep/keep && blood build look.main -o look/look || exit 1
 mkdir -p app && cp bterm keep/keep look/look app/
-BTERM=$PWD/app/bterm KEEP_BIN=$PWD/app/keep LOOK_BIN=$PWD/app/look node --test --test-timeout=60000 "$here"/ctl.test.mjs "$here"/../look/*.test.mjs || failed=1
+# One file at a time: look and ctl both drive keep, and a file of ctl tests
+# takes more than three minutes on this machine.
+BTERM=$PWD/app/bterm KEEP_BIN=$PWD/app/keep LOOK_BIN=$PWD/app/look node --test --test-concurrency=1 --test-timeout=600000 "$here"/../look/*.test.mjs || failed=1
+BTERM=$PWD/app/bterm KEEP_BIN=$PWD/app/keep LOOK_BIN=$PWD/app/look node --test --test-concurrency=1 --test-timeout=600000 "$here"/ctl.test.mjs || failed=1
 exit $failed

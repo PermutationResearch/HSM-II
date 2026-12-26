@@ -90,7 +90,7 @@ priv fn bt_note_h(note: str) -> f32 {
 /// The cards of failed commands, in the column at the top right.
 priv fn bt_draw_cards(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
     if m.cards.is_empty() { return }
-    let card_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_surface(pal, 0.05, 0.97)), border: .Some(ch_accent(0.55)), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(10.0, 5.0), shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.3, overlay: true })
+    let card_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_surface(pal, 0.05, 0.97)), border: .Some(ch_accent(pal, 0.55)), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(10.0, 5.0), shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.3, overlay: true })
     let head_st: ui.StyleId = v.style(ui.Style { color: .Some(ch_fg(pal, 0.65)), font: ui.Font.sized(11.0, ui.FACE_MEDIUM), text_trim: .Cap })
     let said_st: ui.StyleId = v.style(ui.Style { color: .Some(ch_fg(pal, 0.92)), font: ui.Font.sized(12.0, ui.FACE_MEDIUM), text_trim: .Cap })
     for i in 0u64..m.cards.len() {

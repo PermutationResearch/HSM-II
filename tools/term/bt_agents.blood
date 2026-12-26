@@ -86,6 +86,8 @@ function '?'
   set -l cmd (awk '/^```/{n++; if(n==1){buf=""} else {last=buf; n=0} next} n==1{buf=buf (buf==""?"":"\n") $0} END{printf "%s", last}' $out | string collect); rm -f $out
   test -n "$cmd"; and commandline -r -- $cmd
 end
+# Unquoted `?` is a wildcard in fish, so the command is reached as `"?"`.
+abbr -a --position command -- '?' '"?"'
 if not functions -q git
   function git
     if test -s "$__bt_lenses"; and string match -qr '^(status|log .*--oneline)' -- "$argv"

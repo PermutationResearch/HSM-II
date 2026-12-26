@@ -251,7 +251,7 @@ test("stages and discards single lines, only after a yes, and takes it back", ()
   w.type(" ");
   w.see("▌+two");
   w.type("s");
-  w.see("space mark");
+  w.see("Staged 1 line");
   assert.equal(git(dir, "show", ":f.txt"), long().replace("line 2\n", "line 2\ntwo\n"));
   w.type("u");
   w.see("Taken back");

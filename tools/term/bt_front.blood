@@ -68,7 +68,7 @@ priv fn bt_draw_front(m: BtWinModel, pal: ChPalette, avail_w: f32, avail_h: f32,
     let dim_st: ui.StyleId = v.style(ui.Style { bg: .Some(ui.Color.with_alpha(ch_bg(pal, 1.0), 0.6)), pad: ui.Insets { left: at.x, top: at.y, right: at.x, bottom: at.y }, overlay: true })
     v.col("bt_front_dim", ui.Box { style: dim_st, w: .Fill, h: .Fill }) { mut v =>
         v.decorative()
-        let card_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_bg(pal, 1.0)), border: .Some(ch_accent(0.7)), border_w: 1.0, clip_children: true, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.4 })
+        let card_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_bg(pal, 1.0)), border: .Some(ch_accent(pal, 0.7)), border_w: 1.0, clip_children: true, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.4 })
         v.col_ix(ly_pane_raw(pane), ui.Box { style: card_st, w: .Fill, h: .Fill }) { mut v =>
             bt_draw_pane(m, pal, pane, at.w, at.h, mut v)
         }

@@ -113,7 +113,7 @@ priv fn bt_gaps(p: BtPaneEntry) -> Vec<BtGap> {
 }
 
 /// The block the view row `row` is part of, as its command's row.
-priv fn bt_block_at(p: BtPaneEntry, row: u64) -> Option<u64> {
+priv fn bt_block_row(p: BtPaneEntry, row: u64) -> Option<u64> {
     if row >= p.state.term.size().rows { return .None }
     let at: u64 = p.state.abs_row_at(row)
     let found: Option<u64> = .None
@@ -125,7 +125,7 @@ priv fn bt_block_at(p: BtPaneEntry, row: u64) -> Option<u64> {
 priv fn bt_block_point(mut app: BtApp, wi: u64, x: f32, y: f32) {
     if !app.wins[wi].model.cfg.command_blocks { return }
     let bounds: LyRect = bt_ws_bounds(app.wins[wi].model)
-    let res: LyLayoutResult = ly_compute_rects(app.wins[wi].model.ws, bounds, BT_DIVIDER_PT)
+    let res: LyLayoutResult = ly_compute_rects(app.wins[wi].model.ws, bounds, bt_gap(app.wins[wi].model.cfg))
     let hit: Option<LyPaneRect> = bt_hit_pane(res.panes.view_of(), x, y)
     for pi in 0u64..app.wins[wi].model.panes.len() {
         let pointed: Option<u64> = .None
@@ -133,7 +133,7 @@ priv fn bt_block_point(mut app: BtApp, wi: u64, x: f32, y: f32) {
             let body: LyRect = bt_body(app.wins[wi].model, at)
             let ch: f32 = app.wins[wi].model.panes[pi].state.metrics.cell_h
             let top: f32 = body.y + app.wins[wi].model.panes[pi].state.metrics.pad_y
-            if y >= top && ch > 0.0 { pointed = bt_block_at(app.wins[wi].model.panes[pi], ((y - top) / ch).to_u64()) }
+            if y >= top && ch > 0.0 { pointed = bt_block_row(app.wins[wi].model.panes[pi], ((y - top) / ch).to_u64()) }
         }
         if app.wins[wi].model.panes[pi].pointed != pointed {
             app.wins[wi].model.panes[pi].pointed = pointed
