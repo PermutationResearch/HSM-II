@@ -333,7 +333,7 @@ priv fn upload_url(s: Server, r: Request, id: str, hash: str) -> str needs { std
     let until = "${std.sys.Clock.wall().ns / 1_000_000_000i64 + UPLOAD_S}"
     let path = "/templates/$id/files/$hash/upload"
     let signature = token_for(s, "upload:$path:$until")
-    "${scheme(s, r.header("host"))}://${r.header("host")}$path?expires=$until&signature=$signature"
+    "${public_base(s, r)}$path?expires=$until&signature=$signature"
 }
 
 priv fn take_template_upload(s: Server, mut c: Conn, r: Request, id: str, hash: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {

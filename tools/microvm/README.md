@@ -504,8 +504,21 @@ key in place of the one the server makes. Also:
 
 Each also has its `MICROVM_` variable.
 
-vibemon's `VMON_` names are read where the `MICROVM_` ones are not set. These
-have a variable and no flag:
+Flags take precedence over `MICROVM_` variables, followed by vibemon's
+`VMON_` names. The listener accepts `--listen ADDRESS:PORT` or separate
+`--listen ADDRESS --port PORT`. Use `--public-url` or `VMON_PUBLIC_URL`
+to set the HTTP(S) base for signed uploads and CLI login callbacks.
+
+The server also takes `--home`, `--run-dir`, `--kernel`, `--agent`, `--net`,
+`--step-cache-mb`, `--egress-internal-allow`, `--registry-mirror`,
+`--object-store`, `--volumes-dir`, `--shared-volumes` and
+`--s3-mounts-allow-private`. Cluster flags also accept `--advertise`,
+`--kv-resp-listen`, `--raft-reap-after`, `--max-vcpus` and `--max-memory-mb`.
+Standalone nodes report the same capacity overrides. Prefer `VMON_ADMIN_TOKEN`
+and `--cluster-secret-file` to `--admin-token` and `--cluster-secret` because
+process listings can expose command arguments.
+
+Some settings also affect other commands.
 
 - `RUN_DIR`: where the machines' sockets are, for a home whose path is too long
   for one. Whoever calls the machines needs the same setting.

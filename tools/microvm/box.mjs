@@ -66,8 +66,8 @@ export function image(b, name) {
 }
 
 /** Starts the server of a home on a free port, and asks it things with its key. */
-export async function server(b) {
-  const child = spawn(BIN, ["serve", "--port", "0"], { env: b.env });
+export async function server(b, flags = ["--port", "0"]) {
+  const child = spawn(BIN, ["serve", ...flags], { env: b.env });
   let out = "",
     err = "";
   child.stdout.on("data", (d) => (out += d));

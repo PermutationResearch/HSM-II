@@ -248,7 +248,7 @@ priv fn login_route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving
     if !right { return login_form(401u16, next, mail, refused) }
     let u = found ?? return login_form(401u16, next, mail, refused)
     let again = new_again(u.id)?
-    let base = "${scheme(s, r.header("host"))}://${r.header("host")}"
+    let base = public_base(s, r)
     let mark = if std.text.contains(next, "?") { "&" } else { "?" }
     let to = "$next${mark}email=${encoded(u.email)}&accessToken=${encoded(access_token(s.key, u))}&refreshToken=$again&tokenEndpoint=${encoded("$base/auth/token")}&revokeEndpoint=${encoded("$base/auth/revoke")}&clientId=$CLIENT"
     Reply { status: 302u16, kind: "text/plain", headers: ["Location: $to"] }

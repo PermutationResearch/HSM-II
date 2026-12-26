@@ -1171,6 +1171,8 @@ priv fn sysctl(name: str) -> u64 needs { Stay } {
 }
 
 priv fn host_memory_mb() -> u64 needs { Stay } {
+    let offered = std.num.parse_u64(env_of("CLUSTER_MEMORY_MB") ?? "") ?? 0u64
+    if offered > 0u64 { return offered }
     let read: Option<str> = try std.sys.Fs.read_text("/proc/meminfo")
     for l in std.text.split(read ?? "", "\n") {
         if l.starts_with("MemTotal:") {
@@ -1182,6 +1184,8 @@ priv fn host_memory_mb() -> u64 needs { Stay } {
 }
 
 priv fn host_cpus() -> u64 needs { Stay } {
+    let offered = std.num.parse_u64(env_of("CLUSTER_CPUS") ?? "") ?? 0u64
+    if offered > 0u64 { return offered }
     let read: Option<str> = try std.sys.Fs.read_text("/proc/cpuinfo")
     let n = 0u64
     for l in std.text.split(read ?? "", "\n") { if l.starts_with("processor") { n += 1u64 } }

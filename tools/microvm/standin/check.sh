@@ -31,7 +31,7 @@ unit_tests() { blood test 2>&1 | tail -4; }
 # What of the Mac's suites needs no machine; the others are skipped here.
 mac_suites() {
   MICROVM_BIN=$PWD/microvm MV_GUEST=$PWD/standin/guest MICROVM_KERNEL=/bin/true \
-    node --test --test-name-pattern='only a caller|the page is|known templates|sandbox logs|retired history|lifecycle reads' serve.test.mjs 2>&1 | tail -9
+    node --test --test-name-pattern='only a caller|the page is|known templates|serve settings|sandbox logs|retired history|lifecycle reads' serve.test.mjs 2>&1 | tail -9
 }
 # A test that counts what there is needs a server that has seen nothing.
 fresh() { sudo rm -rf /tmp/mv; }

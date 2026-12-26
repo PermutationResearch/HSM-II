@@ -3,6 +3,7 @@
 namespace microvm
 
 priv extern service Door {
+    fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, overwrite: i32) -> i32 = "setenv"
     fn home(at: [u8], root: [u8]) = "mv_home"
     fn fork() -> i32 = "mv_fork"
     fn reap() -> u32 = "mv_reap"
@@ -24,7 +25,7 @@ pub struct Wrong { pub status: u16, pub why: str, pub code: str = "" }
 /// What a handler answers; status 0 when it has answered itself.
 pub struct Reply { pub status: u16 = 200u16, pub body: str = "", pub kind: str = "application/json", pub headers: Vec<str> = [] }
 
-pub struct Server { pub me: str, pub key: str, pub volume_key: Vec<u8>, pub port: u16, pub listen: str, pub domain: str, pub tls_port: u16, pub log: bool, pub log_json: bool, pub secret: str, pub node_id: str, pub open_ports: bool }
+pub struct Server { pub me: str, pub key: str, pub volume_key: Vec<u8>, pub port: u16, pub listen: str, pub domain: str, pub public_url: str, pub tls_port: u16, pub log: bool, pub log_json: bool, pub secret: str, pub node_id: str, pub open_ports: bool }
 
 priv fn done_reply() -> Reply { Reply { status: 0u16 } }
 priv fn empty_reply(status: u16) -> Reply { Reply { status } }
@@ -83,17 +84,24 @@ priv fn name_of_host(host: str) -> str {
 priv fn known_caller(s: Server, r: Request, for_sandbox: bool) -> bool {
     let host = std.text.lower(r.header("host"))
     let name = name_of_host(host)
-    if !(name == "localhost" || name == "127.0.0.1" || name == "[::1]" || name.ends_with(".localhost") || name == s.listen || name == name_of_host(s.domain) || name.ends_with(".${name_of_host(s.domain)}")) { return false }
+    let public_host = !s.public_url.is_empty() && host == authority_of(s.public_url)
+    if !(public_host || name == "localhost" || name == "127.0.0.1" || name == "[::1]" || name.ends_with(".localhost") || name == s.listen || name == name_of_host(s.domain) || name.ends_with(".${name_of_host(s.domain)}")) { return false }
     // What is in a sandbox may be asked from a page of anywhere: it has its own
     // tokens, and takes nothing from the browser by itself.
     if for_sandbox { return true }
     let origin = std.text.lower(r.header("origin"))
+    if public_host { return origin.is_empty() || origin == (if s.public_url.starts_with("https:") { "https://$host" } else { "http://$host" }) }
     origin.is_empty() || origin == "${scheme(s, host)}://$host"
 }
 
 /// How a caller that asked for `host` came: by TLS when not by the plain port.
 priv fn scheme(s: Server, host: str) -> str {
     if s.tls_port > 0u16 && !host.ends_with(":${s.port}") { "https" } else { "http" }
+}
+
+priv fn public_base(s: Server, r: Request) -> str {
+    if !s.public_url.is_empty() { return s.public_url.clone() }
+    "${scheme(s, r.header("host"))}://${r.header("host")}"
 }
 
 /// The team whose key the request has, if it has a key at all.
@@ -408,6 +416,7 @@ pub fn serve(listen: str, port: u16, told: ServeSettings, cluster: ClusterOption
     let s = Server {
         volume_key,
         me: me.clone(), key, port: real, listen: listen.clone(), tls_port, log: told.log == "info", log_json: told.log_json, secret, node_id, open_ports: told.open_ports,
+        public_url: told.public_url.clone(),
         domain: if told.domain.is_empty() { "localhost:$real" } else { std.text.lower(told.domain) },
     }
     // Where the egress proxies send what a sandbox asks about itself.

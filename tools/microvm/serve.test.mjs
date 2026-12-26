@@ -1,13 +1,13 @@
 // The server, asked as E2B's own programs ask it. The official SDK is not on
 // this computer, so these are plain requests in its documented shapes.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, createHmac, hkdfSync } from "node:crypto";
 import { existsSync, mkdirSync, statSync, symlinkSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
-import { box, image, server, until } from "./box.mjs";
+import { BIN, box, image, server, until } from "./box.mjs";
 
 const skip = !existsSync("/opt/homebrew/opt/e2fsprogs/sbin/mke2fs") && "needs mke2fs";
 
@@ -59,6 +59,91 @@ test("only a caller with the key, and no web page from elsewhere, gets an answer
   await s.want(200, "PATCH", `/api-keys/${made.id}`, { name: "ci2" });
   await s.want(204, "DELETE", `/api-keys/${made.id}`);
   await s.want(401, "GET", "/sandboxes", undefined, { "X-API-KEY": made.key });
+});
+
+test("serve settings apply VMON public URLs to signed uploads and validate the exact origin", async (t) => {
+  const b = box(t);
+  b.env.VMON_PUBLIC_URL = "https://api.example.test/prefix/";
+  b.env.VMON_MAX_VCPUS = "9";
+  b.env.VMON_MAX_MEMORY_MB = "2048";
+  const s = await server(b);
+  const { templateID } = await s.want(202, "POST", "/v3/templates", { name: "public" });
+  const hash = "ab".repeat(32);
+  const { url } = await s.want(201, "GET", `/templates/public/files/${hash}`);
+  const target = new URL(url);
+  assert.equal(target.origin, "https://api.example.test");
+  assert.equal(target.pathname, `/prefix/templates/${templateID}/files/${hash}/upload`);
+  assert.ok(target.searchParams.has("signature"));
+  const headers = { "X-API-KEY": s.key, host: target.host };
+  assert.equal(await bare(s.port, "/sandboxes", { ...headers, origin: target.origin }), 200);
+  assert.equal(
+    await bare(s.port, "/sandboxes", { ...headers, origin: "https://other.example.test" }),
+    403,
+  );
+  const [node] = await s.want(200, "GET", "/nodes", undefined, s.admin);
+  assert.equal(node.metrics.cpuCount, 9);
+  assert.equal(node.metrics.memoryTotalBytes, 2048 * 1024 * 1024);
+});
+
+test("serve settings prefer flags over both environment names and pass them to workers", async (t) => {
+  const b = box(t);
+  b.env.MICROVM_PORT = "invalid";
+  b.env.MICROVM_PUBLIC_URL = "invalid";
+  b.env.MICROVM_CLUSTER_CPUS = "4";
+  b.env.VMON_MAX_VCPUS = "7";
+  b.env.VMON_MAX_MEMORY_MB = "1234";
+  b.env.MICROVM_NET = "tap";
+  const volumeDir = join(b.top, "shared");
+  const s = await server(b, [
+    "--listen",
+    "127.0.0.1:0",
+    "--home",
+    b.home,
+    "--net",
+    "user",
+    "--hugepage-pool-mb",
+    "0",
+    "--max-vcpus",
+    "6",
+    "--max-memory-mb",
+    "3072",
+    "--public-url",
+    "https://proxy.example.test/",
+    "--volumes-dir",
+    volumeDir,
+    "--step-cache-mb",
+    "8",
+  ]);
+  const cluster = await s.want(200, "GET", "/admin/cluster", undefined, s.admin);
+  assert.equal(cluster.members[0].node.cpus, 6);
+  assert.equal(cluster.members[0].node.memoryMB, 3072);
+  await s.want(201, "POST", "/volumes", { name: "fixture" });
+  assert.ok(existsSync(volumeDir));
+  await s.want(202, "POST", "/v3/templates", { name: "config" });
+  const { url } = await s.want(201, "GET", `/templates/config/files/${"cd".repeat(32)}`);
+  assert.equal(new URL(url).origin, "https://proxy.example.test");
+});
+
+test("serve settings reject invalid ports, unsafe base URLs and unsupported host settings", (t) => {
+  const b = box(t);
+  for (const [flag, value, expected] of [
+    ["--listen", "127.0.0.1:65536", /65535/],
+    ["--public-url", "https://name:password@example.test/", /HTTP/],
+    ["--public-url", "https://example.test/?query", /HTTP/],
+    ["--agent", join(b.top, "missing"), /cannot be read/],
+    ["--net", "tap", /Linux host/],
+    ["--hugepage-pool-mb", "1", /no pool/],
+    ["--step-cache-mb", "lots", /number/],
+  ]) {
+    const result = spawnSync(BIN, ["serve", flag, value], {
+      env: b.env,
+      encoding: "utf8",
+      timeout: 5000,
+    });
+    assert.equal(result.status, 125, flag + " " + result.stderr);
+    assert.match(result.stderr, expected);
+    assert.doesNotMatch(result.stderr, /name:password/);
+  }
 });
 
 test("signed uploads bind the template, archive and expiry without a client key", async (t) => {

@@ -357,52 +357,7 @@ priv enum Command {
     /// Throw a snapshot away.
     Forget { @cli.Command(positional: true) snapshot: str },
     /// A server like E2B's over these machines, for programs on this Mac.
-    Serve {
-        @cli.Command(help: "The address to answer on; MICROVM_LISTEN, else 127.0.0.1")
-        listen: Option<str>,
-        @cli.Command(help: "MICROVM_PORT, else 3999")
-        port: Option<u16>,
-        @cli.Command(help: "The domain sandboxes are told; MICROVM_DOMAIN, else localhost:PORT")
-        domain: Option<str>,
-        @cli.Command(help: "Take TLS on this ADDRESS:PORT too; MICROVM_TLS_LISTEN")
-        tls_listen: Option<str>,
-        @cli.Command(help: "Its certificate, such as one for *.DOMAIN; MICROVM_TLS_CERT")
-        tls_cert: Option<str>,
-        @cli.Command(help: "The certificate's key; MICROVM_TLS_KEY")
-        tls_key: Option<str>,
-        @cli.Command(help: "The most builds at once; MICROVM_MAX_BUILDS, else no limit")
-        max_builds: Option<str>,
-        @cli.Command(help: "The most machines starting at once; MICROVM_BOOT_CONCURRENCY")
-        boot_concurrency: Option<str>,
-        @cli.Command(help: "Join a cluster, taking its members' messages on this IP:PORT; MICROVM_CLUSTER_LISTEN")
-        cluster_listen: Option<str>,
-        @cli.Command(help: "Members to start from, as IP:PORT,IP:PORT; MICROVM_CLUSTER_JOIN")
-        join: Option<str>,
-        @cli.Command(help: "The addresses others are told, first tried first; MICROVM_CLUSTER_ADVERTISE")
-        cluster_advertise: Option<str>,
-        @cli.Command(help: "The file with the cluster's secret; MICROVM_CLUSTER_SECRET_FILE")
-        cluster_secret_file: Option<str>,
-        @cli.Command(help: "driver, node or both; MICROVM_CLUSTER_ROLE, else both")
-        role: Option<str>,
-        @cli.Command(help: "The drivers there are at the start; MICROVM_CLUSTER_EXPECT, else 1")
-        bootstrap_expect: Option<str>,
-        @cli.Command(help: "This node's name; MICROVM_CLUSTER_ID, else one made once")
-        node_id: Option<str>,
-        @cli.Command(help: "Answer the Redis protocol on this IP:PORT; MICROVM_CLUSTER_RESP")
-        resp_listen: Option<str>,
-        @cli.Command(help: "Seconds after which a driver that is gone is not counted; MICROVM_CLUSTER_REAP_AFTER, else 600")
-        reap_after: Option<str>,
-        @cli.Command(help: "The processors this node offers; MICROVM_CLUSTER_CPUS, else all")
-        node_cpus: Option<str>,
-        @cli.Command(help: "The memory this node offers, in MiB; MICROVM_CLUSTER_MEMORY_MB, else all")
-        node_memory_mb: Option<str>,
-        @cli.Command(help: "info for a line for each request; MICROVM_LOG, else off")
-        log: Option<str>,
-        @cli.Command(help: "Write those lines as JSON; MICROVM_LOG_JSON")
-        log_json: bool,
-        @cli.Command(help: "Sandbox ports answer without a token or key unless the sandbox says otherwise; MICROVM_PUBLIC_PORTS=true")
-        public_ports: bool,
-    },
+    Serve(ServeOptions),
     /// For the TLS helper: passes on one request of a sandbox to a host with
     /// header rules.
     Ruled {
@@ -715,33 +670,7 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
             _ => fail Refused { why: "write: webhook add URL, webhook list, or webhook remove ID" },
         },
         .Deliver { event, hook } => deliver(event, hook)?,
-        .Serve { listen, port, domain, tls_listen, tls_cert, tls_key, max_builds, boot_concurrency, log, log_json, cluster_listen, join, cluster_advertise, cluster_secret_file, role, bootstrap_expect, node_id, resp_listen, reap_after, node_cpus, node_memory_mb, public_ports } => {
-            let told = ServeSettings {
-                domain: setting(domain, "DOMAIN"), tls_listen: setting(tls_listen, "TLS_LISTEN"),
-                tls_cert: setting(tls_cert, "TLS_CERT"), tls_key: setting(tls_key, "TLS_KEY"),
-                max_builds: count(setting(max_builds, "MAX_BUILDS"), "--max-builds")?,
-                boot_concurrency: count(setting(boot_concurrency, "BOOT_CONCURRENCY"), "--boot-concurrency")?,
-                log: log_level(setting(log, "LOG")), log_json: log_json || yes_or_no(env_of("LOG_JSON") ?? "", "MICROVM_LOG_JSON")?,
-                open_ports: public_ports || yes_or_no(env_of("PUBLIC_PORTS") ?? "", "MICROVM_PUBLIC_PORTS")?,
-            }
-            // VMON_LISTEN names the port with the address.
-            let (address, its_port) = address_and_port(env_of("LISTEN") ?? "")
-            let listen = listen ?? if address.is_empty() { "127.0.0.1" } else { address.clone() }
-            let given = std.sys.Env.var("MICROVM_PORT") ?? if its_port.is_empty() { "3999" } else { its_port.clone() }
-            let port = port ?? (std.num.parse_u64(given) ?? fail Refused { why: "MICROVM_PORT is a number" }).to_u16()
-            let cluster = ClusterOptions {
-                listen: setting(cluster_listen, "CLUSTER_LISTEN"), join: setting(join, "CLUSTER_JOIN"),
-                advertise: setting(cluster_advertise, "CLUSTER_ADVERTISE"), secret_file: setting(cluster_secret_file, "CLUSTER_SECRET_FILE"),
-                role: setting(role, "CLUSTER_ROLE"), expect: setting(bootstrap_expect, "CLUSTER_EXPECT"),
-                id: setting(node_id, "CLUSTER_ID"), resp: setting(resp_listen, "CLUSTER_RESP"),
-                reap: setting(reap_after, "CLUSTER_REAP_AFTER"), cpus: setting(node_cpus, "CLUSTER_CPUS"),
-                memory: setting(node_memory_mb, "CLUSTER_MEMORY_MB"),
-            }
-            refuse_foreign()?
-            // An agent that cannot be used stops the server now, not the first machine.
-            let _ = guest_program()?
-            serve(listen, port, told, cluster, me)?
-        },
+        .Serve(options) => serve_command(options, me)?,
         .Team { what, words, force, system, if_missing, json } => team_command(what, words, force, system, if_missing, json)?,
         .Admin { what, words, system, if_missing, force, make_default, name, password, team, max_sandboxes, max_builds, max_vcpus, max_memory_mb, max_disk_mb, max_hours, json } => admin_command(what, words, AdminFlags {
             system, if_missing, force, make_default, json, name: name.clone(), password: password.clone(), team: team.clone(),

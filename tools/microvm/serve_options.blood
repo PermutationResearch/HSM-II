@@ -1,0 +1,169 @@
+namespace microvm
+
+@derive(cli.Command)
+priv struct ServeOptions {
+    @cli.Command(help: "IPv4 address or ADDRESS:PORT (MICROVM_LISTEN)")
+    priv listen: Option<str>,
+    @cli.Command(help: "MICROVM_PORT, else 3999")
+    priv port: Option<u16>,
+    @cli.Command(help: "The domain sandboxes are told; MICROVM_DOMAIN, else localhost:PORT")
+    priv domain: Option<str>,
+    @cli.Command(help: "Take TLS on this ADDRESS:PORT too; MICROVM_TLS_LISTEN")
+    priv tls_listen: Option<str>,
+    @cli.Command(help: "Its certificate, such as one for *.DOMAIN; MICROVM_TLS_CERT")
+    priv tls_cert: Option<str>,
+    @cli.Command(help: "The certificate's key; MICROVM_TLS_KEY")
+    priv tls_key: Option<str>,
+    @cli.Command(help: "The most builds at once; MICROVM_MAX_BUILDS, else no limit")
+    priv max_builds: Option<str>,
+    @cli.Command(help: "The most machines starting at once; MICROVM_BOOT_CONCURRENCY")
+    priv boot_concurrency: Option<str>,
+    @cli.Command(help: "Join a cluster, taking its members' messages on this IP:PORT; MICROVM_CLUSTER_LISTEN")
+    priv cluster_listen: Option<str>,
+    @cli.Command(help: "Members to start from, as IP:PORT,IP:PORT; MICROVM_CLUSTER_JOIN")
+    priv join: Option<str>,
+    @cli.Command(alias: "advertise", help: "The addresses others are told, first tried first; MICROVM_CLUSTER_ADVERTISE")
+    priv cluster_advertise: Option<str>,
+    @cli.Command(help: "The file with the cluster's secret; MICROVM_CLUSTER_SECRET_FILE")
+    priv cluster_secret_file: Option<str>,
+    @cli.Command(help: "driver, node or both; MICROVM_CLUSTER_ROLE, else both")
+    priv role: Option<str>,
+    @cli.Command(help: "The drivers there are at the start; MICROVM_CLUSTER_EXPECT, else 1")
+    priv bootstrap_expect: Option<str>,
+    @cli.Command(help: "This node's name; MICROVM_CLUSTER_ID, else one made once")
+    priv node_id: Option<str>,
+    @cli.Command(alias: "kv-resp-listen", help: "Answer the Redis protocol on this IP:PORT; MICROVM_CLUSTER_RESP")
+    priv resp_listen: Option<str>,
+    @cli.Command(alias: "raft-reap-after", help: "Seconds after which a driver that is gone is not counted; MICROVM_CLUSTER_REAP_AFTER, else 600")
+    priv reap_after: Option<str>,
+    @cli.Command(alias: "max-vcpus", help: "The processors this node offers; MICROVM_CLUSTER_CPUS, else all")
+    priv node_cpus: Option<str>,
+    @cli.Command(alias: "max-memory-mb", help: "The memory this node offers, in MiB; MICROVM_CLUSTER_MEMORY_MB, else all")
+    priv node_memory_mb: Option<str>,
+    @cli.Command(help: "info for a line for each request; MICROVM_LOG, else off")
+    priv log: Option<str>,
+    @cli.Command(help: "Write those lines as JSON; MICROVM_LOG_JSON")
+    priv log_json: bool,
+    @cli.Command(help: "Sandbox ports answer without a token or key unless the sandbox says otherwise; MICROVM_PUBLIC_PORTS=true")
+    priv public_ports: bool,
+    @cli.Command(help: "HTTP(S) base URL for signed uploads and login callbacks")
+    priv public_url: Option<str>,
+    @cli.Command(help: "Data directory for the server and its children")
+    priv home: Option<str>,
+    @cli.Command(help: "Short directory for keeper sockets")
+    priv run_dir: Option<str>,
+    @cli.Command(help: "Guest kernel path")
+    priv kernel: Option<str>,
+    @cli.Command(help: "Static guest agent path")
+    priv agent: Option<str>,
+    @cli.Command(help: "Maximum step cache size in MiB")
+    priv step_cache_mb: Option<str>,
+    @cli.Command(help: "Comma-separated internal networks allowed for guest egress")
+    priv egress_internal_allow: Option<str>,
+    @cli.Command(help: "Docker Hub mirror")
+    priv registry_mirror: Option<str>,
+    @cli.Command(help: "Object store for paused disks and volumes")
+    priv object_store: Option<str>,
+    @cli.Command(help: "Directory for named volumes")
+    priv volumes_dir: Option<str>,
+    @cli.Command(help: "Volume directory is shared by all nodes")
+    priv shared_volumes: bool,
+    @cli.Command(long: "s3-mounts-allow-private", help: "Allow private S3 mount endpoints")
+    priv s3_mounts_allow_private: bool,
+    @cli.Command(help: "Guest network (auto or user)")
+    priv net: Option<str>,
+    @cli.Command(help: "Huge page pool in MiB (only zero on macOS)")
+    priv hugepage_pool_mb: Option<str>,
+    @cli.Command(help: "Administrator token (prefer VMON_ADMIN_TOKEN)")
+    priv admin_token: Option<str>,
+    @cli.Command(help: "Cluster secret (prefer --cluster-secret-file)")
+    priv cluster_secret: Option<str>,
+}
+
+/// Settings that keepers, build workers and cluster members also need.
+/// Only serve's own process and its children inherit command-line overrides.
+priv fn serve_override(name: str, value: Option<str>) needs { Door } fails { Refused } {
+    let .Some(v) = value else { return }
+    let bad = Refused { why: "cannot set MICROVM_$name" }
+    provide { std.mem.Arena } {
+        let key = std.ffi.CStr.from_str("MICROVM_$name") ?? fail bad
+        let val = std.ffi.CStr.from_str(v) ?? fail bad
+        if Door.setenv(key, val, 1i32) != 0i32 { fail bad }
+    }
+}
+
+priv fn serve_listener(given: Option<str>, port: Option<u16>) -> (str, u16) needs { std.sys.Env } fails { Refused } {
+    let configured = env_of("LISTEN") ?? ""
+    let (_, inherited) = address_and_port(configured)
+    let text = given ?? configured
+    let (host, explicit) = address_and_port(text)
+    if text.ends_with(":") { fail Refused { why: "--listen takes an IPv4 address or ADDRESS:PORT" } }
+    let fallback = std.sys.Env.var("MICROVM_PORT") ?? if inherited.is_empty() { "3999" } else { inherited.clone() }
+    let selected = if given is .Some(_) && !explicit.is_empty() { explicit.clone() } else { fallback.clone() }
+    let n = if port is .Some(p) { p.to_u64() } else { std.num.parse_u64(selected) ?? fail Refused { why: "the listen port is a number" } }
+    if n > 65_535u64 { fail Refused { why: "the listen port must be between 0 and 65535" } }
+    (if host.is_empty() { "127.0.0.1" } else { host.clone() }, n.to_u16())
+}
+
+priv fn public_address(text: str) -> str fails { Refused } {
+    if text.is_empty() { return "" }
+    let bad = Refused { why: "--public-url needs an HTTP(S) base URL without credentials, query or fragment" }
+    if !good_url(text) { fail bad }
+    let u = std.url.parse(text) ?? fail bad
+    if u.host.is_empty() || !u.userinfo.is_empty() || u.query is .Some(_) || u.fragment is .Some(_) { fail bad }
+    let base = u.text.clone()
+    while base.ends_with("/") { base = base[0..base.len() - 1u64].clone() }
+    base
+}
+
+priv fn serve_command(o: ServeOptions, me: str) needs { Serving } fails { Refused, std.sys.IoError } {
+    if o.home is .Some(dir) {
+        if dir.is_empty() { fail Refused { why: "--home cannot be empty" } }
+        Door.home(std.bytes.of_str(dir), std.bytes.of_str(dir))
+    }
+    if o.cluster_secret is .Some(_) && o.cluster_secret_file is .Some(_) {
+        fail Refused { why: "choose either --cluster-secret or --cluster-secret-file" }
+    }
+    if o.cluster_secret is .Some(_) { serve_override("CLUSTER_SECRET_FILE", .Some(""))? }
+    serve_override("CLUSTER_SECRET", o.cluster_secret)?
+    serve_override("ADMIN_TOKEN", o.admin_token)?
+    serve_override("RUN_DIR", o.run_dir)?
+    serve_override("KERNEL", o.kernel)?
+    serve_override("AGENT", o.agent)?
+    serve_override("STEP_CACHE_MB", o.step_cache_mb)?
+    serve_override("EGRESS_INTERNAL_ALLOW", o.egress_internal_allow)?
+    serve_override("MIRROR", o.registry_mirror)?
+    serve_override("STORE", o.object_store.clone())?
+    serve_override("VOLUME_STORE", o.object_store)?
+    serve_override("VOLUMES_DIR", o.volumes_dir)?
+    if o.shared_volumes { serve_override("SHARED_VOLUMES", .Some("true"))? }
+    if o.s3_mounts_allow_private { serve_override("S3_MOUNTS_ALLOW_PRIVATE", .Some("true"))? }
+    serve_override("NET", o.net)?
+    serve_override("HUGEPAGE_POOL_MB", o.hugepage_pool_mb)?
+    serve_override("CLUSTER_CPUS", o.node_cpus)?
+    serve_override("CLUSTER_MEMORY_MB", o.node_memory_mb)?
+    for name in ["STEP_CACHE_MB", "CLUSTER_CPUS", "CLUSTER_MEMORY_MB"] { let _ = count(env_of(name) ?? "", name)? }
+    for name in ["SHARED_VOLUMES", "S3_MOUNTS_ALLOW_PRIVATE"] { let _ = yes_or_no(env_of(name) ?? "", name)? }
+    let told = ServeSettings {
+        public_url: public_address(setting(o.public_url, "PUBLIC_URL"))?,
+        domain: setting(o.domain, "DOMAIN"), tls_listen: setting(o.tls_listen, "TLS_LISTEN"),
+        tls_cert: setting(o.tls_cert, "TLS_CERT"), tls_key: setting(o.tls_key, "TLS_KEY"),
+        max_builds: count(setting(o.max_builds, "MAX_BUILDS"), "--max-builds")?,
+        boot_concurrency: count(setting(o.boot_concurrency, "BOOT_CONCURRENCY"), "--boot-concurrency")?,
+        log: log_level(setting(o.log, "LOG")), log_json: o.log_json || yes_or_no(env_of("LOG_JSON") ?? "", "MICROVM_LOG_JSON")?,
+        open_ports: o.public_ports || yes_or_no(env_of("PUBLIC_PORTS") ?? "", "MICROVM_PUBLIC_PORTS")?,
+    }
+    let (listen, port) = serve_listener(o.listen, o.port)?
+    let cluster = ClusterOptions {
+        listen: setting(o.cluster_listen, "CLUSTER_LISTEN"), join: setting(o.join, "CLUSTER_JOIN"),
+        advertise: setting(o.cluster_advertise, "CLUSTER_ADVERTISE"), secret_file: setting(o.cluster_secret_file, "CLUSTER_SECRET_FILE"),
+        role: setting(o.role, "CLUSTER_ROLE"), expect: setting(o.bootstrap_expect, "CLUSTER_EXPECT"),
+        id: setting(o.node_id, "CLUSTER_ID"), resp: setting(o.resp_listen, "CLUSTER_RESP"),
+        reap: setting(o.reap_after, "CLUSTER_REAP_AFTER"), cpus: setting(.None, "CLUSTER_CPUS"),
+        memory: setting(.None, "CLUSTER_MEMORY_MB"),
+    }
+    refuse_foreign()?
+    // An agent that cannot be used stops the server now, not the first machine.
+    let _ = guest_program()?
+    serve(listen, port, told, cluster, me)?
+}

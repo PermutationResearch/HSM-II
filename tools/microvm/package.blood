@@ -5,7 +5,7 @@ Package {
     toolchain: "0.0.23"
     entry: "microvm.main"
     ffi: Ffi {
-        symbols: ["mv_*", "getuid", "getppid", "kill"]
+        symbols: ["mv_*", "setenv", "getuid", "getppid", "kill"]
         macos: Link {
             c_sources: ["native/vm.m", "native/serve.m"]
             include_dirs: ["native"]

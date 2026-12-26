@@ -5,6 +5,7 @@ namespace microvm
 
 pub struct ServeSettings {
     pub domain: str = ""
+    pub public_url: str = ""
     /// ADDRESS:PORT on which TLS is taken; empty for none.
     pub tls_listen: str = ""
     pub tls_cert: str = ""
