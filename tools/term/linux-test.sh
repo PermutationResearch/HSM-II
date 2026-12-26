@@ -18,7 +18,7 @@ fi
 for p in patch zsh fish tmux sqlite3 jq perl lsof pdftoppm:poppler-utils ffmpeg yacc:bison /usr/sbin/sshd:openssh-server zbarimg:zbar-tools; do
   command -v "${p%:*}" >/dev/null || missing+=("${p#*:}")
 done
-missing+=(libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libxkbcommon-dev libxcb1-dev mesa-vulkan-drivers libvulkan1 fonts-dejavu-core curl unzip)
+missing+=(libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libxkbcommon-dev libxcb1-dev mesa-vulkan-drivers libvulkan1 fonts-dejavu-core curl unzip ncurses-bin python3 util-linux)
 if (( ${#missing[@]} )); then
   sudo apt-get update >/dev/null && sudo apt-get install -y "${missing[@]}" >/dev/null || exit 1
 fi
@@ -106,5 +106,5 @@ done
 # One file at a time: look and ctl both drive keep, and a file of ctl tests
 # takes more than three minutes on this machine.
 BTERM=$PWD/app/bterm KEEP_BIN=$PWD/app/keep LOOK_BIN=$PWD/app/look node --test --test-concurrency=1 --test-timeout=600000 "$here"/../look/*.test.mjs || failed=1
-BTERM=$PWD/app/bterm KEEP_BIN=$PWD/app/keep LOOK_BIN=$PWD/app/look node --test --test-concurrency=1 --test-timeout=600000 "$here"/ctl.test.mjs "$here"/omp.test.mjs "$here"/report.test.mjs || failed=1
+BTERM=$PWD/app/bterm KEEP_BIN=$PWD/app/keep LOOK_BIN=$PWD/app/look node --test --test-concurrency=1 --test-timeout=600000 "$here"/ctl.test.mjs "$here"/omp.test.mjs "$here"/report.test.mjs "$here"/release.test.mjs || failed=1
 exit $failed

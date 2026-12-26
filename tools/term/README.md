@@ -23,6 +23,24 @@ The build uses Blood 0.0.23. It takes `bterm` from a clone of github.com/anomaly
 `~/hsm-stack/blood-src` (or `BLOOD_SRC`), at the commit named in the script.
 `HSM_TERM_WORK` puts the build elsewhere, such as on another disk.
 
+## Release a macOS build
+
+The ordinary build uses ad hoc signing. To distribute it, first run
+`tools/term/build.sh` on a Mac with Xcode, a Developer ID Application
+certificate and a saved `notarytool` keychain profile. Substitute your
+certificate name and profile below. This step submits the app to Apple.
+
+    tools/term/release-macos.sh \
+      --identity "Developer ID Application: Name (TEAMID)" \
+      --keychain-profile "release"
+
+The script signs a copy of the helpers and app with the hardened runtime
+and secure timestamps. After Apple accepts it, the script staples and
+validates the ticket, checks the signatures and Gatekeeper assessment,
+then writes `Blood Terminal.zip` beside the original app in the same
+build directory. Run `node --test tools/term/release.test.mjs` on Linux
+or macOS to check the workflow entirely with local fixtures.
+
 ## What we changed
 
 - The panel: ⌘⇧O or the button at the top right shows and hides it. A row is
