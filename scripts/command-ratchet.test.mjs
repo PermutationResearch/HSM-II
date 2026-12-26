@@ -117,20 +117,22 @@ test("CLI rejects a raised baseline even when all measurements pass", (t) => {
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const env = { PATH: process.env.PATH, HOME: cwd, TMPDIR: tmpdir() };
   const git = (...args) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
-  const writeConfig = (ceiling) => writeFileSync(
-    join(cwd, "ratchet.json"),
-    JSON.stringify({ registry: "registry.json", baselines: { script_owned: ceiling } }),
-  );
+  const writeConfig = (ceiling) =>
+    writeFileSync(
+      join(cwd, "ratchet.json"),
+      JSON.stringify({ registry: "registry.json", baselines: { script_owned: ceiling } }),
+    );
   writeFileSync(join(cwd, "registry.json"), JSON.stringify({ commands: [] }));
   writeConfig(1);
   git("init", "-q");
   git("add", "--", "ratchet.json");
   const base = git("write-tree");
-  const run = () => spawnSync(
-    process.execPath,
-    [join(import.meta.dirname, "command-ratchet.mjs"), "ratchet.json"],
-    { cwd, env: { ...env, HSM_COMMAND_RATCHET_BASE_REF: base }, encoding: "utf8" },
-  );
+  const run = () =>
+    spawnSync(
+      process.execPath,
+      [join(import.meta.dirname, "command-ratchet.mjs"), "ratchet.json"],
+      { cwd, env: { ...env, HSM_COMMAND_RATCHET_BASE_REF: base }, encoding: "utf8" },
+    );
 
   const unchanged = run();
   assert.equal(unchanged.status, 0, unchanged.stderr || unchanged.stdout);
@@ -171,18 +173,17 @@ test("usage telemetry is receipt-backed and excludes raw inputs", () => {
 
 test("database usage telemetry is aggregate-only and uses the explicit ledger", () => {
   let calledWith;
-  const usage = readDatabaseUsage(
-    "postgres://ledger",
-    (url, query) => {
-      calledWith = { url, query };
-      return JSON.stringify([{
+  const usage = readDatabaseUsage("postgres://ledger", (url, query) => {
+    calledWith = { url, query };
+    return JSON.stringify([
+      {
         legacy_path: "scripts/company_os_restore.sh",
         invocations: 2,
         statuses: { succeeded: 1, replayed: 1 },
         command_ids: ["company_os.database.restore"],
-      }]);
-    },
-  );
+      },
+    ]);
+  });
   assert.deepEqual(usage[0], {
     legacy_path: "scripts/company_os_restore.sh",
     invocations: 2,
@@ -193,10 +194,7 @@ test("database usage telemetry is aggregate-only and uses the explicit ledger", 
   assert.match(calledWith.query, /company_command_execution_receipts/);
   assert.equal(calledWith.query.includes("input_digest"), false);
 
-  assert.equal(
-    configuredLedgerDatabaseUrl({ HSM_COMPANY_OS_DATABASE_URL: "operand" }),
-    null,
-  );
+  assert.equal(configuredLedgerDatabaseUrl({ HSM_COMPANY_OS_DATABASE_URL: "operand" }), null);
   assert.equal(
     configuredLedgerDatabaseUrl({
       HSM_COMMAND_LEDGER_DATABASE_URL: "explicit-ledger",

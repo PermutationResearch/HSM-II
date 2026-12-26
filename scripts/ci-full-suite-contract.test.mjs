@@ -907,7 +907,10 @@ for (const directory of ["scripts", "skills/anatomy/scripts"]) {
         test("fixture", () => appendFileSync("seen", "${file}\\n"));`,
       );
     assert.equal(shell("git init -q && git add .", root).status, 0);
-    const discovered = discover(t, payload([{ id: `node:${directory}`, profile: "full", inputs: files }]));
+    const discovered = discover(
+      t,
+      payload([{ id: `node:${directory}`, profile: "full", inputs: files }]),
+    );
     assert.equal(discovered.status, 0, discovered.stderr);
     const jobs = JSON.parse(discovered.output.match(/^suites=(.+)$/m)[1]);
     assert.ok(jobs.length > 1);

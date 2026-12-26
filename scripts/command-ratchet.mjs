@@ -38,11 +38,12 @@ export function measureRegistry(registry) {
       (command) => command.retry_policy?.strategy === "implementation-managed",
     ).length,
     delegated_timeout: unmigrated.filter((command) => command.timeout?.mode === "delegated").length,
-    delegated_approval: unmigrated.filter((command) => command.approval_class === "delegated").length,
-    delegated_idempotency: unmigrated.filter(
-      (command) => command.idempotency?.mode === "delegated",
-    ).length,
-    commands_without_receipts: commands.filter((command) => command.receipt_schema === "none").length,
+    delegated_approval: unmigrated.filter((command) => command.approval_class === "delegated")
+      .length,
+    delegated_idempotency: unmigrated.filter((command) => command.idempotency?.mode === "delegated")
+      .length,
+    commands_without_receipts: commands.filter((command) => command.receipt_schema === "none")
+      .length,
     compatibility_wrappers_without_parity: commands.filter(
       (command) =>
         command.classification === "compatibility-wrapper" &&
@@ -70,9 +71,7 @@ export function compareRatchet(measured, baselines) {
   return Object.entries(baselines).flatMap(([key, ceiling]) => {
     const actual = measured[key];
     if (typeof actual !== "number") return [`missing measurement: ${key}`];
-    return actual > ceiling
-      ? [`${key} increased from ceiling ${ceiling} to ${actual}`]
-      : [];
+    return actual > ceiling ? [`${key} increased from ceiling ${ceiling} to ${actual}`] : [];
   });
 }
 
@@ -152,11 +151,10 @@ JOIN command_ids USING (legacy_path);
 `;
 
 function queryPostgres(databaseUrl, query = DATABASE_USAGE_QUERY) {
-  return execFileSync(
-    "psql",
-    ["-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-c", query, databaseUrl],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
-  );
+  return execFileSync("psql", ["-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-c", query, databaseUrl], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
 }
 
 export function readDatabaseUsage(databaseUrl, runQuery = queryPostgres) {
@@ -173,9 +171,7 @@ export function readConfiguredUsage(
   runQuery = queryPostgres,
 ) {
   const databaseUrl = configuredLedgerDatabaseUrl(environment);
-  return databaseUrl
-    ? readDatabaseUsage(databaseUrl, runQuery)
-    : readUsage(receiptDirectory);
+  return databaseUrl ? readDatabaseUsage(databaseUrl, runQuery) : readUsage(receiptDirectory);
 }
 
 export function readUsage(receiptDirectory) {
@@ -221,20 +217,22 @@ function main() {
     ROOT,
     process.env.HSM_COMMAND_RECEIPT_DIR ?? "runs/command-receipts",
   );
-  const baseRef = process.env.HSM_COMMAND_RATCHET_BASE_REF
-    ?? (process.env.GITHUB_BASE_REF ? `origin/${process.env.GITHUB_BASE_REF}` : null)
-    ?? (process.env.GITHUB_EVENT_BEFORE && !/^0+$/.test(process.env.GITHUB_EVENT_BEFORE)
+  const baseRef =
+    process.env.HSM_COMMAND_RATCHET_BASE_REF ??
+    (process.env.GITHUB_BASE_REF ? `origin/${process.env.GITHUB_BASE_REF}` : null) ??
+    (process.env.GITHUB_EVENT_BEFORE && !/^0+$/.test(process.env.GITHUB_EVENT_BEFORE)
       ? process.env.GITHUB_EVENT_BEFORE
       : null);
   const baselineFailures = [];
   if (baseRef) {
     const currentConfigRelative = relative(ROOT, configPath);
     try {
-      const baseConfig = JSON.parse(execFileSync(
-        "git",
-        ["show", `${baseRef}:${currentConfigRelative}`],
-        { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
-      ));
+      const baseConfig = JSON.parse(
+        execFileSync("git", ["show", `${baseRef}:${currentConfigRelative}`], {
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        }),
+      );
       baselineFailures.push(...compareBaselineToBase(config.baselines, baseConfig.baselines ?? {}));
     } catch (error) {
       baselineFailures.push(

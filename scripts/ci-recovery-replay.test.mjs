@@ -19,11 +19,15 @@ function fixture(t) {
   const run = (...inputs) => {
     const env = { ...process.env };
     delete env.NODE_TEST_CONTEXT;
-    return spawnSync(process.execPath, [join(import.meta.dirname, "ci-recovery-replay.mjs"), ...inputs], {
-      cwd,
-      encoding: "utf8",
-      env,
-    });
+    return spawnSync(
+      process.execPath,
+      [join(import.meta.dirname, "ci-recovery-replay.mjs"), ...inputs],
+      {
+        cwd,
+        encoding: "utf8",
+        env,
+      },
+    );
   };
   return { cwd, write, run };
 }
@@ -34,7 +38,9 @@ test("release replay resolves the proposed files against frozen migrations and r
   write(`${packet}/human-inventory/fixture/migrations/source.sql`, "frozen");
   write(`${proposal}/migration_profiles/legacy493/profile.sql`, "proposal");
   write(`${proposal}/infrastructure/docker/verify-legacy493-release.sh`, "verifier");
-  write(verifier, `
+  write(
+    verifier,
+    `
     import test from "node:test";
     import assert from "node:assert/strict";
     import { readFileSync } from "node:fs";
@@ -43,7 +49,8 @@ test("release replay resolves the proposed files against frozen migrations and r
       assert.equal(readFileSync("migration_profiles/legacy493/profile.sql", "utf8"), "proposal");
       assert.equal(readFileSync("infrastructure/docker/verify-legacy493-release.sh", "utf8"), "verifier");
     });
-  `);
+  `,
+  );
   const passed = run(verifier);
   assert.equal(passed.status, 0, passed.stderr || passed.stdout);
   assert.equal(existsSync(join(cwd, "migration_profiles")), false);
