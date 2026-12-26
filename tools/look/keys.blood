@@ -53,6 +53,8 @@ priv fn extra(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, c: str) ->
             let got = try profiled(pid, 5)
             match got { .Ok(file) => go(mut s, .Flame { file: file.clone(), under: "" }, here), .Err(e) => s.said = e.why.clone() }
         },
+        "z" if place is .Folder(_) => if chosen is .Folder(dir) { toggle_folder(mut here, dir); reread(mut s, here) },
+        "Z" if place is .Folder(_) => { here.expanded = []; reread(mut s, here) },
         "N" if place is .Folder(_) => ask(mut s, "New folder", "mkdir", ""),
         "r" if place is .Folder(_) && !target(s).is_empty() => {
             let from = target(s)

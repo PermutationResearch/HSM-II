@@ -49,6 +49,8 @@ priv struct Here {
     /// Opened without a folder, so it goes where the person works.
     follows: bool = false,
     pinned: bool = false,
+    /// Folders opened in place. Use full paths so same-named branches stay independent.
+    expanded: Vec<str> = [],
     /// The last folder it went to for that reason.
     followed: str = "",
 }
@@ -75,7 +77,7 @@ priv fn built(place: Place, here: Here) -> Page needs { Disk } fails { Failed } 
             let at: u64 = if kind == "parked" && rows.len() > 1u64 { 1u64 } else { 0u64 }
             Page { place: place.clone(), title: if kind == "waiting" { "Waiting for you" } else if kind == "parked" { "Parked panes" } else if kind == "agents" { "Agent jobs" } else { "All panes" }, rows: move rows, at }
         },
-        .Folder(dir) => Page { place: place.clone(), title: "$dir${if here.pinned { "  · pinned" } else { "" }}${if !here.only.is_empty() && here.only_in == dir { "  · only “${here.only}”" } else { "" }}${sorted_as(here.sort, here.back)}", rows: narrowed(listed(dir, here.hidden, here.sort, here.back)?, here, dir) },
+        .Folder(dir) => Page { place: place.clone(), title: "$dir${if here.pinned { "  · pinned" } else { "" }}${if !here.only.is_empty() && here.only_in == dir { "  · only “${here.only}”" } else { "" }}${sorted_as(here.sort, here.back)}", rows: narrowed(tree_rows(dir, here, "")?, here, dir) },
         .File(path) => if path.ends_with(".jsonl") || path.ends_with(".ndjson") {
             Page { place: .Records(path.clone()), title: path.clone(), rows: records(path)? }
         } else { Page { place: place.clone(), title: path.clone(), rows: file(path)?, text: true } },

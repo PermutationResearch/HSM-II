@@ -30,8 +30,14 @@ last of these changes and `U` makes it again, for as long as `look` stays open.
 
 `look FILE:LINE` opens the file at that line.
 
-Opened by Blood Terminal with no folder, the first list follows the focused
-pane in its own window. Press `P` to pin the list to a folder.
+When Blood Terminal opens Look without a folder, the file tree follows the
+focused pane in its own window. Press `P` to pin the tree to the current
+folder. Press `P` again to resume following.
+
+Press `z` on a folder to expand or collapse it in place. Reopening a branch
+restores its expanded folders. Press `Z` to collapse the entire tree. Enter
+still opens the selected file or folder on its own page. In manual order,
+`J` and `K` move an entry among its siblings.
 
 In a folder, files that Git sees as changed say so. `N` makes a folder, `r`
 renames or moves, `o` sorts by name, newest or largest, `f` finds a file by

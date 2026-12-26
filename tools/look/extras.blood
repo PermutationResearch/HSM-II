@@ -40,11 +40,20 @@ pub fn by_hand(dir: str, rows: [Row]) -> Vec<Row> needs { Disk } {
 }
 
 /// Moves the chosen name one place up or down and writes the order down.
-priv fn shift(mut s: State, here: Here, dir: str, down: bool) needs { Disk } {
-    let last = s.pages.len() - 1
-    let at = s.pages[last].at
+priv fn shift(mut s: State, here: Here, down: bool) needs { Disk } {
+    // Save only siblings in this folder's order, even when the tree also
+    // shows grandchildren or the list is narrowed to matching names.
+    let path = target(s)
+    let dir = std.path.parent(path) ?? return
+    let got = try listed(dir, here.hidden, here.sort, here.back)
+    let .Ok(rows) = got else { return }
+    let at = rows.len()
     let names: Vec<str> = []
-    for r in s.pages[last].rows { names.push(row_name(r)) }
+    for r in rows {
+        if r.place is .File(p) && p == path { at = names.len() }
+        if r.place is .Folder(p) && p == path { at = names.len() }
+        names.push(row_name(r))
+    }
     if at >= names.len() || (down && at + 1u64 >= names.len()) || (!down && at == 0u64) { return }
     let to: u64 = if down { at + 1u64 } else { at - 1u64 }
     let order: Vec<str> = [dir.clone()]
@@ -58,7 +67,6 @@ priv fn shift(mut s: State, here: Here, dir: str, down: bool) needs { Disk } {
     let wrote = try std.sys.Fs.write(order_file(), std.bytes.of_str(kept))
     if wrote is .Err(_) { s.said = "The order could not be kept"; return }
     reread(mut s, here)
-    s.pages[last].at = to
 }
 
 /// Every key path of a file of records, with how many records have it.
@@ -178,7 +186,7 @@ pub fn more_keys(mut s: State, mut here: Here, c: str) -> bool needs { All } {
     let place = s.pages[last].place.clone()
     let chosen: Place = match s.chosen() { .Some(r) => r.place.clone(), .None => .Nowhere }
     match c {
-        "J" | "K" if place is .Folder(_) && here.sort == 3 => { let .Folder(dir) = place else { return true }; shift(mut s, here, dir, c == "J") },
+        "J" | "K" if place is .Folder(_) && here.sort == 3 => shift(mut s, here, c == "J"),
         "t" if place is .Records(_) => {
             let .Records(path) = place else { return true }
             let got = try outline(path)

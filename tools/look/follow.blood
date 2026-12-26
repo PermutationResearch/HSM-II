@@ -2,6 +2,35 @@
 /// on another pane whose folder changed, the list shows that folder. `P` pins it.
 namespace look
 
+/// Read only the branches opened with z. A child disappearing during refresh
+/// must leave its parent and siblings usable.
+priv fn tree_rows(dir: str, here: Here, indent: str) -> Vec<Row> needs { Disk } fails { Failed } {
+    let rows = listed(dir, here.hidden, here.sort, here.back)?
+    if here.expanded.is_empty() { return rows }
+    let out: Vec<Row> = []
+    for row in rows {
+        let r = row.clone()
+        r.text = "$indent${row.text}"
+        if row.place is .Folder(path) && here.expanded.contains(path) {
+            r.text = "$indent▾ ${row.text}"
+            out.push(move r)
+            let children = try tree_rows(path, here, "$indent  ")
+            match children {
+                .Ok(items) => out.append_move(items.clone()),
+                .Err(e) => out.push(Row { text: "$indent  ${plain(e.why)}", tone: .Warn }),
+            }
+        } else { out.push(move r) }
+    }
+    out
+}
+
+priv fn toggle_folder(mut here: Here, path: str) {
+    for i in 0..here.expanded.len() {
+        if here.expanded[i] == path { let _ = here.expanded.try_remove(i); return }
+    }
+    here.expanded.push(path.clone())
+}
+
 /// What `bterm ctl ls --json` tells of a pane that is wanted here.
 @derive(std.Json)
 priv struct Worked { focused: bool, kept: str, cwd: str, window: u64 = 0 }

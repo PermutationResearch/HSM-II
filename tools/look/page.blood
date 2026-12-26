@@ -247,7 +247,7 @@ priv fn help(p: Page) -> str {
         .Changes => "↩ show   s stage   x discard   u undo   c commit   M agent's message   z stash   d difftool   h GitHub",
         .Diff { part, .. } if !p.text => if part == .Staged { "space mark   s unstage marked or hunk   a to agent   u undo   ← back" } else { "space mark   s stage marked or hunk   x discard   a to agent   ← back" },
         .Branches => "↩ switch   a new branch   v review against   d delete   ← back   q quit",
-        .Folder(_) => "↩ open   ← up   e edit   N folder   r rename   o sort   t only   f by name   F search   g changes",
+        .Folder(_) => "↩ open   ← up   z expand/collapse   Z fold all   P pin   e edit   N folder   r rename   o sort   t only   f by name   F search   g changes",
         .File(_) if !p.text => "space mark   a to agent   ← back",
         .File(_) | .Diff { .. } | .Range { .. } => "↑↓ scroll   space mark lines   a to agent   e edit   L line ends   E UTF-8   ← back",
         .Matches(_) => "↩ show   R replace in these files   ← back   q quit",
