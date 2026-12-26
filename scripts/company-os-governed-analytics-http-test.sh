@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { migrationDelta, migrations } from './scripts/company-os-integrate.mjs';
-import { verifyPostgres } from './scripts/company-os-integration-postgres.mjs';
+import { readBaselineMigrations, verifyPostgres } from './scripts/company-os-integration-postgres.mjs';
 
 const checkout = process.cwd();
 const evidenceBase = resolve(process.env.HSM_GOVERNED_ANALYTICS_HTTP_EVIDENCE_DIR ?? '/private/tmp');
@@ -21,9 +21,11 @@ const base = execFileSync('git', ['rev-parse', '--verify', 'HEAD^{commit}'], { c
 const baseline = execFileSync('git', ['ls-tree', '-r', '--name-only', base, '--', 'migrations'], { cwd: checkout, encoding: 'utf8' })
   .split('\n').filter(path => /^migrations\/\d+__[^/]+\.sql$/.test(path)).map(path => {
     const name = path.slice('migrations/'.length);
-    return { name, version: BigInt(name.split('__')[0]).toString(),
-      checksum: createHash('sha384').update(execFileSync('git', ['show', `${base}:${path}`], { cwd: checkout, maxBuffer: 32 * 1024 * 1024 })).digest('hex') };
+    return { name, version: BigInt(name.split('__')[0]).toString() };
   }).sort((a, b) => BigInt(a.version) < BigInt(b.version) ? -1 : 1);
+for (const [i, bytes] of readBaselineMigrations(checkout, base, baseline).entries()) {
+  baseline[i].checksum = createHash('sha384').update(bytes).digest('hex');
+}
 const added = migrationDelta(baseline, rows);
 const originalMigrations = JSON.stringify(rows);
 const gates = [];
