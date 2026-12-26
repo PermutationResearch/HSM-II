@@ -555,6 +555,7 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
         },
         .Start { name, dir, rw, share, disk, image, own_disk, net, cpus, memory, from, idle, minutes, seconds, at_end, tag, count, volume, bucket, mem_target, boot_mode } => {
             let life = life_of(minutes, seconds, at_end, tag, volume, from ?? image ?? "")?
+            let _ = transport_ok(env_of("TRANSPORT") ?? "pci")?
             start_some(numbered(name, count), Wish { dir: dir.clone(), rw, share: share.clone(), disk: disk.clone(), image: image.clone(), own_disk, net, cpus, memory, from: from.clone(), volume: volume.clone(), bucket: bucket.clone(), mem_target, uefi: uefi_mode(boot_mode)? }, life, idle, me)?
         },
         .Exec { name, env, folder, user, root, input, terminal, detach, seconds, words } => {
@@ -707,7 +708,7 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    provide { std.os.Libc, Machine, Door } {
+    provide { std.os.Libc, Machine, Door, Host } {
         try { run(cli.parse<Cli>(std.os.args())?.command)? } catch {
             Refused { why } => { std.sys.Stdio.eprintln("microvm: $why"); 125 },
             std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("microvm: $path: ${kind.message()}"); 125 },
@@ -788,4 +789,9 @@ priv fn uefi_mode(text: str) -> bool fails { Refused } {
     if text == "uefi" { return true }
     if text != "linux" { fail Refused { why: "--boot-mode is linux or uefi" } }
     false
+}
+
+priv fn transport_ok(text: str) -> bool fails { Refused } {
+    if text.is_empty() || text == "pci" || text == "mmio" { return true }
+    fail Refused { why: "--transport is pci or mmio" }
 }

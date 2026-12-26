@@ -1,8 +1,8 @@
 /// What is kept that others should not read: secrets' values, network rules with
 /// their headers, and the variables of a machine. Each is sealed with AES-256-GCM.
 /// The key is MICROVM_SECRET, or else a file of its own, so that a folder copied
-/// without that file gives nothing away. A machine's disk and saved memory are
-/// not sealed.
+/// without that file gives nothing away. Saved memory is sealed when
+/// MICROVM_SEAL_SNAPSHOTS is true; a disk stays as the guest wrote it.
 namespace microvm
 
 priv const SEALED: str = "sealed1:"
@@ -65,4 +65,46 @@ pub fn unsealed(text: str) -> str needs { std.sys.Fs, std.sys.Env } {
     let out = std.bytes.Bytes.new()
     let went = try std.crypto.aes_gcm_open(key.view_of(), whole[0..12], [], whole[12..whole.len()], mut out)
     if went is .Err(_) { "" } else { std.text.from_utf8_lossy(out.view_of()) }
+}
+
+priv const SNAP_MAGIC: str = "MVSEAL1\n"
+
+pub fn seal_snapshots_on() -> bool needs { std.sys.Env } {
+    let told = env_of("SEAL_SNAPSHOTS") ?? "true"
+    told != "0" && told != "false"
+}
+
+/// Rewrites a saved-memory file as AES-256-GCM. A file that is already sealed is left.
+pub fn seal_snapshot(path: str) needs { Stay } fails { std.sys.IoError } {
+    if !seal_snapshots_on() || !there(path) { return }
+    let raw = std.sys.Fs.read(path)?
+    if raw.len() >= SNAP_MAGIC.len() && std.text.from_utf8_lossy(raw[0..SNAP_MAGIC.len()]) == SNAP_MAGIC { return }
+    let key = sealing_key()?
+    let nonce = std.sys.Random.bytes(12) ?? fail std.sys.IoError { kind: .Invalid, path: "random numbers" }
+    let out = std.bytes.Bytes.new()
+    let went = try std.crypto.aes_gcm_seal(key.view_of(), nonce.view_of(), [], raw, mut out)
+    if went is .Err(_) { fail std.sys.IoError { kind: .Invalid, path: "sealing $path" } }
+    let whole: Vec<u8> = []
+    whole.push_bytes(std.bytes.of_str(SNAP_MAGIC))
+    whole.push_bytes(nonce.view_of())
+    whole.push_bytes(out.view_of())
+    std.sys.Fs.write_atomic(path, whole)?
+}
+
+/// Path the hypervisor can load: the file itself, or a sibling opened from a sealed one.
+pub fn open_snapshot(path: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
+    if path.is_empty() || !there(path) { return path.clone() }
+    let raw = std.sys.Fs.read(path)?
+    if raw.len() < SNAP_MAGIC.len() + 12u64 || std.text.from_utf8_lossy(raw[0..SNAP_MAGIC.len()]) != SNAP_MAGIC { return path.clone() }
+    let key = known_key() ?? fail Refused { why: "the saved memory is sealed and the key is missing" }
+    let nonce = raw[SNAP_MAGIC.len()..SNAP_MAGIC.len() + 12u64]
+    let body = raw[SNAP_MAGIC.len() + 12u64..raw.len()]
+    let out = std.bytes.Bytes.new()
+    let went = try std.crypto.aes_gcm_open(key.view_of(), nonce, [], body, mut out)
+    if went is .Err(_) { fail Refused { why: "the saved memory cannot be opened" } }
+    let plain = "$path.open"
+    let bytes: Vec<u8> = []
+    bytes.push_bytes(out.view_of())
+    std.sys.Fs.write_atomic(plain, bytes)?
+    plain
 }

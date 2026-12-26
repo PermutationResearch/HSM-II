@@ -285,13 +285,122 @@ def answer_as(raw, folder, me, name):
         return requests(raw, me, name, host, once=True)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(*certificate(folder, host))
-    context.set_alpn_protocols(["http/1.1"])
+    lib = hpack()
+    # HTTP/1.1 stays the default so a client that offers both still talks to
+    # `requests`. A client that speaks only HTTP/2 is taken by `mitm_h2`.
+    context.set_alpn_protocols(["http/1.1", "h2"] if lib else ["http/1.1"])
     with context.wrap_socket(raw, server_side=True) as conn:
-        requests(conn, me, name, host, once=False)
+        if lib and conn.selected_alpn_protocol() == "h2":
+            mitm_h2(conn, me, name, host, lib)
+        else:
+            requests(conn, me, name, host, once=False)
         try:
             conn.unwrap()
         except OSError:
             pass
+
+
+def mitm_h2(conn, me, name, host, lib):
+    """HTTP/2 on a host with header rules: each stream becomes one HTTP/1.1
+    request for `requests`, and the answer is written back as HTTP/2."""
+    preface = b""
+    while len(preface) < len(PREFACE):
+        chunk = conn.recv(len(PREFACE) - len(preface))
+        if not chunk:
+            return
+        preface += chunk
+    if preface != PREFACE:
+        return
+    headers = Headers(lib)
+    held = b""
+    conn.sendall(struct.pack(">I", 0)[1:] + bytes([SETTINGS, 0]) + struct.pack(">I", 0))
+    while True:
+        while len(held) < 9:
+            chunk = conn.recv(65536)
+            if not chunk:
+                return
+            held += chunk
+        length = int.from_bytes(held[0:3], "big")
+        kind, flags, stream = held[3], held[4], int.from_bytes(held[5:9], "big") & 0x7FFFFFFF
+        while len(held) < 9 + length:
+            chunk = conn.recv(65536)
+            if not chunk:
+                return
+            held += chunk
+        payload, held = held[9 : 9 + length], held[9 + length :]
+        if kind == SETTINGS and not (flags & ACK):
+            conn.sendall(struct.pack(">I", 0)[1:] + bytes([SETTINGS, ACK]) + struct.pack(">I", 0))
+        elif kind == PING and not (flags & ACK):
+            conn.sendall(struct.pack(">I", len(payload))[1:] + bytes([PING, ACK]) + struct.pack(">I", 0) + payload)
+        elif kind == HEADERS and stream:
+            fields = headers.read(payload)
+            method = path = "GET"
+            extra = []
+            body = b""
+            for n, v in fields:
+                if n == ":method":
+                    method = v
+                elif n == ":path":
+                    path = v
+                elif not n.startswith(":"):
+                    extra.append((n, v))
+            if not (flags & END_STREAM):
+                while True:
+                    while len(held) < 9:
+                        chunk = conn.recv(65536)
+                        if not chunk:
+                            break
+                        held += chunk
+                    if len(held) < 9:
+                        break
+                    dlen = int.from_bytes(held[0:3], "big")
+                    dkind, dflags, dstream = held[3], held[4], int.from_bytes(held[5:9], "big") & 0x7FFFFFFF
+                    while len(held) < 9 + dlen:
+                        chunk = conn.recv(65536)
+                        if not chunk:
+                            break
+                        held += chunk
+                    data, held = held[9 : 9 + dlen], held[9 + dlen :]
+                    if dkind == DATA and dstream == stream:
+                        body += data
+                        if dflags & END_STREAM:
+                            break
+            lines = [f"{method} {path} HTTP/1.1", f"Host: {host}"]
+            for n, v in extra:
+                if n.lower() not in HOP:
+                    lines.append(f"{n}: {v}")
+            if body:
+                lines.append(f"Content-Length: {len(body)}")
+            raw = ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1") + body
+            left, right = socket.socketpair()
+            worker = threading.Thread(target=lambda: requests(right, me, name, host, once=True), daemon=True)
+            worker.start()
+            left.sendall(raw)
+            left.shutdown(socket.SHUT_WR)
+            answer = b""
+            while True:
+                chunk = left.recv(65536)
+                if not chunk:
+                    break
+                answer += chunk
+            left.close()
+            worker.join(timeout=30)
+            head, _, rest = answer.partition(b"\r\n\r\n")
+            status = "200"
+            out = [(":status", status)]
+            first = head.split(b"\r\n", 1)[0].decode("latin-1", "replace").split()
+            if len(first) >= 2:
+                out = [(":status", first[1])]
+            for line in head.split(b"\r\n")[1:]:
+                if b":" in line:
+                    k, v = line.split(b":", 1)
+                    key = k.decode("latin-1").strip().lower()
+                    if key not in HOP:
+                        out.append((key, v.decode("latin-1").strip()))
+            block = block_of(out)
+            conn.sendall(struct.pack(">I", len(block))[1:] + bytes([HEADERS, END_HEADERS | (0 if rest else END_STREAM)]) + struct.pack(">I", stream) + block)
+            if rest:
+                conn.sendall(struct.pack(">I", len(rest))[1:] + bytes([DATA, END_STREAM]) + struct.pack(">I", stream) + rest)
 
 
 class Frames:

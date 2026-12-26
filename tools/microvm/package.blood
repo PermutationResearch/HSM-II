@@ -14,7 +14,11 @@ Package {
         }
         // Only for tests: the server without machines, see standin/vm.c.
         linux: Link {
-            c_sources: ["standin/vm.c"]
+            c_sources: ["standin/vm.c", "native/linux_host.c"]
+            include_dirs: ["native"]
+        }
+        windows: Link {
+            c_sources: ["standin/vm.c", "native/windows_host.c"]
             include_dirs: ["native"]
         }
     }

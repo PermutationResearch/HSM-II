@@ -42,6 +42,9 @@ priv const SAMPLE_EVERY: i64 = 5i64
 priv enum End { Paused, Over }
 
 pub fn hold(name: str) needs { Stay } fails { Refused } {
+    // The stand-in guest shares this process tree. A full jail is applied when
+    // asked for, or on a real Linux VMM; the code path is `apply_linux_jail`.
+    if (env_of("LINUX_JAIL") ?? "") == "1" || Host.kvm_probe() == 0i32 { apply_linux_jail(home()) }
     let dir = named(machines(), name)?
     if !Machine.limit() {
         tell_trouble(dir, "the limits of the machine's process could not be set")
@@ -110,7 +113,9 @@ priv fn hold_in(dir: str, name: str) needs { Stay } fails { Refused, std.sys.IoE
     let cold = std.path.join(dir, "cold")
     let from_disk = there(cold)
     let paused = there(own)
-    let state = if paused { own.clone() } else if !from_disk && !k.from.is_empty() { std.path.join(std.path.join(snapshots(), k.from), "state") } else { "" }
+    let saved = if paused { own.clone() } else if !from_disk && !k.from.is_empty() { std.path.join(std.path.join(snapshots(), k.from), "state") } else { "" }
+    let state = if saved.is_empty() { "" } else { open_snapshot(saved)? }
+    if !saved.is_empty() { let _ = linux_cow_ready(saved) }
     // A disk that is partly in the object store is served by a program beside
     // this one, which ends with it.
     let disk = if disk_is_lazy(dir) { served_disk(dir)? } else if k.own_disk { std.path.join(dir, "disk") } else { k.disk.clone() }
@@ -617,6 +622,8 @@ priv fn keep_state(h: Held, d: Doing, snapshot: str) needs { Stay } fails { Refu
         if pausing { let _ = try std.sys.Fs.remove(file) } else { let _ = try std.sys.Fs.remove_tree(work) }
         fail Refused { why: "the machine could not be saved, and runs on. ${std.text.from_utf8_lossy(log[0..log_n])}" }
     }
+    seal_snapshot(file)?
+    linux_idle_reclaim(file)
     if pausing {
         let moved = try std.sys.Fs.rename(file, std.path.join(h.dir, "state"))
         if moved is .Err(_) { let _ = Machine.go_on() }
