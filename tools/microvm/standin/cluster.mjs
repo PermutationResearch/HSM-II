@@ -13,6 +13,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { Agent, request } from "node:http";
 import net from "node:net";
 import { networkInterfaces } from "node:os";
 import { promisify } from "node:util";
@@ -1164,8 +1165,39 @@ await step("the operator sees and moves the sandboxes of every server", async ()
     "none left",
     async () => (await call(n3, "GET", "/sandboxes", own)).json.length === 0,
   );
+  // A connection opened before a restart cannot keep using the credentials
+  // of the previous listener after it is gone.
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+  const onConnection = () =>
+    new Promise((resolve, reject) => {
+      const req = request(
+        `http://127.0.0.1:${n3.http}/nodes`,
+        {
+          headers: admin,
+          agent,
+          signal: AbortSignal.timeout(5000),
+        },
+        (response) => {
+          response.resume();
+          response.on("end", () => resolve(response.statusCode));
+          response.on("error", reject);
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+  try {
+    assert((await onConnection()) === 200, "the original member did not answer");
+    kill(n3);
+    const stopped = await onConnection().catch((error) => {
+      if (["ECONNRESET", "ECONNREFUSED", "EPIPE"].includes(error.code)) return true;
+      throw error;
+    });
+    assert(stopped === true, `a worker answered HTTP ${stopped} after its listener stopped`);
+  } finally {
+    agent.destroy();
+  }
   // So is a member that answers, but not with what was asked for.
-  kill(n3);
   n3.env = { MICROVM_ADMIN_TOKEN: "admin_of-another-mind" };
   start(n3);
   try {
@@ -1173,13 +1205,22 @@ await step("the operator sees and moves the sandboxes of every server", async ()
       // A stale membership report and a closed socket also produce a
       // missing member. Require a response from the replacement itself.
       const refused = await fetch(`http://127.0.0.1:${n3.http}/nodes`, {
-        headers: admin,
+        headers: { ...admin, connection: "close" },
         signal: AbortSignal.timeout(5000),
       });
       await refused.text();
-      if (refused.status !== 401) return false;
-      const ready = (await members(n2)).every((m) => m.status === "ready");
-      return ready && /did not answer: n3/.test(everywhere().stderr);
+      assert(refused.status === 401, `the new member returned HTTP ${refused.status}`);
+      const view = await members(n2);
+      assert(
+        view.length === 4 && view.every((m) => m.status === "ready"),
+        view.map((m) => `${m.nodeID} ${m.status}`).join(", "),
+      );
+      const list = everywhere();
+      assert(
+        list.status === 0 && /did not answer: n3/.test(list.stderr),
+        `list exited ${list.status}, expected n3 missing: ${list.stderr}`,
+      );
+      return true;
     });
   } finally {
     kill(n3);

@@ -376,10 +376,13 @@ priv fn read_json<T: std.Json + std.Clone>(mut c: Conn) -> T needs { std.sys.Net
 }
 
 /// Everything one connection asks, and then it is closed.
-priv fn talk(s: Server, sock: i32) needs { Serving } {
+priv fn talk(s: Server, sock: i32, listener: i32) needs { Serving } {
     let c = Conn { sock }
     while c.open {
         let .Some(r) = read_request(mut c) else { break }
+        // A keep-alive worker can outlive a restarted listener. Complete
+        // existing requests, but never use its old credentials for a new one.
+        if Machine.parent() != listener { break }
         answer_one(s, mut c, r)
         // What the handler did not read is in the way of the next request.
         if !c.body_over { c.open = false }
@@ -430,6 +433,7 @@ pub fn serve(listen: str, port: u16, told: ServeSettings, cluster: ClusterOption
             std.sys.Process.exit(0u8)
         }
     }
+    let listener = std.os.current_pid().to_i32()
     let at_once = 0u32
     let sampled = 0i64
     let prune_at = 0i64
@@ -465,7 +469,7 @@ pub fn serve(listen: str, port: u16, told: ServeSettings, cluster: ClusterOption
         let child = Door.fork()
         if child == 0i32 {
             leave(sock)
-            talk(s, line)
+            talk(s, line, listener)
             std.sys.Process.exit(0u8)
         }
         if child > 0i32 { at_once += 1u32 }
