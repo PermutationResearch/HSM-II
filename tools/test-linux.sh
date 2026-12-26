@@ -67,7 +67,9 @@ build() {
     popd >/dev/null
     return 1
   fi
-  if ! run "$tool-build" blood build -o "$tool" || [ ! -x "./$tool" ]; then
+  local compiler=(blood build -o "$tool")
+  if [[ $tool == desk ]]; then compiler=(bash ./build.sh); fi
+  if ! run "$tool-build" "${compiler[@]}" || [ ! -x "./$tool" ]; then
     echo "No usable build of $tool" >&2
     popd >/dev/null
     return 1
