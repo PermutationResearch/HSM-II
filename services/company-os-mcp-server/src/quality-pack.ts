@@ -216,13 +216,16 @@ function qualityQueryTerms(task: string): string[] {
 }
 
 function relevanceScore(record: QualityRecord, terms: readonly string[]): number {
+  if (terms.length === 0) return 0;
   const text = recordText(record);
+  const title = record.title.toLocaleLowerCase();
+  const candidate = record.candidate.toLocaleLowerCase();
   let score = 0;
   for (const term of terms) {
     if (record.consolidationGroup.includes(term)) score += 8;
     if (record.applicability.includes(term)) score += 5;
-    if (record.title.toLocaleLowerCase().includes(term)) score += 4;
-    if (record.candidate.toLocaleLowerCase().includes(term)) score += 3;
+    if (title.includes(term)) score += 4;
+    if (candidate.includes(term)) score += 3;
     if (text.includes(term)) score += 1;
   }
   return score;
