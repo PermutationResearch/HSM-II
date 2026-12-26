@@ -169,8 +169,13 @@ The build uses Blood 0.0.23. It takes `bterm` from a clone of github.com/anomaly
 - Files dropped above the panes open in `look`; on a pane their paths are typed.
 - "Open File by Name…" and "Task Manager" are `look`; `bterm ctl look …` opens
   any of its pages.
-- Settings: `shell = "/bin/bash"` for new panes (empty: `$SHELL`),
-  `scroll_speed = 1` to `10`.
+- Set `shell = "/bin/bash"` for new panes. An empty value uses `$SHELL`.
+- `scroll_speed` multiplies wheel movement by 1 to 10. Set
+  `smooth_scroll = true` to spread local scrolling over several frames in
+  whole rows. Programs that request mouse reporting still receive wheel
+  events directly. `scrollbar = "auto"` fades the thumb after scrolling.
+  Choose `"always"` to keep it visible while the pane has scrollback or
+  `"never"` to hide it and disable dragging.
 - A click opens a link; `link_click = "cmd"` asks for Cmd (Ctrl elsewhere),
   which always opens one. Programs that read the mouse get the plain click. A
   file path opens in `look` at its line; `file_links = "reveal"` shows it in the

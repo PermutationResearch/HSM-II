@@ -1469,8 +1469,16 @@ test("the shell and the wheel's speed are settings", { skip }, async (t) => {
   wheel(-6000);
   await until(() => top() === before, "the bottom again");
   m.ok("set", "scroll_speed", "4");
+  m.ok("set", "smooth_scroll", "true");
+  m.ok("set", "scrollbar", "always");
+  assert.match(m.ok("settings"), /^scrollbar = "always"$/m);
+  assert.match(m.ok("settings"), /^smooth_scroll = true$/m);
   wheel(60);
   await until(() => Math.abs(top() - before) >= 3 * once, `three times ${once} lines`);
+  m.ok("set", "scrollbar", "never");
+  assert.match(m.ok("settings"), /^scrollbar = "never"$/m);
+  wheel(-6000);
+  await until(() => top() === before, "scrolling with the scrollbar hidden");
 
   m.ok("set", "shell", "/bin/bash");
   const tab = m.ok("new-tab");

@@ -213,3 +213,31 @@ test "OSC 133 prompt cursor follows wire order, shell integration and terminal r
     assert bt_shell_rc_args(bt_detect_shell_kind("/opt/bin/pwsh"), "/path with spaces") == ["-NoLogo", "-NoExit", "-Command", ". $$env:BTERM_POWERSHELL_HOOK"]
     assert bt_shell_rc_args(.Some(.Bash), "/tmp/rc") == ["--rcfile", "/tmp/rc", "-i"]
 }
+
+test "smooth wheel scroll steps by rows and reverses without drifting" {
+    let pane = ui.terminal.PaneState.with_scrollback(4, 20, .Dark, 80, .MacOs)
+    let actions = Vec.new<ui.terminal.PaneAction>()
+    let lines: str = ""
+    for i in 0u64..50u64 { lines.push("$i\r\n") }
+    pane.feed(std.bytes.of_str(lines), 1u64, mut actions)
+    pane.configure_scroll(true, "always")
+    let up = ui.terminal.PaneInput.Scroll { delta_lines: 12, mods: vt.KeyMods.none(), col: 0, row: 0, x_pt: 0.0, y_pt: 0.0 }
+    pane.handle_input(up, 2u64, mut actions)
+    assert pane.term.viewport_offset() == 4u64
+    let due = pane.next_tick_deadline_ns(2u64) ?? 100_000_000u64
+    assert due <= 16_000_002u64
+    for i in 1u64..10u64 { pane.tick(2u64 + i * 16_000_000u64, mut actions) }
+    assert pane.term.viewport_offset() == 12u64
+    pane.handle_input(.Scroll { delta_lines: 12, mods: vt.KeyMods.none(), col: 0, row: 0, x_pt: 0.0, y_pt: 0.0 }, 200_000_000u64, mut actions)
+    pane.handle_input(.Scroll { delta_lines: -3, mods: vt.KeyMods.none(), col: 0, row: 0, x_pt: 0.0, y_pt: 0.0 }, 201_000_000u64, mut actions)
+    for i in 1u64..10u64 { pane.tick(201_000_000u64 + i * 16_000_000u64, mut actions) }
+    assert pane.term.viewport_offset() == 13u64
+    pane.configure_scroll(false, "never")
+    pane.handle_input(.Scroll { delta_lines: -10, mods: vt.KeyMods.none(), col: 0, row: 0, x_pt: 0.0, y_pt: 0.0 }, 400_000_000u64, mut actions)
+    assert pane.term.viewport_offset() == 3u64
+    for mode in ["auto", "always", "never"] {
+        let .Ok(load) = cfg_parse_toml("scrollbar = \"$mode\"\nsmooth_scroll = true\n") else { assert false; return }
+        let .Ok(saved) = cfg_parse_toml(cfg_render_toml(load.config)) else { assert false; return }
+        assert saved.config.scrollbar == mode && saved.config.smooth_scroll
+    }
+}
