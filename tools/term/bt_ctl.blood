@@ -9,6 +9,7 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
 
   bterm ctl ls [--json]                          windows, tabs and panes
   bterm ctl agents                               panes that say how they are doing
+  bterm ctl peek [next|previous]                cycle waiting panes over this tab
   bterm ctl answer [PANE] TEXT                   type TEXT and Enter into the pane that needs you
   bterm ctl type PANE TEXT [--enter]             type into a pane
   bterm ctl text [PANE] | view [PANE]            all the pane holds, or what it shows
@@ -418,6 +419,12 @@ priv fn bt_type_into(mut app: BtApp, wi: u64, pane: PaneId, text: str, mux: view
     true
 }
 
+/// An untargeted answer goes to the question currently in the middle.
+priv fn bt_answer_target(wins: [BtWin], win_id: u64) -> Option<(u64, PaneId)> {
+    if bt_find_win_idx(wins, win_id) is .Some(wi) && wins[wi].model.ws.front is .Some(p) && bt_waits(wins[wi].model, p) { return .Some((wi, p)) }
+    bt_waiting_pane(wins)
+}
+
 /// The first pane that waits for the person, those that stopped next.
 priv fn bt_waiting_pane(wins: [BtWin]) -> Option<(u64, PaneId)> {
     for want in [keep.Mood.Blocked, .Error, .Done] {
@@ -524,9 +531,15 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
             if !bt_type_into(mut app, at, pane, "${words[1u64]}$enter", mux) { return bt_refuse("its program has ended") }
             bt_done("")
         },
+        "peek" => {
+            if words.len() > 1u64 || !program.is_empty() || (!first.is_empty() && first != "next" && first != "previous") { return bt_refuse("peek [next|previous]") }
+            let pane = bt_cycle_waiting(mut app.wins[wi].model, first == "previous") ?? return bt_refuse("nothing needs you")
+            bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
+            bt_done("$win_id.${ly_pane_raw(pane)}\n")
+        },
         "answer" => {
             if words.is_empty() || words.len() > 2u64 { return bt_refuse("answer [PANE] TEXT") }
-            let found: Option<(u64, PaneId)> = if words.len() == 2u64 { bt_pane_numbered(app.wins.view_of(), words[0u64]) } else { bt_waiting_pane(app.wins.view_of()) }
+            let found: Option<(u64, PaneId)> = if words.len() == 2u64 { bt_pane_numbered(app.wins.view_of(), words[0u64]) } else { bt_answer_target(app.wins.view_of(), win_id) }
             let (at, pane) = found ?? return bt_refuse("nothing needs you")
             if !bt_type_into(mut app, at, pane, "${words[words.len() - 1u64]}\r", mux) { return bt_refuse("its program has ended") }
             bt_done("${app.wins[at].model.win_id}.${ly_pane_raw(pane)}\n")

@@ -147,9 +147,13 @@ The build uses Blood 0.0.23. It takes `bterm` from a clone of github.com/anomaly
   in the agent's prompt, unsent; `bterm ctl to-agent TEXT` does the same.
 - An agent in another tab that starts waiting comes to the middle of the window,
   over the dimmed tab, with the keys; once it no longer waits it is back in its
-  tab. Esc or a click beside it puts it off. It does not come while you type.
-  `bring_waiting = false` turns this off. Unlike Tern, those that wait at once
-  come one after the other rather than as a stack.
+  tab. Click the strip above it or press Cmd+Shift+U (Ctrl+Alt+U on Linux)
+  to cycle through the waiting panes in this window, oldest question first.
+  Esc puts off one question. Clicking the dimmed area puts off the whole stack.
+  `bterm ctl peek [next|previous]` also cycles and prints the pane ID.
+  `bterm ctl answer TEXT` replies to the question in the middle.
+  Automatic peeking pauses while you type. With `bring_waiting = false`
+  you can still peek manually, including at questions you put off earlier.
 - A command that fails in a pane out of sight stays as a card at the top right,
   with how long ago, until that pane runs another command. A click goes to the
   pane, × closes the card. `bterm ctl cards` lists them.

@@ -117,7 +117,7 @@ priv const BT_TERN_KEYS: [(str, str, str); 65] = [
     ("cmd+pagedown", "ctrl+shift+pagedown", "scroll_page_down"), ("cmd+home", "ctrl+shift+home", "scroll_to_top"),
     ("cmd+end", "ctrl+shift+end", "scroll_to_bottom"), ("ctrl+cmd+=", "alt+shift+=", "equalize_splits"),
     ("ctrl+shift+down", "ctrl+shift+down", "park_pane"), ("ctrl+shift+up", "ctrl+shift+up", "unpark_pane"),
-    ("ctrl+cmd+p", "ctrl+alt+shift+p", "pip_pane"), ("cmd+shift+u", "ctrl+shift+u", "next_waiting"),
+    ("ctrl+cmd+p", "ctrl+alt+shift+p", "pip_pane"), ("cmd+shift+u", "ctrl+alt+u", "next_waiting"),
     ("cmd+=", "ctrl+shift+=", "increase_font_size"), ("cmd+-", "ctrl+shift+-", "decrease_font_size"),
     ("cmd+0", "ctrl+shift+backspace", "reset_font_size"),
     ("opt+cmd+left", "ctrl+alt+shift+left", "goto_split:left"), ("opt+cmd+right", "ctrl+alt+shift+right", "goto_split:right"),

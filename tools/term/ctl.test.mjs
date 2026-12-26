@@ -4488,6 +4488,37 @@ test(
   },
 );
 
+test("waiting overlays cycle across tabs and splits in arrival order", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  await shows(m, "1.1", "$");
+  m.ok("set", "bring_waiting", "false");
+  const two = m.ok("new-tab");
+  const three = m.ok("split", "right");
+  const four = m.ok("new-tab");
+  m.ok("focus", "1.1");
+  assert.notEqual(m.ctl("peek").status, 0);
+  for (const id of [four, two, three]) {
+    await shows(m, id, "$");
+    m.ok("type", id, waits("echo replied $x"), "--enter");
+    await until(() => m.pane(id).state === "blocked", `${id} waiting`);
+  }
+  assert.ok(m.pane("1.1").focused);
+  assert.equal(m.ok("peek"), four);
+  assert.equal(m.ok("peek", "next"), two);
+  m.ok("do", "next_waiting");
+  assert.ok(m.pane(three).focused);
+  assert.equal(m.ok("peek"), four);
+  assert.equal(m.ok("peek", "previous"), three);
+  assert.equal(m.ok("answer", "yes"), three);
+  await shows(m, three, "replied yes");
+  await until(() => m.pane("1.1").focused, "original tab after answering");
+  assert.equal(m.ok("peek"), four);
+  m.ok("press", "escape");
+  assert.ok(m.pane("1.1").focused);
+  assert.notEqual(m.ctl("peek", "invalid").status, 0);
+});
+
 test("a command that fails out of sight stays as a card", { skip }, async (t) => {
   const bash = SHELLS.find((p) => p.includes("bash"));
   if (!bash) return t.skip("no bash");

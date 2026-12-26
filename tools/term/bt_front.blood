@@ -10,50 +10,86 @@ priv fn bt_waits(m: BtWinModel, pane: PaneId) -> bool {
     bt_find_pane_idx(m.panes.view_of(), pane) is .Some(i) && keep.most_urgent(m.panes[i].reports) is .Some(r) && r.mood == keep.Mood.Blocked
 }
 
-priv fn bt_is_put_off(m: BtWinModel, pane: PaneId) -> bool {
-    for p in m.put_off { if p == pane { return true } }
-    false
+/// Remember arrival order, including several questions from the same tab.
+priv fn bt_update_waiting(mut m: BtWinModel) {
+    let live: Vec<PaneId> = []
+    for p in m.panes {
+        if keep.most_urgent(p.reports) is .Some(r) && r.mood == keep.Mood.Blocked && ly_find_pane(m.ws, p.id) is .Some(_) { live.push(p.id) }
+    }
+    let ordered: Vec<PaneId> = []
+    for p in m.waiting { if live.contains(p) { ordered.push(p) } }
+    for p in live { if !ordered.contains(p) { ordered.push(p) } }
+    if ordered != m.waiting { m.dirty = true }
+    m.waiting = ordered
+    let still: Vec<PaneId> = []
+    for p in m.put_off { if m.waiting.contains(p) { still.push(p) } }
+    m.put_off = still
+}
+
+priv fn bt_show_waiting(mut m: BtWinModel, p: PaneId) {
+    m.ws.front = .Some(p)
+    m.front_over = .Some(m.ws.tabs[m.ws.active].id)
+    m.desk_focused = false
+    m.dirty = true
+}
+
+/// Explicit peeking may revisit a question put off with Esc.
+priv fn bt_cycle_waiting(mut m: BtWinModel, backwards: bool) -> Option<PaneId> {
+    bt_update_waiting(mut m)
+    let n = m.waiting.len()
+    if n == 0u64 { return .None }
+    let next: u64 = if backwards { n - 1u64 } else { 0u64 }
+    for i in 0u64..n {
+        if m.ws.front == .Some(m.waiting[i]) { next = if backwards { (i + n - 1u64) % n } else { (i + 1u64) % n } }
+    }
+    let pane = m.waiting[next]
+    bt_show_waiting(mut m, pane)
+    .Some(pane)
 }
 
 /// Sends what is in the middle back, not to come again until it waits anew.
 priv fn bt_put_off(mut m: BtWinModel) -> bool {
     let .Some(p) = m.ws.front else { return false }
-    m.put_off.push(p)
+    if !m.put_off.contains(p) { m.put_off.push(p) }
     m.ws.front = .None
     m.dirty = true
     true
 }
 
+priv const BT_PEEK_H: f32 = 26.0
+
+/// The strip above the pane advances the stack. The dim area puts off all of it.
+priv fn bt_front_click(mut m: BtWinModel, bounds: LyRect, x: f32, y: f32) -> bool {
+    if m.ws.front is .None { return false }
+    let at = bt_front_rect(bounds)
+    if m.waiting.len() > 1u64 && at.y - bounds.y >= BT_PEEK_H && y >= at.y - BT_PEEK_H && y < at.y && x >= at.x && x < at.x + at.w {
+        return bt_cycle_waiting(mut m, false) is .Some(_)
+    }
+    m.put_off = m.waiting.clone()
+    bt_put_off(mut m)
+}
+
 /// Gives whether what is in the middle changed.
 priv fn bt_front_step(mut m: BtWinModel, now_ns: u64) -> bool {
     if m.ws.tabs.is_empty() { return false }
-    // Those that stopped waiting may come again.
-    let still: Vec<PaneId> = []
-    for p in m.put_off { if bt_waits(m, p) { still.push(p) } }
-    m.put_off = still
+    bt_update_waiting(mut m)
     let here: TabId = m.ws.tabs[m.ws.active].id
     if m.ws.front is .Some(p) {
-        let away: bool = ly_find_pane(m.ws, p) is .Some(at) && at.tab_idx != m.ws.active
-        if away && m.front_over == .Some(here) && bt_waits(m, p) { return false }
-        // Another tab was picked over it: that is putting it off.
-        if m.front_over != .Some(here) { m.put_off.push(p) }
+        if m.front_over == .Some(here) && m.waiting.contains(p) { return false }
+        if m.front_over != .Some(here) { return bt_put_off(mut m) }
         m.ws.front = .None
         m.dirty = true
         return true
     }
     let next: Option<PaneId> = .None
-    for i in 0u64..m.panes.len() {
-        let id: PaneId = m.panes[i].id
-        if !bt_waits(m, id) || bt_is_put_off(m, id) { continue }
+    for id in m.waiting {
+        if m.put_off.contains(id) { continue }
         // One that is in front of the person has been seen where it is.
         if ly_find_pane(m.ws, id) is .Some(at) && at.tab_idx == m.ws.active { m.put_off.push(id) } else if next is .None { next = .Some(id) }
     }
     if !m.cfg.bring_waiting || !(m.overlay is BtOverlay.None) || now_ns < m.typed_ns + BT_TYPING_NS { return false }
     let .Some(p) = next else { return false }
-    m.ws.front = .Some(p)
-    m.front_over = .Some(here)
-    m.desk_focused = false
-    m.dirty = true
+    bt_show_waiting(mut m, p)
     true
 }
 
@@ -65,9 +101,23 @@ priv fn bt_front_rect(bounds: LyRect) -> LyRect {
 /// The pane in the middle, over the tab it interrupts.
 priv fn bt_draw_front(m: BtWinModel, pal: ChPalette, avail_w: f32, avail_h: f32, pane: PaneId, mut v: ui.View<BtMsg>) {
     let at: LyRect = bt_front_rect(LyRect { x: 0.0, y: 0.0, w: avail_w, h: avail_h })
-    let dim_st: ui.StyleId = v.style(ui.Style { bg: .Some(ui.Color.with_alpha(ch_bg(pal, 1.0), 0.6)), pad: ui.Insets { left: at.x, top: at.y, right: at.x, bottom: at.y }, overlay: true })
+    let stacked = m.waiting.len() > 1u64 && at.y >= BT_PEEK_H
+    let pad_top = if stacked { at.y - BT_PEEK_H } else { at.y }
+    let dim_st: ui.StyleId = v.style(ui.Style { bg: .Some(ui.Color.with_alpha(ch_bg(pal, 1.0), 0.6)), pad: ui.Insets { left: at.x, top: pad_top, right: at.x, bottom: at.y }, overlay: true })
     v.col("bt_front_dim", ui.Box { style: dim_st, w: .Fill, h: .Fill }) { mut v =>
         v.decorative()
+        if stacked {
+            let pos: u64 = 0u64
+            for i in 0u64..m.waiting.len() { if m.waiting[i] == pane { pos = i } }
+            let next = m.waiting[(pos + 1u64) % m.waiting.len()]
+            let title = if bt_find_pane_idx(m.panes.view_of(), next) is .Some(pi) { m.panes[pi].title.clone() } else { "" }
+            let strip = v.style(ui.Style { bg: .Some(ch_surface(pal, 0.1, 0.98)), pad: ui.Insets.xy(10.0, 0.0), clip_children: true })
+            v.row("waiting_next", ui.Box { style: strip, w: .Fill, h: .Fixed { pt: BT_PEEK_H }, align: .Center }) { mut v =>
+                v.decorative()
+                v.text_box("next", "${pos + 1u64} / ${m.waiting.len()} waiting    ·    Peek next  ›  $title", .Fill, .Hug, ch_text_style(mut v, ch_fg(pal, 0.95), 12.0, ui.FACE_MEDIUM))
+                v.decorative()
+            }
+        }
         let card_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_bg(pal, 1.0)), border: .Some(ch_accent(pal, 0.7)), border_w: 1.0, clip_children: true, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.4 })
         v.col_ix(ly_pane_raw(pane), ui.Box { style: card_st, w: .Fill, h: .Fill }) { mut v =>
             bt_draw_pane(m, pal, pane, at.w, at.h, mut v)
