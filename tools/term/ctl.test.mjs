@@ -1896,6 +1896,47 @@ test("the cursor is a bar at a prompt and not while a command runs", { skip }, a
   }
 });
 
+test(
+  "PowerShell integration loads its hook and OSC 133 controls the cursor",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    const shell = path.join(m.root, "pwsh");
+    // Check the launch arguments even on hosts without PowerShell.
+    writeFileSync(
+      shell,
+      String.raw`#!/bin/sh
+if [ -n "$BTERM_POWERSHELL_HOOK" ]; then
+  test "$1" = -NoLogo && test "$2" = -NoExit && test "$3" = -Command || exit 1
+  test "$4" = '. $env:BTERM_POWERSHELL_HOOK' || exit 1
+  grep -q '133;C' "$BTERM_POWERSHELL_HOOK" || exit 1
+  printf 'hook staged\n'
+else
+  test "$#" = 1 && test "$1" = -NoLogo || exit 1
+  printf 'hook disabled\n'
+fi
+printf '\033]133;A\007PS> \033]133;B\007'
+read -r answer
+printf '\033]133;C\007running\n'
+read -r answer
+`,
+    );
+    chmodSync(shell, 0o755);
+    await m.start();
+    m.ok("set", "shell", shell);
+    const tab = m.ok("new-tab");
+    await shows(m, tab, "hook staged");
+    await until(() => m.ok("cursor").startsWith("bar"), "the prompt cursor");
+    m.ok("type", tab, "go", "--enter");
+    await shows(m, tab, "running");
+    await until(() => m.ok("cursor").startsWith("block"), "the command cursor");
+    m.ok("set", "shell_integration", "false");
+    const disabled = m.ok("new-tab");
+    await shows(m, disabled, "hook disabled");
+    assert.match(m.ok("cursor"), /^block/);
+  },
+);
+
 test("widgets are lines under the side list", { skip }, async (t) => {
   const m = machine(t);
   agent(m);

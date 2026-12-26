@@ -60,23 +60,6 @@ if ! typeset -f git >/dev/null; then
     command git "$@"
   }
 fi
-# A bar while the line is typed; the chosen cursor while the command runs.
-__bt_bar() { local s=$?; printf '\033[6 q'; return $s; }
-__bt_own() { printf '\033[0 q'; }
-if [[ -n "$ZSH_VERSION" ]]; then precmd_functions+=(__bt_bar); preexec_functions+=(__bt_own)
-else
-  # Before the hook that arms the next command's mark: run after it, this would
-  # itself be taken for the person's command, and no command would be marked.
-  if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
-    PROMPT_COMMAND=("${PROMPT_COMMAND[@]:0:${#PROMPT_COMMAND[@]}-1}" __bt_bar "${PROMPT_COMMAND[${#PROMPT_COMMAND[@]}-1]}")
-  else __bt_nl=$'\n'; PROMPT_COMMAND="${PROMPT_COMMAND/__blood_term_arm/__bt_bar${__bt_nl}__blood_term_arm}"; unset __bt_nl; fi
-  if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404 )); then
-    PS0="${PS0-}"'\033[0 q'; PS0="${PS0//\\033/$'\033'}"
-  else
-    # No PS0 before 4.4: the hook that marks where output starts does it.
-    eval "$(declare -f __blood_term_preexec | sed 's/133;C\\007/133;C\\007\\033[0 q/')"
-  fi
-fi
 "##
 
 /// The same two things for fish, which reads its own language.
@@ -110,9 +93,13 @@ if not functions -q git
     end
   end
 end
-function __bt_bar --on-event fish_prompt; printf '\e[6 q'; end
-function __bt_own --on-event fish_preexec; printf '\e[0 q'; end
 "##
+
+/// PowerShell reads the path from the environment so the command is constant.
+priv fn bt_shell_rc_args(kind: Option<ui.terminal.ShellKind>, path: str) -> Vec<str> {
+    if kind is .Some(.PowerShell) { return ["-NoLogo", "-NoExit", "-Command", ". $$env:BTERM_POWERSHELL_HOOK"] }
+    ["--rcfile", path.clone(), "-i"]
+}
 
 /// A file that holds something while command lenses are on.
 priv fn bt_lens_flag() -> str needs { std.sys.Env } {

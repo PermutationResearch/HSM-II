@@ -194,3 +194,22 @@ test "chat links accept only named agents and safe session IDs" {
         assert !bt_valid_chat_link(url)
     }
 }
+
+test "OSC 133 prompt cursor follows wire order, shell integration and terminal resets" {
+    let term = vt.Terminal.new(10, 40)
+    term.feed_str("\x1b]133;A\x07")
+    assert term.cursor().shape == .Block
+    term.modes.prompt_cursor = true
+    term.feed_str("\x1b]133;A\x07prompt\x1b]133;B\x07")
+    assert term.cursor().shape == .Bar
+    term.feed_str("\x1b]133;C\x1b\\")
+    assert term.cursor().shape == .Block
+    term.feed_str("\x1b]133;A\x07\x1b[4 q")
+    assert term.cursor().shape == .Underline
+    term.feed_str("\x1bc\x1b]133;B\x07")
+    assert term.cursor().shape == .Bar
+    term.feed_str("\x1b[?1049h\x1b[2 q\x1b]133;A\x07")
+    assert term.cursor().shape == .Block
+    assert bt_shell_rc_args(bt_detect_shell_kind("/opt/bin/pwsh"), "/path with spaces") == ["-NoLogo", "-NoExit", "-Command", ". $$env:BTERM_POWERSHELL_HOOK"]
+    assert bt_shell_rc_args(.Some(.Bash), "/tmp/rc") == ["--rcfile", "/tmp/rc", "-i"]
+}

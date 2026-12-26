@@ -191,7 +191,11 @@ The build uses Blood 0.0.23. It takes `bterm` from a clone of github.com/anomaly
   ("Dock Floating Pane" brings it back; corners and hide have their own entries).
   `bterm ctl pip [PANE]`, `dock`, `pip-corner`, `pip-hide`.
 - "Hibernate Pane" and "Wake Pane" stop and continue the pane's programs.
-- With shell integration the cursor is a bar at a zsh, bash or fish prompt.
+- With `shell_integration = true`, OSC 133 prompt and input marks select a bar
+  cursor. The command execution mark restores a block. Programs can change
+  the shape afterward. These marks work over SSH as well as locally. Blood
+  installs hooks for zsh, bash, fish and interactive PowerShell (`pwsh`) on
+  Linux and macOS. The PowerShell pre-execution mark uses PSReadLine.
 - `widgets = "dir branch clock load usage"` puts those lines under the side list.
 - `keep_lines` sets how much scrollback Keep saves per pane for recovery after
   a crash or restart. It defaults to 3,000 lines and accepts up to 100,000.

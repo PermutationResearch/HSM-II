@@ -1,5 +1,5 @@
 diff --git a/ops.blood b/ops.blood
-index 22c950f8a..bace6f9d2 100644
+index 22c950f8a..1f1056c65 100644
 --- a/ops.blood
 +++ b/ops.blood
 @@ -387,6 +387,20 @@ priv fn op_shift_pinned_marks_down(mut s: Screen, from_abs: u64, n: u64) {
@@ -31,3 +31,37 @@ index 22c950f8a..bace6f9d2 100644
  }
 
  /// Erase scrollback (`CSI 3 J`), leaving the live screen alone.
+@@ -3521,6 +3536,11 @@ priv fn op_dispatch_osc133(mut s: Screen, modes: Modes, mut sink: TermSink, rest
+     let abs_row: u64 = s.live_abs_row(s.cursor.row)
+     let row_id: RowId = s.row_meta(abs_row).row_id()
+     let col: u64 = s.cursor.col
++    // Change shape in stream order. A program's later DECSCUSR still wins.
++    if modes.prompt_cursor && modes.screen is .Primary {
++        if kind == 'A' || kind == 'B' { s.cursor.shape = .Bar }
++        else if kind == 'C' { s.cursor.shape = .Block }
++    }
+     if kind == 'A' {
+         s.semantic = .Prompt
+         s.invalidate_style_cache()
+@@ -4240,7 +4260,7 @@ priv fn term_hard_reset(mut t: Terminal) {
+     t.alt.reflow_gen = next_alt_rg
+     t.primary.pages.decode_failures = prev_pri_df
+     let scheme: ColorScheme = t.modes.color_scheme
+-    t.modes = Modes { color_scheme: scheme, ..Modes.default() }
++    t.modes = Modes { color_scheme: scheme, prompt_cursor: t.modes.prompt_cursor, ..Modes.default() }
+     if t.palette.fg_override is .Some(_) {
+         t.sink.push_event(.PaletteChanged { target: .Foreground, color: .None })
+     }
+diff --git a/modes.blood b/modes.blood
+index 1d7ca2abc..98f4404bf 100644
+--- a/modes.blood
++++ b/modes.blood
+@@ -265,6 +265,8 @@ pub struct Modes {
+     pub left_right_margin: bool,
+     pub cursor_visible: bool,
+     pub cursor_blink: bool,
++    /// Host preference for OSC 133, independent of the program's cursor style.
++    pub prompt_cursor: bool = false,
+     pub app_cursor: bool,
+     pub app_keypad: bool,
+     pub insert_mode: bool,
