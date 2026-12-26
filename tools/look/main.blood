@@ -19,7 +19,8 @@ Usage:
   look remote NAME [FOLDER]
                           the files of a machine `bterm ctl remote add` knows; g fetches one
                           to Downloads, p puts one there
-  look screen [HOST]      this machine's screen, or one reached by ssh: see, click, type
+  look screen [--view-only] [HOST]
+                          watch a local or SSH display, Ctrl-G toggles input
   look chat [AGENT] [--load ID]
                           chat with an agent over the Agent Client Protocol: code (ours),
                           claude, codex, copilot, agy, vibe or one of your own
@@ -744,8 +745,10 @@ priv fn start(all: [str]) -> u8 needs { All } fails { Failed, std.sys.IoError } 
         return 0u8
     }
     if all.len() > 0 && all[0] == "screen" {
-        if all.len() > 2 { std.sys.Stdio.write_out(HELP)?; return 2u8 }
-        return screen(if all.len() == 2 { all[1].clone() } else { "" })?
+        let watch = all.len() > 1 && all[1] == "--view-only"
+        let pos: u64 = if watch { 2 } else { 1 }
+        if all.len() > pos + 1 { std.sys.Stdio.write_out(HELP)?; return 2u8 }
+        return screen(if all.len() > pos { all[pos].clone() } else { "" }, watch)?
     }
     if all.len() > 1 && (all[0] == "notebook" || all[0] == "profile") || (all.len() == 1 && all[0].ends_with(".ipynb")) {
         let place = if all[0] == "profile" {

@@ -1799,6 +1799,66 @@ test("shows a screen and passes clicks and keys to it", () => {
   w.type("\u001d");
 });
 
+test("view-only screen ignores text, keys and clicks until control resumes", () => {
+  const did = path.join(base, "view-only.did");
+  const capture = fakeScreen("watch");
+  const input = standIn("watch-input", 'echo "$@" >> ' + did);
+  const w = openWith(
+    "watch",
+    { LOOK_CAPTURE: capture, LOOK_INPUT: input },
+    "screen",
+    "--view-only",
+  );
+  w.see("VIEW ONLY");
+  w.type("quiet\r\u001b[<0;13;5M\u0007");
+  w.see("Ctrl-G view only");
+  assert.equal(existsSync(did), false);
+  w.type("forward\u0007silent\r");
+  w.see("VIEW ONLY");
+  assert.equal(readFileSync(did, "utf8").trim(), "type forward");
+  w.type("\u001d");
+});
+
+test("SSH screens send X11 key, button and scroll events to a Linux target", () => {
+  const dir = path.join(base, "ssh-screen");
+  mkdirSync(dir);
+  fakeScreen("linux-screen");
+  const did = path.join(dir, "did");
+  writeFileSync(
+    path.join(dir, "ssh"),
+    [
+      "#!/bin/sh",
+      'case "$5" in',
+      "  *mktemp*) /bin/cat " + path.join(base, "linux-screen.png") + " ;;",
+      "  *osascript*width*) echo x11 ;;",
+      '  *) echo "$5" >> ' + did + " ;;",
+      "esac",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  const w = openWith("linux-screen", { PATH: dir }, "screen", "box");
+  w.see("Ctrl-G view only");
+  w.type("\r\u001b[<2;13;5M\u001b[<65;13;5M");
+  until(() => existsSync(did) && readFileSync(did, "utf8").includes("'click' '5'"));
+  const sent = readFileSync(did, "utf8");
+  assert.match(sent, /'xdotool' 'key' 'Return'/);
+  assert.match(sent, /'xdotool' 'mousemove' '105' '75' 'click' '3'/);
+  assert.doesNotMatch(sent, /osascript/);
+  w.type("\u001d");
+});
+
+test("a failed capture removes the temporary screenshot directory", () => {
+  const recordedPath = path.join(base, "screen-path");
+  const capture = standIn("failed-capture", 'echo "$2" > ' + recordedPath + "; exit 1");
+  const run = spawnSync(LOOK, ["screen"], {
+    env: { ...env, LOOK_CAPTURE: capture },
+    encoding: "utf8",
+  });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /No picture/);
+  assert.equal(existsSync(path.dirname(readFileSync(recordedPath, "utf8").trim())), false);
+});
+
 test("plays another machine's sound when asked, and stops", async () => {
   const capture = fakeScreen("audio");
   const asked = path.join(base, "sound.asked");
@@ -1819,6 +1879,28 @@ test("plays another machine's sound when asked, and stops", async () => {
     await new Promise((r) => setTimeout(r, 50));
   assert.equal(readFileSync(heard, "utf8"), "pcm\n");
   assert.match(readFileSync(asked, "utf8"), /studio .*parec/);
+  w.type("\u0013");
+  until(() => {
+    const screen = w.screen();
+    return screen.includes("Ctrl-S sound") && !screen.includes("sound off (on)");
+  });
+  w.type("\u001d");
+});
+
+test("a stopped audio stream is reported while the screen stays open", () => {
+  const capture = fakeScreen("audio-failure");
+  const ssh = standIn("failed-sound-ssh", "exit 1");
+  const play = standIn("short-play", "exec cat >/dev/null");
+  const w = openWith(
+    "audio-failure",
+    { LOOK_CAPTURE: capture, LOOK_SOUND_SSH: ssh, LOOK_SOUND_PLAY: play },
+    "screen",
+    "box",
+  );
+  w.see("Ctrl-S sound");
+  w.type("\u0013");
+  w.see("sound stopped");
+  assert.doesNotMatch(w.screen(), /sound off \(on\)/);
   w.type("\u001d");
 });
 

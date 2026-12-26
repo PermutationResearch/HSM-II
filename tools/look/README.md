@@ -263,8 +263,13 @@ back, `p` shows a cell's picture. Cells run in one kernel: a Jupyter kernel when
 Linux) and draws a flame graph; `look profile FILE` draws stacks written as
 `a;b;c count`.
 
-`look screen [HOST]` shows a screen about once a second and passes clicks and
-keys to it; Ctrl-] leaves. A Mac asks for Screen Recording and Accessibility.
+`look screen [--view-only] [HOST]` shows a local or SSH display about once a
+second. Ctrl-G toggles between viewing and controlling. In view-only mode
+Look forwards neither clicks nor keyboard input. Ctrl-] leaves the block.
+On macOS, Screen Recording and Accessibility permissions allow capture,
+left clicks and keys. X11 uses ImageMagick `import` and `xdotool` and also
+supports middle and right clicks and vertical scrolling. Keyboard translation
+follows the displayed machine, including Home, End and Ctrl+Left/Right.
 Ctrl-S toggles remote sound, initially off. It uses `parec` on the remote host
 and `aplay` or `ffplay` locally.
 

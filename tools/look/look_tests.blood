@@ -293,3 +293,16 @@ contexts:
     long.push("=>")
     assert g.line(.Some(0), "word", mut state, long, 0) == [normal]
 }
+
+test "screen input uses target key conventions and ignores mouse releases outside the image" {
+    assert key_named("\r", false) == "Return"
+    assert key_named("\u{1b}[H", true) == "123 using command down"
+    assert key_named("\u{1b}[1;5D", false) == "ctrl+Left"
+    let cells: (u64, u64) = (76, 19)
+    let pixels: (u64, u64) = (640, 320)
+    assert screen_pointer("\u{1b}[<2;13;5M", cells, pixels, 640) == .Some(("right", 105, 75))
+    assert screen_pointer("\u{1b}[<64;13;5M", cells, pixels, 320) == .Some(("up", 52, 37))
+    assert screen_pointer("\u{1b}[<0;13;5m", cells, pixels, 640) is .None
+    assert screen_pointer("\u{1b}[<0;13;20M", cells, pixels, 640) is .None
+    assert screen_pointer("\u{1b}[<0;77;5M", cells, pixels, 640) is .None
+}
