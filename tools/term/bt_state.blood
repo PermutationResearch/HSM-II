@@ -416,6 +416,15 @@ priv fn bt_close_session(mut app: BtApp, win_id: u64, name: str, mux: view BtMux
     .Ok(())
 }
 
+/// Promote the active quick tab into the current ordinary window, including all its splits.
+priv fn bt_keep_quick_tab(mut app: BtApp, mux: view BtMux, now_ns: u64) -> Result<(), str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let target = bt_ctl_window(app) ?? return .Err("Open a regular window first")
+    let quick = bt_find_quick_win_id(app.wins.view_of()) ?? return .Err("Open the quick terminal first")
+    let wi = bt_find_win_idx(app.wins.view_of(), quick) ?? return .Err("The quick terminal closed")
+    let active = app.wins[wi].model.ws.active
+    bt_move_tab_to_window(mut app, quick, active, .Some(target), mux, now_ns)
+}
+
 /// Moves a tab to window `to`, or to a new one. `keep` carries its programs over.
 priv fn bt_move_tab_to_window(mut app: BtApp, win_id: u64, idx: u64, to: Option<u64>, mux: view BtMux, now_ns: u64) -> Result<(), str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return .Err("there is no window") }

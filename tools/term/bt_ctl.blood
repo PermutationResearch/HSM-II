@@ -36,6 +36,7 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl move-tab-window [N] [--window W]     into window W, or a new one
   bterm ctl new-window | close-window [W]
   bterm ctl quick                                toggle the quick terminal
+  bterm ctl quick keep                           keep its current tab in a regular window
   bterm ctl open FILE[:LINE] [--down|--tab] [--wait]   in your editor
   bterm ctl new-block [-- PROGRAM ARGS]          a pane where there is most room
   bterm ctl restart [PANE] | keep-open [PANE]    a new shell; keep it when it ends
@@ -447,7 +448,10 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
         "backdrop" => bt_done(bt_backdrop_said(app.extra.backdrop)),
         "lens" => bt_done(bt_lens_told(app.wins[wi].model)),
         "quick" => {
-            if !words.is_empty() || !program.is_empty() { return bt_refuse("quick takes no arguments") }
+            if words.len() == 1u64 && first == "keep" && program.is_empty() {
+                return match bt_keep_quick_tab(mut app, mux, now_ns) { .Ok(_) => bt_done("kept\n"), .Err(why) => bt_refuse(why.clone()) }
+            }
+            if !words.is_empty() || !program.is_empty() { return bt_refuse("quick [keep]") }
             bt_toggle_quick_terminal(mut app, mux, now_ns)
             let id = bt_find_quick_win_id(app.wins.view_of()) ?? return bt_refuse("could not open the quick terminal")
             let at = bt_find_win_idx(app.wins.view_of(), id) ?? return bt_refuse("the quick terminal closed")

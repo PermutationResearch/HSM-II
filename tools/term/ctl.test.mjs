@@ -1514,6 +1514,42 @@ test("a chosen closed tab comes back, and the quick terminal opens", { skip }, a
   assert.equal(m.ok("quick"), "hidden");
 });
 
+test(
+  "a quick terminal becomes a regular tab without replacing its running shell",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    assert.match(m.ctl("quick", "keep").stderr, /quick terminal first/);
+    const original = m.pane("1.1").kept;
+    const mark = path.join(m.root, "quick-pid");
+    const shell = path.join(m.root, "quick-shell");
+    writeFileSync(shell, `#!/bin/sh\necho $$ > "${mark}"\nexec /bin/sh\n`, { mode: 0o755 });
+    m.ok("set", "shell", shell);
+    assert.equal(m.ok("quick"), "shown");
+    await until(() => existsSync(mark) && readFileSync(mark, "utf8").trim(), "the quick shell");
+    const pid = readFileSync(mark, "utf8").trim();
+    const quick = m.kept().find((k) => k.name !== original).name;
+    assert.equal(m.ok("quick", "keep"), "kept");
+    const tab = m.panes().find((p) => p.kept === quick);
+    assert.equal(tab.window, 1);
+    assert.equal(tab.tab, 2);
+    await run(m, `${tab.window}.${tab.pane}`, "echo same-shell-$$", `same-shell-${pid}`);
+    assert.match(m.ctl("quick", "keep").stderr, /quick terminal first/);
+    assert.equal(m.ok("quick"), "shown");
+    await until(() => m.kept().length === 3, "a fresh quick shell");
+    await m.stop();
+    await until(() => m.kept().length === 2, "only the two regular tabs to remain");
+    assert.deepEqual(
+      m
+        .kept()
+        .map((k) => k.name)
+        .sort(),
+      [original, quick].sort(),
+    );
+  },
+);
+
 test("a clicked path opens in the editor at its line and column", { skip }, async (t) => {
   const m = machine(t);
   const editor = path.join(m.root, "vim");

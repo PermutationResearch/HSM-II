@@ -7,7 +7,11 @@ pub fn Repo.forge_error(r: Repo) -> str {
     let halves = std.text.split(r.name, "/")
     if halves.len() != 2 || (try sound(halves[0])) is .Err(_) || (try sound(halves[1])) is .Err(_) { return "expected owner/name" }
     let host = std.text.split(r.forgejo, ":")
-    if host.len() > 2 || (try sound(host[0])) is .Err(_) || host.len() == 2 && (std.num.parse_u64(host[1]) ?? 0) == 0 { return "forgejo must be a host or host:port" }
+    if host.len() > 2 || (try sound(host[0])) is .Err(_) { return "forgejo must be a host or host:port" }
+    if host.len() == 2 {
+        let port = std.num.parse_u64(host[1]) ?? 0
+        if port == 0 || port > 65_535 { return "Forgejo port must be between 1 and 65535" }
+    }
     if !r.release.is_empty() { return "GitHub release monitoring is unavailable for Forgejo" }
     ""
 }

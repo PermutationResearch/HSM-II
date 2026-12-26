@@ -42,8 +42,10 @@ The build uses Blood 0.0.23. It takes `bterm` from a clone of github.com/anomaly
   notification. The reader is `status.blood` in [`tools/keep`](../keep/README.md).
 - Programs outlive the window: [`keep`](../keep/README.md) runs them. Closing a
   pane or tab ends its program; closing the window or quitting does not. The
-  quick terminal still ends its program. With Blood Terminal running,
-  `bterm ctl quick` toggles it and reports `shown` or `hidden`.
+  quick terminal ends its programs on close. Use **Keep Quick Terminal as a Tab**
+  or `bterm ctl quick keep` to move its active tab and running programs to a
+  regular window. `bterm ctl quick` toggles the quick terminal and reports
+  `shown` or `hidden`.
 - The next start shows the same windows, tabs and splits, with their names and
   sizes, and each pane shows the program it showed. A program that ended, say
   because the Mac restarted, gives a new shell in the same folder.

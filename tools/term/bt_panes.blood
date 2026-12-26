@@ -14,6 +14,7 @@ priv fn bt_do_list() -> Vec<BtDo> {
         BtDo { name: "new_block", title: "New Block", group: "Panes" },
         BtDo { name: "restart_shell", title: "Restart Shell", group: "Panes" },
         BtDo { name: "keep_open", title: "Keep Pane When Its Program Ends", group: "Panes" },
+        BtDo { name: "keep_quick_tab", title: "Keep Quick Terminal as a Tab", group: "Window" },
         BtDo { name: "park_pane", title: "Park Pane", group: "Panes" },
         BtDo { name: "unpark_pane", title: "Unpark Last Parked Pane", group: "Panes" },
         BtDo { name: "go_to_directory", title: "Go to Directory…", group: "Panes" },
@@ -141,6 +142,7 @@ priv fn bt_do(mut app: BtApp, win_id: u64, n: u64, mux: view BtMux, now_ns: u64)
         "new_block" => bt_new_block(mut app, win_id, "", mux, now_ns),
         "restart_shell" => bt_restart_pane(mut app, win_id, mux, now_ns),
         "keep_open" => bt_toggle_stays(mut app, win_id, now_ns),
+        "keep_quick_tab" => if bt_keep_quick_tab(mut app, mux, now_ns) is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns) },
         "park_pane" => bt_park(mut app, win_id, mux, now_ns),
         "unpark_pane" => {
             let parked: Vec<BtParked> = bt_parked(app.extra.dir)

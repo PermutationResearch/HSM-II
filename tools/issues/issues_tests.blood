@@ -89,7 +89,12 @@ test "how hard to think has several spellings, and any other word is left" {
 test "Forgejo host, numeric labels and new-side review positions" {
     let r = Repo { name: "o/r", dir: ".", forgejo: "forge.example.test:8443" }
     assert r.forge_error().is_empty()
-    for host in ["https://forge.example.test", "evil@forge.example.test", "forge.example.test/path"] {
+    for port in ["1", "65535"] {
+        let valid = r.clone()
+        valid.forgejo = "forge.example.test:$port"
+        assert valid.forge_error().is_empty()
+    }
+    for host in ["https://forge.example.test", "evil@forge.example.test", "forge.example.test/path", "forge.example.test:0", "forge.example.test:65536", "forge.example.test:invalid"] {
         let bad = r.clone()
         bad.forgejo = host.clone()
         assert !bad.forge_error().is_empty()
