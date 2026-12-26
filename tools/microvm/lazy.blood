@@ -9,9 +9,14 @@ priv const DISK_PART: u64 = 4_194_304u64
 /// What the store has of a disk. `at[i]` is 0 for a part that is all zero, else
 /// one more than where the part begins in the object.
 @derive(std.Json)
-pub struct Lazy { key: str = "", size: u64 = 0u64, at: Vec<u64> = [] }
+pub struct Lazy {
+    key: str = ""
+    size: u64 = 0u64
+    at: Vec<u64> = []
+    @std.Json(omit_empty: true) compression: str = ""
+}
 
-priv struct Remote { dir: str, disk: Lazy, data: i32, marks: i32, have: Vec<u8>, missing: u64, store: Store, work: str }
+priv struct Remote { dir: str, disk: Lazy, frames: Vec<u64>, data: i32, marks: i32, have: Vec<u8>, missing: u64, store: Store, work: str }
 
 /// Whether some of the disk in this folder is not here yet.
 pub fn disk_is_lazy(dir: str) -> bool needs { std.sys.Fs } { there(std.path.join(dir, "lazy.json")) }
@@ -19,7 +24,8 @@ pub fn disk_is_lazy(dir: str) -> bool needs { std.sys.Fs } { there(std.path.join
 /// What the machine is given for such a disk.
 priv fn disk_url(dir: str) -> str { "nbd+unix:///?socket=${std.path.join(dir, "nbd")}" }
 
-priv fn part_length(d: Lazy, i: u64) -> u64 { std.num.min(DISK_PART, d.size - i * DISK_PART) }
+priv fn part_size(d: Lazy) -> u64 { if d.compression == "zstd" { IMAGE_BLOCK } else { DISK_PART } }
+priv fn part_length(d: Lazy, i: u64) -> u64 { std.num.min(part_size(d), d.size - i * part_size(d)) }
 
 /// Files are plain numbers here, as lines are: they stay open as long as the
 /// program that serves them.
@@ -101,8 +107,13 @@ pub fn pack_disk(disk: str, into: str, key: str) -> Lazy needs { std.sys.Fs } fa
 priv fn open_remote(dir: str) -> Remote needs { Stay } fails { Refused, std.sys.IoError } {
     let text = std.sys.Fs.read_text(std.path.join(dir, "lazy.json")) ?? ""
     let made = try std.json.decode<Lazy>(text)
-    let .Ok(d) = made else { fail Refused { why: "lazy.json is damaged" } }
+    let .Ok(stored) = made else { fail Refused { why: "lazy.json is damaged" } }
+    let d = stored.clone()
     let st = the_store()?
+    let work = work_folder()?
+    let open = false
+    defer { if !open { let _ = try std.sys.Fs.remove_tree(work) } }
+    let frames = if d.compression == "zstd" { image_ranges(st, mut d, work)? } else { [] }
     let data = opened_file(std.path.join(dir, "disk"))?
     let marks = opened_file(std.path.join(dir, "lazy.have"))?
     let have = read_whole(marks, 0u64, d.at.len())?
@@ -115,8 +126,8 @@ priv fn open_remote(dir: str) -> Remote needs { Stay } fails { Refused, std.sys.
         if have[i] == 0u8 { missing += 1u64 }
     }
     write_whole(marks, 0u64, have.view_of())?
-    let work = work_folder()?
-    Remote { dir: dir.clone(), disk: d.clone(), data, marks, have, missing, store: st, work }
+    open = true
+    Remote { dir: dir.clone(), disk: d.clone(), frames, data, marks, have, missing, store: st, work: work.clone() }
 }
 
 /// Notes that part `i` is here, after its bytes are safely on this disk.
@@ -130,9 +141,12 @@ priv fn mark(mut r: Remote, i: u64) needs { std.sys.Fs } fails { std.sys.IoError
 priv fn fetch_part(mut r: Remote, i: u64) needs { Stay } fails { Refused, std.sys.IoError } {
     if r.have[i] != 0u8 { return }
     let n = part_length(r.disk, i)
-    let got = read_range(r.store, r.disk.key, r.disk.at[i] - 1u64, n, "", r.work)? ?? []
-    if got.len() != n { fail Refused { why: "${r.disk.key} is shorter than its disk" } }
-    write_whole(r.data, i * DISK_PART, got.view_of())?
+    let wanted = if r.disk.compression == "zstd" { r.frames[i] } else { n }
+    let got = read_range(r.store, r.disk.key, r.disk.at[i] - 1u64, wanted, "", r.work)? ?? []
+    if got.len() != wanted { fail Refused { why: "${r.disk.key} is shorter than its disk" } }
+    let part = if r.disk.compression == "zstd" { image_frame(got.view_of(), r.work, true)? } else { got }
+    if part.len() != n { fail Refused { why: "a disk block has the wrong length" } }
+    if r.disk.compression != "zstd" || !all_zero(part.view_of()) { write_whole(r.data, i * part_size(r.disk), part.view_of())? }
     mark(mut r, i)?
 }
 
@@ -140,7 +154,7 @@ priv fn fetch_part(mut r: Remote, i: u64) needs { Stay } fails { Refused, std.sy
 priv fn settle(r: Remote) needs { Stay } fails { Refused, std.sys.IoError } {
     std.sys.Fs.remove(std.path.join(r.dir, "lazy.json"))?
     let _ = try std.sys.Fs.remove(std.path.join(r.dir, "lazy.have"))
-    delete_object(r.store, r.disk.key, r.work)?
+    discard_image(r.store, r.disk, r.work)?
     log_line(r.dir, "info", "all of the disk is here")
 }
 
@@ -154,9 +168,7 @@ priv fn store_cold_disk(dir: str) needs { Serving } fails { Refused, std.sys.IoE
     let work = work_folder()?
     defer { let _ = try std.sys.Fs.remove_tree(work) }
     let path = std.path.join(dir, "disk")
-    let parts = std.path.join(work, "parts")
-    let disk = pack_disk(path, parts, "paused/${new_uuid()}.disk")?
-    put_object(st, disk.key, parts, work)?
+    let disk = upload_disk(st, path, "paused/${new_uuid()}", work)?
     let marker = std.path.join(dir, "lazy.json")
     std.sys.Fs.write_atomic(marker, std.bytes.of_str(std.json.encode(disk)))?
     std.sys.Fs.remove(path)?
@@ -201,7 +213,7 @@ pub fn abandon_disk(dir: str) needs { Stay } {
     try {
         let work = work_folder()?
         defer { let _ = try std.sys.Fs.remove_tree(work) }
-        delete_object(the_store()?, d.key, work)?
+        discard_image(the_store()?, d, work)?
     } catch {
         Refused { why } => log_line(main_home(), "error", why),
         std.sys.IoError { kind, path } => log_line(main_home(), "error", "$path: ${kind.message()}"),
@@ -317,8 +329,9 @@ priv fn do_disk(mut r: Remote, what: u64, flags: u64, at: u64, len: u64, data: [
         return 0u64
     }
     if what > 1u64 || at > r.disk.size || len > r.disk.size - at { return 22u64 }
-    let first = at / DISK_PART
-    let end = (at + len + DISK_PART - 1u64) / DISK_PART
+    let block = part_size(r.disk)
+    let first = at / block
+    let end = (at + len + block - 1u64) / block
     if what == 0u64 {
         for i in first..end { fetch_part(mut r, i)? }
         let got = read_whole(r.data, at, len)?
@@ -326,7 +339,7 @@ priv fn do_disk(mut r: Remote, what: u64, flags: u64, at: u64, len: u64, data: [
         return 0u64
     }
     // A part that is only partly written over is fetched first.
-    for i in first..end { if at > i * DISK_PART || at + len < i * DISK_PART + part_length(r.disk, i) { fetch_part(mut r, i)? } }
+    for i in first..end { if at > i * block || at + len < i * block + part_length(r.disk, i) { fetch_part(mut r, i)? } }
     write_whole(r.data, at, data)?
     for i in first..end { if r.have[i] == 0u8 { mark(mut r, i)? } }
     // NBD_CMD_FLAG_FUA.

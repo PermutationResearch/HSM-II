@@ -104,10 +104,7 @@ pub fn pause_to_store(name: str, me: str) needs { Stay, std.sys.Tty } fails { Re
     // Where its paths point, which the host that takes it up puts in its own place.
     std.sys.Fs.write_atomic(std.path.join(dir, "home"), std.bytes.of_str(main_home()))?
     // The disk goes as an object of its own, so that it can be read in ranges.
-    let parts = std.path.join(work, "disk")
-    let disk = pack_disk(std.path.join(dir, "disk"), parts, "paused/$name.disk")?
-    put_object(st, disk.key, parts, work)?
-    std.sys.Fs.remove(parts)?
+    let disk = upload_disk(st, std.path.join(dir, "disk"), "paused/$name", work)?
     std.sys.Fs.write_atomic(std.path.join(dir, "lazy.json"), std.bytes.of_str(std.json.encode(disk)))?
     // Only the copy that goes to the store is partly there; one that stays is whole.
     defer { if there(dir) { let _ = try std.sys.Fs.remove(std.path.join(dir, "lazy.json")) } }

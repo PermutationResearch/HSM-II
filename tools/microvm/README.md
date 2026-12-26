@@ -174,9 +174,17 @@ the object store (`MICROVM_STORE`), and `microvm resume build --from-store`
 takes it up on this or another host. Its disk goes along, its memory does not,
 so its processes end; one with a shared folder or a volume of the host stays.
 
+Set `MICROVM_DISK_COMPRESSION=zstd` when writing a disk to the object store to
+use vibemon’s v3 disk format. Each 1 MiB block has its own checksummed zstd
+frame in `rootfs.blk`, with offsets and lengths in `rootfs.blk.json`. This
+works for CLI exports and configured server offloads. Both hosts need the
+`zstd` command. Reads detect the format automatically. The sandbox metadata
+remains specific to MicroVM.
+
 With `--lazy`, or `MICROVM_LAZY_RESUME=true`, it starts at once and its disk comes as it is read: the store keeps
-the disk's parts that are not zero, and `microvm` serves it to the machine as a
-network block device, fetching parts of 4 MiB in ranges, the rest in the
+the compressed frames or, by default, only the parts that are not zero.
+`microvm` serves a network block device, fetching frames or 4 MiB ranges
+as needed, the rest in the
 background. What the machine writes stays here. Until all of it has come it
 cannot be saved, copied, moved or put away again, and needs the store to start.
 The framework's side needs **macOS 14 or later**; an older Mac is told so.
@@ -704,7 +712,7 @@ microvm serve --cluster-listen 10.0.0.4:7100 --cluster-secret-file secret --role
   (its `ARCHITECTURE.md` 8.5), so that a driver written for it can work with
   these nodes. It takes the cluster secret as a bearer token, which then crosses
   the network as it is. Gossip and Raft here are our own: vibemon's servers and
-  these cannot be in one cluster. No GPUs or zstd block images. Artifact and
+  these cannot be in one cluster. No GPUs. Artifact and
   handover manifests hash each extent’s offset, length and data, followed by
   the file size. Integers are big-endian u64s as in vibemon’s `ExtentHasher`.
   Request a fresh manifest after upgrading from the little-endian format.

@@ -3540,6 +3540,79 @@ await step(
 );
 
 await step(
+  "v3 disk images serve checked zstd frames by range and reject corrupt data",
+  async () => {
+    const store = await objectStore();
+    let box;
+    try {
+      await restart(
+        `${store.env} MICROVM_DISK_COMPRESSION=zstd MICROVM_LAZY_FILL=0`,
+        "--lazy-resume true",
+      );
+      box = await Sandbox.create("firmware", { timeoutMs: 120_000 });
+      const at = `/sandboxes/${box.sandboxId}`;
+      const dir = `${process.env.MICROVM_HOME}/machines/${box.sandboxId}`;
+      const sh = async (line) => (await promisify(execFile)("sudo", ["sh", "-c", line])).stdout;
+      const mib = 1024 * 1024;
+      const expected = Buffer.alloc(2 * mib + 512);
+      expected.fill(0x41, 0, 4096);
+      expected.fill(0x5a, 2 * mib);
+      execFileSync("sudo", ["tee", `${dir}/disk`], {
+        input: expected,
+        stdio: ["pipe", "ignore", "pipe"],
+      });
+      const paused = await api("POST", `${at}/pause`, user, { memory: false });
+      assert.equal(paused.status, 204, paused.text);
+      const key = `fleet/${JSON.parse(await sh(`cat ${dir}/lazy.json`)).key}`;
+      assert.ok(key.endsWith("/rootfs.blk"));
+      const image = store.held.get(key);
+      const index = JSON.parse(store.held.get(`${key}.json`));
+      assert.equal(index.version, 3);
+      assert.equal(index.block_size, mib);
+      assert.equal(index.original_size, expected.length);
+      assert.equal(index.uncompressed_size, expected.length);
+      assert.equal(index.compressed_size, image.length);
+      assert.equal(index.blocks.length, 3);
+      let next = 0;
+      for (const [i, [offset, length]] of index.blocks.entries()) {
+        assert.equal(offset, next);
+        next += length;
+        const raw = execFileSync("zstd", ["-dqc"], {
+          input: image.subarray(offset, next),
+          maxBuffer: 2 * mib,
+        });
+        assert.ok(raw.equals(expected.subarray(i * mib, (i + 1) * mib)), `frame ${i}`);
+      }
+      assert.equal(next, image.length);
+      const resumed = await api("POST", `${at}/resume`, user, { timeout: 120 });
+      assert.equal(resumed.status, 201, resumed.text);
+      const io = (cmd) => sh(`qemu-io -f raw -c '${cmd}' 'nbd+unix:///?socket=${dir}/nbd' 2>&1`);
+      assert.doesNotMatch(await io("read -P 0x5a 2M 512"), /failed|rror/);
+      const [offset, length] = index.blocks[2];
+      assert.deepEqual(
+        store.seen.filter((line) => line.startsWith(`RANGE ${key} `)),
+        [`RANGE ${key} ${offset}-${offset + length - 1}`],
+      );
+      const damaged = Buffer.from(image);
+      damaged[index.blocks[0][1] - 1] ^= 1;
+      store.held.set(key, damaged);
+      const failed = await io("read 0 4k").catch((error) => error.stdout);
+      assert.match(failed, /read failed|Input\/output error/);
+      store.held.set(key, image);
+      assert.doesNotMatch(await io("read -P 0x41 0 4k"), /failed|rror/);
+      assert.doesNotMatch(await io("read -P 0 1M 4k"), /failed|rror/);
+      for (let i = 0; i < 60 && store.held.has(`${key}.json`); i++) await pause(100);
+      assert.ok(!store.held.has(key) && !store.held.has(`${key}.json`));
+    } finally {
+      if (box) await box.kill();
+      store.close();
+      await restart("");
+    }
+  },
+  60_000,
+);
+
+await step(
   "a disk in the store is served as it is read, and writes stay here",
   async () => {
     const store = await objectStore();

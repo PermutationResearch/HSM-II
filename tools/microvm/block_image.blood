@@ -1,0 +1,129 @@
+/// vibemon v3 seekable images. Every 1 MiB of the guest disk, even a hole,
+/// has a separate checksummed zstd frame and one [offset, length] index entry.
+namespace microvm
+
+priv const IMAGE_BLOCK: u64 = 1_048_576u64
+priv const MAX_INDEX_BYTES: u64 = 33_554_432u64
+
+@derive(std.Json)
+priv struct BlockIndex {
+    version: u64
+    compressed_size: u64
+    uncompressed_size: u64
+    original_size: u64
+    block_size: u64
+    blocks: Vec<Vec<u64>>
+}
+
+priv fn valid_block_index(index: BlockIndex, size: u64) -> bool {
+    if index.version != 3u64 || index.block_size != IMAGE_BLOCK || size == 0u64 { return false }
+    if index.uncompressed_size != size || index.original_size < size { return false }
+    if index.blocks.len() != 1u64 + (size - 1u64) / IMAGE_BLOCK { return false }
+    let next = 0u64
+    for frame in index.blocks {
+        if frame.len() != 2u64 || frame[0] != next || frame[1] == 0u64 { return false }
+        if frame[1] > 2u64 * IMAGE_BLOCK || frame[1] > index.compressed_size - next { return false }
+        next += frame[1]
+    }
+    next == index.compressed_size
+}
+
+/// The host tool is needed only for this optional disk format. Limit both
+/// its decoder window and the captured output of any single range.
+priv fn image_frame(data: [u8], work: str, decode: bool) -> Vec<u8> needs { Stay } fails { Refused, std.sys.IoError } {
+    let path = std.path.join(work, "block.input")
+    std.sys.Fs.write_atomic(path, data)?
+    let cmd = std.sys.command("zstd")
+    for arg in ["-q", "-c", if decode { "-d" } else { "-3" }, if decode { "-M8MB" } else { "--check" }, path.clone()] {
+        std.sys.arg(mut cmd, arg)
+    }
+    let max = if decode { IMAGE_BLOCK } else { 2u64 * IMAGE_BLOCK }
+    let ran = std.sys.run_bytes(cmd, max + 1u64)?
+    if !(ran.status is .Code { code } && code == 0u8) || ran.stdout.is_empty() || ran.stdout.len() > max {
+        fail Refused { why: "zstd failed to process a disk block" }
+    }
+    ran.stdout
+}
+
+priv fn upload_disk(st: Store, path: str, prefix: str, work: str) -> Lazy needs { Stay } fails { Refused, std.sys.IoError } {
+    let parts = std.path.join(work, "parts")
+    let mode = env_of("DISK_COMPRESSION") ?? ""
+    if mode.is_empty() {
+        let disk = pack_disk(path, parts, "$prefix.disk")?
+        put_object(st, disk.key, parts, work)?
+        return disk
+    }
+    if mode != "zstd" { fail Refused { why: "the supported disk compression is zstd" } }
+    let size = std.sys.Fs.stat(path)?.len
+    if size == 0u64 { fail Refused { why: "a block image needs a nonempty disk" } }
+    let index = BlockIndex { version: 3u64, compressed_size: 0u64, uncompressed_size: size, original_size: size, block_size: IMAGE_BLOCK, blocks: [] }
+    let source = std.os.into_raw(std.sys.Fs.open(path, .Read)?)
+    defer { shut_file(source) }
+    let out = opened_file(parts)?
+    defer { shut_file(out) }
+    let offset = 0u64
+    let zero: Vec<u8> = []
+    while offset < size {
+        let n = std.num.min(IMAGE_BLOCK, size - offset)
+        let part = read_whole(source, offset, n)?
+        if part.len() != n { fail Refused { why: "the paused disk is shorter than expected" } }
+        let frame = if n == IMAGE_BLOCK && all_zero(part.view_of()) {
+            if zero.is_empty() { zero = image_frame(part.view_of(), work, false)? }
+            zero.clone()
+        } else { image_frame(part.view_of(), work, false)? }
+        write_whole(out, index.compressed_size, frame.view_of())?
+        index.blocks.push([index.compressed_size, frame.len()])
+        index.compressed_size += frame.len()
+        offset += n
+    }
+    let key = "$prefix/${new_uuid()}/rootfs.blk"
+    let sidecar = std.path.join(work, "rootfs.blk.json")
+    let text = std.json.encode(index)
+    if text.len() > MAX_INDEX_BYTES { fail Refused { why: "block index exceeds 32 MiB" } }
+    std.sys.Fs.write_atomic(sidecar, std.bytes.of_str(text))?
+    put_object(st, key, parts, work)?
+    let sent = false
+    defer { if !sent { let _: Option<()> = try delete_object(st, key, work) } }
+    put_object(st, "$key.json", sidecar, work)?
+    sent = true
+    Lazy { key: key.clone(), size, compression: "zstd" }
+}
+
+/// Assemble the read map from the same public index that other hosts see.
+priv fn image_ranges(st: Store, mut disk: Lazy, work: str) -> Vec<u64> needs { Stay } fails { Refused, std.sys.IoError } {
+    let path = std.path.join(work, "rootfs.blk.json")
+    let bad = Refused { why: "missing or invalid v3 block index" }
+    if !fetch_object(st, "${disk.key}.json", path, work)? { fail bad }
+    if std.sys.Fs.stat(path)?.len > MAX_INDEX_BYTES { fail bad }
+    let text = std.sys.Fs.read_text(path) ?? fail bad
+    let made = try std.json.decode<BlockIndex>(text)
+    let .Ok(index) = made else { fail bad }
+    if !valid_block_index(index, disk.size) { fail bad }
+    let lengths: Vec<u64> = []
+    disk.at = []
+    for frame in index.blocks {
+        disk.at.push(frame[0] + 1u64)
+        lengths.push(frame[1])
+    }
+    lengths
+}
+
+priv fn discard_image(st: Store, disk: Lazy, work: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    delete_object(st, disk.key, work)?
+    if disk.compression == "zstd" { delete_object(st, "${disk.key}.json", work)? }
+}
+
+test "v3 disk frames tile the object including the short final block" {
+    let size = IMAGE_BLOCK + 512u64
+    let index = BlockIndex { version: 3u64, compressed_size: 61u64, uncompressed_size: size, original_size: size, block_size: IMAGE_BLOCK, blocks: [[0u64, 40u64], [40u64, 21u64]] }
+    assert(valid_block_index(index, size))
+    assert(!valid_block_index(index, size + 1u64))
+    index.blocks[1] = [41u64, 20u64]
+    assert(!valid_block_index(index, size))
+    index.blocks[1] = [40u64, 22u64]
+    assert(!valid_block_index(index, size))
+    index.blocks[1] = [40u64]
+    assert(!valid_block_index(index, size))
+    index.blocks = [[0u64, 61u64]]
+    assert(!valid_block_index(index, size))
+}
