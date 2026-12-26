@@ -814,6 +814,7 @@ test("the full matrix runs the executor package on Linux and its Seatbelt cases 
   assert.equal(host(linux, configured), "linux");
   assert.equal(host(mac, configured), "mac");
   for (const id of [
+    "node:console-keychain",
     "python:scripts/macos-workspace-pilot:unittest",
     "python:integrations/tern-spotifast:unittest",
   ]) {
@@ -1101,6 +1102,7 @@ test("script runners verify the Beads viewer before executing or publishing it",
   assert.ok(step && suiteSteps.indexOf(step) < prepareIndex);
   assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:scripts" } } }), true);
   assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:console-orphans" } } }), false);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:console-evidence" } } }), true);
   assert.match(step.env.BV_SHA256, /^[a-f0-9]{64}$/);
   const root = fixture(t);
   const output = join(root, "path");
@@ -1152,4 +1154,114 @@ test("desktop-binding installs the toolchain the command bootstrap pins", () => 
   );
   assert.equal(toolchain("node:scripts:desktop-binding"), pinned);
   assert.equal(toolchain("rust:workspace"), "stable");
+});
+
+test("desktop binding prepares the typed credential resolver before the timed broker test", (t) => {
+  const index = suiteSteps.findIndex((step) => step.run?.includes("company-os-command-runner"));
+  assert.ok(index >= 0 && index < runIndex);
+  const step = suiteSteps[index];
+  const matrix = { suite: { id: "node:scripts:desktop-binding", kind: "node" } };
+  assert.equal(evaluate(step.if, { matrix }), true);
+
+  const root = fixture(t);
+  const cache = join(root, "target/company-os-commands");
+  const runner = join(cache, "debug/company-os-command-runner");
+  mkdirSync(join(root, "scripts"));
+  writeFileSync(
+    join(root, "scripts/company-os-resolve-binding.sh"),
+    `set -eu
+     test "$*" = --help
+     test -x "$HSM_COMMAND_RUNNER_EXECUTABLE"
+     test -x "$GITHUB_WORKSPACE/target/company-os-commands/debug/company-os-credentials"
+     echo "$CARGO" >> "$GITHUB_WORKSPACE/resolver-calls"`,
+  );
+  // Execute the workflow shell with local build artifacts and a portable install -D.
+  const result = shell(
+    `cargo() {
+      test "$1 $2 $3" = "build --locked -p"
+      directory="$CARGO_TARGET_DIR/debug"
+      mkdir -p "$directory"
+      touch "$directory/$4"
+      chmod +x "$directory/$4"
+    }
+    install() { mkdir -p "$(dirname "$3")"; cp "$2" "$3"; }
+    ${step.run}`,
+    root,
+    {
+      ...step.env,
+      GITHUB_WORKSPACE: root,
+      GITHUB_ENV: join(root, "env"),
+      CARGO: "cargo",
+      CARGO_TARGET_DIR: "target",
+    },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(
+    readFileSync(join(root, "env"), "utf8"),
+    `HSM_COMMAND_RUNNER_EXECUTABLE=${runner}\n`,
+  );
+  assert.equal(readFileSync(join(root, "resolver-calls"), "utf8"), "cargo\nfalse\n");
+});
+
+test("console evidence requires a verified cm executable before setup ends", (t) => {
+  const step = suiteSteps.find((candidate) => candidate.id === "console_cm");
+  assert.ok(step && suiteSteps.indexOf(step) < prepareIndex);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:console-evidence" } } }), true);
+  const root = fixture(t);
+  const output = join(root, "path");
+  writeFileSync(output, "");
+  writeFileSync(join(root, "curl"), "#!/bin/sh\necho corrupted\n", { mode: 0o755 });
+  const result = shell(step.run, root, {
+    ...step.env,
+    RUNNER_OS: "Linux",
+    RUNNER_ARCH: "X64",
+    RUNNER_TEMP: root,
+    GITHUB_PATH: output,
+    PATH: root + ":" + env.PATH,
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stdout + result.stderr, /FAILED|checksum did NOT match/i);
+  assert.equal(readFileSync(output, "utf8"), "");
+});
+
+test("the console serves its built renderer to browser fixtures and preserves a red suite", (t) => {
+  const root = fixture(t);
+  const run = template(suiteSteps[runIndex].run, {
+    matrix: { suite: { id: "node:console-orphans" } },
+    github: { event_name: "pull_request" },
+  });
+  writeFileSync(
+    join(root, "node"),
+    `#!/bin/bash
+set -eu
+if [[ "$1" == web/company-console/.next/standalone/server.js ]]; then
+  test "$HOSTNAME:$PORT" = 127.0.0.1:3050
+  test -z "$HSM_CONSOLE_URL"
+  echo "$$" > started
+  exec sleep 15
+fi
+test "$1" = scripts/ci-budget.mjs
+test "$HSM_CONSOLE_URL" = http://127.0.0.1:3050
+test -f ready
+exit 42
+`,
+    { mode: 0o755 },
+  );
+  writeFileSync(
+    join(root, "curl"),
+    `#!/bin/bash
+set -eu
+[[ "$*" == *http://127.0.0.1:3050/vendor/openui/renderer.js* ]]
+for i in {1..100}; do
+  if [[ -s started ]]; then touch ready; exit 0; fi
+  sleep 0.01
+done
+exit 1
+`,
+    { mode: 0o755 },
+  );
+  const result = shell(run, root, { PATH: root + ":" + env.PATH, HSM_CONSOLE_URL: "" });
+  assert.equal(result.status, 42, result.stderr);
+  const pid = Number(readFileSync(join(root, "started"), "utf8"));
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 });

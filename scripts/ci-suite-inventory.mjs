@@ -80,6 +80,8 @@ function dependencyInputs(root, tracked, suite) {
     [
       "node:scripts",
       "node:console-orphans",
+      "node:console-keychain",
+      "node:console-evidence",
       "node:skills/anatomy/scripts",
       "node:services/agent-decision-audit/tests",
     ].includes(suite.id)
@@ -274,9 +276,19 @@ function inventory(root) {
         throw new Error(`console guard returned an untracked or invalid test: ${path}`);
       }
     }
-    if (orphans.length)
+    // Keep all guard-discovered tests blocking, with native prerequisites
+    // on the runners that supply them. Each file belongs to exactly one job.
+    const nativeSuites = new Map([
+      ["scripts/device-keychain-scope.test.mjs", "node:console-keychain"],
+      ["scripts/device-file-backend.test.mjs", "node:console-keychain"],
+      ["scripts/beads-viewer-evidence.test.mjs", "node:console-evidence"],
+      ["scripts/cass-memory-promotion.test.mjs", "node:console-evidence"],
+    ]);
+    for (const [id, files] of Object.entries(
+      Object.groupBy(orphans, (path) => nativeSuites.get(path) ?? "node:console-orphans"),
+    )) {
       suites.push({
-        id: "node:console-orphans",
+        id,
         kind: "node",
         runner: "node",
         cwd: consoleDir,
@@ -285,15 +297,16 @@ function inventory(root) {
           "--import",
           "./scripts/register-tsx.mjs",
           "--test",
-          ...orphans,
+          ...files,
         ],
-        inputs: orphans.map((path) => `${consoleDir}/${path}`),
+        inputs: files.map((path) => `${consoleDir}/${path}`),
         requirements: {
           notes: [
             "Console dependencies, including sucrase and the existing TypeScript/TSX resolver; browser tests require Playwright browsers",
           ],
         },
       });
+    }
   }
 
   const pythonGroups = new Map();

@@ -519,3 +519,38 @@ test("script fixtures with native prerequisites run once in dedicated full suite
     ],
   });
 });
+
+test("all Console files keep one full-suite owner across native runners", (t) => {
+  const files = [
+    "device-file-backend",
+    "device-keychain-scope",
+    "beads-viewer-evidence",
+    "cass-memory-promotion",
+    "other",
+  ].map((name) => `scripts/${name}.test.mjs`);
+  const repo = fixture(t, {
+    "web/company-console/package.json": JSON.stringify({
+      scripts: { test: "node --test scripts/a.test.mjs" },
+    }),
+    "web/company-console/scripts/a.test.mjs": pass,
+    "scripts/console-orphan-tests.mjs": consoleGuard,
+    "scripts/console-orphan-tests.allowlist": files.join("\n") + "\n",
+    ...Object.fromEntries(files.map((path) => [`web/company-console/${path}`, pass])),
+  });
+  const full = listing(repo.root).suites.filter(
+    (s) => s.profile === "full" && s.id.startsWith("node:console-"),
+  );
+  assert.deepEqual(
+    full.flatMap((s) => s.inputs).sort(),
+    files.map((path) => `web/company-console/${path}`).sort(),
+  );
+  for (const [id, selected] of [
+    ["keychain", files.slice(0, 2)],
+    ["evidence", files.slice(2, 4)],
+    ["orphans", files.slice(4)],
+  ]) {
+    const suite = full.find((s) => s.id === `node:console-${id}`);
+    assert.deepEqual(suite.args.slice(suite.args.indexOf("--test") + 1).sort(), selected.sort());
+    assert.ok(suite.installDirectories.includes("web/company-console"));
+  }
+});
