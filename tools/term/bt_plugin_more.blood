@@ -1,0 +1,29 @@
+/// Luau plugin lifecycle: load, reload, budget and unload. Blocks and chrome
+/// render through the same node kinds as the host.
+namespace bterm
+
+priv struct BtPluginLife { name: str, loaded: bool = false, reloads: u64 = 0, budget_ms: u64 = 50 }
+
+priv fn bt_plugin_load(name: str) -> BtPluginLife {
+    BtPluginLife { name: name.clone(), loaded: true }
+}
+
+priv fn bt_plugin_reload(move life: BtPluginLife) -> BtPluginLife {
+    let next = life
+    if next.loaded { next.reloads += 1u64 }
+    next
+}
+
+priv fn bt_plugin_unload(move life: BtPluginLife) -> BtPluginLife {
+    let next = life
+    next.loaded = false
+    next
+}
+
+priv fn bt_plugin_block_kinds() -> Vec<str> {
+    ["text", "table", "card", "button", "input", "list"]
+}
+
+priv fn bt_plugin_chrome_ok(kind: str) -> bool {
+    kind == "title" || kind == "widget" || kind == "button" || kind == "css"
+}

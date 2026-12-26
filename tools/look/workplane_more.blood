@@ -1,0 +1,35 @@
+/// Workplane extras: drag a sheet onto another pane, float one sheet as
+/// picture-in-picture, and give each subagent its own sheet.
+namespace look
+
+priv struct PlaneDrop { from: u64, onto: str, x: i64, y: i64 }
+priv struct PlanePip { sheet: u64, x: i64, y: i64, w: i64, h: i64, hidden: bool = false }
+
+priv fn plane_drop_target(x: i64, y: i64, width: i64, height: i64) -> str {
+    if x < 0 || y < 0 || x >= width || y >= height { return "" }
+    if x < width / 4 { return "left" }
+    if x > width * 3 / 4 { return "right" }
+    if y < height / 4 { return "up" }
+    if y > height * 3 / 4 { return "down" }
+    "swap"
+}
+
+priv fn plane_pip_place(corner: str, width: i64, height: i64) -> PlanePip {
+    let w = std.num.max(20, width / 3)
+    let h = std.num.max(6, height / 3)
+    let x = if corner == "ne" || corner == "se" { width - w - 1 } else { 1 }
+    let y = if corner == "sw" || corner == "se" { height - h - 1 } else { 2 }
+    PlanePip { sheet: 0, x, y, w, h }
+}
+
+priv fn plane_subagent_title(parent: str, name: str) -> str {
+    if name.is_empty() { "$parent subagent" } else { "$parent / $name" }
+}
+
+priv fn plane_split_subagents(blocks: [(str, str)]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for (kind, title) in blocks {
+        if kind == "subagent" { out.push((kind.clone(), title.clone())) }
+    }
+    out
+}

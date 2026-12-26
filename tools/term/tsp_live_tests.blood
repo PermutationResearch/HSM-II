@@ -1,0 +1,16 @@
+namespace bterm
+
+test "TSP hello and acknowledgements are JSON replies" {
+    let hello = bt_tsp_hello("{}")
+    assert hello.kind == "hello" && hello.body.contains("\"listen\":true")
+    assert bt_tsp_ack(2).body.contains("\"s\":2")
+    assert bt_tsp_action("ok", "press").body.contains("press")
+}
+
+test "listening flows accept updates and actions" {
+    assert bt_tsp_accepts("q", false)
+    assert !bt_tsp_accepts("u", false)
+    assert bt_tsp_accepts("u", true)
+    assert bt_tsp_update_ok("{\"ops\":[[\"replace\",\"main\"]]}")
+    assert !bt_tsp_update_ok("{\"ops\":[]}")
+}

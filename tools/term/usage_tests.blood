@@ -1,0 +1,14 @@
+namespace bterm
+
+test "quota text reads used, limit and slash forms" {
+    let a = bt_quota_from_text("openai", "used=12\nlimit=100\nunit=req\n")
+    assert a.used == "12" && a.limit == "100" && a.unit == "req"
+    assert bt_quota_line(a) == "openai 12/100 req"
+    let b = bt_quota_from_text("omp", "3 / 10")
+    assert b.used == "3" && b.limit == "10"
+}
+
+test "known usage adapters include the local agent and Stencil" {
+    let names = bt_usage_adapters()
+    assert names.contains("stencil") && names.contains("code-agent") && names.contains("ollama")
+}

@@ -128,10 +128,37 @@ priv fn patient(name: str, more: [str]) -> u8 needs { Keep, std.sys.Stdio } fail
     let line = reached(name)?
     let _ = send(line, WATCH, [])
     let box = Inbox {}
-    if !(first_frame(line, mut box) is .Some(f) && f.kind == HEARD) { leave(line); fail Failed { why: "the keeper of $name was started by an older version. End the program and start it again" } }
+    let heard = first_frame(line, mut box)
+    if watch_needs_fallback(heard) {
+        // Older keepers never answered WATCH. Poll SHOW and ABOUT instead of
+        // asking the person to restart the program.
+        leave(line)
+        return poll_for(name, kind, what, idle, until)?
+    }
     let out: Result<u8, Failed> = try watch_for(name, line, mut box, kind, what, idle, until)
     leave(line)
     out?
+}
+
+priv fn poll_for(name: str, kind: str, what: str, idle: i64, until: Option<i64>) -> u8 needs { Keep } fails { Failed } {
+    while true {
+        if kind == "--end" {
+            let got = try about(name)
+            if got is .Err(_) { return 0u8 }
+        } else {
+            let met = match kind {
+                "--text" => { let got = try ask_one(name, SHOW, [1u8], SCREEN); got is .Ok(t) && (utf8(t.view_of()) ?? "").contains(what) },
+                "--idle" => { let got = try about(name); got is .Ok(a) && a.quiet_ms >= idle },
+                "--state" => { let got = try about(name); got is .Ok(a) && a.state == what },
+                _ => false,
+            }
+            if met { return 0u8 }
+            if (try about(name)) is .Err(_) { fail Failed { why: "$name ended first" } }
+        }
+        if until is .Some(end) && std.sys.Clock.wall().ns >= end { return LATE }
+        let _ = wait([0i32], [false], 100i32)
+    }
+    LATE
 }
 
 priv fn watch_for(name: str, line: i32, mut box: Inbox, kind: str, what: str, idle: i64, until: Option<i64>) -> u8 needs { Keep } fails { Failed } {

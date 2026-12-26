@@ -1,0 +1,14 @@
+namespace keep
+
+test "a missing or unexpected WATCH reply falls back to polling" {
+    assert watch_needs_fallback(.None)
+    assert watch_needs_fallback(.Some(Frame { kind: ABOUT, body: [] }))
+    assert !watch_needs_fallback(.Some(Frame { kind: HEARD, body: [] }))
+}
+
+test "ABOUT without a protocol field is treated as version 1" {
+    assert about_protocol("{}") == 1u64
+    assert about_protocol("{\"protocol\":2}") == 2u64
+    assert about_protocol("not json") == 1u64
+    assert protocol_version() == 2u64
+}

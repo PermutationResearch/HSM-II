@@ -18,6 +18,11 @@ After a restart of the computer:
   keep resume                           start now what asked for it and does not run
   keep at-login [on|off|status]         run resume when you log in
   keep at-boot                          the commands that run it at boot
+  keep snapshot [save|show|plan]        screens and folders of every kept program
+  keep protocol                         the wire protocol this keep speaks
+  keep relay [status|pack TOKEN PAYLOAD] UDP relay packets for a remote host
+  keep mobile ...                       phone registration, alerts and allow/deny
+  keep boot-unit                        write a system unit that resumes at boot
   keep record NAME on|off               keep what it shows; `serve` plays it
   keep publish NAME.cast HTTPS_URL      upload one recording as a read-only web page
 
@@ -74,6 +79,11 @@ priv fn run(all: [str], me: str) -> u8 needs { Keep, pty.PtySys, std.sys.Stdio, 
         return 0u8
     }
     if first == "at-login" { at_login(if all.len() > 1 { all[1].clone() } else { "status" }, me)?; return 0u8 }
+    if first == "snapshot" { return snapshot_command(if all.len() > 1 { all[1].clone() } else { "save" })? }
+    if first == "protocol" { return protocol_command()? }
+    if first == "relay" { return relay_command(all[1..all.len()])? }
+    if first == "mobile" { return mobile_command(all[1..all.len()])? }
+    if first == "boot-unit" { return boot_write(me)? }
     if first == "again" && all.len() > 1 { again(all[1], !(all.len() > 2 && all[2] == "--off"))?; return 0u8 }
     if all.len() < 2 || !one_of(first, ["run", "end", "hold", "start", "show", "type", "press", "wait", "record"]) {
         std.sys.Stdio.write_out(HELP)?

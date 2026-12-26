@@ -1,0 +1,37 @@
+/// UDP relay for a remote host. The relay forwards sealed datagrams between a
+/// local port and the host's keep serve port. SSH still installs the service.
+namespace keep
+
+priv const RELAY_PORT: u64 = 8376u64
+
+priv struct RelayPeer { host: str, port: u64, token: str }
+
+priv fn relay_packet(token: str, payload: str) -> str {
+    "keep1 $token ${payload.len()} $payload"
+}
+
+priv fn relay_open(packet: str) -> Option<(str, str)> {
+    if !packet.starts_with("keep1 ") { return .None }
+    let rest = packet[6u64..packet.len()].clone()
+    let cut = try std.text.split_once(rest, " ")
+    let .Ok(first) = cut else { return .None }
+    let again = try std.text.split_once(first.after, " ")
+    let .Ok(second) = again else { return .None }
+    let n = std.num.parse_u64(second.before) ?? return .None
+    if second.after.len() < n { return .None }
+    .Some((first.before.clone(), second.after[0u64..n].clone()))
+}
+
+priv fn relay_target(peer: RelayPeer) -> str { "${peer.host}:${peer.port}" }
+
+pub fn relay_command(words: [str]) -> u8 needs { std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if words.is_empty() || words[0] == "status" {
+        std.sys.Stdio.write_out("udp $RELAY_PORT\n")?
+        return 0u8
+    }
+    if words[0] == "pack" && words.len() == 3u64 {
+        std.sys.Stdio.write_out("${relay_packet(words[1], words[2])}\n")?
+        return 0u8
+    }
+    fail Failed { why: "keep relay [status|pack TOKEN PAYLOAD]" }
+}

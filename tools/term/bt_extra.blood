@@ -111,7 +111,9 @@ priv fn bt_login_item(app: BtApp, verb: str) -> Result<str, str> needs { std.sys
     let program: str = bt_myself().replace("&", "&amp;").replace("<", "&lt;")
     let made = try std.sys.Fs.make_dir_all(dir)
     if made is .Err(_) { return .Err("$dir cannot be made") }
-    bt_write_file(path, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>dev.hsm.bterm</string>\n<key>ProgramArguments</key><array><string>$program</string></array>\n<key>RunAtLoad</key><true/>\n</dict></plist>\n")
+    // Headless: the daemon restores sessions and reattaches to keepers that
+    // still hold their in-memory screens. A window is opened later by the person.
+    bt_write_file(path, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>dev.hsm.bterm</string>\n<key>ProgramArguments</key><array><string>$program</string><string>--headless</string></array>\n<key>RunAtLoad</key><true/>\n</dict></plist>\n")
     .Ok("on\n")
 }
 
@@ -230,6 +232,7 @@ priv fn bt_refresh_widgets(mut app: BtApp) needs { std.sys.Env, std.sys.Fs, std.
                 "usage" => {
                     let said: Option<str> = try std.sys.Fs.read_text(usage_file)
                     if said is .Some(text) { for l in std.text.split(text, "\n") { if !l.trim().is_empty() { lines.push(l.clone()) } } }
+                    for l in bt_usage_lines() { lines.push(l.clone()) }
                 },
                 _ => {},
             }

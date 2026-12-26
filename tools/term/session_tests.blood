@@ -187,9 +187,11 @@ test "window keys survive layout restoration and launches above eight defer all 
 
 test "chat links accept only named agents and safe session IDs" {
     assert bt_valid_chat_link("bterm://chat/claude/old1")
-    for key in ["session", "sessionId", "id"] {
+    for key in ["session", "sessionId", "id", "session_id"] {
         assert bt_valid_chat_link("tern://omp?$key=abc-1.test_2")
     }
+    assert bt_valid_chat_link("tern://chat/claude/old1")
+    assert bt_valid_chat_link("bterm://omp?session=abc-1")
     for url in ["tern://omp?session=--run", "tern://omp?session=.", "tern://omp?id=../tmp", "tern://omp?session=x&cmd=y", "bterm://chat/cli/../file"] {
         assert !bt_valid_chat_link(url)
     }

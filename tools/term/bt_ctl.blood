@@ -115,6 +115,8 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl toast                                what the window says at the moment
   bterm ctl theme list | set NAME | colors       the colours
   bterm ctl theme import FILE|URL [--name NAME]  a Ghostty or Alacritty scheme
+  bterm ctl account [status|login TOKEN|logout|sync]  Stencil Cloud sign-in
+  bterm ctl integrate nu|xonsh|cmd|wsl           write that shell's OSC 133 hook
   bterm ctl quit
 
 PANE and W are numbers that `ls` shows; a tab N counts from 1. BLOCK, and PANE,
@@ -796,6 +798,8 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
             bt_hibernate(app, here, verb == "wake")
         },
         "login-item" => bt_login_item(app, if first.is_empty() { "status" } else { first }),
+        "account" => match bt_account_ctl(words.view_of()) { .Ok(text) => bt_done(text), .Err(why) => bt_refuse(why.clone()) },
+        "integrate" => match bt_integrate_ctl(words.view_of()) { .Ok(text) => bt_done(text), .Err(why) => bt_refuse(why.clone()) },
         "pip-corner" | "pip-hide" => bt_pip_turn(mut app, verb == "pip-hide"),
         // Every setting with its value, as the config file writes them.
         "settings" => bt_done(cfg_render_toml(app.cfg)),

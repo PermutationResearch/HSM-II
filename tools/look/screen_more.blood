@@ -1,0 +1,32 @@
+/// Screen sharing extras: list displays, grab the pointer, and zoom the picture.
+namespace look
+
+priv struct ScreenView { display: u64 = 0, zoom: i64 = 100, grab: bool = false, x: i64 = 0, y: i64 = 0 }
+
+priv fn screen_displays(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in std.text.lines(text) {
+        let t = line.trim()
+        if !t.is_empty() { out.push(t.clone()) }
+    }
+    out
+}
+
+priv fn screen_zoom(view: ScreenView, step: i64) -> ScreenView {
+    let next = view
+    next.zoom = std.num.clamp(view.zoom + step, 25, 400)
+    next
+}
+
+priv fn screen_map(view: ScreenView, col: u64, row: u64, cells: (u64, u64), pixels: (u64, u64)) -> (u64, u64) {
+    let zx = std.num.max(view.zoom, 1).to_u64()
+    let x = (col * pixels.0 * 100 / std.num.max(cells.0, 1) / zx) + view.x.to_u64()
+    let y = (row * pixels.1 * 100 / std.num.max(cells.1, 1) / zx) + view.y.to_u64()
+    (std.num.min(x, pixels.0.saturating_sub(1)), std.num.min(y, pixels.1.saturating_sub(1)))
+}
+
+priv fn screen_grab_key(view: ScreenView) -> ScreenView {
+    let next = view
+    next.grab = !view.grab
+    next
+}

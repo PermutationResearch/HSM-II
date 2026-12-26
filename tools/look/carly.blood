@@ -1,0 +1,45 @@
+/// Carly operates the window through the same control words as `bterm ctl`.
+/// Memory is a folder of Markdown facts. Voice dictation runs the configured
+/// record and transcribe commands and returns the text.
+namespace look
+
+priv fn carly_ctl(words: [str]) -> Vec<str> {
+    let out: Vec<str> = ["ctl"]
+    for w in words { out.push(w.clone()) }
+    out
+}
+
+priv fn carly_allowed(verb: str) -> bool {
+    for name in ["ls", "new-tab", "split", "focus", "type", "open", "close-pane", "rename-tab", "answer", "look", "set", "theme"] {
+        if verb == name { return true }
+    }
+    false
+}
+
+priv fn carly_memory_dir() -> str needs { std.sys.Env } {
+    std.path.join(agent_home(), "memory")
+}
+
+priv fn carly_remember(topic: str, fact: str) -> Result<(), str> needs { Disk } {
+    if topic.is_empty() || fact.is_empty() { return .Err("remember TOPIC FACT") }
+    let dir = carly_memory_dir()
+    let made = try std.sys.Fs.make_dir_all(dir)
+    if made is .Err(_) { return .Err("cannot make the memory folder") }
+    let path = std.path.join(dir, "$topic.md")
+    let had = std.sys.Fs.read_text(path) ?? ""
+    let wrote = try std.sys.Fs.write_atomic(path, "$had- $fact\n")
+    if wrote is .Err(_) { return .Err("cannot write $path") }
+    .Ok(())
+}
+
+priv fn carly_recall(topic: str) -> str needs { Disk } {
+    std.sys.Fs.read_text(std.path.join(carly_memory_dir(), "$topic.md")) ?? ""
+}
+
+priv fn carly_dictate(record: str, transcribe: str, wav: str) -> Result<str, str> needs { Disk } {
+    if record.is_empty() || transcribe.is_empty() { return .Err("voice_record and voice_transcribe must be set") }
+    let rec = try said_by("/", "/bin/sh", ["-c", record, "voice", wav.clone()], 0)
+    if rec is .Err(_) { return .Err("recording failed") }
+    let said = try said_by("/", "/bin/sh", ["-c", transcribe, "voice", wav.clone()], 0)
+    match said { .Ok(text) => .Ok(text.trim().clone()), .Err(e) => .Err(e.why.clone()) }
+}

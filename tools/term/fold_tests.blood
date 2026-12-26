@@ -1,0 +1,13 @@
+namespace bterm
+
+test "a resize recomputes the folded middle and keeps both ends" {
+    assert bt_fold_reflow(10, 40, 5) == .Some((15, 35))
+    assert bt_fold_reflow(10, 16, 5) is .None
+}
+
+test "picture rows stay outside the fold" {
+    let (from, to) = bt_fold_skips_picture(12, 30, [12, 30])
+    assert from == 13 && to == 29
+    assert bt_fold_join_wrap("abcdefghij", "kl", 10)
+    assert !bt_fold_join_wrap("short", "kl", 10)
+}
