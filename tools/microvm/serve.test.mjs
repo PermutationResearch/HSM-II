@@ -116,6 +116,46 @@ test("operator controls local node health and admission across the node and clus
   await s.want(404, "POST", "/sandboxes", { templateID: "none" });
 });
 
+test("sandbox logs merge console and agent records before filtering and paging", async (t) => {
+  const b = box(t);
+  const s = await server(b);
+  const dir = join(b.home, "machines", "logsbox");
+  mkdirSync(dir, { recursive: true });
+  const now = Date.now();
+  const old = now - 8 * 86400000;
+  const stamp = (ms) => new Date(ms).toISOString();
+  writeFileSync(join(dir, "about.json"), "{}");
+  writeFileSync(join(dir, "life.json"), JSON.stringify({ started_ms: old }));
+  writeFileSync(join(dir, "state"), "");
+  const lines = [old, now - 2000].map((time) =>
+    JSON.stringify({ timestamp: stamp(time), message: "agent" }),
+  );
+  writeFileSync(join(dir, "log.jsonl"), lines.join("\n") + "\n");
+  const entry = (ts, msg) =>
+    "noise vmon-log:" + JSON.stringify({ ts, msg, level: "WARNING", attempt: 2 });
+  writeFileSync(
+    join(dir, "console.log"),
+    [
+      "old boot",
+      entry(now - 3000, "first"),
+      "kernel report",
+      entry(now - 1000, "last"),
+      "vmon-log:bad",
+    ].join("\n"),
+  );
+  const path = "/sandboxes/logsbox/logs";
+  const all = await s.want(200, "GET", path);
+  assert.deepEqual(
+    all.logEntries.map((l) => l.message),
+    ["first", "kernel report", "agent", "last", "vmon-log:bad"],
+  );
+  assert.equal(all.logEntries[1].timestamp, stamp(now - 3000));
+  const newest = await s.want(200, "GET", "/v2" + path + "?level=warn&limit=1");
+  assert.equal(newest.logs[0].message, "last");
+  assert.equal(newest.logs[0].fields.attempt, "2");
+  assert.equal((await s.want(200, "GET", "/v2" + path + "?search=boot")).logs.length, 0);
+});
+
 test("lifecycle reads report the execution and page only recent local and shared events", async (t) => {
   const b = box(t);
   const s = await server(b);

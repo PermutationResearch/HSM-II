@@ -61,8 +61,8 @@ priv fn logs_reply(id: str, r: Request) -> Reply needs { Stay } fails { Wrong, R
         if !level.is_empty() && level_rank(l.level) < level_rank(level) { continue }
         if !search.is_empty() && !std.text.contains(l.message, search) { continue }
         // The line a program reads is the fields, the level and the message.
-        let fields: std.Map<str, str> = std.Map.new()
-        fields.insert("logger", "microvm")
+        let fields = l.fields.clone()
+        if fields.get_cloned("logger") is .None { fields.insert("logger", "microvm") }
         all.push(LogEntry { timestamp: l.timestamp.clone(), message: l.message.clone(), level: l.level.clone(), fields })
     }
     if new { return json_reply(200u16, NewLogs { logs: all }) }

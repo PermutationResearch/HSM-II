@@ -531,7 +531,7 @@ priv fn node_logs(r: Request, id: str) -> Reply needs { Serving } fails { Wrong,
         if cursor > 0i64 && (if backward { at > cursor } else { at < cursor }) { continue }
         if level_rank(l.level) < (if level.is_empty() { 0u64 } else { level_rank(level) }) { continue }
         if !search.is_empty() && !std.text.contains(l.message, search) { continue }
-        out.push(NodeLine { timestampMs: at, level: l.level.clone(), message: l.message.clone() })
+        out.push(NodeLine { timestampMs: at, level: l.level.clone(), message: l.message.clone(), fields: l.fields.clone() })
     }
     json_reply(200u16, out)
 }

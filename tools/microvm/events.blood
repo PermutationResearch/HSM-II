@@ -35,7 +35,10 @@ pub struct Event {
 }
 
 @derive(std.Json)
-pub struct LogLine { pub timestamp: str = "", pub level: str = "info", pub message: str = "" }
+pub struct LogLine {
+    pub timestamp: str = "", pub level: str = "info", pub message: str = ""
+    @std.Json(omit_empty: true) pub fields: std.Map<str, str> = std.Map.new()
+}
 
 priv fn events_file() -> str needs { std.sys.Env } { std.path.join(home(), "events.jsonl") }
 
@@ -202,11 +205,48 @@ pub fn log_line(dir: str, level: str, message: str) needs { std.sys.Fs, std.sys.
     append_line(path, std.json.encode(LogLine { timestamp: time_text(), level: level.clone(), message: message.clone() }))
 }
 
-pub fn log_of_machine(name: str) -> Vec<LogLine> needs { Stay } fails { Refused } {
-    let out: Vec<LogLine> = []
-    for l in lines_in(std.path.join(named(machines(), name)?, "log.jsonl")) {
-        let made = try std.json.decode<LogLine>(l)
-        if made is .Ok(e) { out.push(e.clone()) }
+/// Kernel output inherits the preceding guest timestamp. A malformed agent
+/// record is still console output, so the operator can see what was emitted.
+priv fn console_line(text: str, fallback: i64) -> LogLine {
+    let plain = LogLine { timestamp: rfc_ms(fallback), message: text.clone() }
+    let parts = std.text.split_once(text, "vmon-log:") ?? return plain
+    let v = std.json.Value.parse(parts.after) ?? return plain
+    let .Object { keys, .. } = v else { return plain }
+    let row = LogLine { timestamp: plain.timestamp.clone() }
+    if field(v, "ts").as_u64() is .Some(ms) && ms < 253402300800000u64 { row.timestamp = rfc_ms(ms.to_i64()) }
+    row.level = match std.text.lower(field(v, "level").as_str() ?? "") {
+        "trace" | "debug" => "debug", "warn" | "warning" => "warn",
+        "error" | "fatal" | "panic" => "error", _ => "info",
     }
+    for i in 0..keys.len() {
+        let k = keys[i].clone()
+        if k == "ts" || k == "level" { continue }
+        let value = field(v, k)
+        let str_value = value.as_str() ?? value.encode()
+        if k == "msg" { row.message = str_value } else { row.fields.insert(k, str_value) }
+    }
+    row
+}
+
+pub fn log_of_machine(name: str) -> Vec<LogLine> needs { Stay } fails { Refused } {
+    let dir = named(machines(), name)?
+    let cutoff = std.sys.Clock.wall().ns / 1_000_000i64 - 7i64 * 86_400_000i64
+    let out: Vec<LogLine> = []
+    for l in lines_in(std.path.join(dir, "log.jsonl")) {
+        let made = try std.json.decode<LogLine>(l)
+        if made is .Ok(e) && epoch_ms(e.timestamp) >= cutoff { out.push(e.clone()) }
+    }
+    let console = lines_in(std.path.join(dir, "console.log"))
+    if console.is_empty() { return out }
+    let life = life_in(dir)
+    let last = if life.started_ms > 0 { life.started_ms } else { life.started * 1000i64 }
+    for text in console {
+        if std.text.trim(text).is_empty() { continue }
+        let row = console_line(text, last)
+        let at = epoch_ms(row.timestamp)
+        if at > last { last = at }
+        if at >= cutoff { out.push(row) }
+    }
+    out.sort_by { a, b => std.Ord.cmp(a.timestamp, b.timestamp) }
     out
 }
