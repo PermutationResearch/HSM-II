@@ -36,6 +36,17 @@ pub struct Frame { kind: u8, body: Vec<u8> }
 /// Each is opened by `meet` or `call` and closed by `leave`.
 priv fn send(to: i32, kind: u8, body: [u8]) -> bool needs { std.sys.Net } {
     let n: u64 = body.len()
+    // A redraw with large pictures may exceed one frame. The window feeds
+    // successive output frames into the same terminal parser.
+    if kind == OUTPUT && n > MOST_FRAME {
+        let at: u64 = 0
+        while at < n {
+            let end = std.num.min(at + MOST_FRAME, n)
+            if !send(to, OUTPUT, body[at..end]) { return false }
+            at = end
+        }
+        return true
+    }
     let whole: Vec<u8> = Vec.with_capacity<u8>(n + 5u64)
     whole.push_bytes([kind, (n & 255u64).to_u8(), ((n >> 8u64) & 255u64).to_u8(), ((n >> 16u64) & 255u64).to_u8(), ((n >> 24u64) & 255u64).to_u8()])
     whole.push_bytes(body)
@@ -74,7 +85,8 @@ priv struct Inbox { held: Vec<u8> = [], bad: bool = false }
 priv fn next_frame(mut b: Inbox) -> Option<Frame> {
     if b.bad || b.held.len() < 5u64 { return .None }
     let n: u64 = b.held[1].to_u64() + (b.held[2].to_u64() << 8u64) + (b.held[3].to_u64() << 16u64) + (b.held[4].to_u64() << 24u64)
-    if n > MOST_FRAME { b.bad = true; return .None }
+    let limit = if b.held[0] == SCREEN { MOST_LINES_BYTES } else { MOST_FRAME }
+    if n > limit { b.bad = true; return .None }
     if b.held.len() < 5u64 + n { return .None }
     let body: Vec<u8> = []
     body.push_bytes(b.held[5..5u64 + n])

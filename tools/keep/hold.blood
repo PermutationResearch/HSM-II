@@ -5,8 +5,9 @@ priv const MOST_AT_ONCE: u64 = 65_536u64
 /// How long a keeper outlives a program that exited, before it removes the lines.
 priv const AFTER_END_MS: i32 = 1500i32
 
-/// How much scrollback comes back with a program.
-priv const LINES_KEPT: u64 = 3000u64
+/// Keep the default live history even when saving to disk is disabled.
+priv const DEFAULT_LINES: u64 = 3000u64
+priv const MAX_LINES: u64 = 100_000u64
 
 @derive(std.Json)
 pub struct About {
@@ -100,12 +101,13 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) -> bool needs { Keep, pt
         leave(guest)
         fail Failed { why: "cannot read the program's terminal" }
     }
-    let screen = vt.Terminal.with_config(vt.Config { size: vt.GridSize { rows: size.rows.to_u64(), cols: size.cols.to_u64() }, scrollback: .Lines(LINES_KEPT) })
+    let history = std.num.max(DEFAULT_LINES, lines_wanted())
+    let screen = vt.Terminal.with_config(vt.Config { size: vt.GridSize { rows: size.rows.to_u64(), cols: size.cols.to_u64() }, scrollback: .Lines(history) })
     let seen = Seen { cwd: std.sys.cwd() ?? "" }
     let pictures = Pictures {}
     drop_old_lines(name)
     if read_lines(name, mut screen, mut pictures) && guest >= 0i32 {
-        let _ = send(guest, OUTPUT, std.bytes.of_str(picture(mut screen, seen, pictures)).view_of())
+        let _ = send(guest, OUTPUT, std.bytes.of_str(picture(mut screen, seen)).view_of())
     }
     // When the lines on disk last matched, while they do not.
     let unwritten: Option<i64> = .None
@@ -126,7 +128,7 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) -> bool needs { Keep, pt
         let came = wait(fds.view_of(), wants[0..fds.len()], if unwritten is .None { -1i32 } else { REST_MS })
         if unwritten is .Some(since) {
             let quiet: bool = came[0] == 0i16 && std.sys.Clock.wall().ns - printed >= REST_MS.to_i64() * 1_000_000i64
-            if (quiet || std.sys.Clock.wall().ns - since >= MOST_UNWRITTEN_NS) && write_lines(name, mut screen, pictures, p.line_mode()) { unwritten = .None }
+            if (quiet || std.sys.Clock.wall().ns - since >= MOST_UNWRITTEN_NS) && write_lines(name, mut screen, p.line_mode()) { unwritten = .None }
         }
         // The program printed.
         if (came[0] & (std.os.POLLIN | std.os.POLLHUP | std.os.POLLERR)) != 0i16 { printed = std.sys.Clock.wall().ns; over = !pass_on(mut p, mut guest, mut screen, mut seen, mut events, mut typed, mut clip, mut pictures); if unwritten is .None { unwritten = .Some(printed) } }
@@ -166,7 +168,7 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) -> bool needs { Keep, pt
                 .Some(f) if f.kind == ATTACH => {
                     if guest >= 0i32 { let _ = send(guest, TAKEN, []); leave(guest) }
                     resize(p, mut screen, size_of(f.body.view_of()))
-                    let _ = send(who, OUTPUT, std.bytes.of_str(picture(mut screen, seen, pictures)).view_of())
+                    let _ = send(who, OUTPUT, std.bytes.of_str(picture(mut screen, seen)).view_of())
                     box = first
                     guest = who
                 },
@@ -188,7 +190,7 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) -> bool needs { Keep, pt
                 },
                 .Some(f) if f.kind == SHOW => {
                     // 2 asks for the screen with its colours.
-                    let text = if f.body.len() > 0u64 && f.body[0] == 2u8 { vt.format_terminal_vt(screen, 0u64) } else { vt.format_terminal_plain(screen, if f.body.is_empty() || f.body[0] == 0u8 { 0u64 } else { LINES_KEPT }) }
+                    let text = if f.body.len() > 0u64 && f.body[0] == 2u8 { vt.format_terminal_vt(screen, 0u64) } else { vt.format_terminal_plain(screen, if f.body.is_empty() || f.body[0] == 0u8 { 0u64 } else { history }) }
                     let _ = send(who, SCREEN, std.bytes.of_str(text).view_of())
                     leave(who)
                 },
@@ -200,7 +202,7 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) -> bool needs { Keep, pt
                 },
                 .Some(f) if f.kind == RECORD => {
                     let file: str = if f.body.len() > 0u64 && f.body[0] == 1u8 {
-                        clip_start(mut clip, name, picture(mut screen, seen, pictures), size)
+                        clip_start(mut clip, name, picture(mut screen, seen), size)
                     } else {
                         let was: str = clip.path.clone()
                         clip.path = ""
@@ -285,16 +287,18 @@ priv fn folder(url: str) -> str {
 
 /// What to print in an empty window so that it looks and acts as if it had been
 /// there all along.
-priv fn picture(mut screen: vt.Terminal, seen: Seen, pictures: Pictures) -> str {
+priv fn picture(mut screen: vt.Terminal, seen: Seen) -> str {
     let out: str = ""
     let other: bool = screen.modes.screen is .Alternate
     screen.modes.screen = .Primary
-    out.push(vt.format_terminal_vt(screen, LINES_KEPT))
-    if !other { out.push(redrawn(pictures, screen)) }
+    out.push(vt.format_terminal_vt(screen, screen.scrollback_len()))
+    let sent: Vec<u32> = []
+    out.push(redrawn(screen, mut sent))
     if other {
         screen.modes.screen = .Alternate
         out.push("\u{1b}[?1049h")
         out.push(vt.format_terminal_vt(screen, 0u64))
+        out.push(redrawn(screen, mut sent))
     }
     let m: view vt.Modes = screen.modes
     if m.app_cursor { out.push("\u{1b}[?1h") }

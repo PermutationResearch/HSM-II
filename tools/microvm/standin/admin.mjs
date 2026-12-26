@@ -3306,6 +3306,7 @@ await step("every file that is built into the program comes out whole", async ()
     "template/code-interpreter.Dockerfile",
   ];
   files.push("template/tls.py", null, "template/uefi.sh", "template/desktop.Dockerfile");
+  files.push("template/cuda.Dockerfile", "template/gpu-check.py");
   for (const [which, file] of files.entries()) {
     const got = entry(which);
     if (file) assert.ok(got.equals(readFileSync(top + file)), `entry ${which} is not ${file}`);

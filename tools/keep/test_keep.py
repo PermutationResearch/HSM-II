@@ -9,12 +9,13 @@ BIN = os.environ.get("KEEP_BIN", str(Path(__file__).with_name("keep")))
 class Window:
     """A terminal with `keep run NAME -- WORDS` in it, as the app opens one."""
 
-    def __init__(self, home, name, *words, rows=24, cols=80):
+    def __init__(self, home, name, *words, rows=24, cols=80, save_alternate=False):
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             # Without this, a missing program leaves a second copy of the tests running.
             try:
                 os.environ.update(HSM_KEEP_DIR=home, TERM="xterm-256color", PS1="$ ")
+                os.environ["HSM_KEEP_SAVE_ALTERNATE"] = "1" if save_alternate else "0"
                 os.execv(BIN, [BIN, "run", name, *(["--", *words] if words else [])])
             finally:
                 os._exit(127)
@@ -233,6 +234,37 @@ class Keep(unittest.TestCase):
         except FileNotFoundError:
             return None
 
+    def test_large_scrollback_survives_restart_and_reattachment(self):
+        self.assertEqual(self.keep("lines", "4000").returncode, 0)
+        w = Window(self.home, "a", "/bin/sh", "-c", "seq 10001 14500; echo done; sleep 60")
+        w.until("done")
+        self.wait_for(lambda: b"14500" in (self.written() or b""))
+        self.assertNotIn(b"10001", self.written())
+        self.assertIn(b"10600", self.written())
+        self.assertIn("10600", self.keep("show", "a", "--all").stdout)
+        self.killed("a")
+        w.code()
+        w = Window(self.home, "a", "/bin/sh", "-c", "echo fresh; sleep 60")
+        got = w.until("fresh")
+        self.assertIn(b"10600", got)
+        self.assertIn(b"14500", got)
+        self.assertNotIn(b"10001", got)
+        w.shut()
+
+    def test_opted_in_alternate_screen_is_restored_as_history(self):
+        say = r"printf 'primary text\033[?1049h\033[2J\033[3;5Heditor text'; sleep 60"
+        w = Window(self.home, "a", "/bin/sh", "-c", say, save_alternate=True)
+        w.until("editor text")
+        self.wait_for(lambda: b"editor text" in (self.written() or b""))
+        self.killed("a")
+        w.code()
+        w = Window(self.home, "a", "/bin/sh", "-c", "echo fresh; sleep 60")
+        got = w.until("fresh")
+        self.assertLess(got.index(b"primary text"), got.index(b"editor text"))
+        self.assertLess(got.index(b"editor text"), got.index(b"from before the restart"))
+        self.assertNotIn(b"\x1b[?1049h", got)
+        w.shut()
+
     def test_the_lines_are_not_written_through_a_link(self):
         os.mkdir(self.home, 0o700)
         other = self.home + "/other"
@@ -345,6 +377,28 @@ class Keep(unittest.TestCase):
         w = Window(self.home, "a")
         got = w.until("i=1900000001,p=")
         self.assertIn(b"\x1b_Ga=t,f=100,i=1900000001", got)
+        w.shut()
+
+    def test_graphics_survive_reattachment_on_both_screens(self):
+        # Two placements share one payload. The alternate screen also holds
+        # an anonymous upload, whose assigned ID comes from the emulator.
+        say = (
+            r"printf '\033_Ga=T,f=32,s=1,v=1,i=7,p=11,c=2,r=1,C=1;/wAA/w==\033\\"
+            r"\033[?1049h\033[3;4H\033_Ga=p,i=7,p=12,c=4,r=2,z=-1,C=1\033\\"
+            r"\033[5;6H\033_Ga=T,f=32,s=1,v=1,C=1;AP8A/w==\033\\ready'; sleep 60"
+        )
+        w = Window(self.home, "a", "/bin/sh", "-c", say)
+        w.until("ready")
+        w.shut()
+        self.wait_for(lambda: [a["attached"] for a in self.list()] == [False])
+        w = Window(self.home, "a")
+        got = w.until("AP8A/w==")
+        primary, alternate = got.split(b"\x1b[?1049h", 1)
+        self.assertEqual(got.count(b"/wAA/w=="), 1)
+        self.assertIn(b"a=p,i=7,p=11,c=2,r=1", primary)
+        self.assertIn(b"\x1b[3;4H\x1b_Ga=p,i=7,p=12,c=4,r=2", alternate)
+        self.assertIn(b",z=-1,", alternate)
+        self.assertNotIn(b"AP8A/w==", primary)
         w.shut()
 
     def test_a_picture_on_screen_comes_back_when_the_keeper_is_gone(self):

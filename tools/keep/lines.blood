@@ -17,8 +17,8 @@ priv fn setting_file() -> str needs { std.sys.Env } { std.path.join(home(), "kee
 
 /// How many lines of scrollback are written down; 0 for none at all.
 priv fn lines_wanted() -> u64 needs { std.sys.Env, std.sys.Fs } {
-    let set: str = std.sys.Fs.read_text(setting_file()) ?? return LINES_KEPT
-    std.num.min(std.num.parse_u64(set.trim()) ?? LINES_KEPT, LINES_KEPT)
+    let set: str = std.sys.Fs.read_text(setting_file()) ?? return DEFAULT_LINES
+    std.num.min(std.num.parse_u64(set.trim()) ?? DEFAULT_LINES, MAX_LINES)
 }
 
 /// Writes a file that only its owner can read, from its first byte. It takes
@@ -40,7 +40,7 @@ priv fn drop_lines(name: str) needs { std.sys.Env, std.sys.Fs } {
 pub fn keep_lines(count: u64) needs { Keep } fails { Failed, std.sys.IoError } {
     std.sys.Fs.make_dir_all(std.path.parent(home()) ?? home())?
     if !(std.sys.Fs.exists(home())?) { std.sys.Fs.create_dir_mode(home(), 448u32)? }
-    write_private(setting_file(), std.bytes.of_str("$count\n"))?
+    write_private(setting_file(), std.bytes.of_str("${std.num.min(count, MAX_LINES)}\n"))?
     drop_old_lines("")
     if count > 0u64 { return }
     for e in std.sys.Fs.list(home())? {
@@ -69,15 +69,29 @@ priv fn drop_old_lines(starting: str) needs { Keep } {
 
 /// Writes the screen down. False while the program hides what is typed, as at a
 /// password prompt: then nothing is written, and it is tried again later.
-priv fn write_lines(name: str, mut screen: vt.Terminal, pictures: Pictures, mode: pty.LineMode) -> bool needs { std.sys.Env, std.sys.Fs } {
+priv fn write_lines(name: str, mut screen: vt.Terminal, mode: pty.LineMode) -> bool needs { std.sys.Env, std.sys.Fs } {
     let count: u64 = lines_wanted()
     if count == 0u64 { drop_lines(name); return true }
     if mode.is_password_prompt() { return false }
-    // Editors and pagers draw on the other screen, which is never written.
     let other: bool = screen.modes.screen is .Alternate
     screen.modes.screen = .Primary
-    let text: str = std.text.concat(vt.format_terminal_vt(screen, count), redrawn(pictures, screen))
+    let sent: Vec<u32> = []
+    let text: str = std.text.concat(vt.format_terminal_vt(screen, count), redrawn(screen, mut sent))
     screen.modes.screen = if other { .Alternate } else { .Primary }
+    if other && std.sys.Env.var("HSM_KEEP_SAVE_ALTERNATE") == .Some("1") {
+        // Push the primary display into history. Replay the full-screen
+        // program as another page of history, leaving the next shell on
+        // the primary screen. A new program cannot resume the old editor.
+        let rows = screen.size().rows
+        let bottom = "\u{1b}[0m\u{1b}[?6l\u{1b}[r\u{1b}[${rows};1H"
+        text.push(bottom)
+        for _ in 0u64..rows { text.push("\r\n") }
+        text.push("\u{1b}[H")
+        text.push(vt.format_terminal_vt(screen, 0u64))
+        text.push(redrawn(screen, mut sent))
+        text.push(bottom)
+    }
+    if text.len() > MOST_LINES_BYTES { return false }
     let _ = try write_private(lines_file(name), std.bytes.of_str(text))
     true
 }
@@ -89,6 +103,9 @@ priv fn read_lines(name: str, mut screen: vt.Terminal, mut pictures: Pictures) -
     let got = try std.sys.Fs.read_regular_bounded_nofollow(lines_file(name), MOST_LINES_BYTES)
     let .Ok(text) = got else { return false }
     screen.feed(drawn(mut pictures, text.view_of()).view_of())
+    for img in screen.sink.kitty.images {
+        if img.id.to_u64() > FIRST_ID { pictures.made = std.num.max(pictures.made, img.id.to_u64() - FIRST_ID) }
+    }
     screen.feed(std.bytes.of_str("\u{1b}[0m\r\n\u{1b}[2m── from before the restart ──\u{1b}[0m\r\n"))
     true
 }

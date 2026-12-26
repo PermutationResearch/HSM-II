@@ -32,7 +32,7 @@ before `show`, `type`, `press` and `wait` work with it.
 
 `run` starts a keeper for each program: a small process of its own that holds
 the program's terminal and draws its screen in memory. When a window attaches,
-the keeper sends that screen with its last 3,000 lines, its modes, title, folder
+the keeper sends that screen with its live history, its modes, title, folder
 and status reports, and from then on passes everything through. One window at a
 time: a newer one takes over. While none is there, the keeper answers what
 programs ask a terminal, such as where the cursor is.
@@ -42,8 +42,11 @@ which only its owner may enter. An idle program costs about 5 MB for its keeper
 and 3 MB for the window's side; after a lot of output the keeper holds about 10 MB.
 
 Programs do not survive a restart of the Mac, but what they showed can; see
-"What is kept on disk". Pictures with a number (`i=`) come back to a window that attaches; iTerm2's
-`OSC 1337 File` pictures are turned into such ones. The lock that `bterm` shows at a password prompt does not appear.
+"What is kept on disk". A window that attaches gets Kitty pictures from the
+terminal's image store, including anonymous and multipart uploads. The primary
+screen and alternate screen each retain their own placements. Keep converts
+inline iTerm2 `OSC 1337 File` pictures to Kitty. The lock that `bterm` shows
+at a password prompt does not appear.
 
     blood test && blood build -o keep && python3 -m unittest test_keep.py
 
@@ -77,11 +80,17 @@ All of it is in keep's folder (`HSM_KEEP_DIR`, else `keep` under
   **Whatever was on the screen is in it, secrets too.** It is written after
   output rests for a second, and at least every 15 seconds while output goes on;
   it can be read only by its owner (mode 0600).
-  - `keep lines N` sets how many lines of scrollback go in, at most and by
-    default 3000; the screen itself is always in. `keep lines 0` writes none and
-    removes what is there. Blood Terminal sets it from `keep_lines`.
-  - Nothing is written from the alternate screen (editors, pagers), nor while the
-    terminal hides what is typed the way password prompts do.
+  - `keep lines N` sets how many lines of scrollback to save, up to 100,000.
+    The default is 3,000. Set it before starting a program to grow its live
+    history beyond 3,000 lines. Blood Terminal uses `keep_lines`. The screen
+    itself is included. A snapshot can be at most 64 MiB. `keep lines 0`
+    removes existing snapshots and stops writing new ones.
+  - Editors and pagers often draw on the alternate screen. To save that
+    screen too, set `HSM_KEEP_SAVE_ALTERNATE=1` before starting the keeper.
+    After a crash the last editor screen appears as history above the new
+    program. **This can include private text from open files.** Keep skips
+    the alternate screen by default and never takes a snapshot while a
+    password prompt hides what is typed.
   - It is removed when the program exits by itself, and when `keep end` or
     closing its pane ends it.
   - It stays when the keeper dies first, and when a signal that `keep` did not
