@@ -44,63 +44,71 @@ function runTool(l, command) {
   );
 }
 
-test("two overlapping tasks take different Linux UID slots", { skip: process.platform !== "linux" }, async (t) => {
-  const a = lab(t);
-  const b = lab(t);
-  b.env.AGENT_STATE = a.env.AGENT_STATE;
-  mkdirSync(join(a.root, "tmp"), { recursive: true });
-  mkdirSync(join(b.root, "tmp"), { recursive: true });
-  const first = spawn(
-    BIN,
-    ["tools", "--root", a.src, "--scratch", join(a.root, "tmp"), "--log", join(a.root, "log")],
-    { env: a.env },
-  );
-  first.stdin.end(
-    `${JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: { name: "bash", arguments: { command: "id -u; sleep 1" } },
-    })}\n`,
-  );
-  let firstOut = "";
-  first.stdout.on("data", (chunk) => {
-    firstOut += chunk;
-  });
-  await new Promise((done) => setTimeout(done, 200));
-  const second = runTool(b, "id -u");
-  const firstDone = await new Promise((done) => first.on("close", (status) => done(status)));
-  assert.equal(firstDone, 0, firstOut);
-  assert.equal(second.status, 0, second.stderr + second.stdout);
-  first.stdout = { toString: () => firstOut };
-  const uid = (text) => {
-    const parsed = text
-      .trim()
-      .split("\n")
-      .map((line) => {
-        try {
-          return JSON.parse(line);
-        } catch {
-          return null;
-        }
-      })
-      .find(Boolean);
-    const body = parsed?.result?.content?.[0]?.text ?? text;
-    const match = /(6101[0-2])/.exec(body);
-    return match ? match[1] : "";
-  };
-  const left = uid(firstOut);
-  const right = uid(second.stdout);
-  assert.match(left, /^6101[0-2]$/);
-  assert.match(right, /^6101[0-2]$/);
-  assert.notEqual(left, right);
-});
+test(
+  "two overlapping tasks take different Linux UID slots",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const a = lab(t);
+    const b = lab(t);
+    b.env.AGENT_STATE = a.env.AGENT_STATE;
+    mkdirSync(join(a.root, "tmp"), { recursive: true });
+    mkdirSync(join(b.root, "tmp"), { recursive: true });
+    const first = spawn(
+      BIN,
+      ["tools", "--root", a.src, "--scratch", join(a.root, "tmp"), "--log", join(a.root, "log")],
+      { env: a.env },
+    );
+    first.stdin.end(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "bash", arguments: { command: "id -u; sleep 1" } },
+      })}\n`,
+    );
+    let firstOut = "";
+    first.stdout.on("data", (chunk) => {
+      firstOut += chunk;
+    });
+    await new Promise((done) => setTimeout(done, 200));
+    const second = runTool(b, "id -u");
+    const firstDone = await new Promise((done) => first.on("close", (status) => done(status)));
+    assert.equal(firstDone, 0, firstOut);
+    assert.equal(second.status, 0, second.stderr + second.stdout);
+    first.stdout = { toString: () => firstOut };
+    const uid = (text) => {
+      const parsed = text
+        .trim()
+        .split("\n")
+        .map((line) => {
+          try {
+            return JSON.parse(line);
+          } catch {
+            return null;
+          }
+        })
+        .find(Boolean);
+      const body = parsed?.result?.content?.[0]?.text ?? text;
+      const match = /(6101[0-2])/.exec(body);
+      return match ? match[1] : "";
+    };
+    const left = uid(firstOut);
+    const right = uid(second.stdout);
+    assert.match(left, /^6101[0-2]$/);
+    assert.match(right, /^6101[0-2]$/);
+    assert.notEqual(left, right);
+  },
+);
 
-test("a confined command reports the task UID and writes as that user inside the sandbox", { skip: process.platform !== "linux" }, (t) => {
-  const l = lab(t);
-  mkdirSync(join(l.root, "tmp"), { recursive: true });
-  const ran = runTool(l, "id -u; echo slot > made");
-  assert.equal(ran.status, 0, ran.stderr + ran.stdout);
-  assert.match(ran.stdout, /6101[0-2]/);
-  assert.equal(readFileSync(join(l.src, "made"), "utf8"), "slot\n");
-});
+test(
+  "a confined command reports the task UID and writes as that user inside the sandbox",
+  { skip: process.platform !== "linux" },
+  (t) => {
+    const l = lab(t);
+    mkdirSync(join(l.root, "tmp"), { recursive: true });
+    const ran = runTool(l, "id -u; echo slot > made");
+    assert.equal(ran.status, 0, ran.stderr + ran.stdout);
+    assert.match(ran.stdout, /6101[0-2]/);
+    assert.equal(readFileSync(join(l.src, "made"), "utf8"), "slot\n");
+  },
+);

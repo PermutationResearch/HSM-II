@@ -60,11 +60,15 @@ test("mock provider answers OpenAI, Anthropic and Ollama shapes", async (t) => {
 test("provider lane fills a missing OpenAI key from the local mock", async () => {
   const { spawnSync } = await import("node:child_process");
   const lane = fileURLToPath(new URL("./ci-provider-lane.sh", import.meta.url));
-  const ran = spawnSync("bash", ["-c", `. "${lane}" openai; printf '%s %s' "$OPENAI_API_KEY" "$OPENAI_BASE_URL"`], {
-    encoding: "utf8",
-    timeout: 8000,
-    env: { ...process.env, OPENAI_API_KEY: "", OPENAI_BASE_URL: "" },
-  });
+  const ran = spawnSync(
+    "bash",
+    ["-c", `. "${lane}" openai; printf '%s %s' "$OPENAI_API_KEY" "$OPENAI_BASE_URL"`],
+    {
+      encoding: "utf8",
+      timeout: 8000,
+      env: { ...process.env, OPENAI_API_KEY: "", OPENAI_BASE_URL: "" },
+    },
+  );
   assert.equal(ran.status, 0, ran.stderr);
   assert.match(ran.stdout, /^ci-mock-openai http:\/\/127\.0\.0\.1:[1-9][0-9]*\/v1$/);
   const pid = Number((/CI_MOCK_PROVIDER_PID=([1-9][0-9]*)/.exec(ran.stderr) || [])[1]);

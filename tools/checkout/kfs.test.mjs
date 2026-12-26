@@ -98,7 +98,9 @@ test("kernel share: HELLO, LOOKUP, READ and READDIR from a userspace guest", asy
   const listed = await call(request(READDIR, ROOT, Buffer.concat([u32(4096), u16(0), u16(0)])));
   assert.equal(listed.error, 0);
   assert.ok(listed.body.readUInt32LE(0) >= 2);
-  const refused = await call(request(WRITE, id, Buffer.concat([u64(0), u32(1), u32(0), Buffer.from("x")])));
+  const refused = await call(
+    request(WRITE, id, Buffer.concat([u64(0), u32(1), u32(0), Buffer.from("x")])),
+  );
   assert.equal(refused.error, 30);
 });
 
@@ -109,7 +111,11 @@ test("kernel share --rw: CREATE, WRITE, GETATTR and UNLINK", async (t) => {
   assert.equal(hello.body.readUInt32LE(4) & 1, 0);
   const name = Buffer.from("made");
   const created = await call(
-    request(CREATE, ROOT, Buffer.concat([u32(0o644), u32(1), u64(0), u64(0), u32(0), u16(name.length), u16(0), name])),
+    request(
+      CREATE,
+      ROOT,
+      Buffer.concat([u32(0o644), u32(1), u64(0), u64(0), u32(0), u16(name.length), u16(0), name]),
+    ),
   );
   assert.equal(created.error, 0, `create error ${created.error}`);
   const id = attrId(created.body);
@@ -128,7 +134,9 @@ test("kernel share --rw: CREATE, WRITE, GETATTR and UNLINK", async (t) => {
 test("ctl share kernel returns the kernel socket", (t) => {
   const l = lab(t, { a: "hello\n" });
   l.ok("new", ".", "--name", "c", "--copy");
-  const reply = JSON.parse(l.ok("ctl", "share", JSON.stringify({ checkout: "c", kernel: true, writable: true })));
+  const reply = JSON.parse(
+    l.ok("ctl", "share", JSON.stringify({ checkout: "c", kernel: true, writable: true })),
+  );
   l.cleanup.push(() => l.run("serve", "stop"));
   assert.equal(reply.ok.socket.endsWith("/shares/kernel/c.sock"), true);
 });
