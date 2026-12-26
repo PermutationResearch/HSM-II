@@ -65,7 +65,7 @@ test("signed uploads bind the template, archive and expiry without a client key"
   const s = await server(box(t));
   const make = (name) => s.want(202, "POST", "/v3/templates", { name });
   const { templateID: id } = await make("source");
-  const { templateID: other } = await make("other");
+  const { templateID: other, buildID } = await make("other");
   const hash = "ab".repeat(32);
   const file = (name) => s.want(201, "GET", `/templates/${name}/files/${hash}`);
   const { url } = await file("source");
@@ -80,6 +80,11 @@ test("signed uploads bind the template, archive and expiry without a client key"
   assert.equal(await put(url), 200);
   assert.equal((await file(id)).present, true);
   assert.equal((await file(other)).present, false);
+  const missing = await s.want(400, "POST", `/v2/templates/${other}/builds/${buildID}`, {
+    fromImage: "base",
+    steps: [{ type: "COPY", args: ["a", "/b"], filesHash: hash }],
+  });
+  assert.equal(missing.message, `files for step 1 (${hash}) were not uploaded`);
   await s.want(204, "DELETE", `/templates/${id}`);
   assert.equal(await put(url), 404);
 });

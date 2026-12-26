@@ -324,6 +324,8 @@ priv const UPLOAD_S: i64 = 1800
 priv fn upload_token(s: Server, hash: str, until: str) -> str needs { std.sys.Env } { token_for(s, "upload:$hash:$until") }
 
 priv fn upload_key(id: str, hash: str) -> str {
+    // Node uploads already use the resolved archive key.
+    if id.is_empty() { return hash.clone() }
     hex_of(std.crypto.sha256(std.bytes.of_str("template:$id:$hash")))
 }
 
@@ -451,7 +453,7 @@ priv fn octal(mode: str) -> bool {
 
 /// The recipe that a build request stands for. What a COPY step needs is
 /// unpacked into the build's context.
-priv fn recipe_of(ask: Start, context: str, old_sdk: bool) -> (str, Vec<str>) needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+priv fn recipe_of(ask: Start, context: str, old_sdk: bool, template: str) -> (str, Vec<str>) needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
     let from = if !ask.fromImage.is_empty() { ask.fromImage.clone() } else { parent_of(ask.fromTemplate)? }
     if std.text.contains(from, " ") { fail wrong("fromImage is not an image") }
     let out = "FROM ${one_line(from)?}\n"
@@ -511,11 +513,12 @@ priv fn recipe_of(ask: Start, context: str, old_sdk: bool) -> (str, Vec<str>) ne
                 // Files given another mode are unpacked apart.
                 let under = if mode.is_empty() { step.filesHash.clone() } else { "${step.filesHash}-$mode" }
                 let into = std.path.join(context, under)
-                if !there(upload_path(step.filesHash)) { fail wrong("files for step ${i + 1u64} (${step.filesHash}) were not uploaded") }
+                let archive = upload_path(upload_key(template, step.filesHash))
+                if !there(archive) { fail wrong("files for step ${i + 1u64} (${step.filesHash}) were not uploaded") }
                 if !there(into) {
                     std.sys.Fs.create_dir_mode(into, 448)?
                     let tar = std.sys.command("/usr/bin/tar")
-                    for w in ["-xf", upload_path(step.filesHash), "-C", into.clone()] { std.sys.arg(mut tar, w) }
+                    for w in ["-xf", archive, "-C", into.clone()] { std.sys.arg(mut tar, w) }
                     let ran = with_input(tar, "")?
                     if !(ran.status is .Code { code } && code == 0u8) { fail wrong("the files of a COPY step cannot be unpacked") }
                     if !mode.is_empty() {
@@ -623,25 +626,25 @@ priv fn begin_build(s: Server, mut c: Conn, agent: str, name: str, id: str) -> R
     if unfinished().len() >= most {
         fail Wrong { status: 429u16, why: "you have reached the maximum number of concurrent template builds ($most). Please wait for existing builds to complete or contact support if you need more concurrent builds." }
     }
-    // Resolve public COPY references before the node fetches or caches the archive.
-    let template = template_id(name)
-    for i in 0..ask.steps.len() {
-        let hash = ask.steps[i].filesHash.clone()
-        if good_hash(hash) { ask.steps[i].filesHash = upload_key(template, hash) }
-    }
-    run_build(s, ask, name, id, before_2_3(agent)?)?
+    run_build(s, ask, name, id, before_2_3(agent)?, template_id(name))?
     empty_reply(202u16)
 }
 
 /// Writes the recipe of a build that was announced, and starts it.
-priv fn run_build(s: Server, ask: Start, name: str, id: str, old_sdk: bool) needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+priv fn run_build(s: Server, ask: Start, name: str, id: str, old_sdk: bool, template: str = "") needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let b = built(id)?
     let dir = std.path.join(std.path.join(home(), "builds"), id)
     let context = std.path.join(dir, "context")
     if !there(context) { std.sys.Fs.create_dir_mode(context, 448)? }
     // The files of its steps may have been sent to another server.
-    if !s.secret.is_empty() { for step in ask.steps { if good_hash(step.filesHash) && !there(upload_path(step.filesHash)) { fetch_upload(s, step.filesHash)? } } }
-    let (recipe, labels) = recipe_of(ask, context, old_sdk)?
+    if !s.secret.is_empty() {
+        for step in ask.steps {
+            if !good_hash(step.filesHash) { continue }
+            let key = upload_key(template, step.filesHash)
+            if !there(upload_path(key)) { fetch_upload(s, key)? }
+        }
+    }
+    let (recipe, labels) = recipe_of(ask, context, old_sdk, template)?
     std.sys.Fs.write_atomic(std.path.join(dir, "Dockerfile"), std.bytes.of_str(recipe))?
     std.sys.Fs.write_atomic(std.path.join(dir, "labels"), std.bytes.of_str(std.text.join(labels, "\n")))?
     supersede(name, id, b.tags.clone())?
