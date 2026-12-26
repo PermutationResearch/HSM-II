@@ -1,0 +1,22 @@
+/// OS registration for folders, files and bterm links on Linux and Windows,
+/// beside the existing macOS lsregister path.
+namespace bterm
+
+priv fn bt_desktop_entry(exec: str) -> str {
+    "[Desktop Entry]\nType=Application\nName=Blood Terminal\nExec=$exec %u\nMimeType=inode/directory;text/plain;x-scheme-handler/bterm;x-scheme-handler/tern;\nTerminal=false\n"
+}
+
+priv fn bt_windows_register_cmd(exec: str) -> str {
+    "assoc .bterm=BloodTerminal\r\nftype BloodTerminal=\"$exec\" \"%1\"\r\n"
+}
+
+priv fn bt_register_linux(exec: str) -> Result<str, str> needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? return .Err("HOME is not set")
+    let dir = std.path.join(home, ".local/share/applications")
+    let made = try std.sys.Fs.make_dir_all(dir)
+    if made is .Err(_) { return .Err("cannot make $dir") }
+    let path = std.path.join(dir, "blood-terminal.desktop")
+    let wrote = try std.sys.Fs.write(path, std.bytes.of_str(bt_desktop_entry(exec)))
+    if wrote is .Err(_) { return .Err("cannot write $path") }
+    .Ok("registered\n")
+}

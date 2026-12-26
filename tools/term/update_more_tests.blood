@@ -1,0 +1,9 @@
+namespace bterm
+
+test "release notes keep the first lines and a failed update rolls back" {
+    let notes = bt_release_notes("one\n\ntwo\n")
+    assert notes.contains("- one") && notes.contains("- two")
+    assert bt_update_should_rollback(false, "abc")
+    assert !bt_update_should_rollback(true, "abc")
+    assert !bt_update_should_rollback(false, "")
+}

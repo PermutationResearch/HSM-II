@@ -1,0 +1,60 @@
+/// Phone clients register for alerts and can allow or deny a waiting session.
+/// Push delivery still needs APNs or FCM credentials and a physical device.
+/// The queue, approval actions and local protocol are tested here.
+namespace keep
+
+@derive(std.Json)
+priv struct MobileDevice { id: str = "", platform: str = "", token: str = "" }
+
+@derive(std.Json)
+priv struct MobileAlert { name: str = "", state: str = "", said: str = "", action: str = "" }
+
+priv fn mobile_file() -> str needs { std.sys.Env } { std.path.join(home(), "mobile.json") }
+
+priv fn mobile_devices() -> Vec<MobileDevice> needs { std.sys.Env, std.sys.Fs } {
+    let read = try std.json.decode<Vec<MobileDevice>>(std.sys.Fs.read_text(mobile_file()) ?? "[]")
+    match read { .Ok(all) => all, .Err(_) => [] }
+}
+
+priv fn mobile_save(all: Vec<MobileDevice>) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    write_private(mobile_file(), std.bytes.of_str("${std.json.encode(all)}\n"))?
+}
+
+priv fn mobile_register(id: str, platform: str, token: str) needs { Keep } fails { Failed, std.sys.IoError } {
+    if id.is_empty() || token.is_empty() { fail Failed { why: "mobile register ID PLATFORM TOKEN" } }
+    if platform != "ios" && platform != "android" { fail Failed { why: "platform is ios or android" } }
+    let out: Vec<MobileDevice> = []
+    for d in mobile_devices() { if d.id != id { out.push(d.clone()) } }
+    out.push(MobileDevice { id: id.clone(), platform: platform.clone(), token: token.clone() })
+    mobile_save(out)?
+}
+
+priv fn mobile_alert(name: str, state: str, said: str) -> MobileAlert {
+    let action = if state == "blocked" { "allow-deny" } else { "" }
+    MobileAlert { name: name.clone(), state: state.clone(), said: said.clone(), action }
+}
+
+priv fn mobile_decide(name: str, allow: bool) -> str {
+    if allow { "keep type $name y --enter" } else { "keep type $name n --enter" }
+}
+
+pub fn mobile_command(words: [str]) -> u8 needs { Keep, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if words.is_empty() || words[0] == "list" {
+        std.sys.Stdio.write_out("${std.json.encode(mobile_devices())}\n")?
+        return 0u8
+    }
+    if words[0] == "register" && words.len() == 4u64 {
+        mobile_register(words[1], words[2], words[3])?
+        std.sys.Stdio.write_out("registered\n")?
+        return 0u8
+    }
+    if words[0] == "alert" && words.len() >= 3u64 {
+        std.sys.Stdio.write_out("${std.json.encode(mobile_alert(words[1], words[2], if words.len() > 3 { words[3].clone() } else { "" }))}\n")?
+        return 0u8
+    }
+    if words[0] == "decide" && words.len() == 3u64 {
+        std.sys.Stdio.write_out("${mobile_decide(words[1], words[2] == "allow")}\n")?
+        return 0u8
+    }
+    fail Failed { why: "keep mobile list|register ID ios|android TOKEN|alert NAME STATE [TEXT]|decide NAME allow|deny" }
+}
