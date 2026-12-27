@@ -75,7 +75,12 @@ priv fn bt_event_block(mut rows: Vec<BtOmpRow>, event: BtOmpEvent, cols: u64, fo
 
 priv fn bt_event_rows(mut rows: Vec<BtOmpRow>, events: Vec<BtOmpEvent>, cols: u64, folds: BtOmpFolds) {
     let source = 0u64
-    for event in events {
+    while source < events.len() {
+        let event = events[source]
+        if event.kind == "tool" && (source == 0 || events[source - 1].kind != "tool") {
+            let end = bt_work_span(mut rows, events, source, cols, folds)
+            if end > source { source = end; continue }
+        }
         source += 1
         let first = rows.len()
         if event.kind == "user" {
@@ -110,6 +115,10 @@ priv fn bt_event_disclosure(mut v: ui.View<BtMsg>, pal: ChPalette, open: bool, h
 priv fn bt_event_row(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at: u64, caret: bool) {
     let detail = row.event ?? return
     let kind = detail.kind
+    if kind == "work" || row.compact {
+        bt_work_row(mut v, pal, at, row, detail)
+        return
+    }
     if kind == "thought" {
         bt_thought_header(mut v, pal, at, row, detail)
         return

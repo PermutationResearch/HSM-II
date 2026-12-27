@@ -1,0 +1,84 @@
+namespace bterm
+
+/// Only consecutive successful calls with a finished answer can fold. A
+/// thought, error or new prompt always terminates the span.
+priv fn bt_work_span(mut rows: Vec<BtOmpRow>, events: Vec<BtOmpEvent>, start: u64, cols: u64, folds: BtOmpFolds) -> u64 {
+    let end = start
+    let ms = 0u64
+    let selected = false
+    while end < events.len() && events[end].kind == "tool" {
+        let call = events[end]
+        if call.state != "done" { return start }
+        // Call times can overlap. We have durations, not start timestamps.
+        ms = std.num.max(ms, call.ms)
+        if bt_fold_open(folds, call.id, false) { selected = true }
+        end += 1
+    }
+    if end == events.len() || events[end].kind != "reply" || events[end].state != "done" || events[end].text.trim().is_empty() { return start }
+    let id = if events[start].id.is_empty() { "work-row:$start" } else { "work:${events[start].id}" }
+    let open = bt_fold_open(folds, id, selected)
+    let label = "Worked"
+    if ms > 0 && ms < 1000 {
+        let tenths = std.num.max(1u64, (ms + 50) / 100)
+        label = "Worked for ${tenths / 10}.${tenths % 10}s"
+    } else if ms >= 1000 { label = "Worked for ${bt_tool_clock(ms)}" }
+    let header = BtOmpEvent { kind: "work", id: id.clone(), state: "done" }
+    rows.push(BtOmpRow { role: .Event, source: start + 1, text: label, height: 24.0, event: .Some(header), open })
+    let expanded = BtOmpFolds { all: true, choices: folds.choices.clone() }
+    for i in start..end {
+        let first = rows.len()
+        if open { bt_tool_block(mut rows, events[i], cols, expanded) }
+        else { bt_work_summary(mut rows, events[i], cols, id) }
+        for j in first..rows.len() { rows[j].source = i + 1 }
+    }
+    rows.push(BtOmpRow { role: .Gap, source: end, text: "", height: 16.0 })
+    end
+}
+
+/// Keep the original header for file clicks and command navigation. Only
+/// the command's first line belongs in the preview, never its output.
+priv fn bt_work_summary(mut rows: Vec<BtOmpRow>, event: BtOmpEvent, cols: u64, id: str) {
+    bt_media_rows(mut rows, event, cols)
+    let shell = event.title.starts_with("Shell") || event.title.starts_with("Bash")
+    let title = if shell { "Bash" } else if event.title.starts_with("Eval") { "Eval" }
+        else if event.title.is_empty() { "Tool" } else { event.title.clone() }
+    let command = ""
+    if shell && event.text.starts_with("$$ ") {
+        let end = std.text.find(event.text, "\n") ?? event.text.len()
+        command = event.text["$$ ".len()..end].trim().clone()
+        let width = std.num.max(4u64, cols.saturating_sub(6u64))
+        if std.text.str_width(command) > width {
+            let (head, _) = bt_omp_split(command, width - 1)
+            command = "${std.text.trim_end(head)}…"
+        }
+    }
+    let detail = BtOmpEvent { kind: "tool", title: event.title.clone(), id: id.clone(), text: command, state: "done" }
+    rows.push(BtOmpRow { role: .Event, text: title, event: .Some(detail), height: 26.0, compact: true })
+}
+
+priv fn bt_work_row(mut v: ui.View<BtMsg>, pal: ChPalette, at: u64, row: BtOmpRow, detail: BtOmpEvent) {
+    let muted = ch_tone(pal, 0xABABB9, 0x626262)
+    let style = v.style(ui.Style {
+        clip_children: true, radius: 6.0, hover_bg: .Some(ch_tone(pal, 0x24242F, 0xE9E8EF)),
+        transition: .Curve(ui.motion.LEAD.enter),
+    })
+    v.row_ix(at, ui.Box { style, w: .Fill, h: .Fixed { pt: row.height }, align: .Center, gap: 6.0 }) { mut v =>
+        bt_omp_button(mut v, .Fold)
+        let hot = v.hover_within(v.scope_id())
+        let ink = if hot { ch_ink(pal) } else { muted }
+        if row.compact {
+            let (symbol, glyph) = bt_tool_symbol(row.text)
+            bt_omp_icon(mut v, symbol, glyph, ink)
+            v.text("tool", row.text.clone(), ch_text_style(mut v, ink, 13.0, ui.FACE_REGULAR))
+            if !detail.text.is_empty() {
+                v.text_box("command", detail.text.clone(), .Fill, .Hug, ch_text_style(mut v, muted, 12.0, ui.FACE_MONO))
+            }
+            v.describe(ch_selection(false), "${row.text} ${detail.text} · Show work")
+        } else {
+            let state = if row.open { "Expanded" } else { "Collapsed" }
+            v.describe(ch_selection(row.open), "${row.text} · $state · Control O to toggle all")
+            v.text("work", row.text.clone(), ch_text_style(mut v, ink, 13.0, ui.FACE_MEDIUM))
+            bt_event_disclosure(mut v, pal, row.open, hot, muted)
+        }
+    }
+}

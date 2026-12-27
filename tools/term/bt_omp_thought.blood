@@ -7,9 +7,9 @@ priv fn bt_thought_title(ms: u64, running: bool) -> str {
     "Thought for $elapsed"
 }
 
-priv fn bt_thought_mark(mut v: ui.View<BtMsg>, running: bool, ink: ui.Color, pace: u64) {
+priv fn bt_thought_mark(mut v: ui.View<BtMsg>, running: bool, ink: ui.Color, pace: u64, elapsed: u64) {
     v.canvas("thought", ui.Size { w: 16.0, h: 16.0 }, |mut c, time| {
-        let phase = if running { bt_tool_phase(time, pace) } else { 0.0 }
+        let phase = if running { bt_tool_phase(if elapsed == 0 { time } else { ui.Time.from_ns(elapsed * 1_000_000) }, pace) } else { 0.0 }
         for i in 0u64..10u64 {
             let angle = phase + i.to_f32() * 0.6283185
             let x = std.f32.cos(angle)
@@ -37,7 +37,7 @@ priv fn bt_thought_header(mut v: ui.View<BtMsg>, pal: ChPalette, at: u64, row: B
         let elapsed = if !running { "" } else { bt_event_duration(detail.ms) }
         v.describe(ch_selection(row.open), "${row.text} · $status $elapsed")
         let hot = v.hover_within(v.scope_id())
-        bt_thought_mark(mut v, running, if running || failure { accent } else { muted }, detail.pace)
+        bt_thought_mark(mut v, running, if running || failure { accent } else { muted }, detail.pace, detail.ms)
         v.text_box("title", row.text.clone(), .Fill, .Hug, ch_text_style(mut v, if failure { accent } else if hot { ch_ink(pal) } else { muted }, 13.0, BT_THOUGHT_FACE))
         if hot && detail.tokens > 0 {
             v.text("tokens", "${detail.tokens} tokens", ch_text_style(mut v, muted, 11.0, ui.FACE_MONO))

@@ -1,0 +1,70 @@
+namespace bterm
+
+test "finished Bash work keeps one command and reopens the full output by pointer or Ctrl-O" {
+    let home = BtOmp { model: "local" }
+    let .Some(box) = bt_omp_layout(home, 900.0, 520.0) else { assert false; return }
+    box.top = 338.0
+    let chat = BtOmpChat { editor: home, box, busy: false }
+    let events: Vec<BtOmpEvent> = [
+        BtOmpEvent { kind: "tool", id: "call", title: "Shell", state: "done", ms: 9670,
+            text: "$$ sleep 9 && printf Ready\n${std.text.repeat("line\n", 10u64)}Ready" },
+        BtOmpEvent { kind: "reply", state: "done", text: "[Done](https://example.org)" },
+    ]
+    let folds = BtOmpFolds {}
+    bt_event_rows(mut chat.rows, events, 64u64, folds)
+    bt_omp_page(mut chat, .None)
+    assert chat.rows.len() == 4 && chat.rows[0].text == "Worked for 9.7s" && !chat.rows[0].open
+    let .Some(hit) = bt_tool_hit(chat, 100.0, 20.0, 900.0) else { assert false; return }
+    assert hit.kind == "work" && hit.id != "call"
+    assert bt_tool_hit(chat, 100.0, 45.0, 900.0) is .Some(cmd) && cmd.id == hit.id && cmd.text == "sleep 9 && printf Ready"
+    assert chat.rows[1].text == "Bash" && bt_nav_target(chat, "command") == .Some(1u64)
+    assert bt_markdown_link_at(chat, 30.0, 90.0, 900.0) == .Some("https://example.org")
+    let anchor = bt_nav_anchor(chat, .Some(3u64))
+    bt_fold_set(mut folds, hit.id, true)
+    for expanded in [folds, BtOmpFolds { all: true }] {
+        chat.rows.clear()
+        bt_event_rows(mut chat.rows, events, 64u64, expanded)
+        assert chat.rows[0].open && chat.rows[1].open && chat.rows[2].text == "$$ sleep 9 && printf Ready"
+        assert chat.rows[13].text == "Ready"
+        let index = bt_nav_resolve(chat, anchor) ?? 0u64
+        assert chat.rows[index].source == 2 && chat.rows[index].text == "Done"
+    }
+}
+
+test "a folded span preserves media, file links and original command sources" {
+    let rows: Vec<BtOmpRow> = []
+    let events: Vec<BtOmpEvent> = [
+        BtOmpEvent { kind: "tool", title: "Read · src/test", state: "done", ms: 86, images: ["data"] },
+        BtOmpEvent { kind: "tool", title: "Eval · python", state: "done", ms: 40, text: "print(1)" },
+        BtOmpEvent { kind: "reply", state: "done", text: "Result" },
+    ]
+    bt_event_rows(mut rows, events, 64u64, BtOmpFolds {})
+    assert rows.len() == 6 && rows[0].text == "Worked for 0.1s"
+    assert rows[1].picture is .Some(pic) && pic.data == "data" && rows[1].source == 1
+    assert rows[2].event is .Some(file) && bt_tool_file(file) == .Some("src/test")
+    assert rows[3].source == 2 && rows[3].text == "Eval" && rows[5].source == 3
+}
+
+test "unfinished answers, failed tools and intermediate thoughts keep the original transcript" {
+    let rows: Vec<BtOmpRow> = []
+    let events: Vec<BtOmpEvent> = [
+        BtOmpEvent { kind: "tool", title: "Read", state: "done", text: "a" },
+        BtOmpEvent { kind: "tool", title: "Eval", state: "done", text: "b" },
+        BtOmpEvent { kind: "reply", state: "done", text: "reply" },
+    ]
+    for state in ["running", "pending", "error", "cancelled"] {
+        events[0].state = state.clone()
+        rows.clear()
+        bt_event_rows(mut rows, events, 64u64, BtOmpFolds {})
+        assert rows.len() == 5 && rows[0].text == "Read" && rows[3].text == "b"
+    }
+    events[0].state = "done"
+    events[2].state = "running"
+    rows.clear()
+    bt_event_rows(mut rows, events, 64u64, BtOmpFolds {})
+    assert rows[0].text == "Read" && rows[4].text == "reply"
+    events[2].kind = "thought"
+    rows.clear()
+    bt_event_rows(mut rows, events, 64u64, BtOmpFolds {})
+    assert rows[0].text == "Read" && rows[4].text == "Thinking…"
+}

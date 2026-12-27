@@ -145,18 +145,13 @@ priv fn bt_tool_block(mut rows: Vec<BtOmpRow>, event: BtOmpEvent, cols: u64, fol
         rows[last].height += 5.0
     }
     if running {
-        let span = 0.0f32
-        for i in first..rows.len() {
-            rows[i].rail_top = span
-            span += rows[i].height
-        }
-        for i in first..rows.len() {
-            rows[i].rail_span = span
-            if rows[i].event is .Some(e) {
-                let ticking = e.clone()
-                ticking.pace = event.pace
-                rows[i].event = .Some(ticking)
-            }
+        let last = rows.len() - 1
+        let tip = if hidden > 0 { last - 1 } else { last }
+        rows[tip].activity_tip = true
+        if rows[tip].event is .Some(e) {
+            let ticking = e.clone()
+            ticking.pace = event.pace
+            rows[tip].event = .Some(ticking)
         }
     }
     // A tool image is a result, outside the expandable source excerpt.
@@ -196,7 +191,7 @@ priv fn bt_tool_header(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at:
         bt_omp_icon(mut v, symbol, glyph, if running { ch_tone(pal, 0xB6A0FC, 0x6743B3) } else { muted })
         let ink = if link && hot { ch_tone(pal, 0xC9BBFF, 0x563C97) } else { ch_ink(pal) }
         v.text_box("title", row.text.clone(), .Fill, .Hug, ch_text_style(mut v, ink, 13.0, ui.FACE_MEDIUM))
-        if running { bt_thought_mark(mut v, true, muted, detail.pace) }
+        if running { bt_thought_mark(mut v, true, muted, detail.pace, detail.ms) }
         if row.added > 0 { v.text("added", "+${row.added}", ch_text_style(mut v, ch_tone(pal, 0x73D5A0, 0x126640), 11.5, ui.FACE_MONO)) }
         if row.removed > 0 { v.text("removed", "-${row.removed}", ch_text_style(mut v, red, 11.5, ui.FACE_MONO)) }
         if failed {
@@ -264,7 +259,7 @@ priv fn bt_tool_row(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at: u6
     }
     let footer = detail.kind == "tool-footer"
     let failed = detail.state == "error"
-    let rail = if detail.state == "running" { ch_tone(pal, 0xDD916C, 0xA54C23) } else if failed { ch_tone(pal, 0xE36771, 0xB94349) } else { ch_tone(pal, 0x39A69A, 0x147C74) }
+    let rail = if detail.state == "running" || detail.state == "pending" { ch_tone(pal, 0xDD916C, 0x9C5400) } else if failed { ch_tone(pal, 0xE36771, 0xB94349) } else { ch_tone(pal, 0x39A69A, 0x147C74) }
     let bg = if detail.kind == "added" { ch_tone(pal, 0x142921, 0xDFF4E6) }
         else if detail.kind == "removed" { ch_tone(pal, 0x321E26, 0xFCE3E3) }
         else { ch_tone(pal, 0x101116, 0xEEEFF4) }
@@ -278,7 +273,7 @@ priv fn bt_tool_row(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at: u6
             bt_omp_button(mut v, .Fold)
             v.describe(ch_selection(false), if row.eval_code { "Expand · ${row.text}" } else { "${row.text} · Show all · Control O" })
         }
-        bt_tool_rail(mut v, row, rail, detail.pace)
+        bt_tool_rail(mut v, row, rail, ch_tone(pal, 0x36353D, 0xCCCBD0), detail.pace)
         if footer {
             let muted = ch_tone(pal, 0xA7A7B8, 0x5F5E70)
             let ink = if v.hover_within(v.scope_id()) { ch_ink(pal) } else { ch_tone(pal, 0xD5D5E2, 0x333443) }

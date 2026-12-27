@@ -12,10 +12,10 @@ priv struct BtOmpEvent {
 priv enum BtOmpRole { Event, User, Reply, Tool, Success, Error, Usage, Gap }
 priv struct BtOmpRow {
     source: u64 = 0, text: str, role: BtOmpRole, height: f32, lines: Vec<str> = [],
-    event: Option<BtOmpEvent> = .None, open: bool = false,
+    event: Option<BtOmpEvent> = .None, open: bool = false, compact: bool = false,
     first: bool = false, last: bool = false, added: u64 = 0, removed: u64 = 0,
     picture: Option<BtOmpPicture> = .None,
-    rail_top: f32 = 0.0, rail_span: f32 = 0.0,
+    activity_tip: bool = false,
     gutter: str = "", fade: bool = false, eval_code: bool = false,
     thought: Option<BtThoughtLine> = .None
 }
@@ -315,7 +315,7 @@ priv fn bt_tool_hit(chat: BtOmpChat, x: f32, y: f32, w: f32) -> Option<BtOmpEven
         let row = chat.rows[i]
         if y >= top && y < top + row.height {
             let e = row.event ?? return .None
-            if e.kind == "tool" || e.kind == "tool-footer" || e.kind == "thought" { return .Some(e.clone()) }
+            if e.kind == "work" || e.kind == "tool" || e.kind == "tool-footer" || e.kind == "thought" { return .Some(e.clone()) }
             return .None
         }
         top += row.height
@@ -392,7 +392,7 @@ priv fn bt_stream_status(mut v: ui.View<BtMsg>, pal: ChPalette, chat: BtOmpChat)
     let ink = ch_tone(pal, 0xA9A7BD, 0x605D74)
     let violet = ch_tone(pal, 0xA18AFB, 0x6244C1)
     v.row("activity", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 7.0, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-        bt_thought_mark(mut v, true, violet, chat.editor.pace)
+        bt_thought_mark(mut v, true, violet, chat.editor.pace, chat.elapsed)
         if chat.elapsed >= 1000 && chat.box.width >= 540.0 {
             let ms = chat.elapsed
             let clock = if ms >= 3600000 { "${ms / 3600000}h ${ms / 60000 % 60}m" } else { bt_event_duration(ms) }
