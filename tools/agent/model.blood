@@ -169,11 +169,18 @@ priv struct CodexEvent { type: str = "", thread_id: str = "", item: CodexItem = 
 
 /// What Codex may do, however it is started.
 pub fn Mind.codex_limits(m: Mind, s: Shop) -> Vec<str> needs { Machine } fails { Failed } {
-    ["--disable", "shell_tool", "--disable", "unified_exec", "--disable", "apps", "--disable", "plugins", "--disable", "multi_agent",
+    let args: Vec<str> = ["--disable", "shell_tool", "--disable", "unified_exec", "--disable", "apps", "--disable", "plugins", "--disable", "multi_agent",
         "-c", "sandbox_mode=\"read-only\"", "-c", "approval_policy=\"never\"", "-c", "web_search=\"disabled\"",
         "-c", "mcp_servers.agent.command=${std.json.encode(m.me)}", "-c", "mcp_servers.agent.args=${std.json.encode(s.server_words())}",
         "-c", "mcp_servers.agent.default_tools_approval_mode=\"approve\"", "-c", "mcp_servers.agent.tool_timeout_sec=900",
         "-c", "developer_instructions=${std.json.encode(m.rules)}"]
+    // Codex filters its MCP environment. Pass only the managed session path
+    // needed by the agent server. Codex's own shell stays disabled.
+    if guarded_files() {
+        args.push("-c")
+        args.push("mcp_servers.agent.env_vars=[\"OMP_BLOOD_RUN\"]")
+    }
+    args
 }
 
 /// Codex runs its own loop. Its shell is turned off, and its own sandbox

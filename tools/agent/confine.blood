@@ -327,11 +327,24 @@ pub fn Shop.confined(s: Shop, words: [str], terminal: bool) -> std.sys.Command n
         // Nor the words that open the holders of language servers.
         let records = std.sys.Fs.resolve(desk_of("lsp-shared")) ?? ""
         if !records.is_empty() { shut.push(records) }
-        let caches = named_folders("AGENT_SHOP_ALSO")
-        for a in ["/usr/bin/sandbox-exec", "-p", "${rules(s.network, s.looking, s.also.len(), shut.len(), caches.len())}${s.browser_ports_shut()}", "-D", "ROOT=${s.root}", "-D", "SCRATCH=${s.scratch}", "-D", "HOME=$home"] { all.push(a.clone()) }
-        for k in 0..s.also.len() { all.push("-D"); all.push("ALSO$k=${s.also[k]}") }
-        for k in 0..shut.len() { all.push("-D"); all.push("CLOSED$k=${shut[k]}") }
-        for k in 0..caches.len() { all.push("-D"); all.push("CACHE$k=${caches[k]}") }
+        // A second Seatbelt sandbox cannot be installed by an already
+        // confined child. Send only the shop parameters to the managed
+        // launcher. It owns the policy and never accepts a profile as input.
+        if guarded_files() {
+            let me = std.sys.Process.self_path() ?? ""
+            let base = std.path.parent(std.path.parent(me) ?? "") ?? ""
+            let session = std.sys.Env.var("OMP_BLOOD_RUN") ?? ""
+            for a in ["/usr/bin/python3", "-I", "-S", std.path.join(base, "shop.py"), "client", session,
+                      s.root.clone(), s.scratch.clone(), if s.looking { "read" } else { "write" }, std.json.encode(shut)] {
+                all.push(a.clone())
+            }
+        } else {
+            let caches = named_folders("AGENT_SHOP_ALSO")
+            for a in ["/usr/bin/sandbox-exec", "-p", "${rules(s.network, s.looking, s.also.len(), shut.len(), caches.len())}${s.browser_ports_shut()}", "-D", "ROOT=${s.root}", "-D", "SCRATCH=${s.scratch}", "-D", "HOME=$home"] { all.push(a.clone()) }
+            for k in 0..s.also.len() { all.push("-D"); all.push("ALSO$k=${s.also[k]}") }
+            for k in 0..shut.len() { all.push("-D"); all.push("CLOSED$k=${shut[k]}") }
+            for k in 0..caches.len() { all.push("-D"); all.push("CACHE$k=${caches[k]}") }
+        }
     }
     for w in words { all.push(w.clone()) }
     if terminal { all = in_terminal(all) }

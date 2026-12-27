@@ -82,6 +82,11 @@ test("Codex answers word by word, with only our tools", async (t) => {
   assert.match(server, /--disable shell_tool --disable unified_exec/);
   assert.match(server, /mcp_servers\.my notes\.enabled=false/);
   assert.match(server, /sandbox_mode="read-only"/);
+  if (process.env.TEST_MANAGED_BLOOD === "1") {
+    assert.ok(server.includes('mcp_servers.agent.env_vars=["OMP_BLOOD_RUN"]'));
+  } else {
+    assert.ok(!server.includes("OMP_BLOOD_RUN"));
+  }
   const asked = told.filter((x) => x.method);
   assert.deepEqual(
     asked.map((x) => x.method).filter((m) => m.startsWith("t")),

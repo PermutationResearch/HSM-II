@@ -26,11 +26,43 @@ workspace directory, refusing parent traversal, links, special files, closed
 paths and sensitive files. Read-only sessions stay read-only. The handler
 uses the system Python in isolated mode and accepts at most 8 MiB per read.
 
-This path is for regular workspace files. It does not run shell commands,
-formatters or document converters. Commands still require their usual
-sandbox and can fail when the launcher already confines the process.
+### Managed shell and startup
 
-Run the boundary tests from this directory on a guarded Mac.
+The optional native launcher starts the existing TLS relay concurrently with
+the agent. It applies the installed guard's network profile to the agent
+before executing it. A different guard digest or a changed agent image
+delegates startup to the original Python guard. The native launcher does
+not load Python or TLS libraries in the agent process.
+
+A managed shell request goes to a private socket in the launcher's session.
+The relay verifies the kernel marker and the caller's process ancestry.
+The command runs as a separate process with one Seatbelt profile, using the
+normal Blood file rules, the workspace, scratch directory, closed paths and
+plan-mode limits. The launcher supplies the profile. Requests cannot supply
+policy text. Managed commands also deny network access (including loopback),
+DNS service access, changes to .env files and access to the guard directory.
+Additional writable roots, cache allowances and custom shell environment
+variables are unavailable in this mode. Missing sessions fail closed.
+The direct text-file handler remains independent of shell commands and
+does not run formatters or converters.
+
+Codex receives the session directory through the agent MCP server's
+environment allowlist. Its native shell remains disabled and its filesystem
+stays read-only. Use the agent's bash tool for workspace commands.
+
+Build the optional companion from this directory on macOS 26 with Xcode.
+It requires the existing, supported OMP/Blood guard installation.
+
+    python3 managed-mac/build.py "$HOME/.local/share/omp-blood-privacy/guard.py" /path/to/staging
+
+Deploy the resulting launch, shop.py and shop.sb together beside guard.py
+in the private guard directory. The managed wrappers invoke launch with
+blood-agent or code-agent followed by the original arguments. Refresh the
+matching engine image with the original guard before switching wrappers.
+Keep guard.py, the policy marker, the run directory and the original TLS
+relay intact. This companion does not change other OMP applications.
+
+Run the boundary tests with a guarded launcher.
 
     AGENT_BIN="$(command -v blood-agent)" node --test guarded-files.integration.mjs
 
