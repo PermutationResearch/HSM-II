@@ -188,7 +188,12 @@ test("the actual inventory shell includes every full profile entry and drives th
   assert.equal(discovered.status, 0, discovered.stderr);
   const emitted = JSON.parse(discovered.output.match(/^suites=(.+)$/m)?.[1] ?? "null");
   assert.deepEqual(emitted, full);
-  assert.equal(suites.needs, "inventory");
+  assert.deepEqual(suites.needs, ["inventory", "admission-console"]);
+  const producer = workflow.jobs["admission-console"];
+  assert.equal(producer.if, undefined);
+  assert.ok(
+    producer.steps.some((step) => step.run?.includes("cargo build --locked --bin hsm_console")),
+  );
   const output = evaluate(inventory.outputs.suites, {
     steps: { inventory: { outputs: { suites: JSON.stringify(emitted) } } },
   });
@@ -1380,25 +1385,76 @@ test("the Console browser suite builds native documents from the pinned desktop 
   }
 });
 
+test("the Console requires a verified current-revision backend before starting the suite", (t) => {
+  const root = fixture(t);
+  const step = suiteSteps.find((step) => step.name === "Verify admission backend identity");
+  assert.ok(step && suiteSteps.indexOf(step) < runIndex);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:console-orphans" } } }), true);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:scripts" } } }), false);
+  writeFileSync(join(root, "hsm_console"), "artifact");
+  const result = shell(step.run, root, { GITHUB_SHA: "abc", REVISION: "def", DIGEST: "wrong" });
+  assert.notEqual(result.status, 0);
+  const tampered = shell(step.run, root, { GITHUB_SHA: "abc", REVISION: "abc", DIGEST: "wrong" });
+  assert.notEqual(tampered.status, 0);
+  const run = template(suiteSteps[runIndex].run, {
+    matrix: { suite: { id: "node:console-orphans" } },
+    github: { event_name: "pull_request" },
+  });
+  assert.match(run, /check-committed-tree-starts\.sh HEAD --console-admission/);
+  assert.notEqual(
+    shell(run, root).status,
+    0,
+    "missing startup gate cannot silently skip admission",
+  );
+});
+
 test("the console serves its built renderer to browser fixtures and preserves a red suite", (t) => {
   const root = fixture(t);
   const run = template(suiteSteps[runIndex].run, {
     matrix: { suite: { id: "node:console-orphans" } },
     github: { event_name: "pull_request" },
   });
+  mkdirSync(join(root, "scripts"));
+  mkdirSync(join(root, "web/company-console"), { recursive: true });
+  writeFileSync(
+    join(root, "scripts/check-committed-tree-starts.sh"),
+    `#!/bin/bash
+set -eu
+test "$1" = HEAD
+test "$2" = --console-admission
+shift 2
+exec bash scripts/ci-console-live-admission.sh "$@"
+`,
+  );
+  writeFileSync(
+    join(root, "scripts/ci-console-live-admission.sh"),
+    readFileSync(new URL("./ci-console-live-admission.sh", import.meta.url)),
+  );
   writeFileSync(
     join(root, "node"),
     `#!/bin/bash
 set -eu
 if [[ "$1" == web/company-console/.next/standalone/server.js ]]; then
   test "$HOSTNAME:$PORT" = 127.0.0.1:3050
-  test -z "$HSM_CONSOLE_URL"
+  test "$HSM_CONSOLE_URL" = "$HSM_ADMISSION_API"
+  test -n "$OPERATOR_SECRET"
   echo "$$" > started
+  exec sleep 15
+fi
+if [[ "$1" == node_modules/next/dist/bin/next ]]; then
+  test "$2" = dev
+  test "$HSM_CONSOLE_URL" = "$HSM_ADMISSION_API"
+  test "$HSM_DEVICE_IDENTITY_BACKEND" = file
+  echo "$$" > "$TEST_ROOT/live"
   exec sleep 15
 fi
 test "$1" = scripts/ci-budget.mjs
 test "$HSM_CONSOLE_URL" = http://127.0.0.1:3050
+test "$HSM_ADMISSION_URL" = http://127.0.0.1:3051
+test "$HSM_ADMISSION_LIVE" = 1
+test -s "$HSM_ADMISSION_AUTH_DIR/operator"
 test -f ready
+test -f live-ready
 exit 42
 `,
     { mode: 0o755 },
@@ -1407,19 +1463,33 @@ exit 42
     join(root, "curl"),
     `#!/bin/bash
 set -eu
-[[ "$*" == *http://127.0.0.1:3050/vendor/openui/renderer.js* ]]
+case "$*" in
+  *"$HSM_ADMISSION_API/api/company/companies"*) test -n "$HSM_COMPANY_API_BEARER_TOKEN"; exit ;;
+  *http://127.0.0.1:3050/vendor/openui/renderer.js*) pidfile=started; mark=ready ;;
+  *http://127.0.0.1:3051/workspace/mission-control*) pidfile=live; mark=live-ready ;;
+  *) exit 1 ;;
+esac
 for i in {1..100}; do
-  if [[ -s started ]]; then touch ready; exit 0; fi
+  if [[ -s "$pidfile" ]]; then touch "$mark"; exit 0; fi
   sleep 0.01
 done
 exit 1
 `,
     { mode: 0o755 },
   );
-  const result = shell(run, root, { PATH: root + ":" + env.PATH, HSM_CONSOLE_URL: "" });
+  const result = shell(run, root, {
+    PATH: root + ":" + env.PATH,
+    TEST_ROOT: root,
+    HSMII_HOME: join(root, "home"),
+    HSM_ADMISSION_API: "http://127.0.0.1:3800",
+    HSM_COMPANY_API_BEARER_TOKEN: "transport",
+    HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN: "principal",
+  });
   assert.equal(result.status, 42, result.stderr);
-  const pid = Number(readFileSync(join(root, "started"), "utf8"));
-  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  for (const started of ["started", "live"]) {
+    const pid = Number(readFileSync(join(root, started), "utf8"));
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  }
 });
 
 test("both historical validators have distinct clocks for every named-case partition", (t) => {

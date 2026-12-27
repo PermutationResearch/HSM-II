@@ -85,9 +85,54 @@ jobs:
       - name: Exercise verification and isolated repair with no skips
         run: node scripts/ci-budget.mjs --seconds 60 --label verification -- node --test --test-randomize --test-reporter=./scripts/ci-no-skips-reporter.mjs scripts/ci-verification*.test.mjs scripts/ci-repair-learning.test.mjs
 
+  # Keep linking outside the measured browser suite. Only the exact binary
+  # produced for this revision in this run is eligible for the admission test.
+  admission-console:
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      revision: ${{ steps.build.outputs.revision }}
+      attempt: ${{ steps.build.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ runner.temp }}/committed-tree-target
+          key: committed-tree-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Link the committed admission backend
+        id: build
+        env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_TARGET_DIR: ${{ runner.temp }}/committed-tree-target
+        run: |
+          set -euo pipefail
+          source_dir=$(bash scripts/ci-committed-source.sh)
+          trap 'rm -rf "$source_dir"' EXIT
+          git archive HEAD | tar -x -C "$source_dir"
+          (cd "$source_dir" && cargo build --locked --bin hsm_console)
+          digest=$(sha256sum "$CARGO_TARGET_DIR/debug/hsm_console")
+          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: admission-console-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/committed-tree-target/debug/hsm_console
+          if-no-files-found: error
+          retention-days: 1
+
   suites:
     name: full / ${{ matrix.suite.id }}${{ matrix.suite.suffix }}
-    needs: inventory
+    needs: [inventory, admission-console]
     outputs:
       modules: ${{ steps.cold_market.outputs.modules }}
       browser: ${{ steps.cold_market.outputs.browser }}
@@ -416,6 +461,8 @@ jobs:
         env:
           npm_config_prefer_offline: "true"
           npm_config_maxsockets: "32"
+          # npm unpacks the locked wallet tree while Playwright fetches Chromium.
+          UV_THREADPOOL_SIZE: ${{ matrix.suite.id == 'package:web/market-desk' && '16' || '4' }}
           CI_CHROMIUM_CACHED: ${{ steps.chromium.outputs.cache-hit }}
           CI_DEPENDENCIES_CACHED: ${{ steps.dependencies.outputs.cache-hit }}
         run: node scripts/ci-budget.mjs --seconds 30 --label setup -- node scripts/ci-prepare-suite.mjs --suite '${{ matrix.suite.id }}' --phase setup
@@ -462,6 +509,20 @@ jobs:
             --disable-background-networking --disable-component-update --disable-sync \
             --no-default-browser-check --dump-dom about:blank
           echo "CHROME_PATH=$chrome" >> "$GITHUB_ENV"
+      - name: Install the locked Blood compiler for Keep
+        if: matrix.suite.id == 'node:tools/keep'
+        working-directory: tools/keep
+        run: |
+          set -euo pipefail
+          package="$RUNNER_TEMP/blood.tar.gz"
+          curl -fsSL --max-time 25 https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-linux-x86_64.tar.gz -o "$package"
+          echo "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a  $package" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$package" -C "$RUNNER_TEMP/blood"
+          compiler=$(find "$RUNNER_TEMP/blood" -type f -name blood -print -quit)
+          "$compiler" --version | grep -F 'blood 0.0.23 '
+          "$compiler" pkg fetch
+          echo "KEEP_COMPILER=$compiler" >> "$GITHUB_ENV"
       - name: Enforce complete setup budget
         run: |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
@@ -474,6 +535,14 @@ jobs:
       - name: Build handbook test databases from pre-handbook migrations
         if: matrix.suite.id == 'node:scripts:handbook'
         run: bash scripts/ci-handbook-baseline.sh
+      - name: Build Keep and run its Blood tests
+        if: matrix.suite.id == 'node:tools/keep'
+        working-directory: tools/keep
+        run: |
+          set -euo pipefail
+          "$KEEP_COMPILER" build -o "$RUNNER_TEMP/keep"
+          "$KEEP_COMPILER" test
+          echo "KEEP_BIN=$RUNNER_TEMP/keep" >> "$GITHUB_ENV"
       - name: Build the candidate command runner for the desktop binding test
         if: matrix.suite.id == 'node:scripts:desktop-binding'
         env:
@@ -497,6 +566,28 @@ jobs:
         env:
           HSM_CARGO_TEST_JOBS: "4"
         run: bash scripts/cargo-reliable.sh test --no-run -p company-os-db-cli --bin company-os-db
+      - name: Download this revision's admission backend
+        if: matrix.suite.id == 'node:console-orphans'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: admission-console-${{ github.sha }}-${{ needs.admission-console.outputs.attempt }}
+          path: ${{ runner.temp }}/admission-console
+      - name: Verify admission backend identity
+        if: matrix.suite.id == 'node:console-orphans'
+        working-directory: ${{ runner.temp }}/admission-console
+        env:
+          DIGEST: ${{ needs.admission-console.outputs.digest }}
+          REVISION: ${{ needs.admission-console.outputs.revision }}
+          ATTEMPT: ${{ needs.admission-console.outputs.attempt }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$REVISION"
+          actual=$(sha256sum hsm_console)
+          test "${actual%% *}" = "$DIGEST"
+          chmod +x hsm_console
+          command -v psql || { sudo apt-get update && sudo apt-get install -y postgresql-client; }
+          echo "HSM_VERIFIED_CONSOLE=$PWD/hsm_console" >> "$GITHUB_ENV"
+          echo "HSM_CONSOLE_BUILD_ATTEMPT=$ATTEMPT" >> "$GITHUB_ENV"
       - name: Generate native OpenUI browser documents
         if: matrix.suite.id == 'node:console-orphans'
         run: bash scripts/ci-openui-documents.sh
@@ -533,23 +624,11 @@ jobs:
           NODE_OPTIONS: --test-reporter=${{ github.workspace }}/scripts/ci-no-skips-reporter.mjs --test-randomize
         run: |
           set -euo pipefail
+          launcher=()
           if [[ '${{ matrix.suite.id }}' == node:console-orphans ]]; then
-            # Start the built app before setting the browser URL. The server
-            # uses HSM_CONSOLE_URL for its backend and must not proxy to itself.
-            HOSTNAME=127.0.0.1 PORT=3050 node web/company-console/.next/standalone/server.js &
-            server=$!
-            trap 'kill "$server" 2>/dev/null || true; wait "$server" || true' EXIT
-            export HSM_CONSOLE_URL=http://127.0.0.1:3050
-            curl -fsS --retry 4 --retry-connrefused --retry-delay 1 --max-time 3 \
-              "$HSM_CONSOLE_URL/vendor/openui/renderer.js" -o /dev/null
-            kill -0 "$server"
-            # Live admission needs a migrated Company OS API. Start it only when
-            # the binary is already present; the browser check still requires 200s.
-            if [[ -x target/debug/hsm_console || -x target/release/hsm_console ]]; then
-              . scripts/ci-console-live-admission.sh
-            fi
+            launcher=(bash scripts/check-committed-tree-starts.sh HEAD --console-admission)
           fi
-          node scripts/ci-budget.mjs --seconds ${{ github.event_name == 'pull_request' && '60' || '150' }} --label '${{ matrix.suite.id }}' -- node scripts/ci-suite-inventory.mjs run --suite '${{ matrix.suite.id }}'
+          "${launcher[@]}" node scripts/ci-budget.mjs --seconds ${{ github.event_name == 'pull_request' && '60' || '150' }} --label '${{ matrix.suite.id }}' -- node scripts/ci-suite-inventory.mjs run --suite '${{ matrix.suite.id }}'
       - name: Enforce total running budget
         run: |
           elapsed=$(( $(date +%s) - CI_RUNNING_STARTED ))

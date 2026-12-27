@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createRequire } from "node:module";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { installWorkspaceSession } from "./workspace-session-fixture.mjs";
 
 const baseUrl = process.env.HSM_CONSOLE_URL;
@@ -358,6 +360,34 @@ const EVIDENCE_SURFACES = [
   "memory-evidence",
 ];
 
+// Use the real owner issued by the disposable host. Playwright's request
+// context shares the browser's cookie jar. No routes are intercepted.
+async function signInForAdmission(context, url, directory) {
+  assert.equal(url, "http://127.0.0.1:3051");
+  const { company, bootstrap } = JSON.parse(
+    await readFile(join(directory, "company.json"), "utf8"),
+  );
+  const companyId = company.id;
+  const principalToken = bootstrap.governance.principal_token;
+  assert.ok(companyId && principalToken, "The host must issue an owner for the scratch company");
+  const token = await readFile(join(directory, "operator"), "utf8");
+  async function post(route, data) {
+    const response = await context.request.post(url + "/api/" + route, {
+      data,
+      maxRedirects: 0,
+      headers: { Origin: url },
+    });
+    assert.equal(response.status(), 200, route + " must authenticate the browser");
+    return response.json();
+  }
+  assert.ok((await post("operator-session", { token })).authenticated);
+  assert.ok((await post("governance-session", { companyId, principalToken })).active);
+  assert.ok((await post("human-session", { displayName: "Admission CI" })).authenticated);
+  const active = await post("company-session", { companyId });
+  assert.equal(active.company_id, companyId);
+  assert.ok(active.active);
+}
+
 /**
  * Live-data counterpart to the fixture proof above. The stubbed test pins what
  * the operator sees; this one proves the surfaces are actually WIRED to a real
@@ -416,7 +446,11 @@ test(
     });
 
     try {
-      await page.goto(`${baseUrl.replace(/\/$/, "")}/workspace/mission-control`, {
+      const liveUrl = (process.env.HSM_ADMISSION_URL ?? baseUrl).replace(/\/$/, "");
+      if (process.env.HSM_ADMISSION_AUTH_DIR) {
+        await signInForAdmission(context, liveUrl, process.env.HSM_ADMISSION_AUTH_DIR);
+      }
+      await page.goto(`${liveUrl}/workspace/mission-control`, {
         waitUntil: "domcontentloaded",
         timeout: 30_000,
       });

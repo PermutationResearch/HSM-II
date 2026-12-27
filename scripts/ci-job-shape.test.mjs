@@ -42,7 +42,7 @@ function stepCommand(body) {
       ?.trimEnd()
       .split("\n")
       .at(-1)
-      ?.match(/^          (node .+)$/)?.[1],
+      ?.match(/^          (?:"\$\{launcher\[@\]\}" )?(node .+)$/)?.[1],
   );
 }
 
@@ -87,7 +87,7 @@ const build = () => jobFor("bun run build", "web/company-console");
 const policies = () => jobFor("bun run test", "web/company-console");
 const desktop = () => jobFor("npm run compile", "web/company-console-desktop");
 
-test("five Company OS lanes remain independent and the single build only needs full-suite discovery", () => {
+test("five Company OS lanes remain independent and the build needs only discovery and its backend", () => {
   const independent = [contracts(), rust(), types(), policies(), desktop()];
   const lanes = [...independent, build()];
   assert.equal(
@@ -107,8 +107,8 @@ test("five Company OS lanes remain independent and the single build only needs f
   assert.equal(build().id, "full-suite:suites");
   assert.match(
     build().body,
-    /^    needs: inventory$/m,
-    "only inventory discovery may precede the build lane",
+    /^    needs: \[inventory, admission-console\]$/m,
+    "only inventory and the admission binary may precede the build lane",
   );
   assert.doesNotMatch(build().body, /^    if:/m);
 });

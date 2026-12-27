@@ -35,7 +35,9 @@ TREE="$(git rev-parse "$REV^{tree}")"
 LABEL="$REV ($(git rev-parse --short "$REV"))"
 
 if [[ -n "${HSM_VERIFIED_CONSOLE:-}" ]]; then
-  WORK="$(bash "$ROOT/scripts/ci-committed-source.sh")"
+  # On a failed-jobs rerun the producer's embedded migration path still
+  # names the attempt that built the verified binary.
+  WORK="$(GITHUB_RUN_ATTEMPT="${HSM_CONSOLE_BUILD_ATTEMPT:-$GITHUB_RUN_ATTEMPT}" bash "$ROOT/scripts/ci-committed-source.sh")"
 else
   WORK="$(mktemp -d "${TMPDIR:-/tmp}/committed-starts-XXXXXX")"
 fi
@@ -171,7 +173,7 @@ HSM_COMPANY_API_BEARER_TOKEN="$(gate_token)"
 HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN="$(gate_token)"
 export HSM_COMPANY_API_BEARER_TOKEN HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN
 export HSM_COMPANY_OS_PLATFORM_PRINCIPAL="startup-gate"
-unset HSM_COMPANY_API_ALLOW_NO_AUTH   # the bypass fails OPEN; never let it decide this gate
+unset HSM_COMPANY_API_ALLOW_NO_AUTH HSM_COMPANY_OS_TEST_ALLOW_NO_AUTH   # the bypass fails OPEN; never let it decide this gate
 export HSMII_HOME="$WORK/.hsmii"
 
 # The archive has no .git. Give only the two console invocations the checkout's
@@ -245,6 +247,14 @@ if [[ "$AUTHED" != "200" ]]; then
   exit 1
 fi
 echo "    authenticated read served (200)"
+
+# Keep the authenticated process, roles and migrated database alive for the
+# browser proof. The EXIT trap owns teardown even when a test fails.
+if [[ "${2:-}" == --console-admission ]]; then
+  shift 2
+  (( $# > 0 )) || { echo "Missing admission suite command" >&2; exit 2; }
+  HSM_ADMISSION_API="http://127.0.0.1:$PORT" bash "$ROOT/scripts/ci-console-live-admission.sh" "$@"
+fi
 
 echo
 echo "OK: $LABEL migrates a fresh database, boots, and serves an authenticated read."
