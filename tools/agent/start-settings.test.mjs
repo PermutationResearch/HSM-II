@@ -359,6 +359,61 @@ test("setup offers enabled models from local config without querying the provide
   assert.equal(l.asked.length, 0);
 });
 
+test("BloodTerminal account setup persists the selected model and keeps later picks local to chat", async (t) => {
+  const l = await lab(t, []);
+  delete l.env.AGENT_API_KEY;
+  delete l.env.DEEPSEEK_API_KEY;
+  delete l.env.AGENT_INSIDE;
+  keyring(l);
+  l.env.TERM_PROGRAM = "BloodTerminal";
+  l.env.BTERM_OMP_HOME = "1";
+  l.env.AGENT_OVERLAY = JSON.stringify({
+    providers: {
+      studio: {
+        url: l.url,
+        models: ["small", { id: "large", contextWindow: 32000 }, "hidden"],
+      },
+    },
+    enabledModels: { enabledModels: ["studio/small", "studio/large"] },
+  });
+  const ui = await typing(t, l, "chat", "--model", "studio/small");
+  await ui.see(/Press Enter to begin/);
+  ui.type("\r");
+  await ui.see(/omp · Blood \| providers \|/);
+  ui.type("studio");
+  await ui.see(/> studio \| Local/);
+  ui.type("\r");
+  await ui.see(/omp · Blood \| models \| 2/);
+  await ui.see(/studio\/large \| Configured \| 32k/);
+  assert.doesNotMatch(ui.all(), /studio\/hidden/);
+  ui.type("\x1b[98;1~");
+  await ui.see(/Ask a question/);
+  const saved = () => JSON.parse(readFileSync(join(l.env.AGENT_CONFIG, "config.json"), "utf8"));
+  assert.equal(saved().modelRoles.default, "studio/large");
+  ui.type("/model\r");
+  await ui.see(/> studio\/large \| Current/);
+  ui.type("\x1b[A\r");
+  await ui.see(/Ask a question/);
+  ui.type("keep this draft");
+  await ui.see(/keep this draft/);
+  ui.type("\x1bp");
+  await ui.see(/> studio\/small \| Current/);
+  ui.type("\x1b[B\r");
+  await ui.see(/keep this draft/);
+  ui.type("\x15");
+  ui.type("/model pick\r");
+  await ui.see(/> studio\/large \| Current/);
+  ui.type("\x1b");
+  await ui.see(/Ask a question/);
+  ui.type("/login\r");
+  await ui.see(/omp · Blood \| login \|/);
+  ui.type("\x1b");
+  await ui.see(/Ask a question/);
+  ui.type("/quit\r");
+  assert.equal(saved().modelRoles.default, "studio/large");
+  assert.equal(l.asked.length, 0);
+});
+
 test("startup.setupWizard asks once for provider, key and model", async (t) => {
   const l = await lab(t, []);
   delete l.env.AGENT_API_KEY;

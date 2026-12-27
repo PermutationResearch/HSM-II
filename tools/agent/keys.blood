@@ -191,7 +191,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let around = if shape_of_extension(shape) && Addons.on() { framed_by_extension(desk, shape, text, cols, state) } else { framed(shape, text, cols, state, help.ime_safe, tint, ascii) }
         let r = around.rows.clone()
         if asked is .Nothing && shape.is_empty() && !line.full.on && high >= 16 && cols >= 48 && !help.ime_safe && !line.vim && !ascii {
-            let title = if home { "omp · Blood" } else { "Agent" }
+            let title = if !home { "Agent" } else if line.conversation { "omp · Chat" } else { "omp · Blood" }
             let frame: Vec<str> = ["${BLUE}╭─ $title $OFF${DIM}${std.text.repeat("─", cols - std.text.str_width(title) - 5)}╮$OFF"]
             for row in r.rows { frame.push(row.clone()) }
             frame.push("${DIM}╰${std.text.repeat("─", cols - 3)}╯$OFF")
@@ -266,7 +266,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         // What is left of the prompt once it is done with.
         let done: str = if !line.full.on { "$out\r\n" } else if asked is .Nothing || asked is .Complete || asked is .Drop || asked is .Quit { "" } else { line.full.note_down("$BLUE${if ascii { ">" } else { "›" }} $OFF${line.text}\n"); line.full.follow(cols, high) }
         match asked {
-            .Send => { std.sys.Stdio.write_out(done)?; let text = line.text.clone(); line.next(); if !nexts.is_empty() && !text.is_empty() { note_prediction(nexts, text) }; return .Text { text } },
+            .Send => { std.sys.Stdio.write_out(if line.home && omp_returns_to_editor(line.text) { "\r$back\x1b[J" } else { done })?; let text = line.text.clone(); line.next(); if !nexts.is_empty() && !text.is_empty() { note_prediction(nexts, text) }; return .Text { text } },
             .Quit => { if line.may_quit(std.sys.Clock.wall().ns) { std.sys.Stdio.write_out(done)?; return .End }; asked = .Nothing; continue },
             .Drop => { if line.may_clear(std.sys.Clock.wall().ns) { line.clear() }; asked = .Nothing; continue },
             .Complete => {
@@ -306,7 +306,11 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
                     asked = .Nothing
                     continue
                 }
-                std.sys.Stdio.write_out(done)?
+                // Keep a model click's draft on the primary screen. Repainting it
+                // as submitted text would add an unsent turn to the transcript.
+                if line.home && line.order == "/model pick" {
+                    line.clear_picker = "\r$back\x1b[J"
+                } else { std.sys.Stdio.write_out(done)? }
                 return .Order { text: line.order.clone() }
             },
             .Picture => { std.sys.Stdio.write_out(done)?; return .Picture },

@@ -3469,6 +3469,8 @@ test(
   },
   async (t) => {
     const m = machine(t);
+    // An empty home can trigger zsh-newuser-install before the tab command.
+    writeFileSync(path.join(m.root, ".zshrc"), "# isolated test shell\n");
     await m.start(["--cols", "110", "--rows", "36"]);
     const id = m.ok(
       "new-tab",
@@ -3499,6 +3501,72 @@ test(
       () => view().includes("╭─ Agent") && view().includes("› /model"),
       "inline editing of the same draft",
     );
+  },
+);
+
+test(
+  "Blood omp model click preserves an unsent draft after a streamed reply",
+  { skip: skip || (!process.env.AGENT_BIN && "set AGENT_BIN to the Blood agent") },
+  async (t) => {
+    const m = machine(t);
+    // An empty home can trigger zsh-newuser-install before the tab command.
+    writeFileSync(path.join(m.root, ".zshrc"), "# isolated test shell\n");
+    let turns = 0;
+    const server = createServer((req, res) => {
+      req.resume();
+      if (req.method !== "POST") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ data: [{ id: "small" }, { id: "large" }] }));
+      }
+      turns++;
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      const chunk = (delta, finish_reason) =>
+        "data: " + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + "\n\n";
+      res.write(chunk({ role: "assistant", content: "Focused tests passed." }, null));
+      res.end(chunk({}, "stop") + "data: [DONE]\n\n");
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => server.close());
+    const url = `http://127.0.0.1:${server.address().port}/v1`;
+    const config = { providers: { studio: { url, models: ["small", "large"] } } };
+    await m.start(["--cols", "110", "--rows", "36"]);
+    const id = m.ok(
+      "new-tab",
+      "--",
+      "/usr/bin/env",
+      "AGENT_INSIDE=1",
+      "AGENT_OVERLAY=" + JSON.stringify(config),
+      process.env.AGENT_BIN,
+      "chat",
+      "--model",
+      "studio/small",
+    );
+    const view = () => m.ok("view", id);
+    await until(() => view().includes("╭─ omp · Blood"), "first editor", 30000);
+    m.ok("type", id, "What passed?", "--enter");
+    await until(
+      () => view().includes("╭─ omp · Chat") && view().includes("Focused tests passed."),
+      "reply",
+    );
+    m.ok("type", id, "leave this unsent");
+    await until(() => view().includes("leave this unsent"), "draft");
+    const { x, y, w, h } = m.pane(id);
+    m.ok(
+      "click",
+      String(Math.round(x + w / 2 - Math.min(736, w - 48) / 2 + 50)),
+      String(Math.round(y + h - 48)),
+    );
+    await until(
+      () => view().includes("omp · Blood | model |") && view().includes("studio/large"),
+      "model list",
+    );
+    m.ok("type", id, "studio/large", "--enter");
+    await until(
+      () => m.ok("bar", id).includes("model studio/large") && view().includes("leave this unsent"),
+      "new model",
+    );
+    assert.equal(view().split("leave this unsent").length, 2);
+    assert.equal(turns, 1);
   },
 );
 

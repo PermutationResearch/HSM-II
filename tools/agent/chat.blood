@@ -297,6 +297,11 @@ priv fn model_ready(model: str, url: str) needs { Machine } fails { Failed } { l
 
 pub fn Talk.keep(t: Talk) needs { Machine } fails { std.sys.IoError } { std.sys.Fs.write_atomic(std.path.join(t.mind.desk, "chat.json"), std.json.encode(t.kept))? }
 
+priv fn omp_returns_to_editor(text: str) -> bool {
+    let command = std.text.trim(text)
+    command == "/model" || command == "/model pick" || command == "/login"
+}
+
 /// Until the person leaves, or goes to the chat whose name it gives back.
 pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, view_here: View, mut input: std.bytes.Bytes) -> Way needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed, std.sys.IoError } {
     let t = given.clone()
@@ -371,7 +376,9 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     if t.set.on_or("skills", "enableSkillCommands", true) { for x in t.skills { commands.push("/${x.name} ") } }
     for x in knows_of(t.kept.root).sayings() { commands.push("/${x.name} ") }
     let line = Line.with(past)
-    line.home = v.screen && had.is_empty() && t.first.is_empty() && !full.on && !t.set.yes("startup", "quiet") && std.sys.Env.var("BTERM_OMP_HOME") == .Some("1") && std.sys.Env.var("TERM_PROGRAM") == .Some("BloodTerminal")
+    let native = v.screen && !full.on && !t.set.yes("startup", "quiet") && native_omp()
+    line.conversation = !had.is_empty()
+    line.home = native && t.first.is_empty()
     line.keys = own_keys(t.set)?
     line.ways = input_ways(t.set)?
     line.mouse = v.screen && t.set.yes("tui", "mouse")
@@ -391,7 +398,8 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     if v.screen && links_on(t.set) && ext_hears(t.mind.desk, "assistant_text") { v.renders = t.mind.desk.clone() }
     t.goal_moved_on(mut v)?
     if links_on(t.set) && !ext_named(t.mind.desk, "linkSchemes").is_empty() && key_bytes("alt-o") is .Some(k) { line.keys.push((k, "/links")) }
-    let foot = if v.screen { t.tell_bar(); t.foot() } else { "" }
+    let surface: str = if native && line.conversation { "active" } else { "" }
+    let foot = if v.screen { t.tell_bar(surface); t.foot() } else { "" }
     if !t.draft.is_empty() { if v.screen { line.put(t.draft) } else { v.say("${plain(t.draft)}\n")? }; t.draft = "" }
     let to = Way {}
     let next_at: i64 = 0
@@ -428,7 +436,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
                 if !queued.is_empty() { t.first = std.text.join(queued, "\n"); continue }
             }
             let got = if v.screen { type_line(mut line, typed, t.kept.root, t.mind.desk, commands, due, foot, t.mind.me, t.writing())? } else { match next_line(mut input)? { .Some(l) => Typed.Text { text: l.clone() }, .None => Typed.End } }
-            if !(got is .Due) { line.home = false; line.home_menu = [] }
+            if !(got is .Due) { line.home_menu = []; line.home_index = 0 }
             // A `/btw` answer can be folded while nothing was written under it.
             if !(got is .Due) { Addons.note("btw_block", "") }
             if !line.secrets_named.is_empty() { secrets_named_now(line.secrets_named)?; line.secrets_named = [] }
@@ -464,7 +472,22 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
                 },
                 .Picture => { match (try t.pasted()) { .Ok(path) => line.put("@$path "), .Err(e) => v.say("$RED${plain(e.why)}$OFF\n")? }; continue },
                 .Find => { if choose_one("Search what you asked ·", newest_first(line.past), "", 0) is .Some(p) { line.text = line.past[line.past.len() - 1 - p.at].clone(); line.at = line.text.len() }; continue },
-                .Order { text: said } => { if (try t.command_line(said, mut v)) is .Err(e) { v.say("$RED${plain(e.why)}$OFF\n")? }; if !t.draft.is_empty() { line.put(t.draft); t.draft = "" }; line.vim = t.set.yes("chat", "vim"); t.tell_bar(); foot = t.foot(); continue },
+                .Order { text: said } => {
+                    let result = try t.command_line(said, mut v)
+                    if !line.clear_picker.is_empty() {
+                        std.sys.Stdio.write_out(line.clear_picker)?
+                        line.clear_picker = ""
+                    }
+                    if result is .Err(e) {
+                        line.home = false
+                        v.say("$RED${plain(e.why)}$OFF\n")?
+                    } else if !omp_returns_to_editor(said) { line.home = false }
+                    if !t.draft.is_empty() { line.put(t.draft); t.draft = "" }
+                    line.vim = t.set.yes("chat", "vim")
+                    t.tell_bar(surface)
+                    foot = t.foot()
+                    continue
+                },
                 .Editor => { match (try t.edited(line.text)) { .Ok(new) => { line.text = new.clone(); line.at = new.len() }, .Err(e) => v.say("$RED${plain(e.why)}$OFF\n")? }; continue },
             }
         }
@@ -481,20 +504,27 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         text = t.ext_input(text, v)? ?? continue
         words = std.text.trim(text)
         if words.is_empty() { continue }
-        if words.starts_with("!") { t.by_hand(words[1..words.len()].clone(), v)?; continue }
+        if words.starts_with("!") { line.home = false; t.by_hand(words[1..words.len()].clone(), v)?; continue }
         if !words.starts_with("/") || words.contains("\n") {
             if t.needs_login {
                 if (try model_ready(t.kept.model, t.kept.url)) is .Err(e) {
                     v.say("$RED${plain(e.why)}$OFF\nUse /login or choose /model PROVIDER/NAME. Your draft is still here.\n")?
+                    line.home = false
                     line.put(text)
                     continue
                 }
                 t.needs_login = false
             }
+            if native {
+                line.conversation = true
+                line.home = true
+                surface = "active"
+                t.tell_bar("streaming")
+            }
             t.turn(text, mut v)?
             t.follow(mut v)?
             answered = true
-            if v.screen { t.tell_bar(); foot = t.foot(); recap_at = recap_due(t) }
+            if v.screen { t.tell_bar(surface); foot = t.foot(); recap_at = recap_due(t) }
             let room = t.mind.how.room
             idle_at = if room.on && room.idle && t.mind.used() >= room.idle_tokens { std.sys.Clock.wall().ns + room.idle_seconds.to_i64() * 1_000_000_000 } else { 0 }
             continue
@@ -502,6 +532,8 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         let at = std.text.find(words, " ") ?? words.len()
         let rest = std.text.trim(words[at..words.len()])
         let did = try t.command(words[0..at].clone(), rest, mut v)
+        // Leave command output and connection errors visible in the terminal.
+        line.home = native && did is .Ok(.Stay) && omp_returns_to_editor(words)
         match did {
             .Ok(.Stay) => {},
             .Ok(.Leave) => if !t.ext_stays(v)? { break },
@@ -509,7 +541,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
             .Err(e) => v.say("$RED${plain(e.why)}$OFF\n")?,
         }
         if !t.draft.is_empty() { if v.screen { line.put(t.draft) } else { v.say("${plain(t.draft)}\n")? }; t.draft = "" }
-        if v.screen { t.tell_bar(); foot = t.foot(); line.vim = t.set.yes("chat", "vim") }
+        if v.screen { t.tell_bar(surface); foot = t.foot(); line.vim = t.set.yes("chat", "vim") }
         if t.every > 0 && next_at == 0 { next_at = std.sys.Clock.wall().ns + t.every.to_i64() * 1_000_000_000 }
     }
     if t.set.yes("chat", "memory") && !one_of(["off", "decisions"], memory_kind(t.kept.root)) && !t.fleeting && exchanges(t.name).len() >= had.len() + 2 {

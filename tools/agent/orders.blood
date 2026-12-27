@@ -124,7 +124,7 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
 priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
     match word {
         "/quit" | "/exit" => return .Leave,
-        "/login" => t.sign("login", rest, v)?,
+        "/login" => if v.screen && native_omp() && rest.is_empty() { t.native_login(v, false)? } else { t.sign("login", rest, v)? },
         "/logout" => t.sign("logout", rest, v)?,
         "/help" => t.help(v)?,
         "/collab" => t.collab(rest, mut v)?,
@@ -223,6 +223,10 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             return .Go { way: Way { name, dir } }
         },
         "/model" => {
+            if v.screen && native_omp() && (rest.is_empty() || rest == "pick") {
+                let _ = t.native_models("", false)?
+                return .Stay
+            }
             if rest == "roles" { t.model_role(mut v)?; return .Stay }
             if rest.is_empty() && t.kept.engine is .Local {
                 for n in choose(t.kept.model, t.kept.url)?.place.offered(20)? { v.say("${if n == t.kept.model { "●" } else { " " }} ${plain(n)}${plain(start_tags(t.set, n))}\n")? }

@@ -11,6 +11,8 @@ pub struct Line {
     /// The native first prompt and its current completion list. The terminal
     /// can choose a row by number, never supply text to run as that row.
     pub home: bool = false
+    pub conversation: bool = false
+    pub clear_picker: str = ""
     pub home_menu: Vec<str> = []
     pub home_index: u64 = 0
     /// `tui.mouse` outside the fullscreen window: the terminal reports clicks,

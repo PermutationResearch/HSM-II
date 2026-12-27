@@ -45,12 +45,16 @@ priv fn bt_omp_split(text: str, col: u64) -> (str, str) {
 }
 
 priv fn bt_omp_prompt(term: vt.Terminal, bar: str) -> Option<BtOmp> {
+    bt_omp_editor(term, bar, "Blood")
+}
+
+priv fn bt_omp_editor(term: vt.Terminal, bar: str, title: str) -> Option<BtOmp> {
     if bar.is_empty() || term.viewport_offset() != 0 || term.selection() is .Some(_) { return .None }
     let cursor = term.cursor()
     let row = cursor.row
     let rows = term.size().rows
     if row == 0 || row + 1 >= rows || cursor.col < 2 { return .None }
-    if !term.row_text(row - 1).starts_with("╭─ omp · Blood ") || !term.row_text(row + 1).starts_with("╰─") { return .None }
+    if !term.row_text(row - 1).starts_with("╭─ omp · $title ") || !term.row_text(row + 1).starts_with("╰─") { return .None }
     let input = term.row_text(row)
     if !input.starts_with("› ") && input != "›" { return .None }
     let text = if input.len() > "› ".len() { input["› ".len()..input.len()].clone() } else { "" }
@@ -159,6 +163,10 @@ priv fn bt_omp_logo(mut v: ui.View<BtMsg>, pal: ChPalette) {
 }
 
 priv fn bt_omp_card(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: BtOmpLayout) {
+    bt_omp_card_at(mut v, pal, home, box, 138.0)
+}
+
+priv fn bt_omp_card_at(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: BtOmpLayout, height: f32) {
     let fg = ch_ink(pal)
     let muted = ch_tone(pal, 0xA1ABBB, 0x485469)
     let empty = home.before.is_empty() && home.after.is_empty()
@@ -167,7 +175,7 @@ priv fn bt_omp_card(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: BtO
         border: .Some(ch_tone(pal, 0x2C303B, 0xCDD4DF)), border_w: 1.0, radius: 26.0,
         shadow_blur: 15.0, shadow_alpha: 0.35, shadow_dy: 6.0, clip_children: true,
     })
-    v.col("editor", ui.Box { style: card, w: .Fill, h: .Fixed { pt: 138.0 }, pad: ui.Insets.xy(13.0, 12.0) }) { mut v =>
+    v.col("editor", ui.Box { style: card, w: .Fill, h: .Fixed { pt: height }, pad: ui.Insets.xy(13.0, 12.0) }) { mut v =>
         v.row("input", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
             if empty {
                 v.text("hint", "What are we cooking?", ch_text_style(mut v, muted, 14.0, ui.FACE_REGULAR))

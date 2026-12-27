@@ -36,11 +36,12 @@ priv fn Talk.bar_lines(t: Talk, branch: str) -> Vec<str> needs { Machine } {
 
 /// Sends the bar where OSC 7501 is read and it is new, to a terminal that knows
 /// ours or when asked for.
-pub fn Talk.tell_bar(t: Talk) needs { Machine, std.sys.Stdio } {
+pub fn Talk.tell_bar(t: Talk, surface: str = "") needs { Machine, std.sys.Stdio } {
     let status = Addons.noted("program_status")
     let ours = (std.sys.Env.var("TERM_PROGRAM") ?? "") == "BloodTerminal"
     if status == "off" || !ours && status != "on" || !std.sys.Stdio.is_tty(2) { return }
     let lines = t.bar_lines(t.branch_line())
+    if ours && !surface.is_empty() { lines.push("omp_chat\t$surface") }
     let report = "\u{1b}]7501;state=idle:id=composer:bar=${std.enc.base64_str(std.text.join(lines, "\n"), .Standard)}\u{1b}\\"
     if Addons.noted("bar_sent") == report { return }
     Addons.note("bar_sent", report)

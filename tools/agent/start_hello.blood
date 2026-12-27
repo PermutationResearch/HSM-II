@@ -8,7 +8,7 @@ priv const START_STEPS_VERSION: u64 = 1
 
 priv const START_SPLASH: [str; 5] = ["  __ _  __ _  ___ _ __ | |_ ", " / _` |/ _` |/ _ \\ '_ \\| __|", "| (_| | (_| |  __/ | | | |_ ", " \\__,_|\\__, |\\___|_| |_|\\__|", "       |___/                 "]
 
-pub fn Talk.start_hello(mut t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+pub fn Talk.start_hello(mut t: Talk, v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
     if t.set.on_or("startup", "quiet", false) { return }
     if t.set.yes("startup", "showSplash") {
         for line in START_SPLASH {
@@ -29,6 +29,7 @@ pub fn Talk.start_hello(mut t: Talk, v: View) needs { Machine, std.sys.Stdio } f
         std.sys.Fs.write_atomic(seen, "$START_STEPS_VERSION\n")?
     } catch { std.sys.IoError { .. } => return }
     try {
+        if native_omp() { t.native_login(v, true)?; return }
         let chosen = setup_choices(v, t.needs_login)?
         if t.needs_login && !chosen.is_empty() {
             t.select_model(chosen)?

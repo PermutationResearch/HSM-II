@@ -1,0 +1,409 @@
+namespace agent
+
+// BloodTerminal paints this alternate screen as an omp picker. Its visible rows
+// are the entire protocol. Account commands run after leaving the picker.
+fn native_omp() -> bool needs { std.sys.Env } {
+    std.sys.Env.var("BTERM_OMP_HOME") == .Some("1") && std.sys.Env.var("TERM_PROGRAM") == .Some("BloodTerminal")
+}
+
+struct OmpRow {
+    label: str
+    detail: str
+    value: str
+    action: str = ""
+    available: bool = true
+    size: str = ""
+    price: str = ""
+    title: str = ""
+    provider: str = ""
+    roles: Vec<str> = []
+    recent: bool = false
+    effort: str = ""
+}
+
+struct OmpScope {
+    providers: Vec<str> = []
+    active: u64 = 0
+    effort: str = "default"
+}
+
+const OMP_EFFORTS: [str; 6] = ["default", "minimal", "low", "medium", "high", "xhigh"]
+
+fn omp_scope(rows: [OmpRow], effort: str) -> OmpScope {
+    let scope = OmpScope {}
+    if !effort.is_empty() { scope.effort = effort.clone() }
+    for row in rows {
+        if !row.provider.is_empty() && !scope.providers.contains(row.provider) { scope.providers.push(row.provider.clone()) }
+    }
+    scope
+}
+
+fn omp_matches(rows: [OmpRow], query: str, provider: str = "") -> Vec<u64> {
+    let words = std.text.split(std.text.lower(query), " ")
+    let matches: Vec<u64> = []
+    for i in 0..rows.len() {
+        if !provider.is_empty() && rows[i].provider != provider { continue }
+        if !query.is_empty() {
+            let text = std.text.lower("${rows[i].label} ${rows[i].detail} ${rows[i].title} ${std.text.join(rows[i].roles, " ")}")
+            let hit = true
+            for w in words {
+                if w.starts_with("@") {
+                    let found = false
+                    for role in rows[i].roles { if std.text.lower(role).starts_with(w[1..w.len()]) { found = true; break } }
+                    if !found { hit = false; break }
+                } else if !text.contains(w) { hit = false; break }
+            }
+            if !hit { continue }
+        }
+        matches.push(i)
+    }
+    matches
+}
+
+priv fn omp_field(text: str) -> str {
+    std.text.replace(std.text.replace(std.text.replace(plain(text), "\n", " "), "\t", " "), "|", "/")
+}
+
+fn omp_frame(mode: str, rows: [OmpRow], query: str, matches: [u64], at: u64, first: u64, count: u64, width: u64, scope: OmpScope = OmpScope {}) -> str {
+    let lines: Vec<str> = ["omp · Blood | $mode | ${matches.len()}", "Search: ${last_columns(omp_field(query), width - 8)}"]
+    for i in first..std.num.min(matches.len(), first + count) {
+        let row = rows[matches[i]]
+        let label = first_columns(omp_field(row.label), width - 8)
+        let info = omp_field(row.detail)
+        if !row.size.is_empty() || !row.price.is_empty() { info.push(" | ${row.size} | ${row.price}") }
+        let detail = first_columns(info, width - 5 - std.text.str_width(label))
+        lines.push("${if i == at { ">" } else { "-" }} $label | $detail")
+    }
+    if mode == "model" {
+        // Metadata follows the ordinary options so older renderers keep
+        // the same ids and row clicks.
+        let recent: u64 = 0
+        for i in matches { if !rows[i].recent { break }; recent += 1 }
+        let roles: Vec<str> = []
+        let names: Vec<str> = []
+        for i in first..std.num.min(matches.len(), first + count) {
+            let row = rows[matches[i]]
+            roles.push(std.text.join(row.roles, ","))
+            names.push(omp_field(row.title))
+        }
+        lines.push(first_columns("Scope: $recent|$first|${omp_field(scope.effort)}|${scope.active}|${std.text.join(scope.providers, ",")}", width))
+        lines.push(first_columns("Roles: ${std.text.join(roles, "|")}", width))
+        lines.push(first_columns("Names: ${std.text.join(names, "|")}", width))
+    } else { lines.push("") }
+    lines.push(match mode {
+        "start" => "Press Enter to begin",
+        "model" => first_columns("Tab provider   Ctrl-T effort   Enter select   Esc cancel", width),
+        "providers" | "models" => "Enter select   Tab skip   Esc back   Ctrl-C exit",
+        _ => "Enter select   Esc cancel",
+    })
+    "\x1b[H\x1b[2J${std.text.join(lines, "\r\n")}"
+}
+
+fn omp_point(key: str, first: u64, count: u64, total: u64) -> Option<u64> {
+    if !key.starts_with("\x1b[98;") || !key.ends_with("~") { return .None }
+    let row = std.num.parse_u64(key[5..key.len() - 1]) ?? return .None
+    if row >= count || first + row >= total { return .None }
+    .Some(first + row)
+}
+
+fn omp_picker_index(key: str, code: str, size: u64) -> Option<u64> {
+    let prefix = "\x1b[$code;"
+    if !key.starts_with(prefix) || !key.ends_with("~") { return .None }
+    let index = std.num.parse_u64(key[prefix.len()..key.len() - 1]) ?? return .None
+    if index >= size { return .None }
+    .Some(index)
+}
+
+fn omp_scope_key(mut scope: OmpScope, key: str) -> bool {
+    let size = scope.providers.len() + 1
+    if key == "\t" { scope.active = (scope.active + 1) % size; return true }
+    if key == "\x1b[Z" { scope.active = (scope.active + size - 1) % size; return true }
+    if omp_picker_index(key, "97", size) is .Some(i) { scope.active = i; return true }
+    if omp_picker_index(key, "96", OMP_EFFORTS.len()) is .Some(i) { scope.effort = OMP_EFFORTS[i].clone(); return true }
+    if key == "\x14" {
+        let next: u64 = 0
+        for i in 0..OMP_EFFORTS.len() { if OMP_EFFORTS[i] == scope.effort { next = (i + 1) % OMP_EFFORTS.len() } }
+        scope.effort = OMP_EFFORTS[next].clone()
+        return true
+    }
+    false
+}
+
+priv fn omp_selected(row: OmpRow, scope: OmpScope) -> OmpRow {
+    let selected = row.clone()
+    selected.effort = scope.effort.clone()
+    selected
+}
+
+priv fn omp_pick(mode: str, rows: [OmpRow], initial: u64, effort: str = "") -> Option<OmpRow> needs { std.sys.Stdio, std.sys.Tty, std.os.Libc, Addons } {
+    let line = Line.with([])
+    let scope = omp_scope(rows, effort)
+    let at = initial
+    let pending: Vec<u8> = []
+    let drawn: str = ""
+    let _ = try std.sys.Stdio.write_out("\x1b[?1049h\x1b[?25l")
+    defer { let _ = try std.sys.Stdio.write_out("\x1b[?1049l\x1b[?25h") }
+    while true {
+        let provider = if scope.active == 0 { "" } else { scope.providers[scope.active - 1].clone() }
+        let matches = omp_matches(rows, line.text, provider)
+        at = std.num.min(at, if matches.is_empty() { 0 } else { matches.len() - 1 })
+        let count = if mode == "model" { std.num.min(std.num.max(screen_rows(), 7) - 6, 11) } else { std.num.min(std.num.max(screen_rows(), 5) - 4, 8) }
+        let half = (count - 1) / 2
+        let first = if matches.len() <= count || at <= half { 0 } else { std.num.min(at - half, matches.len() - count) }
+        if pending.is_empty() {
+            let frame = omp_frame(mode, rows, line.text, matches, at, first, count, std.num.max(columns(), 10) - 1, scope)
+            if frame != drawn {
+                if (try std.sys.Stdio.write_out(frame)) is .Err(_) { return .None }
+                drawn = frame
+            }
+        }
+        if pending.is_empty() || key_length(pending) is .None {
+            let bytes = std.bytes.Bytes.new()
+            let got = try std.sys.read_fd_within(0, "the terminal", mut bytes, if pending.is_empty() { 1_000_000_000 } else { 40_000_000 }, true)
+            match got {
+                .Ok(n) => if n == 0 { return .None },
+                .Err(e) => {
+                    if !(e.kind is .TimedOut) { return .None }
+                    if pending.len() == 1 && pending[0] == 27 { return .Some(OmpRow { label: "", detail: "", value: "", action: "back" }) }
+                    pending = []
+                    continue
+                },
+            }
+            for b in bytes.view_of() { pending.push(b) }
+            continue
+        }
+        let n = key_length(pending) ?? continue
+        let key = picked_key(std.text.from_utf8_lossy(pending[0..n]))
+        pending = [pending[i] for i in n..pending.len()]
+        if key == "\x03" || key == "\x04" { return .None }
+        if key == "\x1b" { return .Some(OmpRow { label: "", detail: "", value: "", action: "back" }) }
+        if key == "\t" && (mode == "providers" || mode == "models") { return .Some(OmpRow { label: "", detail: "", value: "", action: "skip" }) }
+        if mode == "model" {
+            let before = scope.active
+            if omp_scope_key(mut scope, key) {
+                if scope.active != before { at = 0 }
+                continue
+            }
+        }
+        if key == "\r" || key == "\n" {
+            if mode == "start" { return .Some(OmpRow { label: "", detail: "", value: "", action: "begin" }) }
+            if !matches.is_empty() {
+                if rows[matches[at]].available { return .Some(omp_selected(rows[matches[at]], scope)) }
+                continue
+            }
+            let name = std.text.trim(line.text)
+            if (mode == "model" || mode == "models") && !name.is_empty() && !name.contains(" ") && !name.starts_with("@") {
+                return .Some(OmpRow { label: name.clone(), detail: "", value: if provider.is_empty() || name.contains("/") { name.clone() } else { "$provider/$name" }, action: "typed", effort: scope.effort.clone() })
+            }
+            continue
+        }
+        if mode == "start" { continue }
+        if omp_point(key, first, count, matches.len()) is .Some(i) {
+            if rows[matches[i]].available { return .Some(omp_selected(rows[matches[i]], scope)) }
+            at = i
+            continue
+        }
+        match key {
+            "\x1b[A" | "\x1bOA" | "\x10" => at = if at > 0 { at - 1 } else { matches.len() },
+            "\x1b[B" | "\x1bOB" | "\x0e" => at = if at + 1 < matches.len() { at + 1 } else { 0 },
+            "\x1b[5~" => at = if at > count { at - count } else { 0 },
+            "\x1b[6~" => at += count,
+            "\x1b[H" => at = 0,
+            "\x1b[F" => at = matches.len(),
+            _ => if !key.starts_with("\x1b") { let _ = line.take(std.bytes.of_str(key)); at = 0 },
+        }
+    }
+    .None
+}
+
+priv fn omp_providers() -> Vec<OmpRow> needs { Machine } fails { Failed } {
+    let rows: Vec<OmpRow> = []
+    for c in login_choices("login")? {
+        let label = if c.oauth { c.name.clone() } else { match c.name {
+            "claude" => "Anthropic (Claude Pro/Max)",
+            "codex" => "OpenAI (ChatGPT Plus/Pro)",
+            "openrouter" => "OpenRouter",
+            "vertex" => "Google Vertex AI",
+            "bedrock" => "Amazon Bedrock",
+            _ => c.name.clone(),
+        } }
+        let action = if c.active { "ready" } else if c.oauth || c.name == "openrouter" { "login" } else { "client" }
+        rows.push(OmpRow { label, detail: c.detail.clone(), value: c.name.clone(), action, available: c.available })
+    }
+    let stored = secret_names("agent-chat") ?? []
+    for p in places()? {
+        if p.oauth || p.url.is_empty() || !(p.cloud is .Nobody) { continue }
+        let local = on_this_mac(p.url)
+        let ready = local || stored.contains(host_of(p.url)) || p.stream || !p.given.is_empty() || !p.command.is_empty()
+        if !p.env.is_empty() && !(std.sys.Env.var(p.env) ?? "").is_empty() { ready = true }
+        for name in p.also { if !name.is_empty() && !(std.sys.Env.var(name) ?? "").is_empty() { ready = true } }
+        let label = match p.name {
+            "openai" => "OpenAI",
+            "anthropic" => "Anthropic",
+            "ollama" => "Ollama",
+            "openrouter" => "OpenRouter (API key)",
+            _ => p.name.clone(),
+        }
+        let detail = if local { "Local" } else if ready { "Configured" } else { "API key" }
+        rows.push(OmpRow { label, detail, value: p.name.clone(), action: if ready { "ready" } else { "key" } })
+    }
+    rows
+}
+
+fn omp_info(model: std.json.Value) -> (str, str) {
+    let room = dig(model, ["contextWindow"]).as_u64() ?? dig(model, ["context"]).as_u64() ?? 0
+    let size = if room == 0 { "" } else if room < 1000 { "$room" } else { "${room / 1000}k" }
+    let price: str = ""
+    if dig(model, ["cost", "input"]).as_f64() is .Some(input) && dig(model, ["cost", "output"]).as_f64() is .Some(output) {
+        price = if input == 0.0 && output == 0.0 { "free" } else { "$$${std.text.fmt_f64_fixed(input, 2)}/$$${std.text.fmt_f64_fixed(output, 2)}" }
+    }
+    (size, price)
+}
+
+priv fn omp_add_model(mut rows: Vec<OmpRow>, name: str, current: str, source: str, data: std.json.Value) {
+    if name.is_empty() || name != omp_field(name) || name.contains("://") { return }
+    for row in rows { if row.value == name { return } }
+    let (size, price) = omp_info(data)
+    let title = text_at(data, "name")
+    let span = std.text.splitn(name, "/", 2u64)
+    let provider = if span.len() == 2 && !span[0].contains(",") { span[0].clone() } else { "" }
+    rows.push(OmpRow { title, provider, label: name.clone(), value: name.clone(), detail: if current == name { "Current" } else { source.clone() }, size, price })
+}
+
+/// Only promote existing choices. A stale session cannot add a disabled
+/// model to the list. Read chat metadata only, never past message bodies.
+priv fn omp_recent(current: str) -> Vec<str> needs { Machine } {
+    let recent: Vec<str> = []
+    if !current.is_empty() { recent.push(current.clone()) }
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(desk_of("")) ?? [] { if entry.name.starts_with("chat-") { names.push(entry.name.clone()) } }
+    names.sort()
+    names.reverse()
+    for i in 0..std.num.min(32, names.len()) {
+        if (try kept_of(names[i])) is .Ok(chat) && !chat.model.is_empty() && !recent.contains(chat.model) {
+            recent.push(chat.model.clone())
+            if recent.len() >= 10 { break }
+        }
+    }
+    recent
+}
+
+fn omp_promote(rows: [OmpRow], recent: [str]) -> Vec<OmpRow> {
+    let out: Vec<OmpRow> = []
+    for name in recent {
+        for row in rows {
+            if row.value != name { continue }
+            let found = row.clone()
+            found.recent = true
+            out.push(found)
+            break
+        }
+    }
+    for row in rows { if !one_of(recent, row.value) { out.push(row.clone()) } }
+    out
+}
+
+priv fn omp_tag(mut rows: Vec<OmpRow>, set: Settings) needs { std.sys.Env } {
+    let roles: Vec<str> = ["default", "smol", "slow", "tiny", "plan", "commit", "vision", "task", "judge", "advisor"]
+    for source in [set.value("modelRoles", "modelRoles") ?? std.json.Value.Null, dig(set.preset(), ["modelRoles"])] {
+        for role in names_in(source) { if !roles.contains(role) { roles.push(role.clone()) } }
+    }
+    for role in roles {
+        if role.contains(",") || role != omp_field(role) { continue }
+        let id = set.role(role)
+        if id.is_empty() { continue }
+        for i in 0..rows.len() {
+            if rows[i].value == id { rows[i].roles.push(role.clone()); break }
+        }
+    }
+}
+
+priv fn Talk.omp_catalog(t: Talk, provider: str, setup: bool) -> Vec<OmpRow> needs { Machine } fails { Failed } {
+    let rows: Vec<OmpRow> = []
+    let current = if t.needs_login { "" } else { t.kept.model.clone() }
+    let enabled = scoped_list(own_part("enabledModels")?)
+    if t.kept.engine is .Local {
+        let providers = own_part("providers")?
+        for p in places()? {
+            if !provider.is_empty() && p.name != provider { continue }
+            for m in parts_of(dig(providers, [p.name.clone(), "models"])) {
+                let id = m.as_str() ?? text_at(m, "id")
+                if id.is_empty() || !model_enabled(enabled, p.name, id) { continue }
+                omp_add_model(mut rows, "${p.name}/$id", current, "Configured", m)
+            }
+            if !provider.is_empty() && rows.is_empty() && (try p.offered(3)) is .Ok(ids) {
+                for id in ids {
+                    if !id.is_empty() && model_enabled(enabled, p.name, id) { omp_add_model(mut rows, "${p.name}/$id", current, "Available", .Null) }
+                }
+            }
+        }
+        let aliases = own_part("models")?
+        for n in names_in(aliases) {
+            if (try choose(n, t.kept.url)) is .Ok(c) && (provider.is_empty() || provider == c.place.name) {
+                omp_add_model(mut rows, n, current, "Configured", dig(aliases, [n.clone()]))
+            }
+        }
+        if !setup && provider.is_empty() && !t.needs_login && rows.is_empty() && (try choose(current, t.kept.url)) is .Ok(c) && (try c.place.offered(3)) is .Ok(ids) {
+            for id in ids {
+                if id.is_empty() || !model_enabled(enabled, c.place.name, id) { continue }
+                let name = if current.starts_with("${c.place.name}/") { "${c.place.name}/$id" } else { id.clone() }
+                omp_add_model(mut rows, name, current, "Available", .Null)
+            }
+        }
+    }
+    if provider.is_empty() {
+        for name in t.set.list("chat", "cycle") { omp_add_model(mut rows, name, current, "Configured", .Null) }
+        omp_add_model(mut rows, t.set.role("default"), current, "Default", .Null)
+        omp_add_model(mut rows, current, current, "Current", .Null)
+    }
+    if !setup {
+        omp_tag(mut rows, t.set)
+        return omp_promote(rows, omp_recent(current))
+    }
+    rows
+}
+
+fn Talk.native_models(mut t: Talk, provider: str, setup: bool) -> bool needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
+    let rows = t.omp_catalog(provider, setup)?
+    let at: u64 = 0
+    for i in 0..rows.len() { if rows[i].value == t.kept.model { at = i } }
+    let pick = omp_pick(if setup { "models" } else { "model" }, rows, at, t.kept.think) ?? return false
+    if pick.action == "back" { return true }
+    if pick.action == "skip" { return false }
+    let name = pick.value.clone()
+    if pick.action == "typed" && !provider.is_empty() && !name.contains("/") { name = "$provider/$name" }
+    if t.kept.engine is .Local && !t.needs_login && name != t.kept.model { let _ = choose(name, t.kept.url)?.place.keys()? }
+    t.select_model(name)?
+    if !setup && !pick.effort.is_empty() {
+        let chosen = if pick.effort == "default" { "" } else { pick.effort.clone() }
+        if chosen != t.kept.think { t.kept.think = chosen.clone(); t.mind.think = chosen; t.settle()? }
+    }
+    if setup {
+        try {
+            let _ = configure("modelRoles.default", std.json.encode(name), false)?
+            t.set = t.set.held("modelRoles", "default", name)
+        } catch { std.sys.IoError { kind, .. } => fail Failed { why: "could not save the default model: ${kind.message()}" }, _ => ? }
+    }
+    false
+}
+
+fn Talk.native_login(mut t: Talk, v: View, setup: bool) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
+    let welcome = setup
+    while true {
+        if welcome {
+            let begin = omp_pick("start", [], 0) ?? return
+            if begin.action != "begin" { return }
+            welcome = false
+        }
+        let rows = omp_providers()?
+        let choice = omp_pick(if setup { "providers" } else { "login" }, rows, 0) ?? return
+        if choice.action == "back" { if !setup { return }; welcome = true; continue }
+        if choice.action == "key" {
+            hand_over_until(shell_line([t.mind.me.clone(), "key", "add"]), choice.value, "", "", "", true)?
+        } else if choice.action == "client" || choice.action == "login" {
+            t.sign("login", choice.value, v)?
+            if choice.action == "client" { return }
+        }
+        if !t.native_models(choice.value, setup)? { return }
+    }
+}

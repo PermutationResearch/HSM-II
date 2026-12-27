@@ -50,7 +50,7 @@ Run `code-agent` with no arguments in a terminal to open a chat in the current
 folder. Input and output must both be terminals. Scripts still need an explicit
 command such as `code-agent chat`.
 
-On a fresh terminal without a configured provider, press Enter to connect later
+In a plain terminal without a configured provider, press Enter to connect later
 or select a provider and model now. If the selected provider has models in
 your local configuration, you can choose an enabled model by number or type
 a name. Building this list makes no provider request. Type `skip` to skip
@@ -59,12 +59,32 @@ symbols, the input line and colors. The local Ollama option uses a model you
 already have installed. Use `/model ollama/NAME` with a name from `ollama list`.
 The chat keeps an unsent draft in the editor if credentials are missing.
 
-In a current Blood Terminal, a new chat opens with the omp composer.
-Use the model button to open the model picker. Type `/`, move with Up or
-Down, then press Tab or click a row to put that command in the draft.
-Enter runs the highlighted command. Esc switches to the inline editor
-with the draft intact. The transcript, multiline drafts, Vim mode, custom
-composer shapes and small panes use the terminal editor.
+In Blood Terminal, press Enter on the first launch screen, then type to
+filter accounts. Choose a provider and an enabled model to save the default
+for new chats. A local provider can work without a key. A provider with no
+configured list may request its models when selected. Tab skips setup.
+Use `/login` to return to accounts. Key entry and vendor sign-in run in the
+terminal, outside the account list.
+
+In a chat, click the model name, press Alt+P or run `/model`. Search by name,
+then click a row or press Enter to change this chat's model. Esc cancels.
+The model button keeps the current draft. Type `@smol` or another role to
+filter, use Tab to cycle providers, and Ctrl+T to cycle reasoning effort.
+The effort applies when you confirm the model. The Recent group contains
+the current model and available models from recent chats.
+
+The Frontier chart uses an offline reference set from omp 19.8.14.
+Its price axis uses a mix of three input tokens to one output token.
+The chart includes reference routes even if you have no account for them.
+A blank Int column means that Blood has no score for the model.
+
+Scroll back in the terminal to
+read earlier turns. The inline editor handles multiline drafts, Vim mode,
+custom composer shapes and small panes.
+
+Type `/`, move with Up or Down, then press Tab or click a row to put that
+command in the draft. Enter runs the highlighted command. Esc in the
+composer switches to inline editing with the draft intact.
 
 In the inline editor, type `/` at the start of a line. Tab inserts a suggestion
 and cycles through the list. Enter runs the command on the input line.

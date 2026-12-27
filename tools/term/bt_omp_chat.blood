@@ -1,0 +1,219 @@
+namespace bterm
+
+/// A projection of the current PTY, with no stored copy of a conversation.
+/// Scrolling, selecting, approvals and alternate screens belong to the VT.
+priv enum BtOmpRole { User, Reply, Tool, Success, Error, Usage, Gap }
+priv struct BtOmpRow { text: str, role: BtOmpRole, height: f32, lines: Vec<str> = [] }
+priv struct BtOmpChat {
+    editor: BtOmp, box: BtOmpLayout, busy: bool, progress: str = "", rows: Vec<BtOmpRow> = [], start: u64 = 0
+}
+
+priv fn bt_omp_role(line: str) -> BtOmpRole {
+    if line.is_empty() { return .Gap }
+    if line.starts_with("› ") { return .User }
+    if line.starts_with("● ") { return .Tool }
+    if line.starts_with("  ✓ ") || line.starts_with("  + ") { return .Success }
+    if line.starts_with("  ✗ ") || line.starts_with("  - ") || line.starts_with("Error:") { return .Error }
+    if line.contains("s · ") && (line.contains(" token") || line.contains("Ctrl-C stops")) { return .Usage }
+    .Reply
+}
+
+/// Split a long run only at cell boundaries. Prefer breaking at a space
+/// when it would not leave most of the line empty.
+priv fn bt_omp_wrap(line: str, cols: u64) -> (str, str) {
+    if std.text.str_width(line) <= cols { return (line.clone(), "") }
+    let (head, tail) = bt_omp_split(line, cols)
+    let first = std.text.trim_end(head).clone()
+    if first.len() == head.len() && (try std.text.rfind(head, " ")) is .Ok(space) && space > head.len() / 2 {
+        return (line[0..space].clone(), line[space + 1..line.len()].clone())
+    }
+    (first, tail)
+}
+
+priv fn bt_omp_append(mut rows: Vec<BtOmpRow>, line: str, cols: u64) {
+    let role = bt_omp_role(line)
+    if role is .Gap {
+        if !rows.is_empty() && !(rows[rows.len() - 1].role is .Gap) {
+            rows.push(BtOmpRow { text: "", role, height: 8.0 })
+        }
+        return
+    }
+    let rest = if role is .User { line["› ".len()..line.len()].clone() } else { line.clone() }
+    let lines: Vec<str> = []
+    while !rest.is_empty() {
+        let (text, next) = bt_omp_wrap(rest, cols)
+        if role is .User { lines.push(text) }
+        else { rows.push(BtOmpRow { text, role: role.clone(), height: 22.0 }) }
+        rest = next
+    }
+    if !lines.is_empty() {
+        rows.push(BtOmpRow { text: lines[0].clone(), role, height: 37.0 + lines.len().to_f32() * 22.0, lines })
+    }
+}
+
+priv fn bt_omp_chat_width(w: f32) -> f32 {
+    std.f32.min(880.0, w - 48.0)
+}
+
+priv fn bt_omp_chat(term: vt.Terminal, bar: str, w: f32, h: f32) -> Option<BtOmpChat> {
+    if bar.is_empty() || term.is_alt_screen() || term.viewport_offset() != 0 || term.selection() is .Some(_) { return .None }
+    let busy = false
+    let model = bt_bar_read(bar).model
+    let editor = BtOmp { model }
+    for part in std.text.lines(bar) {
+        if part == "omp_chat\tstreaming" { busy = true }
+        if part.starts_with("path\t") { editor.path = part[5..part.len()].clone() }
+    }
+    if editor.model.is_empty() { return .None }
+    if !busy { editor = bt_omp_editor(term, bar, "Chat") ?? return .None }
+    let box = bt_omp_layout(editor, w, h) ?? return .None
+    box.top = h - 110.0
+    let chat = BtOmpChat { editor, box, busy }
+    let cols = ((bt_omp_chat_width(w) - 40.0) / 8.5).to_u64()
+    let end = if busy { term.cursor().row + 1 } else { term.cursor().row.saturating_sub(1u64) }
+    let start = end
+    for i in 0u64..end {
+        let line = term.row_text(i)
+        if busy && (line.starts_with("╭─") || line.starts_with("? ") || line.contains("Ctrl+Enter yes") || line.contains("always this · n no") || line.contains("Esc cancels")) { return .None }
+        if line.starts_with("› ") && start == end { start = i }
+    }
+    // A long reply can push its opening turn into scrollback. Keep its
+    // visible continuation, but never prepend a shell to a new thread.
+    if start == end && term.scrollback_len() > 0 { start = 0 }
+    let i = start
+    while i < end {
+        let line = term.row_text(i)
+        while i + 1 < end && bt_fold_continues(term, term.scrollback_len() + i) {
+            i += 1
+            line.push(term.row_text(i))
+        }
+        i += 1
+        if line.contains("Ctrl-C stops") {
+            if busy { chat.progress = line.clone() }
+            continue
+        }
+        bt_omp_append(mut chat.rows, line, cols)
+    }
+    if chat.rows.is_empty() { return .None }
+    chat.start = chat.rows.len()
+    let room = chat.box.top - 58.0
+    while chat.start > 0 {
+        room -= chat.rows[chat.start - 1].height
+        if room < 0.0 { break }
+        chat.start -= 1
+    }
+    // Without VT history the wheel cannot reveal clipped lines. Retain
+    // the original PTY layout in that case, and for an oversized bubble.
+    if chat.start == chat.rows.len() || chat.start > 0 && term.scrollback_len() == 0 { return .None }
+    .Some(chat)
+}
+
+/// The chooser owns the alternate screen. Read the suspended editor from
+/// the primary screen without changing the PTY or publishing its draft.
+priv fn bt_draw_model_overlay(mut v: ui.View<BtMsg>, pal: ChPalette, panel: BtOmpPicker, term: vt.Terminal, bar: str, w: f32, h: f32) {
+    let primary = term.clone()
+    primary.modes.screen = .Primary
+    let back = ch_tone(pal, 0x15181F, 0xF8F8F8)
+    v.stack("model_overlay", ui.Box { w: .Fill, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(back), clip_children: true }) }) { mut v =>
+        if bt_omp_chat(primary, bar, w, h) is .Some(chat) {
+            bt_draw_omp_chat(mut v, pal, chat, w, h)
+        } else {
+            let editor = bt_omp_prompt(primary, bar) ?? BtOmp { model: bt_bar_read(bar).model }
+            if bt_omp_layout(editor, w, h) is .Some(box) {
+                box.top = h - 110.0
+                bt_draw_omp_chat(mut v, pal, BtOmpChat { editor, box, busy: false }, w, h)
+            }
+        }
+        bt_draw_omp_picker(mut v, pal, panel, w, h)
+    }
+}
+
+priv fn bt_omp_chat_press(chat: BtOmpChat, x: f32, y: f32, w: f32, h: f32) -> str {
+    let box = chat.box
+    if x < 0.0 || x >= w || y < 0.0 || y >= h { return "" }
+    if box.count > 0 && y < box.top {
+        let top = box.top - box.count.to_f32() * 32.0 - 12.0
+        if y < top || y >= box.top - 12.0 { return "" }
+        return bt_omp_press(chat.editor, box, x, box.top + 48.0 + y - top)
+    }
+    if y < box.top + 46.0 || y >= box.top + 78.0 { return "" }
+    if x >= box.left + box.width - 44.0 && x < box.left + box.width - 12.0 {
+        return if chat.busy { "\x03" } else { "\r" }
+    }
+    if !chat.busy && box.count == 0 && x >= box.left + 14.0 && x < box.left + 14.0 + box.pill { return "\x1bp" }
+    ""
+}
+
+priv fn bt_omp_chat_row(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at: u64, caret: bool) {
+    let muted = ch_tone(pal, 0xA1ABBB, 0x656565)
+    let color = match row.role {
+        .Error => ch_tone(pal, 0xFF9B90, 0xAC312B),
+        .Success => ch_tone(pal, 0x80D5A0, 0x227141),
+        .Tool | .Usage => muted,
+        _ => ch_ink(pal),
+    }
+    let user = row.role is .User
+    let mono = row.role is .Tool || row.role is .Success || row.role is .Error || row.text.starts_with("    ")
+    v.row_ix(at, ui.Box { w: .Fill, h: .Fixed { pt: row.height }, align: .Center, justify: if user { .End } else { .Start } }) { mut v =>
+        if user {
+            let bubble = v.style(ui.Style { bg: .Some(ch_tone(pal, 0x2A2F3A, 0xE5E5E5)), radius: 17.0, clip_children: true })
+            v.col("bubble", ui.Box { w: .Hug, h: .Fixed { pt: row.height - 18.0 }, pad: ui.Insets.xy(16.0, 9.5), style: bubble }) { mut v =>
+                for i in 0u64..row.lines.len() {
+                    v.row_ix(i, ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, align: .Center }) { mut v =>
+                        v.text("prompt", row.lines[i].clone(), ch_text_style(mut v, color, 14.0, ui.FACE_REGULAR))
+                    }
+                }
+            }
+        } else if !(row.role is .Gap) {
+            let size: f32 = if mono || row.role is .Usage { 13.0 } else { 14.0 }
+            v.text("message", row.text.clone(), ch_text_style(mut v, color, size, if mono { ui.FACE_MONO } else { ui.FACE_REGULAR }))
+            if caret {
+                v.rect("caret", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 16.0 }, style: v.style(ui.Style { bg: .Some(ch_tone(pal, 0x52BECB, 0x307E89)) }) })
+            }
+        }
+    }
+}
+
+priv fn bt_draw_omp_chat(mut v: ui.View<BtMsg>, pal: ChPalette, chat: BtOmpChat, w: f32, h: f32) {
+    let box = chat.box
+    let back = ch_tone(pal, 0x15181F, 0xF8F8F8)
+    let muted = ch_tone(pal, 0xA1ABBB, 0x656565)
+    let side = (w - bt_omp_chat_width(w)) * 0.5
+    let room = box.top - 48.0
+    for i in chat.start..chat.rows.len() { room -= chat.rows[i].height }
+    let logo = room >= 90.0 && !chat.rows.is_empty() && chat.start == 0 && chat.rows[0].role is .User
+    let space = if logo { std.f32.min(85.0, (room - 56.0) * 0.5) } else { 14.0 }
+    v.stack("omp_chat", ui.Box { w: .Fill, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(back), clip_children: true }) }) { mut v =>
+        v.col("thread", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: side, right: side, top: space, bottom: 0.0 } }) { mut v =>
+            if logo {
+                bt_omp_logo(mut v, pal)
+                v.spacer("margin", .Fill, .Fixed { pt: space })
+            }
+            for i in chat.start..chat.rows.len() {
+                bt_omp_chat_row(mut v, pal, chat.rows[i], i, chat.busy && i + 1 == chat.rows.len())
+            }
+        }
+        v.col("composer", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: box.left, right: box.left, top: box.top - 40.0, bottom: 0.0 } }) { mut v =>
+            v.row("status", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                if chat.busy {
+                    bt_omp_icon(mut v, "waveform", "⋮", muted)
+                    v.text_box("progress", if chat.progress.is_empty() { "Working…" } else { chat.progress.clone() }, .Fill, .Hug, ch_text_style(mut v, muted, 13.0, ui.FACE_REGULAR))
+                }
+            }
+            bt_omp_card_at(mut v, pal, chat.editor, box, 90.0)
+        }
+        if chat.busy {
+            v.col("stop", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: box.left + box.width - 45.0, top: box.top + 46.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                let button = v.style(ui.Style { bg: .Some(ch_ink(pal)), corners: .Circle })
+                v.row("control", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: button }) { mut v =>
+                    v.rect("square", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 }, style: v.style(ui.Style { bg: .Some(back), radius: 2.0 }) })
+                }
+            }
+        }
+        if box.count > 0 {
+            v.col("choices", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: box.left + 18.0, top: box.top - box.count.to_f32() * 32.0 - 18.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                bt_omp_menu(mut v, pal, chat.editor, box)
+            }
+        }
+    }
+}

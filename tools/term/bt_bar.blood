@@ -34,6 +34,7 @@ priv fn bt_bar_read(text: str) -> BtBar {
             "provider" => bar.provider = said,
             "model" => bar.model = said,
             "effort" => effort = said,
+            "omp_chat" => {},
             _ => bar.chips.push(said),
         }
     }
@@ -88,12 +89,49 @@ priv fn bt_on_send(rect: LyRect, x: f32, y: f32) -> bool {
     x >= rect.x + rect.w - BT_SEND_W_PT - BT_BAR_PAD_PT * 2.0 && x < rect.x + rect.w && y >= rect.y + rect.h - BT_BAR_H_PT
 }
 
+/// Draw and hit-test the same live pane. Permission prompts stay in the PTY.
+priv enum BtOmpSurface {
+    Picker(BtOmpPicker),
+    Home { home: BtOmp, layout: BtOmpLayout },
+    Chat(BtOmpChat),
+}
+
+priv fn bt_omp_surface(m: BtWinModel, pi: u64, w: f32, h: f32) -> Option<BtOmpSurface> {
+    if bt_head_h(m, h) != 0.0 || bt_tmux_line_h(m, m.panes[pi].id, h) != 0.0 { return .None }
+    if bt_omp_picker(m.panes[pi].state.term, w, h) is .Some(panel) { return .Some(.Picker(panel)) }
+    if bt_waits(m, m.panes[pi].id) { return .None }
+    if bt_omp_prompt(m.panes[pi].state.term, m.panes[pi].reports.bar) is .Some(home) && bt_omp_layout(home, w, h) is .Some(layout) {
+        return .Some(.Home { home: home, layout: layout })
+    }
+    if bt_omp_chat(m.panes[pi].state.term, m.panes[pi].reports.bar, w, h) is .Some(chat) { return .Some(.Chat(chat)) }
+    .None
+}
+
+priv fn bt_omp_wheel(mut app: BtApp, win_id: u64, at: LyPaneRect, dy: i32, mux: view BtMux) -> bool needs { pty.PtySys, std.os.Libc, std.Log } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return false }
+    let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), at.pane) else { return false }
+    if dy == 0 || !app.wins[wi].model.panes[pi].state.term.is_alt_screen() { return false }
+    if bt_omp_surface(app.wins[wi].model, pi, at.rect.w, at.rect.h) is .Some(.Picker(_)) {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str(if dy > 0 { "\x1b[A" } else { "\x1b[B" })
+        bt_send_pty_bytes(mut app, app.wins[wi].model.panes[pi].mux_id, move bytes, mux)
+        return true
+    }
+    false
+}
+
 /// A press on the bar is not the program's: Send types Enter into the pane.
 priv fn bt_bar_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f32, mux: view BtMux) -> bool needs { pty.PtySys, std.os.Libc, std.Log } {
     let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return false }
     let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), at.pane) else { return false }
-    if bt_head_h(app.wins[wi].model, at.rect.h) == 0.0 && bt_tmux_line_h(app.wins[wi].model, at.pane, at.rect.h) == 0.0 && bt_omp_prompt(app.wins[wi].model.panes[pi].state.term, app.wins[wi].model.panes[pi].reports.bar) is .Some(home) && bt_omp_layout(home, at.rect.w, at.rect.h) is .Some(layout) {
-        let key = bt_omp_press(home, layout, x - at.rect.x, y - at.rect.y)
+    if bt_omp_surface(app.wins[wi].model, pi, at.rect.w, at.rect.h) is .Some(surface) {
+        let dx = x - at.rect.x
+        let dy = y - at.rect.y
+        let key = match surface {
+            .Picker(panel) => bt_omp_picker_press(panel, dx, dy, at.rect.w, at.rect.h),
+            .Home { home: home, layout: layout } => bt_omp_press(home, layout, dx, dy),
+            .Chat(chat) => bt_omp_chat_press(chat, dx, dy, at.rect.w, at.rect.h),
+        }
         if !key.is_empty() {
             let bytes = std.bytes.Bytes.new()
             bytes.push_str(key)
@@ -117,8 +155,16 @@ priv fn bt_draw_pane(m: BtWinModel, pal: ChPalette, pane: PaneId, w: f32, h: f32
     let head: f32 = bt_head_h(m, h)
     let bar: f32 = bt_bar_h(m.panes[pi].reports, w, h)
     let tmux: f32 = bt_tmux_line_h(m, pane, h)
-    if head == 0.0 && tmux == 0.0 && bt_omp_prompt(m.panes[pi].state.term, m.panes[pi].reports.bar) is .Some(home) && bt_omp_layout(home, w, h) is .Some(layout) {
-        bt_draw_omp(mut v, pal, home, layout, w, h)
+    if bt_omp_surface(m, pi, w, h) is .Some(surface) {
+        match surface {
+            .Picker(panel) => {
+                if bt_picker_box(panel, w, h).floating {
+                    bt_draw_model_overlay(mut v, pal, panel, m.panes[pi].state.term, m.panes[pi].reports.bar, w, h)
+                } else { bt_draw_omp_picker(mut v, pal, panel, w, h) }
+            },
+            .Home { home: home, layout: layout } => bt_draw_omp(mut v, pal, home, layout, w, h),
+            .Chat(chat) => bt_draw_omp_chat(mut v, pal, chat, w, h),
+        }
         return
     }
     if head == 0.0 && bar == 0.0 && tmux == 0.0 {

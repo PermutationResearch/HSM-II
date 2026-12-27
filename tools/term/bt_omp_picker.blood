@@ -1,0 +1,415 @@
+namespace bterm
+
+/// A picker is an alternate-screen view of Agent's own list. The terminal
+/// sends a row index or a normal key. It never supplies an account, model,
+/// secret, or command to the agent.
+priv struct BtOmpChoice { label: str, detail: str, name: str = "", roles: str = "" }
+priv struct BtOmpPicker {
+    mode: str = "", query: str = "", total: u64 = 0,
+    rows: Vec<BtOmpChoice> = [], selected: u64 = 0,
+    recent: u64 = 0, offset: u64 = 0, effort: str = "default",
+    provider: u64 = 0, providers: Vec<str> = []
+}
+
+priv fn bt_omp_picker(term: vt.Terminal, w: f32, h: f32) -> Option<BtOmpPicker> {
+    if w < 310.0 || h < 260.0 || !(term.modes.screen is .Alternate) || term.viewport_offset() != 0 || term.selection() is .Some(_) { return .None }
+    let header = term.row_text(0)
+    if !header.starts_with("omp · Blood | ") { return .None }
+    let fields = std.text.split(header, " | ")
+    if fields.len() != 3 { return .None }
+    let mode = fields[1].clone()
+    let total = std.num.parse_u64(fields[2]) ?? return .None
+    if mode == "start" { return .Some(BtOmpPicker { mode }) }
+    if mode != "providers" && mode != "models" && mode != "login" && mode != "model" { return .None }
+    let filter = term.row_text(1)
+    if !filter.starts_with("Search: ") && filter != "Search:" { return .None }
+    let query = if filter.len() > 8 { filter[8..filter.len()].clone() } else { "" }
+    let p = BtOmpPicker { mode, query, total }
+    let marked = false
+    for i in 2u64..std.num.min(term.size().rows, 13u64) {
+        let text = term.row_text(i)
+        if !text.starts_with("> ") && !text.starts_with("- ") { break }
+        let parts = std.text.splitn(text[2..text.len()].clone(), " | ", 2u64)
+        if parts.is_empty() || parts[0].is_empty() { return .None }
+        if text.starts_with("> ") {
+            if marked { return .None }
+            p.selected = p.rows.len()
+            marked = true
+        }
+        // A VT row drops trailing blanks after an empty price column.
+        let detail = if parts.len() == 2 { parts[1].clone() } else { "" }
+        if detail.ends_with(" |") { detail = detail[0..detail.len() - 2].clone() }
+        p.rows.push(BtOmpChoice { label: parts[0].clone(), detail })
+    }
+    // A partial redraw should leave the plain editor visible.
+    if p.rows.len() > total || total > 0 && !marked { return .None }
+    let meta = 2u64 + p.rows.len()
+    if p.mode == "model" && meta + 2 < term.size().rows {
+        let scope = term.row_text(meta)
+        if scope.starts_with("Scope: ") {
+            let parts = std.text.split(scope[7..scope.len()].clone(), "|")
+            if parts.len() >= 5 {
+                p.recent = std.num.min(p.total, std.num.parse_u64(parts[0]) ?? 0)
+                p.offset = std.num.min(p.total, std.num.parse_u64(parts[1]) ?? 0)
+                p.effort = parts[2].clone()
+                p.provider = std.num.parse_u64(parts[3]) ?? 0
+                if !parts[4].is_empty() { for provider in std.text.split(parts[4], ",") { p.providers.push(provider.clone()) } }
+            }
+            for k in 1u64..3u64 {
+                let line = term.row_text(meta + k)
+                if !line.starts_with(if k == 1 { "Roles: " } else { "Names: " }) { continue }
+                let values = std.text.split(line[7..line.len()].clone(), "|")
+                for i in 0u64..std.num.min(values.len(), p.rows.len()) {
+                    if k == 1 { p.rows[i].roles = values[i].clone() }
+                    else if values.len() == p.rows.len() || i + 1 < values.len() { p.rows[i].name = values[i].clone() }
+                }
+            }
+        }
+    }
+    .Some(p)
+}
+
+priv fn bt_picker_account(p: BtOmpPicker) -> bool { p.mode == "providers" || p.mode == "login" }
+priv fn bt_picker_setup(p: BtOmpPicker) -> bool { p.mode == "providers" || p.mode == "models" }
+
+priv struct BtPickerBox {
+    side: f32, right: f32, floating: bool, top: f32, bottom: f32, row_h: f32, skip_w: f32, action_w: f32,
+    first: u64, count: u64
+}
+
+priv const BT_PICKER_TITLE: f32 = 52.0
+priv const BT_PICKER_FOOT: f32 = 48.0
+
+/// Geometry shared by painting and hit testing. Agent scrolls its result
+/// window. A short pane may need a smaller window within that one.
+priv fn bt_picker_rail(p: BtOmpPicker, w: f32) -> f32 {
+    if p.mode == "model" && w >= 830.0 { std.f32.min(488.0, std.f32.max(340.0, w - 664.0)) } else { 0.0 }
+}
+
+priv fn bt_picker_box(p: BtOmpPicker, w: f32, h: f32) -> BtPickerBox {
+    let side = std.f32.min(32.0, std.f32.max(10.0, (w - 370.0) / 10.0))
+    let top: f32 = if h < 410.0 { 48.0 } else { 66.0 }
+    let bottom = h - (if h < 410.0 { 10.0 } else { 28.0 })
+    let floating = p.mode == "model" && w >= 520.0 && h >= 442.0
+    let right = side
+    if floating {
+        bottom = h - 128.0
+        top = std.f32.max(14.0, bottom - 380.0)
+        let span = 518.0 + bt_picker_rail(p, w)
+        side = std.f32.max(12.0, std.f32.min(w - span - 8.0, (w - 736.0) * 0.5))
+        right = std.f32.max(8.0, w - side - span)
+    }
+    let row_h: f32 = if !bt_picker_account(p) { 36.0 } else if h < 410.0 { 44.0 } else { 54.0 }
+    let room = ((bottom - top - BT_PICKER_TITLE - BT_PICKER_FOOT - bt_picker_inset(p)) / row_h).to_u64()
+    let count = std.num.min(room, p.rows.len())
+    let first = p.selected.saturating_sub(count.saturating_sub(1u64))
+    let action_w: f32 = if p.mode == "models" { 111.0 } else if p.mode == "model" { 86.0 } else { 68.0 }
+    BtPickerBox { side, right, floating, top, bottom, row_h, action_w, skip_w: if bt_picker_setup(p) { 53.0 } else { 66.0 }, first, count }
+}
+
+priv fn bt_omp_picker_press(panel: BtOmpPicker, x: f32, y: f32, w: f32, h: f32) -> str {
+    if panel.mode == "start" {
+        return if x >= 28.0 && x <= 192.0 && y >= h - 76.0 && y <= h - 24.0 { "\r" } else { "" }
+    }
+    let box = bt_picker_box(panel, w, h)
+    let right = w - box.right - bt_picker_rail(panel, w)
+    if box.floating { return bt_models_press(panel, box, x, y, right, w) }
+    if y >= box.top - 39.0 && y < box.top - 6.0 && x >= w - box.side - 94.0 && x < w - box.side {
+        return if bt_picker_setup(panel) { "\x03" } else { "\x1b" }
+    }
+    if y >= box.bottom - 36.0 && y < box.bottom - 12.0 {
+        let action = right - 20.0 - box.action_w
+        if x >= action && x < right - 20.0 && bt_picker_live(panel) { return "\r" }
+        if x >= action - 8.0 - box.skip_w && x < action - 8.0 { return if bt_picker_setup(panel) { "\t" } else { "\x1b" } }
+    }
+    let offset = y - box.top - BT_PICKER_TITLE - bt_picker_inset(panel)
+    if x >= box.side + 10.0 && x < right - 10.0 && offset >= 0.0 && offset < box.row_h * box.count.to_f32() {
+        let index = box.first + (offset / box.row_h).to_u64()
+        if !bt_picker_available(panel.rows[index]) { return "" }
+        return "\x1b[98;$index~"
+    }
+    ""
+}
+
+priv fn bt_picker_muted(pal: ChPalette) -> ui.Color { ch_tone(pal, 0xA1ABBB, 0x485469) }
+priv fn bt_picker_edge(pal: ChPalette) -> ui.Color { ch_tone(pal, 0x252931, 0xD4DAE3) }
+
+/// The two bars of the mark scale down for the setup breadcrumb.
+priv fn bt_picker_mark(mut v: ui.View<BtMsg>, pal: ChPalette, size: f32, brand: bool) {
+    let ink = if brand { ch_tone(pal, 0xBA63F9, 0x9138C3) } else { ch_ink(pal) }
+    let leg = if brand { ch_tone(pal, 0x6A8BFF, 0x4D4ECC) } else { ch_ink(pal) }
+    let light = v.style(ui.Style { bg: .Some(ink) })
+    let deep = v.style(ui.Style { bg: .Some(leg) })
+    v.col("pi", ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size * 0.83 } }) { mut v =>
+        v.rect("cross", ui.Box { w: .Fill, h: .Fixed { pt: size * 0.17 }, style: light })
+        v.row("legs", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.spacer("in", .Fixed { pt: size * 0.25 }, .Fill)
+            v.rect("left", ui.Box { w: .Fixed { pt: size * 0.17 }, h: .Fixed { pt: size * 0.48 }, style: light })
+            v.spacer("gap", .Fixed { pt: size * 0.17 }, .Fill)
+            v.rect("right", ui.Box { w: .Fixed { pt: size * 0.17 }, h: .Fill, style: deep })
+        }
+    }
+}
+
+priv fn bt_picker_start(mut v: ui.View<BtMsg>, pal: ChPalette, h: f32) {
+    let ink = ch_ink(pal)
+    let dim = ch_text_style(mut v, bt_picker_muted(pal), 13.0, ui.FACE_REGULAR)
+    v.col("welcome", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 32.0, right: 0.0, top: h * 0.5 - 34.0, bottom: 30.0 } }) { mut v =>
+        v.row("brand", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, gap: 16.0, align: .Center }) { mut v =>
+            bt_picker_mark(mut v, pal, 43.0, false)
+            v.col("name", ui.Box { w: .Hug, h: .Hug, gap: 5.0 }) { mut v =>
+                v.text("title", "omp", ch_text_style(mut v, ink, 38.0, ui.FACE_SEMIBOLD))
+                v.text("version", "Blood 0.0.23", dim)
+            }
+        }
+        v.spacer("space", .Fill, .Fill)
+        let style = v.style(ui.Style { hover_bg: .Some(bt_picker_edge(pal)), radius: 7.0 })
+        v.row("begin", ui.Box { style, w: .Hug, h: .Fixed { pt: 32.0 }, align: .Center, gap: 7.0, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
+            v.text("press", "Press", dim)
+            v.row("key", ui.Box { style: v.style(ui.Style { bg: .Some(bt_picker_edge(pal)), radius: 4.0 }), w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center }) { mut v =>
+                bt_omp_icon(mut v, "return", "↵", bt_picker_muted(pal))
+            }
+            v.text("to", "to begin", dim)
+        }
+    }
+}
+
+priv fn bt_picker_step(mut v: ui.View<BtMsg>, pal: ChPalette, key: str, title: str, n: str, current: bool, done: bool) {
+    let rim = ch_tone(pal, 0x343A44, 0xB5BBC6)
+    let color = if current { ch_tone(pal, 0x007BB6, 0x006D9D) } else if done { ch_tone(pal, 0x153E34, 0xC5EFE4) } else { ui.Color.clear() }
+    let digit = if current { ui.Color.from_rgb(0xFFFFFF, 1.0) } else if done { ch_tone(pal, 0x60E2BD, 0x106947) } else { bt_picker_muted(pal) }
+    v.row(key, ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+        let style = v.style(ui.Style { bg: .Some(color), corners: .Circle, border: .Some(if !done && !current { rim } else { color }), border_w: 1.0 })
+        v.row("badge", ui.Box { style, w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }) { mut v =>
+            v.text("digit", if done { "✓" } else { n.clone() }, ch_text_style(mut v, digit, 11.0, ui.FACE_MEDIUM))
+        }
+        v.text("title", title.clone(), ch_text_style(mut v, if current { ch_ink(pal) } else { bt_picker_muted(pal) }, 13.0, ui.FACE_MEDIUM))
+    }
+}
+
+priv fn bt_picker_top(mut v: ui.View<BtMsg>, pal: ChPalette, p: BtOmpPicker, box: BtPickerBox, w: f32) {
+    let setup = bt_picker_setup(p)
+    let dim = ch_text_style(mut v, bt_picker_muted(pal), 13.0, ui.FACE_MEDIUM)
+    let first = bt_picker_account(p)
+    v.col("top", ui.Box { w: .Fill, h: .Fixed { pt: box.top }, justify: .End }) { mut v =>
+        v.row("nav", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, align: .Center }) { mut v =>
+            if w > 520.0 || !setup {
+                v.row("brand", ui.Box { w: .Fixed { pt: 146.0 }, h: .Fill, gap: 9.0, align: .Center }) { mut v =>
+                    bt_picker_mark(mut v, pal, 18.0, true)
+                    v.text("name", "omp", ch_text_style(mut v, ch_ink(pal), 15.0, ui.FACE_SEMIBOLD))
+                    v.rect("separator", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 14.0 }, style: v.style(ui.Style { bg: .Some(bt_picker_edge(pal)) }) })
+                    v.text("label", if setup { "Setup" } else if first { "Account" } else { "Model" }, dim)
+                }
+                v.spacer("a", .Fill, .Fill)
+            }
+            if setup {
+                bt_picker_step(mut v, pal, "login", "Sign in", "1", first, !first)
+                v.row("spine", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fill, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                    v.rect("rule", ui.Box { style: v.style(ui.Style { bg: .Some(ch_tone(pal, 0x373C46, 0xC0C7D0)) }), w: .Fill, h: .Fixed { pt: 1.0 } })
+                }
+                bt_picker_step(mut v, pal, "model", "Model", "2", !first, false)
+            }
+            v.spacer("b", .Fill, .Fill)
+            v.row("dismiss", ui.Box { w: .Fixed { pt: if w > 520.0 { 146.0 } else { 90.0 } }, h: .Fill, align: .Center, justify: .End }) { mut v =>
+                v.text("label", if setup { "Exit setup  ⌃C" } else { "Close  Esc" }, dim)
+            }
+        }
+    }
+}
+
+priv fn bt_picker_filter(mut v: ui.View<BtMsg>, pal: ChPalette, p: BtOmpPicker, wide: bool) {
+    let first = bt_picker_account(p)
+    let dim = bt_picker_muted(pal)
+    let query = p.query.clone()
+    let ink = ch_ink(pal)
+    let large = ch_text_style(mut v, ink, 15.0, ui.FACE_REGULAR)
+    v.row("filter", ui.Box { w: .Fill, h: .Fixed { pt: BT_PICKER_TITLE - 1.0 }, align: .Center, gap: 14.0, pad: ui.Insets.xy(19.0, 0.0) }) { mut v =>
+        bt_omp_icon(mut v, if first { "key" } else { "cpu" }, if first { "⚿" } else { "◇" }, dim)
+        if wide {
+            let title = if first { "Sign in to your providers" } else if p.mode == "model" { "Choose a model" } else { "Choose your default model" }
+            let note = if first { "You can connect more than one." } else if p.mode == "model" { "Use this model in the current chat." } else { "Used by new sessions. Change it with /model." }
+            v.col("heading", ui.Box { w: .Hug, h: .Hug, gap: 7.0 }) { mut v =>
+                v.text("title", title, ch_text_style(mut v, ink, 15.0, ui.FACE_SEMIBOLD))
+                v.text("note", note, ch_text_style(mut v, dim, 13.0, ui.FACE_REGULAR))
+            }
+            v.rect("divider", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 24.0 }, style: v.style(ui.Style { bg: .Some(bt_picker_edge(pal)) }) })
+        }
+        v.row("search", ui.Box { w: .Fill, h: .Fill, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            if !query.is_empty() { v.text("query", query.clone(), large) }
+            v.rect("cursor", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fixed { pt: 17.0 }, style: v.style(ui.Style { bg: .Some(ink) }) })
+            if query.is_empty() { v.text("hint", if first { "Search providers…" } else { "Search models…" }, ch_text_style(mut v, dim, 15.0, ui.FACE_REGULAR)) }
+        }
+        v.text("count", "${p.total}", ch_text_style(mut v, dim, 13.0, ui.FACE_REGULAR))
+    }
+    v.rect("bottom_rule", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(bt_picker_edge(pal)) }) })
+}
+
+priv fn bt_picker_badge(mut v: ui.View<BtMsg>, pal: ChPalette, label: str) {
+    let name = std.text.lower(label)
+    let (symbol, glyph, color) = if name.contains("anthropic") || name.contains("claude") {
+        ("sun.max.fill", "✳", ch_tone(pal, 0xF48450, 0xB3420A))
+    } else if name.contains("openai") || name.contains("codex") || name.contains("gpt") {
+        ("hexagon.fill", "⬢", ch_tone(pal, 0x9CAFFF, 0x385FD4))
+    } else if name.contains("google") || name.contains("gemini") {
+        ("sparkle", "✦", ch_tone(pal, 0x64B1FF, 0x1771AF))
+    } else if name.contains("openrouter") {
+        ("arrow.triangle.branch", "⑂", ch_tone(pal, 0xCDF417, 0x54700A))
+    } else if name.contains("stencil") {
+        ("point.3.connected.trianglepath.dotted", "△", ch_ink(pal))
+    } else if name.contains("ollama") || name.contains("local") {
+        ("desktopcomputer", "▣", ch_tone(pal, 0x6CDDBC, 0x087C71))
+    } else {
+        ("cpu", "◇", ch_ink(pal))
+    }
+    v.row("icon", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        if std.os.target() is .MacOs { ch_symbol(mut v, symbol, 20.0, 16.0, color, false) } else { v.text("glyph", glyph.clone(), ch_text_style(mut v, color, 17.0, ui.FACE_MEDIUM)) }
+    }
+}
+
+priv fn bt_picker_available(item: BtOmpChoice) -> bool {
+    !item.detail.ends_with("not installed") && !item.detail.ends_with("OAuth needs HTTPS or loopback")
+}
+
+priv fn bt_picker_live(p: BtOmpPicker) -> bool {
+    if !p.rows.is_empty() { return bt_picker_available(p.rows[p.selected]) }
+    !bt_picker_account(p) && !p.query.is_empty() && !p.query.contains(" ")
+}
+
+priv fn bt_picker_inset(p: BtOmpPicker) -> f32 {
+    if !bt_picker_account(p) && !p.rows.is_empty() { 34.0 } else { 2.0 }
+}
+
+priv fn bt_model_columns(mut v: ui.View<BtMsg>, pal: ChPalette, label: str, status: str, context: str, price: str, wide: bool, heading: bool) {
+    let dim = ch_text_style(mut v, bt_picker_muted(pal), 13.0, ui.FACE_REGULAR)
+    if !heading { bt_picker_badge(mut v, pal, label) }
+    v.text_box("model", label.clone(), .Fill, .Hug, if heading { dim } else { ch_text_style(mut v, ch_ink(pal), 14.0, ui.FACE_REGULAR) })
+    if !status.is_empty() {
+        let tag = if status == "Current" { ch_tone(pal, 0x69DDB5, 0x156447) } else { bt_picker_muted(pal) }
+        v.text("tag", status.clone(), ch_text_style(mut v, tag, 12.0, ui.FACE_MEDIUM))
+    }
+    if wide {
+        v.text_box("ctx", context.clone(), .Fixed { pt: 56.0 }, .Hug, dim)
+        v.text_box("price", price.clone(), .Fixed { pt: 92.0 }, .Hug, dim)
+    }
+}
+
+priv fn bt_picker_list(mut v: ui.View<BtMsg>, pal: ChPalette, p: BtOmpPicker, box: BtPickerBox, w: f32) {
+    let dim = ch_text_style(mut v, bt_picker_muted(pal), 13.0, ui.FACE_REGULAR)
+    let ink = ch_text_style(mut v, ch_ink(pal), 14.0, ui.FACE_MEDIUM)
+    let clip = v.style(ui.Style { clip_children: true })
+    v.col("options", ui.Box { style: clip, w: .Fill, h: .Fill, pad: ui.Insets { left: 10.0, right: 10.0, top: 2.0, bottom: 0.0 } }) { mut v =>
+        if bt_picker_inset(p) > 2.0 {
+            v.row("columns", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                bt_model_columns(mut v, pal, "Models", "", "Ctx", "$$/M", w > 690.0, true)
+            }
+        }
+        if p.rows.is_empty() {
+            let no_models = p.query.is_empty() && !bt_picker_account(p)
+            let hint = if no_models { if bt_picker_setup(p) { "No models yet. Skip this step and run /login to sign in to a provider." } else { "No models yet. Run /login to sign in to a provider." } } else if bt_picker_account(p) { "No matching providers. Try a different search." } else { "No matching models. Try a different search." }
+            v.col("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.text_box("message", hint, .Hug, .Hug, ch_text_style(mut v, bt_picker_muted(pal), 14.0, ui.FACE_REGULAR))
+                if !bt_picker_account(p) {
+                    v.spacer("space", .Fill, .Fixed { pt: 12.0 })
+                    v.text_box("manual", "Type a model ID or provider/model and press Enter.", .Hug, .Hug, dim)
+                }
+            }
+        }
+        for i in box.first..box.first + box.count {
+            let item = p.rows[i].clone()
+            let bg = if i == p.selected { ch_tone(pal, 0x34373E, 0xDCE5F2) } else { ui.Color.clear() }
+            let st = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(ch_tone(pal, 0x282C35, 0xE6EDF4)), radius: 9.0, clip_children: true })
+            v.row_ix(i, ui.Box { style: st, w: .Fill, h: .Fixed { pt: box.row_h }, gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                v.describe(ch_selection(i == p.selected), item.label.clone())
+                if !bt_picker_account(p) {
+                    let data = std.text.split(item.detail, " | ")
+                    bt_model_columns(mut v, pal, item.label, if data.is_empty() { "" } else { data[0].clone() }, if data.len() > 1 { data[1].clone() } else { "" }, if data.len() > 2 { data[2].clone() } else { "" }, w > 690.0, false)
+                } else {
+                    bt_picker_badge(mut v, pal, item.label)
+                    v.col("text", ui.Box { style: clip, w: .Fill, h: .Fill, justify: .Center, gap: 8.0 }) { mut v =>
+                        v.text_box("label", item.label.clone(), .Fill, .Hug, ink)
+                        if !item.detail.is_empty() {
+                            let hint = if bt_picker_available(item) { item.detail.clone() } else { "${item.detail} · Choose another provider" }
+                            v.text_box("detail", hint, .Fill, .Hug, dim)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn bt_picker_button(mut v: ui.View<BtMsg>, pal: ChPalette, key: str, label: str, width: f32, primary: bool, live: bool) {
+    let ink = if !live { bt_picker_muted(pal) } else if primary { ui.Color.from_rgb(0xFFFFFF, 1.0) } else { ch_ink(pal) }
+    let fill = if !live { ch_tone(pal, 0x19374A, 0xDBE6EB) } else if primary { ch_tone(pal, 0x0078B4, 0x006D6E) } else { ch_tone(pal, 0x242932, 0xE9E9EB) }
+    let hot = if !live { fill } else if primary { ch_tone(pal, 0x0087C4, 0x007A78) } else { ch_tone(pal, 0x343B46, 0xD8E0E6) }
+    let style = v.style(ui.Style { bg: .Some(fill), hover_bg: .Some(hot), radius: 4.0 })
+    v.row(key, ui.Box { style, w: .Fixed { pt: width }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center }) { mut v =>
+        v.text("label", label.clone(), ch_text_style(mut v, ink, 13.0, ui.FACE_MEDIUM))
+    }
+}
+
+priv fn bt_picker_footer(mut v: ui.View<BtMsg>, pal: ChPalette, p: BtOmpPicker, box: BtPickerBox) {
+    let first = bt_picker_account(p)
+    let action = if first { "Sign in" } else if p.mode == "model" { "Use model" } else { "Set as default" }
+    let live = bt_picker_live(p)
+    v.rect("rule", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(bt_picker_edge(pal)) }) })
+    v.row("footer", ui.Box { w: .Fill, h: .Fixed { pt: BT_PICKER_FOOT - 1.0 }, align: .Center, justify: .End, gap: 8.0, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
+        bt_picker_button(mut v, pal, "skip", if bt_picker_setup(p) { "Skip" } else { "Cancel" }, box.skip_w, false, true)
+        bt_picker_button(mut v, pal, "choose", action, box.action_w, true, live)
+    }
+}
+
+priv fn bt_picker_details(mut v: ui.View<BtMsg>, pal: ChPalette, panel: BtOmpPicker, rail: f32) {
+    let item = panel.rows[panel.selected].clone()
+    let fields = std.text.split(item.detail, " | ")
+    let dim = ch_text_style(mut v, bt_picker_muted(pal), 13.0, ui.FACE_REGULAR)
+    let ink = ch_text_style(mut v, ch_ink(pal), 14.0, ui.FACE_MEDIUM)
+    v.col("details", ui.Box { w: .Fixed { pt: rail - 10.0 }, h: .Fill, pad: ui.Insets.all(17.0), gap: 16.0 }) { mut v =>
+        v.text("title", "Model details", ch_text_style(mut v, ch_ink(pal), 18.0, ui.FACE_SEMIBOLD))
+        v.text_box("name", item.label.clone(), .Fill, .Hug, ink)
+        if !fields.is_empty() { v.text_box("status", fields[0].clone(), .Fill, .Hug, dim) }
+        v.rect("rule", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(bt_picker_edge(pal)) }) })
+        if fields.len() > 1 && !fields[1].is_empty() {
+            v.text("context", "Context window", dim)
+            v.text("ctx", fields[1].clone(), ink)
+        }
+        if fields.len() > 2 && !fields[2].is_empty() {
+            v.text("price", "Cost per million tokens", dim)
+            v.text("amount", fields[2].clone(), ink)
+        }
+    }
+}
+
+priv fn bt_draw_omp_picker(mut v: ui.View<BtMsg>, pal: ChPalette, panel: BtOmpPicker, w: f32, h: f32) {
+    let box = bt_picker_box(panel, w, h)
+    if box.floating { bt_draw_models(mut v, pal, panel, box, w, h); return }
+    let start = panel.mode == "start"
+    let background = ch_tone(pal, 0x15181F, 0xF8F8F8)
+    let pad = if start { 0.0 } else { box.side }
+    let bg = background
+    let style = v.style(ui.Style { bg: .Some(bg), clip_children: true })
+    let inset = ui.Insets.xy(pad, 0.0)
+    v.col("omp_picker", ui.Box { style, w: .Fill, h: .Fixed { pt: h }, pad: inset }) { mut v =>
+        if start { bt_picker_start(mut v, pal, h) } else {
+            if !box.floating { bt_picker_top(mut v, pal, panel, box, w) }
+            let sheet = v.style(ui.Style {
+                bg: .Some(ch_tone(pal, 0x15181F, 0xF5F5F6)), clip_children: true, radius: 18.0,
+                border: .Some(ch_tone(pal, 0x0B0D11, 0xDADDE0)), border_w: 1.0,
+                shadow_alpha: if pal.is_dark { 0.41 } else { 0.12 }, shadow_blur: 13.0, shadow_dy: 6.0,
+            })
+            let rail = bt_picker_rail(panel, w)
+            v.row("panels", ui.Box { w: .Fill, h: .Fixed { pt: box.bottom - box.top }, gap: 10.0 }) { mut v =>
+                v.col("sheet", ui.Box { style: sheet, w: .Fill, h: .Fill }) { mut v =>
+                    bt_picker_filter(mut v, pal, panel, w - rail > 640.0 && panel.mode != "model")
+                    bt_picker_list(mut v, pal, panel, box, w - rail - box.side - box.right)
+                    bt_picker_footer(mut v, pal, panel, box)
+                }
+                if rail > 0.0 {
+                    v.col("rail", ui.Box { style: sheet, w: .Fixed { pt: rail - 10.0 }, h: .Fill }) { mut v =>
+                        bt_picker_details(mut v, pal, panel, rail)
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,36 @@
+namespace bterm
+
+test "Frontier row scores distinguish versions and leave unmeasured models blank" {
+    assert bt_omp_intelligence("openai/GPT-6.3-Astra") == "61"
+    assert bt_omp_intelligence("openrouter/deepseek/deepseek-v4.1-flash-1214") == "36"
+    assert bt_omp_intelligence("deepseek/deepseek-v4-flash-vision-exp") == "31"
+    assert bt_omp_intelligence("refuseless/deepseek-v4.1-flash-abliterated") == ""
+    assert bt_omp_intelligence("local/custom") == ""
+}
+
+test "Frontier retains increasing scores in price order and drops dominated benchmarks" {
+    let panel = BtOmpPicker {}
+    let reference = bt_frontier_series(panel)
+    assert reference.len() == 6
+    assert reference[0].id == "gpt-6-luna" && reference[5].id == "gpt-6.3-astra"
+    panel.rows.push(BtOmpChoice { label: "openrouter/deepseek/deepseek-v4.1-flash-1214", detail: "" })
+    panel.rows.push(BtOmpChoice { label: "fireworks/deepseek-v4.1-flash", detail: "" })
+    let ranked = bt_frontier_series(panel)
+    assert ranked[0].score == 36 && ranked[1].score == 38
+    for i in 1u64..ranked.len() {
+        assert ranked[i].score > ranked[i - 1].score
+        assert ranked[i].cost > ranked[i - 1].cost
+    }
+}
+
+test "Frontier prices use a logarithmic axis and all reference points fit the chart" {
+    let low: f32 = -0.82
+    let x = bt_frontier_x(1.0, low, 410.0)
+    let y = bt_frontier_x(10.0, low, 410.0)
+    assert std.f32.abs(bt_frontier_x(5.0, low, 410.0) - bt_frontier_x(0.5, low, 410.0) - (y - x)) < 0.01
+    for b in bt_benchmarks() {
+        let px = bt_frontier_x(b.cost, low, 310.0)
+        let py = bt_frontier_y(b.score.to_f32(), 320.0)
+        assert px > 36.0 && px < 292.0 && py > 55.0 && py < 259.0
+    }
+}

@@ -8,8 +8,11 @@ Blood Terminal puts the Company OS cockpit beside its panes. It builds on
 
 Run `code-agent chat` with the matching [Agent](../agent/README.md) build
 in a new shell. The PR preview also installs that build as `blood-agent`.
-The first prompt offers the model picker and a clickable slash menu.
-Press Esc to keep editing inline. The `omp` command still starts upstream
+On first launch, choose an account and a default model or press Tab on
+the provider screen to skip. Use `/login` to return to accounts. Click the
+model name under a draft or press Alt+P to switch models for this chat.
+Press Esc to close the picker. The composer moves below the conversation
+after the first message. Press Esc in the composer to keep editing inline. The `omp` command still starts upstream
 omp when installed.
 
 ## Window controls

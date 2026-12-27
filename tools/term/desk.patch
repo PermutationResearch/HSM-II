@@ -4154,11 +4154,12 @@ index dc0518cc5..7154febdc 100644
              let target_opt: Option<LyPaneRect> = if app.wins[wi].has_ptr {
                  match bt_hit_pane(res.panes.view_of(), px, py) {
                      .Some(pr) => .Some(pr),
-@@ -5462,7 +6072,8 @@ priv fn bt_handle_host_event(
+@@ -5462,7 +6072,9 @@ priv fn bt_handle_host_event(
                  }
              }
              if target_opt is .Some(pr) {
 -                bt_forward_ev_to_pane(mut app, win_id, pr.pane, ev, px - pr.rect.x, py - pr.rect.y, ime_text, mux, now_ns)
++                if bt_omp_wheel(mut app, win_id, pr, ev.b, mux) { return true }
 +                let turned: ui.engine.HostEvent = ui.engine.HostEvent { kind: ev.kind, mods: ev.mods, a: ev.a * app.cfg.scroll_speed.to_u32().to_i32(), b: ev.b * app.cfg.scroll_speed.to_u32().to_i32(), t_ns: ev.t_ns }
 +                bt_forward_ev_to_pane(mut app, win_id, pr.pane, turned, px - pr.rect.x, py - pr.rect.y, ime_text, mux, now_ns)
                  return true

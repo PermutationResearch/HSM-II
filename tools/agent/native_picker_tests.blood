@@ -1,0 +1,70 @@
+namespace agent
+
+test "omp picker searches the actual labels and details and clicks the filtered row" {
+    let rows: Vec<OmpRow> = [
+        OmpRow { label: "Ollama", detail: "Local", value: "ollama" },
+        OmpRow { label: "Studio/Small", detail: "Current", value: "Studio/Small" },
+        OmpRow { label: "Studio/Pro", detail: "Configured", value: "Studio/Pro" },
+    ]
+    let found = omp_matches(rows, "STUdIo")
+    assert found.len() == 2
+    assert found[0] == 1 && found[1] == 2
+    assert omp_matches(rows, "current small").len() == 1
+    assert omp_matches(rows, "absent").is_empty()
+    assert omp_point("\x1b[98;0~", 1, 8, found.len()) == .Some(1)
+    assert omp_point("\x1b[98;1~", 1, 8, found.len()) == .None
+    assert omp_point("\x1b[98;8~", 4, 8, 14) == .None
+    assert omp_point("\x1b[98;7~", 4, 8, 14) == .Some(11)
+    assert omp_point("\x1b[98;~", 0, 8, 12) == .None
+    assert omp_point("\x1b[B", 0, 8, 12) == .None
+}
+
+test "omp picker exposes only display fields and a single screen line per row" {
+    let rows: Vec<OmpRow> = [
+        OmpRow { label: "Account\n| one", detail: "Local\x1b", value: "undisplayed", action: "ready" },
+        OmpRow { label: "studio/alpha", detail: "Current", value: "studio/alpha", size: "32k", price: "free" },
+    ]
+    let frame = omp_frame("model", rows, "al", [0, 1], 1, 0, 8, 80)
+    assert frame.starts_with("\x1b[H\x1b[2Jomp · Blood | model | 2\r\nSearch: al\r\n")
+    assert frame.contains("- Account / one | Local\r\n> studio/alpha | Current | 32k | free\r\n")
+    assert !frame.contains("undisplayed") && !frame.contains("ready")
+    assert omp_frame("start", [], "", [], 0, 0, 8, 80).contains("Press Enter to begin")
+}
+
+test "omp model rows distinguish explicit zero cost from unknown pricing" {
+    let model = std.json.Value.parse("{\"contextWindow\":32000,\"cost\":{\"input\":0,\"output\":0}}") ?? std.json.Value.Null
+    let (size, price) = omp_info(model)
+    assert size == "32k" && price == "free"
+    let (unknown, unpriced) = omp_info(.Null)
+    assert unknown.is_empty() && unpriced.is_empty()
+}
+
+test "omp model search combines role prefix, display name and provider without adding stale ids" {
+    let rows: Vec<OmpRow> = [
+        OmpRow { label: "local/base", value: "local/base", detail: "Configured", provider: "local", title: "One" },
+        OmpRow { label: "cloud/fast", value: "cloud/fast", detail: "Current", provider: "cloud", title: "Two", roles: ["default", "tiny"] },
+        OmpRow { label: "local/fast", value: "local/fast", detail: "Configured", provider: "local", title: "Three", roles: ["task"] },
+    ]
+    let sorted = omp_promote(rows, ["cloud/fast", "removed/old", "local/fast"])
+    assert sorted.len() == 3 && sorted[0].recent && sorted[1].recent && !sorted[2].recent
+    assert omp_matches(sorted, "@").len() == 2
+    assert omp_matches(sorted, "@ti two").len() == 1
+    assert omp_matches(sorted, "two @ti", "local").is_empty()
+    let local = omp_matches(sorted, "fast", "local")
+    assert local.len() == 1 && sorted[local[0]].value == "local/fast"
+    let scope = omp_scope(sorted, "high")
+    let frame = omp_frame("model", sorted, "", [0, 1, 2], 1, 1, 2, 80, scope)
+    assert frame.contains("Scope: 2|1|high|0|cloud,local\r\nRoles: task|\r\nNames: Three|One\r\n")
+}
+
+test "omp model controls cycle providers and effort and reject out of range clicks" {
+    let scope = OmpScope { providers: ["one", "two"] }
+    assert omp_scope_key(mut scope, "\t") && scope.active == 1
+    assert omp_scope_key(mut scope, "\x1b[Z") && scope.active == 0
+    assert omp_scope_key(mut scope, "\x1b[97;2~") && scope.active == 2
+    assert !omp_scope_key(mut scope, "\x1b[97;3~") && scope.active == 2
+    assert omp_scope_key(mut scope, "\x1b[96;4~") && scope.effort == "high"
+    assert !omp_scope_key(mut scope, "\x1b[96;6~") && scope.effort == "high"
+    assert omp_scope_key(mut scope, "\x14") && scope.effort == "xhigh"
+    assert omp_scope_key(mut scope, "\x14") && scope.effort == "default"
+}

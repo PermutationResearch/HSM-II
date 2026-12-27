@@ -59,9 +59,9 @@ pub fn Provider.subscription(p: Provider, force: bool) -> str needs { Machine } 
 
 /// A local readiness check. Never run a vendor CLI, request a token or
 /// reach a provider while somebody is filtering the list.
-priv struct LoginChoice { name: str, detail: str, available: bool = true, oauth: bool = false, active: bool = false }
+struct LoginChoice { name: str, detail: str, available: bool = true, oauth: bool = false, active: bool = false }
 
-priv fn login_choices(what: str) -> Vec<LoginChoice> needs { Machine } fails { Failed } {
+fn login_choices(what: str) -> Vec<LoginChoice> needs { Machine } fails { Failed } {
     let choices: Vec<LoginChoice> = []
     let providers = places()?
     let disabled = scoped_list(own_part("disabledProviders")?)

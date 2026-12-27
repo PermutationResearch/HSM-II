@@ -1,0 +1,66 @@
+namespace bterm
+
+test "omp setup requires a complete alternate screen and targets the actual search result" {
+    let t = vt.Terminal.new(24u64, 100u64)
+    let rows = "omp · Blood | providers | 2\r\nSearch: claude\r\n- API | Configured\r\n> Claude | Not configured"
+    t.feed_str(rows)
+    assert bt_omp_picker(t, 984.0, 592.0) is .None
+    t.feed_str("\x1b[?1049h\x1b[H\x1b[2J")
+    t.feed_str(rows)
+    let p = bt_omp_picker(t, 984.0, 592.0) ?? BtOmpPicker {}
+    assert p.rows.len() == 2 && p.query == "claude" && p.selected == 1 && p.rows[1].label == "Claude"
+    assert bt_omp_picker_press(p, 82.0, 183.0, 984.0, 592.0) == "\x1b[98;1~"
+    assert bt_omp_picker_press(p, 830.0, 540.0, 984.0, 592.0) == "\t"
+    assert bt_omp_picker_press(p, 900.0, 540.0, 984.0, 592.0) == "\r"
+    assert bt_omp_picker_press(p, 915.0, 44.0, 984.0, 592.0) == "\x03"
+    p.rows[1].detail = "Client not installed"
+    assert !bt_picker_live(p)
+    assert bt_omp_picker_press(p, 82.0, 183.0, 984.0, 592.0) == ""
+    assert bt_omp_picker_press(p, 900.0, 540.0, 984.0, 592.0) == ""
+    assert bt_omp_picker(t, 200.0, 220.0) is .None
+    t.feed_str("\x1b[H\x1b[2Jomp · Blood | providers | 2\r\nSearch: claude")
+    assert bt_omp_picker(t, 984.0, 592.0) is .None
+}
+
+test "omp model picker carries context and cost, short lists track selection and no model disables submit" {
+    let t = vt.Terminal.new(24u64, 100u64)
+    t.feed_str("\x1b[?1049h\x1b[H\x1b[2Jomp · Blood | model | 3\r\nSearch: demo\r\n- demo/a | Available\r\n- demo/b | Default | 64k | \r\n> demo/c | Current | 32k | free")
+    let p = bt_omp_picker(t, 984.0, 592.0) ?? BtOmpPicker {}
+    assert p.rows[1].detail == "Default | 64k"
+    assert p.rows.len() == 3 && p.rows[2].detail == "Current | 32k | free"
+    assert bt_picker_rail(p, 984.0) > 0.0 && bt_picker_rail(p, 460.0) == 0.0
+    let popup = bt_picker_box(p, 984.0, 592.0)
+    assert popup.floating && popup.bottom == 464.0
+    assert bt_omp_picker_press(p, 240.0, 544.0, 984.0, 592.0) == "\x1b"
+    assert bt_omp_picker_press(p, 240.0, popup.top + 72.0, 984.0, 592.0) == "\x1b[98;0~"
+    assert bt_omp_picker_press(p, 831.0, 248.0, 984.0, 592.0) == ""
+    assert bt_omp_picker_press(p, 90.0, 168.0, 460.0, 260.0) == "\x1b[98;2~"
+    t.feed_str("\x1b[H\x1b[2Jomp · Blood | models | 0\r\nSearch: ")
+    let empty = bt_omp_picker(t, 984.0, 592.0) ?? BtOmpPicker {}
+    assert empty.mode == "models" && !bt_picker_live(empty)
+    assert bt_omp_picker_press(empty, 900.0, 540.0, 984.0, 592.0) == ""
+    empty.query = "local/demo"
+    assert bt_omp_picker_press(empty, 900.0, 540.0, 984.0, 592.0) == "\r"
+}
+
+test "omp introduction accepts the begin action only inside its button" {
+    let t = vt.Terminal.new(24u64, 100u64)
+    t.feed_str("\x1b[?1049h\x1b[H\x1b[2Jomp · Blood | start | 0")
+    let p = bt_omp_picker(t, 984.0, 592.0) ?? BtOmpPicker {}
+    assert p.mode == "start"
+    assert bt_omp_picker_press(p, 92.0, 546.0, 984.0, 592.0) == "\r"
+    assert bt_omp_picker_press(p, 92.0, 182.0, 984.0, 592.0) == ""
+}
+
+test "floating model groups share the provider, model and effort hit targets" {
+    let t = vt.Terminal.new(24u64, 120u64)
+    t.feed_str("\x1b[?1049h\x1b[H\x1b[2Jomp · Blood | model | 2\r\nSearch: \r\n> a/small | Current\r\n- b/large | Configured\r\nScope: 1|0|high|0|a,b\r\nRoles: default,smol|\r\nNames: Small|Large")
+    let p = bt_omp_picker(t, 1200.0, 600.0) ?? BtOmpPicker {}
+    assert p.recent == 1 && p.providers.len() == 2 && p.effort == "high"
+    assert p.rows[0].roles == "default,smol" && p.rows[1].name == "Large"
+    let box = bt_picker_box(p, 1200.0, 600.0)
+    assert bt_omp_picker_press(p, box.side + 20.0, box.top + 80.0, 1200.0, 600.0) == "\x1b[97;2~"
+    assert bt_omp_picker_press(p, box.side + 100.0, box.top + 97.0, 1200.0, 600.0) == ""
+    assert bt_omp_picker_press(p, box.side + 100.0, box.top + 118.0, 1200.0, 600.0) == "\x1b[98;1~"
+    assert bt_omp_picker_press(p, box.side + 380.0, box.bottom - 18.0, 1200.0, 600.0) == "\x1b[96;4~"
+}
