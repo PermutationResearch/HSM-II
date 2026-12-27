@@ -23,6 +23,9 @@ test "omp menu carries the current choice and uses the same bounds as the card" 
     assert bt_omp_press(home, box, 200.0, 314.0) == "\x1b[99;1~"
     assert bt_omp_press(home, box, 838.0, 334.0) == "\r"
     assert bt_omp_press(home, box, 20.0, 20.0) == ""
-    assert bt_omp_press(BtOmp {}, box, 160.0, 340.0) == "\x1bp"
+    assert bt_omp_press(home, box, 160.0, 340.0) == "\x1b[99;1~"
+    let idle = BtOmp { model: "sonnet" }
+    let .Some(closed) = bt_omp_layout(idle, 1000.0, 600.0) else { assert false; return }
+    assert bt_omp_press(idle, closed, 160.0, 340.0) == "\x1bp"
     assert bt_omp_layout(BtOmp { before: std.text.repeat("a", 130u64) }, 1000.0, 600.0) is .None
 }
