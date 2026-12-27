@@ -116,6 +116,21 @@ priv fn Line.home_key(mut l: Line, key: str) -> bool {
 pub fn Line.press(mut l: Line, typed: str) -> Asked {
     if !l.secret.is_empty() { l.choose_secret(typed); return .Nothing }
     if !l.offered.is_empty() && l.choose_paste(typed) { return .Nothing }
+    // The window measures the visible line. Only Line maps it back to
+    // the draft, where a soft wrap and a literal newline are different.
+    if l.home && typed.starts_with("\x1b[94;") && typed.ends_with("~") {
+        let coords = std.text.split(typed[5..typed.len() - 1].clone(), ";")
+        if coords.len() != 2 { return .Nothing }
+        let row = std.num.parse_u64(coords[0]) ?? return .Nothing
+        let col = std.num.parse_u64(coords[1]) ?? return .Nothing
+        if row >= l.home_starts.len() || col > l.text.len() { return .Nothing }
+        let at = l.home_starts[row] + col
+        if at <= l.text.len() && std.text.is_char_boundary(l.text, at) {
+            l.at = at
+            l.typing = false
+        }
+        return .Nothing
+    }
     if !l.home_menu.is_empty() && l.home_key(typed) { return .Nothing }
     let name: str = typed.clone()
     for r in l.remap { if r.0 == typed { name = r.1.clone() } }

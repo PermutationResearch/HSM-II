@@ -13,10 +13,7 @@ priv fn bt_draft_tail(before: str, width: f32) -> str {
 priv fn bt_omp_draft_view(mut v: ui.View<BtMsg>, home: BtOmp, box: BtOmpLayout, fg: ui.Color, muted: ui.Color, empty: bool) {
     let input = ch_text_style(mut v, fg, 14.0, ui.FACE_REGULAR)
     let dim = ch_text_style(mut v, muted, 14.0, ui.FACE_REGULAR)
-    let slots = 1u64 + (box.rise / 20.0).to_u64()
-    let count = if home.hints.is_empty() { slots } else { slots - 1 }
-    let start = home.caret.saturating_sub(count - 1)
-    let end = std.num.min(std.num.max(home.lines.len(), 1u64), start + count)
+    let (start, end) = bt_draft_window(home, box)
     v.col("input", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 + box.rise }, pad: ui.Insets.xy(9.0, 7.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         for i in start..end {
             v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center }) { mut v =>
@@ -73,4 +70,45 @@ priv fn bt_dock_editor(term: vt.Terminal, bar: str, chat: bool) -> Option<BtOmp>
         }
     }
     .Some(home)
+}
+
+priv fn bt_draft_window(home: BtOmp, box: BtOmpLayout) -> (u64, u64) {
+    let slots = 1u64 + (box.rise / 20.0).to_u64()
+    let count = if home.hints.is_empty() { slots } else { slots - 1 }
+    let start = home.caret.saturating_sub(count - 1)
+    let end = std.num.min(std.num.max(home.lines.len(), 1u64), start + count)
+    (start, end)
+}
+
+/// Match the actual font and the same clipped rows used to draw the draft.
+/// Send a byte boundary within the visible row, never a terminal column.
+priv fn bt_draft_click(sh: ui.Window, home: BtOmp, box: BtOmpLayout, x: f32, y: f32) -> str needs { ui.WindowHost } {
+    if !home.dock || x < box.left + 13.0 || x >= box.left + box.width - 13.0 || y < box.top + 13.0 { return "" }
+    let (start, end) = bt_draft_window(home, box)
+    let row = start + (std.f32.max(0.0, y - box.top - 19.0) / 20.0).to_u64()
+    if row >= end || row >= home.lines.len() { return "" }
+    let text = home.lines[row]
+    let target = x - box.left - 22.0
+    let offset: u64 = 0
+    let prior: f32 = 0.0
+    if row == home.caret {
+        let tail = bt_draft_tail(home.before, box.width)
+        if tail != home.before {
+            offset = home.before.len() - (tail.len() - "…".len())
+            prior = sh.measure_text("…", 14.0, ui.FACE_REGULAR, "")
+        }
+    }
+    let at = offset
+    let previous = prior
+    while at < text.len() {
+        let next = at + 1
+        while next < text.len() && !std.text.is_char_boundary(text, next) { next += 1 }
+        let prefix = text[offset..next].clone()
+        let measured = sh.measure_text(prefix, 14.0, ui.FACE_REGULAR, "")
+        let width = prior + if measured > 0.0 { measured } else { std.text.str_width(prefix).to_f32() * 7.0 }
+        if target < (previous + width) * 0.5 { break }
+        at = next
+        previous = width
+    }
+    "\x1b[94;$row;$at~"
 }

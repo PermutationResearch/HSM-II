@@ -118,6 +118,15 @@ fn omp_picker_index(key: str, code: str, size: u64) -> Option<u64> {
     .Some(index)
 }
 
+/// Project imported aliases onto the slider without changing their
+/// provider value until the user explicitly adjusts it.
+fn omp_effort_tick(effort: str) -> u64 {
+    if effort == "max" { return 5 }
+    if effort == "persistent" { return 4 }
+    for i in 0u64..OMP_EFFORTS.len() { if OMP_EFFORTS[i] == effort { return i } }
+    0
+}
+
 fn omp_scope_key(mut scope: OmpScope, key: str) -> bool {
     let size = scope.providers.len() + 1
     if key == "\t" { scope.active = (scope.active + 1) % size; return true }
@@ -125,16 +134,13 @@ fn omp_scope_key(mut scope: OmpScope, key: str) -> bool {
     if omp_picker_index(key, "97", size) is .Some(i) { scope.active = i; return true }
     if omp_picker_index(key, "96", OMP_EFFORTS.len()) is .Some(i) { scope.effort = OMP_EFFORTS[i].clone(); return true }
     if key == "\x1b[D" || key == "\x1b[C" || key == "\x1bOD" || key == "\x1bOC" {
-        for i in 0u64..OMP_EFFORTS.len() {
-            if OMP_EFFORTS[i] != scope.effort { continue }
-            let index = if key.ends_with("D") { i.saturating_sub(1u64) } else { std.num.min(i + 1, OMP_EFFORTS.len() - 1) }
-            scope.effort = OMP_EFFORTS[index].clone()
-            return true
-        }
+        let i = omp_effort_tick(scope.effort)
+        let index = if key.ends_with("D") { i.saturating_sub(1u64) } else { std.num.min(i + 1, OMP_EFFORTS.len() - 1) }
+        scope.effort = OMP_EFFORTS[index].clone()
+        return true
     }
     if key == "\x14" {
-        let next: u64 = 0
-        for i in 0..OMP_EFFORTS.len() { if OMP_EFFORTS[i] == scope.effort { next = (i + 1) % OMP_EFFORTS.len() } }
+        let next = (omp_effort_tick(scope.effort) + 1) % OMP_EFFORTS.len()
         scope.effort = OMP_EFFORTS[next].clone()
         return true
     }

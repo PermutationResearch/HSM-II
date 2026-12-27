@@ -190,6 +190,17 @@ priv fn terminal_command(words: Vec<str>) -> u8 needs { Machine, std.sys.Stdio }
     match child.close()?.status { .Code { code } => code, _ => 1 }
 }
 
+/// Login leaves credentials with omp. Refresh only the public catalog,
+/// without replacing the user's Blood defaults or the current chat.
+priv fn refresh_omp_inventory() -> bool needs { Machine } {
+    let helper = std.sys.which("blood-import-omp", .AllowScripts) ?? return false
+    let program = omp_program() ?? return false
+    let cmd = std.sys.command("/usr/bin/env")
+    for arg in ["OMP_BIN=$program", helper, "--refresh"] { std.sys.arg(mut cmd, arg) }
+    let ran = talk(cmd, "") ?? return false
+    ran.code == 0
+}
+
 /// `/login` and `/logout`: the same, which gets the terminal for a while.
 pub fn Talk.sign(mut t: Talk, what: str, name: str, v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
     if !v.screen { fail Failed { why: "that needs a terminal; from a shell: agent $what $name" } }
@@ -204,6 +215,15 @@ pub fn Talk.sign(mut t: Talk, what: str, name: str, v: View) needs { Machine, st
         target = choice.name.clone()
     }
     hand_over_until(shell_line([t.mind.me.clone(), what.clone()]), target, "", "", "", true)?
+    if what == "login" && t.kept.engine is .Omp && (target == "omp" || target.starts_with("omp:")) {
+        if refresh_omp_inventory() {
+            t.set.own = settings(t.kept.root, "")?.own
+            v.say("Updated omp accounts. Choose a model with /model.\n")?
+        } else {
+            v.say("Signed in, but the model list could not refresh. Run blood-import-omp --refresh.\n")?
+        }
+        return
+    }
     if t.kept.engine is .Local && (try choose(t.kept.model, t.kept.url)) is .Ok(current) && current.place.oauth && current.place.name == target {
         t.needs_login = !subscription_signed(current.place)
         if !t.needs_login { v.say("Ready to chat with ${plain(t.kept.model)}.\n")? }

@@ -93,3 +93,16 @@ test "omp model controls cycle providers and effort and reject out of range clic
     assert omp_scope_key(mut scope, "\x1b[C") && scope.effort == "xhigh"
     assert omp_scope_key(mut scope, "\x14") && scope.effort == "default"
 }
+
+test "imported effort names stay unchanged until the next slider adjustment" {
+    let rows: Vec<OmpRow> = []
+    let scope = omp_scope(rows, "max")
+    assert scope.effort == "max" && omp_effort_tick(scope.effort) == 5
+    assert omp_scope_key(mut scope, "\x1b[D") && scope.effort == "high"
+    scope.effort = "persistent"
+    assert omp_scope_key(mut scope, "\x1b[C") && scope.effort == "xhigh"
+    for name in ["auto", "off", "none"] {
+        scope.effort = name.clone()
+        assert omp_scope_key(mut scope, "\x1b[C") && scope.effort == "minimal"
+    }
+}

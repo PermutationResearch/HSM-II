@@ -2788,6 +2788,7 @@ test("Carly controls, memory, dictation and display enumeration use operator ada
       ...env,
       AGENT_CONFIG: path.join(base, "carly-home"),
       BTERM: standIn("control-fixture", 'echo "$@"'),
+      HSM_BTERM: standIn("Blood Terminal Preview", 'echo host "$@"'),
       LOOK_VOICE_RECORD: 'echo memo > "$1"',
       LOOK_VOICE_TRANSCRIBE: 'cat "$1"',
       LOOK_DISPLAYS: standIn("displays", 'printf "  HDMI-1\\n\\nDP-2\\n"'),
@@ -2796,6 +2797,10 @@ test("Carly controls, memory, dictation and display enumeration use operator ada
   };
   const carly = (...args) => execFileSync(LOOK, ["carly", ...args], opts);
   assert.equal(carly("ctl", "focus", "2.1").trim(), "ctl focus 2.1");
+  delete opts.env.BTERM;
+  assert.equal(carly("ctl", "focus", "2.1").trim(), "host ctl focus 2.1");
+  opts.env.BTERM = "";
+  assert.equal(carly("ctl", "ls").trim(), "host ctl ls");
   assert.notEqual(spawnSync(LOOK, ["carly", "ctl", "quit"], opts).status, 0);
   assert.notEqual(spawnSync(LOOK, ["carly", "remember", "../escape", "bad"], opts).status, 0);
   carly("remember", "build", "use", "Blood");

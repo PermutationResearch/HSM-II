@@ -15,6 +15,7 @@ pub struct Line {
     pub clear_picker: str = ""
     pub home_menu: Vec<str> = []
     pub home_index: u64 = 0
+    pub home_starts: Vec<u64> = []
     pub dismissed: str = ""
     /// `tui.mouse` outside the fullscreen window: the terminal reports clicks,
     /// `cursor_row` is the screen row it says the cursor is on, and `clicks`
@@ -340,7 +341,7 @@ priv fn Line.wrong_places(l: Line) -> Vec<(u64, u64)> {
 }
 
 /// The rows to show, and where the cursor is in them.
-pub struct Rows { pub rows: Vec<str>, pub row: u64, pub col: u64 }
+pub struct Rows { pub rows: Vec<str>, pub starts: Vec<u64> = [], pub row: u64, pub col: u64 }
 
 /// Breaks the text into rows of at most `cols` columns, two of which go to the
 /// mark in front.
@@ -350,7 +351,7 @@ pub fn Line.rows(l: Line, cols: u64, words: bool = false) -> Rows {
     let marked_now = false
     let chosen = l.selected()
     let lit = false
-    let out = Rows { rows: [], row: 0, col: 0 }
+    let out = Rows { rows: [], row: 0, col: 0, starts: [0u64] }
     let row: str = ""
     let wide: u64 = 0
     let k: u64 = 0
@@ -363,6 +364,7 @@ pub fn Line.rows(l: Line, cols: u64, words: bool = false) -> Rows {
             let width = std.text.str_width(l.text[k..end])
             if width <= room && wide + width > room {
                 out.rows.push(row.clone())
+                out.starts.push(k)
                 row = ""
                 wide = 0
             }
@@ -379,10 +381,11 @@ pub fn Line.rows(l: Line, cols: u64, words: bool = false) -> Rows {
         let to = l.after(k)
         let c = l.text[k..to]
         k = to
-        if c == "\n" { if here { row.push("\u{1b}[7m \u{1b}[27m") }; out.rows.push(row.clone()); row = ""; wide = 0; continue }
+        if c == "\n" { if here { row.push("\u{1b}[7m \u{1b}[27m") }; out.rows.push(row.clone()); out.starts.push(k); row = ""; wide = 0; continue }
         let w = std.text.str_width(c)
         if wide + w > room {
             out.rows.push(row.clone())
+            out.starts.push(k - c.len())
             row = ""
             wide = 0
             if l.at == k - c.len() { out.row = out.rows.len(); out.col = 2 }
@@ -393,7 +396,7 @@ pub fn Line.rows(l: Line, cols: u64, words: bool = false) -> Rows {
     out.rows.push(row)
     let marked: Vec<str> = []
     for r in out.rows { marked.push(if marked.is_empty() { "› $r" } else { "  $r" }) }
-    Rows { rows: marked, row: out.row, col: out.col }
+    Rows { rows: marked, starts: out.starts, row: out.row, col: out.col }
 }
 
 /// What a program printed for a terminal, without what steers one.

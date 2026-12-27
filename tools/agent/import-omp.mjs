@@ -94,16 +94,7 @@ function catalog(folder, bin, settings) {
   }
 }
 
-export function sync({ folder, bin, dest, apply }) {
-  const config = join(folder, "config.yml");
-  const settings = existsSync(config) ? (Bun.YAML.parse(readFileSync(config, "utf8")) ?? {}) : {};
-  const target = join(dest, "config.json");
-  if (existsSync(target) && !lstatSync(target).isFile()) throw Error("Expected a regular file");
-  const before = existsSync(target) ? readFileSync(target, "utf8") : null;
-  const next = JSON.parse(before ?? "{}");
-  if (!record(settings) || !record(next) || !record(next.chat ?? {}))
-    throw Error("Invalid profile");
-  const imported = catalog(folder, bin, settings);
+function applyPreferences(next, settings, imported) {
   const chat = { ...next.chat, engine: "omp" };
   delete chat.model;
   const chosen = roles(settings.modelRoles);
@@ -136,6 +127,19 @@ export function sync({ folder, bin, dest, apply }) {
     : [];
   chat.cycle = new Set(cycle).size > 1 ? [...new Set(cycle)] : ids;
   next.chat = chat;
+}
+
+export function sync({ folder, bin, dest, apply, refresh = false }) {
+  const config = join(folder, "config.yml");
+  const settings = existsSync(config) ? (Bun.YAML.parse(readFileSync(config, "utf8")) ?? {}) : {};
+  const target = join(dest, "config.json");
+  if (existsSync(target) && !lstatSync(target).isFile()) throw Error("Expected a regular file");
+  const before = existsSync(target) ? readFileSync(target, "utf8") : null;
+  const next = JSON.parse(before ?? "{}");
+  if (!record(settings) || !record(next) || !record(next.chat ?? {}))
+    throw Error("Invalid profile");
+  const imported = catalog(folder, bin, settings);
+  if (!refresh) applyPreferences(next, settings, imported);
   next.ompImport = imported;
   const after = JSON.stringify(next, null, 2) + "\n";
   if (apply && before !== after) {
@@ -159,8 +163,8 @@ export function sync({ folder, bin, dest, apply }) {
 }
 
 if (import.meta.main) {
-  if (process.argv.length > 3 || !["--apply", "--dry-run", undefined].includes(process.argv[2])) {
-    console.error("Usage: blood-import-omp [--dry-run | --apply]");
+  if (process.argv.length > 3 || !["--apply", "--refresh", "--dry-run", undefined].includes(process.argv[2])) {
+    console.error("Usage: blood-import-omp [--dry-run | --apply | --refresh]");
     process.exit(2);
   }
   const home = homedir();
@@ -173,7 +177,8 @@ if (import.meta.main) {
           dest:
             process.env.AGENT_CONFIG ||
             join(process.env.XDG_CONFIG_HOME || join(home, ".config"), "agent"),
-          apply: process.argv[2] === "--apply",
+          apply: process.argv[2] === "--apply" || process.argv[2] === "--refresh",
+          refresh: process.argv[2] === "--refresh",
         }),
       ),
     );

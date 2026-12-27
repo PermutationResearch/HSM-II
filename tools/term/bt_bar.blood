@@ -147,7 +147,7 @@ priv fn bt_effort_move(mut app: BtApp, wi: u64, x: f32, mux: view BtMux) -> bool
 }
 
 /// A press on the bar is not the program's: Send types Enter into the pane.
-priv fn bt_bar_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f32, mux: view BtMux) -> bool needs { pty.PtySys, std.os.Libc, std.Log } {
+priv fn bt_bar_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f32, mux: view BtMux) -> bool needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.Log } {
     let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return false }
     let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), at.pane) else { return false }
     if bt_omp_surface(app.wins[wi].model, pi, at.rect.w, at.rect.h) is .Some(surface) {
@@ -157,6 +157,13 @@ priv fn bt_bar_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f32
             .Picker(panel) => bt_omp_picker_press(panel, dx, dy, at.rect.w, at.rect.h),
             .Home { home: home, layout: layout } => bt_omp_press(home, layout, dx, dy),
             .Chat(chat) => bt_omp_chat_press(chat, dx, dy, at.rect.w, at.rect.h),
+        }
+        if key.is_empty() {
+            key = match surface {
+                .Home { home: home, layout: layout } => bt_draft_click(app.wins[wi].sh, home, layout, dx, dy),
+                .Chat(chat) => bt_draft_click(app.wins[wi].sh, chat.editor, chat.box, dx, dy),
+                _ => "",
+            }
         }
         if key.starts_with("\x1b[96;") {
             let index = std.num.parse_u64(key[5..key.len() - 1].clone()) ?? 0

@@ -210,8 +210,18 @@ priv fn bt_agent_open(mut app: BtApp, win_id: u64, words: [str], stay: bool, mux
     if got is .Some(kept) && !words.is_empty() && words[0u64] == "chat" { app.extra.chats.push(kept.clone()) }
 }
 
-/// The pane with an agent in it: one that says how it is doing, else a chat
-/// opened here. The window with the keyboard is looked at first.
+/// A fresh omp chat can have a focused dock without any VT rows or
+/// activity reports. The composer bar alone is not an activity report.
+priv fn bt_agent_prompt(term: vt.Terminal) -> bool {
+    !term.is_alt_screen() && term.sink.tsp_editor("omp.editor", "input") is .Some(_)
+}
+
+priv fn bt_agent_ready(term: vt.Terminal) -> bool {
+    bt_agent_prompt(term) || !bt_view_text(term).is_empty()
+}
+
+/// Prefer a live editor or activity report, then a remembered chat.
+/// The window with the keyboard is looked at first.
 priv fn bt_agent_pane(app: BtApp, win_id: u64) -> Option<(u64, PaneId)> {
     for reporting in [true, false] {
         for here in [true, false] {
@@ -219,7 +229,9 @@ priv fn bt_agent_pane(app: BtApp, win_id: u64) -> Option<(u64, PaneId)> {
                 if (app.wins[i].model.win_id == win_id) != here { continue }
                 for j in 0u64..app.wins[i].model.panes.len() {
                     if !app.wins[i].model.panes[j].running { continue }
-                    let is_one: bool = if reporting { keep.most_urgent(app.wins[i].model.panes[j].reports) is .Some(_) } else { bt_has_name(app.extra.chats.view_of(), app.wins[i].model.panes[j].kept) }
+                    let is_one: bool = if reporting {
+                        bt_agent_prompt(app.wins[i].model.panes[j].state.term) || keep.most_urgent(app.wins[i].model.panes[j].reports) is .Some(_)
+                    } else { bt_has_name(app.extra.chats.view_of(), app.wins[i].model.panes[j].kept) }
                     if is_one { return .Some((i, app.wins[i].model.panes[j].id)) }
                 }
             }
@@ -466,7 +478,7 @@ priv fn bt_deliver(mut app: BtApp, win_id: u64, pane: PaneId, mux: view BtMux, n
     let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane) else { return }
     if app.wins[wi].model.panes[pi].kept != app.extra.held_for { return }
     if app.wins[wi].model.panes[pi].state.has_pending_snapshot() { app.wins[wi].model.panes[pi].state.flush_snapshot() }
-    if bt_view_text(app.wins[wi].model.panes[pi].state.term).is_empty() { return }
+    if !bt_agent_ready(app.wins[wi].model.panes[pi].state.term) { return }
     let text: str = app.extra.held.clone()
     app.extra.held = ""
     bt_give(mut app, win_id, pane, text, mux, now_ns)

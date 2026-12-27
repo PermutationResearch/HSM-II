@@ -71,3 +71,22 @@ test("does not overwrite config when the catalog or configured default is unavai
   expect(() => sync({ ...p, bin: "/usr/bin/false" })).toThrow();
   expect(readFileSync(path, "utf8")).toBe("{}");
 });
+
+test("refresh updates the signed-in inventory without applying omp preferences", () => {
+  const p = profile();
+  const path = join(p.folder, "config.json");
+  const preferences = {
+    chat: { engine: "omp", model: "ollama/small", think: "max", cycle: ["ollama/small"] },
+    modelRoles: { default: "ollama/small" },
+    theme: { dark: "mine" },
+    disabledProviders: ["old"],
+  };
+  writeFileSync(path, JSON.stringify({ ...preferences, ompImport: { providers: [], models: [] } }));
+  expect(sync({ ...p, refresh: true }).active).toBe(2);
+  const { ompImport, ...saved } = JSON.parse(readFileSync(path, "utf8"));
+  expect(saved).toEqual(preferences);
+  expect(ompImport.providers[0].accounts).toBe(2);
+  expect(ompImport.models[0].id).toBe("demo/team/model:tag");
+  expect(JSON.stringify(ompImport)).not.toContain("canary");
+  expect(sync({ ...p, refresh: true }).changed).toBe(false);
+});

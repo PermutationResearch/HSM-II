@@ -791,6 +791,12 @@ test("BloodTerminal keeps one TSP editor for text, suggestions and caret updates
   await ui.see(/"text":"a🌱","cursor":3/);
   ui.type("\x1b[D");
   await ui.see(/"text":"a🌱","cursor":1/);
-  ui.type("\x15\x05\x15/quit\r");
+  ui.type("\x1b[94;0;5~");
+  await ui.see(/"text":"a🌱","cursor":3/);
+  ui.type("\x15" + "x".repeat(82));
+  await ui.see(/x\\nx+/);
+  ui.type("\x1b[94;0;2~");
+  await ui.see(/"cursor":2,/);
+  ui.type("\x05\x15/quit\r");
   await ui.see(/_tsp;x;/);
 });

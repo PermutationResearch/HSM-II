@@ -241,7 +241,8 @@ priv fn bt_draw_models(mut v: ui.View<BtMsg>, pal: ChPalette, p: BtOmpPicker, bo
                     v.describe(ch_selection(false), "Cycle reasoning effort · Ctrl-T")
                     bt_omp_brain(mut v, pal)
                 }
-                let level: u64 = 0
+                // Match omp_effort_tick for imported names while retaining the original label.
+                let level: u64 = if p.effort == "max" { 5 } else if p.effort == "persistent" { 4 } else { 0 }
                 for i in 0u64..BT_EFFORT_LABELS.len() { if BT_EFFORT_LABELS[i] == p.effort { level = i } }
                 let model = if p.rows.is_empty() { "" } else { p.rows[p.selected].label.clone() }
                 bt_omp_effort(mut v, pal, width - BT_MODELS_RAIL - 12.0, level.to_f32() / 5.0, p.effort, model)

@@ -82,7 +82,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
     let soft = line.soft
     defer { if soft { let _ = try std.sys.Stdio.write_out("\u{1b}[?25h") } }
     std.sys.Stdio.write_out("\u{1b}[?2004h")?
-    let structured = line.home && std.sys.Env.var("BTERM_OMP_TSP") == .Some("1")
+    let structured = line.home && Addons.noted("program_status") != "off" && std.sys.Stdio.is_tty(2) && std.sys.Env.var("BTERM_OMP_TSP") == .Some("1")
     let seq: u64 = 0
     defer { if seq > 0 { let _ = try std.sys.Stdio.write_out(OMP_CLOSE_EDITOR) } }
     let draft_top: u64 = 0
@@ -346,6 +346,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             // Untouched, it is not drawn again, which would end a selection.
             .Nothing => if out != drawn {
                 if dock is .Some(editor) {
+                    line.home_starts = text.starts.clone()
                     let next = editor.clone()
                     next.selected = line.home_index
                     for name in line.home_menu {
@@ -524,5 +525,5 @@ priv fn omp_draft(line: Line, cols: u64, high: u64, mut top: u64) -> Rows {
         if i == top && top > 0 { row = "› ${row[2..row.len()]}" }
         rows.push(row)
     }
-    Rows { rows, row: r.row - top, col: r.col }
+    Rows { rows, starts: [r.starts[i] for i in top..top + limit], row: r.row - top, col: r.col }
 }

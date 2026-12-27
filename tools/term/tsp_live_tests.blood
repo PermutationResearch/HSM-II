@@ -61,3 +61,16 @@ test "TSP moves subtrees and splices text only on UTF-16 boundaries" {
     assert t.row_text(1u64) == "Build"
     assert t.row_text(2u64) == "Passed"
 }
+
+test "Send Selection recognizes an empty omp dock before any terminal text" {
+    let term = vt.Terminal.new(8u64, 40u64)
+    term.feed_str("\x1b_tsp;o;{\"id\":\"omp.editor\",\"mode\":\"inline\",\"listen\":false}\x1b\\")
+    assert !bt_agent_prompt(term) && !bt_agent_ready(term)
+    term.feed_str("\x1b_tsp;f;{\"sf\":\"omp.editor\",\"s\":1,\"ops\":[[\"add\",\"dock\",\"omp.editor\",null,{\"id\":\"dock\",\"k\":\"col\",\"c\":[{\"id\":\"input\",\"k\":\"editor\",\"p\":{\"text\":\"\",\"cursor\":0,\"chat\":false}}]}],[\"focus\",\"input\"]]}\x1b\\")
+    assert bt_view_text(term).is_empty()
+    assert bt_agent_prompt(term) && bt_agent_ready(term)
+    term.feed_str("\x1b_tsp;x;{\"id\":\"omp.editor\",\"keep\":false}\x1b\\")
+    assert !bt_agent_prompt(term) && !bt_agent_ready(term)
+    term.feed_str("legacy prompt")
+    assert !bt_agent_prompt(term) && bt_agent_ready(term)
+}

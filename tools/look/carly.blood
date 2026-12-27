@@ -59,7 +59,8 @@ priv fn carly_command(args: [str]) -> u8 needs { All } fails { Failed, std.sys.I
     if args.len() >= 2 && args[0] == "ctl" {
         if !carly_allowed(args[1]) { fail Failed { why: "unsupported Carly control verb" } }
         let words = carly_ctl(args[1..args.len()])
-        std.sys.Stdio.write_out(said_by(".", std.sys.Env.var("BTERM") ?? "bterm", words.view_of(), 0)?)?
+        let terminal = std.sys.Env.var_non_empty("BTERM") ?? std.sys.Env.var_non_empty("HSM_BTERM") ?? "bterm"
+        std.sys.Stdio.write_out(said_by(".", terminal, words.view_of(), 0)?)?
         return 0u8
     }
     if args.len() >= 2 && (args[0] == "remember" || args[0] == "recall") {
