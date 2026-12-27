@@ -163,7 +163,10 @@ export function sync({ folder, bin, dest, apply, refresh = false }) {
 }
 
 if (import.meta.main) {
-  if (process.argv.length > 3 || !["--apply", "--refresh", "--dry-run", undefined].includes(process.argv[2])) {
+  if (
+    process.argv.length > 3 ||
+    !["--apply", "--refresh", "--dry-run", undefined].includes(process.argv[2])
+  ) {
     console.error("Usage: blood-import-omp [--dry-run | --apply | --refresh]");
     process.exit(2);
   }
