@@ -84,8 +84,8 @@ const facts = (pairs) =>
 const meter = (label, used, total) =>
   h("meter", { max: total || 1, value: used, high: (total || 1) * 0.9, "aria-label": label });
 
-const stat = (name, value, under) =>
-  h("div", { className: "stat" }, h("span", {}, name), h("strong", {}, value), under);
+const stat = (name, value, under, bar) =>
+  h("div", { className: "stat" }, h("span", {}, name), h("strong", {}, value), under, bar);
 
 const link = (to, text) => h("a", { href: `#/${to}` }, text);
 
@@ -146,14 +146,16 @@ const draw = (tag, set = {}, text) => {
 // measured against as a dashed line. Each mark says its value when pointed at,
 // and the numbers are also there as a table.
 function chart(figure, title, points, { kind, top = 0, unit, against }) {
-  const [w, ht, left, low] = [320, 110, 34, 16];
+  const [w, ht, left, low] = [420, 136, 46, 21];
   const most = Math.max(top, ...points.map((p) => p.value), ...points.map((p) => p.ref ?? 0), 1);
   const svg = draw("svg", { viewBox: `0 0 ${w} ${ht + low}`, role: "img", "aria-label": title });
   for (const part of [0, 0.5, 1]) {
     const y = 4 + (ht - 4) * (1 - part);
     svg.append(draw("line", { class: "grid", x1: left, x2: w, y1: y, y2: y }));
     const at = Math.round(most * part * 10) / 10;
-    svg.append(draw("text", { x: left - 4, y: y + 3, "text-anchor": "end" }, at));
+    svg.append(
+      draw("text", { x: left - 4, y: y + 3, "text-anchor": "end" }, unit === "MiB" ? mib(at) : at),
+    );
   }
   const step = (w - left) / Math.max(points.length, 1);
   const x = (i) => left + step * (i + 0.5);
@@ -188,7 +190,10 @@ function chart(figure, title, points, { kind, top = 0, unit, against }) {
     const end = points[points.length - 1].label;
     svg.append(draw("text", { x: w, y: ht + low - 3, "text-anchor": "end" }, end));
   }
-  const now = points.length ? `, now ${points[points.length - 1].value} ${unit}` : "";
+  const latest = points.at(-1);
+  const now = latest
+    ? ", now " + (unit === "MiB" ? mib(latest.value) : latest.value + " " + unit)
+    : "";
   const more = h(
     "details",
     { open: figure.querySelector("details")?.open ?? false },
@@ -199,7 +204,7 @@ function chart(figure, title, points, { kind, top = 0, unit, against }) {
     ),
   );
   const key = against ? ` (solid: used, dashed: ${against})` : "";
-  const head = h("figcaption", {}, `${title}${kind === "line" ? now : ""}${key}`);
+  const head = h("figcaption", {}, title, h("span", {}, (kind === "line" ? now : "") + key));
   figure.replaceChildren(head, svg, more);
 }
 
@@ -222,14 +227,49 @@ function thinned(all, time, value, ref) {
 // Each builds its controls once, and `update` fills in what the server says, so
 // that looking again does not take a field away from whoever is typing in it.
 
+function segments(id, label, options, value, change) {
+  return h(
+    "fieldset",
+    { id, className: "segments", "aria-label": label },
+    ...options.map(([v, title]) =>
+      h(
+        "label",
+        {},
+        h("input", {
+          type: "radio",
+          name: id,
+          value: v,
+          checked: value === v,
+          onchange: () => {
+            change(v);
+            doing(async () => {});
+          },
+        }),
+        title,
+      ),
+    ),
+  );
+}
+
+const heading = (name, description, action) =>
+  h(
+    "div",
+    { className: "heading" },
+    h("div", {}, h("h2", {}, name), h("p", {}, description)),
+    action,
+  );
+
 function overviewView() {
-  const range = select(
+  let seconds = "900";
+  const range = segments(
     "range",
+    "Chart range",
     [
-      ["900", "15 minutes"],
-      ["3600", "hour"],
+      ["900", "15 min"],
+      ["3600", "1 hour"],
     ],
-    { onchange: () => doing(async () => {}) },
+    seconds,
+    (v) => (seconds = v),
   );
   const stats = h("div", { className: "stats" });
   const figures = ["running", "starts", "vcpu", "memory"].map((n) =>
@@ -239,9 +279,8 @@ function overviewView() {
   const node = h(
     "section",
     {},
-    h("h2", {}, "Overview"),
+    heading("Overview", "Fleet capacity and sandbox activity across all nodes.", range),
     stats,
-    h("p", {}, labelled("Charts of the last", range)),
     h("div", { className: "charts" }, ...figures),
     h("h3", {}, "Cluster members"),
     members,
@@ -252,18 +291,27 @@ function overviewView() {
     const nodes = c.members.filter((m) => m.node);
     const alive = nodes.filter((m) => m.state === "alive").length;
     const hour = c.history.reduce((sum, s) => sum + (s.starts ?? 0), 0);
+    $("running-count").textContent = now?.sandboxes ?? "";
+    $("node-count").textContent = nodes.length;
+    $("cluster").textContent = c.clusterID ? "Cluster " + c.clusterID : "";
     stats.replaceChildren(
       stat("Running sandboxes", now?.sandboxes ?? "—", `${hour} started in the last hour`),
       stat("Nodes", `${alive} / ${nodes.length}`, alive === nodes.length ? "All alive" : ""),
-      stat("vCPU allocated", now ? `${now.vcpusUsed} / ${now.vcpus}` : "—"),
+      stat(
+        "vCPU allocated",
+        now ? `${now.vcpusUsed} / ${now.vcpus}` : "—",
+        null,
+        now && meter("vCPU", now.vcpusUsed, now.vcpus),
+      ),
       stat(
         "Memory allocated",
         now ? mib(now.memoryUsedMB) : "—",
         now ? `of ${mib(now.memoryMB)}` : "",
+        now && meter("Memory", now.memoryUsedMB, now.memoryMB),
       ),
       stat("Template builds", now?.builds ?? "—", "running now"),
     );
-    const since = Date.now() - Number(range.value) * 1000;
+    const since = Date.now() - Number(seconds) * 1000;
     const kept = c.history.filter((s) => s.ts >= since);
     const points = (of, ref) => thinned(kept, (s) => s.ts, of, ref);
     const minutes = new Map();
@@ -358,13 +406,15 @@ const killQuestion = (id) =>
 const busy = new Set();
 
 /** The buttons of a sandbox, off while one of them is waited for. */
-function acts(team, s) {
+function acts(team, s, dialog) {
   const id = s.sandboxID;
-  const all = h("span", {});
+  const all = h("span", { className: "actions" });
   const one = (text, run) => {
     const b = h("button", { type: "button", disabled: busy.has(id) });
+    if (text === "Kill") b.className = "danger";
     b.textContent = busy.has(id) ? "waiting…" : text;
     b.addEventListener("click", async () => {
+      dialog.close();
       busy.add(id);
       for (const other of all.children) other.disabled = true;
       b.textContent = "waiting…";
@@ -433,13 +483,19 @@ function createForm(teams) {
     location.hash = `#/sandboxes/${enc(made.sandboxID)}`;
   }
 
+  const error = h("output", { role: "alert" });
   const form = h(
     "form",
     {
       id: "new-form",
       onsubmit: (e) => {
         e.preventDefault();
-        doing(create);
+        const button = form.querySelector("button");
+        button.disabled = true;
+        error.textContent = "";
+        create()
+          .catch((e) => (error.textContent = e.message))
+          .finally(() => (button.disabled = false));
       },
     },
     operator ? labelled("Team", team) : null,
@@ -449,7 +505,8 @@ function createForm(teams) {
     labelled("Pause instead of kill on timeout", autoPause),
     labelled("Internet access", internet),
     labelled("Metadata", metadata),
-    h("button", {}, "Start a sandbox"),
+    error,
+    h("button", { className: "primary" }, "Start a sandbox"),
   );
   return { form, suggest };
 }
@@ -488,9 +545,10 @@ async function sandboxesView() {
   const { form, suggest } = createForm(teams);
   const words = h("input", {
     id: "words",
+    "aria-label": "Filter sandboxes",
     type: "search",
     value: filter.words,
-    placeholder: "ID, template, team, node, metadata",
+    placeholder: "Filter by ID, template, team, node, metadata…",
     oninput: () => {
       filter.words = words.value;
       doing(async () => {});
@@ -504,41 +562,94 @@ async function sandboxesView() {
     });
     return control;
   };
-  const state = changed(
+  const state = segments(
     "state",
-    select("state", [
-      ["", "all"],
-      ["running", "running"],
-      ["paused", "paused"],
-    ]),
+    "Sandbox state",
+    [
+      ["", "All"],
+      ["running", "Running"],
+      ["paused", "Paused"],
+    ],
+    filter.state,
+    (v) => (filter.state = v),
   );
   const team = changed(
     "team",
-    select("team", [["", "all teams"], ...teams.map((t) => [t.teamID, t.name])]),
+    select("team", [["", "All teams"], ...teams.map((t) => [t.teamID, t.name])]),
   );
-  const count = h("span", { id: "count" });
+  team.setAttribute("aria-label", "Team");
+  const count = h("span", { id: "count", role: "status" });
+  const dialog = h(
+    "dialog",
+    { "aria-labelledby": "new-title" },
+    h(
+      "div",
+      { className: "heading" },
+      h("h3", { id: "new-title" }, "New sandbox"),
+      h("button", { onclick: () => dialog.close() }, "Cancel"),
+    ),
+    form,
+  );
+  const open = h(
+    "button",
+    {
+      id: "new-sandbox",
+      className: "primary",
+      onclick: () => {
+        if (operator && filter.team) $("new-team").value = filter.team;
+        dialog.showModal();
+        $("template").focus();
+        suggest().catch((e) => (form.querySelector("output").textContent = e.message));
+      },
+    },
+    "+ New Sandbox",
+  );
+  const actions = h("dialog", { id: "actions", "aria-labelledby": "actions-title" });
+  function rowMenu(s) {
+    return h(
+      "button",
+      {
+        "aria-label": "Actions for " + s.sandboxID,
+        "aria-haspopup": "dialog",
+        disabled: busy.has(s.sandboxID),
+        onclick: () => {
+          actions.replaceChildren(
+            h("h3", { id: "actions-title" }, s.sandboxID),
+            acts(s.teamID ?? "", s, actions),
+            h("button", { onclick: () => actions.close() }, "Cancel"),
+          );
+          actions.showModal();
+        },
+      },
+      busy.has(s.sandboxID) ? "…" : "•••",
+    );
+  }
   const list = h("div", { id: "list" });
   const started = h("figure", { id: "started-chart" });
   const node = h(
     "section",
     {},
-    h("h2", {}, "Sandboxes"),
-    form,
+    heading(
+      "Sandboxes",
+      operator
+        ? "Running and paused sandboxes across all teams."
+        : "Running and paused sandboxes for your team.",
+      open,
+    ),
+    dialog,
+    actions,
     h(
-      "p",
-      {},
-      labelled("Find", words),
-      " ",
-      labelled("State", state),
-      " ",
-      operator ? labelled("Team", team) : null,
-      " ",
+      "div",
+      { className: "filters" },
+      words,
+      state,
+      operator ? team : null,
       count,
+      button("↻", async () => {}, { "aria-label": "Refresh sandboxes", title: "Refresh" }),
     ),
     list,
     operator ? null : started,
   );
-  await suggest();
 
   async function update() {
     const query = new URLSearchParams();
@@ -554,11 +665,20 @@ async function sandboxesView() {
       return hay.join(" ").toLowerCase().includes(needle);
     });
     count.textContent = `${rows.length} shown`;
-    if (!rows.length) list.replaceChildren(h("p", { id: "none" }, "There are no sandboxes."));
+    if (!rows.length)
+      list.replaceChildren(
+        h(
+          "p",
+          { id: "none" },
+          filter.words || filter.team || filter.state
+            ? "No matches. Try changing the filters."
+            : "No sandboxes yet. Choose New Sandbox to start one.",
+        ),
+      );
     else {
       list.replaceChildren(
         table(
-          ["Sandbox", "Team", "State", "Node", "CPU, memory", "Started", "Ends", "Do"],
+          ["Sandbox", "Team", "State", "Node", "Resources", "Started", "Ends", "Actions"],
           rows.map((s) => [
             h(
               "span",
@@ -568,14 +688,14 @@ async function sandboxesView() {
               h("small", {}, tags(s).join("  ")),
             ),
             s.teamName ?? "—",
-            s.state,
+            h("span", { className: s.state === "running" ? "running" : "paused" }, s.state),
             s.nodeID ? link(`nodes/${enc(s.nodeID)}`, short(s.nodeID)) : "—",
             `${s.cpuCount} vCPU, ${mib(s.memoryMB)}`,
             h("span", { title: when(s.startedAt) }, ago(s.startedAt)),
             s.state === "running"
               ? h("span", { title: when(s.endAt) }, lasting(Date.parse(s.endAt) - Date.now()))
               : "—",
-            acts(s.teamID ?? "", s),
+            rowMenu(s),
           ]),
         ),
       );
@@ -609,7 +729,16 @@ async function sandboxView(id, tab = "terminal") {
     }),
   );
   const body = h("div", {});
-  const node = h("section", { id: "one" }, head, actions, info, tabs, body);
+  const node = h(
+    "section",
+    { id: "one" },
+    link("sandboxes", "← Sandboxes"),
+    head,
+    actions,
+    info,
+    tabs,
+    body,
+  );
   const envd = () => ({
     "E2b-Sandbox-Id": id,
     "E2b-Sandbox-Port": "49983",
@@ -639,11 +768,15 @@ async function sandboxView(id, tab = "terminal") {
       );
     actions.replaceChildren(
       running ? button("Pause", () => pause(team, id)) : button("Resume", () => resume(team, id)),
-      button("Kill", async () => {
-        if (!confirm(killQuestion(id))) return;
-        await kill(team, id);
-        location.hash = "#/sandboxes";
-      }),
+      button(
+        "Kill",
+        async () => {
+          if (!confirm(killQuestion(id))) return;
+          await kill(team, id);
+          location.hash = "#/sandboxes";
+        },
+        { className: "danger" },
+      ),
       ...TIMEOUTS.filter(([s]) => s !== "900").map(([s, text]) => extend(s, text)),
     );
     const tags = Object.entries(detail.metadata ?? {}).map(([n, v]) => `${n}=${v}`);
@@ -1767,6 +1900,11 @@ async function show() {
   if (!key) return;
   const parts = location.hash.slice(2).split("/").filter(Boolean).map(decodeURIComponent);
   const [section = operator ? "" : "sandboxes", id, tab] = parts;
+  for (const link of document.querySelectorAll("nav a")) {
+    if (link.hash === "#/" + (operator ? section : "sandboxes"))
+      link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
   try {
     let made;
     if (section === "sandboxes" && id) made = await sandboxView(id, tab);
@@ -1792,6 +1930,7 @@ async function begin() {
     $("trouble").textContent = "That key was not accepted.";
     return;
   }
+  $("role").textContent = operator ? "admin" : "team";
   $("key-form").hidden = true;
   $("nav").hidden = false;
   for (const a of document.querySelectorAll("nav .operator")) a.hidden = !operator;
@@ -1803,6 +1942,9 @@ function signOut() {
   sessionStorage.removeItem("key");
   $("key-form").hidden = false;
   $("nav").hidden = true;
+  for (const id of ["cluster", "node-count", "running-count"]) $(id).textContent = "";
+  Object.assign(filter, { state: "", team: "", words: "" });
+  $("key").focus();
   show();
 }
 
@@ -1814,6 +1956,10 @@ $("key-form").addEventListener("submit", (e) => {
   $("trouble").textContent = "";
   begin();
 });
+document.querySelector(".skip").onclick = (event) => {
+  event.preventDefault();
+  $("view").focus();
+};
 $("sign-out").addEventListener("click", signOut);
 addEventListener("hashchange", show);
 

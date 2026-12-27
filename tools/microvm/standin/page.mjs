@@ -91,6 +91,7 @@ await step("a wrong key is refused", async () => {
   await page.goto(url);
   await signIn("not-a-key");
   await seen("#trouble", "That key was not accepted.");
+  assert.equal(await page.locator("#nav").isVisible(), false);
   assert.equal(await page.evaluate(() => sessionStorage.length), 0);
 });
 await step("sign in with the operator's key: the overview", async () => {
@@ -100,7 +101,9 @@ await step("sign in with the operator's key: the overview", async () => {
   await seen("#running-chart figcaption", "Running sandboxes, now");
   await seen("#vcpu-chart figcaption", "dashed: capacity");
   await page.locator("#memory-chart polyline.against").waitFor({ state: "attached" });
-  await page.selectOption("#range", "3600");
+  await page.getByRole("radio", { name: "1 hour" }).check();
+  assert.equal(await page.locator("#range input:checked").inputValue(), "3600");
+  assert.equal(await page.locator("nav [aria-current]").innerText(), "Overview");
   await page.locator("#starts-chart summary").click();
   await quiet();
 });
@@ -118,7 +121,13 @@ await step("the key stays in this tab", async () => {
   assert.ok(!kept.address.includes(admin));
 });
 await step("a label of markup, at creation and in the list", async () => {
-  await go("#/sandboxes", "#new-form");
+  await go("#/sandboxes", "#new-sandbox");
+  assert.equal(await page.locator("#new-form").isVisible(), false);
+  await page.click("#new-sandbox");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "template");
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("dialog[open]").count(), 0);
+  await page.click("#new-sandbox");
   await page.locator("#template-names option").first().waitFor({ state: "attached" });
   await page.selectOption("#new-team", "local");
   await page.fill("#new-metadata", `name=${BAD}`);
@@ -128,15 +137,32 @@ await step("a label of markup, at creation and in the list", async () => {
   await go("#/sandboxes", "#list table");
   await seen("#list td", BAD);
 });
+await step("the phone layout keeps the sandbox actions on screen", async () => {
+  const viewport = page.viewportSize();
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const trigger = page.getByRole("button", { name: `Actions for ${sandbox}`, exact: true });
+    await trigger.waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+    assert.ok(
+      await trigger.evaluate((button) => button.getBoundingClientRect().right <= window.innerWidth),
+    );
+    await trigger.click();
+    await seen("#actions-title", sandbox);
+    await page.keyboard.press("Escape");
+  } finally {
+    await page.setViewportSize(viewport);
+  }
+});
 await step("find, and filter by state and team", async () => {
   await page.fill("#words", "name=<img");
   await seen("#count", "1 shown");
   await page.fill("#words", "nothing like it");
   await seen("#count", "0 shown");
   await page.fill("#words", "");
-  await page.selectOption("#state", "paused");
+  await page.getByRole("radio", { name: "Paused" }).check();
   await none();
-  await page.selectOption("#state", "");
+  await page.getByRole("radio", { name: "All", exact: true }).check();
   await page.selectOption("#team", process.env.TEAM_ID);
   await none();
   await page.selectOption("#team", "");
@@ -166,7 +192,8 @@ await step("template, alias and team names of markup in the list and the form", 
     (all) => ({ json: [{ templateID: BAD, names: [BAD] }, ...all] }),
     async () => {
       await go("#/");
-      await go("#/sandboxes", "#new-form");
+      await go("#/sandboxes", "#new-sandbox");
+      await page.click("#new-sandbox");
       await page.locator(`#template-names option[value="${BAD}"]`).waitFor({ state: "attached" });
     },
   );
@@ -301,10 +328,15 @@ await step("pause, the paused view, and resume", async () => {
   await press("#paused", "Resume sandbox");
   await page.locator("#files-form").waitFor({ timeout: 15_000 });
   await go("#/sandboxes", "#list table");
-  await press("#list", "Pause");
-  await page.locator("#list button", { hasText: "Resume" }).waitFor({ timeout: 15_000 });
-  await press("#list", "Resume");
-  await page.locator("#list button", { hasText: "Pause" }).waitFor({ timeout: 15_000 });
+  await page.locator("#list button").first().click();
+  await press("#actions", "Pause");
+  await seen("#list td", "paused");
+  await page.locator("#list button").first().click();
+  await press("#actions", "Resume");
+  await seen("#list td", "running");
+  await page.locator("#list button").first().click();
+  await seen("#actions button", "Pause");
+  await page.keyboard.press("Escape");
   await quiet();
 });
 await step("nodes: drain, ready, unhealthy, and one node", async () => {
@@ -366,9 +398,12 @@ await step("teams: a name of markup, find, view, kill all, delete", async () => 
   await page.fill("#team-words", "onerror");
   await page.waitForFunction(() => document.querySelectorAll("#teams tbody tr").length === 1);
   await press("#teams", "View sandboxes");
-  await page.locator("#new-form").waitFor();
+  await page.locator("#new-sandbox").waitFor();
+  assert.equal(await page.locator("#new-form").isVisible(), false);
+  await page.click("#new-sandbox");
   assert.equal(await page.inputValue("#team"), made);
   await page.locator("#new-team option", { hasText: BAD }).waitFor({ state: "attached" });
+  await page.keyboard.press("Escape");
   await page.selectOption("#team", "");
   await go("#/teams", "#teams table");
   const row = (name) => page.locator("#teams tbody tr", { hasText: name });
@@ -385,14 +420,17 @@ await step("a team's key sees its sandboxes and no more", async () => {
   assert.equal(await page.evaluate(() => sessionStorage.length), 0);
   assert.equal(await page.locator("#view *").count(), 0);
   await signIn(teamKey);
-  await page.locator("#new-form").waitFor();
+  await page.locator("#new-sandbox").waitFor();
+  assert.equal(await page.locator("#new-form").isVisible(), false);
+  await page.click("#new-sandbox");
   assert.equal(await page.locator("nav a:visible").count(), 1);
   await page.locator("#new-form button").click();
   await page.locator("#one-facts").waitFor({ timeout: 15_000 });
   await seen("#one", "running");
-  await page.getByRole("link", { name: "Sandboxes" }).click();
+  await page.getByRole("link", { name: "Sandboxes", exact: true }).click();
   await seen("#started-chart figcaption", "started in the last 24 hours:");
-  await press("#list", "Kill");
+  await page.locator("#list button").first().click();
+  await press("#actions", "Kill");
   await page.locator("#none").waitFor({ timeout: 15_000 });
   await quiet();
 });
