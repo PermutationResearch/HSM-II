@@ -158,8 +158,8 @@ priv fn bt_draw_pane(m: BtWinModel, pal: ChPalette, pane: PaneId, w: f32, h: f32
     if bt_omp_surface(m, pi, w, h) is .Some(surface) {
         match surface {
             .Picker(panel) => {
-                if bt_picker_box(panel, w, h).floating {
-                    bt_draw_model_overlay(mut v, pal, panel, m.panes[pi].state.term, m.panes[pi].reports.bar, w, h)
+                if panel.mode == "folder" || bt_picker_box(panel, w, h).floating {
+                    bt_draw_picker_overlay(mut v, pal, panel, m.panes[pi].state.term, m.panes[pi].reports.bar, w, h)
                 } else { bt_draw_omp_picker(mut v, pal, panel, w, h) }
             },
             .Home { home: home, layout: layout } => bt_draw_omp(mut v, pal, home, layout, w, h),

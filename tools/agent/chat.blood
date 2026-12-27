@@ -380,6 +380,10 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     line.conversation = !had.is_empty()
     line.home = native && t.first.is_empty()
     line.keys = own_keys(t.set)?
+    if native {
+        line.keys.push(("\x1b[95;1~", "omp-folder"))
+        line.keys.push(("\x1b[95;2~", "omp-git"))
+    }
     line.ways = input_ways(t.set)?
     line.mouse = v.screen && t.set.yes("tui", "mouse")
     line.full = full.clone()
@@ -473,15 +477,17 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
                 .Picture => { match (try t.pasted()) { .Ok(path) => line.put("@$path "), .Err(e) => v.say("$RED${plain(e.why)}$OFF\n")? }; continue },
                 .Find => { if choose_one("Search what you asked ·", newest_first(line.past), "", 0) is .Some(p) { line.text = line.past[line.past.len() - 1 - p.at].clone(); line.at = line.text.len() }; continue },
                 .Order { text: said } => {
-                    let result = try t.command_line(said, mut v)
+                    let result = try t.editor_order(said, mut v, native, line.text)
+                    if result is .Ok(way) { to = way.clone() }
                     if !line.clear_picker.is_empty() {
                         std.sys.Stdio.write_out(line.clear_picker)?
                         line.clear_picker = ""
                     }
+                    if !to.nowhere() { break }
                     if result is .Err(e) {
                         line.home = false
                         v.say("$RED${plain(e.why)}$OFF\n")?
-                    } else { line.home = native && omp_returns_to_editor(said) }
+                    } else { line.home = native && (omp_returns_to_editor(said) || said == "omp-folder" || said == "omp-git") }
                     if !t.draft.is_empty() { line.put(t.draft); t.draft = "" }
                     line.vim = t.set.yes("chat", "vim")
                     t.tell_bar(surface)
@@ -568,8 +574,27 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     }
     if t.fleeting || exchanges(t.name).is_empty() && t.kept.brief.is_empty() && to.name != t.name { let _ = try std.sys.Fs.remove_tree(t.mind.desk) } else if to.nowhere() {
         v.say("${DIM}go on with it: ${std.path.file_name(t.mind.me) ?? "agent"} chat --resume ${t.name}$OFF\n")?
-    } else if !to.name.is_empty() { t.tidy_copy() }
+    } else if !to.name.is_empty() && to.name != t.name { t.tidy_copy() }
     to
+}
+
+/// The folder picker resumes this conversation in its new root, without
+/// sending an unfinished draft or asking a model to summarize the chat.
+priv fn Talk.editor_order(mut t: Talk, said: str, mut v: View, native: bool, draft: str) -> Way needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
+    if native && said == "omp-git" {
+        try { let _ = git_ui(GuAsked { dir: git_home(t.kept.root), rev: "" })? } catch {
+            std.sys.IoError { kind, .. } => fail Failed { why: kind.message() },
+            Failed { why } => fail Failed { why },
+        }
+    } else if native && said == "omp-folder" {
+        if omp_folder(t.kept.root) is .Some(dir) && dir != t.kept.root {
+            let saved = t.kept.root.clone()
+            t.kept.root = dir.clone()
+            if (try t.settle()) is .Err(err) { t.kept.root = saved; fail err }
+            return Way { name: t.name.clone(), dir, draft: draft.clone() }
+        }
+    } else { t.command_line(said, mut v)? }
+    Way {}
 }
 
 /// A command that a key stands for. It cannot go to another chat.

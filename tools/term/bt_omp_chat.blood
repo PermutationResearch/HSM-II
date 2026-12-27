@@ -62,6 +62,7 @@ priv fn bt_omp_chat(term: vt.Terminal, bar: str, w: f32, h: f32) -> Option<BtOmp
     let editor = BtOmp { model }
     for part in std.text.lines(bar) {
         if part == "omp_chat\tstreaming" { busy = true }
+        if part.starts_with("git\t") { editor.branch = part[4..part.len()].clone() }
         if part.starts_with("path\t") { editor.path = part[5..part.len()].clone() }
     }
     if editor.model.is_empty() { return .None }
@@ -110,13 +111,15 @@ priv fn bt_omp_chat(term: vt.Terminal, bar: str, w: f32, h: f32) -> Option<BtOmp
 
 /// The chooser owns the alternate screen. Read the suspended editor from
 /// the primary screen without changing the PTY or publishing its draft.
-priv fn bt_draw_model_overlay(mut v: ui.View<BtMsg>, pal: ChPalette, panel: BtOmpPicker, term: vt.Terminal, bar: str, w: f32, h: f32) {
+priv fn bt_draw_picker_overlay(mut v: ui.View<BtMsg>, pal: ChPalette, panel: BtOmpPicker, term: vt.Terminal, bar: str, w: f32, h: f32) {
     let primary = term.clone()
     primary.modes.screen = .Primary
     let back = ch_tone(pal, 0x15181F, 0xF8F8F8)
     v.stack("model_overlay", ui.Box { w: .Fill, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(back), clip_children: true }) }) { mut v =>
         if bt_omp_chat(primary, bar, w, h) is .Some(chat) {
             bt_draw_omp_chat(mut v, pal, chat, w, h)
+        } else if panel.mode == "folder" && bt_omp_prompt(primary, bar) is .Some(home) && bt_omp_layout(home, w, h) is .Some(layout) {
+            bt_draw_omp(mut v, pal, home, layout, w, h)
         } else {
             let editor = bt_omp_prompt(primary, bar) ?? BtOmp { model: bt_bar_read(bar).model }
             if bt_omp_layout(editor, w, h) is .Some(box) {
@@ -124,7 +127,8 @@ priv fn bt_draw_model_overlay(mut v: ui.View<BtMsg>, pal: ChPalette, panel: BtOm
                 bt_draw_omp_chat(mut v, pal, BtOmpChat { editor, box, busy: false }, w, h)
             }
         }
-        bt_draw_omp_picker(mut v, pal, panel, w, h)
+        if panel.mode == "folder" { bt_draw_folder(mut v, pal, panel, w, h) }
+        else { bt_draw_omp_picker(mut v, pal, panel, w, h) }
     }
 }
 
@@ -140,8 +144,8 @@ priv fn bt_omp_chat_press(chat: BtOmpChat, x: f32, y: f32, w: f32, h: f32) -> st
     if x >= box.left + box.width - 44.0 && x < box.left + box.width - 12.0 {
         return if chat.busy { "\x03" } else { "\r" }
     }
-    if !chat.busy && box.count == 0 && x >= box.left + 14.0 && x < box.left + 14.0 + box.pill { return "\x1bp" }
-    ""
+    if chat.busy { return "" }
+    bt_omp_control_press(chat.editor, box, x - box.left)
 }
 
 priv fn bt_omp_chat_row(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at: u64, caret: bool) {

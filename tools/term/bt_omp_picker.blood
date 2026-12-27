@@ -5,7 +5,7 @@ namespace bterm
 /// secret, or command to the agent.
 priv struct BtOmpChoice { label: str, detail: str, name: str = "", roles: str = "" }
 priv struct BtOmpPicker {
-    mode: str = "", query: str = "", total: u64 = 0,
+    directory: str = "", mode: str = "", query: str = "", total: u64 = 0,
     rows: Vec<BtOmpChoice> = [], selected: u64 = 0,
     recent: u64 = 0, offset: u64 = 0, effort: str = "default",
     provider: u64 = 0, providers: Vec<str> = []
@@ -20,7 +20,7 @@ priv fn bt_omp_picker(term: vt.Terminal, w: f32, h: f32) -> Option<BtOmpPicker> 
     let mode = fields[1].clone()
     let total = std.num.parse_u64(fields[2]) ?? return .None
     if mode == "start" { return .Some(BtOmpPicker { mode }) }
-    if mode != "providers" && mode != "models" && mode != "login" && mode != "model" { return .None }
+    if mode != "providers" && mode != "models" && mode != "login" && mode != "model" && mode != "folder" { return .None }
     let filter = term.row_text(1)
     if !filter.starts_with("Search: ") && filter != "Search:" { return .None }
     let query = if filter.len() > 8 { filter[8..filter.len()].clone() } else { "" }
@@ -51,11 +51,19 @@ priv fn bt_omp_picker(term: vt.Terminal, w: f32, h: f32) -> Option<BtOmpPicker> 
         // A VT row drops trailing blanks after an empty price column.
         detail = std.text.trim(detail)
         while detail.ends_with(" |") { detail = std.text.trim(detail[0..detail.len() - 2]) }
-        p.rows.push(BtOmpChoice { label: parts[0].clone(), detail, name })
+        let label = parts[0].clone()
+        if p.mode == "folder" && label.ends_with(" |") { label = label[0..label.len() - 2].clone() }
+        p.rows.push(BtOmpChoice { label, detail, name })
     }
     // A partial redraw should leave the plain editor visible.
     if p.rows.len() > total || total > 0 && !marked { return .None }
     let meta = 2u64 + p.rows.len()
+    if p.mode == "folder" {
+        if meta >= term.size().rows { return .None }
+        let path = term.row_text(meta)
+        if !path.starts_with("Folder: ") { return .None }
+        p.directory = path[8..path.len()].clone()
+    }
     if p.mode == "model" && meta + 2 < term.size().rows {
         let scope = term.row_text(meta)
         if scope.starts_with("Scope: ") {
@@ -121,6 +129,7 @@ priv fn bt_picker_box(p: BtOmpPicker, w: f32, h: f32) -> BtPickerBox {
 }
 
 priv fn bt_omp_picker_press(panel: BtOmpPicker, x: f32, y: f32, w: f32, h: f32) -> str {
+    if panel.mode == "folder" { return bt_folder_press(panel, x, y, w, h) }
     if panel.mode == "start" {
         return if x >= 28.0 && x <= 192.0 && y >= h - 76.0 && y <= h - 24.0 { "\r" } else { "" }
     }

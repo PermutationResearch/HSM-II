@@ -311,7 +311,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
                 }
                 // Keep a model click's draft on the primary screen. Repainting it
                 // as submitted text would add an unsent turn to the transcript.
-                if line.home && line.order == "/model pick" {
+                if line.home && (line.order == "/model pick" || line.order == "omp-git" || line.order == "omp-folder") {
                     line.clear_picker = "\r$back\x1b[J"
                 } else { std.sys.Stdio.write_out(done)? }
                 return .Order { text: line.order.clone() }

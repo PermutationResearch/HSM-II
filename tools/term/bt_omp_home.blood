@@ -5,7 +5,7 @@ namespace bterm
 /// never goes into a status report or the terminal's stored session metadata.
 priv struct BtOmpItem { name: str, summary: str, state: str, selected: bool }
 priv struct BtOmp {
-    model: str = "", path: str = "", before: str = "", after: str = "",
+    model: str = "", path: str = "", branch: str = "", before: str = "", after: str = "",
     items: Vec<BtOmpItem> = [], selected: u64 = 0
 }
 
@@ -63,6 +63,7 @@ priv fn bt_omp_editor(term: vt.Terminal, bar: str, title: str) -> Option<BtOmp> 
     let home = BtOmp { before, after, model: bt_bar_read(bar).model }
     if home.model.is_empty() { return .None }
     for part in std.text.lines(bar) {
+        if part.starts_with("git\t") { home.branch = part[4..part.len()].clone() }
         if part.starts_with("path\t") { home.path = part[5..part.len()].clone() }
     }
     if text.starts_with("/") {
@@ -100,7 +101,28 @@ priv fn bt_omp_press(home: BtOmp, box: BtOmpLayout, x: f32, y: f32) -> str {
     }
     if dy < 94.0 || dy >= 126.0 { return "" }
     if dx >= box.width - 44.0 && dx < box.width - 12.0 { return "\r" }
-    if home.items.is_empty() && dx >= 14.0 && dx < 14.0 + box.pill { return "\u{1b}p" }
+    bt_omp_control_press(home, box, dx)
+}
+
+/// Reserve the card padding, model, two gaps and Send before sharing the
+/// remaining space between the directory and the Git review button.
+priv fn bt_omp_chips(home: BtOmp, box: BtOmpLayout) -> (f32, f32) {
+    let room = box.width - box.pill - 78.0
+    let folder = if home.path.is_empty() { 0.0 } else { bt_bar_text_w(home.path) + 32.0 }
+    let git = if home.branch.is_empty() { 0.0 } else { bt_bar_text_w(home.branch) + 32.0 }
+    let gap = if folder > 0.0 && git > 0.0 { 6.0 } else { 0.0 }
+    let right = std.f32.min(git, room - gap - std.f32.min(folder, room * 0.46))
+    (std.f32.min(folder, room - gap - right), right)
+}
+
+priv fn bt_omp_control_press(home: BtOmp, box: BtOmpLayout, dx: f32) -> str {
+    if !home.items.is_empty() { return "" }
+    if dx >= 13.0 && dx < 13.0 + box.pill { return "\x1bp" }
+    let (folder, git) = bt_omp_chips(home, box)
+    let x = dx - 23.0 - box.pill
+    if x >= 0.0 && x < folder { return "\x1b[95;1~" }
+    let start = if folder > 0.0 { folder + 6.0 } else { 0.0 }
+    if x >= start && x < start + git { return "\x1b[95;2~" }
     ""
 }
 
@@ -195,12 +217,31 @@ priv fn bt_omp_card_at(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: 
                 v.text_box("label", model, .Fill, .Hug, ch_text_style(mut v, fg, 13.0, ui.FACE_MEDIUM))
                 v.text("more", "⌄", ch_text_style(mut v, muted, 12.0, ui.FACE_MEDIUM))
             }
-            if !home.path.is_empty() {
-                v.row("path", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 3.0, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-                    bt_omp_icon(mut v, "folder", "▱", muted)
-                    v.text_box("dir", home.path.clone(), .Fill, .Hug, ch_text_style(mut v, muted, 12.0, ui.FACE_REGULAR))
+            let (folder, git) = bt_omp_chips(home, box)
+            let chip = v.style(ui.Style { radius: 7.0, hover_bg: .Some(ch_tone(pal, 0x2C303B, 0xCDD4DF)), clip_children: true })
+            v.row("location", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 6.0 }) { mut v =>
+                if folder > 0.0 {
+                    v.row("path", ui.Box { style: chip, w: .Fixed { pt: folder }, h: .Fill, align: .Center, gap: 3.0, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
+                        v.describe(ch_selection(false), "Move agent · ${home.path}")
+                        bt_omp_icon(mut v, "folder", "▱", muted)
+                        v.text_box("dir", home.path.clone(), .Fill, .Hug, ch_text_style(mut v, muted, 12.0, ui.FACE_REGULAR))
+                    }
                 }
-            } else { v.spacer("rest", .Fill, .Fill) }
+                if git > 0.0 {
+                    v.row("git", ui.Box { style: chip, w: .Fixed { pt: git }, h: .Fill, align: .Center, gap: 3.0, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
+                        v.describe(ch_selection(false), "Review changes · ${home.branch}")
+                        bt_omp_icon(mut v, "arrow.triangle.branch", "⑂", muted)
+                        let parts = std.text.split(home.branch, " ")
+                        v.text_box("branch", parts[0].clone(), .Fill, .Hug, ch_text_style(mut v, muted, 12.0, ui.FACE_REGULAR))
+                        if git >= 80.0 {
+                            for part in parts {
+                                if part.starts_with("*") { v.text("modified", part.clone(), ch_text_style(mut v, ch_tone(pal, 0xF4B562, 0x865110), 12.0, ui.FACE_MEDIUM)) }
+                                if part.starts_with("?") { v.text("untracked", part.clone(), ch_text_style(mut v, ch_tone(pal, 0x5ACD9E, 0x166A4D), 12.0, ui.FACE_MEDIUM)) }
+                            }
+                        }
+                    }
+                }
+            }
             let button = v.style(ui.Style { bg: .Some(if empty || !home.items.is_empty() { ch_tone(pal, 0x343943, 0xDBE1EA) } else { ch_tone(pal, 0x206D94, 0xA3DCFD) }), corners: .Circle, hover_bg: .Some(ch_tone(pal, 0x326F92, 0xADDDFB)) })
             v.row("send", ui.Box { style: button, w: .Fixed { pt: 32.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 bt_omp_icon(mut v, "return", "↵", fg)

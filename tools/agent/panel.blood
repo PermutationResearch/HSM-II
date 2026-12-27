@@ -139,9 +139,10 @@ pub fn Talk.foot(t: Talk) -> str needs { Machine, std.sys.Tty } {
 }
 
 /// ` · branch +changes` of the folder's repository; nothing without one.
-priv fn Talk.branch_and_changes(t: Talk) -> str needs { Machine } {
+priv fn Talk.branch_and_changes(t: Talk, separate: bool = false) -> str needs { Machine } {
     let git = std.sys.command("git")
     for a in ["-C", git_home(t.kept.root), "status", "--porcelain", "--branch"] { std.sys.arg(mut git, a) }
+    if separate { std.sys.arg(mut git, "--untracked-files=all") }
     git.stdout = .Capture
     git.stderr = .Null
     git.timeout_ns = 2_000_000_000
@@ -149,7 +150,17 @@ priv fn Talk.branch_and_changes(t: Talk) -> str needs { Machine } {
     if (t.set.value("git", "enabled") ?? std.json.Value.Bool(true)).as_bool() ?? true {
      if (try std.sys.Process.run_status(git)) is .Ok(r) && r.stdout.starts_with("## ") {
         let rows = std.text.lines(r.stdout)
-        where = " · ${std.text.split(std.text.split(std.text.replace(rows[0][3..rows[0].len()].clone(), "No commits yet on ", ""), "...")[0].clone(), " ")[0]}${if rows.len() > 1 { " +${rows.len() - 1}" } else { "" }}"
+        let changes = ""
+        if rows.len() > 1 {
+            if separate {
+                let untracked: u64 = 0
+                for row in rows { if row.starts_with("?? ") { untracked += 1 } }
+                let modified = rows.len() - 1 - untracked
+                if modified > 0 { changes.push(" *$modified") }
+                if untracked > 0 { changes.push(" ?$untracked") }
+            } else { changes = " +${rows.len() - 1}" }
+        }
+        where = " · ${std.text.split(std.text.split(std.text.replace(rows[0][3..rows[0].len()].clone(), "No commits yet on ", ""), "...")[0].clone(), " ")[0]}$changes"
      }
     }
     where
@@ -157,7 +168,7 @@ priv fn Talk.branch_and_changes(t: Talk) -> str needs { Machine } {
 
 /// The same without what stands before it.
 pub fn Talk.branch_line(t: Talk) -> str needs { Machine } {
-    let where = t.branch_and_changes()
+    let where = t.branch_and_changes(native_omp())
     if where.is_empty() { "" } else { std.text.trim(where[3..where.len()]) }
 }
 

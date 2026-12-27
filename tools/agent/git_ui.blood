@@ -865,7 +865,7 @@ priv fn Gu.press(mut g: Gu, key: str) -> bool needs { Machine } fails { Failed }
     }
     match key {
         "q" | "\x03" => return false,
-        "\x1b" => { if g.picked_from.is_some() { g.picked_from = .None } else if g.in_diff { g.in_diff = false } },
+        "\x1b" => { if g.picked_from.is_some() { g.picked_from = .None } else if g.in_diff { g.in_diff = false } else if native_omp() { return false } },
         "?" => g.help = true,
         "\x1b[A" | "\x1bOA" => if g.in_diff { g.picked_from = .None; if g.cursor > 0 { g.cursor -= 1 } } else { g.move_list(false)? },
         "\x1b[B" | "\x1bOB" => if g.in_diff { g.picked_from = .None; if g.cursor + 1 < g.rows.len() { g.cursor += 1 } } else { g.move_list(true)? },

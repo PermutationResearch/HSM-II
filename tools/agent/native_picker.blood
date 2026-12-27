@@ -90,8 +90,11 @@ fn omp_frame(mode: str, rows: [OmpRow], query: str, matches: [u64], at: u64, fir
         lines.push(first_columns("Scope: $recent|$first|${omp_field(scope.effort)}|${scope.active}|${std.text.join(scope.providers, ",")}", width))
         lines.push(first_columns("Roles: ${std.text.join(roles, "|")}", width))
         lines.push(first_columns("Names: ${std.text.join(names, "|")}", width))
+    } else if mode == "folder" {
+        lines.push("Folder: ${last_columns(omp_field(rows[0].value), width - 8)}")
     } else { lines.push("") }
     lines.push(match mode {
+        "folder" => "Enter open   Backspace up   Esc cancel",
         "start" => "Press Enter to begin",
         "model" => first_columns("Tab provider   Ctrl-T effort   Enter select   Esc cancel", width),
         "providers" | "models" => "Enter select   Tab skip   Esc back   Ctrl-C exit",
@@ -146,7 +149,9 @@ priv fn omp_pick(mode: str, rows: [OmpRow], initial: u64, effort: str = "") -> O
     defer { let _ = try std.sys.Stdio.write_out("\x1b[?1049l\x1b[?25h") }
     while true {
         let provider = if scope.active == 0 { "" } else { scope.providers[scope.active - 1].clone() }
-        let matches = omp_matches(rows, line.text, provider)
+        let matches = if mode == "folder" && !line.text.is_empty() {
+            [i for i in 0u64..rows.len() if rows[i].action == "open" && std.text.lower(rows[i].label).contains(std.text.lower(line.text))]
+        } else { omp_matches(rows, line.text, provider) }
         at = std.num.min(at, if matches.is_empty() { 0 } else { matches.len() - 1 })
         let count = if mode == "model" { std.num.min(std.num.max(screen_rows(), 7) - 6, 11) } else { std.num.min(std.num.max(screen_rows(), 5) - 4, 8) }
         let half = (count - 1) / 2
@@ -183,6 +188,16 @@ priv fn omp_pick(mode: str, rows: [OmpRow], initial: u64, effort: str = "") -> O
             let before = scope.active
             if omp_scope_key(mut scope, key) {
                 if scope.active != before { at = 0 }
+                continue
+            }
+        }
+        if mode == "folder" {
+            if (key == "\x7f" || key == "\x08") && line.text.is_empty() {
+                if rows.len() > 1 && rows[1].action == "up" { return .Some(rows[1].clone()) }
+                continue
+            }
+            if key == "/" {
+                for i in matches { if rows[i].action == "open" { return .Some(rows[i].clone()) } }
                 continue
             }
         }
@@ -455,4 +470,33 @@ fn Talk.native_login(mut t: Talk, v: View, setup: bool) needs { Machine, std.sys
         }
         if !t.native_models(choice.value, setup)? { return }
     }
+}
+
+
+/// Only a selected Move here row changes the agent's root. Labels may be
+/// shortened for display, so return the original filesystem path by index.
+fn omp_folder(root: str) -> Option<str> needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc, Addons } {
+    let dir = root.clone()
+    while true {
+        let rows: Vec<OmpRow> = [OmpRow { label: "Move here", detail: dir.clone(), value: dir.clone(), action: "move" }]
+        let up = std.path.parent(dir) ?? dir.clone()
+        if up != dir && !up.is_empty() {
+            rows.push(OmpRow { label: "..", detail: up.clone(), value: up.clone(), action: "up" })
+        }
+        let names: Vec<str> = []
+        for e in std.sys.Fs.list(dir) ?? [] {
+            if e.kind is .Dir && !e.hidden && !e.name.starts_with(".") { names.push(e.name.clone()) }
+        }
+        names.sort()
+        for name in names {
+            rows.push(OmpRow { label: "$name/", detail: "", value: std.path.join(dir, name), action: "open" })
+        }
+        let pick = omp_pick("folder", rows, 0)?
+        if pick.action == "back" { return .None }
+        let path = std.sys.Fs.resolve(pick.value) ?? continue
+        if !((std.sys.Fs.stat(path) ?? continue).kind is .Dir) { continue }
+        if pick.action == "move" { return .Some(path) }
+        dir = path
+    }
+    .None
 }

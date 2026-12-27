@@ -711,3 +711,36 @@ test("BloodTerminal stays in omp after a model pick with an imported band compos
   ui.type("\x15/quit\r");
   assert.equal(l.asked.length, 0);
 });
+
+test("BloodTerminal opens Git and moves the same draft only after Move here", async (t) => {
+  const l = await lab(t, []);
+  l.env.TERM_PROGRAM = "BloodTerminal";
+  l.env.BTERM_OMP_HOME = "1";
+  mkdirSync(join(l.src, "folder space"));
+  const ui = await typing(t, l, "chat");
+  await ui.see(/Ask a question/);
+  ui.type("keep draft");
+  await ui.see(/keep draft/);
+  ui.type("\x1b[95;2~");
+  await ui.see(/greet\.txt/);
+  ui.type("\x1b");
+  await ui.see(/keep draft/);
+  ui.type("\x1b[95;1~");
+  await ui.see(/folder space\//);
+  ui.type("space\r");
+  await ui.see(/Folder: [^\r\n]*folder space/);
+  ui.type("\x1b");
+  await ui.see(/keep draft/);
+  ui.type("\x1b[95;1~");
+  await ui.see(/folder space\//);
+  ui.type("\x1b[98;2~");
+  await ui.see(/Folder: [^\r\n]*folder space/);
+  ui.type("\x1b[98;0~");
+  await ui.see(/keep draft/);
+  ui.type("\x1b[95;1~");
+  await ui.see(/Folder: [^\r\n]*folder space/);
+  ui.type("\x1b");
+  await ui.see(/keep draft/);
+  ui.type("\x15/quit\r");
+  assert.equal(l.asked.length, 0);
+});
