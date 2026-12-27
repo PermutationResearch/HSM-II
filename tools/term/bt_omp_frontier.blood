@@ -10,6 +10,7 @@ priv struct BtBenchmark {
 
 priv fn bt_benchmark_id(label: str) -> str {
     let id = std.text.lower(label)
+    if id == "deepseek/deepseek-flash" { return "deepseek-v4-flash" }
     if (try std.text.rfind(id, "/")) is .Ok(i) { id = id[i + 1..id.len()].clone() }
     if id == "deepseek-v4-flash-vision-exp" { return "deepseek-v4-flash" }
     id
@@ -43,9 +44,12 @@ priv fn bt_frontier_series(panel: BtOmpPicker) -> Vec<BtBenchmark> {
     let flash = false
     let dated = false
     for row in panel.rows {
-        let id = bt_benchmark_id(row.label)
-        if id == "deepseek-v4.1-flash" { flash = true }
-        if id == "deepseek-v4.1-flash-1214" { dated = true }
+        // Prices belong to routes. A matching suffix on another host
+        // does not entitle it to the same quote.
+        let label = std.text.lower(row.label)
+        let id = bt_benchmark_id(label)
+        if label.starts_with("fireworks/") && id == "deepseek-v4.1-flash" { flash = true }
+        if label.starts_with("openrouter/") && id == "deepseek-v4.1-flash-1214" { dated = true }
     }
     let series: Vec<BtBenchmark> = []
     if dated { series.push(BtBenchmark { id: "deepseek-v4.1-flash-1214", name: "V4.1 Flash 1214", family: "DeepSeek", score: 36, cost: 0.04 }) }

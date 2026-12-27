@@ -101,11 +101,17 @@ test("a Codex whose own servers cannot be turned off is used the older way", asy
 
 test("omp answers word by word", async (t) => {
   const l = await with_engine(t, "omp", OMP);
-  const r = await l.pipe("count\nagain\n", "--engine", "omp");
+  const model = "test-provider/team/model:Q8_0";
+  const r = await l.pipe("count\nagain\n", "--engine", "omp", "--model", model);
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /read[^]*greet\.txt[^]*One two\./u);
   assert.equal(r.out.match(/One two\./gu).length, 2);
   assert.match(r.out, /\$0\.250/);
+  for (const { argv } of l.told()) {
+    assert.ok(argv.includes("--model"));
+    assert.equal(argv[argv.indexOf("--model") + 1], model);
+    assert.ok(!argv.includes("--api-key"));
+  }
   assert.ok(l.told()[1].argv.includes("--continue"));
 });
 

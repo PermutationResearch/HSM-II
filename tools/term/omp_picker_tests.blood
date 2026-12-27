@@ -64,3 +64,35 @@ test "floating model groups share the provider, model and effort hit targets" {
     assert bt_omp_picker_press(p, box.side + 100.0, box.top + 118.0, 1200.0, 600.0) == "\x1b[98;1~"
     assert bt_omp_picker_press(p, box.side + 380.0, box.bottom - 18.0, 1200.0, 600.0) == "\x1b[96;4~"
 }
+
+test "model rows keep complete titles when the Names line is cut short" {
+    let t = vt.Terminal.new(24u64, 96u64)
+    t.feed_str("\x1b[?1049h\x1b[H\x1b[2Jomp · Blood | model | 3\r\nSearch: \r\n> a/demo | Current |  |  |  |!\r\n- a/local/path | Configured |  | free | Incomple\r\n- b/other | Configured | 32k | free | Extended title |!\r\nScope: 1|0|low|0|a,b\r\nRoles: default||\r\nNames: Demo|Incomp")
+    let p = bt_omp_picker(t, 1200.0, 600.0) ?? BtOmpPicker {}
+    assert p.rows.len() == 3
+    assert p.rows[0].detail == "Current" && bt_models_title(p.rows[0]) == "Demo"
+    assert p.rows[1].name.is_empty() && bt_models_title(p.rows[1]) == "local/path"
+    assert p.rows[2].label == "b/other" && p.rows[2].name == "Extended title"
+    assert p.rows[2].detail == "Configured | 32k | free"
+}
+
+test "floating picker keeps only complete model and provider rows clickable" {
+    let p = BtOmpPicker { mode: "model", total: 11, recent: 2 }
+    for i in 0u64..11u64 {
+        p.rows.push(BtOmpChoice { label: "source/$i", detail: "Available" })
+        p.providers.push("source$i")
+    }
+    let box = bt_picker_box(p, 980.0, 442.0)
+    let (first, end) = bt_models_window(p, box)
+    assert first == 0 && end == 6
+    assert bt_omp_picker_press(p, box.side + 90.0, box.bottom - 38.0, 980.0, 442.0) == ""
+    assert bt_omp_picker_press(p, box.side + 22.0, box.bottom - 38.0, 980.0, 442.0) == ""
+    p.selected = 10
+    p.provider = 11
+    let (start, stop) = bt_models_window(p, box)
+    assert start == 4 && stop == 11
+    // Seven complete rows after the heading. The leftover inset is not clickable.
+    assert bt_omp_picker_press(p, box.side + 90.0, box.bottom - 47.0, 980.0, 442.0) == ""
+    assert bt_omp_picker_press(p, box.side + 90.0, box.top + 229.0, 980.0, 442.0) == "\x1b[98;10~"
+    assert bt_omp_picker_press(p, box.side + 22.0, box.top + 224.0, 980.0, 442.0) == "\x1b[97;11~"
+}

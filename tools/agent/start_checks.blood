@@ -730,7 +730,8 @@ priv const START_CHECKS: [(str, str, str, str); 721] = [
 
 // The names that are ours alone. start-names.test.mjs holds that every name a
 // reader asks for is here or above.
-priv const START_OURS: [str; 127] = [
+priv const START_OURS: [str; 128] = [
+    "ompImport",
     "acp.env",
     "acp.keep",
     "advisor.model",

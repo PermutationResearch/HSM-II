@@ -22,11 +22,12 @@ test "omp picker searches the actual labels and details and clicks the filtered 
 test "omp picker exposes only display fields and a single screen line per row" {
     let rows: Vec<OmpRow> = [
         OmpRow { label: "Account\n| one", detail: "Local\x1b", value: "undisplayed", action: "ready" },
-        OmpRow { label: "studio/alpha", detail: "Current", value: "studio/alpha", size: "32k", price: "free" },
+        OmpRow { label: "studio/alpha", detail: "Current", value: "studio/alpha", size: "32k", price: "free", title: "Large | one" },
     ]
     let frame = omp_frame("model", rows, "al", [0, 1], 1, 0, 8, 80)
     assert frame.starts_with("\x1b[H\x1b[2Jomp · Blood | model | 2\r\nSearch: al\r\n")
-    assert frame.contains("- Account / one | Local\r\n> studio/alpha | Current | 32k | free\r\n")
+    assert frame.contains("- Account / one | Local |  |  |  |!\r\n> studio/alpha | Current | 32k | free | Large / one |!\r\n")
+    assert !omp_frame("models", rows, "", [0, 1], 0, 0, 8, 80).contains("|!")
     assert !frame.contains("undisplayed") && !frame.contains("ready")
     assert omp_frame("start", [], "", [], 0, 0, 8, 80).contains("Press Enter to begin")
 }
@@ -37,6 +38,27 @@ test "omp model rows distinguish explicit zero cost from unknown pricing" {
     assert size == "32k" && price == "free"
     let (unknown, unpriced) = omp_info(.Null)
     assert unknown.is_empty() && unpriced.is_empty()
+}
+
+test "omp import shows disabled accounts only during login and keeps nested model ids intact" {
+    let imported = std.json.Value.parse(r#"{
+        "providers":[{"id":"studio","accounts":2,"disabled":1},{"id":"gone","accounts":0,"disabled":2},{"id":"local","local":true}],
+        "models":[{"id":"studio/team/fast","name":"Fast","contextWindow":32000},{"id":"gone/hidden"},{"id":"local/small"},{"id":"studio/team/fast"}],
+        "recent":["gone/hidden","local/small"]
+    }"#) ?? std.json.Value.Null
+    let accounts = omp_accounts(imported, [])
+    assert accounts[0].detail == "2 accounts · 1 disabled" && accounts[0].action == "ready"
+    assert accounts[1].detail.contains("2 disabled") && accounts[1].action == "omp"
+    assert accounts[2].detail == "Local" && accounts[2].action == "ready"
+    assert accounts[3].value.is_empty() && accounts[3].action == "omp"
+    let rows = omp_import_models(imported, "", "studio/team/fast", [], [])
+    assert rows.len() == 2 && rows[0].provider == "studio" && rows[0].value == "studio/team/fast"
+    assert rows[0].detail == "Current" && rows[0].title == "Fast" && rows[0].size == "32k"
+    let sorted = omp_promote(rows, words_in(dig(imported, ["recent"])))
+    assert sorted[0].recent && sorted[0].value == "local/small" && sorted.len() == 2
+    assert omp_import_models(imported, "studio", "", [], ["studio"]).is_empty()
+    assert omp_import_models(imported, "studio", "", ["local/small"], []).is_empty()
+    assert omp_import_models(imported, "studio", "", ["studio/team/fast"], []).len() == 1
 }
 
 test "omp model search combines role prefix, display name and provider without adding stale ids" {

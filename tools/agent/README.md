@@ -1437,6 +1437,35 @@ asking is held only by the cage. It gets the variable its maker names for a key,
 and those in `acp.env`; more folders it may write are in `acp.keep`. Sign in
 with the program itself first.
 
+## Use your existing omp accounts in Blood
+
+With Bun and omp installed, run these commands from `tools/agent`.
+
+    bun import-omp.mjs --dry-run
+    bun import-omp.mjs --apply
+    agent chat
+
+Open a fresh chat. Use `/model` to search by name or `@role`, Tab to change
+provider, Ctrl-T to change effort and Enter to select. Use `/login` to see
+account counts and sign in through omp. Run the import again after changing
+accounts or models. Existing conversations retain their original engine.
+
+The importer reads the chat catalog from `omp models --json --no-extensions`,
+counts accounts and looks up recent model IDs in the read-only omp database.
+It imports the selected default, roles, provider order, disabled providers,
+cycle, thinking level, theme, symbols and composer shape when configured.
+Blood keeps its own permissions, telemetry, consent and tool configuration.
+The omp engine handles authentication, account rotation and custom providers
+with the original profile. Keep omp installed. No credential export is needed.
+
+The default source is `~/.omp/agent`. Set `OMP_BIN` to choose the executable.
+The destination is `config.json` under `AGENT_CONFIG` or
+`$XDG_CONFIG_HOME/agent` (default `~/.config/agent`). On first replacement,
+the original file is saved alongside it as `config.json.before-omp`. To undo
+the import, replace the config with that backup and open a new chat.
+
+Run `bun test ./import-omp.spec.js` for the isolated import tests.
+
 ## omp's settings at the start of a chat
 
 In your own settings: `modelRoles.default`, `plan`, `smol` (titles) and

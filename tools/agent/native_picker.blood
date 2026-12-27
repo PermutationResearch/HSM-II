@@ -70,7 +70,8 @@ fn omp_frame(mode: str, rows: [OmpRow], query: str, matches: [u64], at: u64, fir
         let row = rows[matches[i]]
         let label = first_columns(omp_field(row.label), width - 8)
         let info = omp_field(row.detail)
-        if !row.size.is_empty() || !row.price.is_empty() { info.push(" | ${row.size} | ${row.price}") }
+        if mode == "model" || !row.size.is_empty() || !row.price.is_empty() { info.push(" | ${row.size} | ${row.price}") }
+        if mode == "model" { info.push(" | ${omp_field(row.title)} |!") }
         let detail = first_columns(info, width - 5 - std.text.str_width(label))
         lines.push("${if i == at { ">" } else { "-" }} $label | $detail")
     }
@@ -216,6 +217,26 @@ priv fn omp_pick(mode: str, rows: [OmpRow], initial: u64, effort: str = "") -> O
     .None
 }
 
+// The imported inventory is display metadata. omp owns sign-in and account
+// selection, including renewals. Never resolve these rows as API key stores.
+fn omp_accounts(imported: std.json.Value, off: [str]) -> Vec<OmpRow> {
+    let rows: Vec<OmpRow> = []
+    for p in parts_of(dig(imported, ["providers"])) {
+        let id = text_at(p, "id")
+        if id.is_empty() || id != omp_field(id) || id.contains("/") || id.contains(",") { continue }
+        let count = number_at(p, "accounts")
+        let disabled = number_at(p, "disabled")
+        let local = dig(p, ["local"]).as_bool() ?? false
+        let detail = if local { "Local" } else if count == 0 { "Sign in" } else if count == 1 { "1 account" } else { "$count accounts" }
+        if disabled > 0 { detail.push(" · $disabled disabled") }
+        let blocked = switched_off(off, id)
+        if blocked { detail = "Disabled · $detail" }
+        rows.push(OmpRow { label: id.clone(), value: id.clone(), detail, available: !blocked, action: if local || count > 0 { "ready" } else { "omp" } })
+    }
+    rows.push(OmpRow { label: "Add account", detail: "Sign in with omp", value: "", action: "omp" })
+    rows
+}
+
 priv fn omp_providers() -> Vec<OmpRow> needs { Machine } fails { Failed } {
     let rows: Vec<OmpRow> = []
     for c in login_choices("login")? {
@@ -318,10 +339,34 @@ priv fn omp_tag(mut rows: Vec<OmpRow>, set: Settings) needs { std.sys.Env } {
     }
 }
 
-priv fn Talk.omp_catalog(t: Talk, provider: str, setup: bool) -> Vec<OmpRow> needs { Machine } fails { Failed } {
+fn omp_import_models(imported: std.json.Value, provider: str, current: str, enabled: [str], off: [str]) -> Vec<OmpRow> {
+    let rows: Vec<OmpRow> = []
+    let ready = [r.value.clone() for r in omp_accounts(imported, off) if r.available && r.action == "ready"]
+    for m in parts_of(dig(imported, ["models"])) {
+        let id = text_at(m, "id")
+        let span = std.text.splitn(id, "/", 2u64)
+        if span.len() != 2 || span[1].is_empty() || !ready.contains(span[0]) { continue }
+        if !provider.is_empty() && span[0] != provider { continue }
+        if model_enabled(enabled, span[0], span[1]) { omp_add_model(mut rows, id, current, "Configured", m) }
+    }
+    rows
+}
+
+fn Talk.omp_catalog(t: Talk, provider: str, setup: bool) -> Vec<OmpRow> needs { Machine } fails { Failed } {
     let rows: Vec<OmpRow> = []
     let current = if t.needs_login { "" } else { t.kept.model.clone() }
     let enabled = scoped_list(own_part("enabledModels")?)
+    if t.kept.engine is .Omp {
+        let imported = own_part("ompImport")?
+        if dig(imported, ["models"]).is_array() {
+            let choices = omp_import_models(imported, provider, current, enabled, scoped_list(own_part("disabledProviders")?))
+            if setup { return choices }
+            omp_tag(mut choices, t.set)
+            let recent = omp_recent(current)
+            for id in words_in(dig(imported, ["recent"])) { if !recent.contains(id) { recent.push(id.clone()) } }
+            return omp_promote(choices, recent)
+        }
+    }
     if t.kept.engine is .Local {
         let providers = own_part("providers")?
         for p in places()? {
@@ -395,10 +440,14 @@ fn Talk.native_login(mut t: Talk, v: View, setup: bool) needs { Machine, std.sys
             if begin.action != "begin" { return }
             welcome = false
         }
-        let rows = omp_providers()?
+        let rows = if t.kept.engine is .Omp { omp_accounts(own_part("ompImport")?, scoped_list(own_part("disabledProviders")?)) } else { omp_providers()? }
         let choice = omp_pick(if setup { "providers" } else { "login" }, rows, 0) ?? return
         if choice.action == "back" { if !setup { return }; welcome = true; continue }
-        if choice.action == "key" {
+        if choice.action == "skip" { return }
+        if choice.action == "omp" {
+            t.sign("login", if choice.value.is_empty() || !skill_name(choice.value) { "omp" } else { "omp:${choice.value}" }, v)?
+            return
+        } else if choice.action == "key" {
             hand_over_until(shell_line([t.mind.me.clone(), "key", "add"]), choice.value, "", "", "", true)?
         } else if choice.action == "client" || choice.action == "login" {
             t.sign("login", choice.value, v)?

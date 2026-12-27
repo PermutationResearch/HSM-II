@@ -36,10 +36,22 @@ priv fn bt_omp_picker(term: vt.Terminal, w: f32, h: f32) -> Option<BtOmpPicker> 
             p.selected = p.rows.len()
             marked = true
         }
-        // A VT row drops trailing blanks after an empty price column.
         let detail = if parts.len() == 2 { parts[1].clone() } else { "" }
-        if detail.ends_with(" |") { detail = detail[0..detail.len() - 2].clone() }
-        p.rows.push(BtOmpChoice { label: parts[0].clone(), detail })
+        let name: str = ""
+        if p.mode == "model" {
+            // Only display a complete inline title. A long model ID can
+            // consume the row before the final marker fits.
+            let cells = std.text.splitn(detail, " | ", 4u64)
+            if cells.len() == 4 {
+                let title = cells[3].clone()
+                if title.ends_with(" |!") { name = title[0..title.len() - 3].clone() }
+                detail = "${cells[0]} | ${cells[1]} | ${cells[2]}"
+            }
+        }
+        // A VT row drops trailing blanks after an empty price column.
+        detail = std.text.trim(detail)
+        while detail.ends_with(" |") { detail = std.text.trim(detail[0..detail.len() - 2]) }
+        p.rows.push(BtOmpChoice { label: parts[0].clone(), detail, name })
     }
     // A partial redraw should leave the plain editor visible.
     if p.rows.len() > total || total > 0 && !marked { return .None }
@@ -60,8 +72,9 @@ priv fn bt_omp_picker(term: vt.Terminal, w: f32, h: f32) -> Option<BtOmpPicker> 
                 if !line.starts_with(if k == 1 { "Roles: " } else { "Names: " }) { continue }
                 let values = std.text.split(line[7..line.len()].clone(), "|")
                 for i in 0u64..std.num.min(values.len(), p.rows.len()) {
+                    if i + 1 == values.len() && (values.len() < p.rows.len() || std.text.str_width(line) + 1 >= term.size().cols) { break }
                     if k == 1 { p.rows[i].roles = values[i].clone() }
-                    else if values.len() == p.rows.len() || i + 1 < values.len() { p.rows[i].name = values[i].clone() }
+                    else if p.rows[i].name.is_empty() { p.rows[i].name = values[i].clone() }
                 }
             }
         }
@@ -246,6 +259,12 @@ priv fn bt_picker_filter(mut v: ui.View<BtMsg>, pal: ChPalette, p: BtOmpPicker, 
 
 priv fn bt_picker_badge(mut v: ui.View<BtMsg>, pal: ChPalette, label: str) {
     let name = std.text.lower(label)
+    if name == "deepseek" || name == "refuseless" || name == "openai-codex" || name == "ollama" {
+        v.row("icon", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            bt_omp_provider_mark(mut v, pal, name)
+        }
+        return
+    }
     let (symbol, glyph, color) = if name.contains("anthropic") || name.contains("claude") {
         ("sun.max.fill", "✳", ch_tone(pal, 0xF48450, 0xB3420A))
     } else if name.contains("openai") || name.contains("codex") || name.contains("gpt") {
@@ -267,7 +286,7 @@ priv fn bt_picker_badge(mut v: ui.View<BtMsg>, pal: ChPalette, label: str) {
 }
 
 priv fn bt_picker_available(item: BtOmpChoice) -> bool {
-    !item.detail.ends_with("not installed") && !item.detail.ends_with("OAuth needs HTTPS or loopback")
+    !item.detail.starts_with("Disabled ·") && !item.detail.ends_with("not installed") && !item.detail.ends_with("OAuth needs HTTPS or loopback")
 }
 
 priv fn bt_picker_live(p: BtOmpPicker) -> bool {
@@ -350,7 +369,9 @@ priv fn bt_picker_button(mut v: ui.View<BtMsg>, pal: ChPalette, key: str, label:
 
 priv fn bt_picker_footer(mut v: ui.View<BtMsg>, pal: ChPalette, p: BtOmpPicker, box: BtPickerBox) {
     let first = bt_picker_account(p)
-    let action = if first { "Sign in" } else if p.mode == "model" { "Use model" } else { "Set as default" }
+    let info = if p.selected < p.rows.len() { p.rows[p.selected].detail.clone() } else { "" }
+    let connected = info.contains(" account") || info == "Local" || info == "Configured"
+    let action = if first && connected { "Models" } else if first { "Sign in" } else if p.mode == "model" { "Use model" } else { "Set as default" }
     let live = bt_picker_live(p)
     v.rect("rule", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(bt_picker_edge(pal)) }) })
     v.row("footer", ui.Box { w: .Fill, h: .Fixed { pt: BT_PICKER_FOOT - 1.0 }, align: .Center, justify: .End, gap: 8.0, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
@@ -360,6 +381,7 @@ priv fn bt_picker_footer(mut v: ui.View<BtMsg>, pal: ChPalette, p: BtOmpPicker, 
 }
 
 priv fn bt_picker_details(mut v: ui.View<BtMsg>, pal: ChPalette, panel: BtOmpPicker, rail: f32) {
+    if panel.rows.is_empty() { return }
     let item = panel.rows[panel.selected].clone()
     let fields = std.text.split(item.detail, " | ")
     let dim = ch_text_style(mut v, bt_picker_muted(pal), 13.0, ui.FACE_REGULAR)

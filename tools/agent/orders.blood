@@ -124,8 +124,14 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
 priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
     match word {
         "/quit" | "/exit" => return .Leave,
-        "/login" => if v.screen && native_omp() && rest.is_empty() { t.native_login(v, false)? } else { t.sign("login", rest, v)? },
-        "/logout" => t.sign("logout", rest, v)?,
+        "/login" | "/logout" => {
+            if word == "/login" && v.screen && native_omp() && rest.is_empty() {
+                t.native_login(v, false)?
+            } else {
+                let target = if !(t.kept.engine is .Omp) || rest.starts_with("omp:") || rest == "omp" { rest.clone() } else if rest.is_empty() { "omp" } else { "omp:$rest" }
+                t.sign(if word == "/login" { "login" } else { "logout" }, target, v)?
+            }
+        },
         "/help" => t.help(v)?,
         "/collab" => t.collab(rest, mut v)?,
         "/leave" => t.collab("stop", mut v)?,
@@ -228,14 +234,14 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
                 return .Stay
             }
             if rest == "roles" { t.model_role(mut v)?; return .Stay }
-            if rest.is_empty() && t.kept.engine is .Local {
-                for n in choose(t.kept.model, t.kept.url)?.place.offered(20)? { v.say("${if n == t.kept.model { "●" } else { " " }} ${plain(n)}${plain(start_tags(t.set, n))}\n")? }
+            if rest.is_empty() && (t.kept.engine is .Local || t.kept.engine is .Omp) {
+                for n in t.models_here()? { v.say("${if n == t.kept.model { "●" } else { " " }} ${plain(n)}${plain(start_tags(t.set, n))}\n")? }
                 return .Stay
             }
             let name: str = rest.clone()
             // `pick` takes one from a list with the arrow keys.
             if rest == "pick" {
-                let all = if t.kept.engine is .Local && v.screen { choose(t.kept.model, t.kept.url)?.place.offered(200)? } else { [] }
+                let all = if v.screen { t.picker_models()? } else { [] }
                 if all.is_empty() { return t.command("/model", "", mut v)? }
                 let at: u64 = 0
                 for k in 0..all.len() { if all[k] == t.kept.model { at = k } }
@@ -555,12 +561,21 @@ pub fn Talk.weigh(t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Fai
     if by is .Some(x) { v.say("${DIM}last summed up by ${plain(x)}$OFF\n")? }
 }
 
-pub fn Talk.models_here(t: Talk) -> Vec<str> needs { Machine } fails { Failed } { choose(t.kept.model, t.kept.url)?.place.offered(20)? }
+pub fn Talk.models_here(t: Talk) -> Vec<str> needs { Machine } fails { Failed } {
+    if t.kept.engine is .Omp { return [row.value.clone() for row in t.omp_catalog("", false)?] }
+    choose(t.kept.model, t.kept.url)?.place.offered(20)?
+}
+
+priv fn Talk.picker_models(t: Talk) -> Vec<str> needs { Machine } fails { Failed } {
+    if t.kept.engine is .Omp { return t.models_here()? }
+    if t.kept.engine is .Local { return choose(t.kept.model, t.kept.url)?.place.offered(200)? }
+    []
+}
 
 /// `/model roles`: a model, then the role it is to have, saved where
 /// `agent config set modelRoles.X` saves. The role `default` is this chat's too.
 priv fn Talk.model_role(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc, Addons } fails { Failed } {
-    let all: Vec<str> = if t.kept.engine is .Local && v.screen { choose(t.kept.model, t.kept.url)?.place.offered(200)? } else { [] }
+    let all: Vec<str> = if v.screen { t.picker_models()? } else { [] }
     if all.is_empty() { fail Failed { why: "there is no list to pick from; it is `agent config set modelRoles.NAME MODEL`" } }
     let at: u64 = 0
     for k in 0..all.len() { if all[k] == t.kept.model { at = k } }
@@ -573,7 +588,9 @@ priv fn Talk.model_role(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio
     let role = choose_one("Role for ${all[model.at]} ·", shown, "", 0) ?? return
     // A server that has a name is saved under it, so a new chat finds it.
     let full = all[model.at].clone()
-    for p in places()? { if p.url == std.text.trim_matches(t.kept.url, "/") { full = "${p.name}/${all[model.at]}"; break } }
+    if t.kept.engine is .Local {
+        for p in places()? { if p.url == std.text.trim_matches(t.kept.url, "/") { full = "${p.name}/${all[model.at]}"; break } }
+    }
     // `modelRoleStorage`: all folders, this folder, or this run.
     let storage: str = t.set.word("", "", "modelRoleStorage", "global")
     if storage == "session" {

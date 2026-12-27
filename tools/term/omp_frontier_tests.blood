@@ -13,6 +13,9 @@ test "Frontier retains increasing scores in price order and drops dominated benc
     let reference = bt_frontier_series(panel)
     assert reference.len() == 6
     assert reference[0].id == "gpt-6-luna" && reference[5].id == "gpt-6.3-astra"
+    panel.rows.push(BtOmpChoice { label: "refuseless/deepseek-v4.1-flash-1214", detail: "" })
+    assert bt_frontier_series(panel)[0].id == "gpt-6-luna"
+    assert bt_omp_intelligence("deepseek/deepseek-flash") == "31"
     panel.rows.push(BtOmpChoice { label: "openrouter/deepseek/deepseek-v4.1-flash-1214", detail: "" })
     panel.rows.push(BtOmpChoice { label: "fireworks/deepseek-v4.1-flash", detail: "" })
     let ranked = bt_frontier_series(panel)

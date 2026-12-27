@@ -4,8 +4,14 @@ namespace agent
 // program does it and keeps what it gets; none of it passes through here.
 
 priv fn omp_program() -> str needs { Machine } fails { Failed } {
-    let named = std.sys.Env.var("OMP_BIN") ?? ""
-    if named.is_empty() { std.sys.which("omp", .AllowScripts) ?? fail Failed { why: "omp is not installed" } } else { named }
+    if std.sys.Env.var_non_empty("OMP_BIN") is .Some(named) { return named }
+    if std.sys.which("omp", .AllowScripts) is .Some(found) { return found }
+    // A GUI launch can omit the user's local bin directory from PATH.
+    if std.sys.Env.var("HOME") is .Some(home) && home.starts_with("/") {
+        let local = std.path.join(home, ".local/bin/omp")
+        if (try std.sys.Fs.stat(local)) is .Ok(f) && f.kind is .File { return local }
+    }
+    fail Failed { why: "omp is not installed" }
 }
 
 /// How the program of `name` signs in and out, and tells who is signed in.

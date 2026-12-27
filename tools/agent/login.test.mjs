@@ -68,6 +68,16 @@ test("agent login alone tells who is signed in", async (t) => {
   assert.doesNotMatch(stdout, /✓ (bedrock|vertex)/);
 });
 
+test("a GUI launch can use the user's local omp without a shell PATH", async (t) => {
+  const l = await signers(t);
+  const local = join(l.root, ".local", "bin");
+  mkdirSync(local, { recursive: true });
+  writeFileSync(join(local, "omp"), readFileSync(l.env.OMP_BIN), { mode: 0o755 });
+  const r = l.run(["login", "omp:openai-codex"], { HOME: l.root, PATH: l.root, OMP_BIN: "" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(l.did(), ["omp login openai-codex"]);
+});
+
 test("an explicit omp provider is a single login argument", async (t) => {
   const l = await signers(t);
   assert.equal(l.run(["login", "omp:openai-codex"], { CODE: "9" }).status, 9);

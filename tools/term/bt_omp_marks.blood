@@ -100,13 +100,35 @@ priv fn bt_omp_brain(mut v: ui.View<BtMsg>, pal: ChPalette) {
     v.canvas("brain", ui.Size { w: 16.0, h: 16.0 }, |mut c, _| { bt_mark_lobes(mut c, ink) })
 }
 
+priv fn bt_omp_effort_marks(mut c: ui.canvas.Ctx, w: f32, fill: f32, dim: ui.Color) {
+    // A translucent contour over the gradient, with room at either cap.
+    if fill >= 48.0 {
+        let sheen = bt_mark_pen(ui.Color.from_rgb(0xFFFFFF, 0.24), 0.85)
+        let glow = bt_mark_pen(ui.Color.from_rgb(0xFFD5C2, 0.11), 3.0)
+        for pen in [glow, sheen] {
+            let x = std.f32.min(fill * 0.4, 57.0)
+            let y = fill - x
+            ui.canvas.Ctx.cubic_bezier(mut c, bt_mark_pt(x, 1.0), bt_mark_pt(x - 45.0, 8.0), bt_mark_pt(x + 26.0, 8.0), bt_mark_pt(x, 13.0), pen)
+            ui.canvas.Ctx.cubic_bezier(mut c, bt_mark_pt(x, 13.0), bt_mark_pt(x - 14.0, 16.0), bt_mark_pt(x + 1.0, 18.0), bt_mark_pt(x * 0.55, 21.0), pen)
+            ui.canvas.Ctx.cubic_bezier(mut c, bt_mark_pt(y, 1.0), bt_mark_pt(y + 37.0, 4.5), bt_mark_pt(y - 8.0, 7.0), bt_mark_pt(y + 8.0, 12.0), pen)
+        }
+    }
+    for i in 0u64..6u64 {
+        let x = 11.0 + (w - 22.0) * i.to_f32() / 5.0
+        let tick = bt_mark_pen(if x <= fill { ui.Color.from_rgb(0xFFFFFF, 0.67) } else { dim }, 2.4)
+        ui.canvas.Ctx.line(mut c, bt_mark_pt(x, 16.5), bt_mark_pt(x + 0.05, 16.5), tick)
+    }
+}
+
 priv fn bt_omp_effort(mut v: ui.View<BtMsg>, pal: ChPalette, w: f32, fraction: f32, level: str, model: str) {
     let fill = std.f32.min(w, std.f32.max(0.0, w * fraction))
     let warm = fraction >= 0.6
     let accent = if warm { 0xD46841u32 } else { 0x8051C7u32 }
     let tail = if warm { 0x804C3Du32 } else { 0x563789u32 }
-    let track = v.style(ui.Style { corners: .Capsule, clip_children: true, bg: .Some(ch_tone(pal, 0x1D1D27, 0xE8E8ED)), border: .Some(ch_tone(pal, 0x2B2B36, 0xD9D9DF)), border_w: 1.0 })
+    let dim = ch_tone(pal, 0x89869D, 0x777486)
+    let track = v.style(ui.Style { corners: .Capsule, clip_children: true, bg: .Some(ch_tone(pal, 0x1D1D27, 0xE8E8ED)), hover_bg: .Some(ch_tone(pal, 0x282835, 0xDADAE4)), border: .Some(ch_tone(pal, 0x2B2B36, 0xD9D9DF)), border_w: 1.0 })
     v.stack("effort", ui.Box { style: track, w: .Fixed { pt: w }, h: .Fixed { pt: 22.0 } }) { mut v =>
+        v.describe(ch_selection(false), "Reasoning effort · $level")
         if fill > 0.0 {
             let paint = v.style(ui.Style {
                 corners: .Capsule,
@@ -114,12 +136,13 @@ priv fn bt_omp_effort(mut v: ui.View<BtMsg>, pal: ChPalette, w: f32, fraction: f
             })
             v.rect("progress", ui.Box { style: paint, w: .Fixed { pt: fill }, h: .Fill })
         }
-        let label_w = std.f32.min(w, bt_bar_text_w(level) + bt_bar_text_w(model) + 32.0)
-        let bubble = v.style(ui.Style { corners: .Capsule, bg: .Some(ui.Color.from_rgb(0x0C0B13, 0.65)), border: .Some(ui.Color.from_rgb(0xFFFFFF, 0.17)), border_w: 0.75, clip_children: true })
+        v.canvas("marks", ui.Size { w, h: 22.0 }, |mut c, _| { bt_omp_effort_marks(mut c, w, fill, dim) })
+        let label_w = std.f32.min(w - 32.0, bt_bar_text_w(level) + std.text.str_width(model).to_f32() * 5.65 + 42.0)
+        let bubble = v.style(ui.Style { corners: .Capsule, bg: .Some(ui.Color.from_rgb(0x0C0B13, if pal.is_dark { 0.42 } else { 0.75 })), border: .Some(ui.Color.from_rgb(0xFFFFFF, 0.21)), border_w: 0.75, clip_children: true })
         v.row("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.row("value", ui.Box { style: bubble, w: .Fixed { pt: label_w }, h: .Fixed { pt: 18.0 }, pad: ui.Insets.xy(8.0, 0.0), align: .Center, gap: 5.0 }) { mut v =>
                 v.text("level", "◔ $level", ch_text_style(mut v, ui.Color.from_rgb(0xFFFFFF, 1.0), 11.0, ui.FACE_MONO))
-                if w > bt_bar_text_w(level) + 69.0 {
+                if !model.is_empty() && w > bt_bar_text_w(level) + 69.0 {
                     v.text_box("model", "· $model", .Fill, .Hug, ch_text_style(mut v, ui.Color.from_rgb(0xE2DFEC, 0.88), 11.0, ui.FACE_REGULAR))
                 }
             }
