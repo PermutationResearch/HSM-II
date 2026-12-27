@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -91,12 +91,10 @@ test("a session drives a real cell to completion over the registry", async () =>
 
 test("Linux session creation fails closed before state or evidence when confirmation is missing", async () => {
   const root = workspace();
-  const launcherRoot = mkdtempSync(join(tmpdir(), "code-mode-unconfirmed-launcher-"));
-  const launcher = join(launcherRoot, "hsm-executor-linux-sandbox");
-  writeFileSync(launcher, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
-  chmodSync(launcher, 0o700);
   const previousLauncher = process.env.HSM_EXECUTOR_LINUX_SANDBOX_LAUNCHER;
-  process.env.HSM_EXECUTOR_LINUX_SANDBOX_LAUNCHER = launcher;
+  // A successful process exit without attestation must still be rejected.
+  // Use an installed executable so creating a script cannot consume the handshake deadline.
+  process.env.HSM_EXECUTOR_LINUX_SANDBOX_LAUNCHER = "/usr/bin/true";
   const evidence = new ExecutionEvidenceStore();
   let evidenceBegins = 0;
   const beginEvidence = evidence.begin.bind(evidence);
@@ -118,7 +116,6 @@ test("Linux session creation fails closed before state or evidence when confirma
   } finally {
     if (previousLauncher === undefined) delete process.env.HSM_EXECUTOR_LINUX_SANDBOX_LAUNCHER;
     else process.env.HSM_EXECUTOR_LINUX_SANDBOX_LAUNCHER = previousLauncher;
-    rmSync(launcherRoot, { recursive: true, force: true });
     rmSync(root, { recursive: true, force: true });
   }
 });
