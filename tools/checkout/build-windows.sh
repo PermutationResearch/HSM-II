@@ -31,8 +31,8 @@ if ! command -v blood >/dev/null; then
 fi
 tmp=$(mktemp -d)
 trap 'rm -f "$tmp/checkout.exe"; rmdir "$tmp"' EXIT
-echo "building $out with $(blood --version) for x86_64-pc-windows-gnu"
-if blood build checkout.main -o "$tmp/checkout.exe" --target x86_64-pc-windows-gnu &&
+echo "building $out with $(blood --version) for x86_64-pc-windows-msvc"
+if blood build checkout.main -o "$tmp/checkout.exe" --target x86_64-pc-windows-msvc &&
   file -b "$tmp/checkout.exe" | grep -Eq 'PE32\+.*x86-64'; then
   mv "$tmp/checkout.exe" "$out"
   echo "wrote $out"

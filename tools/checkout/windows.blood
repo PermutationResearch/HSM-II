@@ -14,3 +14,39 @@ pub fn windows_mount_proto(proto: str) -> str fails { Refused } {
 
 /// The `checkout.exe` name a Windows build writes.
 pub fn windows_exe_name() -> str { "checkout.exe" }
+
+/// Windows 11 24H2 and Windows Server 2025 can map the SMB server's
+/// ephemeral TCP port. Keep every value, including the one-use password,
+/// on a pipe. Neither the command line nor WSLENV contains the password.
+@derive(std.Json)
+priv struct DriveMap { letter: str, share: str, port: str, password: str }
+
+priv const DRIVE_INPUT: str = "$$ErrorActionPreference = 'Stop'; [Console]::InputEncoding = [Text.Encoding]::UTF8; $$m = [Console]::In.ReadToEnd() | ConvertFrom-Json; $$unc = '\\\\127.0.0.1\\' + $$m.share; "
+priv const DRIVE_ATTACH: str = "New-SmbMapping -LocalPath $$m.letter -RemotePath $$unc -TcpPort ([uint16]$$m.port) -UserName 'checkout' -Password $$m.password -Persistent $$false | Out-Null"
+priv const DRIVE_DETACH: str = "$$map = Get-SmbMapping -LocalPath $$m.letter; if ($$map.RemotePath -ne $$unc) { throw 'This drive is no longer mapped to the checkout' }; Remove-SmbMapping -InputObject $$map -Confirm:$$false"
+
+fn windows_drive(letter: str, share: str, port: str, password: str, attach: bool) needs { Disk } fails { Refused } {
+    try { run_drive_mapping(letter, share, port, password, attach)? } catch {
+        std.sys.IoError { kind, .. } => fail Refused { why: "cannot run powershell.exe for $letter: ${kind.message()}", exit: 1 },
+        Refused { why, exit } => fail Refused { why: why.clone(), exit },
+    }
+}
+
+priv fn run_drive_mapping(letter: str, share: str, port: str, password: str, attach: bool) needs { Disk } fails { Refused, std.sys.IoError } {
+    let operation = if attach { DRIVE_ATTACH } else { DRIVE_DETACH }
+    let cmd = std.sys.command("powershell.exe")
+    for arg in ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "$DRIVE_INPUT$operation"] {
+        std.sys.arg(mut cmd, arg)
+    }
+    let body = std.json.encode(DriveMap { letter: letter.clone(), share: share.clone(), port: port.clone(), password: password.clone() })
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    let sent = try child.write_all(std.bytes.of_str(body).view_of())
+    if sent is .Err(e) { child.abort(); fail e }
+    child.close_stdin()
+    let done = child.close()?
+    if !(done.status is .Code(code) && code == 0) {
+        let why = if attach { "cannot map SMB drive $letter with New-SmbMapping -TcpPort. Use --proto winfsp on older Windows hosts" }
+                  else { "cannot unmount SMB drive $letter. The checkout server is still running" }
+        fail Refused { why, exit: 1 }
+    }
+}

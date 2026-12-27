@@ -748,15 +748,40 @@ absolute Windows paths, preserves drive letters for mounts and passes through
 standard input, output and the engine's exit status. Use Linux paths inside
 shell command strings. The launcher needs WSL even for commands without a mount.
 
-Install [WinFsp and rclone for Windows](https://rclone.org/commands/rclone_mount/#windows),
-use a WSL setup with Windows interop and localhost forwarding, and make sure
-`rclone.exe` is on the WSL path. From the Linux checkout build run
-`checkout mount c O: --proto winfsp`. The command starts a private SMB server
-on loopback and serves it through [rclone SMB](https://rclone.org/smb/) and
-WinFsp. The command stays in the foreground. Close open files and wait for
-pending writes to finish before stopping it with Ctrl+C. The same bridge handles
-`--proto smb` on a drive letter. The standalone `win-fsp-serve` Unix socket
-is available separately for clients and tests.
+Both drive modes need WSL interop, localhost forwarding and a free drive letter.
+The server listens on loopback with a fresh password for each mount.
+
+### Windows SMB client
+
+On Windows 11 24H2 or Windows Server 2025 and newer, use a PowerShell session
+with permission to [map an alternate SMB port](https://learn.microsoft.com/en-us/windows-server/storage/file-server/smb-ports).
+With an existing checkout named `c`, run these commands in the same Windows
+account and WSL distribution.
+
+```powershell
+.\checkout.exe mount c O: --proto smb
+Get-ChildItem O:\
+.\checkout.exe unmount O:
+```
+
+A drive letter defaults to SMB. The Windows client receives the mapping
+through [New-SmbMapping](https://learn.microsoft.com/en-us/powershell/module/smbshare/new-smbmapping).
+The password travels over stdin. Checkout removes it from the server's
+startup file before mapping. The drive is nonpersistent. Close open files
+before unmounting. Checkout checks the remote share before
+[removing the mapping](https://learn.microsoft.com/en-us/powershell/module/smbshare/remove-smbmapping).
+If removal fails the server stays available so the operation can be retried.
+
+### WinFsp
+
+For older Windows systems or an explicit WinFsp mount, install
+[WinFsp and rclone for Windows](https://rclone.org/commands/rclone_mount/#windows).
+Make sure `rclone.exe` is on the WSL path. Run
+`.\checkout.exe mount c O: --proto winfsp`. The command serves the drive
+through [rclone SMB](https://rclone.org/smb/) and stays in the foreground.
+Close open files and wait for pending writes to finish before stopping it
+with Ctrl+C. The standalone `win-fsp-serve` Unix socket remains available
+separately for clients and tests.
 
 ## Not carried over from ovnfs
 
@@ -766,8 +791,10 @@ is available separately for clients and tests.
   `kfs.test.mjs` is a userspace guest. A real guest still needs the module and a
   VMM doorbell.
 - A standalone Windows engine without WSL. `bash tools/checkout/build-windows.sh`
-  requests a Windows target from Blood 0.0.23 and checks the PE file type.
-  Mounting from WSL uses the Linux build and still needs a live Windows test.
+  requests `x86_64-pc-windows-msvc` and checks the PE file type. Blood 0.0.23
+  rejects Checkout's POSIX `poll` call in `ready` even when emitting Windows
+  LLVM IR. Both drive mappings use the Linux engine and still need a live
+  Windows test.
 - No releases are published: `update` takes them from where you put them.
 
 Submodules and repositories inside the folder come with their files and a git
