@@ -844,7 +844,10 @@ test("only workspace PRs borrow the read-only cognitive dependency cache", (t) =
   assert.equal(key("rust:workspace", "pull_request"), "cognitive-default");
   // rust-cache hashes job environment names starting with RUST. Checkout
   // filters must not make workspace PRs miss the producer's dependency cache.
-  assert.deepEqual(Object.keys(suites.env).filter((key) => key.startsWith("RUST")), []);
+  assert.deepEqual(
+    Object.keys(suites.env).filter((key) => key.startsWith("RUST")),
+    [],
+  );
   assert.equal(key("rust:workspace", "push"), "full-rust:workspace");
   for (const id of ["node:scripts:desktop-binding", "package:crates/hsm-agent-bindings"]) {
     assert.equal(key(id, "pull_request"), "full-" + id);
