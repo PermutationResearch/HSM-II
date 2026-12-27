@@ -1,6 +1,6 @@
-# Tern 1.0.3 vs Blood Terminal: feature checklist (2026-12-26)
+# Tern 1.0.3 vs Blood Terminal: feature checklist (2026-12-27)
 
-Blood 0.0.23 builds `bterm.main` on Linux in E2B with the pinned terminal, VT and widget patches. The core controls now call the 31 helpers for canvas editing, folds, headless recording, registration, plugins, settings, themes, TSP and updates. The rows below distinguish implemented controls from broader platform support. An E2B run on 2026-12-26 passed 201 `bterm`, 17 `keep` and 21 `look` Blood unit tests, with no skips. Separate integration checks passed for plugin reloads, pane-specific TSP replies, profile changes, PDF rendering and movie capture.
+Blood 0.0.23 builds `bterm.main` on Linux in E2B with the pinned terminal, VT and widget patches. The core controls now call the 31 helpers for canvas editing, folds, headless recording, registration, plugins, settings, themes, TSP and updates. The rows below distinguish implemented controls from broader platform support. An E2B run on 2026-12-27 passed 201 `bterm`, 17 `keep` and 21 `look` Blood unit tests, with no skips. The integration suites passed 71 Look, 8 report, agent and release, and 148 terminal control cases. Five graphical checks skipped on Linux. Seven focused checks also passed, including plugin reloads and Luau.
 
 The Linux run cannot exercise macOS WebKit, live Apple notarization, Windows Explorer registration, a physical iOS or Android device, vendor push services or a live Stencil Cloud account. Keep's mobile protocol alone does not establish that a native client is available. The optional Luau block tests require a Luau executable in `LUAU_DIR`. The Lua scenario generator uses a separate `lua` executable.
 

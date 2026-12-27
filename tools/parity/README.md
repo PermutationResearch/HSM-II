@@ -15,17 +15,24 @@ coverage. Check the test results separately for platform support and skips.
 
 ## Checklist totals
 
-Counts below are the `yes` / `partly` / `no` cells in each checklist's
-"In Blood" column after the 2026-12-26 lane merges. They describe source
-coverage, not a pass on every platform.
+The source review on 2026-12-27 counted the `yes`, `partly` and `no` cells
+in the "In Blood" column. Platform validation is tracked in each checklist.
 
 | Checklist             |    Rows |     yes | partly |    no |
 | --------------------- | ------: | ------: | -----: | ----: |
-| [omp](omp.md)         |     187 |     179 |      8 |     0 |
-| [Tern](tern.md)       |     206 |     206 |      0 |     0 |
-| [vibemon](vibemon.md) |     246 |     245 |      1 |     0 |
+| [omp](omp.md)         |     187 |     184 |      3 |     0 |
+| [Tern](tern.md)       |     206 |     198 |      8 |     0 |
+| [vibemon](vibemon.md) |     246 |     246 |      0 |     0 |
 | [roboomp](roboomp.md) |      89 |      89 |      0 |     0 |
-| [ovnfs](ovnfs.md)     |      45 |      43 |      2 |     0 |
-| **All five**          | **773** | **762** | **11** | **0** |
+| [ovnfs](ovnfs.md)     |      45 |      44 |      1 |     0 |
+| **All five**          | **773** | **761** | **12** | **0** |
 
-Tern, vibemon, ovnfs and roboomp together are 586 rows: 583 yes, 3 partly, 0 no.
+The 31 terminal helpers and 14 Look helpers identified in the earlier review
+now have production callers. Eight Tern rows moved back to partial coverage
+after checking what those callers actually support. See [Tern](tern.md)
+for the limits on folding, TSP, mobile clients and notifications, Windows
+registration, plugins and scripting.
+
+The [Linux VM test](vibemon.md#vm-verification) booted Debian using the
+production QEMU backend with software emulation. SDK compatibility tests ran
+separately on the process stand-in.

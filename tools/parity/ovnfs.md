@@ -2,6 +2,12 @@
 
 Sources: H = `ovnfs <verb> --help` (~/.local/bin/ovnfs). D = docs/OVNFS_AGENT_CHECKOUTS.md. C = tools/checkout. No README is installed beside the binary. ovnfs is MIT (D "Install"; gh repo list stencil-hq).
 
+On 2026-12-27, E2B passed both Blood tests, 186 integration tests and seven
+mount-option tests, including the NFS and FUSE sync checks. The integration
+suite skipped 23 cases and the mount-option suite skipped one. A separate
+run with Samba installed passed eight checks, including encryption, locking
+and notifications. The macOS mount case in that run skipped on Linux.
+
 The Linux build with Blood 0.0.23 passed all five tests in
 `windows.test.mjs` and `winfsp.test.mjs` in E2B. The tests used a real local
 SMB server, a stand-in for the Windows mount process and a Unix socket client.

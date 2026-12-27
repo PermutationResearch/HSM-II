@@ -1,19 +1,24 @@
-# omp 19.8.11 against Blood `code-agent`: feature checklist (2026-12-26)
+# omp 19.8.11 against Blood `code-agent`: feature checklist (2026-12-27)
 
 Our port: `tools/agent` (file:line below is relative to it).
 omp sources: `omp --help`, `omp <cmd> --help`, and the docs inside the binary (`omp read omp://<doc>`; written here as the doc name).
-Brought up to date on 2026-12-26 against `fix/blood-port-consolidated` at e013e8c83 plus the OMP lane changes. "yes" means the code is there and a stand-in test covers it where one exists. No row was tried with a paid model.
+This checklist tracks 187 features on `fix/blood-port-consolidated`. A "yes" means the code exists and has a test where available. The tests may use stand-ins. No paid model was used.
 
-Before this pass the table still described 2026-12-24: **114 yes, 39 partly, 34 no** (187 rows). After checking the current `tools/agent` sources and tests: see the counts at the end of this file.
+## Linux verification
 
-Linux verification on this host (Blood 0.0.23, because the packages pin that toolchain; Git 2.43; no Chromium/Xvfb desktop stack):
+On 2026-12-27, disposable E2B guests built the agent, checkout and code-index with Blood 0.0.23. They used Git 2.53.0 and Node 24.22.1. Test processes ran with loopback networking only after public dependency setup.
 
-- `blood test`: 68 passed, 0 failed, 0 skipped
-- Node files except browser/desktop: 105 files, 979 passed, 46 failed, 21 skipped, plus `crew.test.mjs` 16/6/0 and `think.test.mjs` timed out at 240s after 114 passing cases
-- New slices: `saved.test.mjs` 13/0/0 (includes Antigravity import), `spot.test.mjs` 2/0/0, `flags.test.mjs` 35/0/0
-- Failures that remain are Git 2.43 (checkout apply wants 2.50), missing `claude`/`E2B`/`gdb`, kitty graphics in this terminal, and a few TUI timing checks. They are not treated as missing features.
-  Size: S = about a day's change in one file, M = a new module, L = a subsystem. These are judgements, not estimates of time.
-  "Outside" = needs a paid account or vendor service we do not control.
+- All 68 Blood tests passed.
+- All 84 focused terminal, Git, SSH, update and diagnostics cases passed, including the ANSI shimmer, IME cursor and compact composer tests.
+- All 22 crew tests passed, including concurrent merges and terminal interaction. All 6 marketplace and 7 pack tests passed against local Git and HTTP fixtures.
+- All 4 login and 5 registry tests passed. Login tests use stand-ins. Registry tests exercise local folders, Git, HTTP, configuration precedence and an explicit Skillshare client handoff. The latter checks argument boundaries and failure status without contacting the service.
+- All 33 extension and 28 chat tests passed, including the isolated PATH test and a Claude terminal fixture that interrupts and resumes a streamed response. The same fixture suite tests deltas, completed messages and result-only replies.
+- All 30 desktop tests passed on Linux with Xvfb, AT-SPI, GTK and Chromium. After changing the launcher to propagate errors, all 8 desktop-more tests passed again. The Wayland and macOS tests use stand-ins.
+- All 12 DAP tests passed using GDB, LLDB, debugpy, Delve, js-debug and rdbg. Linux launches use private temporary directories, so the JavaScript adapter and its files were installed under `/usr/local/lib`.
+- The goal footer and steering tests passed. The OMP defaults test needs a built `checkout` for the writer isolation case. It waits for an answer before sending Ctrl-D because the band composer has no second prompt.
+- An earlier Linux run used Git 2.43, lacked the desktop stack and recorded 979 passes, 46 failures and 21 skips in 105 Node files. The E2B results above cover focused suites. They do not certify a rerun of all 105 files.
+
+Size indicates how much code remains. S covers a change in one file, M a module and L a subsystem. Outside lists a required account or external service.
 
 ## Tools
 
@@ -42,10 +47,10 @@ Linux verification on this host (Blood 0.0.23, because the packages pin that too
 | LSP navigation and rename     | `lsp`: definition, references, hover, symbols, rename, code actions (tools/lsp.md)          | yes      | lang.blood (`lsp`); tried with clangd only                                        | -    | no                                                    |
 | Diagnostics after edit        | LSP diagnostics on write; `--no-lsp` (settings.md)                                          | yes      | lang.blood, faults.blood                                                          | -    | no                                                    |
 | Format on write               | `lsp.formatOnWrite` (settings.md)                                                           | yes      | `chat.tidy`                                                                       | -    | no                                                    |
-| Debugger                      | `debug` over DAP (tools/debug.md)                                                           | partly   | debug.blood; debug.test.mjs 12 skipped here (gdb/lldb/debugpy not installed)      | L    | no                                                    |
+| Debugger                      | `debug` over DAP (tools/debug.md)                                                           | yes      | debug.test.mjs passed all 12 cases with six debuggers in E2B                      | -    | no                                                    |
 | Persistent Python/JS cells    | `eval`, `omp setup python` (tools/eval.md, python-repl.md)                                  | yes      | jobs.blood (`eval`)                                                               | -    | no                                                    |
 | Browser control               | `browser` in eval; `omp browser-relay` (tools/browser.md)                                   | yes      | browser.blood, browser_relay.blood, browser*.test.mjs                             | -    | no                                                    |
-| Desktop control               | `computer` in eval, `/computer` (computer-use.md)                                           | partly   | desktop.blood, desktop*.test.mjs (X11); not run on this host                      | L    | no                                                    |
+| Desktop control               | `computer` in eval, `/computer` (computer-use.md)                                           | yes      | desktop*.test.mjs passed all 30 in E2B. Real Linux X11, other platforms simulated | -    | no                                                    |
 | Web search                    | `web_search`, many providers; `omp search` (tools/web_search.md)                            | yes      | web.blood (`web_search`)                                                          | -    | search vendor keys (some keyless fallbacks, `--help`) |
 | Todo list                     | `todo`, `/todo`, on-screen HUD (tools/todo.md)                                              | yes      | `todo`, `/todo`                                                                   | -    | no                                                    |
 | Ask the user                  | `ask` form mid-task (tools/ask.md)                                                          | yes      | people.blood                                                                      | -    | no                                                    |
@@ -54,7 +59,7 @@ Linux verification on this host (Blood 0.0.23, because the packages pin that too
 | Image generation              | `generate_image` (tools/generate_image.md)                                                  | yes      | make.blood; tested against a stand-in                                             | -    | paid image API                                        |
 | Speech file generation        | `tts` tool, `omp say` (tools/tts.md)                                                        | yes      | make.blood (`make_speech`)                                                        | -    | cloud voices optional                                 |
 | Security scan                 | `security_scan` (tools/security_scan.md)                                                    | yes      | scan.blood, scan_tool.blood; scan.test.mjs 8/0/0                                  | -    | Codex Security cloud optional                         |
-| Binary analysis               | `dsm` in eval: IDA, Ghidra, Binary Ninja (tools/dsm.md)                                     | partly   | dsm.blood, dsm.test.mjs 15 passed, 3 skipped (licensed backends)                  | L    | licensed tools                                        |
+| Binary analysis               | `dsm` in eval: IDA, Ghidra, Binary Ninja (tools/dsm.md)                                     | partly   | dsm.test.mjs covers project creation. IDA and Binary Ninja used stand-ins         | L    | licensed tools                                        |
 | Checkpoint and rewind         | `checkpoint`, `rewind` prune exploration from context (tools/checkpoint.md)                 | yes      | turning.blood; tools-omp.test.mjs                                                 | -    | no                                                    |
 | Context notebook              | `context_notes`, `new_context` (tools/context-notes.md)                                     | yes      | notes, think_window.blood (new_context)                                           | -    | no                                                    |
 | Report a broken tool          | `omp grievances` (`grievances --help`)                                                      | yes      | tools.blood:99-102,188 (`papercut`)                                               | -    | no                                                    |
@@ -79,7 +84,7 @@ Linux verification on this host (Blood 0.0.23, because the packages pin that too
 | Loop mode               | `/loop` resends a prompt after each turn (rpc.md)                                   | yes      | `/loop`                                                         | -    | no      |
 | Scheduled prompts       | `/schedule` (session.md)                                                            | yes      | `agent schedule`; README; `/every` while a chat is open         | -    | no      |
 | Vibe mode               | director of persistent workers, `/vibe` (vibe-mode.md)                              | yes      | chat.blood, `/vibe`                                             | -    | no      |
-| Autoresearch mode       | optimisation loop, `/autoresearch` (autoresearch.md)                                | yes      | `/research`; crew.test.mjs (merge needs Git 2.50 on this host)  | -    | no      |
+| Autoresearch mode       | optimisation loop, `/autoresearch` (autoresearch.md)                                | yes      | `/research`; crew.test.mjs on Git 2.53.0                        | -    | no      |
 | Prewalk                 | hand off to a cheaper model at first edit, `--prewalk` (prewalk.md)                 | yes      | `chat.edit_model`                                               | -    | no      |
 | Advisor                 | second model reviews each turn and injects notes, `--advisor` (advisor-watchdog.md) | yes      | `/advisor`                                                      | -    | no      |
 | Magic keywords          | `ultrathink`, `orchestrate`… (magic-keywords.md)                                    | yes      | chat.blood (`ultrathink`, `orchestrate`)                        | -    | no      |
@@ -94,7 +99,7 @@ Linux verification on this host (Blood 0.0.23, because the packages pin that too
 | Subagents that write, isolated | `isolated` patch mode (tools/task.md)                                  | yes      | crew.blood, through `checkout`                                         | -    | no      |
 | Custom and bundled agent types | `.omp/agents/*.md`, `omp agents unpack` (task-agent-discovery.md)      | yes      | crew.blood, `agent kinds`                                              | -    | no      |
 | Model per subagent             | `^model` mention, `task.agentModelOverrides` (task-agent-discovery.md) | yes      | crew.blood (`crew.KIND`)                                               | -    | no      |
-| Watch and steer agents         | Agent Hub `Alt+A` (agent-hub.md)                                       | yes      | crew.blood, `/crew`; crew.test.mjs 16 passed, 6 failed on Git 2.43/TTY | -    | no      |
+| Watch and steer agents         | Agent Hub `Alt+A` (agent-hub.md)                                       | yes      | crew.blood and `/crew` passed all 22 E2B tests, including mouse input. | -    | no      |
 
 ## Sessions
 
@@ -134,7 +139,7 @@ Linux verification on this host (Blood 0.0.23, because the packages pin that too
 | Many native provider APIs           | Anthropic, OpenAI Responses, Gemini, Bedrock… (providers.md, models.md)           | yes      | tongues.blood; tongues.test.mjs 25/0/0 including Bedrock and Vertex                     | -    | provider accounts   |
 | Local models                        | Ollama, llama.cpp, LM Studio auto-found (providers.md)                            | yes      | places.blood                                                                            | -    | no                  |
 | Custom providers file               | `models.yml`: base URL, headers, key commands (models.md)                         | yes      | places.blood (`providers`)                                                              | -    | no                  |
-| Subscription OAuth login            | `omp login`, `/login`, `/logout` (`login --help`)                                 | partly   | login.blood through vendor CLIs; login.test.mjs 3/0/0; no native OAuth for every vendor | L    | vendor subscription |
+| Subscription OAuth login            | `omp login`, `/login`, `/logout` (`login --help`)                                 | partly   | login.blood calls vendor CLIs. All four tests passed with CLI stand-ins. No live OAuth. | L    | vendor subscription |
 | Key storage                         | encrypted store, `.env`, `omp secrets`, `token` (providers.md)                    | yes      | places.blood (`agent key`)                                                              | -    | no                  |
 | Several accounts, balancing, broker | `auth-broker`, `auth-gateway`, `dry-balance` (help)                               | yes      | accounts.test.mjs, broker.test.mjs, gateway.test.mjs, README “dry-balance”              | -    | provider accounts   |
 | Role models                         | smol/slow/plan roles, `--smol`, `--slow`, Ctrl+P cycle (`--help`, keybindings.md) | yes      | roles.blood; flags.test.mjs `--smol`, `--plan`, `--models`                              | -    | no                  |
@@ -162,7 +167,7 @@ Linux verification on this host (Blood 0.0.23, because the packages pin that too
 | Shared MCP daemon       | servers hosted once for all sessions (mcp-config.md)                                                            | yes      | start-mcp.test.mjs `mcp.shared`                                                | -    | no                   |
 | Skills from project     | `SKILL.md`, `/skill:name` (skills.md)                                                                           | yes      | past.blood:118-130; chat.blood:238-241                                         | -    | no                   |
 | User and plugin skills  | home-folder, plugin and `--skill` sources, globs (skills.md, `--help`)                                          | yes      | knows.blood, plugs.blood                                                       | -    | no                   |
-| Skill registry          | `omp skill install/publish/search` (`skill --help`)                                                             | partly   | registry.blood; registry.test.mjs 3/0/0; skills.omp.sh protocol is unpublished | M    | skills.omp.sh        |
+| Skill registry          | `omp skill install/publish/search` (`skill --help`)                                                             | partly   | registry.blood calls the installed omp client for explicit Skillshare actions. | M    | skills.omp.sh        |
 | Managed skills          | `manage_skill` (tools/manage_skill.md)                                                                          | yes      | toolmore.blood; tools-omp.test.mjs                                             | -    | no                   |
 | Project context file    | `AGENTS.md` in the prompt (context-files.md)                                                                    | yes      | chat.blood:20-21; run.blood:44-45 (root only)                                  | -    | no                   |
 | Other context files     | `CLAUDE.md`, nested, user-level, `@` imports, sticky `RULES.md` (context-files.md)                              | yes      | knows.blood                                                                    | -    | no                   |
@@ -170,9 +175,9 @@ Linux verification on this host (Blood 0.0.23, because the packages pin that too
 | Custom slash commands   | `.omp/.claude/.opencode/commands/*.md` (slash-command-internals.md)                                             | yes      | knows.blood                                                                    | -    | no                   |
 | `/init`                 | write an AGENTS.md (slash-command-internals.md)                                                                 | yes      | `/init`                                                                        | -    | no                   |
 | Hooks                   | `--hook`, block or rewrite tool calls (hooks.md)                                                                | yes      | plugs.blood                                                                    | -    | no                   |
-| Extensions              | TS modules: tools, commands, UI, providers, `-e` (extensions.md)                                                | partly   | plugs.blood, ext_host.blood; extensions.test.mjs 32 passed, 1 failed           | L    | no                   |
+| Extensions              | TS modules: tools, commands, UI, providers, `-e` (extensions.md)                                                | yes      | extensions.test.mjs passed all 33 cases, including missing runtimes            | -    | no                   |
 | Custom tools            | TS tool modules (custom-tools.md)                                                                               | yes      | plugs.blood (`tools`)                                                          | -    | no                   |
-| Plugins and marketplace | `omp plugin`, `/marketplace` (marketplace.md)                                                                   | partly   | market.blood; market.test.mjs 3 passed, 3 failed (Git/network on this host)    | L    | third-party catalogs |
+| Plugins and marketplace | `omp plugin`, `/marketplace` (marketplace.md)                                                                   | yes      | market.test.mjs and packs.test.mjs passed all 13 tests in E2B                  | -    | third-party catalogs |
 | System prompt override  | `--system-prompt`, `SYSTEM.md`, `APPEND_SYSTEM.md`, templates, `render-system` (system-prompt-customization.md) | yes      | template.blood; flags.test.mjs, start-cmds.test.mjs                            | -    | no                   |
 
 ## Memory
@@ -198,11 +203,11 @@ Linux verification on this host (Blood 0.0.23, because the packages pin that too
 
 | Feature                              | What it does                                                                | In Blood | Evidence                                                                     | Size | Outside                 |
 | ------------------------------------ | --------------------------------------------------------------------------- | -------- | ---------------------------------------------------------------------------- | ---- | ----------------------- |
-| Streaming answers                    | live text (provider-streaming-internals.md)                                 | partly   | live.blood streams local engines; chat.test.mjs claude live case failed here | S    | no                      |
-| Markdown rendering                   | headings, lists, tables, code (theme.md)                                    | yes      | paint.blood `coloured`; markdown-look.test.mjs 5 passed, 1 failed            | -    | no                      |
+| Streaming answers                    | live text (provider-streaming-internals.md)                                 | yes      | chat.test.mjs passed 28 cases, including live interruption and resume in E2B | -    | no                      |
+| Markdown rendering                   | headings, lists, tables, code (theme.md)                                    | yes      | paint.blood `coloured`; markdown-look.test.mjs passed all 6 cases            | -    | no                      |
 | Tool cards and diffs                 | per-tool renderers, expand with Ctrl+O, `/diff` view (keybindings.md)       | yes      | view.blood, screen_full.blood Ctrl-O; screen-full.test.mjs                   | -    | no                      |
 | Thinking display                     | show/hide blocks, Ctrl+T, `--hide-thinking` (keybindings.md)                | yes      | `/thoughts`                                                                  | -    | no                      |
-| Status line                          | model, path, git, context, spend (settings.md)                              | yes      | screen_status.blood; screen-rows.test.mjs 21 passed, 4 failed                | -    | no                      |
+| Status line                          | model, path, git, context, spend (settings.md)                              | yes      | screen_status.blood; screen-rows.test.mjs passed all 25 cases                | -    | no                      |
 | Interrupt a turn                     | Esc (rpc.md)                                                                | yes      | line.blood:144; chat.blood:306 (Ctrl-C)                                      | -    | no                      |
 | Steer while it works                 | Enter sends a steer; follow-up queue, dequeue (settings.md, keybindings.md) | yes      | screen_edit.blood (unqueued), aside.test.mjs, rpc.test.mjs                   | -    | no                      |
 | Side question                        | `/btw`, `/tan` (slash-command-internals.md, extensions.md)                  | yes      | `/btw`                                                                       | -    | no                      |
@@ -215,7 +220,7 @@ Linux verification on this host (Blood 0.0.23, because the packages pin that too
 | External editor                      | Ctrl+G (keybindings.md)                                                     | yes      | `/editor`, Ctrl-G                                                            | -    | no                      |
 | Vim mode                             | `tui.vimMode` (keybindings.md)                                              | yes      | vim.blood, turn-marks.test.mjs                                               | -    | no                      |
 | Custom keybindings                   | `keybindings.yml`, `/hotkeys` (keybindings.md)                              | yes      | screen_keys.blood, README “keybindings.yml”                                  | -    | no                      |
-| Mouse, fullscreen transcript, search | `tui.screen: fullscreen`, Alt+/ (keybindings.md)                            | yes      | screen-full.test.mjs 13/0/0; some mouse cases failed in crew.test.mjs        | -    | no                      |
+| Mouse, fullscreen transcript, search | `tui.screen: fullscreen`, Alt+/ (keybindings.md)                            | yes      | screen-full.test.mjs 13/0/0, pinned-helper tests passed in crew.test.mjs     | -    | no                      |
 | Themes                               | JSON themes, `/theme`, colour-blind (theme.md)                              | yes      | themes.blood, theme_files.blood; theme-files.test.mjs 3/0/0                  | -    | no                      |
 | Terminal title and notifications     | notifications when done (cli-reference.md, settings.md)                     | yes      | run.blood:178-197; chat.blood:312                                            | -    | no                      |
 | Word prediction and spelling         | ghost text, `omp predict`, `tiny-models` (help)                             | yes      | words.blood; words.test.mjs 6/0/0                                            | -    | no                      |
@@ -241,16 +246,16 @@ Linux verification on this host (Blood 0.0.23, because the packages pin that too
 | Review command                 | `/review` via reviewer agent (slash-command-internals.md)      | yes      | main.blood:51; review.blood:83 (CLI, not in chat)                                                            | -    | no                 |
 | Annotate diff or text          | `/annotate` (slash-command-internals.md)                       | yes      | orders.blood; saved.test.mjs                                                                                 | -    | no                 |
 | Commit message and changelog   | `omp commit` (`commit --help`)                                 | yes      | start_commit.blood; flags.test.mjs changelog                                                                 | -    | no                 |
-| Fix all diagnostics            | `omp cleanse` (`cleanse --help`)                               | yes      | start_cleanse.blood; start-cleanse.test.mjs failed on this host                                              | -    | no                 |
+| Fix all diagnostics            | `omp cleanse` (`cleanse --help`)                               | yes      | start_cleanse.blood; start-cleanse.test.mjs passed in E2B                                                    | -    | no                 |
 | Compress prompt files          | `omp compress` (`compress --help`)                             | yes      | flags.test.mjs compress                                                                                      | -    | no                 |
-| Worktrees                      | `omp worktree`, `/wt` (`worktree --help`)                      | yes      | start_cmds.blood; places-git.test.mjs needs Git 2.50                                                         | -    | no                 |
-| SSH hosts                      | `omp ssh` (`ssh --help`)                                       | yes      | hosts.blood; everyday.test.mjs ssh case failed here                                                          | -    | no                 |
+| Worktrees                      | `omp worktree`, `/wt` (`worktree --help`)                      | yes      | start_cmds.blood; places-git.test.mjs on Git 2.53.0                                                          | -    | no                 |
+| SSH hosts                      | `omp ssh` (`ssh --help`)                                       | yes      | hosts.blood; everyday.test.mjs SSH fixture passed in E2B                                                     | -    | no                 |
 | Built-in shells                | `omp sh/bash/zsh/shell` (help)                                 | yes      | start_cmds.blood; small-commands.test.mjs                                                                    | -    | no                 |
 | Shell completions              | `omp completions` (`completions --help`)                       | yes      | main.blood; start_table.blood                                                                                | -    | no                 |
-| Self update                    | `omp update` (`update --help`)                                 | yes      | start_update.blood; start-update.test.mjs 6 passed, 1 failed                                                 | -    | release host       |
+| Self update                    | `omp update` (`update --help`)                                 | yes      | start_update.blood; start-update.test.mjs passed all 7 cases                                                 | -    | release host       |
 | First-run setup                | `omp setup` (`setup --help`)                                   | yes      | setup_steps.blood                                                                                            | -    | no                 |
 | Self debug and profiling       | `omp debug`, `/debug` (`debug --help`)                         | yes      | start_perf.blood; `agent debug`                                                                              | -    | no                 |
-| Dev and test commands          | `omp grep/read/gallery/render/spot/images` (help)              | yes      | start_cmds.blood, gallery.blood, spot.blood; spot.test.mjs 2/0/0; gallery.test.mjs failed on composer chrome | -    | spot needs stencil |
+| Dev and test commands          | `omp grep/read/gallery/render/spot/images` (help)              | yes      | start_cmds.blood, gallery.blood, spot.blood. spot.test.mjs 2/0/0. gallery.test.mjs passed both label formats | -    | spot needs stencil |
 
 ## Ours that omp does not have (for context, not to port)
 
@@ -262,11 +267,11 @@ Rows come from help texts and a skim of the docs (headings and first lines for m
 
 ## Counts after this pass
 
-| Status | Before (2026-12-24 table) | After (2026-12-26) |
-| ------ | ------------------------: | -----------------: |
-| yes    |                       114 |                179 |
-| partly |                        39 |                  8 |
-| no     |                        34 |                  0 |
-| total  |                       187 |                187 |
+| Status | 2026-12-24 | 2026-12-26 | 2026-12-27 |
+| ------ | ---------: | ---------: | ---------: |
+| yes    |        114 |        179 |        184 |
+| partly |         39 |          8 |          3 |
+| no     |         34 |          0 |          0 |
+| total  |        187 |        187 |        187 |
 
-Remaining **partly** rows: Debugger (no DAP adapters here), Desktop control (X11 suite not run), Binary analysis (licensed backends skipped), Subscription OAuth (vendor CLIs), Skill registry (skills.omp.sh unpublished), Extensions (one UI test failed), Streaming answers (claude live case failed here).
+The real radare2 and Ghidra release tests passed. The installed Ghidra worker now creates its project in the worker’s writable scratch folder because `/tmp` can be read-only. IDA and Binary Ninja adapters used stand-ins. Subscription sign-in and Skillshare still depend on external clients. The tests verify the handoff without using a live account.
