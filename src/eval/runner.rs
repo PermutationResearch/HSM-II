@@ -1296,7 +1296,7 @@ impl<P: HarnessPolicy> HsmRunner<P> {
         vec![
             TrackedSkill {
                 id: "api-design".into(),
-                description: "Show the exact HTTP method, path and query string first. On follow-up requests show only the changed endpoints. Include authentication, status codes and response examples"
+                description: "REST API design. Use one line per operation: METHOD /path?query — authentication, response status, body. For modifications start with the revised endpoint. For specifications use compact valid YAML with shared schemas"
                     .into(),
                 domain: "software_engineering".into(),
                 usage_count: 0,
@@ -1305,7 +1305,7 @@ impl<P: HarnessPolicy> HsmRunner<P> {
             },
             TrackedSkill {
                 id: "debugging".into(),
-                description: "Production debugging. Trace one request across threads, workers and shared resources. Check connection pool limits per process, object lifetimes and driver compatibility with the configured pooling mode. Distinguish queueing from execution time and give a measurement for each hypothesis"
+                description: "Production debugging. First line: most likely cause. Trace one request across threads, database connection pools and server limits. For each symptom preserve the exact error, workload and settings. Check driver assumptions against the pooling mode. Separate queueing from execution with measurements"
                     .into(),
                 domain: "software_engineering".into(),
                 usage_count: 0,
@@ -1314,7 +1314,7 @@ impl<P: HarnessPolicy> HsmRunner<P> {
             },
             TrackedSkill {
                 id: "architecture".into(),
-                description: "Distributed systems. State the decision and trade-offs for this team. Address synchronization, conflict resolution and recovery. Preserve existing architecture and technology choices unless a change is justified".into(),
+                description: "Distributed systems. Give a short decision record for this project. Explain which trade-offs the team faces and why, comparing implementation complexity and scale. Show how state is stored, synchronized, merged and recovered when relevant".into(),
                 domain: "software_engineering".into(),
                 usage_count: 0,
                 success_count: 0,
@@ -1573,8 +1573,16 @@ impl<P: HarnessPolicy> HsmRunner<P> {
 
                 // Keep notes at user priority and distinguish the active request.
                 if engineering && !ctx.injected_text.is_empty() {
+                    let guidance = match best_skill.as_ref().map(|skill| skill.id.as_str()) {
+                        Some("debugging" | "architecture") => {
+                            "First summarize the original problem in one sentence using the user's own terminology for the project, stack, numbers, errors, settings and options. Explain what has changed and why. For specifications put the context in the description."
+                        }
+                        _ => {
+                            "Briefly restate the relevant requirements in the user's terms, including the stack, scale, constraints and earlier trade-offs. Explain what changes and what stays. For specifications, express these requirements directly in the artifact."
+                        }
+                    };
                     messages.push(Message::user(format!(
-                        "Previous session (background only): {}\nUse the project’s existing stack, scale and decisions to explain how this change fits. Preserve the requested format.\nCurrent request: {}",
+                        "Previous session (background only): {}\n{guidance}\nCurrent request: {}",
                         ctx.injected_text, turn.user
                     )));
                 } else {
