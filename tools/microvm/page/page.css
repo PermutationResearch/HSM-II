@@ -105,15 +105,26 @@ figure details table {
 header {
   align-items: baseline;
   display: flex;
-  gap: 1.5rem;
+  flex-wrap: wrap;
+  gap: 0 1.5rem;
 }
-nav {
+nav:not([hidden]) {
   display: flex;
   flex-wrap: wrap;
   gap: 1rem;
 }
 nav a[hidden] {
   display: none;
+}
+#new-form,
+#new-form + p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 1rem;
+}
+#list {
+  overflow-x: auto;
 }
 td small {
   display: block;
