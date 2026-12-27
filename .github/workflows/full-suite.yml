@@ -132,7 +132,7 @@ jobs:
 
   suites:
     name: full / ${{ matrix.suite.id }}${{ matrix.suite.suffix }}
-    needs: [inventory, admission-console]
+    needs: [inventory, admission-console, console-renderer]
     outputs:
       modules: ${{ steps.cold_market.outputs.modules }}
       browser: ${{ steps.cold_market.outputs.browser }}
@@ -195,7 +195,7 @@ jobs:
         !/claudedocs/2026-10-13-zeron-desktop-qa/**/*.json
         !/claudedocs/zeron-pi-review-01a11964/verification/native-transport/transport-tests
         !/tasks/session-integration-recovery-01a134ae/human-inventory/
-      CONSOLE_CHECKOUT: |-
+      CONSOLE_CHECKOUT: &console_checkout |-
         /*
         !/dogfood-output/
         !/claudedocs/
@@ -246,7 +246,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CI_JOB_ID: ${{ job.check_run_id }}
           CI_JOB_NAME: full / ${{ matrix.suite.id }}${{ matrix.suite.suffix }}
-        run: |
+        run: &job_clock |
           node --input-type=module <<'JS'
           import { appendFileSync } from 'node:fs';
           import { availableParallelism } from 'node:os';
@@ -534,12 +534,12 @@ jobs:
           "$compiler" pkg fetch
           echo "KEEP_COMPILER=$compiler" >> "$GITHUB_ENV"
       - name: Enforce complete setup budget
-        run: |
+        run: &setup_budget |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
           echo "Complete setup: ${elapsed}s / 60s"
           test "$elapsed" -lt 60
       - name: Start running clock
-        run: echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+        run: &start_running echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - name: Build native suite prerequisites
         run: node scripts/ci-budget.mjs --seconds 150 --label build -- node scripts/ci-prepare-suite.mjs --suite '${{ matrix.suite.id }}' --phase build
       - name: Build handbook test databases from pre-handbook migrations
@@ -598,27 +598,32 @@ jobs:
           command -v psql || { sudo apt-get update && sudo apt-get install -y postgresql-client; }
           echo "HSM_VERIFIED_CONSOLE=$PWD/hsm_console" >> "$GITHUB_ENV"
           echo "HSM_CONSOLE_BUILD_ATTEMPT=$ATTEMPT" >> "$GITHUB_ENV"
-      - name: Company Console production build
+      - name: Download this revision's Console renderer
         if: matrix.suite.id == 'node:console-orphans'
-        working-directory: web/company-console
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: console-renderer-${{ github.sha }}-${{ needs.console-renderer.outputs.attempt }}
+          path: ${{ runner.temp }}/console-renderer
+      - name: Verify and unpack Console renderer
+        if: matrix.suite.id == 'node:console-orphans'
         env:
-          # The runner builds once and never restores or publishes .next/cache.
-          HSM_WEBPACK_CACHE: "0"
+          DIGEST: ${{ needs.console-renderer.outputs.digest }}
+          REVISION: ${{ needs.console-renderer.outputs.revision }}
         run: |
           set -euo pipefail
-          # Only the browser tests consume these native documents. Wait for
-          # both builds in this step, including when the production build fails.
-          (cd ../.. && bash scripts/ci-openui-documents.sh) &
-          documents=$!
-          join_documents() {
-            build_status=$?
-            docs_status=0
-            wait "$documents" || docs_status=$?
-            if (( build_status )); then exit "$build_status"; fi
-            exit "$docs_status"
-          }
-          trap join_documents EXIT
-          node ../../scripts/ci-budget.mjs --seconds 150 --label console-build -- bun run build
+          test "$GITHUB_SHA" = "$REVISION"
+          archive="$RUNNER_TEMP/console-renderer/renderer.tar.zst"
+          actual=$(sha256sum "$archive")
+          test "${actual%% *}" = "$DIGEST"
+          tar --zstd -xf "$archive"
+          test -s web/company-console/.next/standalone/server.js
+          test -s .ci/console-docs/revenue.html
+          test -s .ci/console-docs/revenue.compiled.html
+          {
+            echo "COMPANY_OS_OPENUI_NATIVE_DOCUMENT=$PWD/.ci/console-docs/revenue.html"
+            echo "COMPANY_OS_OPENUI_INTERACTIVE_NATIVE_DOCUMENT=$PWD/.ci/console-docs/revenue.compiled.html"
+            echo "COMPANY_OS_OPENUI_COMPILED_DOCUMENT=$PWD/.ci/console-docs/revenue.compiled.html"
+          } >> "$GITHUB_ENV"
       - name: Verify actual build prerequisites
         run: node scripts/ci-prepare-suite.mjs --suite '${{ matrix.suite.id }}' --phase verify
       - name: Company Console OSS package
@@ -655,7 +660,7 @@ jobs:
           fi
           "${launcher[@]}" node scripts/ci-budget.mjs --seconds ${{ github.event_name == 'pull_request' && '60' || '150' }} --label '${{ matrix.suite.id }}' -- node scripts/ci-suite-inventory.mjs run --suite '${{ matrix.suite.id }}'
       - name: Enforce total running budget
-        run: |
+        run: &running_budget |
           elapsed=$(( $(date +%s) - CI_RUNNING_STARTED ))
           echo "Complete running: ${elapsed}s / 150s"
           test "$elapsed" -lt 150
@@ -665,6 +670,94 @@ jobs:
           name: timings-${{ strategy.job-index }}
           path: timings.jsonl
           if-no-files-found: warn
+
+  # Build once alongside the admission backend. Keep production compilation
+  # and live browser tests on independently timed runners.
+  console-renderer:
+    name: Console renderer
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-24.04' }}
+    timeout-minutes: 4
+    outputs:
+      digest: ${{ steps.archive.outputs.digest }}
+      revision: ${{ steps.archive.outputs.revision }}
+      attempt: ${{ steps.archive.outputs.attempt }}
+    steps:
+      - name: Start setup clock from the actual job start
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CI_JOB_ID: ${{ job.check_run_id }}
+          CI_JOB_NAME: Console renderer
+        run: *job_clock
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          filter: blob:none
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *console_checkout
+          submodules: recursive
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24.22.1"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - name: Fetch pinned public desktop contract inputs
+        uses: ./.github/actions/desktop-source
+        with:
+          token: ${{ github.token }}
+      - uses: ./.github/actions/node-dependencies
+        with:
+          directory: web/company-console
+      - name: Enforce complete setup budget
+        run: *setup_budget
+      - name: Start running clock
+        run: *start_running
+      - name: Company Console production build
+        working-directory: web/company-console
+        env:
+          # The runner builds once and never restores or publishes .next/cache.
+          HSM_WEBPACK_CACHE: "0"
+        run: |
+          set -euo pipefail
+          # Only the browser tests consume these native documents. Wait for
+          # both builds in this step, including when the production build fails.
+          (cd ../.. && bash scripts/ci-openui-documents.sh) &
+          documents=$!
+          join_documents() {
+            build_status=$?
+            docs_status=0
+            wait "$documents" || docs_status=$?
+            if (( build_status )); then exit "$build_status"; fi
+            exit "$docs_status"
+          }
+          trap join_documents EXIT
+          node ../../scripts/ci-budget.mjs --seconds 150 --label console-build -- bun run build
+      - name: Archive production assets and native documents
+        id: archive
+        run: |
+          set -euo pipefail
+          test -s web/company-console/.next/BUILD_ID
+          mkdir -p .ci/console-docs
+          cp "$COMPANY_OS_OPENUI_NATIVE_DOCUMENT" .ci/console-docs/revenue.html
+          cp "$COMPANY_OS_OPENUI_COMPILED_DOCUMENT" .ci/console-docs/revenue.compiled.html
+          tar --exclude=web/company-console/.next/cache -cf - \
+            web/company-console/.next web/company-console/public/vendor/effectcraft \
+            web/company-console/public/vendor/openui integrations/company-os-openui/dist \
+            .ci/console-docs | zstd -T0 -1 -o "$RUNNER_TEMP/renderer.tar.zst"
+          digest=$(sha256sum "$RUNNER_TEMP/renderer.tar.zst")
+          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: console-renderer-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/renderer.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+      - name: Enforce total running budget
+        run: *running_budget
 
   # A timed-out install never reaches cache/save. Use a clean runner to seed
   # later runs only. The failed matrix result still blocks the gate.

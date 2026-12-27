@@ -39,7 +39,7 @@ const heavy = {
   ],
   "hsm-agent-release.yml": ["build"],
   "meta-harness.yml": ["smoke-cached", "full-nightly"],
-  "full-suite.yml": ["suites", "admission-console"],
+  "full-suite.yml": ["suites", "admission-console", "console-renderer"],
   "ci-cognitive-infra.yml": [
     "clippy",
     "workspace-compile",

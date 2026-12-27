@@ -28,6 +28,7 @@ assert.equal(parsed.status, 0, parsed.stderr);
 const workflow = JSON.parse(parsed.stdout);
 const { inventory, suites, gate } = workflow.jobs;
 const suiteSteps = suites.steps;
+const renderer = workflow.jobs["console-renderer"];
 const inventoryStep = inventory.steps.find((step) => step.id === "inventory");
 const runIndex = suiteSteps.findIndex((step) =>
   /ci-suite-inventory\.mjs run\b/.test(step.run ?? ""),
@@ -188,7 +189,7 @@ test("the actual inventory shell includes every full profile entry and drives th
   assert.equal(discovered.status, 0, discovered.stderr);
   const emitted = JSON.parse(discovered.output.match(/^suites=(.+)$/m)?.[1] ?? "null");
   assert.deepEqual(emitted, full);
-  assert.deepEqual(suites.needs, ["inventory", "admission-console"]);
+  assert.deepEqual(suites.needs, ["inventory", "admission-console", "console-renderer"]);
   const producer = workflow.jobs["admission-console"];
   assert.equal(producer.if, undefined);
   assert.ok(
@@ -1416,24 +1417,20 @@ test("console evidence requires a verified cm executable before setup ends", (t)
 });
 
 test("the Console browser suite joins native documents from the pinned checkout and its production build", (t) => {
-  const checkout = suiteSteps.findIndex((step) => step.uses === "./.github/actions/desktop-source");
-  const docs = suiteSteps.findIndex((step) =>
-    step.run?.includes("bash scripts/ci-openui-documents.sh"),
-  );
-  assert.ok(checkout >= 0 && checkout < docs && docs < runIndex);
-  const build = suiteSteps[docs];
+  const steps = renderer.steps;
+  const checkout = steps.findIndex((step) => step.uses === "./.github/actions/desktop-source");
+  const docs = steps.findIndex((step) => step.run?.includes("bash scripts/ci-openui-documents.sh"));
+  assert.ok(checkout >= 0 && checkout < docs);
+  assert.equal(renderer.if, undefined);
+  assert.equal(steps[checkout].if, undefined);
+  const build = steps[docs];
+  assert.equal(build.if, undefined);
   assert.equal(build["working-directory"], "web/company-console");
   assert.equal(build.env.HSM_WEBPACK_CACHE, "0");
   assert.match(
     build.run,
     /node \.\.\/\.\.\/scripts\/ci-budget\.mjs --seconds 150 --label console-build -- bun run build$/m,
   );
-  for (const id of ["node:console-orphans", "node:console-keychain", "node:scripts"]) {
-    assert.equal(
-      evaluate(suiteSteps[docs].if, { matrix: { suite: { id } } }),
-      id === "node:console-orphans",
-    );
-  }
   for (const [buildCode, docsCode] of [
     [0, 0],
     [0, 42],
@@ -1477,6 +1474,116 @@ test("the Console browser suite joins native documents from the pinned checkout 
     assert.equal(result.status, buildCode || docsCode, result.stderr);
     assert.equal(readFileSync(join(root, "joined"), "utf8"), "ready\n");
   }
+});
+
+test("the renderer has its own complete setup and running clocks and transfers only to Console admission", () => {
+  const steps = renderer.steps;
+  const index = (name) => steps.findIndex((step) => step.name === name);
+  const setup = index("Enforce complete setup budget");
+  const start = index("Start running clock");
+  const end = index("Enforce total running budget");
+  const compiled = index("Company Console production build");
+  const archived = steps.findIndex((step) => step.id === "archive");
+  const upload = steps.findIndex((step) => step.uses?.startsWith("actions/upload-artifact@"));
+  assert.equal(renderer["timeout-minutes"], 4);
+  assert.equal(steps[0].env.CI_JOB_NAME, renderer.name);
+  assert.equal(steps[0].name, "Start setup clock from the actual job start");
+  assert.ok(
+    0 < setup &&
+      setup < start &&
+      start < compiled &&
+      compiled < archived &&
+      archived < upload &&
+      upload < end,
+  );
+  for (const i of [0, setup, start, end]) {
+    assert.equal(steps[i].run, suiteSteps.find((step) => step.name === steps[i].name).run);
+  }
+  for (const step of steps) assert.equal(step.if, undefined);
+  const download = suiteSteps.findIndex(
+    (step) => step.name === "Download this revision's Console renderer",
+  );
+  const unpack = suiteSteps.findIndex((step) => step.name === "Verify and unpack Console renderer");
+  const verify = suiteSteps.findIndex((step) => step.run?.includes("--phase verify"));
+  assert.ok(0 < download && download < unpack && unpack < verify && verify < runIndex);
+  assert.equal(steps[upload].with["if-no-files-found"], "error");
+  assert.match(suiteSteps[download].uses, /^actions\/download-artifact@/);
+  const github = { sha: "abc", run_attempt: 4 };
+  const needs = { "console-renderer": { outputs: { attempt: 4 } } };
+  const name = template(steps[upload].with.name, { github });
+  assert.equal(name, "console-renderer-abc-4");
+  assert.equal(
+    template(suiteSteps[download].with.name, { github: { sha: "abc", run_attempt: 5 }, needs }),
+    name,
+  );
+  for (const i of [download, unpack]) {
+    for (const id of ["node:console-orphans", "node:console-keychain", "node:scripts"]) {
+      assert.equal(
+        evaluate(suiteSteps[i].if, { matrix: { suite: { id } } }),
+        id === "node:console-orphans",
+      );
+    }
+  }
+});
+
+test("the renderer archive rejects a stale revision or digest before extracting and preserves native documents", (t) => {
+  const root = fixture(t);
+  const source = join(root, "source");
+  const target = join(root, "target");
+  const temp = join(root, "console-renderer");
+  for (const dir of [source, target, temp]) mkdirSync(dir);
+  const prepare = shell(
+    `
+    git init -q
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qm initial --allow-empty
+    mkdir -p web/company-console/.next/{standalone,cache} web/company-console/public/vendor/{effectcraft,openui} integrations/company-os-openui/dist
+    echo build > web/company-console/.next/BUILD_ID
+    echo server > web/company-console/.next/standalone/server.js
+    touch web/company-console/.next/cache/omit
+    echo native > native.html
+    echo compiled > compiled.html
+  `,
+    source,
+  );
+  assert.equal(prepare.status, 0, prepare.stderr);
+  const archive = renderer.steps.find((step) => step.id === "archive");
+  const output = join(root, "outputs");
+  const pack = shell(archive.run, source, {
+    RUNNER_TEMP: temp,
+    GITHUB_OUTPUT: output,
+    GITHUB_RUN_ATTEMPT: "4",
+    COMPANY_OS_OPENUI_NATIVE_DOCUMENT: join(source, "native.html"),
+    COMPANY_OS_OPENUI_COMPILED_DOCUMENT: join(source, "compiled.html"),
+  });
+  assert.equal(pack.status, 0, pack.stderr);
+  const entries = readFileSync(output, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => line.split("="));
+  const { digest, revision, attempt } = Object.fromEntries(entries);
+  assert.equal(attempt, "4");
+  assert.match(digest, /^[a-f0-9]{64}$/);
+  assert.match(revision, /^[a-f0-9]{40}$/);
+  const unpack = suiteSteps.find((step) => step.name === "Verify and unpack Console renderer");
+  const inputs = {
+    RUNNER_TEMP: root,
+    GITHUB_ENV: join(root, "env"),
+    GITHUB_SHA: revision,
+    DIGEST: digest,
+    REVISION: revision,
+  };
+  for (const bad of [{ DIGEST: "wrong" }, { REVISION: "stale" }]) {
+    assert.notEqual(shell(unpack.run, target, { ...inputs, ...bad }).status, 0);
+    assert.equal(shell("test ! -e web", target).status, 0);
+  }
+  const restored = shell(unpack.run, target, inputs);
+  assert.equal(restored.status, 0, restored.stderr);
+  assert.equal(shell("test ! -e web/company-console/.next/cache", target).status, 0);
+  assert.equal(readFileSync(join(target, ".ci/console-docs/revenue.html"), "utf8"), "native\n");
+  assert.equal(
+    readFileSync(join(target, ".ci/console-docs/revenue.compiled.html"), "utf8"),
+    "compiled\n",
+  );
 });
 
 test("the Console requires a verified current-revision backend before starting the suite", (t) => {

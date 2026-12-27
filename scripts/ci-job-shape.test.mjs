@@ -84,10 +84,11 @@ const contracts = () => jobFor("bash scripts/install-sensitive-dsl-validators.sh
 const rust = () => jobFor("cargo metadata --no-deps --format-version 1");
 const types = () => jobFor("bun run typecheck", "web/company-console");
 const build = () => jobFor("bun run build", "web/company-console");
+const consumers = () => jobs.find((job) => job.id === "full-suite:suites");
 const policies = () => jobFor("bun run test", "web/company-console");
 const desktop = () => jobFor("npm run compile", "web/company-console-desktop");
 
-test("five Company OS lanes remain independent and the build needs only discovery and its backend", () => {
+test("five Company OS lanes and the production renderer remain independent", () => {
   const independent = [contracts(), rust(), types(), policies(), desktop()];
   const lanes = [...independent, build()];
   assert.equal(
@@ -104,19 +105,21 @@ test("five Company OS lanes remain independent and the build needs only discover
       `${job.id} must run on every selected workflow event`,
     );
   }
-  assert.equal(build().id, "full-suite:suites");
+  assert.equal(build().id, "full-suite:console-renderer");
+  assert.doesNotMatch(build().body, /^    needs:/m);
   assert.match(
-    build().body,
-    /^    needs: \[inventory, admission-console\]$/m,
-    "only inventory and the admission binary may precede the build lane",
+    consumers().body,
+    /^    needs: \[inventory, admission-console, console-renderer\]$/m,
+    "the browser suite requires both the current admission backend and production renderer",
   );
   assert.doesNotMatch(build().body, /^    if:/m);
 });
 
 test("console artifact packaging and verification consume the same production build", () => {
-  const lane = build();
-  const commands = steps(lane);
-  const buildIndex = commands.findIndex((step) => step.run === "bun run build");
+  const commands = steps(consumers());
+  const buildIndex = commands.findIndex((step) =>
+    step.body.includes("Verify and unpack Console renderer"),
+  );
   const packageIndex = commands.findIndex(
     (step) => step.run === "node scripts/package-oss-surface.mjs package",
   );
@@ -133,7 +136,7 @@ test("console artifact packaging and verification consume the same production bu
       packageIndex < verifyIndex &&
       verifyIndex < archiveIndex &&
       archiveIndex < uploadIndex,
-    "artifact must be packaged and verified after this job's build, then archived and uploaded",
+    "artifact must be packaged and verified after unpacking the production build, then archived and uploaded",
   );
   assert.match(commands[archiveIndex].body, /shell: bash/);
   assert.match(commands[uploadIndex].body, /compression-level: 0/);
@@ -210,12 +213,22 @@ test("each Node lane retains its runtime and installs its own package prerequisi
 });
 
 test("the orphan lane prepares frozen dependencies before build and verifies its actual build artifact before tests", () => {
-  const lane = build();
-  const commands = steps(lane);
+  const producer = steps(build());
+  const install = producer.findIndex(
+    (step) =>
+      step.body.includes("uses: ./.github/actions/node-dependencies") &&
+      step.body.includes("directory: web/company-console"),
+  );
+  const compile = producer.findIndex((step) => step.run === "bun run build");
+  const archive = producer.findIndex((step) => step.body.includes("id: archive"));
+  assert.ok(install >= 0 && install < compile && compile < archive);
+  const commands = steps(consumers());
   const setupIndex = commands.findIndex((step) =>
     /ci-prepare-suite\.mjs.*--phase setup\b/.test(step.run ?? ""),
   );
-  const buildIndex = commands.findIndex((step) => step.run === "bun run build");
+  const buildIndex = commands.findIndex((step) =>
+    step.body.includes("Verify and unpack Console renderer"),
+  );
   const verifyIndex = commands.findIndex((step) =>
     /ci-prepare-suite\.mjs.*--phase verify\b/.test(step.run ?? ""),
   );
