@@ -101,7 +101,9 @@ async function verifyRepair(workflow, completed, incident) {
         (job) => job.status === "completed" && job.conclusion !== "success",
       );
       if (failed) {
-        console.error(`PR repair run ${run.id} at ${head}: ${name} concluded '${failed.conclusion}'`);
+        console.error(
+          `PR repair run ${run.id} at ${head}: ${name} concluded '${failed.conclusion}'`,
+        );
         return false;
       }
       if (!matches.length || matches.some((job) => job.status !== "completed")) pending.push(name);
