@@ -200,11 +200,13 @@ index 5e60141f8..3ffdc0521 100644
      title: str,
      cwd: str,
      running: bool,
-@@ -153,6 +188,9 @@ priv struct BtPaneEntry {
+@@ -153,6 +188,11 @@ priv struct BtPaneEntry {
      is_remote: bool,
      notif_buf: Vec<DmNotifPending>,
      a11y_tracker: DmA11yTracker,
 +    reports: keep.Reports = keep.Reports {},
++    omp_open: str = "",
++    omp_scroll: u64 = 0,
 +    times: BtTimes = BtTimes {},
 +    tmux: BtTmuxStatus = BtTmuxStatus {},
      priv progress: Option<PaneProgress> = .None,

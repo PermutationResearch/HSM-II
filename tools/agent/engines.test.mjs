@@ -157,6 +157,23 @@ test("BloodTerminal keeps a single TSP dock through omp tool output and streamin
     await ui.see(/"busy":true[^]*greet\.txt[^]*One two\.[^]*"busy":false/);
     assert.doesNotMatch(ui.all(), /_tsp;[ox];|╭─ omp ·/);
     assert.match(ui.all(), /"chat":true,"busy":true,"bar":"[^"]*studio\/small/);
+    const updates = [...ui.all().matchAll(/\x1b_tsp;f;([^\x1b]+)\x1b\\/g)]
+      .flatMap((match) => JSON.parse(match[1]).ops)
+      .filter(([op, field]) => op === "set" && field === "input")
+      .map(([, , props]) => props.events);
+    const tools = updates.flat().filter((e) => e.kind === "tool");
+    const running = tools.findLast((e) => e.state === "running");
+    assert.equal(running.title, "Read · greet.txt");
+    assert.ok(tools.some((e) => e.id === running.id && e.state === "done"));
+    assert.ok(updates.some((events) => events.at(-1)?.text === "One "));
+    assert.equal(updates.at(-1).at(-1).text, "One two.");
+    assert.equal(
+      updates
+        .at(-1)
+        .filter((e) => e.kind === "user")
+        .at(-1).text,
+      message,
+    );
   }
   ui.type("next draft");
   await ui.see(/"text":"next draft"/);

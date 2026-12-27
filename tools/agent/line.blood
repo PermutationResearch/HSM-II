@@ -14,6 +14,7 @@ pub struct Line {
     pub conversation: bool = false
     pub clear_picker: str = ""
     pub dock_seq: u64 = 0
+    pub events: Vec<OmpEventBlock> = []
     pub home_menu: Vec<str> = []
     pub home_index: u64 = 0
     pub home_starts: Vec<u64> = []

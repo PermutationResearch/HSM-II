@@ -8,6 +8,8 @@ pub const OFF: str = "\u{1b}[0m"
 
 /// What the person sees of a chat. In a pipe it is the bare text.
 pub struct View {
+    pub dock_seq: u64 = 0
+    pub events: Vec<OmpEventBlock> = []
     /// A terminal, held in raw mode, where a line break needs a return.
     pub screen: bool
     priv paint: Paint = Paint {}

@@ -103,14 +103,22 @@ priv fn bt_omp_surface(m: BtWinModel, pi: u64, w: f32, h: f32) -> Option<BtOmpSu
     if bt_omp_prompt(m.panes[pi].state.term, m.panes[pi].reports.bar) is .Some(home) && bt_omp_layout(home, w, h) is .Some(layout) {
         return .Some(.Home { home: home, layout: layout })
     }
-    if bt_omp_chat(m.panes[pi].state.term, m.panes[pi].reports.bar, w, h) is .Some(chat) { return .Some(.Chat(chat)) }
+    if bt_omp_chat(m.panes[pi].state.term, m.panes[pi].reports.bar, w, h, m.panes[pi].omp_open, m.panes[pi].omp_scroll) is .Some(chat) { return .Some(.Chat(chat)) }
     .None
 }
 
 priv fn bt_omp_wheel(mut app: BtApp, win_id: u64, at: LyPaneRect, dy: i32, mux: view BtMux) -> bool needs { pty.PtySys, std.os.Libc, std.Log } {
     let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return false }
     let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), at.pane) else { return false }
-    if dy == 0 || !app.wins[wi].model.panes[pi].state.term.is_alt_screen() { return false }
+    if dy == 0 { return false }
+    if !app.wins[wi].model.panes[pi].state.term.is_alt_screen() {
+        let .Some(.Chat(chat)) = bt_omp_surface(app.wins[wi].model, pi, at.rect.w, at.rect.h) else { return false }
+        if chat.editor.events.is_empty() { return false }
+        let offset = chat.rows.len().saturating_sub(chat.end)
+        app.wins[wi].model.panes[pi].omp_scroll = if dy > 0 { offset + 3 } else { offset.saturating_sub(3u64) }
+        app.wins[wi].model.dirty = true
+        return true
+    }
     if bt_omp_surface(app.wins[wi].model, pi, at.rect.w, at.rect.h) is .Some(.Picker(_)) {
         let bytes = std.bytes.Bytes.new()
         bytes.push_str(if dy > 0 { "\x1b[A" } else { "\x1b[B" })
@@ -153,6 +161,12 @@ priv fn bt_bar_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f32
     if bt_omp_surface(app.wins[wi].model, pi, at.rect.w, at.rect.h) is .Some(surface) {
         let dx = x - at.rect.x
         let dy = y - at.rect.y
+        if surface is .Chat(chat) && bt_tool_at(chat, dx, dy, at.rect.w) is .Some(id) {
+            let closing = app.wins[wi].model.panes[pi].omp_open == id
+            app.wins[wi].model.panes[pi].omp_open = if closing { "" } else { id.clone() }
+            app.wins[wi].model.dirty = true
+            return true
+        }
         let key = match surface {
             .Picker(panel) => bt_omp_picker_press(panel, dx, dy, at.rect.w, at.rect.h),
             .Home { home: home, layout: layout } => bt_omp_press(home, layout, dx, dy),

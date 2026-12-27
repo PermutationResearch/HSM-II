@@ -124,15 +124,24 @@ priv fn Mind.hear_codex(m: Mind, s: Shop, prompt: str, mut child: std.sys.IoChil
 pub fn Mind.omp_live(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, mut v: View) -> Turn needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let child = start(m.omp_command(s, prompt, talk, budget)?, .Null)?
     let turn = Turn { said: "", talk: "", cost: 0.0 }
-    let went = try hear_omp(mut child, mut turn, mut v, m.until)
+    let stream = OmpStream { turn: std.sys.Clock.wall().ns }
+    let went = try hear_omp(mut child, mut turn, mut v, m.until, mut stream)
     child.abort()
+    if v.dock_seq > 0 && !stream.active.is_empty() {
+        let now = omp_millis()
+        while !stream.active.is_empty() {
+            let key = stream.active[0].key.clone()
+            let _ = stream.finish_span(mut v.events, key, now, true)
+        }
+        v.publish_events()?
+    }
     v.rest()?
     went?
     if Halt.asked() { turn.trouble = "stopped" }
     turn
 }
 
-priv fn hear_omp(mut child: std.sys.IoChild, mut turn: Turn, mut v: View, until: i64) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+priv fn hear_omp(mut child: std.sys.IoChild, mut turn: Turn, mut v: View, until: i64, mut stream: OmpStream) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let got = std.bytes.Bytes.new()
     let other: str = ""
     let spoke = false
@@ -142,6 +151,7 @@ priv fn hear_omp(mut child: std.sys.IoChild, mut turn: Turn, mut v: View, until:
         if until > 0 && std.sys.Clock.wall().ns > until { turn.trouble = LATE.clone(); return }
         let read = try std.json.decode<OmpEvent>(line)
         let .Ok(e) = read else { other = clip(line, 600); continue }
+        if v.dock_seq > 0 && stream.update_span(mut v, e, line, spoke, omp_millis()) { v.publish_events()? }
         match e.type {
             "message_update" => match text_at(e.assistantMessageEvent, "type") {
                 "text_delta" => { spoke = true; v.speak(text_at(e.assistantMessageEvent, "delta"))? },

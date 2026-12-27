@@ -1,0 +1,39 @@
+namespace agent
+
+priv fn omp_event_fixture(mut s: OmpStream, mut v: View, line: str, now: u64, spoke: bool = false) -> bool {
+    let e = std.json.decode<OmpEvent>(line) ?? return false
+    s.update_span(mut v, e, line, spoke, now)
+}
+
+test "omp tracks overlapping calls, limits output and isolates turns" {
+    let v = View { screen: true, root: "/repo" }
+    let s = OmpStream { turn: 1 }
+    let first = "{\"type\":\"tool_execution_start\",\"toolCallId\":\"private-1\",\"toolName\":\"mcp__agent_read\",\"args\":{\"path\":\"/repo/src/main.txt\"}}"
+    assert omp_event_fixture(mut s, mut v, first, 100)
+    assert omp_event_fixture(mut s, mut v, "{\"type\":\"tool_execution_start\",\"toolCallId\":\"private-2\",\"toolName\":\"bash\",\"args\":{\"command\":\"private-command\"}}", 108)
+    assert omp_event_fixture(mut s, mut v, "{\"type\":\"tool_execution_update\",\"toolCallId\":\"private-2\",\"toolName\":\"bash\",\"partialResult\":{\"content\":[{\"text\":\"private-result\"}]}}", 110)
+    assert v.events.len() == 2 && v.events[0].title == "Read · src/main.txt"
+    assert v.events[1].text == "1 line" && v.events[1].ms == 2 && v.events[1].state == "running"
+    assert omp_event_fixture(mut s, mut v, "{\"type\":\"tool_execution_end\",\"toolCallId\":\"private-2\",\"toolName\":\"bash\",\"isError\":true}", 122)
+    assert v.events[1].state == "error" && v.events[1].ms == 14
+    assert omp_event_fixture(mut s, mut v, "{\"type\":\"tool_execution_end\",\"toolCallId\":\"private-1\",\"toolName\":\"read\",\"result\":{\"content\":[{\"text\":\"private-read\"}]}}", 140)
+    assert v.events[0].state == "done" && v.events[0].text.is_empty() && v.events[0].ms == 40
+    let next = OmpStream { turn: 2 }
+    assert omp_event_fixture(mut next, mut v, first, 200)
+    assert v.events.len() == 3 && v.events[0].id != v.events[2].id
+    assert !std.json.encode(v.events).contains("private")
+    v.activity = "hidden"
+    assert !omp_event_fixture(mut next, mut v, first, 210)
+}
+
+test "omp keeps thinking private and joins split Markdown fences exactly once" {
+    let v = View { screen: true }
+    let s = OmpStream { turn: 2 }
+    assert omp_event_fixture(mut s, mut v, "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"thinking_delta\",\"delta\":\"private\"}}", 1)
+    assert omp_event_fixture(mut s, mut v, "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":\"``\"}}", 5)
+    assert omp_event_fixture(mut s, mut v, "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":\"`js\\n1\\n```\"}}", 7)
+    assert omp_event_fixture(mut s, mut v, "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"duplicate\"}]}}", 10, true)
+    assert v.events.len() == 2 && v.events[0].kind == "thought" && v.events[0].text.is_empty()
+    assert v.events[1].state == "done" && v.events[1].text == "```js\n1\n```"
+    assert !std.json.encode(v.events).contains("private")
+}

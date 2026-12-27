@@ -1,0 +1,131 @@
+namespace bterm
+
+/// Keep transcript identity independent of any glyphs the model writes.
+/// A row carries only its own display text, not another copy of the stream.
+priv fn bt_event_line(mut rows: Vec<BtOmpRow>, kind: str, text: str, state: str, cols: u64) {
+    let mono = kind == "code" || kind == "output"
+    let width = std.num.max(cols, 4u64)
+    let rest = std.text.replace(text, "\t", "    ")
+    while true {
+        let (part, tail) = if mono && std.text.str_width(rest) > width {
+            bt_omp_split(rest, width)
+        } else { bt_omp_wrap(rest, width) }
+        let detail = BtOmpEvent { kind: kind.clone(), state: state.clone() }
+        rows.push(BtOmpRow { text: part, role: .Event, height: if mono { 20.0 } else { 22.0 }, event: .Some(detail) })
+        if tail.is_empty() { break }
+        rest = tail
+    }
+}
+
+priv fn bt_event_duration(ms: u64) -> str {
+    if ms == 0 { return "" }
+    if ms < 1000 { return "${ms}ms" }
+    if ms < 60000 { return "${ms / 1000}.${ms % 1000 / 100}s" }
+    "${ms / 60000}m ${ms % 60000 / 1000}s"
+}
+
+/// Shell previews follow new output at the tail. A file preview starts at
+/// the first requested line. Expanded output is still individually scrollable.
+priv fn bt_event_block(mut rows: Vec<BtOmpRow>, event: BtOmpEvent, cols: u64, expanded: str) {
+    let thought = event.kind == "thought"
+    let running = event.state == "running"
+    let title = if thought { if running { "Thinking" } else { "Thought" } }
+        else if event.title.is_empty() { "Tool" } else { event.title.clone() }
+    let body: Vec<BtOmpRow> = []
+    for line in std.text.lines(event.text) {
+        bt_event_line(mut body, if thought { "reasoning" } else { "output" }, line, event.state, cols.saturating_sub(3u64))
+    }
+    let open = !event.id.is_empty() && event.id == expanded
+    let limit = if thought { 1u64 } else { 3u64 }
+    let count = if open { body.len() } else { std.num.min(limit, body.len()) }
+    let start = if std.text.lower(title).starts_with("read") { 0u64 } else { body.len() - count }
+    let hidden = body.len() - count
+    let summary = if hidden > 0 { "+$hidden" } else { "" }
+    let head = BtOmpEvent { kind: event.kind.clone(), id: if body.len() > limit { event.id.clone() } else { "" }, title: title.clone(), state: event.state.clone(), ms: event.ms, text: summary }
+    rows.push(BtOmpRow { role: .Event, text: title, height: 32.0, event: .Some(head), open })
+    for i in start..start + count { rows.push(body[i].clone()) }
+}
+
+priv fn bt_event_rows(mut rows: Vec<BtOmpRow>, events: Vec<BtOmpEvent>, cols: u64, expanded: str) {
+    for event in events {
+        if event.kind == "user" {
+            bt_omp_append(mut rows, "› ${event.text}", std.num.max(cols, 4u64))
+        } else if event.kind == "tool" || event.kind == "thought" {
+            bt_event_block(mut rows, event, cols, expanded)
+        } else {
+            let fence = ""
+            let content = if event.text.is_empty() && event.kind == "error" { event.title.clone() } else { event.text.clone() }
+            for line in std.text.split(content, "\n") {
+                let trimmed = line.trim()
+                if event.kind == "reply" && (trimmed.starts_with("```") || trimmed.starts_with("~~~")) {
+                    if fence.is_empty() {
+                        fence = trimmed[0..3].clone()
+                        let language = trimmed[3..trimmed.len()].trim().clone()
+                        if !language.is_empty() { bt_event_line(mut rows, "language", language, event.state, cols) }
+                        continue
+                    }
+                    if trimmed == fence { fence = ""; continue }
+                }
+                let kind = if fence.is_empty() { event.kind.clone() } else { "code" }
+                bt_event_line(mut rows, kind, line, event.state, cols)
+            }
+        }
+    }
+}
+
+priv fn bt_event_header(mut v: ui.View<BtMsg>, pal: ChPalette, at: u64, row: BtOmpRow, detail: BtOmpEvent) {
+    let muted = ch_tone(pal, 0xA7A5BA, 0x666477)
+    let failure = detail.state == "error"
+    let running = detail.state == "running"
+    let accent = if failure { ch_tone(pal, 0xFF918A, 0xA42C2D) } else if running { ch_tone(pal, 0xB6A0FC, 0x6743B3) } else { ch_tone(pal, 0x68D3AB, 0x15784D) }
+    let background = v.style(ui.Style {
+        radius: 8.0, clip_children: true, hover_bg: .Some(ch_tone(pal, 0x262631, 0xE9E8EF)),
+        transition: .Curve(ui.motion.LEAD.enter),
+    })
+    v.row_ix(at, ui.Box { style: background, w: .Fill, h: .Fixed { pt: row.height }, align: .Center, gap: 8.0, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+        if !detail.id.is_empty() { v.on_click(.Noop) }
+        let status = if running { "Running" } else if failure { "Failed" } else { "Done" }
+        let elapsed = bt_event_duration(detail.ms)
+        v.describe(ch_selection(row.open), "${row.text} · $status $elapsed")
+        let hot = v.hover_within(v.scope_id())
+        let symbol = if running { "circle.dotted" } else if failure { "xmark.circle" } else { "checkmark.circle" }
+        bt_omp_icon(mut v, symbol, if running { "◌" } else if failure { "×" } else { "✓" }, accent)
+        v.text_box("title", row.text.clone(), .Fill, .Hug, ch_text_style(mut v, if failure { accent } else { ch_ink(pal) }, 13.0, ui.FACE_MEDIUM))
+        if !detail.text.is_empty() { v.text("hidden", detail.text.clone(), ch_text_style(mut v, muted, 11.0, ui.FACE_MONO)) }
+        if !elapsed.is_empty() { v.text("elapsed", elapsed, ch_text_style(mut v, muted, 11.0, ui.FACE_MONO)) }
+        if !detail.id.is_empty() {
+            let turn = v.spring("disclosure", if row.open { 1.0 } else { 0.0 }, ui.motion.SWIFT)
+            v.canvas("arrow", ui.Size { w: 12.0, h: 12.0 }, |mut c, _| {
+                let pen = bt_mark_pen(if hot { ch_ink(pal) } else { muted }, 1.35)
+                let tip = bt_mark_pt(8.0 - 2.0 * turn, 6.0 + 2.0 * turn)
+                ui.canvas.Ctx.line(mut c, bt_mark_pt(4.5 + 5.0 * turn, 2.5 + 2.0 * turn), tip, pen)
+                ui.canvas.Ctx.line(mut c, tip, bt_mark_pt(4.5 - 2.0 * turn, 9.5 - 5.0 * turn), pen)
+            })
+        }
+    }
+}
+
+priv fn bt_event_row(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at: u64, caret: bool) {
+    let detail = row.event ?? return
+    let kind = detail.kind
+    if kind == "tool" || kind == "thought" {
+        bt_event_header(mut v, pal, at, row, detail)
+        return
+    }
+    let mono = kind == "output" || kind == "code" || kind == "language"
+    let muted = ch_tone(pal, 0xAAA8BB, 0x646170)
+    let tint = if kind == "error" || detail.state == "error" { ch_tone(pal, 0xFFA196, 0xAC312B) }
+        else if kind == "reasoning" || kind == "output" { muted }
+        else if kind == "language" { ch_tone(pal, 0xB7A6F9, 0x6145A6) }
+        else { ch_ink(pal) }
+    let block = kind == "code" || kind == "language"
+    let style = v.style(ui.Style { clip_children: true, bg: if block { .Some(ch_tone(pal, 0x1C1C25, 0xEEEFF4)) } else { .None } })
+    let inset = if block { 12.0 } else if kind == "output" || kind == "reasoning" { 32.0 } else { 0.0 }
+    v.row_ix(at, ui.Box { style, w: .Fill, h: .Fixed { pt: row.height }, pad: ui.Insets { left: inset, top: 0.0, right: 0.0, bottom: 0.0 }, align: .Center }) { mut v =>
+        let face = if mono { ui.FACE_MONO } else { ui.FACE_REGULAR }
+        v.text("body", row.text.clone(), ch_text_style(mut v, tint, if mono { 12.5 } else { 14.0 }, face))
+        if caret && detail.state == "running" {
+            v.rect("caret", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fixed { pt: 15.0 }, style: v.style(ui.Style { bg: .Some(ch_tone(pal, 0xA28AFD, 0x6C49C4)) }) })
+        }
+    }
+}

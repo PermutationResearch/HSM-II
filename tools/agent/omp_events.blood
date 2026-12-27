@@ -1,0 +1,137 @@
+namespace agent
+
+@derive(std.Json)
+pub struct OmpEventBlock {
+    kind: str = "", id: str = "", title: str = "", text: str = "",
+    state: str = "running", ms: u64 = 0
+}
+
+/// The provider's call IDs stay private and are scoped to this engine turn.
+struct OmpSpan { key: str, id: str, began: u64 }
+struct OmpStream { turn: i64, serial: u64 = 0, active: Vec<OmpSpan> = [] }
+
+fn OmpStream.span_index(mut s: OmpStream, mut blocks: Vec<OmpEventBlock>, key: str, kind: str, title: str, now: u64) -> u64 {
+    for span in s.active {
+        if span.key != key { continue }
+        for j in 0u64..blocks.len() {
+            if blocks[j].id == span.id {
+                blocks[j].ms = now.saturating_sub(span.began)
+                return j
+            }
+        }
+    }
+    s.serial += 1
+    let turn = s.turn
+    let serial = s.serial
+    let id = "omp-$turn-$serial"
+    s.active.push(OmpSpan { key: key.clone(), id: id.clone(), began: now })
+    blocks.push(OmpEventBlock { kind: kind.clone(), id, title: title.clone() })
+    blocks.len() - 1
+}
+
+fn OmpStream.finish_span(mut s: OmpStream, mut blocks: Vec<OmpEventBlock>, key: str, now: u64, failed: bool = false) -> bool {
+    let changed = false
+    let i = s.active.len()
+    while i > 0 {
+        i -= 1
+        if s.active[i].key != key { continue }
+        let span = s.active[i].clone()
+        let _ = try s.active.remove(i)
+        for j in 0u64..blocks.len() {
+            if blocks[j].id != span.id { continue }
+            blocks[j].state = if failed { "error" } else { "done" }
+            blocks[j].ms = now.saturating_sub(span.began)
+            changed = true
+        }
+    }
+    changed
+}
+
+/// Keep commands, searches, absolute paths, and edits out of the title.
+priv fn omp_tool_title(name: str, args: std.json.Value, root: str) -> str {
+    let title: str = match name {
+        "read" => "Read", "write" => "Write", "edit" => "Edit",
+        "bash" | "shell" => "Shell", "code_search" | "grep" => "Search",
+        "find" => "Find files", "ls" => "List files",
+        _ => if skill_name(name) { plain(clip(name, 48)) } else { "Tool" },
+    }
+    if name != "read" && name != "write" && name != "edit" { return title }
+    let path = text_at(args, "path")
+    if !root.is_empty() && path.starts_with("$root/") { path = path[root.len() + 1..path.len()].clone() }
+    if path.is_empty() || path.starts_with("/") || path.starts_with("~") || path.contains("..") || path.contains(":") || path.contains("\\") || path.contains("?") || path.contains("=") || path.contains("\n") || path.contains("\t") { return title }
+    let label = plain(clip(path, 96))
+    "$title · $label"
+}
+
+/// A partial result may contain more than View displays. Report its size only.
+fn OmpStream.tool_span(mut s: OmpStream, mut v: View, e: OmpEvent, raw: std.json.Value, now: u64) -> bool {
+    let how = if v.drawn_as.is_empty() { v.activity.clone() } else { v.drawn_as.clone() }
+    let name = omp_tool(e.toolName)
+    if how == "hidden" || name == "react" { return false }
+    let call = text_at(raw, "toolCallId")
+    let key = if call.is_empty() { "name/$name" } else { "call/$call" }
+    let title = omp_tool_title(name, e.args, v.root)
+    let i = s.span_index(mut v.events, key, "tool", title, now)
+    if e.type == "tool_execution_start" { return true }
+    let end = e.type == "tool_execution_end"
+    let result = if end { e.result.clone() } else { dig(raw, ["partialResult"]) }
+    let text = std.text.join([text_at(c, "text") for c in parts_of(dig(result, ["content"]))], "")
+    let failed = (dig(raw, ["isError"]).as_bool() ?? false) || (dig(result, ["isError"]).as_bool() ?? false) || text.starts_with("Failed: ")
+    if (how == "detailed" || how == "full") && (name != "read" || v.read_shown) && !text.is_empty() {
+        let n = std.text.lines(std.text.trim(text)).len()
+        v.events[i].text = if n == 1 { "1 line" } else { "$n lines" }
+        // Mirror the visible result excerpt, never the full provider payload.
+        if end && (failed || name == "bash" || name == "shell" || name == "read" && v.read_shown) {
+            let shown: Vec<str> = []
+            for line in first_lines(text, 8) { shown.push(plain(clip(line, 300))) }
+            if !shown.is_empty() { v.events[i].text = std.text.join(shown, "\n") }
+        }
+    }
+    if end { let _ = s.finish_span(mut v.events, key, now, failed) }
+    true
+}
+
+/// Keep split Markdown fences intact. Reasoning blocks carry timing only.
+fn OmpStream.update_span(mut s: OmpStream, mut v: View, e: OmpEvent, line: str, spoke: bool, now: u64) -> bool {
+    if v.mute || v.hush || !(v.wire is .None) { return false }
+    if e.type.starts_with("tool_execution_") {
+        let raw = std.json.Value.parse(line) ?? return false
+        return s.tool_span(mut v, e, raw, now)
+    }
+    if e.type == "message_update" {
+        let delta = e.assistantMessageEvent
+        match text_at(delta, "type") {
+            "text_delta" => {
+                let _ = s.finish_span(mut v.events, "thought", now)
+                let i = s.span_index(mut v.events, "reply", "reply", "", now)
+                v.events[i].text.push(plain(text_at(delta, "delta")))
+                return true
+            },
+            "thinking_start" | "thinking_delta" => {
+                let _ = s.span_index(mut v.events, "thought", "thought", "Thinking", now)
+                return true
+            },
+            "thinking_end" => return s.finish_span(mut v.events, "thought", now),
+            "text_end" => return s.finish_span(mut v.events, "reply", now),
+            _ => return false,
+        }
+    }
+    if e.type != "message_end" || e.message.role != "assistant" { return false }
+    let failed = !e.message.errorMessage.is_empty()
+    let _ = s.finish_span(mut v.events, "thought", now, failed)
+    if !spoke {
+        for part in e.message.content {
+            if part.type != "text" || part.text.is_empty() { continue }
+            let i = s.span_index(mut v.events, "reply", "reply", "", now)
+            v.events[i].text.push(plain(part.text))
+        }
+    }
+    let _ = s.finish_span(mut v.events, "reply", now, failed)
+    if failed {
+        let _ = s.span_index(mut v.events, "error", "error", "Model request failed", now)
+        let _ = s.finish_span(mut v.events, "error", now, true)
+    }
+    true
+}
+
+fn omp_millis() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }

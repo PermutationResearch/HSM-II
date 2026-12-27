@@ -5,6 +5,7 @@ namespace bterm
 /// never goes into a status report or the terminal's stored session metadata.
 priv struct BtOmpItem { name: str, summary: str, state: str, selected: bool }
 priv struct BtOmp {
+    events: Vec<BtOmpEvent> = [],
     dock: bool = false, streaming: bool = false, expanded: bool = false,
     model: str = "", label: str = "", context: str = "", path: str = "", branch: str = "", before: str = "", after: str = "",
     lines: Vec<str> = [], caret: u64 = 0, ghost: str = "", hints: Vec<str> = [],
