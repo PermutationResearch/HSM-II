@@ -943,6 +943,34 @@ globalThis.fetch = async (url, options) => {
   }
 });
 
+test("Console traces overlap compilation without dropping type checks or the standalone build", () => {
+  const build = suiteSteps.find((step) => step.name === "Company Console production build");
+  assert.equal(build.env.HSM_NEXT_PARALLEL_BUILD, "1");
+  assert.match(build.run, /--seconds 150 --label console-build -- bun run build$/);
+  const config = new URL("../web/company-console/next.config.mjs", import.meta.url);
+  const load = (enabled) => {
+    const result = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import app from "${config.href}"; console.log(JSON.stringify(app))`,
+      ],
+      { env: { ...env, HSM_NEXT_PARALLEL_BUILD: enabled }, encoding: "utf8" },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const ci = load("1");
+  assert.equal(ci.experimental.webpackBuildWorker, true);
+  assert.equal(ci.experimental.parallelServerBuildTraces, true);
+  assert.equal(ci.experimental.parallelServerCompiles, true);
+  assert.equal(ci.output, "standalone");
+  assert.ok(!ci.typescript?.ignoreBuildErrors);
+  assert.deepEqual(ci.outputFileTracingIncludes, load("0").outputFileTracingIncludes);
+  assert.ok(!load("0").experimental?.parallelServerBuildTraces);
+});
+
 test("Console browser checks require both real desktop documents from this build", (t) => {
   const index = suiteSteps.findIndex((step) => step.id === "native_openui");
   const clock = suiteSteps.findIndex((step) => step.run?.includes("CI_RUNNING_STARTED="));
@@ -966,8 +994,16 @@ test("Console browser checks require both real desktop documents from this build
   const file = join(root, "env");
   const build = join(bin, "cargo");
   writeFileSync(build, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const consoleRoot = join(root, "web/company-console");
+  assert.equal(step["working-directory"], "web/company-console");
+  const pack = join(consoleRoot, "scripts/package-oss-surface.mjs");
+  mkdirSync(dirname(pack), { recursive: true });
+  writeFileSync(
+    pack,
+    'import assert from "node:assert/strict"; assert.equal(process.argv[2], "package");',
+  );
   const run = () =>
-    shell(step.run, root, {
+    shell(step.run, consoleRoot, {
       PATH: `${bin}:${env.PATH}`,
       GITHUB_WORKSPACE: root,
       GITHUB_ENV: file,
@@ -984,6 +1020,12 @@ test("Console browser checks require both real desktop documents from this build
   ]);
   writeFileSync(build, "#!/bin/sh\nexit 42\n");
   assert.equal(run().status, 42);
+  writeFileSync(build, "#!/bin/sh\nexit 0\n");
+  writeFileSync(pack, "process.exit(43)");
+  assert.equal(run().status, 43);
+  writeFileSync(pack, "process.exit(0)");
+  writeFileSync(join(root, "integrations/company-os-openui/dist/renderer.js"), "different");
+  assert.notEqual(run().status, 0);
 });
 
 test("Anatomy verifies the native browser on Linux before publishing its path", (t) => {

@@ -574,37 +574,43 @@ jobs:
         # This runner builds only once. Nothing restores the webpack disk cache.
         env:
           HSM_WEBPACK_CACHE: "0"
+          HSM_NEXT_PARALLEL_BUILD: "1"
         if: matrix.suite.id == 'node:console-orphans'
         working-directory: web/company-console
         run: node ../../scripts/ci-budget.mjs --seconds 150 --label console-build -- bun run build
-      - name: Build and test the pinned native OpenUI documents
-        id: native_openui
-        if: matrix.suite.id == 'node:console-orphans'
-        run: |
-          set -euo pipefail
-          project="$GITHUB_WORKSPACE/.github/actions/desktop-source/openui"
-          # Package this build's renderer with the same pinned host without
-          # modifying the desktop checkout. Exercise both sandbox test sets.
-          candidate="$project/target/candidate"
-          mkdir -p "$candidate/src" "$candidate/assets/openui"
-          cp external/company-os-desktop/crates/ui/src/openui_visualization.rs "$candidate/src/"
-          cmp integrations/company-os-openui/dist/renderer.js web/company-console/public/vendor/openui/renderer.js
-          cp integrations/company-os-openui/dist/renderer.js "$candidate/assets/openui/"
-          cargo test --locked --lib --manifest-path "$project/Cargo.toml"
-          docs="$project/target/documents"
-          test -s "$docs/revenue.html"
-          test -s "$docs/compiled.html"
-          {
-            echo "COMPANY_OS_OPENUI_NATIVE_DOCUMENT=$docs/revenue.html"
-            echo "COMPANY_OS_OPENUI_COMPILED_DOCUMENT=$docs/compiled.html"
-            echo "COMPANY_OS_OPENUI_INTERACTIVE_NATIVE_DOCUMENT=$docs/compiled.html"
-          } >> "$GITHUB_ENV"
       - name: Verify actual build prerequisites
         run: node scripts/ci-prepare-suite.mjs --suite '${{ matrix.suite.id }}' --phase verify
-      - name: Company Console OSS package
+      - name: Package the Console and test both pinned native OpenUI documents
+        id: native_openui
         if: matrix.suite.id == 'node:console-orphans'
         working-directory: web/company-console
-        run: node scripts/package-oss-surface.mjs package
+        run: |
+          set -euo pipefail
+          # Both read the finished build. Only the native host writes documents,
+          # and only the packager writes dist. Wait for both before verification.
+          (
+            cd "$GITHUB_WORKSPACE"
+            project="$GITHUB_WORKSPACE/.github/actions/desktop-source/openui"
+            # Package this build's renderer with the same pinned host without
+            # modifying the desktop checkout. Exercise both sandbox test sets.
+            candidate="$project/target/candidate"
+            mkdir -p "$candidate/src" "$candidate/assets/openui"
+            cp external/company-os-desktop/crates/ui/src/openui_visualization.rs "$candidate/src/"
+            cmp integrations/company-os-openui/dist/renderer.js web/company-console/public/vendor/openui/renderer.js
+            cp integrations/company-os-openui/dist/renderer.js "$candidate/assets/openui/"
+            cargo test --locked --lib --manifest-path "$project/Cargo.toml"
+            docs="$project/target/documents"
+            test -s "$docs/revenue.html"
+            test -s "$docs/compiled.html"
+            {
+              echo "COMPANY_OS_OPENUI_NATIVE_DOCUMENT=$docs/revenue.html"
+              echo "COMPANY_OS_OPENUI_COMPILED_DOCUMENT=$docs/compiled.html"
+              echo "COMPANY_OS_OPENUI_INTERACTIVE_NATIVE_DOCUMENT=$docs/compiled.html"
+            } >> "$GITHUB_ENV"
+          ) &
+          native=$!
+          trap 'wait "$native" || exit $?' EXIT
+          node scripts/package-oss-surface.mjs package
       - name: Company Console OSS package verification
         if: matrix.suite.id == 'node:console-orphans'
         working-directory: web/company-console

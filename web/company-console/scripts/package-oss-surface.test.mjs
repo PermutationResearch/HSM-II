@@ -1,13 +1,22 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import { packageOssSurface, verifyOssSurface } from "./package-oss-surface.mjs";
 
-test("OSS surface package is deterministic, browser-runnable, and self-verifying", () => {
+test("OSS surface package is deterministic, browser-runnable, and self-verifying", (t) => {
   const root = mkdtempSync(join(tmpdir(), "company-os-oss-package-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
   const standalone = join(root, "standalone");
   const first = join(root, "first");
   const second = join(root, "second");
@@ -16,6 +25,7 @@ test("OSS surface package is deterministic, browser-runnable, and self-verifying
   writeFileSync(join(standalone, "server.js"), "console.log('browser surface')\n");
   writeFileSync(join(standalone, ".next", "static", "app.js"), "asset\n");
   writeFileSync(join(standalone, "public", "icon.svg"), "<svg/>\n");
+  symlinkSync("public", join(standalone, "assets"), "dir");
   const license = join(root, "LICENSE");
   writeFileSync(license, "Apache-2.0 fixture\n");
 
@@ -45,4 +55,14 @@ test("OSS surface package is deterministic, browser-runnable, and self-verifying
   const verification = verifyOssSurface(first);
   assert.equal(verification.ok, false);
   assert.deepEqual(verification.mismatches, ["server.js"]);
+
+  const icons = manifestA.files.filter((file) => file.path.endsWith("icon.svg"));
+  assert.deepEqual(
+    icons.map((file) => file.path),
+    ["assets/icon.svg", "public/icon.svg"],
+  );
+  assert.equal(icons[0].sha256, icons[1].sha256);
+  writeFileSync(join(second, "public", "icon.svg"), "<bad/>\n");
+  assert.deepEqual(verifyOssSurface(second).mismatches, ["assets/icon.svg", "public/icon.svg"]);
+  assert.equal(readFileSync(join(standalone, "public", "icon.svg"), "utf8"), "<svg/>\n");
 });
