@@ -449,11 +449,12 @@ def _flat():
         monitor = TaskMonitor.DUMMY
     return _api
 def _project():
-    """Keep the project in the worker's writable scratch directory. /tmp can be read-only."""
+    """The Linux worker has its own project mount outside the hidden state path."""
     global project
     if "project" not in globals():
         import tempfile
-        project = pyghidra.open_project(tempfile.mkdtemp(prefix="ghidra-", dir=FOLDER), "exec", create=True)
+        parent = "/tmp/ghidra-project" if sys.platform == "linux" else "/tmp"
+        project = pyghidra.open_project(tempfile.mkdtemp(dir=parent), "exec", create=True)
         project.getProjectData().getRootFolder().createFile(program.getName(), program, monitor)
 if BACKEND == "radare2": r2 = _Own()
 if BACKEND == "rizin": rz = _Own()
@@ -631,7 +632,7 @@ priv fn Shop.start_worker(s: Shop, id: str, program: str) -> str needs { Machine
         std.sys.Fs.write_atomic(std.path.join(folder, "helpers.py"), HELPERS)?
         std.sys.Fs.write_atomic(std.path.join(folder, "backend"), kind)?
         let inside = std.sys.Fs.resolve(folder)?
-        let box = Shop { root: s.root.clone(), scratch: inside.clone(), network: .None, log: std.path.join(inside, "log.jsonl"), looking: true }
+        let box = Shop { root: s.root.clone(), scratch: inside.clone(), network: .None, log: std.path.join(inside, "log.jsonl"), looking: true, ghidra_project: !ghidra.is_empty() }
         let words: Vec<str> = ["/usr/bin/env"]
         if !jdk.is_empty() { words.push("JAVA_HOME=$jdk") }
         for w in python { words.push(w.clone()) }

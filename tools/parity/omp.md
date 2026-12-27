@@ -15,7 +15,7 @@ On 2026-12-27, disposable E2B guests built the agent, checkout and code-index wi
 - All 33 extension and 28 chat tests passed, including the isolated PATH test and a Claude terminal fixture that interrupts and resumes a streamed response. The same fixture suite tests deltas, completed messages and result-only replies.
 - All 30 desktop tests passed on Linux with Xvfb, AT-SPI, GTK and Chromium. After changing the launcher to propagate errors, all 8 desktop-more tests passed again. The Wayland and macOS tests use stand-ins.
 - All 12 DAP tests passed using GDB, LLDB, debugpy, Delve, js-debug and rdbg. Linux launches use private temporary directories, so the JavaScript adapter and its files were installed under `/usr/local/lib`.
-- The goal footer and steering tests passed. The OMP defaults test needs a built `checkout` for the writer isolation case. It waits for an answer before sending Ctrl-D because the band composer has no second prompt.
+- The goal footer, steering and OMP defaults tests passed with the built `checkout` for writer isolation. The defaults test waits for an answer before sending Ctrl-D because the band composer has no second prompt.
 - An earlier Linux run used Git 2.43, lacked the desktop stack and recorded 979 passes, 46 failures and 21 skips in 105 Node files. The E2B results above cover focused suites. They do not certify a rerun of all 105 files.
 
 Size indicates how much code remains. S covers a change in one file, M a module and L a subsystem. Outside lists a required account or external service.
@@ -274,4 +274,4 @@ Rows come from help texts and a skim of the docs (headings and first lines for m
 | no     |         34 |          0 |          0 |
 | total  |        187 |        187 |        187 |
 
-The real radare2 and Ghidra release tests passed. The installed Ghidra worker now creates its project in the worker’s writable scratch folder because `/tmp` can be read-only. IDA and Binary Ninja adapters used stand-ins. Subscription sign-in and Skillshare still depend on external clients. The tests verify the handoff without using a live account.
+The real radare2 and Ghidra release tests passed. On Linux the Ghidra worker creates projects on a private temporary filesystem. Ghidra rejects hidden parent directories and the rest of `/tmp` stays read-only. IDA and Binary Ninja adapters used stand-ins. Subscription sign-in and Skillshare still depend on external clients. The tests verify the handoff without using a live account.

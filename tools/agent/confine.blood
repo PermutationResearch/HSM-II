@@ -98,6 +98,8 @@ pub struct Shop {
     pub root: str
     /// Temporary files of the commands. These may be changed too.
     pub scratch: str
+    /// Ghidra rejects a project path with any hidden ancestor.
+    pub ghidra_project: bool = false
     pub network: Network
     /// Every action is written here, out of the agent's reach.
     pub log: str
@@ -271,6 +273,9 @@ priv fn Shop.walls(s: Shop, home: str, terminal: bool, shut: [str]) -> Vec<str> 
         let how: Vec<str> = if f.kind is .Dir { ["--tmpfs", p.clone(), "--remount-ro", p.clone()] } else { ["--ro-bind", "/dev/null", p.clone()] }
         for a in how { out.push(a.clone()) }
     }
+    // An empty, private filesystem for the lifetime of this worker. Neither
+    // the host /tmp nor the rest of the guest /tmp is writable here.
+    if s.ghidra_project { out.push("--tmpfs"); out.push("/tmp/ghidra-project") }
     for h in hidden { out.push("--remount-ro"); out.push(h.clone()) }
     out.push("--")
     out
