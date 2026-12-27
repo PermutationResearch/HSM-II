@@ -1296,7 +1296,7 @@ impl<P: HarnessPolicy> HsmRunner<P> {
         vec![
             TrackedSkill {
                 id: "api-design".into(),
-                description: "REST API design. Give concrete HTTP requests with methods, URLs, query parameters and authentication headers. Describe response codes and payloads"
+                description: "Show the exact HTTP method, path and query string first. On follow-up requests show only the changed endpoints. Include authentication, status codes and response examples"
                     .into(),
                 domain: "software_engineering".into(),
                 usage_count: 0,
@@ -1305,7 +1305,7 @@ impl<P: HarnessPolicy> HsmRunner<P> {
             },
             TrackedSkill {
                 id: "debugging".into(),
-                description: "Production debugging. Diagnose resource contention, configuration and lifecycle issues before recommending changes. Show how to confirm the root cause"
+                description: "Production debugging. Trace one request across threads, workers and shared resources. Check connection pool limits per process, object lifetimes and driver compatibility with the configured pooling mode. Distinguish queueing from execution time and give a measurement for each hypothesis"
                     .into(),
                 domain: "software_engineering".into(),
                 usage_count: 0,
@@ -1314,7 +1314,7 @@ impl<P: HarnessPolicy> HsmRunner<P> {
             },
             TrackedSkill {
                 id: "architecture".into(),
-                description: "System design. Consider data consistency, protocols, failure recovery and team capacity. Compare the complexity of alternative architectures".into(),
+                description: "Distributed systems. State the decision and trade-offs for this team. Address synchronization, conflict resolution and recovery. Preserve existing architecture and technology choices unless a change is justified".into(),
                 domain: "software_engineering".into(),
                 usage_count: 0,
                 success_count: 0,
@@ -1536,7 +1536,7 @@ impl<P: HarnessPolicy> HsmRunner<P> {
 
                 // System prompt with skill guidance
                 let mut system = if engineering {
-                    "You are a senior engineer. Give one concise answer in plain text, no headings. Start with the solution to the latest question. Include the key details from the user's project.".to_string()
+                    "You are a senior engineer. Answer the current request directly in the requested format. Distinguish confirmed decisions from suggestions. Lead with the answer and keep explanations under 150 words unless more detail is requested. For code or specifications give the smallest complete working artifact, using compact syntax and shared definitions. Omit optional features, repeated examples and surrounding prose.".to_string()
                 } else {
                     self.system_prompt.clone()
                 };
@@ -1574,7 +1574,7 @@ impl<P: HarnessPolicy> HsmRunner<P> {
                 // Keep notes at user priority and distinguish the active request.
                 if engineering && !ctx.injected_text.is_empty() {
                     messages.push(Message::user(format!(
-                        "Project history: {}\nCurrent request: {}",
+                        "Previous session (background only): {}\nUse the project’s existing stack, scale and decisions to explain how this change fits. Preserve the requested format.\nCurrent request: {}",
                         ctx.injected_text, turn.user
                     )));
                 } else {
