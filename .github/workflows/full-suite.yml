@@ -250,6 +250,22 @@ jobs:
             ? `CARGO_BUILD_JOBS=${availableParallelism()}` : 'RUST_MIN_STACK=8388608';
           appendFileSync(process.env.GITHUB_ENV, setting + '\n');
           JS
+      # The hosted image can lag stable. Overlap the independent update with
+      # checkout and Node setup, still inside the original job-start budget.
+      - name: Start workspace stable update
+        id: workspace_rust
+        if: matrix.suite.id == 'rust:workspace'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          state=$(mktemp -d "$RUNNER_TEMP/workspace-rust.XXXXXXXX")
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          (
+            code=0
+            rustup toolchain install stable --profile minimal --no-self-update || code=$?
+            echo "$code" > "$state/result"
+            mv "$state/result" "$state/complete"
+          ) </dev/null >"$state/install.log" 2>&1 &
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           filter: blob:none
@@ -311,6 +327,21 @@ jobs:
       - name: Install pinned test tools for Python integration suites
         if: matrix.suite.id == 'python:tests:unittest' || matrix.suite.id == 'python:integrations/tern-spotifast:unittest'
         run: bash scripts/ci-python-tools.sh '${{ matrix.suite.id }}'
+      - name: Require successful workspace update before toolchain verification
+        if: matrix.suite.id == 'rust:workspace'
+        env:
+          STATE: ${{ steps.workspace_rust.outputs.state }}
+        run: |
+          set -euo pipefail
+          until test -f "$STATE/complete"; do
+            if (( $(date +%s) - CI_SETUP_STARTED >= 60 )); then
+              cat "$STATE/install.log"
+              exit 124
+            fi
+            sleep 0.1
+          done
+          cat "$STATE/install.log"
+          exit "$(cat "$STATE/complete")"
       # desktop-binding runs typed commands through company-os-command-bootstrap.sh,
       # which pins RUSTUP_TOOLCHAIN and forbids auto-install; install that pin.
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable

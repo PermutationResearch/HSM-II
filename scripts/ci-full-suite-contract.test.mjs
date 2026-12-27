@@ -1300,6 +1300,66 @@ test("script runners verify the Beads viewer before executing or publishing it",
   assert.deepEqual(readFileSync(join(directory, "bv")), readFileSync(join(root, "bv")));
 });
 
+test("workspace stable update overlaps checkout and fails closed before pinned setup", (t) => {
+  const start = suiteSteps.findIndex((step) => step.id === "workspace_rust");
+  const checkout = suiteSteps.findIndex((step) => step.uses?.startsWith("actions/checkout@"));
+  const joinUpdate = suiteSteps.findIndex(
+    (step) => step.env?.STATE === "${{ steps.workspace_rust.outputs.state }}",
+  );
+  const toolchain = suiteSteps.findIndex((step) =>
+    step.uses?.startsWith("dtolnay/rust-toolchain@"),
+  );
+  assert.ok(0 < start && start < checkout && checkout < joinUpdate && joinUpdate < toolchain);
+  for (const step of [suiteSteps[start], suiteSteps[joinUpdate]]) {
+    for (const id of ["rust:workspace", "node:scripts:desktop-binding", "node:scripts"]) {
+      assert.equal(evaluate(step.if, { matrix: { suite: { id } } }), id === "rust:workspace");
+    }
+  }
+
+  const root = fixture(t);
+  const rustup = join(root, "rustup");
+  writeFileSync(
+    rustup,
+    `#!/bin/bash
+set -eu
+echo "$*"
+for i in {1..100}; do
+  if test -f "$GATE"; then exit "$RESULT"; fi
+  sleep 0.05
+done
+exit 99
+`,
+    { mode: 0o755 },
+  );
+  for (const result of [0, 17]) {
+    const output = join(root, "output-" + result);
+    const gate = join(root, "gate-" + result);
+    const child = shell(suiteSteps[start].run, root, {
+      RUNNER_TEMP: root,
+      PATH: root + ":" + env.PATH,
+      GITHUB_OUTPUT: output,
+      GATE: gate,
+      RESULT: String(result),
+    });
+    assert.equal(child.status, 0, child.stderr);
+    const state = readFileSync(output, "utf8").trim().slice("state=".length);
+    writeFileSync(gate, "checkout finished");
+    const joined = shell(suiteSteps[joinUpdate].run, root, {
+      STATE: state,
+      CI_SETUP_STARTED: String(Math.floor(Date.now() / 1000)),
+    });
+    assert.equal(joined.status, result, joined.stderr);
+    assert.equal(
+      joined.stdout.trim(),
+      "toolchain install stable --profile minimal --no-self-update",
+    );
+  }
+  writeFileSync(join(root, "install.log"), "unfinished");
+  const expired = shell(suiteSteps[joinUpdate].run, root, { STATE: root, CI_SETUP_STARTED: "0" });
+  assert.equal(expired.status, 124);
+  assert.match(expired.stdout, /unfinished/);
+});
+
 test("desktop-binding installs the toolchain the command bootstrap pins", () => {
   const bootstrap = readFileSync(
     new URL("./company-os-command-bootstrap.sh", import.meta.url),
