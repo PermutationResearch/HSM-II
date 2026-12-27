@@ -22,16 +22,18 @@ const parsed = spawnSync(
 assert.equal(parsed.status, 0, parsed.stderr);
 const workflow = JSON.parse(parsed.stdout);
 const jobs = workflow.jobs;
+const allVendors = ["openai", "anthropic", "xai", "openrouter"];
 const producers = ["cognitive-build-features", "cognitive-build-default"];
 const consumers = ["smoke-offline", "smoke-provider-matrix", "context-benchmark"];
 const bounded = [...producers, "canonical-chat", ...consumers];
 const required = [...producers, "canonical-chat", "provider-credentials", ...consumers];
-test("the Ollama fallback must generate a reply before either live lane can pass", () => {
+test("the Ollama fallback must generate a reply before each live lane can pass", () => {
   const smoke = jobs["smoke-provider-matrix"];
   const preflight = jobs["provider-credentials"];
   for (const [job, mode] of [
     [preflight, "probe"],
     [smoke, "start"],
+    [jobs["context-benchmark"], "start"],
   ]) {
     assert.equal(job.env.LOCAL_OLLAMA, "${{ matrix.provider == 'ollama' && !secrets.OLLAMA_URL }}");
     assert.equal(
@@ -52,7 +54,8 @@ test("the Ollama fallback must generate a reply before either live lane can pass
       assert.equal(stop.if, "always() && steps.local-ollama.outputs.pid != ''");
       assert.match(stop.run, /kill "\$SERVICE_PID"/);
     }
-    for (const provider of ["openai", "anthropic", "xai", "openrouter"]) {
+    const vendors = job === jobs["context-benchmark"] ? ["openai", "anthropic"] : allVendors;
+    for (const provider of vendors) {
       const key = provider.toUpperCase() + "_API_KEY";
       assert.equal(
         job.env[key],
@@ -252,18 +255,79 @@ if sys.argv[1]=='build':
   assert.equal(upload.with["if-no-files-found"], "error");
 });
 
-test("all eight runtime lanes consume only the same current-run default payload", () => {
-  assert.deepEqual(jobs["smoke-provider-matrix"].strategy.matrix.provider, [
-    "openai",
-    "anthropic",
-    "xai",
-    "openrouter",
-    "ollama",
-  ]);
-  assert.deepEqual(jobs["context-benchmark"].strategy.matrix.provider, ["openai", "anthropic"]);
+test("the live plan selects real inference without keys and keeps every configured vendor", (t) => {
+  const plan = jobs["provider-plan"];
+  assert.deepEqual(needs(plan), []);
+  assert.equal(plan.steps.length, 1);
+  const step = plan.steps[0];
+  assert.equal(step.id, "plan");
+  assert.equal(
+    step.env.REQUIRE_ALL,
+    "${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}",
+  );
+  for (const provider of allVendors) {
+    const name = provider.toUpperCase();
+    assert.equal(step.env["HAS_" + name], "${{ secrets." + name + "_API_KEY != '' }}");
+  }
+  for (const [job, output] of [
+    ["provider-credentials", "smoke"],
+    ["smoke-provider-matrix", "smoke"],
+    ["context-benchmark", "context"],
+  ]) {
+    assert.equal(plan.outputs[output], "${{ steps.plan.outputs." + output + " }}");
+    assert.equal(
+      jobs[job].strategy.matrix.provider,
+      "${{ fromJSON(needs.provider-plan.outputs." + output + ") }}",
+    );
+  }
+  for (const [configured, strict, smoke, context] of [
+    [[], false, ["ollama"], ["ollama"]],
+    [["xai"], false, ["xai", "ollama"], ["ollama"]],
+    [["anthropic", "openrouter"], false, ["anthropic", "openrouter", "ollama"], ["anthropic"]],
+    [allVendors, false, [...allVendors, "ollama"], ["openai", "anthropic"]],
+    [[], true, [...allVendors, "ollama"], ["openai", "anthropic"]],
+  ]) {
+    const root = temporary(t);
+    const env = {
+      GITHUB_OUTPUT: join(root, "output"),
+      GITHUB_STEP_SUMMARY: join(root, "summary"),
+      REQUIRE_ALL: String(strict),
+    };
+    for (const name of allVendors)
+      env["HAS_" + name.toUpperCase()] = String(configured.includes(name));
+    const result = shell(step.run, env, root);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(
+      readFileSync(env.GITHUB_OUTPUT, "utf8"),
+      "smoke=" + JSON.stringify(smoke) + "\ncontext=" + JSON.stringify(context) + "\n",
+    );
+    assert.ok(readFileSync(env.GITHUB_STEP_SUMMARY, "utf8").includes(context.join(", ")));
+  }
+});
+
+test("the local context benchmark uses the probed model with no fallback or replay", () => {
+  const step = stepNamed(
+    jobs["context-benchmark"],
+    "Context assembly benchmark (${{ matrix.provider }})",
+  );
+  const script = step.run.replaceAll("${{ matrix.provider }}", "ollama");
+  for (const model of ["hsm-smoke:0.5b", "team-model:latest"]) {
+    const result = shell(
+      'node() { printf "%s %s %s %s" "$HSM_LLM_PROVIDER_ORDER" "$DEFAULT_LLM_MODEL" "$HSM_LLM_MAX_RETRIES" "$HSM_EVAL_CACHE_DIR"; }\n' +
+        script,
+      { OLLAMA_MODEL: model, OLLAMA_URL: "http://127.0.0.1:11434" },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, `ollama ${model} 0 `);
+  }
+});
+
+test("all runtime lanes consume only the same current-run default payload", () => {
   for (const id of consumers) {
     const job = jobs[id];
-    assert.deepEqual(needs(job), ["cognitive-build-default"]);
+    const expected = ["cognitive-build-default"];
+    if (id !== "smoke-offline") expected.push("provider-plan");
+    assert.deepEqual(needs(job), expected);
     assert.equal(job.if, undefined);
     assert.equal(job["continue-on-error"], undefined);
     if (job.strategy) assert.equal(job.strategy["fail-fast"], false);
@@ -324,9 +388,9 @@ test("canonical chat executes both maintained whole-target suites and propagates
   );
 });
 
-test("cheap credential preflight runs independently and refuses every absent selected key", () => {
+test("cheap credential preflight runs before build completion and refuses every absent selected key", () => {
   const job = jobs["provider-credentials"];
-  assert.deepEqual(needs(job), []);
+  assert.deepEqual(needs(job), ["provider-plan"]);
   assert.equal(job.if, undefined);
   assert.equal(job.strategy["fail-fast"], false);
   const keys = [
@@ -336,15 +400,8 @@ test("cheap credential preflight runs independently and refuses every absent sel
     "OPENROUTER_API_KEY",
     "OLLAMA_URL",
   ];
-  assert.deepEqual(job.strategy.matrix.provider, [
-    "openai",
-    "anthropic",
-    "xai",
-    "openrouter",
-    "ollama",
-  ]);
   const empty = Object.fromEntries(keys.map((key) => [key, ""]));
-  for (const [index, provider] of job.strategy.matrix.provider.entries()) {
+  for (const [index, provider] of [...allVendors, "ollama"].entries()) {
     const command = job.steps[0].run.replaceAll("${{ matrix.provider }}", provider);
     assert.notEqual(shell(command, empty).status, 0, `${provider} missing credential was green`);
     assert.equal(shell(command, { ...empty, [keys[index]]: "fixture-key" }).status, 0);
@@ -353,7 +410,10 @@ test("cheap credential preflight runs independently and refuses every absent sel
 
 for (const [gate, requiredInputs] of [
   ["offline-correctness", [...producers, "canonical-chat", "smoke-offline"]],
-  ["live-evaluations", ["provider-credentials", "smoke-provider-matrix", "context-benchmark"]],
+  [
+    "live-evaluations",
+    ["provider-plan", "provider-credentials", "smoke-provider-matrix", "context-benchmark"],
+  ],
   ["cognitive-runtime-gate", [...required, "offline-correctness", "live-evaluations"]],
 ])
   test(`${gate} refuses any failed, cancelled, skipped or empty prerequisite`, () => {

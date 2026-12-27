@@ -37,7 +37,14 @@ invoice or a monthly cost baseline.
   inputs have a supported dependency model. The experimental selector refuses
   a supplied diff that omits a real Git change and otherwise falls back to full
   on unmodeled inputs. Current package/runner configuration forces that fallback.
-- Tests run once. Missing provider credentials, failed installs/builds, skipped
+- Cognitive PR, merge queue, feature branch and scheduled runs exercise Ollama
+  and each configured vendor. The context benchmark uses configured OpenAI
+  and Anthropic endpoints, or Ollama when neither is available. With no
+  endpoint configured, the runner starts a pinned CPU model and verifies a
+  real reply. The provider plan lists the exact live coverage in the run summary.
+  Main pushes used for image promotion and manual runs require all four vendor
+  keys. No selected provider can fall back to a mock or another provider.
+- Tests run once. Missing selected credentials, failed installs/builds, skipped
   or empty supported test runs, and missing prerequisites fail validation.
   The final gate rejects failed, cancelled, skipped or absent dependencies.
 - Setup has a 30-second budget, derived from the actual GitHub job start so

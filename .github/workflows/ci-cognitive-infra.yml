@@ -515,15 +515,48 @@ jobs:
           echo "Complete running: ${elapsed}s / 150s"
           test "$elapsed" -lt 150
 
-  # A cheap parallel preflight stays red even when compilation cannot finish.
-  # Runtime lanes also retain their own guards before any provider invocation.
+  # Plan before expanding the matrices. Only availability flags reach this
+  # step. No checkout or provider credential is needed to select the lanes.
+  provider-plan:
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    timeout-minutes: 1
+    outputs:
+      smoke: ${{ steps.plan.outputs.smoke }}
+      context: ${{ steps.plan.outputs.context }}
+    steps:
+      - name: Select live providers
+        id: plan
+        env:
+          REQUIRE_ALL: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+          HAS_OPENAI: ${{ secrets.OPENAI_API_KEY != '' }}
+          HAS_ANTHROPIC: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+          HAS_XAI: ${{ secrets.XAI_API_KEY != '' }}
+          HAS_OPENROUTER: ${{ secrets.OPENROUTER_API_KEY != '' }}
+        run: |
+          node <<'JS'
+          const { appendFileSync } = require("node:fs");
+          const vendors = ["openai", "anthropic", "xai", "openrouter"];
+          const enabled = vendors.filter(provider =>
+            process.env.REQUIRE_ALL === "true" || process.env["HAS_" + provider.toUpperCase()] === "true"
+          );
+          const smoke = [...enabled, "ollama"];
+          const context = enabled.filter(provider => provider === "openai" || provider === "anthropic");
+          if (!context.length) context.push("ollama");
+          for (const [key, providers] of Object.entries({ smoke, context })) {
+            appendFileSync(process.env.GITHUB_OUTPUT, key + "=" + JSON.stringify(providers) + "\n");
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY, "- Live " + key + " providers — " + providers.join(", ") + "\n");
+          }
+          JS
+
+  # Check the selected credentials in parallel with compilation.
   provider-credentials:
+    needs: provider-plan
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 1
     strategy:
       fail-fast: false
       matrix:
-        provider: [openai, anthropic, xai, openrouter, ollama]
+        provider: ${{ fromJSON(needs.provider-plan.outputs.smoke) }}
     env:
       OPENAI_API_KEY: ${{ matrix.provider == 'openai' && secrets.OPENAI_API_KEY || '' }}
       ANTHROPIC_API_KEY: ${{ matrix.provider == 'anthropic' && secrets.ANTHROPIC_API_KEY || '' }}
@@ -659,13 +692,13 @@ jobs:
 
   smoke-provider-matrix:
     name: cognitive provider / ${{ matrix.provider }}
-    needs: cognitive-build-default
+    needs: [cognitive-build-default, provider-plan]
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 4
     strategy:
       fail-fast: false
       matrix:
-        provider: [openai, anthropic, xai, openrouter, ollama]
+        provider: ${{ fromJSON(needs.provider-plan.outputs.smoke) }}
     env:
       CI_COGNITIVE_TOOLCHAIN: ${{ needs.cognitive-build-default.outputs.toolchain }}
       CI_COGNITIVE_TARGET: ${{ needs.cognitive-build-default.outputs.target }}
@@ -699,7 +732,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/cognitive-default"
           tar --no-same-owner -xf "$RUNNER_TEMP/cognitive-download/cognitive-default.tar" -C "$RUNNER_TEMP/cognitive-default"
           echo "HSM_CI_COGNITIVE_ARTIFACT_DIR=$RUNNER_TEMP/cognitive-default" >> "$GITHUB_ENV"
-      - name: Start local Ollama and verify inference
+      - &start_local_ollama
+        name: Start local Ollama and verify inference
         if: env.LOCAL_OLLAMA == 'true'
         id: local-ollama
         run: bash scripts/ci-local-ollama.sh start
@@ -767,7 +801,8 @@ jobs:
           elapsed=$(( $(date +%s) - CI_RUNNING_STARTED ))
           echo "Complete running: ${elapsed}s / 150s"
           test "$elapsed" -lt 150
-      - name: Stop the runner-local Ollama service
+      - &stop_local_ollama
+        name: Stop the runner-local Ollama service
         if: always() && steps.local-ollama.outputs.pid != ''
         env:
           SERVICE_PID: ${{ steps.local-ollama.outputs.pid }}
@@ -779,18 +814,21 @@ jobs:
 
   context-benchmark:
     name: cognitive context / ${{ matrix.provider }}
-    needs: cognitive-build-default
+    needs: [cognitive-build-default, provider-plan]
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 4
     strategy:
       fail-fast: false
       matrix:
-        provider: [openai, anthropic]
+        provider: ${{ fromJSON(needs.provider-plan.outputs.context) }}
     env:
       CI_COGNITIVE_TOOLCHAIN: ${{ needs.cognitive-build-default.outputs.toolchain }}
       CI_COGNITIVE_TARGET: ${{ needs.cognitive-build-default.outputs.target }}
       OPENAI_API_KEY: ${{ matrix.provider == 'openai' && secrets.OPENAI_API_KEY || '' }}
       ANTHROPIC_API_KEY: ${{ matrix.provider == 'anthropic' && secrets.ANTHROPIC_API_KEY || '' }}
+      OLLAMA_URL: ${{ matrix.provider == 'ollama' && (secrets.OLLAMA_URL || 'http://127.0.0.1:11434') || '' }}
+      LOCAL_OLLAMA: ${{ matrix.provider == 'ollama' && !secrets.OLLAMA_URL }}
+      OLLAMA_MODEL: ${{ matrix.provider == 'ollama' && secrets.OLLAMA_URL && secrets.OLLAMA_MODEL || '' }}
     steps:
       - name: Start setup clock from the actual job start
         env:
@@ -814,6 +852,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/cognitive-default"
           tar --no-same-owner -xf "$RUNNER_TEMP/cognitive-download/cognitive-default.tar" -C "$RUNNER_TEMP/cognitive-default"
           echo "HSM_CI_COGNITIVE_ARTIFACT_DIR=$RUNNER_TEMP/cognitive-default" >> "$GITHUB_ENV"
+      - *start_local_ollama
       - name: Enforce complete setup budget
         run: |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
@@ -834,6 +873,12 @@ jobs:
               [[ -n "${ANTHROPIC_API_KEY:-}" ]] || { echo "Required ANTHROPIC_API_KEY is not configured for the anthropic context benchmark" >&2; exit 1; }
               export DEFAULT_LLM_MODEL="claude-3-5-sonnet-20241022"
               ;;
+            ollama)
+              [[ -n "${OLLAMA_URL:-}" ]] || { echo "Required OLLAMA_URL is not configured for the ollama context benchmark" >&2; exit 1; }
+              export OLLAMA_MODEL="${OLLAMA_MODEL:-llama3.2}"
+              export DEFAULT_LLM_MODEL="$OLLAMA_MODEL"
+              ;;
+            *) echo "Unknown context provider" >&2; exit 1 ;;
           esac
           CONTEXT_SUITE=memory CONTEXT_LIMIT=3 \
           CONTEXT_MIN_KEYWORD_DELTA=0.00 \
@@ -846,6 +891,7 @@ jobs:
           elapsed=$(( $(date +%s) - CI_RUNNING_STARTED ))
           echo "Complete running: ${elapsed}s / 150s"
           test "$elapsed" -lt 150
+      - *stop_local_ollama
 
   offline-correctness:
     name: Offline correctness
@@ -868,17 +914,18 @@ jobs:
   live-evaluations:
     name: Live provider evaluations
     if: always()
-    needs: [provider-credentials, smoke-provider-matrix, context-benchmark]
+    needs: [provider-plan, provider-credentials, smoke-provider-matrix, context-benchmark]
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 1
     env:
+      PROVIDER_PLAN: ${{ needs.provider-plan.result }}
       PROVIDER_CREDENTIALS: ${{ needs.provider-credentials.result }}
       SMOKE_PROVIDER_MATRIX: ${{ needs.smoke-provider-matrix.result }}
       CONTEXT_BENCHMARK: ${{ needs.context-benchmark.result }}
     steps:
       - name: Require every result
         run: |
-          for result in "$PROVIDER_CREDENTIALS" "$SMOKE_PROVIDER_MATRIX" "$CONTEXT_BENCHMARK"; do
+          for result in "$PROVIDER_PLAN" "$PROVIDER_CREDENTIALS" "$SMOKE_PROVIDER_MATRIX" "$CONTEXT_BENCHMARK"; do
             test "$result" = success || exit 1
           done
 

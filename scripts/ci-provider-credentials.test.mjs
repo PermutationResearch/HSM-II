@@ -96,6 +96,7 @@ for (const [provider, credential] of [
 for (const [provider, credential] of [
   ["openai", "OPENAI_API_KEY"],
   ["anthropic", "ANTHROPIC_API_KEY"],
+  ["ollama", "OLLAMA_URL"],
 ]) {
   test(`${provider} context benchmark fails when its credential is missing`, () => {
     const result = runStep("context", provider);
@@ -111,6 +112,11 @@ for (const [provider, credential] of [
 }
 
 for (const kind of ["smoke", "context"]) {
+  test(`${kind} preserves a local inference failure`, () => {
+    const result = runStep(kind, "ollama", "OLLAMA_URL", 17);
+    assert.equal(result.status, 17, result.output);
+    assert.equal(result.invoked, true);
+  });
   test(`${kind} preserves an external failure`, () => {
     const result = runStep(kind, "openai", "OPENAI_API_KEY", 17);
     assert.equal(result.status, 17, result.output);
