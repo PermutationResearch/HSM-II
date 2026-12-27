@@ -56,7 +56,8 @@ fn omp_editor_frame(dock: OmpDock, seq: u64) -> str {
 /// there is no close between a submit, a tool call and the next prompt.
 fn Line.show_dock(mut l: Line, props: OmpDock) needs { Addons, std.sys.Stdio } fails { std.sys.IoError } {
     let next = props.clone()
-    next.bar = Addons.noted("omp_bar")
+    if l.events.is_empty() { Addons.note("omp_usage", "") }
+    next.bar = omp_dock_bar()
     if next.chat {
         next.event_base = if l.dock_seq == 0 { 0u64 } else { l.event_base }
         next.events = [e.clone() for e in l.events[next.event_base..l.events.len()]]
@@ -83,7 +84,7 @@ fn View.publish_events(mut v: View) needs { Machine, std.sys.Stdio } fails { Fai
     if v.dock_seq == 0 { return }
     let props = OmpDock {
         text: "", cursor: 0, ghost: "", chat: true, busy: true,
-        bar: Addons.noted("omp_bar"), event_base: v.event_base, root: v.root.clone(),
+        bar: omp_dock_bar(), event_base: v.event_base, root: v.root.clone(),
         events: [e.clone() for e in v.events[v.event_base..v.events.len()]],
         choices: [], selected: 0, hints: []
     }
@@ -91,4 +92,20 @@ fn View.publish_events(mut v: View) needs { Machine, std.sys.Stdio } fails { Fai
     v.dock_seq += 1
     let wire = omp_editor_frame(props, v.dock_seq)
     try { std.sys.Stdio.write_out(wire)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write to the terminal: ${kind.message()}" } }
+}
+
+/// The last provider report is a snapshot of the active context. Summing
+/// reports across turns would count the same history repeatedly.
+fn omp_usage_label(used: u64, room: u64) -> str {
+    if used == 0 || room == 0 { return "" }
+    let pct = std.num.min(100.0, used.to_f64() * 100.0 / room.to_f64()).to_u64()
+    "\ncontext_pct\t$pct%"
+}
+
+priv fn omp_dock_bar() -> str needs { Addons } {
+    let bar = Addons.noted("omp_bar")
+    let count = std.num.parse_u64(Addons.noted("omp_usage")) ?? 0u64
+    let window = std.num.parse_u64(Addons.noted("omp_window")) ?? 0u64
+    bar.push(omp_usage_label(count, window))
+    bar
 }

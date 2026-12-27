@@ -156,6 +156,12 @@ priv fn hear_omp(mut child: std.sys.IoChild, mut turn: Turn, mut v: View, until:
         let read = try std.json.decode<OmpEvent>(line)
         let .Ok(e) = read else { other = clip(line, 600); continue }
         if v.dock_seq > 0 && stream.update_span(mut v, e, line, spoke, omp_millis()) {
+            if e.type == "message_end" && e.message.role == "assistant" {
+                let raw = std.json.Value.parse(line) ?? std.json.Value.Null
+                if dig(raw, ["message", "usage", "totalTokens"]).as_u64() is .Some(used) && used > 0 {
+                    Addons.note("omp_usage", "$used")
+                }
+            }
             // The JSON stream can expose call arguments before Shop masks them.
             if stream.changed_tool is .Some(i) {
                 v.events[i].title = hidden(veil.hide(v.events[i].title))

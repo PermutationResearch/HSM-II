@@ -132,8 +132,9 @@ priv fn bt_nav_buttons(wide: bool) -> Vec<BtNavButton> {
 }
 
 priv fn bt_nav_at(chat: BtOmpChat, x: f32, y: f32) -> str {
-    if chat.box.count > 0 || chat.tail == 0 || y < chat.box.top - 34.0 || y >= chat.box.top - 6.0 { return "" }
+    if chat.box.count > 0 || chat.tail == 0 { return "" }
     if bt_latest_at(chat, x, y) { return "latest" }
+    if y < chat.box.top - 34.0 || y >= chat.box.top - 6.0 { return "" }
     let wide = chat.box.width >= 570.0
     let left = chat.box.left + chat.box.width - 12.0 - if wide { 260.0 } else { 116.0 }
     for button in bt_nav_buttons(wide) {
@@ -179,8 +180,34 @@ priv fn bt_track_seek(chat: BtOmpChat, top: f32) -> Option<u64> {
 
 priv fn bt_track_draw(mut v: ui.View<BtMsg>, pal: ChPalette, chat: BtOmpChat, w: f32) {
     let track = bt_nav_track(chat)
+    if chat.end < chat.rows.len() && chat.box.left >= 116.0 {
+        v.col("jump_bottom", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: w - 49.0, right: 0.0, top: chat.box.top - 88.0, bottom: 0.0 } }) { mut v =>
+            let bg = v.style(ui.Style { corners: .Circle, bg: .Some(ch_tone(pal, 0x121216, 0xE6E5ED)), hover_bg: .Some(ch_tone(pal, 0x393644, 0xCECBDF)), transition: .Curve(ui.motion.LEAD.enter) })
+            v.row("latest", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, style: bg, align: .Center, justify: .Center }) { mut v =>
+                v.on_click(.Noop)
+                v.describe(ch_selection(false), "Jump to latest output")
+                bt_omp_icon(mut v, "arrow.down", "↓", ch_tone(pal, 0xD6D3E6, 0x3E3952))
+            }
+        }
+    }
+    let span = std.f32.max(32.0, chat.box.top - 60.0)
+    let ink = ch_tone(pal, 0xABA8C0, 0x68677B)
+    let focus = ch_tone(pal, 0x997FF1, 0x7353B3)
+    let marks: Vec<f32> = []
+    for i in 0u64..chat.rows.len() {
+        if bt_nav_prompt(chat, i) { marks.push(span * i.to_f32() / chat.rows.len().to_f32()) }
+    }
+    v.col("position", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: w - 15.0, right: 0.0, top: 12.0, bottom: 0.0 } }) { mut v =>
+        v.canvas("marks", ui.Size { w: 12.0, h: span }, |mut c, time| {
+            for i in 0u64..marks.len() {
+                let y = std.f32.max(1.0, marks[i])
+                ui.canvas.Ctx.line(mut c, bt_mark_pt(5.0, y), bt_mark_pt(10.0, y), bt_mark_pen(ink, 1.6))
+            }
+            ui.canvas.Ctx.line(mut c, bt_mark_pt(2.0, span - 1.0), bt_mark_pt(10.0, span - 1.0), bt_mark_pen(focus, 2.0))
+        })
+    }
     v.col("scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: w - 18.0, right: 3.0, top: track.y, bottom: 0.0 } }) { mut v =>
-        let style = v.style(ui.Style { radius: 3.0, bg: .Some(ch_tone(pal, 0x575764, 0xB8B8C4)), hover_bg: .Some(ch_tone(pal, 0x9291A6, 0x7F7D8E)), transition: .Curve(ui.motion.LEAD.enter) })
+        let style = v.style(ui.Style { radius: 3.0, bg: .Some(ch_tone(pal, 0x42414B, 0xB8B8C4)), hover_bg: .Some(ch_tone(pal, 0x9291A6, 0x7F7D8E)), transition: .Curve(ui.motion.LEAD.enter) })
         v.row("handle", ui.Box { w: .Fill, h: .Fixed { pt: track.height }, justify: .Center }) { mut v =>
             v.describe(ch_selection(false), "Scroll conversation")
             v.rect("thumb", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fill, style })

@@ -9,14 +9,16 @@ test "tool previews pin shell commands, follow shell output and keep file heads"
     let rows: Vec<BtOmpRow> = []
     let folds = BtOmpFolds {}
     bt_event_rows(mut rows, events, 64u64, folds)
-    assert rows.len() == 23 && !rows[0].open
+    assert rows.len() == 25 && !rows[0].open
     assert rows[0].event is .Some(call) && call.state == "running" && call.id == "a" && call.text == "+2"
     assert rows[1].text == "$$ build" && rows[2].text == "three" && rows[11].text == "twelve"
-    assert rows[13].text == "one" && rows[22].text == "ten"
+    assert rows[12].text == "2 more lines" && rows[12].source == 1
+    assert rows[14].text == "one" && rows[23].text == "ten"
+    assert rows[24].text == "2 more lines" && rows[24].source == 2
     rows.clear()
     bt_fold_set(mut folds, "a", true)
     bt_event_rows(mut rows, events, 64u64, folds)
-    assert rows.len() == 25 && rows[0].open && !rows[14].open
+    assert rows.len() == 26 && rows[0].open && !rows[14].open
     assert rows[2].text == "one" && rows[13].text == "twelve"
     bt_fold_set(mut folds, "b", true)
     rows.clear()
@@ -37,7 +39,7 @@ test "edit previews stream expanded and mark only actual diff lines" {
     edit.state = "done"
     rows.clear()
     bt_event_block(mut rows, edit, 64u64, BtOmpFolds {})
-    assert rows.len() == 11 && !rows[0].open
+    assert rows.len() == 12 && !rows[0].open && rows[11].text == "1 more line"
     edit.title = "Shell"
     rows.clear()
     bt_event_block(mut rows, edit, 64u64, BtOmpFolds { all: true })
@@ -93,9 +95,12 @@ test "TSP event headers use the same coordinates for drawing and disclosure" {
     t.feed_str("\x1b_tsp;f;{\"sf\":\"omp.editor\",\"s\":1,\"ops\":[[\"add\",\"dock\",\"omp.editor\",null,{\"id\":\"dock\",\"k\":\"col\",\"c\":[{\"id\":\"input\",\"k\":\"editor\",\"p\":{\"text\":\"\",\"cursor\":0,\"chat\":true,\"busy\":true,\"events\":[{\"id\":\"run1\",\"kind\":\"tool\",\"title\":\"Shell\",\"state\":\"done\",\"text\":\"one\\ntwo\\nthree\\nfour\\nfive\\nsix\\nseven\\neight\\nnine\\nten\\neleven\"}]}}]}],[\"focus\",\"input\"]]}\x1b\\")
     let bar = "model\tstudio/small"
     let .Some(chat) = bt_omp_chat(t, bar, 1000.0, 600.0) else { assert false; return }
-    assert chat.rows.len() == 11 && chat.rows[1].text == "two"
+    assert chat.rows.len() == 12 && chat.rows[1].text == "two"
     assert bt_tool_hit(chat, 200.0, 26.0, 1000.0) is .Some(hit) && hit.id == "run1"
     assert bt_tool_hit(chat, 200.0, 62.0, 1000.0) is .None
+    let (_, top) = bt_thread_origin(chat)
+    for i in 0u64..11u64 { top += chat.rows[i].height }
+    assert bt_tool_hit(chat, 200.0, top + 4.0, 1000.0) is .Some(footer) && footer.kind == "tool-footer" && footer.id == "run1"
     let .Some(open) = bt_omp_chat(t, bar, 1000.0, 600.0, .Some(BtOmpFolds { all: true })) else { assert false; return }
     assert open.rows.len() == 12 && open.rows[0].open && open.rows[1].text == "one"
 }

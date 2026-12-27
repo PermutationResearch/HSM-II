@@ -129,3 +129,23 @@ test "omp hides final-only thinking when configured and filters prose-only code"
     assert omp_event_fixture(mut s, mut v, line, 30)
     assert v.events[1].text.contains("code")
 }
+
+test "omp eval presents its code and language without copying unrelated arguments" {
+    let v = View { screen: true, activity: "full" }
+    let s = OmpStream { turn: 8 }
+    let line = r#"{"type":"tool_execution_start","toolCallId":"e","toolName":"eval","args":{"language":"py","code":"print(3)","extra":"not-shown"}}"#
+    assert omp_event_fixture(mut s, mut v, line, 1)
+    assert v.events[0].title == "Eval · python" && v.events[0].text == "print(3)"
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_end","toolCallId":"e","toolName":"eval","result":{"content":[{"text":"3"}]}}"#, 400)
+    assert v.events[0].text == "print(3)\n3"
+    v.activity = "summary"
+    s = OmpStream { turn: 9 }
+    assert omp_event_fixture(mut s, mut v, line, 12)
+    assert v.events[1].text.is_empty()
+}
+
+test "omp context meter only uses measured usage and an available model window" {
+    assert omp_usage_label(6000, 10000) == "\ncontext_pct\t60%"
+    assert omp_usage_label(42, 0).is_empty() && omp_usage_label(0, 42).is_empty()
+    assert omp_usage_label(200, 100) == "\ncontext_pct\t100%"
+}

@@ -68,39 +68,9 @@ priv fn bt_event_mono(kind: str) -> bool {
     kind == "code" || kind == "output" || kind == "language" || kind == "command" || kind == "added" || kind == "removed"
 }
 
-/// A collapsed shell keeps its command and follows its latest ten result
-/// lines. Other tools start at the top. Only lay out visible preview lines.
 priv fn bt_event_block(mut rows: Vec<BtOmpRow>, event: BtOmpEvent, cols: u64, folds: BtOmpFolds) {
-    let thought = event.kind == "thought"
-    let running = event.state == "running" || event.state == "pending"
-    if thought && !running && event.text.is_empty() { return }
-    let title = if thought { bt_thought_title(event.ms, running) }
-        else if event.title.is_empty() { "Tool" } else { event.title.clone() }
-    let shell = title.starts_with("Shell") || title.starts_with("Bash") || title.starts_with("Eval")
-    let edit = title.starts_with("Edit") || title.starts_with("Write")
-    let lines = std.text.lines(event.text)
-    let command = shell && !lines.is_empty() && lines[0].starts_with("$$ ")
-    let pinned = if command { 1u64 } else { 0u64 }
-    let limit = if thought { 0u64 } else { 10u64 }
-    let extra = lines.len().saturating_sub(limit + pinned)
-    let clickable = extra > 0 && !event.id.is_empty()
-    let open = clickable && bt_fold_open(folds, event.id, if thought { running || event.expanded } else { running && (edit || title.starts_with("Ask")) })
-    let hidden = if open || !clickable { 0u64 } else { extra }
-    let summary = if thought { "" } else if hidden > 0 { "+$hidden" } else { "" }
-    let head = BtOmpEvent { kind: event.kind.clone(), id: if clickable { event.id.clone() } else { "" }, title: title.clone(), state: event.state.clone(), ms: event.ms, tokens: event.tokens, rate: event.rate, text: summary }
-    rows.push(BtOmpRow { role: .Event, text: title, height: 32.0, event: .Some(head), open })
-    let width = cols.saturating_sub(3u64)
-    if command { bt_event_line(mut rows, "command", lines[0], event.state, width) }
-    let start = if shell || thought { pinned + hidden } else { pinned }
-    let count = lines.len() - pinned - hidden
-    for i in start..start + count {
-        let line = lines[i]
-        let kind = if thought { "reasoning" }
-            else if edit && line.starts_with("+ ") { "added" }
-            else if edit && line.starts_with("- ") { "removed" }
-            else { "output" }
-        bt_event_line(mut rows, kind, line, event.state, width)
-    }
+    if event.kind == "thought" { bt_thought_block(mut rows, event, cols, folds) }
+    else { bt_tool_block(mut rows, event, cols, folds) }
 }
 
 priv fn bt_event_rows(mut rows: Vec<BtOmpRow>, events: Vec<BtOmpEvent>, cols: u64, folds: BtOmpFolds) {
@@ -144,68 +114,39 @@ priv fn bt_event_rows(mut rows: Vec<BtOmpRow>, events: Vec<BtOmpEvent>, cols: u6
     }
 }
 
-priv fn bt_event_header(mut v: ui.View<BtMsg>, pal: ChPalette, at: u64, row: BtOmpRow, detail: BtOmpEvent) {
-    let muted = ch_tone(pal, 0xA7A5BA, 0x666477)
-    let failure = detail.state == "error"
-    let running = detail.state == "running" || detail.state == "pending"
-    let accent = if failure { ch_tone(pal, 0xFF918A, 0xA42C2D) } else if running { ch_tone(pal, 0xB6A0FC, 0x6743B3) } else { ch_tone(pal, 0x68D3AB, 0x15784D) }
-    let background = v.style(ui.Style {
-        radius: 8.0, clip_children: true, hover_bg: .Some(ch_tone(pal, 0x262631, 0xE9E8EF)),
-        transition: .Curve(ui.motion.LEAD.enter),
+priv fn bt_event_disclosure(mut v: ui.View<BtMsg>, pal: ChPalette, open: bool, hot: bool, muted: ui.Color) {
+    let turn = v.spring("disclosure", if open { 1.0 } else { 0.0 }, ui.motion.SWIFT)
+    v.canvas("arrow", ui.Size { w: 12.0, h: 12.0 }, |mut c, _| {
+        let pen = bt_mark_pen(if hot { ch_ink(pal) } else { muted }, 1.35)
+        let tip = bt_mark_pt(8.0 - 2.0 * turn, 6.0 + 2.0 * turn)
+        ui.canvas.Ctx.line(mut c, bt_mark_pt(4.5 + 5.0 * turn, 2.5 + 2.0 * turn), tip, pen)
+        ui.canvas.Ctx.line(mut c, tip, bt_mark_pt(4.5 - 2.0 * turn, 9.5 - 5.0 * turn), pen)
     })
-    v.row_ix(at, ui.Box { style: background, w: .Fill, h: .Fixed { pt: row.height }, align: .Center, gap: 8.0, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
-        let link = bt_tool_file(detail) is .Some(_)
-        if link || !detail.id.is_empty() { v.on_click(.Noop) }
-        let status = if running { "Running" } else if failure { "Failed" } else { "Done" }
-        let thought = detail.kind == "thought"
-        let elapsed = if thought && !running { "" } else { bt_event_duration(detail.ms) }
-        v.describe(ch_selection(row.open), "${row.text} · $status $elapsed")
-        let hot = v.hover_within(v.scope_id())
-        let symbol = if running { "circle.dotted" } else if failure { "xmark.circle" } else { "checkmark.circle" }
-        if thought { bt_thought_mark(mut v, running, if running { accent } else { muted }) }
-        else { bt_omp_icon(mut v, symbol, if running { "◌" } else if failure { "×" } else { "✓" }, accent) }
-        v.text_box("title", row.text.clone(), .Fill, .Hug, ch_text_style(mut v, if failure { accent } else if thought && !hot { muted } else if link && hot { ch_tone(pal, 0xC9BBFF, 0x563C97) } else { ch_ink(pal) }, 13.0, ui.FACE_MEDIUM))
-        if thought && hot && detail.tokens > 0 {
-            v.text("tokens", "${detail.tokens} tokens", ch_text_style(mut v, muted, 11.0, ui.FACE_MONO))
-        } else if thought && running && detail.rate >= 0.05 {
-            v.text("rate", "${std.text.fmt_f64_fixed(detail.rate, 1)} tok/s", ch_text_style(mut v, muted, 11.0, ui.FACE_MONO))
-        }
-        if !detail.text.is_empty() { v.text("hidden", detail.text.clone(), ch_text_style(mut v, muted, 11.0, ui.FACE_MONO)) }
-        if !elapsed.is_empty() { v.text("elapsed", elapsed, ch_text_style(mut v, muted, 11.0, ui.FACE_MONO)) }
-        if !detail.id.is_empty() {
-            let turn = v.spring("disclosure", if row.open { 1.0 } else { 0.0 }, ui.motion.SWIFT)
-            v.canvas("arrow", ui.Size { w: 12.0, h: 12.0 }, |mut c, _| {
-                let pen = bt_mark_pen(if hot { ch_ink(pal) } else { muted }, 1.35)
-                let tip = bt_mark_pt(8.0 - 2.0 * turn, 6.0 + 2.0 * turn)
-                ui.canvas.Ctx.line(mut c, bt_mark_pt(4.5 + 5.0 * turn, 2.5 + 2.0 * turn), tip, pen)
-                ui.canvas.Ctx.line(mut c, tip, bt_mark_pt(4.5 - 2.0 * turn, 9.5 - 5.0 * turn), pen)
-            })
-        }
-    }
 }
 
 priv fn bt_event_row(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at: u64, caret: bool) {
     let detail = row.event ?? return
     let kind = detail.kind
-    if kind == "tool" || kind == "thought" {
-        bt_event_header(mut v, pal, at, row, detail)
+    if kind == "thought" {
+        bt_thought_header(mut v, pal, at, row, detail)
+        return
+    }
+    if row.thought is .Some(line) {
+        bt_thought_row(mut v, pal, at, row, line, caret && detail.state == "running")
+        return
+    }
+    if kind == "tool" || kind == "tool-footer" || kind == "output" || kind == "added" || kind == "removed" || kind == "command" {
+        bt_tool_row(mut v, pal, row, at, detail)
         return
     }
     let mono = bt_event_mono(kind)
-    let muted = ch_tone(pal, 0xAAA8BB, 0x646170)
-    let tint = if kind == "added" { ch_tone(pal, 0x89DCAE, 0x126640) }
-        else if kind == "removed" || kind == "error" || detail.state == "error" { ch_tone(pal, 0xFFA196, 0xAC312B) }
-        else if kind == "reasoning" || kind == "output" { muted }
+    let tint = if kind == "error" || detail.state == "error" { ch_tone(pal, 0xFFA196, 0xAC312B) }
         else if kind == "language" { ch_tone(pal, 0xB7A6F9, 0x6145A6) }
         else { ch_ink(pal) }
-    let block = kind == "code" || kind == "language"
     let style = v.style(ui.Style { clip_children: true,
-        bg: if block { .Some(ch_tone(pal, 0x1C1C25, 0xEEEFF4)) }
-            else if kind == "added" { .Some(ch_tone(pal, 0x152A24, 0xDFF4E6)) }
-            else if kind == "removed" { .Some(ch_tone(pal, 0x321E26, 0xFCE3E3)) }
-            else { .None },
+        bg: if mono { .Some(ch_tone(pal, 0x1C1C25, 0xEEEFF4)) } else { .None },
     })
-    let inset = if block { 12.0 } else if mono || kind == "reasoning" { 32.0 } else { 0.0 }
+    let inset = if mono { 12.0 } else { 0.0 }
     v.row_ix(at, ui.Box { style, w: .Fill, h: .Fixed { pt: row.height }, pad: ui.Insets { left: inset, top: 0.0, right: 0.0, bottom: 0.0 }, align: .Center }) { mut v =>
         let face = if mono { ui.FACE_MONO } else if kind == "heading" { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
         v.text("body", row.text.clone(), ch_text_style(mut v, tint, if mono { 12.5 } else if kind == "heading" { 16.0 } else { 14.0 }, face))
@@ -213,26 +154,4 @@ priv fn bt_event_row(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at: u
             v.rect("caret", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fixed { pt: 15.0 }, style: v.style(ui.Style { bg: .Some(ch_tone(pal, 0xA28AFD, 0x6C49C4)) }) })
         }
     }
-}
-
-priv fn bt_thought_title(ms: u64, running: bool) -> str {
-    if running { return "Thinking…" }
-    if ms == 0 { return "Thought" }
-    let elapsed = if ms < 60_000 { "${std.num.max(1u64, (ms + 500) / 1000)}s" } else { bt_event_duration(ms) }
-    "Thought for $elapsed"
-}
-
-priv fn bt_thought_mark(mut v: ui.View<BtMsg>, running: bool, ink: ui.Color) {
-    v.canvas("thought", ui.Size { w: 16.0, h: 16.0 }, |mut c, time| {
-        let phase = if running { ui.Time.cycle_ns(time, 2_400_000_000u64) * 6.283185 } else { 0.0 }
-        for i in 0u64..10u64 {
-            let angle = phase + i.to_f32() * 0.6283185
-            let x = std.f32.cos(angle)
-            let y = std.f32.sin(angle)
-            let length = if i % 2 == 0 { 7.0 } else { 5.0 }
-            let pen = bt_mark_pen(ink, 1.55)
-            if running { pen.drift = .Breathe { period_ns: 1_200_000_000u64, low: 0.52 } }
-            ui.canvas.Ctx.line(mut c, bt_mark_pt(8.0 + 2.4 * x, 8.0 + 2.4 * y), bt_mark_pt(8.0 + length * x, 8.0 + length * y), pen)
-        }
-    })
 }

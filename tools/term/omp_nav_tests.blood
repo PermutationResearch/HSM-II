@@ -99,3 +99,22 @@ test "oversized user prompts can be scrolled without losing the first line" {
     bt_omp_page(mut chat, .Some(0u64))
     assert chat.rows[0].text == "row 0" && chat.rows[0].lines.len() == 9
 }
+
+test "wide transcript uses the right-edge jump and keeps the activity strip free" {
+    let chat = bt_nav_fixture("")
+    chat.box.left = 240.0
+    bt_omp_page(mut chat, .Some(0u64))
+    let x = chat.box.width + 2.0 * chat.box.left - 35.0
+    let y = chat.box.top - 74.0
+    assert bt_nav_at(chat, x, y) == "latest"
+    assert bt_nav_at(chat, x - 16.0, y).is_empty()
+    assert bt_nav_at(chat, chat.box.left + 32.0, chat.box.top - 20.0).is_empty()
+    bt_omp_page(mut chat, .None)
+    assert bt_nav_at(chat, x, y).is_empty()
+}
+
+test "reported context usage replaces the window label without estimating tokens" {
+    let home = BtOmp {}
+    bt_omp_metadata(mut home, "context_pct\t17% of memory\nomp_context\t128k")
+    assert bt_omp_context_label(home) == "17%"
+}

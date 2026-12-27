@@ -66,6 +66,11 @@ fn OmpStream.finish_span(mut s: OmpStream, mut blocks: Vec<OmpEventBlock>, key: 
 priv fn omp_tool_title(name: str, args: std.json.Value, root: str) -> str {
     let title: str = match name {
         "read" => "Read", "write" => "Write", "edit" | "apply_patch" => "Edit",
+        "eval" => match text_at(args, "language") {
+            "py" | "python" => "Eval · python",
+            "js" | "javascript" => "Eval · javascript",
+            _ => "Eval",
+        },
         "bash" | "shell" => "Shell", "code_search" | "code_grep" | "grep" => "Search",
         "find" => "Find files", "ls" => "List files",
         _ => if skill_name(name) { plain(clip(name, 48)) } else { "Tool" },
@@ -104,6 +109,7 @@ priv fn omp_change(mut lines: Vec<str>, before: str, after: str) {
 priv fn omp_input(name: str, args: std.json.Value) -> str {
     let lines: Vec<str> = []
     match name {
+        "eval" => lines.push(text_at(args, "code")),
         "bash" | "shell" => {
             let command = text_at(args, "command")
             if !command.is_empty() { lines.push("$$ $command") }

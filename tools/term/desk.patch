@@ -3101,7 +3101,15 @@ index dc0518cc5..7154febdc 100644
      }
      let win: BtWin = BtWin {
          sh: move sh,
-@@ -3315,10 +3402,11 @@ priv fn bt_open_window(
+@@ -3300,6 +3387,7 @@ priv fn bt_open_window(
+     }
+     bt_sync_config_meta_win(mut win, app.cfg_store)
+     let _ = bt_bind_window_fonts(mut win, app.cfg, now_ns)
++    bt_thought_fonts(mut win.sh)
+     let metrics: ui.terminal.CellMetrics = bt_measure_metrics(win.sh, app.cfg, win.reg_face, app.is_headless)
+     if !app.is_headless && !is_quick {
+         let want_w_u32: u32 = dm_ceil_u32(cols.to_f32() * metrics.cell_w + metrics.pad_x * 2.0)
+@@ -3315,10 +3403,11 @@ priv fn bt_open_window(
          )
      }
      bt_apply_glass(mut win, app.cfg, is_dark, theme)

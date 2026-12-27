@@ -473,6 +473,7 @@ priv fn bt_picture(mut app: BtApp, wi: u64, full: str, now_ns: u64) -> bool need
         let dark: bool = app.wins[wi].model.cfg.theme != "light"
         let drawn: ui.Window = ui.Window.open(app.wins[wi].model.win_w, app.wins[wi].model.win_h, "picture", bt_ui_theme_for(dark), ui.SurfaceMode.Headless { scale: app.extra.picture_scale })
         if !drawn.is_open() { return false }
+        bt_thought_fonts(mut drawn)
         kept = .Some(std.mem.replace(mut app.wins[wi].sh, drawn))
         // A new surface has no images yet.
         app.extra.backdrop.shown = []

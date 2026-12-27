@@ -16,8 +16,9 @@ after the first message. Press Esc in the composer to keep editing inline. The `
 omp when installed.
 
 Scroll with the wheel, trackpad or scrollbar. The view stays on the same
-message while new output arrives. Click **Latest** to follow the stream
-again. **Last prompt** goes to your newest message. **Last command** goes
+message while new output arrives. Click the round down arrow beside the
+scrollbar to follow the stream again. Narrow windows show **Latest** above
+the composer instead. **Last prompt** goes to your newest message. **Last command** goes
 to the most recent shell command or, if there was none, the last tool.
 The arrow buttons step between prompts. Page Up and Page Down scroll a
 page, Alt with either jumps between prompts, Ctrl+Up and Ctrl+Down scroll
@@ -26,10 +27,14 @@ a line, and Ctrl+Home and Ctrl+End go to the top and bottom.
 When the provider sends visible thinking, click its header to fold or
 reopen it. It opens while streaming and folds when complete unless
 the imported omp settings say to keep it expanded. Hidden thinking has
-only a live status indicator. Token counts depend on provider usage data.
+only a live status indicator. Dots along the rail mark new paragraphs.
+The meter above the composer uses the latest provider token count and the
+selected model's context window when both are available.
 
 Shell previews keep the command and the last ten lines
-of output. Click the chevron on a long tool result to read its full text.
+of output. Edits show change counts and line numbers when supplied in the
+diff. Eval shows a five-line preview. Click **Expand**, **Show all**, or the
+header chevron to read the full result supplied by the tool.
 Ctrl+O expands or collapses all results. Click a relative path on a Read,
 Write or Edit result to open the file without leaving the chat. The agent's visibility settings
 still determine which details reach the terminal.

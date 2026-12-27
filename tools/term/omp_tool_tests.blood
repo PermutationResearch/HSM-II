@@ -1,0 +1,90 @@
+namespace bterm
+
+test "tool change counts include hidden edits and count wrapped changes once" {
+    let body = "+ abcdefghijklmnop\n- old\n+++ file\n--- file\n4\n5\n6\n7\n8\n9\n+ hidden"
+    let event = BtOmpEvent { kind: "tool", id: "e", title: "Edit · file", state: "done", text: body.clone() }
+    let rows: Vec<BtOmpRow> = []
+    bt_event_rows(mut rows, [event.clone()], 12u64, BtOmpFolds {})
+    assert rows[0].added == 2 && rows[0].removed == 1
+    assert rows[1].first && !rows[1].last && !rows[2].first
+    assert rows[2].event is .Some(continued) && continued.kind == "added"
+    assert rows[rows.len() - 1].text == "1 more line"
+    rows.clear()
+    event.title = "Read · file"
+    bt_event_rows(mut rows, [event.clone()], 12u64, BtOmpFolds {})
+    assert rows[0].added == 0 && rows[0].removed == 0
+    assert rows[1].event is .Some(plain) && plain.kind == "output"
+}
+
+test "expanding a failed shell preview keeps every line, the command and error state" {
+    let body = std.text.repeat("output\n", 1024u64)
+    let event = BtOmpEvent { kind: "tool", id: "s", title: "Shell", state: "error", text: "$$ check\n${body}failure" }
+    let rows: Vec<BtOmpRow> = []
+    let folds = BtOmpFolds {}
+    bt_event_rows(mut rows, [event.clone()], 64u64, folds)
+    assert rows.len() == 13 && rows[1].first && rows[11].text == "failure"
+    assert rows[12].text == "1015 more lines"
+    let .Some(footer) = rows[12].event else { assert false; return }
+    assert footer.kind == "tool-footer" && footer.id == "s" && footer.state == "error"
+    assert bt_tool_file(footer) is .None
+    bt_fold_set(mut folds, footer.id, true)
+    rows.clear()
+    bt_event_rows(mut rows, [event.clone()], 64u64, folds)
+    assert rows.len() == 1027 && rows[0].open
+    assert rows[1].text == "$$ check" && rows[1].first
+    assert rows[1026].text == "failure" && rows[1026].last
+    assert rows[1026].event is .Some(last) && last.state == "error"
+}
+
+test "an unnamed call has no unusable disclosure and preserves every line" {
+    let event = BtOmpEvent { kind: "tool", title: "Read", text: std.text.repeat("line\n", 17u64) }
+    let rows: Vec<BtOmpRow> = []
+    bt_event_rows(mut rows, [event], 64u64, BtOmpFolds {})
+    assert rows.len() == 18 && rows[17].last && rows[17].text == "line"
+    assert rows[0].event is .Some(header) && header.id.is_empty()
+}
+
+test "unified edits number old and new sides separately and stop at the hunk end" {
+    let body = "@@ -50,3 +53,4 @@\n same\n-old\n+new\n+extra\n tail\n+ 42 items"
+    let edit = BtOmpEvent { kind: "tool", title: "Edit · src", text: body }
+    let rows: Vec<BtOmpRow> = []
+    bt_event_rows(mut rows, [edit], 80u64, BtOmpFolds {})
+    assert rows[1].gutter.is_empty() && rows[2].gutter == "53  "
+    assert rows[3].gutter == "51 -" && rows[3].text == "old"
+    assert rows[4].gutter == "54 +" && rows[5].gutter == "55 +"
+    assert rows[6].gutter == "56  " && rows[6].text == "tail"
+    assert rows[7].gutter.is_empty() && rows[7].text == "+ 42 items"
+}
+
+test "omp numbered edits align wrapped continuations without inventing offsets" {
+    let edit = BtOmpEvent { kind: "tool", title: "Edit · file", text: "  9 keep\n-10 abcdefghijk\n+10   next" }
+    let rows: Vec<BtOmpRow> = []
+    bt_event_rows(mut rows, [edit.clone()], 20u64, BtOmpFolds {})
+    assert rows[0].added == 1 && rows[0].removed == 1
+    assert rows[1].gutter == "9  " && rows[1].text == "keep"
+    assert rows[2].gutter == "10 -" && rows[2].text == "abcdefghi"
+    assert rows[3].gutter == " " && rows[3].text == "jk"
+    assert rows[4].gutter == "10 +" && rows[4].text == "  next"
+    rows.clear()
+    edit.text = "  51 context\n- 52   old\n+ 52   new"
+    bt_event_rows(mut rows, [edit.clone()], 48u64, BtOmpFolds {})
+    assert rows[1].gutter == "51  " && rows[2].gutter == "52 -" && rows[3].text == "  new"
+    rows.clear()
+    edit.text = "  52 -   old\n  52 +   new\n+ 42 items"
+    bt_event_rows(mut rows, [edit], 48u64, BtOmpFolds {})
+    assert rows[1].gutter == "52 -" && rows[2].gutter == "52 +"
+    assert rows[3].gutter.is_empty() && rows[3].text == "+ 42 items"
+}
+
+test "Eval previews show the first five code lines, fade the tail and expand in place" {
+    let event = BtOmpEvent { kind: "tool", id: "e", title: "Eval · python", text: "import os\na\nb\nc\nd\ne\nf" }
+    let rows: Vec<BtOmpRow> = []
+    bt_event_rows(mut rows, [event.clone()], 64u64, BtOmpFolds {})
+    assert rows.len() == 7 && rows[1].text == "import os" && rows[1].eval_code
+    assert !rows[4].fade && rows[5].fade && rows[5].text == "d"
+    assert rows[6].eval_code && rows[6].event is .Some(footer) && footer.kind == "tool-footer"
+    rows.clear()
+    bt_event_rows(mut rows, [event], 64u64, BtOmpFolds { all: true })
+    assert rows.len() == 8 && rows[7].text == "f" && rows[7].last
+    for row in rows { assert !row.fade }
+}
