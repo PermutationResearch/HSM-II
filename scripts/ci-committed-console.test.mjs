@@ -92,3 +92,59 @@ test("the startup runner can read migrations through the path embedded by rustc"
   create(restored);
   execFileSync(binary);
 });
+
+test("committed builds share debug settings and stop on a failed test build", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "hsm-compile-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, "scripts"));
+  for (const file of ["check-committed-tree-compiles.sh", "ci-committed-source.sh"]) {
+    writeFileSync(join(cwd, "scripts", file), readFileSync(new URL("./" + file, import.meta.url)));
+  }
+  const env = {
+    PATH: cwd + ":" + process.env.PATH,
+    GITHUB_RUN_ID: String(process.pid),
+    GITHUB_RUN_ATTEMPT: "8",
+    HSM_LINK_COMMITTED_CONSOLE: "1",
+    LOG: join(cwd, "commands"),
+  };
+  execFileSync("git", ["init", "-q"], { cwd, env });
+  execFileSync("git", ["add", "--", "scripts"], { cwd, env });
+  writeFileSync(
+    join(cwd, "cargo"),
+    `#!/bin/sh
+echo "$*|$CARGO_PROFILE_DEV_DEBUG|$CARGO_PROFILE_TEST_DEBUG|$CARGO_TARGET_DIR" >> "$LOG"
+if [ "$1" = test ] && [ "$FAIL_TEST" = 1 ]; then exit 42; fi
+`,
+    { mode: 0o755 },
+  );
+  function run(fail) {
+    writeFileSync(env.LOG, "");
+    const result = spawnSync("bash", ["scripts/check-committed-tree-compiles.sh", "--index"], {
+      cwd,
+      env: { ...env, FAIL_TEST: fail },
+      encoding: "utf8",
+    });
+    const calls = readFileSync(env.LOG, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => line.split("|"));
+    return { result, calls };
+  }
+  const { result, calls } = run("0");
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(
+    calls.map(([command]) => command),
+    [
+      "check --workspace --all-targets --locked --quiet",
+      "test --lib --no-run --locked --quiet",
+      "build --locked --bin hsm_console --quiet",
+    ],
+  );
+  assert.ok(calls[0][3]);
+  assert.ok(calls.every(([, dev, , target]) => dev === "0" && target === calls[0][3]));
+  assert.equal(calls[1][2], "0");
+  const failed = run("1");
+  assert.equal(failed.result.status, 1);
+  assert.match(failed.result.stdout, /TEST binary does not build/);
+  assert.equal(failed.calls.length, 2);
+});
