@@ -82,8 +82,9 @@ test "thought blocks and failures remain distinct from prose" {
         BtOmpEvent { kind: "error", text: "Denied", state: "error" },
     ]
     bt_event_rows(mut rows, events, 64u64, BtOmpFolds {})
-    assert rows.len() == 3 && rows[0].text == "Thinking" && rows[1].text == "last"
-    assert rows[2].event is .Some(err) && err.kind == "error" && err.state == "error"
+    assert rows.len() == 4 && rows[0].text == "Thinking…" && rows[0].open
+    assert rows[1].text == "first" && rows[2].text == "last"
+    assert rows[3].event is .Some(err) && err.kind == "error" && err.state == "error"
 }
 
 test "TSP event headers use the same coordinates for drawing and disclosure" {
@@ -129,4 +130,29 @@ test "file links only open project paths in tool headers" {
     for name in ["Read · /tmp/item", "Write · ../file", "Read · foo/../../x", "Shell · ls", "Edit · short\nname"] {
         assert bt_tool_file(BtOmpEvent { kind: "tool", title: name.clone() }) is .None
     }
+}
+
+test "thinking opens live, folds on completion and respects local toggles" {
+    let rows: Vec<BtOmpRow> = []
+    let folds = BtOmpFolds {}
+    let thought = BtOmpEvent { kind: "thought", id: "t", text: "Progress", state: "done", ms: 11602, tokens: 23 }
+    bt_event_block(mut rows, thought, 48, folds)
+    assert rows.len() == 1 && rows[0].text == "Thought for 12s" && !rows[0].open
+    assert rows[0].event is .Some(header) && header.id == "t" && header.tokens == 23
+    rows.clear()
+    thought.expanded = true
+    bt_event_block(mut rows, thought, 48, folds)
+    assert rows.len() == 2 && rows[1].text == "Progress"
+    rows.clear()
+    bt_fold_set(mut folds, "t", false)
+    thought.state = "running"
+    bt_event_block(mut rows, thought, 48, folds)
+    assert rows.len() == 1 && !rows[0].open
+    rows.clear()
+    thought.text = ""
+    bt_event_block(mut rows, thought, 48, folds)
+    assert rows.len() == 1 && rows[0].event is .Some(hidden) && hidden.id.is_empty()
+    thought.state = "done"
+    bt_event_block(mut rows, thought, 48, folds)
+    assert rows.len() == 1
 }

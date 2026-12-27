@@ -4,13 +4,14 @@ namespace bterm
 /// the terminal projection. Approvals and alternate screens stay interactive.
 @derive(std.Json)
 priv struct BtOmpEvent {
-    kind: str = "", id: str = "", title: str = "", text: str = "", state: str = "", ms: u64 = 0
+    kind: str = "", id: str = "", title: str = "", text: str = "", state: str = "", ms: u64 = 0,
+    rate: f64 = 0.0, tokens: u64 = 0, expanded: bool = false
 }
 
 priv enum BtOmpRole { Event, User, Reply, Tool, Success, Error, Usage, Gap }
-priv struct BtOmpRow { text: str, role: BtOmpRole, height: f32, lines: Vec<str> = [], event: Option<BtOmpEvent> = .None, open: bool = false }
+priv struct BtOmpRow { source: u64 = 0, text: str, role: BtOmpRole, height: f32, lines: Vec<str> = [], event: Option<BtOmpEvent> = .None, open: bool = false }
 priv struct BtOmpChat {
-    editor: BtOmp, box: BtOmpLayout, busy: bool, progress: str = "", rows: Vec<BtOmpRow> = [], start: u64 = 0, end: u64 = 0
+    editor: BtOmp, box: BtOmpLayout, busy: bool, progress: str = "", rows: Vec<BtOmpRow> = [], start: u64 = 0, end: u64 = 0, tail: u64 = 0, thinking_visible: bool = false
 }
 
 priv fn bt_omp_role(line: str) -> BtOmpRole {
@@ -60,7 +61,7 @@ priv fn bt_omp_chat_width(w: f32) -> f32 {
     std.f32.min(880.0, w - 48.0)
 }
 
-priv fn bt_omp_chat(term: vt.Terminal, bar: str, w: f32, h: f32, folds: Option<BtOmpFolds> = .None, scroll: Option<u64> = .None) -> Option<BtOmpChat> {
+priv fn bt_omp_chat(term: vt.Terminal, bar: str, w: f32, h: f32, folds: Option<BtOmpFolds> = .None, scroll: Option<BtOmpAnchor> = .None) -> Option<BtOmpChat> {
     if term.is_alt_screen() { return .None }
     let editor = BtOmp {}
     let busy = false
@@ -115,7 +116,17 @@ priv fn bt_omp_chat(term: vt.Terminal, bar: str, w: f32, h: f32, folds: Option<B
         }
     }
     if chat.rows.is_empty() && !chat.editor.dock { return .None }
-    bt_omp_page(mut chat, scroll)
+    if !chat.editor.events.is_empty() { bt_nav_prompts(mut chat) }
+    let position = bt_nav_resolve(chat, scroll)
+    bt_omp_page(mut chat, position)
+    if busy && chat.progress == "Thinking…" {
+        for i in chat.start..chat.end {
+            if chat.rows[i].event is .Some(event) && event.state == "running" && (event.kind == "thought" || event.kind == "reasoning") {
+                chat.thinking_visible = true
+                break
+            }
+        }
+    }
     // Only the legacy ANSI projection depends on VT history. Retain
     // the original PTY layout in that case, and for an oversized bubble.
     if busy && !chat.editor.dock && (chat.start == chat.end || chat.start > 0 && term.scrollback_len() == 0) { return .None }
@@ -145,6 +156,7 @@ priv fn bt_omp_page(mut chat: BtOmpChat, scroll: Option<u64>) {
         if room < 0.0 { break }
         chat.start -= 1
     }
+    chat.tail = chat.start
     if scroll is .Some(anchor) && anchor < chat.start {
         chat.start = anchor
         chat.end = anchor
@@ -161,7 +173,7 @@ priv fn bt_omp_page(mut chat: BtOmpChat, scroll: Option<u64>) {
 priv fn bt_omp_scroll(chat: BtOmpChat, up: bool, n: u64) -> Option<u64> {
     if chat.start == 0 && chat.end == chat.rows.len() { return .None }
     if up { return .Some(chat.start.saturating_sub(n)) }
-    if chat.end + n >= chat.rows.len() { return .None }
+    if chat.start + n >= chat.tail { return .None }
     .Some(chat.start + n)
 }
 
@@ -307,16 +319,18 @@ priv fn bt_draw_omp_chat(mut v: ui.View<BtMsg>, pal: ChPalette, chat: BtOmpChat,
                         v.text("label", "↓  Latest", ch_text_style(mut v, ch_tone(pal, 0xD2C7FF, 0x584484), 13.0, ui.FACE_MEDIUM))
                     }
                 }
-                if chat.busy {
+                if chat.busy && !chat.thinking_visible {
                     bt_omp_icon(mut v, "waveform", "⋮", muted)
                     v.text_box("progress", if chat.progress.is_empty() { "Working…" } else { chat.progress.clone() }, .Fill, .Hug, ch_text_style(mut v, muted, 13.0, ui.FACE_REGULAR))
                 } else { v.spacer("space", .Fill, .Fill) }
-                if !chat.editor.context.is_empty() {
+                if !chat.editor.context.is_empty() && (box.width >= 570.0 || chat.tail == 0) {
                     v.text("window", std.text.upper(chat.editor.context), ch_text_style(mut v, muted, 11.0, ui.FACE_REGULAR))
                 }
+                if chat.tail > 0 && !chat.editor.events.is_empty() && box.count == 0 { bt_nav_draw(mut v, pal, chat) }
             }
             bt_omp_card_at(mut v, pal, chat.editor, box, 90.0)
         }
+        if chat.tail > 0 && !chat.editor.events.is_empty() && box.count == 0 { bt_track_draw(mut v, pal, chat, w) }
         if chat.busy {
             v.col("stop", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: box.left + box.width - 45.0, top: box.top + 46.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                 let button = v.style(ui.Style { bg: .Some(ch_ink(pal)), corners: .Circle })

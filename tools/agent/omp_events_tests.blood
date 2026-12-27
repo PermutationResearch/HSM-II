@@ -26,8 +26,8 @@ test "omp tracks overlapping calls, streams visible output and isolates turns" {
     assert !omp_event_fixture(mut next, mut v, first, 210)
 }
 
-test "omp keeps thinking private and joins split Markdown fences exactly once" {
-    let v = View { screen: true }
+test "omp keeps hidden thinking private and joins split Markdown fences exactly once" {
+    let v = View { screen: true, thoughts: false }
     let s = OmpStream { turn: 2 }
     assert omp_event_fixture(mut s, mut v, "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"thinking_delta\",\"delta\":\"private\"}}", 1)
     assert omp_event_fixture(mut s, mut v, "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":\"``\"}}", 5)
@@ -82,4 +82,50 @@ test "omp tracks a background job through its final frame and reports aborted re
     assert v.events.len() == 1 && v.events[0].text == "$$ run\nfailed" && v.events[0].state == "error"
     assert omp_event_fixture(mut s, mut v, r#"{"type":"message_end","message":{"role":"assistant","stopReason":"aborted","errorMessage":"private"}}"#, 9)
     assert v.events[1].title == "Stopped" && !std.json.encode(v.events).contains("private")
+}
+
+test "omp folds streamed examples and uses only reported thinking counts" {
+    let v = View { screen: true, thoughts: true, prose: true, expand_thinking: true, rate_shown: true }
+    let s = OmpStream { turn: 7 }
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"message_update","assistantMessageEvent":{"type":"thinking_start","usage":{"reasoningTokens":0}}}"#, 100)
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"Inspecting.\n~~","usage":{"reasoningTokens":8}}}"#, 500)
+    assert v.events[0].rate == 20.0 && v.events[0].tokens == 8
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"~js\nprivate\n~~~\n<!-- -->\nChecking."}}"#, 600)
+    assert v.events[0].text == "Inspecting...\nChecking." && v.events[0].expanded
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"message_update","assistantMessageEvent":{"type":"thinking_end"}}"#, 700)
+    v.event_base = 1
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Inspecting...\nChecking.","duration":800,"thinkingSignature":"private","rawThinking":"private"},{"type":"text","text":"Ready"}],"usage":{"reasoningTokens":20,"output":40}}}"#, 1200)
+    assert v.event_base == 0 && v.events.len() == 2 && v.events[1].text == "Ready"
+    assert v.events[0].state == "done" && v.events[0].ms == 800 && v.events[0].tokens == 20 && v.events[0].rate == 25.0
+    assert !std.json.encode(v.events).contains("private")
+}
+
+test "omp joins consecutive visible summaries without showing withheld items or guessing tokens" {
+    let v = View { screen: true, thoughts: true, prose: false, rate_shown: true }
+    let s = OmpStream { turn: 8 }
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"private","redacted":true}}"#, 1)
+    assert v.events[0].text.is_empty()
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"message_update","assistantMessageEvent":{"type":"thinking_end","content":"private"}}"#, 2)
+    assert v.events[0].text.is_empty()
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"message_update","assistantMessageEvent":{"type":"thinking_end","content":"One."}}"#, 5)
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"message_update","assistantMessageEvent":{"type":"thinking_end","content":"Two."}}"#, 7)
+    assert v.events.len() == 1 && v.events[0].text == "One.\n\nTwo."
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"redactedThinking","data":"private"},{"type":"thinking","thinking":"One."},{"type":"thinking","thinking":"Two."},{"type":"text","text":"Done"}],"usage":{"output":20}}}"#, 10)
+    assert v.events[0].tokens == 0 && v.events[0].rate == 0.0 && !v.events[0].expanded
+    assert !std.json.encode(v.events).contains("private")
+}
+
+test "omp hides final-only thinking when configured and filters prose-only code" {
+    let v = View { screen: true, thoughts: false }
+    let s = OmpStream { turn: 9 }
+    let line = r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Check\n```\ncode\n```\nDone.","duration":450}]}}"#
+    assert omp_event_fixture(mut s, mut v, line, 10)
+    assert v.events.is_empty()
+    v.thoughts = true
+    v.prose = true
+    assert omp_event_fixture(mut s, mut v, line, 20)
+    assert v.events[0].text == "Check...\nDone." && v.events[0].ms == 450
+    v.prose = false
+    assert omp_event_fixture(mut s, mut v, line, 30)
+    assert v.events[1].text.contains("code")
 }

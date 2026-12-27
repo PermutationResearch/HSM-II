@@ -200,14 +200,15 @@ index 5e60141f8..3ffdc0521 100644
      title: str,
      cwd: str,
      running: bool,
-@@ -153,6 +188,12 @@ priv struct BtPaneEntry {
+@@ -153,6 +188,13 @@ priv struct BtPaneEntry {
      is_remote: bool,
      notif_buf: Vec<DmNotifPending>,
      a11y_tracker: DmA11yTracker,
 +    reports: keep.Reports = keep.Reports {},
 +    omp_folds: BtOmpFolds = BtOmpFolds {},
 +    omp_review: BtReview = BtReview {},
-+    omp_scroll: Option<u64> = .None,
++    omp_scroll: Option<BtOmpAnchor> = .None,
++    omp_wheel: BtOmpWheel = BtOmpWheel {},
 +    times: BtTimes = BtTimes {},
 +    tmux: BtTmuxStatus = BtTmuxStatus {},
      priv progress: Option<PaneProgress> = .None,
@@ -2719,11 +2720,12 @@ index dc0518cc5..7154febdc 100644
          .None => dm_open_transport(parsed.mode, move auth_header, initial_size, mut pane, now0, mut actions),
      }
      let .Some(transport) = move open_tr else {
-@@ -1865,6 +1865,9 @@ priv struct BtWin {
+@@ -1865,6 +1865,10 @@ priv struct BtWin {
      drag_container_span: f32 = 0.0,
      bar_press_active: bool = false,
      pane_drag_active: bool = false,
 +    effort_drag: Option<(PaneId, u64)> = .None,
++    omp_drag: Option<(PaneId, f32)> = .None,
 +    /// The pane being dragged to another place.
 +    moving: Option<PaneId> = .None,
      last_ptr_in_bar: bool = false,
@@ -4075,7 +4077,7 @@ index dc0518cc5..7154febdc 100644
          app.wins[wi].pointer_x = px
          app.wins[wi].pointer_y = py
 +        bt_block_point(mut app, wi, px, py)
-+        if bt_effort_move(mut app, wi, px, mux) { return true }
++        if bt_track_drag(mut app, wi, py) || bt_effort_move(mut app, wi, px, mux) { return true }
          if app.wins[wi].pane_drag_active {
              if ly_active_pane(app.wins[wi].model.ws) is .Some(pid) {
 -                let rect: LyRect = bt_pane_rect_for(app.wins[wi].model, pid)
@@ -4134,8 +4136,9 @@ index dc0518cc5..7154febdc 100644
          if app.wins[wi].bar_press_active {
              app.wins[wi].bar_press_active = false
              let _ = bt_scene_input(mut app.wins[wi], ev, px, py)
-@@ -5433,7 +6037,8 @@ priv fn bt_handle_host_event(
+@@ -5433,7 +6037,9 @@ priv fn bt_handle_host_event(
 +        app.wins[wi].effort_drag = .None
++        if app.wins[wi].omp_drag is .Some(_) { app.wins[wi].omp_drag = .None; return true }
          if app.wins[wi].pane_drag_active {
              app.wins[wi].pane_drag_active = false
              if ly_active_pane(app.wins[wi].model.ws) is .Some(pid) {
@@ -4166,7 +4169,7 @@ index dc0518cc5..7154febdc 100644
              }
              if target_opt is .Some(pr) {
 -                bt_forward_ev_to_pane(mut app, win_id, pr.pane, ev, px - pr.rect.x, py - pr.rect.y, ime_text, mux, now_ns)
-+                if bt_omp_wheel(mut app, win_id, pr, ev.b, mux) { return true }
++                if bt_omp_wheel(mut app, win_id, pr, ev, mux) { return true }
 +                let turned: ui.engine.HostEvent = ui.engine.HostEvent { kind: ev.kind, mods: ev.mods, a: ev.a * app.cfg.scroll_speed.to_u32().to_i32(), b: ev.b * app.cfg.scroll_speed.to_u32().to_i32(), t_ns: ev.t_ns }
 +                bt_forward_ev_to_pane(mut app, win_id, pr.pane, turned, px - pr.rect.x, py - pr.rect.y, ime_text, mux, now_ns)
                  return true

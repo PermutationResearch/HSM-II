@@ -1,0 +1,101 @@
+namespace bterm
+
+priv fn bt_nav_fixture(extra: str) -> BtOmpChat {
+    let editor = BtOmp { model: "local", before: "keep this draft" }
+    let box = BtOmpLayout { left: 100.0, top: 300.0, width: 736.0, pill: 100.0, rise: 0.0, count: 0, start: 0 }
+    let chat = BtOmpChat { editor, box, busy: true }
+    let events: Vec<BtOmpEvent> = [
+        BtOmpEvent { kind: "user", text: "first" },
+        BtOmpEvent { kind: "tool", id: "1", title: "Read", text: "one$extra" },
+        BtOmpEvent { kind: "user", text: "second" },
+        BtOmpEvent { kind: "tool", id: "2", title: "Shell", text: "$$ build" },
+        BtOmpEvent { kind: "tool", id: "3", title: "Read", text: "result" },
+        BtOmpEvent { kind: "reply", text: std.text.repeat("response\n", 50u64), state: "running" },
+    ]
+    bt_event_rows(mut chat.rows, events, 64u64, BtOmpFolds {})
+    bt_omp_page(mut chat, .None)
+    chat
+}
+
+test "prompt and command jumps use real event roles and preserve an unsent draft" {
+    let chat = bt_nav_fixture("")
+    assert bt_nav_target(chat, "previous") == .Some(3u64)
+    assert bt_nav_target(chat, "prompt") == .Some(3u64)
+    assert bt_nav_target(chat, "command") == .Some(4u64)
+    bt_omp_page(mut chat, .Some(3u64))
+    assert chat.rows[chat.start].text == "second"
+    assert bt_nav_target(chat, "previous") == .Some(0u64)
+    bt_omp_page(mut chat, .Some(0u64))
+    assert bt_nav_target(chat, "next") == .Some(3u64)
+    assert bt_nav_target(chat, "latest") is .None
+    assert chat.editor.before == "keep this draft"
+}
+
+test "an earlier parallel tool gaining lines keeps the same event under the reader" {
+    let chat = bt_nav_fixture("")
+    let anchor = bt_nav_anchor(chat, .Some(10u64))
+    let next = bt_nav_fixture("\ntwo\nthree\nfour")
+    let at = bt_nav_resolve(next, anchor)
+    assert at == .Some(13u64)
+    bt_omp_page(mut next, at)
+    assert next.rows[next.start].source == chat.rows[10].source
+}
+
+test "trackpad fragments accumulate and discrete notches honor the configured speed" {
+    let wheel = BtOmpWheel {}
+    assert bt_nav_delta(mut wheel, 80i32, true, .Began, 1u64) == 0
+    assert bt_nav_delta(mut wheel, 240i32, true, .Changed, 1u64) == 1
+    assert bt_nav_delta(mut wheel, -160i32, true, .Changed, 1u64) == 0
+    assert bt_nav_delta(mut wheel, 0i32, true, .Ended, 1u64) == 0
+    assert bt_nav_delta(mut wheel, -160i32, true, .Changed, 1u64) == 0
+    assert bt_nav_delta(mut wheel, -640i32, false, .None, 1u64) == -3
+    assert bt_nav_delta(mut wheel, 640i32, false, .None, 2u64) == 6
+}
+
+test "a click on the scrollbar can reach both ends and resume following" {
+    let chat = bt_nav_fixture("")
+    let track = bt_nav_track(chat)
+    assert track.travel > 0.0 && track.height >= 32.0
+    assert bt_track_seek(chat, 12.0) == .Some(0u64)
+    assert bt_track_seek(chat, 12.0 + track.travel) is .None
+    let half = bt_track_seek(chat, 12.0 + track.travel * 0.5) ?? 0u64
+    assert half > 0 && half < chat.tail
+    bt_omp_page(mut chat, .Some(half))
+    let moved = bt_nav_track(chat)
+    assert bt_track_seek(chat, moved.y) == .Some(half)
+}
+
+test "jump controls share their drawn bounds and keep suggestion clicks separate" {
+    let chat = bt_nav_fixture("")
+    bt_omp_page(mut chat, .Some(0u64))
+    assert bt_nav_at(chat, 158.0, 280.0) == "latest"
+    assert bt_nav_at(chat, 577.0, 280.0) == "previous"
+    assert bt_nav_at(chat, 607.0, 280.0) == "next"
+    assert bt_nav_at(chat, 669.0, 280.0) == "prompt"
+    assert bt_nav_at(chat, 771.0, 280.0) == "command"
+    assert bt_nav_at(chat, 607.0, 301.0).is_empty()
+    chat.box.count = 2
+    assert bt_nav_at(chat, 607.0, 280.0).is_empty()
+}
+
+test "transcript shortcuts preserve ordinary editor navigation" {
+    let mac = ui.terminal.HostPlatform.MacOs
+    for (key, action) in [("alt+pageup", "previous"), ("alt+pagedown", "next"), ("ctrl+shift+up", "up"), ("ctrl+down", "down"), ("ctrl+home", "top"), ("ctrl+end", "latest"), ("pageup", "pageup"), ("pagedown", "pagedown"), ("ctrl+o", "fold"), ("up", ""), ("down", ""), ("home", ""), ("end", ""), ("cmd+up", "")] {
+        let .Some(chord) = km_parse_chord(key, mac) else { assert false; return }
+        assert bt_nav_key(chord) == action
+    }
+}
+
+test "oversized user prompts can be scrolled without losing the first line" {
+    let chat = bt_nav_fixture("")
+    chat.rows.clear()
+    let lines: Vec<str> = []
+    for i in 0u64..30u64 { lines.push("row $i") }
+    chat.rows.push(BtOmpRow { text: "row 0", source: 1, role: .User, height: 697.0, lines })
+    bt_nav_prompts(mut chat)
+    bt_omp_page(mut chat, .None)
+    assert chat.start > 0 && chat.rows[chat.start].lines[2] == "row 29"
+    assert bt_nav_target(chat, "previous") == .Some(0u64)
+    bt_omp_page(mut chat, .Some(0u64))
+    assert chat.rows[0].text == "row 0" && chat.rows[0].lines.len() == 9
+}

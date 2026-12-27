@@ -97,6 +97,13 @@ function catalog(folder, bin, settings) {
 function applyPreferences(next, settings, imported) {
   const chat = { ...next.chat, engine: "omp" };
   delete chat.model;
+  for (const [key, field] of [
+    ["hideThinkingBlock", "hide_thinking"],
+    ["expandThinkingBlocks", "expand_thinking"],
+    ["proseOnlyThinking", "prose_only_thinking"],
+  ]) {
+    if (typeof settings[key] === "boolean") chat[field] = settings[key];
+  }
   const chosen = roles(settings.modelRoles);
   chosen.default ??= imported.recent[0] ?? imported.models[0].id;
   const first = [chosen.default].flat()[0];
@@ -110,6 +117,12 @@ function applyPreferences(next, settings, imported) {
     if (clean(settings.theme?.[key], provider))
       next.theme = { ...next.theme, [key]: settings.theme[key] };
   }
+  if (typeof settings.composer?.tokenRate === "boolean")
+    next.composer = { ...next.composer, tokenRate: settings.composer.tokenRate };
+  if (typeof settings.read?.toolResultPreview === "boolean")
+    next.read = { ...next.read, toolResultPreview: settings.read.toolResultPreview };
+  if (["hidden", "concise", "detailed", "full"].includes(settings.display?.toolActivity))
+    next.display = { ...next.display, toolActivity: settings.display.toolActivity };
   if (clean(settings.composer?.shape, provider))
     next.composer = { ...next.composer, shape: settings.composer.shape };
   if (

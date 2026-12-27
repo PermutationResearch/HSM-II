@@ -148,7 +148,7 @@ priv fn hear_omp(mut child: std.sys.IoChild, mut turn: Turn, mut v: View, until:
     let got = std.bytes.Bytes.new()
     let other: str = ""
     let spoke = false
-    let veil = if v.dock_seq > 0 { veil_of(v.root) } else { Veil {} }
+    let veil = if v.dock_seq > 0 || v.thoughts { veil_of(v.root) } else { Veil {} }
     while true {
         let line = std.text.trim(next_of(mut child, mut got, mut v)? ?? break)
         if line.is_empty() { continue }
@@ -161,12 +161,23 @@ priv fn hear_omp(mut child: std.sys.IoChild, mut turn: Turn, mut v: View, until:
                 v.events[i].title = hidden(veil.hide(v.events[i].title))
                 v.events[i].text = hidden(veil.hide(v.events[i].text))
             }
+            // A secret can be split across streamed deltas. Hold its unfinished
+            // suffix until the next snapshot confirms or disproves the match.
+            for i in stream.changed_thoughts {
+                let text = v.events[i].text.clone()
+                let held = if v.events[i].state == "running" { veil.unfinished(text) } else { 0u64 }
+                v.events[i].text = hidden(veil.hide(text[0..text.len() - held].clone()))
+            }
             v.publish_events()?
         }
         match e.type {
             "message_update" => match text_at(e.assistantMessageEvent, "type") {
                 "text_delta" => { spoke = true; v.speak(text_at(e.assistantMessageEvent, "delta"))? },
-                "thinking_delta" => v.think(text_at(e.assistantMessageEvent, "delta"))?,
+                // The dock has already published the filtered section. Keep
+                // withheld text out of fallback logs, voice and shared feeds.
+                "thinking_delta" => if v.dock_seq == 0 && v.thoughts && !v.hush && !omp_redacted(e.assistantMessageEvent) {
+                    v.think(hidden(veil.hide(text_at(e.assistantMessageEvent, "delta"))))?
+                },
                 "text_end" | "thinking_end" => v.rest()?,
                 _ => {},
             },

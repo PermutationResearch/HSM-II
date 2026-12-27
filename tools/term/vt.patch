@@ -217,7 +217,7 @@ new file mode 100644
 index 000000000..293090fc9
 --- /dev/null
 +++ b/tsp.blood
-@@ -0,0 +1,1024 @@
+@@ -0,0 +1,1025 @@
 +/// Tern Surface Protocol. A document lives in a screen buffer. Overlays
 +/// leave both the underlying document and the terminal grid intact.
 +namespace vt
@@ -227,7 +227,8 @@ index 000000000..293090fc9
 +@derive(std.Json)
 +pub struct TspEvent {
 +    pub kind: str = "", pub id: str = "", pub title: str = "", pub text: str = "",
-+    pub state: str = "", pub ms: u64 = 0
++    pub state: str = "", pub ms: u64 = 0,
++    pub rate: f64 = 0.0, pub tokens: u64 = 0, pub expanded: bool = false
 +}
 +
 +priv struct TspItem {

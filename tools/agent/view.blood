@@ -39,6 +39,8 @@ pub struct View {
     priv hush: bool = false
     /// Shows what the model thinks.
     pub thoughts: bool = false
+    /// Keep completed native thinking sections open.
+    pub expand_thinking: bool = false
     /// Nanoseconds between frames of the working line; 0 holds it still.
     pub pace: i64 = 80_000_000
     /// Says nothing at all, for a run whose only output is its answer.

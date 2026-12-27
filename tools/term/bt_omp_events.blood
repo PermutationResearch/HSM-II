@@ -73,20 +73,21 @@ priv fn bt_event_mono(kind: str) -> bool {
 priv fn bt_event_block(mut rows: Vec<BtOmpRow>, event: BtOmpEvent, cols: u64, folds: BtOmpFolds) {
     let thought = event.kind == "thought"
     let running = event.state == "running" || event.state == "pending"
-    let title = if thought { if running { "Thinking" } else { "Thought" } }
+    if thought && !running && event.text.is_empty() { return }
+    let title = if thought { bt_thought_title(event.ms, running) }
         else if event.title.is_empty() { "Tool" } else { event.title.clone() }
     let shell = title.starts_with("Shell") || title.starts_with("Bash") || title.starts_with("Eval")
     let edit = title.starts_with("Edit") || title.starts_with("Write")
     let lines = std.text.lines(event.text)
     let command = shell && !lines.is_empty() && lines[0].starts_with("$$ ")
     let pinned = if command { 1u64 } else { 0u64 }
-    let limit = if thought { 1u64 } else { 10u64 }
+    let limit = if thought { 0u64 } else { 10u64 }
     let extra = lines.len().saturating_sub(limit + pinned)
     let clickable = extra > 0 && !event.id.is_empty()
-    let open = clickable && bt_fold_open(folds, event.id, running && (edit || title.starts_with("Ask")))
+    let open = clickable && bt_fold_open(folds, event.id, if thought { running || event.expanded } else { running && (edit || title.starts_with("Ask")) })
     let hidden = if open || !clickable { 0u64 } else { extra }
-    let summary = if hidden > 0 { "+$hidden" } else { "" }
-    let head = BtOmpEvent { kind: event.kind.clone(), id: if clickable { event.id.clone() } else { "" }, title: title.clone(), state: event.state.clone(), ms: event.ms, text: summary }
+    let summary = if thought { "" } else if hidden > 0 { "+$hidden" } else { "" }
+    let head = BtOmpEvent { kind: event.kind.clone(), id: if clickable { event.id.clone() } else { "" }, title: title.clone(), state: event.state.clone(), ms: event.ms, tokens: event.tokens, rate: event.rate, text: summary }
     rows.push(BtOmpRow { role: .Event, text: title, height: 32.0, event: .Some(head), open })
     let width = cols.saturating_sub(3u64)
     if command { bt_event_line(mut rows, "command", lines[0], event.state, width) }
@@ -103,7 +104,10 @@ priv fn bt_event_block(mut rows: Vec<BtOmpRow>, event: BtOmpEvent, cols: u64, fo
 }
 
 priv fn bt_event_rows(mut rows: Vec<BtOmpRow>, events: Vec<BtOmpEvent>, cols: u64, folds: BtOmpFolds) {
+    let source = 0u64
     for event in events {
+        source += 1
+        let first = rows.len()
         if event.kind == "user" {
             bt_omp_append(mut rows, "› ${event.text}", std.num.max(cols, 4u64))
         } else if event.kind == "tool" || event.kind == "thought" {
@@ -136,6 +140,7 @@ priv fn bt_event_rows(mut rows: Vec<BtOmpRow>, events: Vec<BtOmpEvent>, cols: u6
                 }
             }
         }
+        for i in first..rows.len() { rows[i].source = source }
     }
 }
 
@@ -152,12 +157,19 @@ priv fn bt_event_header(mut v: ui.View<BtMsg>, pal: ChPalette, at: u64, row: BtO
         let link = bt_tool_file(detail) is .Some(_)
         if link || !detail.id.is_empty() { v.on_click(.Noop) }
         let status = if running { "Running" } else if failure { "Failed" } else { "Done" }
-        let elapsed = bt_event_duration(detail.ms)
+        let thought = detail.kind == "thought"
+        let elapsed = if thought && !running { "" } else { bt_event_duration(detail.ms) }
         v.describe(ch_selection(row.open), "${row.text} · $status $elapsed")
         let hot = v.hover_within(v.scope_id())
         let symbol = if running { "circle.dotted" } else if failure { "xmark.circle" } else { "checkmark.circle" }
-        bt_omp_icon(mut v, symbol, if running { "◌" } else if failure { "×" } else { "✓" }, accent)
-        v.text_box("title", row.text.clone(), .Fill, .Hug, ch_text_style(mut v, if failure { accent } else if link && hot { ch_tone(pal, 0xC9BBFF, 0x563C97) } else { ch_ink(pal) }, 13.0, ui.FACE_MEDIUM))
+        if thought { bt_thought_mark(mut v, running, if running { accent } else { muted }) }
+        else { bt_omp_icon(mut v, symbol, if running { "◌" } else if failure { "×" } else { "✓" }, accent) }
+        v.text_box("title", row.text.clone(), .Fill, .Hug, ch_text_style(mut v, if failure { accent } else if thought && !hot { muted } else if link && hot { ch_tone(pal, 0xC9BBFF, 0x563C97) } else { ch_ink(pal) }, 13.0, ui.FACE_MEDIUM))
+        if thought && hot && detail.tokens > 0 {
+            v.text("tokens", "${detail.tokens} tokens", ch_text_style(mut v, muted, 11.0, ui.FACE_MONO))
+        } else if thought && running && detail.rate >= 0.05 {
+            v.text("rate", "${std.text.fmt_f64_fixed(detail.rate, 1)} tok/s", ch_text_style(mut v, muted, 11.0, ui.FACE_MONO))
+        }
         if !detail.text.is_empty() { v.text("hidden", detail.text.clone(), ch_text_style(mut v, muted, 11.0, ui.FACE_MONO)) }
         if !elapsed.is_empty() { v.text("elapsed", elapsed, ch_text_style(mut v, muted, 11.0, ui.FACE_MONO)) }
         if !detail.id.is_empty() {
@@ -201,4 +213,26 @@ priv fn bt_event_row(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at: u
             v.rect("caret", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fixed { pt: 15.0 }, style: v.style(ui.Style { bg: .Some(ch_tone(pal, 0xA28AFD, 0x6C49C4)) }) })
         }
     }
+}
+
+priv fn bt_thought_title(ms: u64, running: bool) -> str {
+    if running { return "Thinking…" }
+    if ms == 0 { return "Thought" }
+    let elapsed = if ms < 60_000 { "${std.num.max(1u64, (ms + 500) / 1000)}s" } else { bt_event_duration(ms) }
+    "Thought for $elapsed"
+}
+
+priv fn bt_thought_mark(mut v: ui.View<BtMsg>, running: bool, ink: ui.Color) {
+    v.canvas("thought", ui.Size { w: 16.0, h: 16.0 }, |mut c, time| {
+        let phase = if running { ui.Time.cycle_ns(time, 2_400_000_000u64) * 6.283185 } else { 0.0 }
+        for i in 0u64..10u64 {
+            let angle = phase + i.to_f32() * 0.6283185
+            let x = std.f32.cos(angle)
+            let y = std.f32.sin(angle)
+            let length = if i % 2 == 0 { 7.0 } else { 5.0 }
+            let pen = bt_mark_pen(ink, 1.55)
+            if running { pen.drift = .Breathe { period_ns: 1_200_000_000u64, low: 0.52 } }
+            ui.canvas.Ctx.line(mut c, bt_mark_pt(8.0 + 2.4 * x, 8.0 + 2.4 * y), bt_mark_pt(8.0 + length * x, 8.0 + length * y), pen)
+        }
+    })
 }

@@ -90,3 +90,23 @@ test("refresh updates the signed-in inventory without applying omp preferences",
   expect(JSON.stringify(ompImport)).not.toContain("canary");
   expect(sync({ ...p, refresh: true }).changed).toBe(false);
 });
+
+test("imports omp thinking visibility only when explicitly configured", () => {
+  const p = profile();
+  const target = join(p.folder, "config.json");
+  writeFileSync(target, JSON.stringify({ chat: { hide_thinking: true } }));
+  sync(p);
+  expect(JSON.parse(readFileSync(target, "utf8")).chat.hide_thinking).toBe(true);
+  writeFileSync(
+    join(p.folder, "config.yml"),
+    "hideThinkingBlock: false\nexpandThinkingBlocks: true\nproseOnlyThinking: true\ncomposer:\n  tokenRate: true\nread:\n  toolResultPreview: false\ndisplay:\n  toolActivity: concise\n",
+  );
+  sync(p);
+  const { chat, composer, read, display } = JSON.parse(readFileSync(target, "utf8"));
+  expect(composer.tokenRate).toBe(true);
+  expect(read.toolResultPreview).toBe(false);
+  expect(display.toolActivity).toBe("concise");
+  expect(chat.hide_thinking).toBe(false);
+  expect(chat.expand_thinking).toBe(true);
+  expect(chat.prose_only_thinking).toBe(true);
+});

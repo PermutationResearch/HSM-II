@@ -15,8 +15,20 @@ Press Esc to close the picker. The composer moves below the conversation
 after the first message. Press Esc in the composer to keep editing inline. The `omp` command still starts upstream
 omp when installed.
 
-During a reply, scroll up to read earlier output. Click **Latest** to resume
-following the stream. Shell previews keep the command and the last ten lines
+Scroll with the wheel, trackpad or scrollbar. The view stays on the same
+message while new output arrives. Click **Latest** to follow the stream
+again. **Last prompt** goes to your newest message. **Last command** goes
+to the most recent shell command or, if there was none, the last tool.
+The arrow buttons step between prompts. Page Up and Page Down scroll a
+page, Alt with either jumps between prompts, Ctrl+Up and Ctrl+Down scroll
+a line, and Ctrl+Home and Ctrl+End go to the top and bottom.
+
+When the provider sends visible thinking, click its header to fold or
+reopen it. It opens while streaming and folds when complete unless
+the imported omp settings say to keep it expanded. Hidden thinking has
+only a live status indicator. Token counts depend on provider usage data.
+
+Shell previews keep the command and the last ten lines
 of output. Click the chevron on a long tool result to read its full text.
 Ctrl+O expands or collapses all results. Click a relative path on a Read,
 Write or Edit result to open the file without leaving the chat. The agent's visibility settings

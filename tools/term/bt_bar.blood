@@ -110,21 +110,18 @@ priv fn bt_omp_surface(m: BtWinModel, pi: u64, w: f32, h: f32) -> Option<BtOmpSu
 /// Only unmatched shortcuts on a live structured transcript belong here.
 priv fn bt_omp_key(mut app: BtApp, wi: u64, ev: ui.engine.HostEvent) -> bool {
     let chord = bt_chord_of(ev, app.platform) ?? return false
-    if chord.super_key || chord.alt || chord.shift { return false }
-    let fold = chord.ctrl && chord.key == 111i32
-    let up = chord.key == ui.engine.HOST_KEY_PAGE_UP
-    if !fold && (chord.ctrl || !up && chord.key != ui.engine.HOST_KEY_PAGE_DOWN) { return false }
+    let action = bt_nav_key(chord)
+    if action.is_empty() { return false }
     let pid = ly_active_pane(app.wins[wi].model.ws) ?? return false
     let pi = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pid) ?? return false
     let rect = bt_pane_rect_for(app.wins[wi].model, pid)
     let .Some(.Chat(chat)) = bt_omp_surface(app.wins[wi].model, pi, rect.w, rect.h) else { return false }
     if chat.editor.events.is_empty() || chat.box.count > 0 { return false }
-    if fold {
+    if action == "fold" {
         let all = !app.wins[wi].model.panes[pi].omp_folds.all
         app.wins[wi].model.panes[pi].omp_folds = BtOmpFolds { all }
     } else {
-        let step = std.num.max(1u64, (chat.end - chat.start).saturating_sub(1u64))
-        app.wins[wi].model.panes[pi].omp_scroll = bt_omp_scroll(chat, up, step)
+        bt_nav_jump(mut app.wins[wi].model.panes[pi], chat, action)
     }
     // Ctrl+O and page keys produce no text. A subsequent paste is a new input.
     app.extra.swallow = false
@@ -132,31 +129,35 @@ priv fn bt_omp_key(mut app: BtApp, wi: u64, ev: ui.engine.HostEvent) -> bool {
     true
 }
 
-priv fn bt_omp_wheel(mut app: BtApp, win_id: u64, at: LyPaneRect, dy: i32, mux: view BtMux) -> bool needs { pty.PtySys, std.os.Libc, std.Log } {
+priv fn bt_omp_wheel(mut app: BtApp, win_id: u64, at: LyPaneRect, ev: ui.engine.HostEvent, mux: view BtMux) -> bool needs { pty.PtySys, std.os.Libc, std.Log } {
     let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return false }
     let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), at.pane) else { return false }
-    if dy == 0 { return false }
+    let surface = bt_omp_surface(app.wins[wi].model, pi, at.rect.w, at.rect.h) ?? return false
+    if surface is .Home { .. } && app.wins[wi].model.panes[pi].omp_review.pages.is_empty() { return false }
+    if surface is .Chat(chat) && chat.editor.events.is_empty() && app.wins[wi].model.panes[pi].omp_review.pages.is_empty() { return false }
+    let speed = app.cfg.scroll_speed
+    let delta = bt_nav_delta(mut app.wins[wi].model.panes[pi].omp_wheel, ev.b, ui.engine.wheel_precise(ev.mods), ui.engine.wheel_phase(ev.mods), speed)
+    if delta == 0 { return true }
     if !app.wins[wi].model.panes[pi].omp_review.pages.is_empty() {
         let last = app.wins[wi].model.panes[pi].omp_review.pages.len() - 1
         let box = bt_review_box(at.rect.w, at.rect.h, app.wins[wi].model.panes[pi].omp_review.pages[last].text)
         let side = bt_review_side(app.wins[wi].model.panes[pi].omp_review, at.rect.w)
-        let by = if dy > 0 { -3i64 } else { 3i64 }
+        let by = -delta
         if side > 0.0 && app.wins[wi].pointer_x - at.rect.x < box.x + box.width - side {
             bt_preview_scroll(mut app.wins[wi].model.panes[pi].omp_review.preview, by, bt_preview_count(box))
         } else { bt_review_step(mut app.wins[wi].model.panes[pi].omp_review, by, box.count) }
         app.wins[wi].model.dirty = true
         return true
     }
-    if !app.wins[wi].model.panes[pi].state.term.is_alt_screen() {
-        let .Some(.Chat(chat)) = bt_omp_surface(app.wins[wi].model, pi, at.rect.w, at.rect.h) else { return false }
-        if chat.editor.events.is_empty() { return false }
-        app.wins[wi].model.panes[pi].omp_scroll = bt_omp_scroll(chat, dy > 0, 3u64)
+    if surface is .Chat(chat) {
+        let n = if delta > 0 { delta.to_u64() } else { (-delta).to_u64() }
+        app.wins[wi].model.panes[pi].omp_scroll = bt_nav_anchor(chat, bt_omp_scroll(chat, delta > 0, n))
         app.wins[wi].model.dirty = true
         return true
     }
-    if bt_omp_surface(app.wins[wi].model, pi, at.rect.w, at.rect.h) is .Some(.Picker(_)) {
+    if surface is .Picker(_) {
         let bytes = std.bytes.Bytes.new()
-        bytes.push_str(if dy > 0 { "\x1b[A" } else { "\x1b[B" })
+        bytes.push_str(if delta > 0 { "\x1b[A" } else { "\x1b[B" })
         bt_send_pty_bytes(mut app, app.wins[wi].model.panes[pi].mux_id, move bytes, mux)
         return true
     }
@@ -194,6 +195,7 @@ priv fn bt_bar_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f32
     let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return false }
     let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), at.pane) else { return false }
     if bt_omp_surface(app.wins[wi].model, pi, at.rect.w, at.rect.h) is .Some(surface) {
+        app.wins[wi].pane_drag_active = false
         let dx = x - at.rect.x
         let dy = y - at.rect.y
         if !app.wins[wi].model.panes[pi].omp_review.pages.is_empty() {
@@ -207,8 +209,17 @@ priv fn bt_bar_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f32
             return true
         }
         if surface is .Chat(chat) {
-            if bt_latest_at(chat, dx, dy) {
-                app.wins[wi].model.panes[pi].omp_scroll = .None
+            if !chat.editor.events.is_empty() && chat.tail > 0 && chat.box.count == 0 && dx >= at.rect.w - 22.0 && dy >= 12.0 && dy < chat.box.top - 48.0 {
+                let track = bt_nav_track(chat)
+                let grab = if dy >= track.y && dy < track.y + track.height { dy - track.y } else { track.height * 0.5 }
+                app.wins[wi].omp_drag = .Some((at.pane, grab))
+                app.wins[wi].model.panes[pi].omp_scroll = bt_nav_anchor(chat, bt_track_seek(chat, dy - grab))
+                app.wins[wi].model.dirty = true
+                return true
+            }
+            let jump = bt_nav_at(chat, dx, dy)
+            if !chat.editor.events.is_empty() && !jump.is_empty() {
+                bt_nav_jump(mut app.wins[wi].model.panes[pi], chat, jump)
                 app.wins[wi].model.dirty = true
                 return true
             }
@@ -232,7 +243,7 @@ priv fn bt_bar_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f32
                         let open = !chat.rows[i].open
                         bt_fold_set(mut app.wins[wi].model.panes[pi].omp_folds, id, open)
                         // Opening a long result must leave its header in reach.
-                        app.wins[wi].model.panes[pi].omp_scroll = .Some(chat.start)
+                        app.wins[wi].model.panes[pi].omp_scroll = bt_nav_anchor(chat, .Some(chat.start))
                         if bt_omp_surface(app.wins[wi].model, pi, at.rect.w, at.rect.h) is .Some(.Chat(next)) && next.end == next.rows.len() {
                             app.wins[wi].model.panes[pi].omp_scroll = .None
                         }
