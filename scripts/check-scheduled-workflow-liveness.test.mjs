@@ -133,6 +133,8 @@ test("only a verified same-head PR repair can address a fresh failed cognitive s
   let sha = head;
   let result = "success";
   let broken = "lib-tests";
+  let state = "queued";
+  let empty = true;
   const server = createServer((req, res) => {
     const { pathname, searchParams } = new URL(req.url, "http://localhost");
     if (pathname.endsWith("/1/jobs")) {
@@ -145,6 +147,12 @@ test("only a verified same-head PR repair can address a fresh failed cognitive s
         }),
       );
     } else if (pathname.endsWith("/2/jobs")) {
+      if (empty) {
+        state = "completed";
+        empty = false;
+        res.end(JSON.stringify({ jobs: [] }));
+        return;
+      }
       const jobs = [
         "provider-plan",
         "Cognitive runtime gate",
@@ -164,7 +172,7 @@ test("only a verified same-head PR repair can address a fresh failed cognitive s
             {
               id: 2,
               head_sha: sha,
-              status: "completed",
+              status: state,
               event: "pull_request",
               head_repository: { full_name: "test/repo" },
             },
@@ -197,7 +205,11 @@ test("only a verified same-head PR repair can address a fresh failed cognitive s
         COGNITIVE_REPAIR_HEAD: repair,
       },
     });
-  assert.match((await check()).stdout, /Main still needs a successful schedule/);
+  const queued = await check();
+  assert.match(queued.stdout, /Waiting for Cognitive runtime gate/);
+  assert.match(queued.stdout, /Main still needs a successful schedule/);
+  empty = true;
+  await assert.rejects(check(), /concluded 'failure'/);
   await assert.rejects(check("schedule"), /concluded 'failure'/);
   await assert.rejects(check("pull_request", ""), /concluded 'failure'/);
   sha = "b".repeat(40);

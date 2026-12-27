@@ -78,6 +78,7 @@ async function verifyRepair(workflow, completed, incident) {
   }
   console.log(`::warning::${incident}. Checking repair at ${head}.`);
   const until = Date.now() + 90 * 60_000;
+  let pollInterval = 1_000;
   do {
     const data = await actions(
       `workflows/${workflow}/runs?event=pull_request&head_sha=${head}&per_page=10`,
@@ -90,7 +91,9 @@ async function verifyRepair(workflow, completed, incident) {
     );
     if (!run) return false;
     const candidate = await actions(`runs/${run.id}/jobs?per_page=100`);
-    if (!candidate.jobs?.length || candidate.jobs.length >= 100) return false;
+    // Actions lists the queued run before it creates its first jobs.
+    // An empty list is pending until completion, never evidence of success.
+    if (!Array.isArray(candidate.jobs) || candidate.jobs.length >= 100) return false;
     const pending = [];
     for (const name of required) {
       const matches = candidate.jobs.filter((job) => job.name === name);
@@ -107,7 +110,8 @@ async function verifyRepair(workflow, completed, incident) {
     }
     if (run.status === "completed") return false;
     console.log(`Waiting for ${pending.join(", ")} on ${head}`);
-    await delay(60_000);
+    await delay(pollInterval);
+    pollInterval = Math.min(60_000, pollInterval * 2);
   } while (Date.now() < until);
   return false;
 }
