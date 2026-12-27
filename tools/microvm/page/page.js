@@ -8,7 +8,7 @@ const $ = (id) => document.getElementById(id);
 let key = sessionStorage.getItem("key") || "";
 let operator = false;
 
-// The calls -------------------------------------------------------------------
+// The calls
 
 const asOperator = () => ({ "X-Admin-Token": key });
 /** The operator acts for a team by naming it; a team's key is its own. */
@@ -52,7 +52,7 @@ async function askAll(headers, path) {
 
 const enc = encodeURIComponent;
 
-// Making elements -------------------------------------------------------------
+// Making elements
 
 /** An element with its properties and children; strings become text. */
 function h(tag, set = {}, ...children) {
@@ -109,7 +109,7 @@ const sure = (text, question, run) =>
     if (confirm(question)) await run();
   });
 
-// Saying numbers --------------------------------------------------------------
+// Saying numbers
 
 function mib(mb) {
   if (mb < 1024) return `${Math.round(mb)} MiB`;
@@ -131,8 +131,22 @@ const ago = (time) => `${lasting(Date.now() - new Date(time).getTime())} ago`;
 const when = (time) => new Date(time).toLocaleString();
 const short = (id) => (id.length > 12 ? id.slice(0, 8) : id);
 const memberName = (m) => m.hostname || short(m.id);
+let hosts = new Map();
+function fleet(c) {
+  hosts = new Map(c.members.map((m) => [m.id, memberName(m)]));
+  $("running-count").textContent = c.history.at(-1)?.sandboxes ?? "";
+  $("node-count").textContent = c.members.filter((m) => m.node).length;
+  $("cluster").textContent = c.clusterID ? "Cluster " + c.clusterID : "";
+  return c;
+}
+const nodeLink = (id) =>
+  id && operator
+    ? h("a", { href: `#/nodes/${enc(id)}`, title: id }, hosts.get(id) || short(id))
+    : "—";
+const teamLink = (s) =>
+  operator && s.teamID ? link(`sandboxes?team=${enc(s.teamID)}`, s.teamName || s.teamID) : "—";
 
-// Charts ----------------------------------------------------------------------
+// Charts
 
 // A node of a drawing, with its attributes.
 const draw = (tag, set = {}, text) => {
@@ -223,7 +237,7 @@ function thinned(all, time, value, ref) {
   }));
 }
 
-// Views -----------------------------------------------------------------------
+// Views
 // Each builds its controls once, and `update` fills in what the server says, so
 // that looking again does not take a field away from whoever is typing in it.
 
@@ -286,14 +300,11 @@ function overviewView() {
     members,
   );
   async function update() {
-    const c = await ask(asOperator(), "GET", "/admin/cluster");
+    const c = fleet(await ask(asOperator(), "GET", "/admin/cluster"));
     const now = c.history.at(-1);
     const nodes = c.members.filter((m) => m.node);
     const alive = nodes.filter((m) => m.state === "alive").length;
     const hour = c.history.reduce((sum, s) => sum + (s.starts ?? 0), 0);
-    $("running-count").textContent = now?.sandboxes ?? "";
-    $("node-count").textContent = nodes.length;
-    $("cluster").textContent = c.clusterID ? "Cluster " + c.clusterID : "";
     stats.replaceChildren(
       stat("Running sandboxes", now?.sandboxes ?? "—", `${hour} started in the last hour`),
       stat("Nodes", `${alive} / ${nodes.length}`, alive === nodes.length ? "All alive" : ""),
@@ -383,7 +394,7 @@ function raftRole(m) {
   return m.raft.voter ? "voter" : "learner";
 }
 
-// What the list shows; kept while the page is open, and in no address.
+// Keep free-text searches out of the address.
 const filter = { state: "", team: "", words: "" };
 
 const TIMEOUTS = [
@@ -551,7 +562,7 @@ async function sandboxesView() {
     placeholder: "Filter by ID, template, team, node, metadata…",
     oninput: () => {
       filter.words = words.value;
-      doing(async () => {});
+      render();
     },
   });
   const changed = (name, control) => {
@@ -651,17 +662,31 @@ async function sandboxesView() {
     operator ? null : started,
   );
 
+  let all = [];
   async function update() {
     const query = new URLSearchParams();
     if (filter.state) query.set("state", filter.state);
     if (operator && filter.team) query.set("team", filter.team);
-    const all = operator
+    all = operator
       ? await askAll(asOperator(), `/admin/sandboxes?limit=500&${query}`)
       : await askAll(asTeam(""), `/v2/sandboxes?${query}`);
+    render();
+    if (!operator) await showStarted(started);
+  }
+  function render() {
     const needle = filter.words.trim().toLowerCase();
     const tags = (s) => Object.entries(s.metadata ?? {}).map(([n, v]) => `${n}=${v}`);
     const rows = all.filter((s) => {
-      const hay = [s.sandboxID, s.templateID, s.alias, s.teamName, s.teamID, s.nodeID, ...tags(s)];
+      const hay = [
+        s.sandboxID,
+        s.templateID,
+        s.alias,
+        s.teamName,
+        s.teamID,
+        s.nodeID,
+        hosts.get(s.nodeID),
+        ...tags(s),
+      ];
       return hay.join(" ").toLowerCase().includes(needle);
     });
     count.textContent = `${rows.length} shown`;
@@ -687,9 +712,9 @@ async function sandboxesView() {
               h("small", {}, s.alias || s.templateID),
               h("small", {}, tags(s).join("  ")),
             ),
-            s.teamName ?? "—",
+            teamLink(s),
             h("span", { className: s.state === "running" ? "running" : "paused" }, s.state),
-            s.nodeID ? link(`nodes/${enc(s.nodeID)}`, short(s.nodeID)) : "—",
+            nodeLink(s.nodeID),
             `${s.cpuCount} vCPU, ${mib(s.memoryMB)}`,
             h("span", { title: when(s.startedAt) }, ago(s.startedAt)),
             s.state === "running"
@@ -700,14 +725,28 @@ async function sandboxesView() {
         ),
       );
     }
-    if (!operator) await showStarted(started);
   }
   return { node, update };
 }
 
-// One sandbox -----------------------------------------------------------------
+// One sandbox
+
+function templateLabel(value) {
+  async function copy({ currentTarget }) {
+    try {
+      await navigator.clipboard.writeText(value);
+      currentTarget.textContent = "Copied";
+    } catch {
+      prompt("Copy template ID", value);
+    }
+  }
+  const control = h("button", { "aria-label": "Copy template ID", onclick: copy }, "Copy");
+  return h("span", {}, value, " ", control);
+}
 
 async function sandboxView(id, tab = "terminal") {
+  const names = ["terminal", "files", "metrics", "logs"];
+  if (!names.includes(tab)) tab = "terminal";
   let row = { teamID: "" };
   if (operator) {
     [row] = await askAll(asOperator(), `/admin/sandboxes?id=${enc(id)}`);
@@ -722,7 +761,7 @@ async function sandboxView(id, tab = "terminal") {
   const tabs = h(
     "p",
     { className: "tabs" },
-    ...["terminal", "files", "metrics", "logs"].map((t) => {
+    ...names.map((t) => {
       const a = link(`sandboxes/${enc(id)}/${t}`, t);
       if (t === tab) a.setAttribute("aria-current", "page");
       return a;
@@ -782,9 +821,9 @@ async function sandboxView(id, tab = "terminal") {
     const tags = Object.entries(detail.metadata ?? {}).map(([n, v]) => `${n}=${v}`);
     info.replaceChildren(
       facts([
-        ["Team", row.teamName ?? "yours"],
-        ["Node", row.nodeID ? link(`nodes/${enc(row.nodeID)}`, short(row.nodeID)) : "—"],
-        ["Template", detail.templateID],
+        ["Team", operator ? teamLink(row) : "yours"],
+        ["Node", nodeLink(row.nodeID)],
+        ["Template", templateLabel(detail.templateID)],
         ["Started", h("span", { title: when(detail.startedAt) }, ago(detail.startedAt))],
         [running ? "Ends" : "Paused", when(detail.endAt)],
         ["On timeout", detail.lifecycle?.onTimeout === "pause" ? "Pause" : "Kill"],
@@ -815,7 +854,7 @@ const pausedPanel = ({ id, team }) => ({
   ),
 });
 
-// The terminal ----------------------------------------------------------------
+// The terminal
 
 // envd speaks in envelopes: a flag, a length of four bytes, and JSON.
 function envelope(message) {
@@ -1315,7 +1354,7 @@ function terminalPanel({ envd }) {
   };
 }
 
-// Files -----------------------------------------------------------------------
+// Files
 
 // What a look at a file shows of it.
 const MOST_SHOWN = 256 * 1024;
@@ -1513,7 +1552,7 @@ function filesPanel({ envd }) {
   return { node };
 }
 
-// Metrics and logs ------------------------------------------------------------
+// Metrics and logs
 
 function metricsPanel({ id, team, detail }) {
   const range = select(
@@ -1659,7 +1698,7 @@ const PANELS = {
   paused: pausedPanel,
 };
 
-// Nodes and teams -------------------------------------------------------------
+// Nodes and teams
 
 /** What an operator may set a node to; the two that stop work ask first. */
 function nodeActs(m) {
@@ -1718,7 +1757,7 @@ function nodesView() {
   const list = h("div", { id: "nodes" });
   const node = h("section", {}, h("h2", {}, "Nodes"), list);
   async function update() {
-    const c = await ask(asOperator(), "GET", "/admin/cluster");
+    const c = fleet(await ask(asOperator(), "GET", "/admin/cluster"));
     list.replaceChildren(
       table(
         ["Node", ...nodeHeads],
@@ -1738,7 +1777,7 @@ function nodeView(id) {
   const body = h("div", {});
   const node = h("section", { id: "node" }, body);
   async function update() {
-    const c = await ask(asOperator(), "GET", "/admin/cluster");
+    const c = fleet(await ask(asOperator(), "GET", "/admin/cluster"));
     const m = c.members.find((one) => one.id === id && one.node);
     if (!m) return body.replaceChildren(h("h2", {}, short(id)), h("p", {}, "Unknown node."));
     const n = m.node;
@@ -1827,8 +1866,7 @@ function teamsView() {
           "span",
           {},
           button("View sandboxes", () => {
-            filter.team = id;
-            location.hash = "#/sandboxes";
+            location.hash = `#/sandboxes?team=${enc(id)}`;
           }),
           sure(
             "Kill all sandboxes",
@@ -1863,7 +1901,7 @@ function teamsView() {
   return { node, update };
 }
 
-// Moving between views --------------------------------------------------------
+// Moving between views
 
 let view = {};
 let shows = 0;
@@ -1898,8 +1936,14 @@ async function show() {
   $("trouble").textContent = "";
   $("missing").hidden = true;
   if (!key) return;
-  const parts = location.hash.slice(2).split("/").filter(Boolean).map(decodeURIComponent);
+  const [path, query] = location.hash.slice(2).split("?");
+  const parts = path.split("/").filter(Boolean).map(decodeURIComponent);
   const [section = operator ? "" : "sandboxes", id, tab] = parts;
+  if (section === "sandboxes" && !id && query) {
+    const team = new URLSearchParams(query).get("team");
+    Object.assign(filter, { team: (operator && team) || "", state: "", words: "" });
+    history.replaceState(null, "", "#/sandboxes");
+  }
   for (const link of document.querySelectorAll("nav a")) {
     if (link.hash === "#/" + (operator ? section : "sandboxes"))
       link.setAttribute("aria-current", "page");
@@ -1923,9 +1967,10 @@ async function show() {
 
 /** Finds out whose key this is, and shows what it may see. */
 async function begin() {
-  const may = async (path, headers) => (await fetch(path, { headers })).ok;
-  operator = await may("/admin/cluster", asOperator());
-  if (!operator && !(await may("/v2/sandboxes?limit=1", { "X-API-KEY": key }))) {
+  const auth = await fetch("/admin/cluster", { headers: asOperator(), cache: "no-store" });
+  operator = auth.ok;
+  if (operator) fleet(await auth.json());
+  else if (!(await fetch("/v2/sandboxes?limit=1", { headers: asTeam("") })).ok) {
     signOut();
     $("trouble").textContent = "That key was not accepted.";
     return;
@@ -1939,6 +1984,7 @@ async function begin() {
 
 function signOut() {
   key = "";
+  hosts.clear();
   sessionStorage.removeItem("key");
   $("key-form").hidden = false;
   $("nav").hidden = true;

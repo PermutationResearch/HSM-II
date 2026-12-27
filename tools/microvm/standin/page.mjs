@@ -133,9 +133,12 @@ await step("a label of markup, at creation and in the list", async () => {
   await page.fill("#new-metadata", `name=${BAD}`);
   await page.click("#new-form button");
   await seen("#one-facts", BAD);
+  await page.getByRole("button", { name: "Copy template ID" }).waitFor();
   sandbox = decodeURIComponent(page.url().split("#/sandboxes/")[1]);
-  await go("#/sandboxes", "#list table");
+  await page.locator('#one-facts a[href="#/sandboxes?team=local"]').click();
   await seen("#list td", BAD);
+  assert.equal(await page.inputValue("#team"), "local");
+  await page.selectOption("#team", "");
 });
 await step("the phone layout keeps the sandbox actions on screen", async () => {
   const viewport = page.viewportSize();
@@ -155,6 +158,13 @@ await step("the phone layout keeps the sandbox actions on screen", async () => {
   }
 });
 await step("find, and filter by state and team", async () => {
+  const host = await page.locator('#list a[href="#/nodes/local"]').innerText();
+  await page.fill("#words", host);
+  await seen("#count", "1 shown");
+  await page.locator('#list a[href="#/sandboxes?team=local"]').click();
+  await page.waitForFunction(() => document.querySelector("#team")?.value === "local");
+  assert.equal(await page.inputValue("#words"), "");
+  await page.selectOption("#team", "");
   await page.fill("#words", "name=<img");
   await seen("#count", "1 shown");
   await page.fill("#words", "nothing like it");
