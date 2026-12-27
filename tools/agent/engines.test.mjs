@@ -11,7 +11,9 @@ log=open(os.environ["TOLD"],"a")
 log.write(json.dumps({"argv":sys.argv[1:]})+"\\n");log.flush()
 if sys.argv[1]=="mcp":
     if os.path.exists(os.environ["TOLD"]+".old"): sys.exit(2)
-    print(json.dumps([{"name":os.environ.get("SERVER","my notes"),"enabled":True}]));sys.exit(0)
+    servers=[{"name":os.environ.get("SERVER","my notes"),"enabled":True}]
+    if "plugins" not in sys.argv or "apps" not in sys.argv: servers.append({"name":"plugin-only","enabled":True})
+    print(json.dumps(servers));sys.exit(0)
 def out(x): print(json.dumps(x),flush=True)
 if sys.argv[1]=="exec":
     out({"type":"thread.started","thread_id":"t-old"})
@@ -73,6 +75,10 @@ test("Codex answers word by word, with only our tools", async (t) => {
   assert.ok(!r.out.includes("NOT OURS"));
   const told = l.told();
   const server = told.find((x) => x.argv?.[0] === "app-server").argv.join(" ");
+  const discovery = told.find((x) => x.argv?.[0] === "mcp").argv.join(" ");
+  assert.match(discovery, /--disable apps/);
+  assert.match(discovery, /--disable plugins/);
+  assert.doesNotMatch(server, /mcp_servers\.plugin-only/);
   assert.match(server, /--disable shell_tool --disable unified_exec/);
   assert.match(server, /mcp_servers\.my notes\.enabled=false/);
   assert.match(server, /sandbox_mode="read-only"/);

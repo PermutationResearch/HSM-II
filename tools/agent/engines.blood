@@ -5,9 +5,12 @@ namespace agent
 
 /// The person's own tool servers of Codex, which must stay off here. None when
 /// this Codex cannot tell, or one cannot be turned off by its name.
-priv fn codex_others(program: str) -> Option<Vec<str>> needs { Machine } {
+priv fn codex_others(program: str, root: str) -> Option<Vec<str>> needs { Machine } {
     let cmd = std.sys.command(program)
-    for a in ["mcp", "list", "--json"] { std.sys.arg(mut cmd, a) }
+    // Discover the same servers the app server will see. Disabling a
+    // plugin-only name again creates an entry without a transport.
+    std.sys.in_dir(mut cmd, root)
+    for a in ["mcp", "list", "--json", "--disable", "apps", "--disable", "plugins"] { std.sys.arg(mut cmd, a) }
     let ran = try hear_all(cmd, 10)
     let .Ok(r) = ran else { return .None }
     if r.code != 0 { return .None }
@@ -23,7 +26,7 @@ priv fn codex_others(program: str) -> Option<Vec<str>> needs { Machine } {
 /// A turn of Codex through its app server, which tells each word as it comes.
 pub fn Mind.codex_live(m: Mind, s: Shop, prompt: str, talk: str, mut v: View) -> Turn needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let program = std.sys.which("codex", .AllowScripts) ?? fail Failed { why: "codex is not installed" }
-    let .Some(others) = codex_others(program) else { return m.codex_whole(s, prompt, talk, mut v)? }
+    let .Some(others) = codex_others(program, s.root) else { return m.codex_whole(s, prompt, talk, mut v)? }
     let cmd = std.sys.command(program)
     std.sys.arg(mut cmd, "app-server")
     for a in m.codex_limits(s)? { std.sys.arg(mut cmd, a) }
