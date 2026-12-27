@@ -893,14 +893,23 @@ test("Console browser checks require both real desktop documents from this build
 });
 
 test("Anatomy verifies the native browser on Linux before publishing its path", (t) => {
+  const start = suiteSteps.findIndex((step) => step.id === "start_native_chrome");
+  const checkout = suiteSteps.findIndex((step) => step.uses?.startsWith("actions/checkout@"));
   const index = suiteSteps.findIndex((step) => step.id === "native_chrome");
-  assert.ok(index > prepareIndex && index < runIndex);
+  const budget = suiteSteps.findIndex((step) => step.name === "Enforce complete setup budget");
+  assert.ok(0 < start && start < checkout && checkout < prepareIndex);
+  assert.ok(index > prepareIndex && index < budget && budget < runIndex);
   const step = suiteSteps[index];
-  for (const id of ["node:skills/anatomy/scripts", "package:web/company-console"]) {
-    assert.equal(
-      evaluate(step.if, { matrix: { suite: { id } }, runner: { os: "Linux" } }),
-      id === "node:skills/anatomy/scripts",
-    );
+  assert.equal(step.env.STATE, "${{ steps.start_native_chrome.outputs.state }}");
+  for (const candidate of [suiteSteps[start], step]) {
+    for (const id of ["node:skills/anatomy/scripts", "package:web/company-console"]) {
+      for (const os of ["Linux", "macOS"]) {
+        assert.equal(
+          evaluate(candidate.if, { matrix: { suite: { id } }, runner: { os } }),
+          os === "Linux" && id === "node:skills/anatomy/scripts",
+        );
+      }
+    }
   }
   const root = fixture(t);
   const bin = join(root, "google-chrome");
@@ -911,20 +920,42 @@ test("Anatomy verifies the native browser on Linux before publishing its path", 
     `#!/bin/sh
 case " $* " in
   *" --no-sandbox "*) exit 11 ;;
-  *" --headless=new "*) exit "$NATIVE_STATUS" ;;
+  *" --headless=new "*" --dump-dom about:blank "*) ;;
   *) exit 12 ;;
 esac
+for i in $(seq 1 100); do
+  if test -f "$READY"; then exit "$NATIVE_STATUS"; fi
+  sleep 0.02
+done
+exit 13
 `,
   );
   chmodSync(bin, 0o755);
-  const launch = (status) =>
-    shell(step.run, root, {
+  const launch = (status) => {
+    const resultPath = join(root, "result-" + status);
+    const ready = join(root, "setup-" + status);
+    const child = shell(suiteSteps[start].run, root, {
       GITHUB_ENV: output,
+      GITHUB_OUTPUT: resultPath,
       RUNNER_TEMP: root,
       PATH: root + ":" + env.PATH,
+      READY: ready,
       NATIVE_STATUS: String(status),
     });
-  assert.notEqual(launch(1).status, 0);
+    assert.equal(child.status, 0, child.stderr);
+    assert.equal(readFileSync(output, "utf8"), "");
+    const state = readFileSync(resultPath, "utf8").trim().slice("state=".length);
+    writeFileSync(ready, "prepared");
+    return shell(step.run, root, {
+      GITHUB_ENV: output,
+      STATE: state,
+      CI_SETUP_STARTED: String(Math.floor(Date.now() / 1000)),
+    });
+  };
+  assert.equal(launch(1).status, 1);
+  assert.equal(readFileSync(output, "utf8"), "");
+  const expired = shell(step.run, root, { STATE: root, CI_SETUP_STARTED: "0", GITHUB_ENV: output });
+  assert.equal(expired.status, 124);
   assert.equal(readFileSync(output, "utf8"), "");
   assert.equal(launch(0).status, 0);
   assert.equal(readFileSync(output, "utf8").trim(), "CHROME_PATH=" + bin);

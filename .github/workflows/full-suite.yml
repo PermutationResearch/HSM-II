@@ -260,6 +260,27 @@ jobs:
             ? `CARGO_BUILD_JOBS=${availableParallelism()}` : 'RUST_MIN_STACK=8388608';
           appendFileSync(process.env.GITHUB_ENV, setting + '\n');
           JS
+      # The sandbox probe only needs system Chrome. Run it during checkout
+      # and dependency installation, inside the same job-start deadline.
+      - name: Start sandboxed system Chrome for native Anatomy commands
+        id: start_native_chrome
+        if: runner.os == 'Linux' && matrix.suite.id == 'node:skills/anatomy/scripts'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          chrome=$(command -v google-chrome)
+          state=$(mktemp -d "$RUNNER_TEMP/anatomy.XXXXXXXX")
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          echo "$chrome" > "$state/chrome"
+          (
+            trap 'rm -rf -- "$state/profile"' EXIT
+            code=0
+            "$chrome" --headless=new --user-data-dir="$state/profile" --no-first-run \
+              --disable-background-networking --disable-component-update --disable-sync \
+              --no-default-browser-check --dump-dom about:blank || code=$?
+            echo "$code" > "$state/result"
+            mv "$state/result" "$state/complete"
+          ) </dev/null >"$state/probe.log" 2>&1 &
       # The hosted image can lag stable. Overlap the independent update with
       # checkout and Node setup, still inside the original job-start budget.
       - name: Start workspace stable update
@@ -474,17 +495,25 @@ jobs:
         with:
           key: ${{ steps.chromium.outputs.cache-primary-key }}
           path: .ci/playwright
-      - name: Probe sandboxed system Chrome for native Anatomy commands
+      - name: Require the native Anatomy browser before publishing its path
         id: native_chrome
         if: runner.os == 'Linux' && matrix.suite.id == 'node:skills/anatomy/scripts'
+        env:
+          STATE: ${{ steps.start_native_chrome.outputs.state }}
         run: |
           set -euo pipefail
-          chrome=$(command -v google-chrome)
-          profile=$(mktemp -d "$RUNNER_TEMP/anatomy.XXXXXXXX")
-          trap 'rm -rf -- "$profile"' EXIT
-          "$chrome" --headless=new --user-data-dir="$profile" --no-first-run \
-            --disable-background-networking --disable-component-update --disable-sync \
-            --no-default-browser-check --dump-dom about:blank
+          until test -f "$STATE/complete"; do
+            if (( $(date +%s) - CI_SETUP_STARTED >= 60 )); then
+              echo "::error::Anatomy browser probe exceeded the setup budget"
+              exit 124
+            fi
+            sleep 0.1
+          done
+          cat "$STATE/probe.log"
+          code=$(cat "$STATE/complete")
+          test "$code" = 0 || exit "$code"
+          chrome=$(cat "$STATE/chrome")
+          test -x "$chrome"
           echo "CHROME_PATH=$chrome" >> "$GITHUB_ENV"
       - name: Enforce complete setup budget
         run: |
