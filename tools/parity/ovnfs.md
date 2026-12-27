@@ -2,17 +2,18 @@
 
 Sources: H = `ovnfs <verb> --help` (~/.local/bin/ovnfs). D = docs/OVNFS_AGENT_CHECKOUTS.md. C = tools/checkout. No README is installed beside the binary. ovnfs is MIT (D "Install"; gh repo list stencil-hq).
 
-On 2026-12-27, E2B passed both Blood tests, 186 integration tests and seven
+On 2026-12-27, E2B passed both Blood tests, 194 integration tests and seven
 mount-option tests, including the NFS and FUSE sync checks. The integration
-suite skipped 23 cases and the mount-option suite skipped one. A separate
+suite skipped 16 cases and the mount-option suite skipped one. A separate
 run with Samba installed passed eight checks, including encryption, locking
 and notifications. The macOS mount case in that run skipped on Linux.
 
-The Linux build with Blood 0.0.23 passed all five tests in
-`windows.test.mjs` and `winfsp.test.mjs` in E2B. The tests used a real local
-SMB server, a stand-in for the Windows mount process and a Unix socket client.
-The build-target test accepts a clear cross-compilation failure. It does not
-certify a Windows executable. See [mounting from WSL](../checkout/README.md#windows-drive-from-wsl).
+E2B built the Windows x64 launcher and the Linux x64 engine, then tested the
+SMB and WinFsp paths with a real local SMB server and stand-ins for Windows
+commands. The SMB test exercised a failed map, a successful retry, an
+unmount failure and recovery. A direct MSVC build still requires replacing
+POSIX calls such as `poll` in Checkout. There was no live Windows drive test.
+See [mounting from WSL](../checkout/README.md#windows-drive-from-wsl).
 
 | feature                             | what it does (source)                                                                               | in Blood | evidence                                                                                                                                                                                                                                                                              | size | depends on                 |
 | ----------------------------------- | --------------------------------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- | -------------------------- |
@@ -56,7 +57,7 @@ certify a Windows executable. See [mounting from WSL](../checkout/README.md#wind
 | Daemon control                      | status, start, stop, restart, serve (H)                                                             | yes      | C/serve.blood, C/serve.test.mjs                                                                                                                                                                                                                                                       | -    | no                         |
 | Raw admin request                   | `ctl OP` (H ctl)                                                                                    | yes      | C/ctl.blood, C/verbs.test.mjs                                                                                                                                                                                                                                                         | -    | no                         |
 | Serve protocols                     | nfs, smb, fuse (Linux), winfsp (Windows) (H serve)                                                  | yes      | NFSv3, NFSv4.0, SMB and Linux FUSE. C/mount.blood and C/winfsp.blood start a loopback SMB share and hand it to rclone.exe in WSL. C/winfsp.test.mjs checks the separate Unix socket operations.                                                                                       | L    | OS drivers                 |
-| Linux and Windows                   | (H serve; `--mount` drive letter)                                                                   | partly   | C/build-windows.sh --wsl builds a Windows x64 launcher paired with the Linux Blood engine. Verified both file formats and argument handling. A standalone Windows engine and live WinFsp drive test remain.                                                                           | L    | Windows, WSL, WinFsp       |
+| Linux and Windows                   | (H serve; `--mount` drive letter)                                                                   | partly   | Windows launcher plus Linux Blood engine in WSL. SMB drive mapping and explicit WinFsp support. POSIX poll blocks native MSVC cross-build. Live Windows drive validation remains. | L    | Windows, WSL, WinFsp       |
 | `--json` output                     | (H)                                                                                                 | yes      | C/cli.blood, C/verbs2.test.mjs                                                                                                                                                                                                                                                        | -    | no                         |
 | State/mount location settings       | `--state`, `--mount`, env, ~/.o2/ovnfs.yml (H)                                                      | yes      | Flags, environment and checkout settings. C/settings.blood, C/cli.test.mjs                                                                                                                                                                                                            | -    | no                         |
 | `version` / `update`                | Self-update from releases (H)                                                                       | yes      | Checks sums and optionally signatures. C/update.test.mjs                                                                                                                                                                                                                              | -    | operator-provided releases |

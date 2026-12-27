@@ -20,24 +20,27 @@ in the "In Blood" column. Platform validation is tracked in each checklist.
 
 | Checklist             |    Rows |     yes | partly |    no |
 | --------------------- | ------: | ------: | -----: | ----: |
-| [omp](omp.md)         |     187 |     184 |      3 |     0 |
-| [Tern](tern.md)       |     206 |     200 |      6 |     0 |
+| [omp](omp.md)         |     187 |     185 |      2 |     0 |
+| [Tern](tern.md)       |     206 |     203 |      3 |     0 |
 | [vibemon](vibemon.md) |     246 |     246 |      0 |     0 |
 | [roboomp](roboomp.md) |      89 |      89 |      0 |     0 |
 | [ovnfs](ovnfs.md)     |      45 |      44 |      1 |     0 |
-| **All five**          | **773** | **763** | **10** | **0** |
+| **All five**          | **773** | **767** |  **6** | **0** |
 
 The 31 terminal helpers and 14 Look helpers identified in the earlier review
 now have production callers. Output folding now survives reflow and handles
 Kitty images. Desktop integration includes Explorer actions through WSL.
 The Windows tests verify the registration commands with a stand-in.
 
-Ten entries still have limitations. [Tern](tern.md) covers six of them across
-surface rendering, plugins, headless scripting, the two mobile clients and
-mobile alerts. [Agent](omp.md) records the remaining dependencies on licensed
-tools, subscription providers and authenticated publishing. The [Checkout
-launcher](ovnfs.md) requires WSL. Hardware and account checks are separate
-from the source count.
+Six entries remain partial. [Tern](tern.md) has limits in the surface
+renderer, Luau window UI and film editor. [Agent](omp.md) still depends on
+licensed binary analysis software and vendor subscription clients.
+[Checkout](ovnfs.md) requires WSL for drive mounts.
+
+The mobile and registry rows count the implemented clients and their
+automated tests. They do not certify real device delivery, a signed install,
+a live registry upload or vendor accounts. The separate [Stencil catalog](stencil.md)
+lists other projects outside the five implementation tables.
 
 The [Linux VM test](vibemon.md#vm-verification) booted Debian using the
 production QEMU backend with software emulation. SDK compatibility tests ran

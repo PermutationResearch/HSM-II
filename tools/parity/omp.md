@@ -11,7 +11,7 @@ On 2026-12-27, disposable E2B guests built the agent, checkout and code-index wi
 - All 68 Blood tests passed.
 - All 84 focused terminal, Git, SSH, update and diagnostics cases passed, including the ANSI shimmer, IME cursor and compact composer tests.
 - All 22 crew tests passed, including concurrent merges and terminal interaction. All 6 marketplace and 7 pack tests passed against local Git and HTTP fixtures.
-- All 4 login and 5 registry tests passed. Login tests use stand-ins. Registry tests exercise local folders, Git, HTTP, configuration precedence and an explicit Skillshare client handoff. The latter checks argument boundaries and failure status without contacting the service.
+- The initial run passed four login and five registry tests. The latest E2B rerun passed 68 Blood and 39 focused Node tests including OAuth. Login tests use stand-ins. Registry tests exercise local folders, Git, HTTP, configuration precedence and an explicit Skillshare client handoff. The latter checks argument boundaries and failure status without contacting the service.
 - All 33 extension and 28 chat tests passed, including the isolated PATH test and a Claude terminal fixture that interrupts and resumes a streamed response. The same fixture suite tests deltas, completed messages and result-only replies.
 - All 30 desktop tests passed on Linux with Xvfb, AT-SPI, GTK and Chromium. After changing the launcher to propagate errors, all 8 desktop-more tests passed again. The Wayland and macOS tests use stand-ins.
 - All 12 DAP tests passed using GDB, LLDB, debugpy, Delve, js-debug and rdbg. Linux launches use private temporary directories, so the JavaScript adapter and its files were installed under `/usr/local/lib`.
@@ -139,7 +139,7 @@ Size indicates how much code remains. S covers a change in one file, M a module 
 | Many native provider APIs           | Anthropic, OpenAI Responses, Gemini, Bedrock… (providers.md, models.md)           | yes      | tongues.blood; tongues.test.mjs 25/0/0 including Bedrock and Vertex               | -    | provider accounts   |
 | Local models                        | Ollama, llama.cpp, LM Studio auto-found (providers.md)                            | yes      | places.blood                                                                      | -    | no                  |
 | Custom providers file               | `models.yml`: base URL, headers, key commands (models.md)                         | yes      | places.blood (`providers`)                                                        | -    | no                  |
-| Subscription OAuth login            | `omp login`, `/login`, `/logout` (`login --help`)                                 | partly   | Native OAuth discovery, PKCE and refresh. Vendor CLI handoffs need live accounts. | L    | vendor subscription |
+| Subscription OAuth login            | `omp login`, `/login`, `/logout` (`login --help`)                                 | partly   | Discovery, dynamic or registered public clients, scopes, PKCE, issuer checks and refresh. Proprietary subscriptions require vendor clients and accounts. | L    | vendor subscription |
 | Key storage                         | encrypted store, `.env`, `omp secrets`, `token` (providers.md)                    | yes      | places.blood (`agent key`)                                                        | -    | no                  |
 | Several accounts, balancing, broker | `auth-broker`, `auth-gateway`, `dry-balance` (help)                               | yes      | accounts.test.mjs, broker.test.mjs, gateway.test.mjs, README “dry-balance”        | -    | provider accounts   |
 | Role models                         | smol/slow/plan roles, `--smol`, `--slow`, Ctrl+P cycle (`--help`, keybindings.md) | yes      | roles.blood; flags.test.mjs `--smol`, `--plan`, `--models`                        | -    | no                  |
@@ -167,7 +167,7 @@ Size indicates how much code remains. S covers a change in one file, M a module 
 | Shared MCP daemon       | servers hosted once for all sessions (mcp-config.md)                                                            | yes      | start-mcp.test.mjs `mcp.shared`                                          | -    | no                   |
 | Skills from project     | `SKILL.md`, `/skill:name` (skills.md)                                                                           | yes      | past.blood:118-130; chat.blood:238-241                                   | -    | no                   |
 | User and plugin skills  | home-folder, plugin and `--skill` sources, globs (skills.md, `--help`)                                          | yes      | knows.blood, plugs.blood                                                 | -    | no                   |
-| Skill registry          | `omp skill install/publish/search` (`skill --help`)                                                             | partly   | Native reads and locked installs. Publishing still needs the omp client. | M    | skills.omp.sh        |
+| Skill registry          | `omp skill install/publish/search` (`skill --help`)                                                             | yes      | Skillshare search, verified installs and token-authenticated publication with --scope. Tested with loopback metadata, tarballs and upload receipts. Account administration still uses omp. | -    | skills.omp.sh        |
 | Managed skills          | `manage_skill` (tools/manage_skill.md)                                                                          | yes      | toolmore.blood; tools-omp.test.mjs                                       | -    | no                   |
 | Project context file    | `AGENTS.md` in the prompt (context-files.md)                                                                    | yes      | chat.blood:20-21; run.blood:44-45 (root only)                            | -    | no                   |
 | Other context files     | `CLAUDE.md`, nested, user-level, `@` imports, sticky `RULES.md` (context-files.md)                              | yes      | knows.blood                                                              | -    | no                   |
@@ -269,8 +269,8 @@ Rows come from help texts and a skim of the docs (headings and first lines for m
 
 | Status | 2026-12-24 | 2026-12-26 | 2026-12-27 |
 | ------ | ---------: | ---------: | ---------: |
-| yes    |        114 |        179 |        184 |
-| partly |         39 |          8 |          3 |
+| yes    |        114 |        179 |        185 |
+| partly |         39 |          8 |          2 |
 | no     |         34 |          0 |          0 |
 | total  |        187 |        187 |        187 |
 
@@ -279,5 +279,7 @@ adapters have an opt-in smoke test that compiles a small local fixture. The
 automated Linux tests used stand-ins for IDA and Binary Ninja. OAuth tests
 exercise discovery, browser callbacks, refresh, logout and redirect refusal
 with a local issuer. Skillshare fixtures use local metadata and archives.
-Publishing and account management use the installed omp client. No live
-subscription or publication is certified.
+The publication test verifies a scoped upload, SHA-512, deterministic
+packing, redirect refusal and separation of official and mirror tokens.
+Account administration uses the installed omp client. Live subscriptions
+and publication have not been exercised.
