@@ -323,9 +323,16 @@ or macOS to check the workflow entirely with local fixtures.
   and `c` token. Include `m=1` on every chunk except the last. A different
   message interrupts the sequence. An `f` frame can carry up to 400,000,000
   bytes after assembly. Other supported messages can carry up to 24 MiB.
+- With `edit` enabled, drag within a field or hold Shift with an arrow,
+  Home or End to select text. Typing or pasting proposes one replacement
+  for the selected range. Scroll the wheel over a capped editor to move
+  through its lines, then keep scrolling at the edge to move the document.
+- A `text` node accepts `spans` with plain strings and styled runs such as
+  `{"t":"Passed","s":"strong success"}`. The terminal maps emphasis,
+  strikeout, dimming and status colors to its active palette.
 - Each document holds up to 96 nodes and 64 visible rows. Frames are limited
-  to 32 operations. Layout uses grid cells. CSS, soft wrapping in editors,
-  drag selection and persistent document scroll anchors are unsupported.
+  to 32 operations. Layout uses grid cells. CSS, soft wrapping in editors
+  and persistent document scroll anchors are unsupported.
 - "Tidy Tab Title" takes a name from the agent. "New Block…" lists the kinds of
   block; bind `new_block_chooser` to a tab or split key to be asked every time.
 - "Start at Login: On or Off" (`bterm ctl login-item`) writes a LaunchAgent.
@@ -655,16 +662,24 @@ to the service. Bound events forward automatically without a handler.
 `ui.after`, `every` and `cancel` manage timers. Removing an owner node stops
 its timers. The UI can require only declared `modules` by stem and cannot call
 the service's process, file or network APIs. Use `ui.menu` and `ui.confirm` to ask for
-a choice, `ui.slider` for a range, and `ui.focus`, `ui.keydown`, `ui.attr` and
+a choice, `ui.slider` for a range, and `ui.focus`, `ui.bind(key, "keydown")`, `ui.attr` and
 `ui.class` to update a view.
 
 In `[ui.main]`, set `styles = ["style.css"]` for text styling. A key
 (`#button1`), class (`.accent`) or tag can set six-digit hex foreground and
 background colors, bold, italic and underline. The first matching key, class
-or tag supplies terminal attributes. Native window mounts, CSS layout and
-canvas drawing are unavailable. A bundle that declares
+or tag supplies terminal attributes. Native window mounts and CSS layout are unavailable.
+A bundle that declares
 `capabilities = ["session"]` can use `ui.cap("session", "panes")` to read
 the local pane list only after the user grants that capability.
+
+Call `ui.canvas(key, items)` on an element with pixel width and height
+attributes (default 320 × 160). With Python Pillow installed, the host draws
+rectangles, paths, text, images and nested clip or translation groups into
+a Kitty PNG. For an image named `logo`, declare `images = ["logo.png"]` in
+`[ui.main]`. Give an item a `region` to offer a numbered action. Choosing it
+sends a `hit` event with the region name as its value. This does not support
+pointer coordinates. With a slider focused, use the arrows, Home or End.
 
 Declare `"fs"` for file access, `"process"` for command execution and
 `"network"` for `tern.fetch` in the plugin’s `capabilities`. Review them and
@@ -834,8 +849,15 @@ a take before the first visible frame. Cuts share a terminal session.
 
 For recorded terminal output, run `bterm film demo.cast --plan replay.json`.
 Keep recordings in asciicast v2 format contribute output events only. A
-recorded input event never becomes a command. Native Tern session files and
-Tern's render cache are unsupported.
+recorded input event never becomes a command. Native Tern sessions and cache files use a different format and cannot be imported.
+
+Use `bterm film cuts.json --cache ./frames --out demo.mp4` to save raw PNG
+frames in a private directory (mode 700). The same setup and commands can
+reuse those frames after edits to effects, timing or audio. Use `--fresh`
+to run the commands again, or `--recut` to fail if no capture matches.
+Either flag defaults to `.bterm-film` without `--cache`. The cache requires
+a timeline with numeric beats. A Lua plan still runs when loading the
+timeline, including during a recut.
 
 For example, replace the `shots` array in the demo plan and add an `audio`
 array alongside it. Set the plan's top-level `to` to 5 to include the title.

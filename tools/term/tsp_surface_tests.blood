@@ -157,3 +157,64 @@ test "TSP multiline editor scrolls to the cursor and maps visible rows to full U
     t.feed_str("\x1b_tsp;f;{\"sf\":\"chat\",\"s\":4,\"ops\":[[\"set\",\"note\",{\"followCursor\":true}]]}\x1b\\")
     assert bt_surface(t).rows[0u64].runs[0u64].text == "abc"
 }
+
+priv fn bt_surface_editor(mut t: vt.Terminal) {
+    t.sink.tsp_listen(true)
+    t.feed_str("\x1b_tsp;q;{\"q\":\"hello\",\"v\":[1],\"features\":[\"edit\"]}\x1b\\")
+    t.feed_str("\x1b_tsp;o;{\"id\":\"chat\"}\x1b\\")
+    let editor = "{\"id\":\"note\",\"k\":\"editor\",\"p\":{\"text\":\"A😀\\nabc\\nxy\",\"maxLines\":2,\"cursor\":3}}"
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"chat\",\"s\":1,\"ops\":[[\"add\",\"main\",\"chat\",null,{\"id\":\"main\",\"k\":\"col\",\"c\":[$editor]}],[\"focus\",\"note\"]]}\x1b\\")
+}
+
+test "TSP shift selection crosses surrogate pairs and commits a single replacement" {
+    let t = vt.Terminal.new(5u64, 40u64)
+    bt_surface_editor(mut t)
+    let shift = vt.KeyMods { shift: true, ..vt.KeyMods.none() }
+    assert t.sink.tsp_select(vt.KeyEvent { key: .Left, mods: shift })
+    assert t.sink.tsp_selected() == .Some("😀")
+    let snap = bt_surface(t)
+    assert snap.rows[0u64].runs[0u64].text == "A"
+    assert snap.rows[0u64].runs[1u64].text == "😀"
+    assert (snap.rows[0u64].runs[1u64].style.attrs & vt.ATTR_REVERSE) != 0u16
+    let .Some(edit) = t.sink.tsp_insert("漢字") else { assert false; return }
+    assert edit.contains("\"from\":1,\"to\":3,\"text\":\"漢字\",\"cursor\":3")
+    assert t.sink.tsp_select(vt.KeyEvent { key: .Down, mods: shift })
+    assert t.sink.tsp_selected() == .Some("\na")
+    assert t.sink.tsp_pending.len() == 2u64
+}
+
+test "TSP drag crosses editor lines, wheel scrolls inside the field and release ends capture" {
+    let t = vt.Terminal.new(5u64, 40u64)
+    bt_surface_editor(mut t)
+    let snap = bt_surface(t)
+    assert t.sink.tsp_place(snap, 0u64, 1u64) is .Some(_)
+    assert t.sink.tsp_drag(snap, 1u64, 2u64, false)
+    assert t.sink.tsp_selected() == .Some("😀\nab")
+    assert t.sink.tsp_scroll(snap, 1u64, -1i64)
+    let next = bt_surface(t)
+    assert next.rows[1u64].runs[0u64].text == "xy"
+    assert t.sink.tsp_drag(next, 1u64, 1u64, true)
+    assert t.sink.tsp_selected() == .Some("😀\nabc\nx")
+    assert !t.sink.tsp_drag(next, 1u64, 2u64, false)
+    let .Some(edit) = t.sink.tsp_key(vt.KeyEvent { key: .Backspace }) else { assert false; return }
+    assert edit.contains("\"from\":1,\"to\":9,\"text\":\"\"")
+}
+
+test "TSP semantic spans carry styles and document scroll keeps hit testing aligned" {
+    let t = vt.Terminal.new(2u64, 40u64)
+    t.sink.tsp_listen(true)
+    t.feed_str("\x1b_tsp;o;{\"id\":\"report\"}\x1b\\")
+    let first = "{\"id\":\"tag\",\"k\":\"text\",\"p\":{\"spans\":[\"Go \",{\"t\":\"now\",\"s\":\"strong em success\"}],\"actions\":{\"click\":\"open\"}}}"
+    let tail = "{\"id\":\"last\",\"k\":\"text\",\"p\":{\"text\":\"last\"}}"
+    t.feed_str(bt_tsp_frame("{\"id\":\"main\",\"k\":\"col\",\"c\":[$first,$BT_TSP_CARD,$tail]}"))
+    let bottom = bt_surface(t)
+    assert bottom.rows[1u64].runs[0u64].text == "last"
+    assert t.sink.tsp_scroll(bottom, 0u64, 3i64)
+    let top = bt_surface(t)
+    assert top.rows[0u64].runs[1u64].text == "now"
+    assert top.rows[0u64].runs[1u64].style.attrs == (vt.ATTR_BOLD | vt.ATTR_ITALIC)
+    assert !top.rows[0u64].runs[1u64].style.fg.is_default()
+    assert t.sink.tsp_hit(top, 0u64, 4u64) == .Some(("tag", "open"))
+    assert t.sink.tsp_scroll(top, 0u64, -3i64)
+    assert t.sink.tsp_hit(bt_surface(t), 0u64, 4u64) is .None
+}

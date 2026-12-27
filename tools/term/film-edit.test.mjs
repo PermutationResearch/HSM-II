@@ -112,3 +112,40 @@ test(
     assert.throws(() => film("bad.json"), /unknown transition/);
   },
 );
+
+test(
+  "film recuts cached raw frames without a shell and rejects a changed scenario",
+  { skip },
+  (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), "bterm-cache-"));
+    t.after(() => rmSync(cwd, { force: true, recursive: true }));
+    const path = join(cwd, "demo.json");
+    const plan = {
+      fps: 4,
+      bpm: 60,
+      width: 480,
+      height: 300,
+      takes: { main: { duration: 1, events: [{ at: 0, cmd: "ready" }] } },
+      shots: [{ take: "main" }],
+    };
+    const save = () => writeFileSync(path, JSON.stringify(plan));
+    const film = (...args) =>
+      execFileSync(
+        app,
+        ["film", path, "--cache", "frames", "--still", "0.5", "--out", "card.png", ...args],
+        { cwd, timeout: 30000 },
+      );
+    save();
+    assert.throws(() => film("--recut"), /no film cache directory/);
+    film("--fresh");
+    const before = readFileSync(join(cwd, "card.png"));
+    plan.shots[0].title = "Now with a title";
+    save();
+    film("--recut");
+    assert.ok(!before.equals(readFileSync(join(cwd, "card.png"))));
+    plan.takes.main.events.push({ at: 0.5, cmd: "unknown-on-purpose" });
+    save();
+    assert.throws(() => film("--recut"), /no matching film capture/);
+    assert.throws(() => film("--fresh", "--recut"), /choose --fresh or --recut/);
+  },
+);

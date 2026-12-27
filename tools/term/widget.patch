@@ -149,7 +149,7 @@ index 76e117617..a4ceba627 100644
          .Find(fb) => {
              if cols > 0u64 && rows > 0u64 && fb.matches.len() > 0u64 {
 diff --git a/session.blood b/session.blood
-index df53d286f..72bbc3db3 100644
+index df53d286f..00860d5bc 100644
 --- a/session.blood
 +++ b/session.blood
 @@ -161,6 +161,11 @@ pub struct PaneState {
@@ -227,7 +227,15 @@ index df53d286f..72bbc3db3 100644
                  } else {
                      .Some(se_compute_line_range_term(state.term, sel))
                  }
-@@ -1113,14 +1143,9 @@ priv fn se_strip_trailing_newlines(text: str) -> str {
+@@ -1073,6 +1103,7 @@ pub fn PaneState.selected_html(state: PaneState) -> Option<str> {
+ }
+
+ priv fn se_current_selected_text(state: PaneState) -> str {
++    if state.term.sink.tsp_selected() is .Some(text) { return text }
+     if state.sync_hold_since_ns is .Some(_) {
+         match state.selection {
+             .Some(sel) => if !state.selection_from_hold {
+@@ -1113,14 +1144,9 @@ priv fn se_strip_trailing_newlines(text: str) -> str {
      text[0u64..end].clone()
  }
 
@@ -245,7 +253,7 @@ index df53d286f..72bbc3db3 100644
  }
 
  priv fn se_screen_has_scrollback(term: vt.Terminal) -> bool {
-@@ -1205,6 +1230,8 @@ priv fn se_remap_held_selection(
+@@ -1205,6 +1231,8 @@ priv fn se_remap_held_selection(
 
  priv fn se_refresh_snapshot(mut state: PaneState) {
      let prev_screen: vt.ActiveScreen = state.snap.screen
@@ -254,7 +262,7 @@ index df53d286f..72bbc3db3 100644
      if state.selection_from_hold {
          match state.selection {
              .Some(sel) => {
-@@ -1238,6 +1265,8 @@ priv fn se_refresh_snapshot(mut state: PaneState) {
+@@ -1238,6 +1266,8 @@ priv fn se_refresh_snapshot(mut state: PaneState) {
      state.held_sel_row_ids = .None
      state.held_anchor_row_id = .None
      state.term.snapshot_into(mut state.snap)
@@ -263,7 +271,7 @@ index df53d286f..72bbc3db3 100644
      state.term.clear_dirty()
      let sel_fg_changed: bool = state.selection_fg_override != state.live_selection_fg_override
      state.selection_bg_override = state.live_selection_bg_override
-@@ -1297,6 +1326,7 @@ priv fn se_refresh_media(mut state: PaneState) {
+@@ -1297,6 +1327,7 @@ priv fn se_refresh_media(mut state: PaneState) {
              state.term,
              state.snap.screen is vt.ActiveScreen.Alternate,
              state.snap_evicted_rows,
@@ -271,7 +279,7 @@ index df53d286f..72bbc3db3 100644
              state.snap.scroll.scrollback_len,
              state.snap.scroll.viewport_offset,
              state.snap.scroll.viewport_rows,
-@@ -1615,7 +1644,181 @@ priv fn se_term_row_line_size(term: vt.Terminal, row: u64) -> vt.LineSize {
+@@ -1615,7 +1646,181 @@ priv fn se_term_row_line_size(term: vt.Terminal, row: u64) -> vt.LineSize {
      }
  }
 
@@ -453,7 +461,7 @@ index df53d286f..72bbc3db3 100644
      let total: u64 = state.term.total_rows()
      let rows: u64 = state.term.rows()
      let base: u64 = if total > rows { total - rows } else { 0u64 }
-@@ -1627,6 +1830,7 @@ priv fn se_viewport_abs_row(state: PaneState, row: u64) -> u64 {
+@@ -1627,6 +1832,7 @@ priv fn se_viewport_abs_row(state: PaneState, row: u64) -> u64 {
  }
 
  priv fn se_scroll_to_top_abs_row(mut state: PaneState, target_abs_row: u64) {
@@ -461,7 +469,7 @@ index df53d286f..72bbc3db3 100644
      if state.term.is_alt_screen() {
          return
      }
-@@ -1652,9 +1856,13 @@ priv fn se_scroll_to_top_abs_row(mut state: PaneState, target_abs_row: u64) {
+@@ -1652,9 +1858,13 @@ priv fn se_scroll_to_top_abs_row(mut state: PaneState, target_abs_row: u64) {
  }
 
  priv fn se_ensure_abs_row_visible(mut state: PaneState, target_abs_row: u64) {
@@ -476,7 +484,7 @@ index df53d286f..72bbc3db3 100644
          return
      }
      let margin: u64 = rows / 3u64
-@@ -1749,6 +1957,7 @@ priv fn se_refresh_find_if_open(mut state: PaneState) {
+@@ -1749,6 +1959,7 @@ priv fn se_refresh_find_if_open(mut state: PaneState) {
  }
 
  priv fn se_note_activity(mut state: PaneState, now_ns: u64) {
@@ -484,7 +492,7 @@ index df53d286f..72bbc3db3 100644
      state.last_activity_ns = now_ns
      state.blink_epoch_ns = now_ns
      if !state.cursor_blink_on {
-@@ -1945,6 +2154,15 @@ pub fn snap_row_text_and_cols(
+@@ -1945,6 +2156,15 @@ pub fn snap_row_text_and_cols(
      }
  }
 
@@ -500,7 +508,7 @@ index df53d286f..72bbc3db3 100644
  priv fn se_detect_link_at_cell(state: PaneState, row: u64, col: u64) -> Option<HoverLink> {
      if row >= state.snap.rows.len() {
          return .None
-@@ -2017,7 +2235,7 @@ priv fn se_detect_link_at_cell(state: PaneState, row: u64, col: u64) -> Option<H
+@@ -2017,7 +2237,7 @@ priv fn se_detect_link_at_cell(state: PaneState, row: u64, col: u64) -> Option<H
      }
 
      let .Some(hit_byte) = target_byte else { return .None }
@@ -509,7 +517,7 @@ index df53d286f..72bbc3db3 100644
      if !se_link_target_safe(found.target) {
          return .None
      }
-@@ -2060,13 +2278,13 @@ priv fn se_extract_snapshot_selection(state: PaneState, sel: vt.Selection) -> st
+@@ -2060,13 +2280,13 @@ priv fn se_extract_snapshot_selection(state: PaneState, sel: vt.Selection) -> st
      let (line_sr, line_er) = if is_line {
          match state.sel_line_range {
              .Some(rng) => rng,
@@ -525,7 +533,9 @@ index df53d286f..72bbc3db3 100644
      let method: ui.tokens.WidthMethod = state.snap_width_method
      let unmerged: [u64] = state.snap_unmerged_ri.view_of()
      let out: std.bytes.Bytes = std.bytes.Bytes.new()
-@@ -2117,6 +2335,10 @@ priv fn se_encode_and_send_key(state: PaneState, ev: vt.KeyEvent, kitty: vt.KittyFlags, mut actions: Vec<PaneAction>) {
+@@ -2115,6 +2335,10 @@ priv fn se_extract_snapshot_selection(state: PaneState, sel: vt.Selection) -> st
+ }
+
  priv fn se_encode_and_send_key(state: PaneState, ev: vt.KeyEvent, kitty: vt.KittyFlags, mut actions: Vec<PaneAction>) {
 +    if state.term.sink.tsp_key(ev) is .Some(body) {
 +        actions.push(PaneAction.SendBytes(se_bytes_from_str("\x1b_tsp;e;$body\x1b\\")))
@@ -534,9 +544,7 @@ index df53d286f..72bbc3db3 100644
      let out: std.bytes.Bytes = std.bytes.Bytes.new()
      let encode_config: vt.KeyEncodeConfig = vt.KeyEncodeConfig {
          modes: state.term.modes(),
-         kitty,
-         option_as_alt: state.option_as_alt,
-@@ -2568,7 +2790,8 @@ priv fn se_term_visual_changed(state: PaneState) -> bool {
+@@ -2568,7 +2792,8 @@ priv fn se_term_visual_changed(state: PaneState) -> bool {
          || se_screen_evicted_rows(state.term) != state.snap_evicted_rows
          || state.selection_bg_override != state.live_selection_bg_override
          || state.selection_fg_override != state.live_selection_fg_override
@@ -546,7 +554,7 @@ index df53d286f..72bbc3db3 100644
          || state.selection != state.term.selection()
          || state.term.sink.title_str != state.snap_title
          || state.term.sink.cwd_str != state.snap_cwd
-@@ -3030,6 +3253,23 @@ priv fn se_handle_safepaste_input(
+@@ -3030,6 +3255,23 @@ priv fn se_handle_safepaste_input(
      }
  }
 
@@ -570,7 +578,30 @@ index df53d286f..72bbc3db3 100644
  /// Processes one translated `PaneInput`, mutating pane state and appending outbound `PaneAction`s.
  /// Automatically publishes any pending deferred snapshot first so hit-testing, selection, copy,
  /// and find see the live terminal state (still paused while DEC 2026 holds output).
-@@ -3166,9 +3406,10 @@ pub fn PaneState.handle_input(
+@@ -3058,6 +3300,11 @@ pub fn PaneState.handle_input(
+                 se_handle_find_key(mut state, ev)
+                 return
+             }
++            if state.term.sink.tsp_select(ev) {
++                se_request_snapshot(mut state)
++                state.dirty = true
++                return
++            }
+             let kitty: vt.KittyFlags = state.term.kitty_flags()
+             // Drop unbound Super/Cmd chords unless the Kitty keyboard protocol is active.
+             if ev.mods.super_key && kitty.is_empty() {
+@@ -3088,6 +3335,10 @@ pub fn PaneState.handle_input(
+                     state.compress_pending = true
+                     se_request_snapshot(mut state)
+                 }
++                if state.term.sink.tsp_insert(text) is .Some(edit) {
++                    actions.push(PaneAction.SendBytes(se_bytes_from_str("\x1b_tsp;e;$edit\x1b\\")))
++                    return
++                }
+                 if !composed {
+                     let (cp, step) = se_decode_scalar(text, 0u64, text.len())
+                     if step == text.len() && !(cp == 0xFFFDu32 && step == 1u64) && cp >= 32u32 && cp != 127u32 {
+@@ -3166,9 +3417,10 @@ pub fn PaneState.handle_input(
                  }
                  return
              }
@@ -582,7 +613,7 @@ index df53d286f..72bbc3db3 100644
                  if plain_click && scrollbar_visible {
                      if scrollbar_hit(state, x_pt, y_pt) is .Some(geometry) {
                          let on_thumb = y_pt >= geometry.thumb_top && y_pt <= geometry.thumb_top + geometry.thumb_height
-@@ -3188,7 +3429,7 @@ pub fn PaneState.handle_input(
+@@ -3188,7 +3440,7 @@ pub fn PaneState.handle_input(
                      let rows: u64 = state.snap.rows.len()
                      if rows == 0u64 { return }
                      let cr: u64 = if row >= rows { rows - 1u64 } else { row }
@@ -591,7 +622,7 @@ index df53d286f..72bbc3db3 100644
                  } else {
                      let rows: u64 = state.term.rows()
                      let cr: u64 = if rows == 0u64 { 0u64 } else if row >= rows { rows - 1u64 } else { row }
-@@ -3210,7 +3451,7 @@ pub fn PaneState.handle_input(
+@@ -3210,7 +3462,7 @@ pub fn PaneState.handle_input(
                                  .Some((aid, _)) => .Some(aid),
                                  .None => match state.held_anchor_row_id {
                                      .Some(aid) => .Some(aid),
@@ -600,7 +631,19 @@ index df53d286f..72bbc3db3 100644
                                  },
                              }
                          } else {
-@@ -3312,7 +3553,7 @@ pub fn PaneState.handle_input(
+@@ -3301,6 +3553,11 @@ pub fn PaneState.handle_input(
+         }
+         .PointerMove { col: raw_col, row, x_pt, y_pt, mods } => {
+             let col: u64 = se_remap_ptr_col(state, row, raw_col)
++            if state.term.sink.tsp_drag(state.snap, row, col, false) {
++                se_request_snapshot(mut state)
++                state.dirty = true
++                return
++            }
+             let modes: vt.Modes = state.term.modes()
+             match state.drag {
+                 .LocalSelecting { anchor, anchor_row_id, screen, kind, moved, drag_moved_ptr: _ } => {
+@@ -3312,7 +3569,7 @@ pub fn PaneState.handle_input(
                          let rows: u64 = state.snap.rows.len()
                          if rows == 0u64 { return }
                          let cr: u64 = if row >= rows { rows - 1u64 } else { row }
@@ -609,7 +652,18 @@ index df53d286f..72bbc3db3 100644
                      } else {
                          (se_viewport_abs_row(state, row), anchor_row_id)
                      }
-@@ -3407,6 +3648,11 @@ pub fn PaneState.handle_input(
+@@ -3401,12 +3658,22 @@ pub fn PaneState.handle_input(
+         }
+         .PointerUp { button, col: raw_col, row, x_pt, y_pt, mods } => {
+             let col: u64 = se_remap_ptr_col(state, row, raw_col)
++            if state.term.sink.tsp_drag(state.snap, row, col, true) {
++                se_request_snapshot(mut state)
++                state.dirty = true
++                return
++            }
+             match state.drag {
+                 .LocalSelecting { .. } => {
+                     clear_scrollbar_hover_outside(mut state, state.term.modes(), mods, x_pt, y_pt, now_ns)
                      if button is vt.MouseButton.Left {
                          state.drag = DragState.None
                          state.last_edge_scroll_ns = .None
@@ -621,7 +675,19 @@ index df53d286f..72bbc3db3 100644
                          if state.copy_on_select {
                              let selected: str = se_current_selected_text(state)
                              if selected.len() > 0u64 {
-@@ -3508,14 +3754,13 @@ pub fn PaneState.handle_input(
+@@ -3471,6 +3738,11 @@ pub fn PaneState.handle_input(
+                 return
+             }
+             let modes: vt.Modes = state.term.modes()
++            if state.term.sink.tsp_scroll(state.snap, row, clamped) {
++                se_request_snapshot(mut state)
++                state.dirty = true
++                return
++            }
+             let wheel_btn: vt.MouseButton = if clamped > 0i64 {
+                 vt.MouseButton.WheelUp
+             } else {
+@@ -3508,14 +3780,13 @@ pub fn PaneState.handle_input(
                  }
                  return
              }
@@ -642,7 +708,18 @@ index df53d286f..72bbc3db3 100644
          }
          .Resize { width_pt, height_pt } => {
              se_handle_resize(mut state, width_pt, height_pt, now_ns)
-@@ -3942,6 +4187,7 @@ priv fn se_blink_active(state: PaneState, now_ns: u64) -> bool {
+@@ -3530,6 +3801,10 @@ pub fn PaneState.handle_input(
+                 state.set_find_query(std.text.concat(se_find_edit_base(state), text))
+                 return
+             }
++            if state.term.sink.tsp_insert(text) is .Some(edit) {
++                actions.push(PaneAction.SendBytes(se_bytes_from_str("\x1b_tsp;e;$edit\x1b\\")))
++                return
++            }
+             // When bracketed paste is off, strip trailing `\r`/`\n` before safety inspection so a
+             // copied single line like `"echo hi\n"` becomes `"echo hi"` without immediately executing
+             // or popping a confirmation dialog. Internal newlines, C0/C1 control bytes, and
+@@ -3942,6 +4217,7 @@ priv fn se_blink_active(state: PaneState, now_ns: u64) -> bool {
  /// drag-selection edge auto-scroll, overlay scrollbar fade-out, and incremental idle scrollback compression.
  pub fn PaneState.tick(mut state: PaneState, now_ns: u64, mut actions: Vec<PaneAction>) {
      state.last_tick_compressed = 0u64
@@ -650,7 +727,7 @@ index df53d286f..72bbc3db3 100644
      se_flush_safepaste_deferred(mut state, mut actions, true)
 
      // 1. Cursor blink.
-@@ -4078,6 +4324,7 @@ priv fn se_min_opt_u64(a: Option<u64>, b: u64) -> Option<u64> {
+@@ -4078,6 +4354,7 @@ priv fn se_min_opt_u64(a: Option<u64>, b: u64) -> Option<u64> {
  /// no I/O or `WindowHost` calls.
  pub fn PaneState.next_tick_deadline_ns(state: PaneState, now_ns: u64) -> Option<u64> {
      let best: Option<u64> = .None

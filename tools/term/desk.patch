@@ -79,7 +79,7 @@ index 70fc8f3d6..2660eea3d 100644
          show_version,
          error,
 diff --git a/chrome.blood b/chrome.blood
-index 5e60141f8..f8ecca2d9 100644
+index 5e60141f8..18cdcae35 100644
 --- a/chrome.blood
 +++ b/chrome.blood
 @@ -5,7 +5,8 @@ namespace bterm
@@ -740,7 +740,7 @@ index 5e60141f8..f8ecca2d9 100644
                  v.rect("caret", caret)
                  v.decorative()
 -                v.text("placeholder", "Search commands and themes…",
-+                v.text("placeholder", if card_w >= 436.0 { "Go to a pane, session or command…" } else { "Search…" },
++                v.text("placeholder", if card_w >= 436.0 { "Go to a command, pane or #category…" } else { "Search…" },
                      ch_text_style(mut v, ch_muted(pal), 17.0, ui.FACE_REGULAR))
              } else {
                  let cells = (std.f32.max(10.0, card_w - 84.0) / 10.0).to_u64()
@@ -962,7 +962,7 @@ index 5e60141f8..f8ecca2d9 100644
              .None => {}
              .Palette { query, selected } => bt_draw_palette(m, pal, query, selected, mut v),
 diff --git a/chrome_tests.blood b/chrome_tests.blood
-index 918b2c370..1d2cf7423 100644
+index 918b2c370..6cee53222 100644
 --- a/chrome_tests.blood
 +++ b/chrome_tests.blood
 @@ -4,6 +4,7 @@ namespace bterm
@@ -1129,7 +1129,7 @@ index 918b2c370..1d2cf7423 100644
      assert fill_alpha_at(shell, first) == 0.5
      assert fill_alpha_at(shell, second) == 0.5
  }
-@@ -1030,3 +1038,42 @@ test "focused pane tick and bar line appear only for a visible split" {
+@@ -1030,3 +1038,45 @@ test "focused pane tick and bar line appear only for a visible split" {
      assert focus_ticks(shell).is_empty()
      assert fill_alpha_at(shell, line) == 0.0
  }
@@ -1163,6 +1163,9 @@ index 918b2c370..1d2cf7423 100644
 +    m.found.push(BtFound { window: 1, pane: 2, tab: "alpha", session: "main", cwd: "/workspace/zulu", running: true })
 +    let entries = bt_workspace_entries(m, km_default(.Other))
 +    let panes = km_filter_palette(entries.view_of(), "panes ZULU")
++    let category = km_filter_palette(entries.view_of(), "#PANES zulu")
++    assert category.len() == 1u64 && category[0u64] == panes[0u64]
++    assert km_filter_palette(entries.view_of(), "#zulu").is_empty()
 +    assert panes.len() == 1 && entries[panes[0]].action == .GoFound(1)
 +    let saved = km_filter_palette(entries.view_of(), "sessions notes")
 +    assert saved.len() == 1 && entries[saved[0]].action == .SwitchSession(1)
@@ -1735,7 +1738,7 @@ index 4f9476de3..a14f5c000 100644
      assert km_match_event(keymap, kmt_key_ev(KMT_MOD_PRIMARY | KMT_MOD_CTRL_OTHER_SUPER, '='), .MacOs) == .Some(.EqualizeSplits)
  }
 diff --git a/keymap.blood b/keymap.blood
-index 60eac4b7f..076af2944 100644
+index 60eac4b7f..1a27c1e07 100644
 --- a/keymap.blood
 +++ b/keymap.blood
 @@ -31,6 +31,48 @@ priv enum BtAction {
@@ -2051,6 +2054,18 @@ index 60eac4b7f..076af2944 100644
      let i: u64 = 0
      let theme_count = BT_THEME_NAMES.len()
      while i < theme_count {
+@@ -960,6 +1161,11 @@ priv fn km_entry_matches_query(entry: BtPaletteEntry, query: str) -> bool {
+         while pos < qn && !std.text.is_ascii_space(query.byte(pos)) {
+             pos += 1u64
+         }
++        // A leading # restricts this token to the category column.
++        if query.byte(tok_start) == '#' && pos > tok_start + 1u64 {
++            if !km_contains_ascii_ci(entry.category, query, tok_start + 1u64, pos) { return false }
++            continue
++        }
+         let in_title: bool = km_contains_ascii_ci(entry.title, query, tok_start, pos)
+         let in_cat: bool = km_contains_ascii_ci(entry.category, query, tok_start, pos)
+         if !in_title && !in_cat {
 diff --git a/keymap_tests.blood b/keymap_tests.blood
 index cda7dfac6..43c5a46e9 100644
 --- a/keymap_tests.blood

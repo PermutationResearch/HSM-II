@@ -272,3 +272,50 @@ test("pane metadata needs both an entry declaration and approval", { skip }, asy
     assert.ok(text.includes(why), text);
   }
 });
+
+test(
+  "bundle canvas draws PNG graphics with named actions and keyboard slider events",
+  { skip },
+  async (t) => {
+    const result = await run(
+      t,
+      `
+  return {
+    mount=function(ui)
+      ui.el("plot","","canvas")
+      ui.attr("plot","width",64)
+      ui.attr("plot","height",32)
+      ui.canvas("plot",{
+        {kind="rect",x=0,y=0,width=64,height=32,fill="#091124"},
+        {kind="clip",x=0,y=0,width=20,height=16,items={
+          {kind="path",points={{0,0},{18,12}},stroke="white",region="zoom"}
+        }},
+        {kind="transform",x=20,y=4,items={{kind="text",text="Plot"}}}
+      })
+      ui.el("slider","","slider")
+      ui.slider("slider",{label="Scale",steps={"1x","2x","4x"}})
+      ui.focus("slider")
+      ui.el("log","","p")
+    end,
+    event=function(ui,e)
+      if e.ev=="hit" then ui.text("log",e.value) end
+    end
+  }
+  `,
+      {
+        args: ["ui-block", "plot", "main.luau", "[]"],
+        events: "key:End\nkey:ArrowLeft\nplot=zoom",
+      },
+    );
+    assert.match(result, /Scale  2x/);
+    assert.match(result, /zoom$/);
+    const frame = result.match(/\x1b_Ga=T,f=100,q=2,m=0;([A-Za-z0-9+/=]+)/);
+    if (frame) {
+      const png = Buffer.from(frame[1], "base64");
+      assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [64, 32]);
+    } else {
+      assert.match(result, /Canvas needs Pillow/);
+      t.diagnostic("Install Pillow for pixel checks");
+    }
+  },
+);

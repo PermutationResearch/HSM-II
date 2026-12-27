@@ -238,3 +238,41 @@ if mix: args+=['-map','[sound]','-c:a','aac']
 args+=['-pix_fmt','yuv420p','-c:v','libx264','-movflags','+faststart',movie]
 sys.exit(subprocess.run(args).returncode)
 "#
+
+// A cache contains only raw frames. Effects and the output file can change
+// without running the terminal again. A changed scenario must be captured anew.
+priv const BT_FILM_CACHE: str = r#"import hashlib, os, pathlib, shutil, sys, tempfile, zipfile
+directory, scratch, action, count = sys.argv[1:]
+work = pathlib.Path(scratch)
+key = hashlib.sha256((work/'capture').read_bytes()).hexdigest()
+root = pathlib.Path(directory)
+if action != 'recut': root.mkdir(mode=0o700, parents=True, exist_ok=True)
+if not root.is_dir(): sys.exit('no film cache directory')
+if root.is_symlink() or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
+    sys.exit('use a private film cache directory owned by you (mode 700)')
+cache = root / ('bterm-'+key+'.zip')
+if action == 'save':
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        ready = pathlib.Path(tmp)/'capture.zip'
+        with zipfile.ZipFile(ready,'w') as archive:
+            for i in range(int(count)):
+                archive.write(work/f'0-{i}.png',f'{i}.png')
+        ready.chmod(0o600)
+        os.replace(ready,cache)
+elif action == 'fresh' or not cache.exists():
+    if action == 'recut': sys.exit('no matching film capture for --recut')
+    print(0)
+else:
+    if cache.is_symlink(): sys.exit('invalid film cache')
+    try:
+        with zipfile.ZipFile(cache) as archive:
+            n = len(archive.infolist())
+            if not n: sys.exit('empty film cache')
+            for i in range(n):
+                with archive.open(f'{i}.png') as src, (work/f'0-{i}.png').open('xb') as dst:
+                    if src.read(8) != b'\x89PNG\r\n\x1a\n': sys.exit('invalid cached film frame')
+                    dst.write(b'\x89PNG\r\n\x1a\n')
+                    shutil.copyfileobj(src,dst)
+            print(n)
+    except (zipfile.BadZipFile,KeyError): sys.exit('invalid film cache, use --fresh')
+"#

@@ -202,6 +202,11 @@ priv fn bt_badge_style(pal: ChPalette, color: ui.Color) -> ui.Style {
     ui.Style { bg: .Some(ch_bg(pal, 0.92)), radius: 4.0, pad: ui.Insets.xy(4.0, 0.0), color: .Some(color), font: ui.Font.sized(11.0, ui.FACE_REGULAR) }
 }
 
+/// Borrow the snapshot and the drag state as separate fields of this pane.
+priv fn bt_tsp_press(mut state: ui.terminal.PaneState, line: u64, col: u64) -> Option<Vec<str>> {
+    state.term.sink.tsp_place(state.snap, line, col)
+}
+
 /// A press on a block's badge copies: `⧉` its command, the end and time its
 /// output. `Fold` folds it, and a press on a fold's count opens it.
 priv fn bt_block_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f32, now_ns: u64, mux: view BtMux) -> bool needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.Log } {
@@ -216,7 +221,7 @@ priv fn bt_block_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f
     if x >= left && cw > 0.0 {
         let line = ((y - top) / ch).to_u64()
         let col = ((x - left) / cw).to_u64()
-        if app.wins[wi].model.panes[pi].state.term.sink.tsp_place(app.wins[wi].model.panes[pi].state.snap, line, col) is .Some(events) {
+        if bt_tsp_press(mut app.wins[wi].model.panes[pi].state, line, col) is .Some(events) {
             let bytes = ""
             for event in events { bytes.push(bt_tsp_wire(BtTspReply { kind: "e", body: event.clone() })) }
             if bytes.is_empty() { return true }
