@@ -20,12 +20,12 @@ priv fn mobile_save(all: Vec<MobileDevice>) needs { std.sys.Env, std.sys.Fs } fa
     write_private(mobile_file(), std.bytes.of_str("${std.json.encode(all)}\n"))?
 }
 
-priv fn mobile_register(id: str, platform: str, token: str) needs { Keep } fails { Failed, std.sys.IoError } {
+priv fn mobile_register(id: str, platform: str, token: str) needs { std.sys.Env, std.sys.Fs } fails { Failed, std.sys.IoError } {
     if id.is_empty() || token.is_empty() { fail Failed { why: "mobile register ID PLATFORM TOKEN" } }
-    if platform != "ios" && platform != "android" { fail Failed { why: "platform is ios or android" } }
+    if platform != "ios" && platform != "ios-live" && platform != "android" { fail Failed { why: "platform is ios, ios-live or android" } }
     let out: Vec<MobileDevice> = []
     for d in mobile_devices() { if d.id != id { out.push(d.clone()) } }
-    out.push(MobileDevice { id: id.clone(), platform: platform.clone(), token: token.clone() })
+    if token != "-" { out.push(MobileDevice { id: id.clone(), platform: platform.clone(), token: token.clone() }) }
     mobile_save(out)?
 }
 
@@ -34,13 +34,27 @@ priv fn mobile_alert(name: str, state: str, said: str) -> MobileAlert {
     MobileAlert { name: name.clone(), state: state.clone(), said: said.clone(), action }
 }
 
-priv fn mobile_decide(name: str, allow: bool) -> str {
-    if allow { "keep type $name y --enter" } else { "keep type $name n --enter" }
+// Only the keeper that owns the PTY can authorize an answer. No shell command.
+priv fn mobile_decide(prompt: str, choice: str) -> Option<str> {
+    if prompt.is_empty() { return .None }
+    if choice == "allow:$prompt" { return .Some("y\r") }
+    if choice == "deny:$prompt" { return .Some("n\r") }
+    .None
+}
+
+priv fn register_phone(id: str, data: str) needs { Visit } fails { Failed } {
+    let pair = std.text.split_once(data, ":") ?? fail Failed { why: "expected platform:token" }
+    try { mobile_register(id, pair.before, pair.after)? } catch {
+        std.sys.IoError { .. } => fail Failed { why: "cannot save device" },
+        Failed { why } => fail Failed { why },
+    }
 }
 
 pub fn mobile_command(words: [str]) -> u8 needs { Keep, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     if words.is_empty() || words[0] == "list" {
-        std.sys.Stdio.write_out("${std.json.encode(mobile_devices())}\n")?
+        let public_devices: Vec<MobileDevice> = []
+        for d in mobile_devices() { public_devices.push(MobileDevice { id: d.id.clone(), platform: d.platform.clone() }) }
+        std.sys.Stdio.write_out("${std.json.encode(public_devices)}\n")?
         return 0u8
     }
     if words[0] == "register" && words.len() == 4u64 {
@@ -53,8 +67,11 @@ pub fn mobile_command(words: [str]) -> u8 needs { Keep, std.sys.Stdio } fails { 
         return 0u8
     }
     if words[0] == "decide" && words.len() == 3u64 {
-        std.sys.Stdio.write_out("${mobile_decide(words[1], words[2] == "allow")}\n")?
+        let current = about(words[1])?
+        let decision = "${words[2]}:${current.prompt}"
+        if mobile_decide(current.prompt, decision) is .None { fail Failed { why: "expected allow or deny for a waiting session" } }
+        let _ = ask_one(words[1], DECIDE, std.bytes.of_str(decision).view_of(), HEARD)?
         return 0u8
     }
-    fail Failed { why: "keep mobile list|register ID ios|android TOKEN|alert NAME STATE [TEXT]|decide NAME allow|deny" }
+    fail Failed { why: "keep mobile list|register ID ios|ios-live|android TOKEN|alert NAME STATE [TEXT]|decide NAME allow|deny" }
 }

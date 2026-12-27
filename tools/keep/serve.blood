@@ -171,6 +171,19 @@ async function draw() {
   // The phone app is told how each stands, to notify of it.
   if (globalThis.HsmApp) HsmApp.sessions(all.map((s) => s.name + "\t" + (s.state || "")).join("\n"));
   list.replaceChildren(...all.map((s) => { const b = document.createElement("button"); b.textContent = s.name + (s.state ? " · " + s.state : ""); b.className = s.name === on ? "on" : ""; b.onclick = () => { on = s.name; playing = null; draw(); }; return b; }));
+  const waiting = all.find((s) => s.name === on && s.state === "blocked" && s.prompt);
+  if (waiting && !playing) {
+    for (const action of ["Allow", "Deny"]) {
+      const b = document.createElement("button");
+      b.textContent = action;
+      b.onclick = async () => {
+        const reply = await ask("decide", waiting.name, action.toLowerCase() + ":" + waiting.prompt);
+        if (!reply?.ok) alert("The prompt changed or the reply was not confirmed.");
+        draw();
+      };
+      list.append(b);
+    }
+  }
   const kept = await ask("clips");
   if (kept && kept.ok) clips.replaceChildren(...JSON.parse(kept.text).map((name) => { const b = document.createElement("button"); b.textContent = "▶ " + name; b.className = playing && playing.name === name ? "on" : ""; b.onclick = () => play(name); return b; }));
   if (playing) return frame();
@@ -231,6 +244,8 @@ priv fn done_of(q: Question) -> Result<str, Failed> needs { Visit } {
     let done: Result<str, Failed> = try {
     match q.op {
         "sessions" => std.json.encode(all()),
+        "decide" => { let _ = ask_one(q.name, DECIDE, std.bytes.of_str(q.data).view_of(), HEARD)?; "" },
+        "mobile-register" => { register_phone(q.name, q.data)?; "" },
         "clips" => std.json.encode(clips()),
         "clip" => clip_text(q.name) ?? fail Failed { why: "there is no clip ${q.name}" },
         "screen" => {

@@ -1,4 +1,9 @@
-import CryptoKit
+#if canImport(CryptoKit)
+  import CryptoKit
+#else
+  import Crypto
+  import FoundationNetworking
+#endif
 import Foundation
 
 /// A Keep share link contains a secret. Only the endpoint can become a request URL.
@@ -68,7 +73,31 @@ struct Pairing: Equatable, Sendable {
 struct Session: Codable, Identifiable, Equatable {
   let name: String
   let state: String
+  var prompt: String?
+  var said: String?
   var id: String { name }
+}
+
+// Widget links can request a review. They never authorize input by themselves.
+struct PromptReview: Identifiable {
+  let name: String
+  let prompt: String
+  let choice: String
+  var id: String { name + ":" + prompt + ":" + choice }
+
+  init?(_ url: URL) {
+    let fields = url.pathComponents
+    guard url.scheme == "bloodterminal", url.host == "prompt", fields.count == 4,
+      ["allow", "deny"].contains(fields[3]), !fields[2].isEmpty
+    else { return nil }
+    name = fields[1]
+    prompt = fields[2]
+    choice = fields[3]
+  }
+
+  func matches(_ sessions: [Session]) -> Bool {
+    sessions.contains { $0.name == name && $0.state == "blocked" && $0.prompt == prompt }
+  }
 }
 
 struct Changes {

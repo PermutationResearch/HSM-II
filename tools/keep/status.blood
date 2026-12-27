@@ -19,6 +19,7 @@ priv const ESC: u8 = 27u8
 
 /// All that one terminal's programs have reported and not taken back.
 pub struct Reports {
+    pub revision: u64 = 0u64,
     pub all: Vec<Report> = [],
     /// What an agent says stands by its composer: lines of `name TAB text`,
     /// sent as the report named `composer`. It is not a report of its own.
@@ -170,6 +171,7 @@ priv fn take(mut r: Reports, mut news: News) {
         return
     }
     let mood: Mood = match state { "idle" => .Idle, "working" => .Working, "done" => .Done, "blocked" => .Blocked, "error" => .Error, _ => return }
+    r.revision += 1u64
     let next = Report { id, mood, title, said }
     let was: Option<Mood> = .None
     let left: Vec<Report> = []

@@ -15,6 +15,7 @@ private enum Target: Equatable {
 struct TerminalView: View {
   let client: Keep
   let disconnect: () -> Void
+  @Binding var review: PromptReview?
 
   @Environment(\.scenePhase) private var phase
   @AppStorage("sessionAlerts") private var alerts = false
@@ -59,6 +60,23 @@ struct TerminalView: View {
       } else if let target {
         ConsoleOutput(display: display)
         if case .session(let name) = target {
+          if let session = sessions.first(where: { $0.name == name && $0.state == "blocked" }),
+            let prompt = session.prompt, !prompt.isEmpty
+          {
+            HStack {
+              Text(session.said.flatMap { $0.isEmpty ? nil : $0 } ?? "Waiting for input")
+                .lineLimit(2).font(.callout)
+              Spacer()
+              ForEach(["Allow", "Deny"], id: \.self) { choice in
+                Button(choice) {
+                  sending = true
+                  Task { await send("decide", name, choice.lowercased() + ":" + prompt) }
+                }.buttonStyle(.bordered)
+              }
+            }
+            .disabled(sending || !problem.isEmpty)
+            .padding(.horizontal)
+          }
           KeyboardBar(input: $input) { op, text in
             guard !sending else { return }
             sending = true
@@ -92,12 +110,38 @@ struct TerminalView: View {
     .confirmationDialog(
       "Remove the saved link?", isPresented: $confirming, titleVisibility: .visible
     ) {
-      Button("Disconnect and forget", role: .destructive, action: disconnect)
+      Button("Disconnect and forget", role: .destructive) {
+        Task {
+          if alerts { await toggleAlerts() }
+          disconnect()
+        }
+      }
     } message: {
       Text("Sessions will keep running on your computer.")
     }
+    .alert(item: $review) { item in
+      Alert(
+        title: Text("\(item.choice.capitalized) input for \(item.name)?"),
+        message: Text("The computer will reject an expired prompt."),
+        primaryButton: .default(Text(item.choice.capitalized)) {
+          Task { await confirm(item) }
+        },
+        secondaryButton: .cancel())
+    }
     .task(id: revision) { await poll() }
     .onChange(of: phase) { revision += 1 }
+  }
+
+  private func confirm(_ item: PromptReview) async {
+    guard !sending else { return }
+    sending = true
+    guard let list = try? await client.sessions(), item.matches(list) else {
+      notice = "Could not verify this prompt. Check the current session."
+      sending = false
+      return
+    }
+    select(.session(item.name))
+    await send("decide", item.name, item.choice + ":" + item.prompt)
   }
 
   private var switcher: some View {
@@ -139,13 +183,18 @@ struct TerminalView: View {
   private func toggleAlerts() async {
     if alerts {
       alerts = false
+      await Alerts.stop(client)
       notice = ""
       return
     }
     alerts =
       (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]))
       == true
-    if !alerts { notice = "Allow notifications in Settings." }
+    if alerts {
+      UIApplication.shared.registerForRemoteNotifications()
+    } else {
+      notice = "Allow notifications in Settings."
+    }
   }
 
   private func announce(_ messages: [String]) async {
@@ -175,6 +224,7 @@ struct TerminalView: View {
         problem = ""
         let messages = changes.notices(for: list)
         await announce(messages)
+        if alerts { await Alerts.update(list, client: client) }
         try Task.checkCancellation()
         if !linked {
           linked = true

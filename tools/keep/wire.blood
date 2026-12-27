@@ -16,6 +16,7 @@ priv const ASK: u8 = 113u8 // q: answered with ABOUT
 priv const FINISH: u8 = 107u8 // k: end the program
 priv const START: u8 = 98u8 // b: as ATTACH, to start the program with no window
 priv const SHOW: u8 = 118u8 // v: one byte, 1 for the lines above too, 2 for colours; answered with SCREEN
+priv const DECIDE: u8 = 100u8 // d: allow or deny the current prompt, once
 priv const TYPE: u8 = 119u8 // w: bytes as if typed, by someone who shows nothing
 priv const PRESS: u8 = 112u8 // p: the name of a key, the same
 priv const WATCH: u8 = 101u8 // e: stay to hear ENDED

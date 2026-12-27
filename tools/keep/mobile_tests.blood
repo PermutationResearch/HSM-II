@@ -3,7 +3,10 @@ namespace keep
 test "a blocked session asks the phone for allow or deny" {
     let alert = mobile_alert("agent", "blocked", "Allow the edit?")
     assert alert.action == "allow-deny"
-    assert mobile_decide("agent", true).contains(" y ")
-    assert mobile_decide("agent", false).contains(" n ")
+    assert mobile_decide("one", "allow:one") == .Some("y\r")
+    assert mobile_decide("one", "deny:one") == .Some("n\r")
+    assert mobile_decide("", "deny:") is .None
+    assert mobile_decide("two", "allow:one") is .None
+    assert mobile_decide("one", "other:one") is .None
     assert mobile_alert("agent", "done", "").action == ""
 }

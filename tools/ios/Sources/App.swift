@@ -5,12 +5,14 @@ import VisionKit
 
 @main
 struct BloodTerminalApp: App {
+  @UIApplicationDelegateAdaptor(Alerts.self) private var alerts
   var body: some Scene {
     WindowGroup { RootView() }
   }
 }
 
 struct RootView: View {
+  @State private var review: PromptReview?
   @State private var client: Keep?
   @State private var issue = ""
   @State private var restored = false
@@ -19,13 +21,14 @@ struct RootView: View {
   var body: some View {
     NavigationStack {
       if let client {
-        TerminalView(client: client, disconnect: disconnect)
+        TerminalView(client: client, disconnect: disconnect, review: $review)
       } else if restored {
         PairView { client = $0 }
       } else {
         ProgressView()
       }
     }
+    .onOpenURL { review = PromptReview($0) }
     .tint(.mint)
     .preferredColorScheme(.dark)
     .overlay {

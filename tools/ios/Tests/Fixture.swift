@@ -20,6 +20,10 @@ struct Fixture {
       precondition(Pairing(bad) == nil)
     }
     precondition(Keep.singleLine("first\r\nsecond\u{1b}[A") == "first second [A")
+    let review = PromptReview(URL(string: "bloodterminal://prompt/task/123/deny")!)
+    precondition(review?.matches([Session(name: "task", state: "blocked", prompt: "123")]) == true)
+    precondition(review?.matches([Session(name: "task", state: "blocked", prompt: "124")]) == false)
+    precondition(PromptReview(URL(string: "bloodterminal://prompt/task/123/type")!) == nil)
     var changes = Changes()
     let blocked = Session(name: "build", state: "blocked")
     let done = Session(name: "build", state: "done")
@@ -42,7 +46,12 @@ struct Fixture {
       let client = Keep(link)
       defer { client.close() }
       let sessions = try await client.sessions()
-      precondition(sessions.contains { $0.name == "ios" })
+      guard let prompt = sessions.first(where: { $0.name == "ios" })?.prompt,
+        !prompt.isEmpty
+      else { throw KeepError.invalidReply }
+      try await client.call("mobile-register", "fixture", "ios:abcd")
+      try await client.call("mobile-register", "fixture", "ios:-")
+      try await client.call("decide", "ios", "allow:" + prompt)
       let clips = try await client.clips()
       precondition(clips.contains("demo.cast"))
       let clip = try await client.call("clip", "demo.cast")
@@ -53,8 +62,10 @@ struct Fixture {
       try await client.call("press", "ios", "enter")
       for _ in 0..<30 {
         let screen = try await client.call("screen", "ios")
-        if screen.contains("confirmed pairing works") {
-          print("Passed real Keep sessions, clips, type, press and screen on loopback")
+        if screen.contains("decided-y") && screen.contains("confirmed pairing works") {
+          print(
+            "Passed real Keep sessions, registration, approvals, clips, type, press and screen on loopback"
+          )
           return
         }
         try await Task.sleep(for: .milliseconds(100))

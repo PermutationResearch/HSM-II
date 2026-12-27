@@ -13,6 +13,7 @@ priv const MAX_LINES: u64 = 100_000u64
 pub struct About {
     pub name: str, pub attached: bool, pub started: i64, pub cwd: str, pub words: Vec<str>
     /// What the program says of itself: idle, working, done, error, blocked, or nothing.
+    pub prompt: str = ""
     pub state: str = "", pub said: str = "", pub title: str = ""
     /// For how long it has printed nothing.
     pub quiet_ms: i64 = 0
@@ -113,6 +114,7 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) -> bool needs { Keep, pt
     }
     // When the lines on disk last matched, while they do not.
     let unwritten: Option<i64> = .None
+    let answered: u64 = 0u64
     let typed: Vec<u8> = []
     let clip = Clip {}
     // Those who want to hear how it ends.
@@ -155,7 +157,7 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) -> bool needs { Keep, pt
         }
         while !over && next_frame(mut box) is .Some(f) {
             match f.kind {
-                INPUT => typed.push_bytes(f.body.view_of()),
+                INPUT => { answered = seen.reports.revision; typed.push_bytes(f.body.view_of()) },
                 SIZE => resize(p, mut screen, size_of(f.body.view_of())),
                 _ => {},
             }
@@ -166,6 +168,9 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) -> bool needs { Keep, pt
             if who < 0i32 { continue }
             let first = Inbox {}
             let frame = first_frame(who, mut first)
+            let prompt = if seen.reports.revision != answered && typed.is_empty() && seen.reports.all.len() == 1u64 && seen.reports.all[0].mood is .Blocked {
+                "$started-${p.process_id().raw().to_u64()}-${seen.reports.revision}"
+            } else { "" }
             match frame {
                 .Some(f) if f.kind == ATTACH => {
                     if guest >= 0i32 { let _ = send(guest, TAKEN, []); leave(guest) }
@@ -185,7 +190,7 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) -> bool needs { Keep, pt
                     over = true
                 },
                 .Some(f) if f.kind == ASK => {
-                    let about = About { name: name.clone(), attached: guest >= 0i32, started, cwd: seen.cwd.clone(), words: seen_words(words), title: seen.title.clone(), quiet_ms: (std.sys.Clock.wall().ns - printed) / 1_000_000, pid: p.process_id().raw().to_u64(), protocol: protocol_version() }
+                    let about = About { prompt: prompt.clone(), name: name.clone(), attached: guest >= 0i32, started, cwd: seen.cwd.clone(), words: seen_words(words), title: seen.title.clone(), quiet_ms: (std.sys.Clock.wall().ns - printed) / 1_000_000, pid: p.process_id().raw().to_u64(), protocol: protocol_version() }
                     if most_urgent(seen.reports) is .Some(r) { about.state = mood_word(r.mood); about.said = r.said.clone() }
                     let _ = send(who, ABOUT, std.bytes.of_str(std.json.encode(about)).view_of())
                     leave(who)
@@ -196,7 +201,17 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) -> bool needs { Keep, pt
                     let _ = send(who, SCREEN, std.bytes.of_str(text).view_of())
                     leave(who)
                 },
+                .Some(f) if f.kind == DECIDE => {
+                    let choice = utf8(f.body.view_of()) ?? ""
+                    if mobile_decide(prompt, choice) is .Some(keys) {
+                        answered = seen.reports.revision
+                        typed.push_bytes(std.bytes.of_str(keys).view_of())
+                        let _ = send(who, HEARD, [])
+                    }
+                    leave(who)
+                },
                 .Some(f) if f.kind == TYPE || f.kind == PRESS => {
+                    answered = seen.reports.revision
                     let bytes: Vec<u8> = if f.kind == TYPE { f.body.clone() } else { key_bytes(utf8(f.body.view_of()) ?? "", screen.modes.app_cursor) }
                     typed.push_bytes(bytes.view_of())
                     let _ = send(who, HEARD, [])
