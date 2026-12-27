@@ -37,6 +37,10 @@ pub fn Shop.written(s: Shop, asked: str, content: str, mut far: Outside) -> str 
     // `local://NAME` is a file this chat keeps.
     let path = s.local_path(asked)
     if url_scheme(path) is .Some(scheme) { fail Failed { why: "$scheme:// cannot be written; for a file of that very name, start the path with ./" } }
+    if guarded_files() {
+        s.put(path, content)?
+        return "wrote $asked"
+    }
     if s.special(path)? is .Some(kind) { fail Failed { why: "Cannot write '$asked': it is $kind, not a regular file or directory." } }
     if content.is_empty() && s.gone(path)? {
         let reads = true

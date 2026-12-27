@@ -121,6 +121,7 @@ priv fn Shop.perform(s: Shop, name: str, input: str, mut far: Outside) -> str ne
 /// Reading and writing also happen inside the sandbox, so that neither a link
 /// nor `..` leads anywhere a command could not go.
 pub fn Shop.text_of(s: Shop, path: str) -> str needs { Machine } fails { Failed } {
+    if guarded_files() { return s.guarded_file("read", path)? }
     let ran = s.run(["/bin/cat", "--", s.local_path(path)], 30)?
     if ran.code != 0 { fail Failed { why: std.text.trim(ran.text) } }
     ran.text
@@ -128,6 +129,15 @@ pub fn Shop.text_of(s: Shop, path: str) -> str needs { Machine } fails { Failed 
 
 pub fn Shop.put(s: Shop, path: str, text: str) needs { Machine } fails { Failed } {
     if s.looking { fail Failed { why: "this is plan mode: nothing may be changed" } }
+    if guarded_files() {
+        let old = s.guarded_file("before", path)?
+        let fresh = old.is_empty()
+        let before = if fresh { "" } else { old[1..old.len()].clone() }
+        if !fresh { s.guard_generated(path, before)? }
+        let _ = s.guarded_file("write", path, text)?
+        s.commit_wrote(path, before, text, fresh)
+        return
+    }
     // What was there, for `/commit`.
     let had = try s.text_of(path)
     let from = std.path.join(s.scratch, ".incoming")
