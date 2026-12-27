@@ -36,35 +36,37 @@ for _ in {1..40}; do
 done
 kill -0 "$pid"
 curl -fsS --max-time 2 "$OLLAMA_URL/api/tags" >/dev/null
-timeout 45 ./bin/ollama pull llama3.2:1b >pull.log 2>&1 || { tail -c 300 pull.log >&2; exit 1; }
+timeout 45 ./bin/ollama pull qwen2.5:0.5b >pull.log 2>&1 || { tail -c 300 pull.log >&2; exit 1; }
 # Ollama may reserialize the registry manifest when it saves the model.
 python3 - <<'PY'
 import hashlib, json, pathlib
-manifest = pathlib.Path("models/manifests/registry.ollama.ai/library/llama3.2/1b")
+manifest = pathlib.Path("models/manifests/registry.ollama.ai/library/qwen2.5/0.5b")
 data = json.loads(manifest.read_bytes())
 # This Ollama build appends a link to the original registry manifest.
 origin = data["layers"].pop()
-if origin.get("digest") != "sha256:baf6a787fdffd633537aa2eb51cfd54cb93ff08e28040095462bb63daf552878":
-    raise SystemExit("Unexpected llama3.2 origin")
+if origin.get("digest") != "sha256:a8b0c51577010a279d933d14c2a8ab4b268079d44c5c8830c0a93900f1827c67":
+    raise SystemExit("Unexpected qwen2.5 origin")
 canonical = json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
-if hashlib.sha256(canonical).hexdigest() != "ae56c9f432a7b3d01cd9f82f652a4e2f5e47fa59e9b61f65de54613c859081b6":
-    raise SystemExit("Unexpected llama3.2 manifest")
+if hashlib.sha256(canonical).hexdigest() != "01262239c827b3016002318ded94f1d422269107db283769b9078f3b487894b5":
+    raise SystemExit("Unexpected qwen2.5 manifest")
 PY
-# The smoke runs 19 turns on each side on CPU. The Ollama client sends
+# Use the smaller pinned CPU model for all 38 turns within the PR time limit.
+# External Ollama deployments keep their configured model.
+# The Ollama client sends
 # temperature and top_p but no num_predict. Bound only this disposable tag.
-printf 'FROM llama3.2:1b\nPARAMETER num_predict 16\n' >Modelfile
-timeout 10 ./bin/ollama create hsm-smoke:1b -f Modelfile >create.log 2>&1 || { tail -c 300 create.log >&2; exit 1; }
+printf 'FROM qwen2.5:0.5b\nPARAMETER num_predict 16\n' >Modelfile
+timeout 10 ./bin/ollama create hsm-smoke:0.5b -f Modelfile >create.log 2>&1 || { tail -c 300 create.log >&2; exit 1; }
 curl -fsS --max-time 20 "$OLLAMA_URL/api/chat" \
-  -d '{"model":"hsm-smoke:1b","messages":[{"role":"user","content":"Say hello."}],"stream":false}' |
+  -d '{"model":"hsm-smoke:0.5b","messages":[{"role":"user","content":"Say hello."}],"stream":false}' |
   python3 -c 'import json,sys
 reply=json.load(sys.stdin)
-if reply.get("model") != "hsm-smoke:1b" or not 0 < reply.get("eval_count", 0) <= 16:
+if reply.get("model") != "hsm-smoke:0.5b" or not 0 < reply.get("eval_count", 0) <= 16:
     sys.exit("Unexpected Ollama model or output length")
 if not reply.get("done") or not reply["message"]["content"].strip():
     sys.exit("Ollama returned no completed reply")
 print("Local Ollama inference passed:",reply["model"])'
 if [[ "$mode" == start ]]; then
-  echo 'OLLAMA_MODEL=hsm-smoke:1b' >>"${GITHUB_ENV:?}"
+  echo 'OLLAMA_MODEL=hsm-smoke:0.5b' >>"${GITHUB_ENV:?}"
   printf 'pid=%s\nwork=%s\n' "$pid" "$work" >>"${GITHUB_OUTPUT:?}"
   trap - EXIT
 fi
