@@ -175,7 +175,6 @@ wasmtime = { version = "48.0.9", default-features = false, features = ["cranelif
 
 # Federation HTTP server
 axum = { version = "0.7", features = ["ws", "multipart"] }
-tower = { version = "0.4", features = ["limit"] }
 tower-http = { version = "0.5", features = ["catch-panic", "cors", "trace", "fs"] }
 tokio-tungstenite = "0.23"
 url = "2"
@@ -315,7 +314,9 @@ research-tools = []
 
 [dev-dependencies]
 axum = { version = "0.7", features = ["json"] }
-tower = { version = "0.4", features = ["util"] }
+# Only test handlers use Tower 0.4's ServiceExt. A normal dependency
+# gives the fixture and default binaries different library fingerprints.
+tower = { version = "0.4", features = ["limit", "util"] }
 wat = "1"
 
 
