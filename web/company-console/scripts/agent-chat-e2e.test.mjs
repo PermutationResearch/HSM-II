@@ -817,56 +817,131 @@ async function startAdmissionTask() {
   assert.ok((await post("human-session", { displayName: "Agent Chat CI" })).authenticated);
   const active = await post("company-session", { companyId });
   assert.ok(active.active && active.company_id === companyId);
-  // Provision the actual task worker before the transcript opens.
-  const roster = await get("/api/company/companies/" + companyId + "/agents");
-  assert.ok(roster.ok, "Agent roster returned HTTP " + roster.status);
-  const worker = roster.json.agents?.find((agent) => agent.name?.startsWith("zeron-desktop-"));
-  assert.ok(worker, "The signed device must have a task worker");
-  const created = await post("company/companies/" + companyId + "/tasks", {
-    title: "Agent chat integration",
-    specification: "Exercise the operator chat and workspace tools in the scratch tenant.",
-    owner_persona: worker.name,
-    priority: 10,
+  const { taskId, worker } = await provisionSignedTask(companyId, api, get);
+  const grant = await post("company/companies/" + companyId + "/work-packages/delegations", {
+    grantor: "owner",
+    grantee: worker.name,
+    action_scope: "company_os:tools",
+    expires_in_hours: 1,
   });
-  const taskId = (created.task ?? created.row ?? created).id;
-  assert.ok(taskId, "Missing scratch task");
-  const grant = await consoleFetch(
-    UPSTREAM + "/api/company/companies/" + companyId + "/work-packages/delegations",
-    {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        grantor: "owner",
-        grantee: worker.name,
-        action_scope: "company_os:tools",
-        expires_in_hours: 1,
-      }),
-    },
-  );
-  assert.ok(grant.ok, "Scratch task worker delegation failed with HTTP " + grant.status);
-  await grant.arrayBuffer();
+  assert.ok(grant.ok && grant.delegation?.status === "active", "Missing active tool delegation");
+  assert.equal(grant.delegation.grantee, worker.name);
+  assert.equal(grant.delegation.action_scope, "company_os:tools");
   // Discovery and schema tests may run before the explicit seed test.
   const seeded = await post("company/companies/" + companyId + "/tools/seed-builtin", {});
   assert.ok(seeded.ok && seeded.seeded > 50);
   return { companyId, taskId, persona: worker.name };
 }
 
-const {
-  companyId: COMPANY_ID,
-  taskId: TASK_ID,
-  persona: PERSONA,
-} = admission
-  ? await startAdmissionTask()
-  : {
-      companyId: process.env.HSM_COMPANY_ID,
-      taskId: process.env.HSM_TASK_ID,
-      persona: process.env.HSM_PERSONA ?? "ceo",
-    };
-// Follow the offline certification contract. The launcher selects the
-// verified local model. Never fall back to a paid provider.
-const model = process.env.OLLAMA_MODEL;
-const hostModelBinding = admission
-  ? {
+// A roster read uses the human credential. The signed broker issues the
+// device's worker lazily on its first task mutation. Use the host's creation
+// event to select that exact worker, even when other devices are present.
+async function provisionSignedTask(companyId, mutate, read) {
+  const company = "/api/company/companies/" + companyId;
+  const created = await mutate(company + "/tasks", {
+    title: "Agent chat integration",
+    specification: "Exercise the operator chat and workspace tools in the scratch tenant.",
+    priority: 10,
+  });
+  assert.ok(created.ok, "Signed task creation returned HTTP " + created.status);
+  const taskId = created.json.task?.id;
+  assert.ok(taskId && created.json.task.company_id === companyId, "Missing scratch tenant task");
+  const events = await read(company + "/tasks/" + taskId + "/events");
+  assert.ok(events.ok, "Task events returned HTTP " + events.status);
+  assert.equal(events.json.company_id, companyId);
+  assert.equal(events.json.task_id, taskId);
+  const actor = events.json.events?.find((event) => event.event_type === "created")?.actor;
+  assert.match(
+    actor ?? "",
+    /^zeron-desktop-[0-9a-f]{20}$/,
+    "Task was not created by a signed desktop worker",
+  );
+  const roster = await read(company + "/agents");
+  assert.ok(roster.ok, "Agent roster returned HTTP " + roster.status);
+  const worker = roster.json.agents?.find((agent) => agent.name === actor);
+  assert.ok(
+    worker?.company_id === companyId &&
+      worker.role === "worker" &&
+      worker.adapter_type === "zeron-desktop" &&
+      worker.status === "active",
+    "Task creator must be this company's active desktop worker",
+  );
+  const assigned = await mutate(
+    "/api/company/tasks/" + taskId + "/context",
+    { owner_persona: worker.name },
+    "PATCH",
+  );
+  assert.ok(assigned.ok, "Signed task assignment returned HTTP " + assigned.status);
+  assert.equal(assigned.json.task?.id, taskId);
+  assert.equal(assigned.json.task.company_id, companyId);
+  assert.equal(assigned.json.task.owner_persona, worker.name);
+  return { taskId, worker };
+}
+
+test("signed task creation precedes the roster read and binds only its recorded worker", async () => {
+  const company = "/api/company/companies/scratch";
+  const task = { id: "task", company_id: "scratch" };
+  const worker = {
+    name: "zeron-desktop-0123456789abcdef0123",
+    company_id: "scratch",
+    role: "worker",
+    adapter_type: "zeron-desktop",
+    status: "active",
+  };
+  const other = { ...worker, name: "zeron-desktop-11111111111111111111" };
+  const calls = [];
+  const mutate = async (path, body, method = "POST") => {
+    calls.push([method, path, body.owner_persona]);
+    return { ok: true, json: { task: { ...task, ...body } } };
+  };
+  const read = (agents) => async (path) => {
+    calls.push(["GET", path]);
+    const json =
+      path === company + "/agents"
+        ? { agents }
+        : {
+            company_id: task.company_id,
+            task_id: task.id,
+            events: [{ event_type: "created", actor: worker.name }],
+          };
+    return { ok: true, json };
+  };
+  const result = await provisionSignedTask("scratch", mutate, read([other, worker]));
+  assert.equal(result.worker.name, worker.name);
+  assert.deepEqual(calls, [
+    ["POST", company + "/tasks", undefined],
+    ["GET", company + "/tasks/task/events"],
+    ["GET", company + "/agents"],
+    ["PATCH", "/api/company/tasks/task/context", worker.name],
+  ]);
+  for (const agents of [
+    [other],
+    [{ ...worker, status: "disabled" }],
+    [{ ...worker, company_id: "other" }],
+  ]) {
+    calls.length = 0;
+    await assert.rejects(
+      provisionSignedTask("scratch", mutate, read(agents)),
+      /active desktop worker/,
+    );
+    assert.ok(!calls.some(([method]) => method === "PATCH"));
+  }
+});
+
+let COMPANY_ID = process.env.HSM_COMPANY_ID;
+let TASK_ID = process.env.HSM_TASK_ID;
+let PERSONA = process.env.HSM_PERSONA ?? "ceo";
+let hostModelBinding;
+const LIVE = admission || !!(UPSTREAM && COMPANY_ID && TASK_ID);
+
+if (admission) {
+  // Keep fixture errors inside node:test, including during randomized runs.
+  test.before(async () => {
+    const model = process.env.OLLAMA_MODEL;
+    assert.equal(process.env.OLLAMA_URL, "http://127.0.0.1:11434");
+    assert.ok(model && !/:cloud|-cloud|:free/i.test(model), "Expected local Ollama model");
+    ({ companyId: COMPANY_ID, taskId: TASK_ID, persona: PERSONA } = await startAdmissionTask());
+    hostModelBinding = {
       schema: "hsm.company_os.host_model_binding.v1",
       source: "zeron_selected",
       attestation: { authority: "zeron", reference: "agent-chat-ci:" + TASK_ID },
@@ -874,23 +949,18 @@ const hostModelBinding = admission
       model,
       effective_model: model,
       fallback_policy: "deny",
-    }
-  : undefined;
-if (admission) {
-  assert.equal(process.env.OLLAMA_URL, "http://127.0.0.1:11434");
-  assert.ok(model && !/:cloud|-cloud|:free/i.test(model), "Expected local Ollama model");
+    };
+  });
 }
-
-const LIVE = !!(UPSTREAM && COMPANY_ID && TASK_ID);
 
 function skipIfNotLive(t) {
   if (!LIVE) t.skip("set HSM_CONSOLE_URL, HSM_COMPANY_ID, HSM_TASK_ID to run live tests");
 }
 
-/** POST JSON and return parsed body + status. */
-async function api(path, body) {
+/** Send JSON and return parsed body + status. */
+async function api(path, body, method = "POST") {
   const res = await consoleFetch(`${UPSTREAM}${path}`, {
-    method: "POST",
+    method,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
