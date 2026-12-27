@@ -449,11 +449,11 @@ def _flat():
         monitor = TaskMonitor.DUMMY
     return _api
 def _project():
-    """A project of its own that holds the program, in the sandbox's private /tmp."""
+    """Keep the project in the worker's writable scratch directory. /tmp can be read-only."""
     global project
     if "project" not in globals():
         import tempfile
-        project = pyghidra.open_project(tempfile.mkdtemp(dir="/tmp"), "exec", create=True)
+        project = pyghidra.open_project(tempfile.mkdtemp(prefix="ghidra-", dir=FOLDER), "exec", create=True)
         project.getProjectData().getRootFolder().createFile(program.getName(), program, monitor)
 if BACKEND == "radare2": r2 = _Own()
 if BACKEND == "rizin": rz = _Own()
