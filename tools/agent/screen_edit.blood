@@ -90,9 +90,32 @@ pub fn Line.keep(mut l: Line, was: str, at: u64) {
     l.redone = []
 }
 
+/// Arrow keys stay in the displayed list. A pointer pick or Tab fills
+/// the editor, leaving execution to Enter. Other keys resume text editing.
+priv fn Line.home_key(mut l: Line, key: str) -> bool {
+    let count = l.home_menu.len()
+    if key == "\u{1b}[A" || key == "\u{1b}OA" { l.home_index = (l.home_index + count - 1) % count; return true }
+    if key == "\u{1b}[B" || key == "\u{1b}OB" { l.home_index = (l.home_index + 1) % count; return true }
+    let pick = key.starts_with("\u{1b}[99;") && key.ends_with("~")
+    if pick || key == "\t" || key == "\r" {
+        let index = if pick { std.num.parse_u64(key[5..key.len() - 1].clone()) ?? count } else { l.home_index }
+        if index >= count { return true }
+        let command = l.home_menu[index].clone()
+        l.keep(l.text, l.at)
+        l.swap_word(command)
+        l.home_menu = []
+        l.home_index = 0
+        return key != "\r"
+    }
+    l.home_menu = []
+    l.home_index = 0
+    false
+}
+
 pub fn Line.press(mut l: Line, typed: str) -> Asked {
     if !l.secret.is_empty() { l.choose_secret(typed); return .Nothing }
     if !l.offered.is_empty() && l.choose_paste(typed) { return .Nothing }
+    if !l.home_menu.is_empty() && l.home_key(typed) { return .Nothing }
     let name: str = typed.clone()
     for r in l.remap { if r.0 == typed { name = r.1.clone() } }
     let yanked = l.yanked

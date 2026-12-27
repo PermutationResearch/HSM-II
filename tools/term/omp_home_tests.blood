@@ -1,0 +1,28 @@
+namespace bterm
+
+test "omp home follows the live prompt, hides on submit and leaves ordinary shells alone" {
+    let t = vt.Terminal.new(22u64, 96u64)
+    let bar = "model\tlocal\npath\tdemo"
+    t.feed_str("╭─ omp · Blood ───╮\r\n› Ask a question   ·   / commands   @ files\r\n╰──╯\x1b[A\r\x1b[2C")
+    assert bt_omp_prompt(t, "") is .None
+    assert bt_omp_prompt(t, bar) is .Some(home) && home.path == "demo" && home.before.is_empty() && home.after.is_empty()
+    t.feed_str("\r\x1b[J› café猫!\r\n╰──╯\x1b[A\r\x1b[8C")
+    assert bt_omp_prompt(t, bar) is .Some(typed) && typed.before == "café猫" && typed.after == "!"
+    t.feed_str("\r\noutput\r\n› ")
+    assert bt_omp_prompt(t, bar) is .None
+}
+
+test "omp menu carries the current choice and uses the same bounds as the card" {
+    let t = vt.Terminal.new(22u64, 96u64)
+    t.feed_str("╭─ omp · Blood ───╮\r\n› /m\r\n╰──╯\r\n  Commands\r\n  /model   Choose model   sonnet\r\n› /modelpreset    Select a preset\x1b[4A\r\x1b[4C")
+    let home = bt_omp_prompt(t, "model\tsonnet") ?? BtOmp {}
+    assert home.items.len() == 2 && home.selected == 1 && home.items[0].state == "sonnet" && home.items[1].name == "modelpreset"
+    assert bt_omp_layout(home, 300.0, 500.0) is .None
+    let .Some(box) = bt_omp_layout(home, 1000.0, 600.0) else { assert false; return }
+    assert box.left == 132.0 && box.top == 230.0
+    assert bt_omp_press(home, box, 200.0, 314.0) == "\x1b[99;1~"
+    assert bt_omp_press(home, box, 838.0, 334.0) == "\r"
+    assert bt_omp_press(home, box, 20.0, 20.0) == ""
+    assert bt_omp_press(BtOmp {}, box, 160.0, 340.0) == "\x1bp"
+    assert bt_omp_layout(BtOmp { before: std.text.repeat("a", 130u64) }, 1000.0, 600.0) is .None
+}

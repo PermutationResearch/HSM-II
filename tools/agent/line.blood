@@ -8,6 +8,11 @@ pub enum Asked { Nothing, Send, Quit, Drop, Complete, Picture, Editor, Find, Ord
 /// rows to show come out.
 pub struct Line {
     pub text: str = ""
+    /// The native first prompt and its current completion list. The terminal
+    /// can choose a row by number, never supply text to run as that row.
+    pub home: bool = false
+    pub home_menu: Vec<str> = []
+    pub home_index: u64 = 0
     /// `tui.mouse` outside the fullscreen window: the terminal reports clicks,
     /// `cursor_row` is the screen row it says the cursor is on, and `clicks`
     /// the rows under it that a click opens.
@@ -254,6 +259,7 @@ pub fn Line.settle(mut l: Line) {
     l.rest = []
     if !l.secret.is_empty() { l.choose_secret("\u{1b}"); return }
     if !l.offered.is_empty() { let _ = l.choose_paste("\u{1b}"); return }
+    if l.home { l.home = false; l.home_menu = []; return }
     if l.takes_escape() { l.leave() } else { l.escapes += 1 }
 }
 

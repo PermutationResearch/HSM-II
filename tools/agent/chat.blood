@@ -371,6 +371,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     if t.set.on_or("skills", "enableSkillCommands", true) { for x in t.skills { commands.push("/${x.name} ") } }
     for x in knows_of(t.kept.root).sayings() { commands.push("/${x.name} ") }
     let line = Line.with(past)
+    line.home = v.screen && had.is_empty() && t.first.is_empty() && !full.on && !t.set.yes("startup", "quiet") && std.sys.Env.var("BTERM_OMP_HOME") == .Some("1") && std.sys.Env.var("TERM_PROGRAM") == .Some("BloodTerminal")
     line.keys = own_keys(t.set)?
     line.ways = input_ways(t.set)?
     line.mouse = v.screen && t.set.yes("tui", "mouse")
@@ -427,6 +428,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
                 if !queued.is_empty() { t.first = std.text.join(queued, "\n"); continue }
             }
             let got = if v.screen { type_line(mut line, typed, t.kept.root, t.mind.desk, commands, due, foot, t.mind.me, t.writing())? } else { match next_line(mut input)? { .Some(l) => Typed.Text { text: l.clone() }, .None => Typed.End } }
+            if !(got is .Due) { line.home = false; line.home_menu = [] }
             // A `/btw` answer can be folded while nothing was written under it.
             if !(got is .Due) { Addons.note("btw_block", "") }
             if !line.secrets_named.is_empty() { secrets_named_now(line.secrets_named)?; line.secrets_named = [] }

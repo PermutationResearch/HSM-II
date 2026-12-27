@@ -4,6 +4,16 @@ Blood Terminal puts the Company OS cockpit beside its panes. It builds on
 `bterm`, the terminal that comes with Blood (MIT), with the changes in
 `desk.patch` and the panel of [`tools/desk`](../desk/README.md).
 
+## Open the Blood port of omp
+
+Run `code-agent chat` with the matching [Agent](../agent/README.md) build
+in a new shell. The PR preview also installs that build as `blood-agent`.
+The first prompt offers the model picker and a clickable slash menu.
+Press Esc to keep editing inline. The `omp` command still starts upstream
+omp when installed.
+
+## Window controls
+
 The first tab exposes the same controls as a second tab. Wide windows
 include Split Right, Split Down and Find alongside the command palette.
 Open the palette with Cmd+Shift+P on macOS or Ctrl+Shift+P on Linux.

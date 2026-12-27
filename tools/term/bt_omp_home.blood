@@ -1,0 +1,254 @@
+namespace bterm
+
+/// The first inline prompt of the Blood port of omp. The PTY owns editing,
+/// history and completions. Read only the current painted rows, so a draft
+/// never goes into a status report or the terminal's stored session metadata.
+priv struct BtOmpItem { name: str, summary: str, state: str, selected: bool }
+priv struct BtOmp {
+    model: str = "", path: str = "", before: str = "", after: str = "",
+    items: Vec<BtOmpItem> = [], selected: u64 = 0
+}
+
+priv fn bt_omp_item(row: str, model: str) -> Option<BtOmpItem> {
+    let picked = row.starts_with("› /")
+    if !picked && !row.starts_with("  /") { return .None }
+    let body = row[if picked { "› /".len() } else { 3u64 }..row.len()].clone()
+    let parts = std.text.splitn(body, " ", 2u64)
+    if parts.is_empty() || parts[0].is_empty() { return .None }
+    let name = parts[0].clone()
+    let summary = if parts.len() > 1 { std.text.trim(parts[1]) } else { "" }
+    let state: str = ""
+    if name == "plan" || name == "model" {
+        let cut = std.text.find(summary, "  ") ?? summary.len()
+        if cut < summary.len() {
+            state = std.text.trim(summary[cut..summary.len()])
+            summary = summary[0..cut].clone()
+        }
+        if name == "model" && state.is_empty() { state = model.clone() }
+    }
+    .Some(BtOmpItem { name, summary, state, selected: picked })
+}
+
+/// Split at the PTY's cell column, never at a byte offset.
+priv fn bt_omp_split(text: str, col: u64) -> (str, str) {
+    let i: u64 = 0
+    let cells: u64 = 0
+    while i < text.len() {
+        let end = i + 1
+        while end < text.len() && text.byte(end) & 192u8 == 128u8 { end += 1 }
+        let wide = std.text.str_width(text[i..end])
+        if cells + wide > col { break }
+        cells += wide
+        i = end
+    }
+    ("${text[0..i]}${std.text.repeat(" ", col.saturating_sub(cells))}", text[i..text.len()].clone())
+}
+
+priv fn bt_omp_prompt(term: vt.Terminal, bar: str) -> Option<BtOmp> {
+    if bar.is_empty() || term.viewport_offset() != 0 || term.selection() is .Some(_) { return .None }
+    let cursor = term.cursor()
+    let row = cursor.row
+    let rows = term.size().rows
+    if row == 0 || row + 1 >= rows || cursor.col < 2 { return .None }
+    if !term.row_text(row - 1).starts_with("╭─ omp · Blood ") || !term.row_text(row + 1).starts_with("╰─") { return .None }
+    let input = term.row_text(row)
+    if !input.starts_with("› ") && input != "›" { return .None }
+    let text = if input.len() > "› ".len() { input["› ".len()..input.len()].clone() } else { "" }
+    if cursor.col == 2 && text.starts_with("Ask a question   ·   / commands") { text = "" }
+    let (before, after) = bt_omp_split(text, cursor.col - 2)
+    let home = BtOmp { before, after, model: bt_bar_read(bar).model }
+    if home.model.is_empty() { return .None }
+    for part in std.text.lines(bar) {
+        if part.starts_with("path\t") { home.path = part[5..part.len()].clone() }
+    }
+    if text.starts_with("/") {
+        let at = row + 2
+        if at < rows && term.row_text(at).starts_with("  Commands") { at += 1 }
+        while at < rows {
+            let .Some(item) = bt_omp_item(term.row_text(at), home.model) else { break }
+            if item.selected { home.selected = home.items.len() }
+            home.items.push(item)
+            at += 1
+        }
+    }
+    .Some(home)
+}
+
+priv struct BtOmpLayout { left: f32, top: f32, width: f32, pill: f32, count: u64, start: u64 }
+
+/// Shared geometry for drawing and hit testing. Go back to the PTY rather
+/// than cropping text at small sizes or hiding a long line being edited.
+priv fn bt_omp_layout(home: BtOmp, w: f32, h: f32) -> Option<BtOmpLayout> {
+    let width = std.f32.min(736.0, w - 48.0)
+    if width < 320.0 || h < 340.0 || std.text.str_width("${home.before}${home.after}").to_f32() * 8.5 > width - 52.0 { return .None }
+    let top = h * 0.5 - 70.0
+    let pill = std.f32.min(width * 0.55, if home.model == "No model connected" { 114.0 } else { bt_bar_text_w(home.model) + 54.0 })
+    let count = std.num.min(home.items.len(), ((h - top - 58.0) / 32.0).to_u64())
+    let start = home.selected.saturating_sub(count.saturating_sub(1u64))
+    .Some(BtOmpLayout { left: (w - width) / 2.0, top, width, pill, count, start })
+}
+
+priv fn bt_omp_press(home: BtOmp, box: BtOmpLayout, x: f32, y: f32) -> str {
+    let dx = x - box.left
+    let dy = y - box.top
+    if box.count > 0 && dx >= 18.0 && dx < box.width - 36.0 && dy >= 48.0 && dy < 48.0 + box.count.to_f32() * 32.0 {
+        return "\u{1b}[99;${box.start + ((dy - 48.0) / 32.0).to_u64()}~"
+    }
+    if dy < 94.0 || dy >= 126.0 { return "" }
+    if dx >= box.width - 44.0 && dx < box.width - 12.0 { return "\r" }
+    if home.items.is_empty() && dx >= 14.0 && dx < 14.0 + box.pill { return "\u{1b}p" }
+    ""
+}
+
+priv fn bt_omp_icon(mut v: ui.View<BtMsg>, name: str, glyph: str, ink: ui.Color) {
+    if std.os.target() is .MacOs { ch_symbol(mut v, name, 16.0, 12.0, ink, false) }
+    else { v.text_box("glyph", glyph, .Fixed { pt: 16.0 }, .Hug, ch_text_style(mut v, ink, 13.0, ui.FACE_REGULAR)) }
+}
+
+/// Short dashes and scattered dots form a low horizon behind the editor.
+/// A row is one text run rather than a node per dot.
+priv fn bt_omp_sky(mut v: ui.View<BtMsg>, pal: ChPalette, w: f32, top: f32) {
+    let columns = std.num.min(320u64, (w / 8.0).to_u64() + 2u64)
+    let style = v.style(ui.Style { color: .Some(ch_tone(pal, 0x495164, 0xACB5C0)), font: ui.Font.sized(13.0, ui.FACE_MONO), text_trim: .Cap })
+    v.col("sky", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: std.f32.max(0.0, top - 157.0), left: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        for r in 0u64..13u64 {
+            let band: str = ""
+            for i in 0u64..columns {
+                let x = i * 100 / columns
+                let crest = std.num.min(12u64, std.num.min((std.num.max(x, 16u64) - std.num.min(x, 16u64)) / 3 + 3, (std.num.max(x, 71u64) - std.num.min(x, 71u64)) / 3))
+                let shade = (i * 53 + r * 47 + i * r * 13 + (i * i) / 23) % 19
+                band.push(if r < crest || shade < 6 || r < 6 && x > 38 && x < 60 { " " } else if r > 6 && shade > 16 { "─" } else { "·" })
+            }
+            v.row_ix(r, ui.Box { w: .Fill, h: .Fixed { pt: 17.5 }, align: .Center }) { mut v =>
+                v.text_box("dots", band.clone(), .Fill, .Hug, style)
+            }
+        }
+        v.row("horizon", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } }) { mut v =>
+            for i in 0u64..16u64 {
+                let tint = if i < 8 { ui.Color.srgb(185u8, 133u8, 255u8, 0.12 + i.to_f32() * 0.12) } else { ui.Color.srgb(76u8, 164u8, 250u8, 0.12 + (15u64 - i).to_f32() * 0.12) }
+                v.row_ix(i, ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(tint) }) }) { mut v => v.decorative() }
+            }
+        }
+    }
+}
+
+priv fn bt_omp_logo(mut v: ui.View<BtMsg>, pal: ChPalette) {
+    v.row("brand", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, align: .Center, justify: .Center, gap: 16.0 }) { mut v =>
+        v.col("pi", ui.Box { w: .Fixed { pt: 43.0 }, h: .Fixed { pt: 36.0 }, gap: 1.0 }) { mut v =>
+            for i in 0u64..10u64 {
+                let ink = ui.Color.srgb((183u64 - i * 14).to_u8(), (141u64 + i * 5).to_u8(), 247u8, 0.96)
+                let line = v.style(ui.Style { bg: .Some(ink) })
+                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 2.6 } }) { mut v =>
+                    if i < 2 {
+                        v.rect("cap", ui.Box { w: .Fill, h: .Fill, style: line })
+                    } else {
+                        v.spacer("in", .Fixed { pt: 10.0 }, .Fill)
+                        if i < 8 { v.rect("left", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fill, style: line }) }
+                        else { v.spacer("blank", .Fixed { pt: 7.0 }, .Fill) }
+                        v.spacer("gap", .Fixed { pt: 9.0 }, .Fill)
+                        v.rect("right", ui.Box { w: .Fixed { pt: if i == 9 { 10.0 } else { 7.0 } }, h: .Fill, style: line })
+                    }
+                }
+            }
+        }
+        v.col("name", ui.Box { w: .Hug, h: .Hug, gap: 5.0 }) { mut v =>
+            v.text("omp", "omp", ch_text_style(mut v, ch_ink(pal), 38.0, ui.FACE_SEMIBOLD))
+            v.text("version", "Blood 0.0.23", ch_text_style(mut v, ch_tone(pal, 0x919BAD, 0x515D72), 12.0, ui.FACE_REGULAR))
+        }
+    }
+}
+
+priv fn bt_omp_card(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: BtOmpLayout) {
+    let fg = ch_ink(pal)
+    let muted = ch_tone(pal, 0xA1ABBB, 0x485469)
+    let empty = home.before.is_empty() && home.after.is_empty()
+    let card = v.style(ui.Style {
+        bg: .Some(if pal.is_dark { ui.Color.srgb(32u8, 36u8, 46u8, 1.0) } else { ch_panel(pal) }),
+        border: .Some(ch_tone(pal, 0x2C303B, 0xCDD4DF)), border_w: 1.0, radius: 26.0,
+        shadow_blur: 15.0, shadow_alpha: 0.35, shadow_dy: 6.0, clip_children: true,
+    })
+    v.col("editor", ui.Box { style: card, w: .Fill, h: .Fixed { pt: 138.0 }, pad: ui.Insets.xy(13.0, 12.0) }) { mut v =>
+        v.row("input", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+            if empty {
+                v.text("hint", "What are we cooking?", ch_text_style(mut v, muted, 14.0, ui.FACE_REGULAR))
+            } else {
+                let input = ch_text_style(mut v, fg, 14.0, ui.FACE_REGULAR)
+                if !home.before.is_empty() { v.text("before", home.before.clone(), input) }
+                v.rect("cursor", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fixed { pt: 17.0 }, style: v.style(ui.Style { bg: .Some(ch_tone(pal, 0x21B9F4, 0x006591)) }) })
+                if !home.after.is_empty() { v.text("after", home.after.clone(), input) }
+            }
+        }
+        v.spacer("room", .Fill, .Fill)
+        v.row("controls", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0 }) { mut v =>
+            let pill = v.style(ui.Style { border: .Some(ch_tone(pal, 0x383D48, 0xBDC5D2)), border_w: 1.0, radius: 14.0, hover_bg: .Some(ch_tone(pal, 0x2C303B, 0xCDD4DF)), clip_children: true })
+            v.row("model", ui.Box { style: pill, w: .Fixed { pt: box.pill }, h: .Fixed { pt: 28.0 }, align: .Center, gap: 4.0, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+                bt_omp_icon(mut v, "sparkle", "✧", muted)
+                let model = if home.model == "No model connected" { "no-model" } else { home.model.clone() }
+                v.text_box("label", model, .Fill, .Hug, ch_text_style(mut v, fg, 13.0, ui.FACE_MEDIUM))
+                v.text("more", "⌄", ch_text_style(mut v, muted, 12.0, ui.FACE_MEDIUM))
+            }
+            if !home.path.is_empty() {
+                v.row("path", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 3.0, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                    bt_omp_icon(mut v, "folder", "▱", muted)
+                    v.text_box("dir", home.path.clone(), .Fill, .Hug, ch_text_style(mut v, muted, 12.0, ui.FACE_REGULAR))
+                }
+            } else { v.spacer("rest", .Fill, .Fill) }
+            let button = v.style(ui.Style { bg: .Some(if empty || !home.items.is_empty() { ch_tone(pal, 0x343943, 0xDBE1EA) } else { ch_tone(pal, 0x206D94, 0xA3DCFD) }), corners: .Circle, hover_bg: .Some(ch_tone(pal, 0x326F92, 0xADDDFB)) })
+            v.row("send", ui.Box { style: button, w: .Fixed { pt: 32.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                bt_omp_icon(mut v, "return", "↵", fg)
+            }
+        }
+    }
+}
+
+priv fn bt_omp_menu(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: BtOmpLayout) {
+    let bg = if pal.is_dark { ui.Color.srgb(26u8, 30u8, 38u8, 1.0) } else { ch_panel(pal) }
+    let sheet = v.style(ui.Style { bg: .Some(bg), radius: 16.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.42, border: .Some(ch_tone(pal, 0x2C303B, 0xCDD4DF)), border_w: 1.0, clip_children: true })
+    let ink = ch_ink(pal)
+    let muted = ch_tone(pal, 0xA1ABBB, 0x485469)
+    v.col("menu", ui.Box { style: sheet, w: .Fixed { pt: box.width - 54.0 }, h: .Hug, pad: ui.Insets.all(6.0) }) { mut v =>
+        for i in box.start..box.start + box.count {
+            let item = home.items[i].clone()
+            let color = if i == home.selected { ch_tone(pal, 0x383D46, 0xD6E0ED) } else { ui.Color.clear() }
+            let style = v.style(ui.Style { bg: .Some(color), hover_bg: .Some(ch_tone(pal, 0x282D36, 0xE2E9F0)), radius: 10.0, clip_children: true })
+            v.row_ix(i, ui.Box { style, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                let (symbol, glyph) = match item.name {
+                    "model" | "modelpreset" => ("sparkles", "✧"), "login" => ("key", "⚿"),
+                    "settings" => ("slider.horizontal.3", "☷"), "plan" => ("list.bullet", "≡"),
+                    "goal" => ("scope", "◎"), "resume" => ("clock.arrow.circlepath", "↺"),
+                    "git" => ("arrow.triangle.branch", "⑂"), "help" => ("questionmark.circle", "?"),
+                    _ => ("command", "/"),
+                }
+                bt_omp_icon(mut v, symbol, glyph, muted)
+                v.text("name", item.name.clone(), ch_text_style(mut v, ink, 13.0, ui.FACE_MEDIUM))
+                v.text_box("summary", item.summary.clone(), .Fill, .Hug, ch_text_style(mut v, muted, 13.0, ui.FACE_REGULAR))
+                if box.width > 550.0 && !item.state.is_empty() { v.text("state", item.state.clone(), ch_text_style(mut v, muted, 12.0, ui.FACE_REGULAR)) }
+            }
+        }
+    }
+}
+
+priv fn bt_draw_omp(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: BtOmpLayout, w: f32, h: f32) {
+    let back = if pal.is_dark { ui.Color.srgb(21u8, 24u8, 31u8, 1.0) } else { ch_bg(pal, 1.0) }
+    v.stack("omp_home", ui.Box { w: .Fill, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(back), clip_children: true }) }) { mut v =>
+        bt_omp_sky(mut v, pal, w, box.top)
+        let gap = std.f32.min(68.0, box.top - 68.0)
+        v.col("center", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: box.left, right: box.left, top: box.top - 56.0 - gap, bottom: 0.0 } }) { mut v =>
+            bt_omp_logo(mut v, pal)
+            v.spacer("space", .Fill, .Fixed { pt: gap })
+            bt_omp_card(mut v, pal, home, box)
+            if home.model == "No model connected" && box.count == 0 {
+                v.spacer("warn_gap", .Fill, .Fixed { pt: std.f32.min(80.0, (h - box.top - 180.0) / 2.0) })
+                v.row("warning", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.xy(20.0, 0.0), align: .Center }) { mut v =>
+                    bt_omp_icon(mut v, "exclamationmark.triangle", "!", ui.Color.srgb(244u8, 170u8, 46u8, 1.0))
+                    v.text_box("hint", "No model selected. Use /login to connect an account or /model to choose a local model.", .Fill, .Hug, ch_text_style(mut v, ch_fg(pal, 0.75), 13.0, ui.FACE_REGULAR))
+                }
+            }
+        }
+        if box.count > 0 {
+            v.col("choices", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: box.left + 18.0, top: box.top + 42.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                bt_omp_menu(mut v, pal, home, box)
+            }
+        }
+    }
+}

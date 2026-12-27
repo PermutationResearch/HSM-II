@@ -172,6 +172,10 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let shape: str = if asked is .Nothing { if chosen.is_empty() { help.shape.clone() } else { chosen } } else { "" }
         let text = line.rows(cols - std.num.min(shape_takes(shape), cols))
         let ghost = plain(line.ghost())
+        // Keep the ordinary PTY editor underneath the landing surface. Never
+        // cover paste confirmations, extension widgets or a multi-row draft.
+        if line.vim || !shape.is_empty() || help.ime_safe || line.soft || Addons.noted("ascii") == "on" { line.home = false }
+        let home = line.home && asked is .Nothing && text.rows.len() == 1 && line.note.is_empty() && spoken.note.is_empty() && voiced.is_empty() && ghost.is_empty() && !line.text.starts_with("@") && !line.text.starts_with(":") && high >= 16 && cols >= 48
         if asked is .Nothing && shape.is_empty() && line.text.is_empty() && ghost.is_empty() && !line.normal && !line.soft && cols >= 48 && !line.full.on && !help.ime_safe {
             ghost = "Ask a question   ·   / commands   @ files"
         }
@@ -187,7 +191,8 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let around = if shape_of_extension(shape) && Addons.on() { framed_by_extension(desk, shape, text, cols, state) } else { framed(shape, text, cols, state, help.ime_safe, tint, ascii) }
         let r = around.rows.clone()
         if asked is .Nothing && shape.is_empty() && !line.full.on && high >= 16 && cols >= 48 && !help.ime_safe && !line.vim && !ascii {
-            let frame: Vec<str> = ["${BLUE}╭─ Agent $OFF${DIM}${std.text.repeat("─", cols - 10)}╮$OFF"]
+            let title = if home { "omp · Blood" } else { "Agent" }
+            let frame: Vec<str> = ["${BLUE}╭─ $title $OFF${DIM}${std.text.repeat("─", cols - std.text.str_width(title) - 5)}╮$OFF"]
             for row in r.rows { frame.push(row.clone()) }
             frame.push("${DIM}╰${std.text.repeat("─", cols - 3)}╯$OFF")
             r.rows = frame
@@ -205,6 +210,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let foot = "${if line.note.is_empty() { "" } else { "${line.note}\n" }}${if spoken.note.is_empty() { "" } else { "${spoken.note}\n" }}${if voiced.is_empty() { "" } else { "$voiced\n" }}$shown_status${if file_text(std.path.join(desk, "viewers")) is .Some(n) { " · ● LIVE $n" } else { "" }}"
         // Behind and below the text, unless it is on its way.
         let extra: Vec<str> = []
+        line.home_menu = []
         if asked is .Nothing {
             let word = line.word_before()
             if offers.is_empty() && word.starts_with("/") && word.len() == line.at {
@@ -212,7 +218,11 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
                 let count = std.num.min(line.ways.shown, if room > 2 { room - 2 } else { 0 })
                 let near = command_choices(word, commands, count)
                 if !near.is_empty() && cols >= 43 { extra.push("  ${BLUE}Commands$OFF   ${DIM}Tab cycles   Enter runs$OFF") }
-                for n in near { extra.push(menu_row(n, cols, help, false)) }
+                if home && line.at == line.text.len() {
+                    line.home_menu = near.clone()
+                    if line.home_index >= near.len() { line.home_index = 0 }
+                }
+                for k in 0..near.len() { extra.push(menu_row(near[k], cols, help, !line.home_menu.is_empty() && k == line.home_index)) }
             } else if offers.is_empty() && word.len() > 1 && word.starts_with("@") {
                 if files is .None { files = .Some(names_here(root)) }
                 for n in like_most(line.ways.shown, files ?? [], word[1..word.len()].clone()) { extra.push("  $DIM${plain(first_columns(n, std.num.max(cols, 3) - 3))}$OFF") }

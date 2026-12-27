@@ -4613,7 +4613,7 @@ index 1eebe1757..8f35a4ae0 100644
  /// plus an optional replacement Bash rcfile path. Always sets `TERM_PROGRAM` and
  /// `TERM_PROGRAM_VERSION`.
  priv fn bt_prepare_shell_env(
-@@ -465,15 +465,27 @@ priv fn bt_prepare_shell_env(
+@@ -465,15 +465,28 @@ priv fn bt_prepare_shell_env(
      command: str,
      enable_integration: bool,
      login_shell: bool,
@@ -4626,6 +4626,7 @@ index 1eebe1757..8f35a4ae0 100644
 -    if !enable_integration || command.len() > 0u64 || (std.os.target() is .Windows) {
 +    // Where this terminal's own program is, for what a shell or an agent asks of it.
 +    env.push(("HSM_BTERM", bt_myself()))
++    env.push(("BTERM_OMP_HOME", "1"))
 +    env.push(("TERN_EXE", bt_myself()))
 +    env.push(("TERN_PANE_SOCKET", bt_ctl_socket()))
 +    if !enable_integration || command.len() > 0u64 {

@@ -59,7 +59,14 @@ symbols, the input line and colors. The local Ollama option uses a model you
 already have installed. Use `/model ollama/NAME` with a name from `ollama list`.
 The chat keeps an unsent draft in the editor if credentials are missing.
 
-Type `/` at the start of a line to discover commands. Tab inserts a suggestion
+In a current Blood Terminal, a new chat opens with the omp composer.
+Use the model button to open the model picker. Type `/`, move with Up or
+Down, then press Tab or click a row to put that command in the draft.
+Enter runs the highlighted command. Esc switches to the inline editor
+with the draft intact. The transcript, multiline drafts, Vim mode, custom
+composer shapes and small panes use the terminal editor.
+
+In the inline editor, type `/` at the start of a line. Tab inserts a suggestion
 and cycles through the list. Enter runs the command on the input line.
 `/model` and `/plan` show the current selection in the suggestions. A narrow
 terminal shows names alone.

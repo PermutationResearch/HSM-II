@@ -183,3 +183,17 @@ test "names that fit, the best first" {
     l.swap_word("@domain.txt ")
     assert l.text == "see @domain.txt "
 }
+
+test "native first prompt uses the same completion list for arrows, clicks and Enter" {
+    let home = Line { home: true, home_menu: ["/model ", "/login "], text: "/", at: 1 }
+    let next = typed(home, "\u{1b}[B")
+    assert next.home_index == 1 && next.text == "/"
+    assert next.take([13]) == .Send && next.text == "/login "
+    assert typed(home, "\u{1b}[99;1~").text == "/login "
+    assert typed(home, "\u{1b}[99;9~").text == "/"
+    assert typed(home, "\u{1b}[A\t").text == "/login "
+    assert typed(home, "x").home_menu.is_empty()
+    let back = typed(home, "\u{1b}")
+    back.settle()
+    assert !back.home && back.text == "/"
+}

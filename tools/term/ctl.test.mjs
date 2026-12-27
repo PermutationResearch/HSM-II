@@ -3462,6 +3462,46 @@ test(
   },
 );
 
+test(
+  "Blood omp home accepts a real command row and Escape preserves the draft",
+  {
+    skip: skip || (!process.env.AGENT_BIN && "set AGENT_BIN to the Blood agent"),
+  },
+  async (t) => {
+    const m = machine(t);
+    await m.start(["--cols", "110", "--rows", "36"]);
+    const id = m.ok(
+      "new-tab",
+      "--",
+      "/usr/bin/env",
+      "AGENT_INSIDE=1",
+      process.env.AGENT_BIN,
+      "chat",
+      "--url",
+      "http://127.0.0.1:1",
+      "--model",
+      "demo",
+    );
+    const view = () => m.ok("view", id);
+    await until(
+      () => view().includes("╭─ omp · Blood") && m.ok("bar", id).includes("model demo"),
+      "the first prompt",
+      30000,
+    );
+    m.ok("type", id, "/");
+    await until(() => view().includes("Switch the model"), "live completions");
+    const { x, y, w, h } = m.pane(id);
+    // The first visible command is 64 points down from the top of the card.
+    m.ok("click", String(Math.round(x + w / 2)), String(Math.round(y + h / 2 - 6)));
+    await until(() => view().includes("› /model"), "command picked without submission");
+    m.ok("send", id, "keys", "escape");
+    await until(
+      () => view().includes("╭─ Agent") && view().includes("› /model"),
+      "inline editing of the same draft",
+    );
+  },
+);
+
 test("an agent's composer bar lies under its pane, and Send types Enter", { skip }, async (t) => {
   const m = machine(t);
   await m.start();
