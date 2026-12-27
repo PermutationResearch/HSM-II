@@ -121,9 +121,11 @@ fi
 #
 # --no-run compiles the test binary and stops; running it needs a database and
 # belongs to the suites, not to this gate.
+# The explicit [profile.test] debug setting overrides the dev profile.
+# Match dependency codegen to the console build without changing assertions.
 echo "==> compiling the committed test binary (cargo test --lib --no-run)"
 if ! ( cd "$WORK" && CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_TARGET_DIR="$TARGET" \
-         cargo test --lib --no-run --quiet ); then
+         CARGO_PROFILE_TEST_DEBUG=0 cargo test --lib --no-run --locked --quiet ); then
   echo
   echo "FAIL: $LABEL compiles, but its TEST binary does not build from committed content."
   echo "      The production code is fine; the cfg(test) side is half-landed. Usual cause:"

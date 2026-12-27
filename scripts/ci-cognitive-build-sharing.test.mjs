@@ -493,3 +493,51 @@ test("cognitive clocks bind the exact check run to its name, attempt and start t
     else assert.equal(written, "");
   }
 });
+
+test("Rust producers retain workspace and fixture inputs while excluding unrelated payloads", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "cognitive-checkout-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd: directory, encoding: "utf8" });
+  const requiredFiles = [
+    "Cargo.toml",
+    "Cargo.lock",
+    ".cargo/config.toml",
+    "build.rs",
+    "src/lib.rs",
+    "tests/ci_smoke_world_fixture.rs",
+    "crates/company-os-core/Cargo.toml",
+    "research/hsm-research/src/lib.rs",
+    "migrations/001.sql",
+    "scripts/ci-budget.mjs",
+    "scripts/ci-cognitive-artifact.mjs",
+    "scripts/cargo-reliable.sh",
+    "web/remotion-company-console-ad/public/proof.json",
+    "claudedocs/runtime-baseline.json",
+  ];
+  const omitted = [
+    "web/remotion-company-console-ad/public/version/audio.wav",
+    "claudedocs/zeron-pi-review-01a11964/verification/native-transport/transport-tests",
+    "tasks/session-integration-recovery-01a134ae/human-inventory/fixture/migrations/001.sql",
+  ];
+  git("init", "-q");
+  for (const file of [...requiredFiles, ...omitted]) {
+    mkdirSync(join(directory, file, ".."), { recursive: true });
+    writeFileSync(join(directory, file), file);
+  }
+  git("add", "--", ...requiredFiles, ...omitted);
+  for (const id of producers) {
+    const checkout = jobs[id].steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+    assert.equal(checkout.with["sparse-checkout-cone-mode"], false);
+    assert.equal(checkout.with["sparse-checkout"], "${{ env.COGNITIVE_BUILD_CHECKOUT }}");
+    git(
+      "sparse-checkout",
+      "set",
+      "--no-cone",
+      ...workflow.env.COGNITIVE_BUILD_CHECKOUT.trim().split("\n"),
+    );
+    for (const file of requiredFiles)
+      assert.equal(readFileSync(join(directory, file), "utf8"), file);
+    for (const file of omitted)
+      assert.throws(() => readFileSync(join(directory, file)), { code: "ENOENT" });
+  }
+});

@@ -562,12 +562,15 @@ mod tests {
         let trainer = fixture.path().join("trainer");
         let replacement = fixture.path().join("replacement");
         let held_out_digest = crate::company_os::ttsr::sha256(b"held-out");
+        // The adapter writes a JSON request and closes stdin before accepting
+        // the score. Both trainers must read to EOF, even on a fast runner.
+        let prelude = "#!/bin/sh\nrequest=$(/bin/cat) || exit 1\n[ -n \"$request\" ] || exit 1\n";
         let approved = format!(
-            "#!/bin/sh\nprintf '%s\\n' '{{\"snapshot_digest\":\"{held_out_digest}\",\"score\":0.25,\"evidence_digest\":\"{}\"}}'\n",
+            "{prelude}printf '%s\\n' '{{\"snapshot_digest\":\"{held_out_digest}\",\"score\":0.25,\"evidence_digest\":\"{}\"}}'\n",
             crate::company_os::ttsr::sha256(b"approved-evidence")
         );
         let unapproved = format!(
-            "#!/bin/sh\nprintf '%s\\n' '{{\"snapshot_digest\":\"{held_out_digest}\",\"score\":0.99,\"evidence_digest\":\"{}\"}}'\n",
+            "{prelude}printf '%s\\n' '{{\"snapshot_digest\":\"{held_out_digest}\",\"score\":0.99,\"evidence_digest\":\"{}\"}}'\n",
             crate::company_os::ttsr::sha256(b"unapproved-evidence")
         );
         fs::write(&trainer, approved.as_bytes()).expect("approved trainer");
