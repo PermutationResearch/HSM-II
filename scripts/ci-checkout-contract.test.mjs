@@ -32,7 +32,8 @@ function actionInputs(source, action) {
         inputs[entry[1]] = entry[2].replace(/\s+#.*$/, "").replace(/^(["'])(.*)\1$/, "$2");
       }
     }
-    return [{ inputs, condition: step.match(/^(?:        |      - )if:\s*(.+)$/m)?.[1] }];
+    const id = step.match(/^        id: ([\w-]+)$/m)?.[1];
+    return [{ id, inputs, condition: step.match(/^(?:        |      - )if:\s*(.+)$/m)?.[1] }];
   });
 }
 
@@ -67,7 +68,19 @@ for (const file of files) {
   const caches = actionInputs(source, "Swatinem/rust-cache");
   if (caches.length) {
     test(`${file}: Rust cache restores on PRs and only main can save, including after failure`, () => {
-      for (const { inputs, condition } of caches) {
+      if (file === "full-suite.yml") {
+        assert.deepEqual(
+          caches.map(({ id }) => id),
+          ["workspace_probe", "rust_cache", "workspace_seed"],
+        );
+      }
+      for (const { id, inputs, condition } of caches) {
+        // The original restore must still save on main even after failure.
+        // The additional lookup never saves, and the dedicated producer must
+        // never persist a partially compiled dependency graph.
+        const probe = file === "full-suite.yml" && id === "workspace_probe";
+        const seed = file === "full-suite.yml" && id === "workspace_seed";
+        assert.equal(inputs["lookup-only"] ?? "false", String(probe));
         // Pinned rust-cache defaults: save-if=true, cache-on-failure=false.
         // Its post step runs on success OR cache-on-failure, then gates saving
         // on save-if. Evaluate both gates for actual event/ref combinations.
@@ -97,7 +110,7 @@ for (const file of files) {
               postRuns && String(resolve(inputs["save-if"] ?? "true", github)) === "true";
             assert.equal(
               saved,
-              save,
+              save && !probe && (!seed || success),
               `${event_name} ${ref} success=${success}: wrong cache save behavior`,
             );
           }

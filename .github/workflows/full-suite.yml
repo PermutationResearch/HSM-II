@@ -86,6 +86,7 @@ jobs:
     name: full / ${{ matrix.suite.id }}${{ matrix.suite.suffix }}
     needs: inventory
     outputs:
+      workspace_cache_hit: ${{ steps.workspace_probe.outputs.cache-hit }}
       modules: ${{ steps.cold_market.outputs.modules }}
       browser: ${{ steps.cold_market.outputs.browser }}
       console_modules: ${{ steps.cold_console.outputs.modules }}
@@ -131,7 +132,7 @@ jobs:
       # The Rust tests read claudedocs/runtime-baseline.json. Keep the
       # evidence and all crate inputs, excluding the unrelated binary and
       # recordings. Frozen inventory replay has its own complete checkout.
-      WORKSPACE_CHECKOUT: |-
+      WORKSPACE_CHECKOUT: &workspace_checkout |-
         /*
         !/claudedocs/zeron-pi-review-01a11964/verification/native-transport/transport-tests
         !/claudedocs/2026-10-13-zeron-desktop-qa/**/*.json
@@ -208,8 +209,7 @@ jobs:
         /web/company-console/next.config.mjs
         /web/company-console/scripts/parakeet-redux-stt.py
         requirements*.txt
-      # Only main publishes caches. Keep this workflow's writes separate from
-      # the default cognitive job, which already builds the locked dependencies.
+      # Fall back to the read-only cognitive cache on PRs while main warms the workspace.
       CI_RUST_CACHE_KEY: ${{ github.event_name == 'pull_request' && matrix.suite.id == 'rust:workspace' && 'cognitive-default' || format('full-{0}', matrix.suite.id) }}
       CI_TIMING_FILE: ${{ github.workspace }}/timings.jsonl
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.ci/playwright
@@ -258,7 +258,7 @@ jobs:
           appendFileSync(process.env.GITHUB_ENV, `CI_SETUP_STARTED=${Math.floor(started / 1000)}\nCI_TEST_SEED=${BigInt(process.env.GITHUB_RUN_ID) % 4294967296n}\nHSM_CARGO_TEST_JOBS=${availableParallelism()}\n`);
           // Match the producing job's Rust cache inputs. The larger stack
           // belongs to the test process and is restored before any Cargo build.
-          const setting = process.env.CI_RUST_CACHE_KEY === 'cognitive-default'
+          const setting = ['cognitive-default', 'full-rust:workspace'].includes(process.env.CI_RUST_CACHE_KEY)
             ? `CARGO_BUILD_JOBS=${availableParallelism()}` : 'RUST_MIN_STACK=8388608';
           appendFileSync(process.env.GITHUB_ENV, setting + '\n');
           JS
@@ -381,14 +381,23 @@ jobs:
         if: matrix.suite.kind == 'rust' || matrix.suite.id == 'package:crates/hsm-agent-bindings' || matrix.suite.id == 'node:scripts:desktop-binding'
         with:
           toolchain: ${{ matrix.suite.id == 'node:scripts:desktop-binding' && '1.97.0' || 'stable' }}
+      # Check for an exact dependency match without downloading a second archive.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        id: workspace_probe
+        if: matrix.suite.id == 'rust:workspace'
+        with:
+          shared-key: workspace-test-libs-v1
+          lookup-only: true
+          save-if: false
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        id: rust_cache
         if: matrix.suite.kind == 'rust' || matrix.suite.id == 'package:crates/hsm-agent-bindings' || matrix.suite.id == 'node:scripts:desktop-binding'
         with:
-          shared-key: ${{ env.CI_RUST_CACHE_KEY }}
+          shared-key: ${{ steps.workspace_probe.outputs.cache-hit == 'true' && 'workspace-test-libs-v1' || env.CI_RUST_CACHE_KEY }}
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Set the Rust test stack after restoring the shared dependencies
-        if: env.CI_RUST_CACHE_KEY == 'cognitive-default'
+        if: matrix.suite.id == 'rust:workspace'
         run: echo 'RUST_MIN_STACK=8388608' >> "$GITHUB_ENV"
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         id: dependencies
@@ -645,6 +654,43 @@ jobs:
           name: timings-${{ strategy.job-index }}
           path: timings.jsonl
           if-no-files-found: warn
+
+  # Only a successful main build can populate the test dependency cache.
+  # The matrix still builds and runs every target under its own deadlines.
+  seed-workspace:
+    needs: suites
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.suites.outputs.workspace_cache_hit == 'false' }}
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          filter: blob:none
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *workspace_checkout
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          toolchain: stable
+      - name: Match the workspace runner's Cargo parallelism
+        run: |
+          jobs=$(node -p 'require("node:os").availableParallelism()')
+          echo "HSM_CARGO_TEST_JOBS=$jobs" >> "$GITHUB_ENV"
+          echo "CARGO_BUILD_JOBS=$jobs" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        id: workspace_seed
+        with:
+          shared-key: workspace-test-libs-v1
+          cache-workspace-crates: false
+          cache-on-failure: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Warm the locked test dependency graph on cache miss
+        if: steps.workspace_seed.outputs.cache-hit != 'true'
+        run: bash scripts/cargo-reliable.sh test --workspace --lib --locked --no-run
 
   # A timed-out install never reaches cache/save. Use a clean runner to seed
   # later runs only. The failed matrix result still blocks the gate.

@@ -732,6 +732,7 @@ for (const [app, suite] of [
         .map((line) => line.split("=")),
     );
     const seed = workflow.jobs[`seed-${app}`];
+    ctx.steps.workspace_probe = { outputs: { "cache-hit": "" } };
     ctx.steps.cold_market = ctx.steps.cold_console = { outputs: { modules: "", browser: "" } };
     ctx.steps[`cold_${app}`] = { outputs };
     const needs = { suites: { outputs: values(suites.outputs) } };
@@ -771,8 +772,72 @@ for (const [app, suite] of [
   });
 }
 
+test("the main-only cache seed compiles all workspace libraries with the real test profile", (t) => {
+  const seed = workflow.jobs["seed-workspace"];
+  assert.equal(seed.needs, "suites");
+  assert.equal(
+    suites.outputs.workspace_cache_hit,
+    "${{ steps.workspace_probe.outputs.cache-hit }}",
+  );
+  const shouldSeed = (github, hit, cancelled = false) =>
+    evaluate(seed.if, {
+      github,
+      needs: { suites: { outputs: { workspace_cache_hit: hit } } },
+      cancelled: () => cancelled,
+    });
+  for (const [event_name, ref, expected] of [
+    ["push", "refs/heads/main", true],
+    ["push", "refs/heads/feature", false],
+    ["pull_request", "refs/pull/1/merge", false],
+    ["workflow_dispatch", "refs/heads/main", false],
+    ["merge_group", "refs/heads/gh-readonly-queue/main/pr-1", false],
+  ]) {
+    const github = { event_name, ref };
+    assert.equal(shouldSeed(github, "false"), expected);
+    assert.equal(shouldSeed(github, "true"), false);
+    assert.equal(shouldSeed(github, ""), false);
+    assert.equal(shouldSeed(github, "false", true), false);
+  }
+  const checkout = seed.steps.find((s) => s.uses?.startsWith("actions/checkout@"));
+  assert.equal(checkout.with["sparse-checkout"], suites.env.WORKSPACE_CHECKOUT);
+  assert.equal(checkout.with.submodules, "recursive");
+  assert.equal(checkout.with["persist-credentials"], false);
+  const probe = suiteSteps.find((s) => s.id === "workspace_probe");
+  const writer = seed.steps.find((s) => s.id === "workspace_seed");
+  const restore = suiteSteps.find((s) => s.id === "rust_cache");
+  assert.equal(writer.uses, restore.uses);
+  assert.equal(probe.uses, restore.uses);
+  assert.equal(writer.with["shared-key"], "workspace-test-libs-v1");
+  assert.equal(probe.with["shared-key"], writer.with["shared-key"]);
+  assert.equal(probe.with["lookup-only"], true);
+  assert.equal(probe.with["save-if"], false);
+  assert.equal(writer.with["cache-on-failure"], false);
+  assert.equal(writer.with["cache-workspace-crates"], false);
+  assert.ok(suiteSteps.indexOf(probe) < suiteSteps.indexOf(restore));
+  for (const id of ["rust:workspace", "node:scripts:desktop-binding", "node:scripts"]) {
+    assert.equal(evaluate(probe.if, { matrix: { suite: { id } } }), id === "rust:workspace");
+  }
+  const build = seed.steps.at(-1);
+  assert.ok(seed.steps.indexOf(writer) < seed.steps.indexOf(build));
+  assert.equal(
+    build.run.trim(),
+    "bash scripts/cargo-reliable.sh test --workspace --lib --locked --no-run",
+  );
+  for (const hit of ["true", "false", ""]) {
+    const steps = { workspace_seed: { outputs: { "cache-hit": hit } } };
+    assert.equal(evaluate(build.if, { steps }), hit !== "true");
+  }
+  const root = fixture(t);
+  const output = join(root, "settings");
+  const settings = seed.steps.find((s) => s.run?.includes("CARGO_BUILD_JOBS"));
+  assert.ok(seed.steps.indexOf(settings) < seed.steps.indexOf(writer));
+  const result = shell(settings.run, root, { GITHUB_ENV: output });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(readFileSync(output, "utf8"), /^HSM_CARGO_TEST_JOBS=(\d+)\nCARGO_BUILD_JOBS=\1$/m);
+});
+
 test("only workspace PRs borrow the read-only cognitive dependency cache", (t) => {
-  const index = suiteSteps.findIndex((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+  const index = suiteSteps.findIndex((step) => step.id === "rust_cache");
   assert.ok(index > 0 && index < prepareIndex);
   const cache = suiteSteps[index];
   const key = (id, event_name) =>
@@ -781,7 +846,18 @@ test("only workspace PRs borrow the read-only cognitive dependency cache", (t) =
       github: { event_name },
       format: (template, value) => template.replace("{0}", value),
     });
-  assert.equal(cache.with["shared-key"], "${{ env.CI_RUST_CACHE_KEY }}");
+  assert.match(cache.uses, /^Swatinem\/rust-cache@/);
+  for (const event of ["push", "pull_request", "merge_group"]) {
+    const fallback = key("rust:workspace", event);
+    for (const hit of ["true", "false", ""]) {
+      const steps = { workspace_probe: { outputs: { "cache-hit": hit } } };
+      const selected = evaluate(cache.with["shared-key"], {
+        steps,
+        env: { CI_RUST_CACHE_KEY: fallback },
+      });
+      assert.equal(selected, hit === "true" ? "workspace-test-libs-v1" : fallback);
+    }
+  }
   assert.equal(key("rust:workspace", "pull_request"), "cognitive-default");
   // rust-cache fingerprints RUST* and CARGO* even for sparse-checkout strings.
   // A checkout-only variable produced a different key with the same lockfiles.
@@ -797,7 +873,7 @@ test("only workspace PRs borrow the read-only cognitive dependency cache", (t) =
   const stack = suiteSteps.findIndex((step) => step.run?.includes("echo 'RUST_MIN_STACK="));
   assert.ok(index < stack && stack < prepareIndex);
   assert.equal(
-    evaluate(suiteSteps[stack].if, { env: { CI_RUST_CACHE_KEY: "cognitive-default" } }),
+    evaluate(suiteSteps[stack].if, { matrix: { suite: { id: "rust:workspace" } } }),
     true,
   );
   const root = fixture(t);
@@ -846,13 +922,15 @@ globalThis.fetch = async (url, options) => {
   assert.match(readFileSync(envFile, "utf8"), /^CI_SETUP_STARTED=1767225600$/m);
   assert.equal(step.env.CI_JOB_ID, "${{ job.check_run_id }}");
   assert.match(readFileSync(envFile, "utf8"), /^RUST_MIN_STACK=8388608$/m);
-  writeFileSync(envFile, "");
-  const workspace = execute({}, "cognitive-default");
-  assert.equal(workspace.status, 0, workspace.stderr);
-  const settings = readFileSync(envFile, "utf8");
-  assert.match(settings, /^HSM_CARGO_TEST_JOBS=(\d+)\nCARGO_BUILD_JOBS=\1$/m);
-  assert.equal(suites.env.RUST_MIN_STACK, undefined);
-  assert.doesNotMatch(settings, /RUST_MIN_STACK/);
+  for (const cache of ["cognitive-default", "full-rust:workspace"]) {
+    writeFileSync(envFile, "");
+    const workspace = execute({}, cache);
+    assert.equal(workspace.status, 0, workspace.stderr);
+    const settings = readFileSync(envFile, "utf8");
+    assert.match(settings, /^HSM_CARGO_TEST_JOBS=(\d+)\nCARGO_BUILD_JOBS=\1$/m);
+    assert.equal(suites.env.RUST_MIN_STACK, undefined);
+    assert.doesNotMatch(settings, /RUST_MIN_STACK/);
+  }
   for (const change of [
     { id: 43 },
     { run_id: 88 },
