@@ -68,13 +68,19 @@ const threeScans = new Set([
   "world grant child routes require their parent helper to revalidate live human authority",
 ]);
 
-export function partition(names, shard) {
+const workers = 3;
+
+export function partition(names, shard, { negativeControl = false } = {}) {
   const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(shard);
   if (!match) throw new Error(`Invalid inventory shard: ${shard}`);
   const [, index, count] = match.map(Number);
   if (index > count || count > names.length) throw new Error(`Empty inventory shard: ${shard}`);
   const slots = (name) => (threeScans.has(name) ? 2 : 1);
   const groups = Array.from({ length: count }, () => ({ load: 0, cases: [] }));
+  // The historical rejection runs before any positive worker can start. Charge
+  // that serial scan to each worker on shard one, leaving at least one real
+  // case there even when callers ask for a shard per test.
+  if (negativeControl) groups[0].load = Math.min(workers, Math.floor(names.length / count) - 1);
   for (const name of [...names].sort((a, b) => slots(b) - slots(a))) {
     const group = groups.reduce((best, next) => (next.load < best.load ? next : best));
     group.cases.push(name);
@@ -132,8 +138,8 @@ export async function replayHuman(inputs) {
   const names = await caseNames(file);
   assert.equal(names.length, 87, "Expected all frozen cases to register");
   const shard = value ?? "1/1";
-  const selected = partition(names, shard);
   const red = file === join(inventory, "recognition-red", tests);
+  const selected = partition(names, shard, { negativeControl: red });
   if (red && shard.startsWith("1/")) await execute(resolve(file), [boundary], true);
 
   // The historical validator must reject the protected seam. All positive
@@ -145,7 +151,7 @@ export async function replayHuman(inputs) {
       copyFileSync(join(inventory, "fixture", validator), join(overlay, validator));
     }
     const target = overlay ? join(overlay, tests) : resolve(file);
-    const n = Math.min(3, selected.length);
+    const n = Math.min(workers, selected.length);
     const jobs = Array.from({ length: n }, (_, i) =>
       execute(target, partition(selected, `${i + 1}/${n}`)),
     );

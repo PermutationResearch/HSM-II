@@ -94,7 +94,12 @@ test("both frozen snapshots assign every generated test to exactly one worker", 
     assert.equal(heavy.length, 4);
     const selected = [];
     for (let index = 1; index <= 16; ++index) {
-      const shard = partition(names, `${index}/16`);
+      const negativeControl = directory === "recognition-red";
+      const shard = partition(names, `${index}/16`, { negativeControl });
+      if (negativeControl && index === 1) {
+        assert.equal(shard.length, 3, "leave time for the sequential negative control");
+        assert.ok(shard.every((name) => !heavy.includes(name)));
+      }
       for (let worker = 1; worker <= 3; ++worker) {
         const cases = partition(shard, `${worker}/3`);
         const limit = cases.some((name) => heavy.includes(name)) ? 1 : 2;
@@ -103,6 +108,7 @@ test("both frozen snapshots assign every generated test to exactly one worker", 
       }
     }
     assert.deepEqual(selected.sort(), [...names].sort());
+    assert.equal(partition(names, "1/87", { negativeControl: true }).length, 1);
     for (const bad of ["0/16", "17/16", "1/88", "", "1/0"]) {
       assert.throws(() => partition(names, bad), /inventory shard/);
     }
