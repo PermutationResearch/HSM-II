@@ -668,6 +668,16 @@ if [[ "$PWD" == */web/research/core/json-runtime ]]; then exit 0; fi
 node -e 'const core=require("./package-lock.json").packages["node_modules/playwright-core"]; if(core.version!=="1.2.3"||core.integrity!=="sha512-"+"A".repeat(86)+"==") process.exit(77)'
 mkdir -p node_modules/playwright-core
 echo 'if(process.argv.slice(2).join(" ")!=="install chromium")process.exit(76);require("node:fs").writeFileSync(process.env.INSTALLER_CALLS+".browser",require("node:os").tmpdir())' >node_modules/playwright-core/cli.js
+# Resolve both probes here even when CI adds the Console to NODE_PATH.
+cat > node_modules/playwright-core/index.js <<'CORE'
+exports.chromium = {
+  executablePath: () => "fixture",
+  async launch(options) {
+    require("node:fs").appendFileSync(process.env.INSTALLER_CALLS + ".probes", options.executablePath ? "full " : "shell ");
+    return { async close() {} };
+  }
+};
+CORE
 `,
   );
   const args = ["--suite", "package:web/market-desk", "--phase", "setup"];
@@ -682,6 +692,7 @@ echo 'if(process.argv.slice(2).join(" ")!=="install chromium")process.exit(76);r
   assert.equal(cold.status, 83, cold.stderr);
   const scratch = readFileSync(stub.calls + ".browser", "utf8");
   assert.equal(dirname(scratch), root);
+  assert.equal(readFileSync(stub.calls + ".probes", "utf8").trim(), "full shell");
   assert.deepEqual(readFileSync(stub.calls, "utf8").trim().split("\n"), Array(3).fill(scratch));
   assert.equal(existsSync(scratch), false, "clean up temporary downloads even on failure");
   // A second run has working npm installs. A failing standalone launch must
