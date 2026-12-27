@@ -4,6 +4,7 @@ namespace bterm
 
 priv const BT_SCENARIO_HELP: str = "bterm shot FILE.txt... [--out DIR] [--flat] [--size WxH[@S]] [--theme light|dark|both] [--prelude FILE]
 bterm film --run SCRIPT.lua [ARGS...]
+bterm film PROJECT.lua|PLAN.json [--plan NEW.json] [--from BEAT] [--to BEAT] [--mute]
 bterm film FILE.txt --out FILE.mp4 [--fps N] [--still NAME | --sheet NAME,NAME...] [--audio FILE.wav]
 Use record SECONDS in a movie, or record start NAME [fps N] [speed X], record speed X and record stop during shot. Pass --lua for a trusted Lua program that prints scenario lines.
 bterm serve [--control SOCKET] [--out DIR]
@@ -156,6 +157,7 @@ priv struct BtScript {
     next_frame: u64 = 0u64,
     speed: f64 = 1.0f64,
     recording: bool = false,
+    timeline: bool = false,
     take: u64 = 0u64,
     audio: str = "",
     still: str = "",
@@ -204,6 +206,16 @@ priv fn bt_script_play(mut play: BtScript, file: str, body: str) -> Result<str, 
         number += 1u64
         let words = match bt_script_words(line) { .Ok(v) => v, .Err(why) => return bt_refuse("$file:$number: $why") }
         if words.is_empty() { continue }
+        if play.timeline && words[0u64] == "film-frames" && words.len() == 2u64 {
+            let count = bt_number(words[1u64]) ?? 0u64
+            if count == 0u64 { return bt_refuse("invalid frame count") }
+            if !play.still.is_empty() || !play.sheet.is_empty() { continue }
+            for _ in 0u64..count {
+                let _ = bt_script_ask(play.socket, ["picture", "${play.work}/${play.take}-${play.frames}.png"])?
+                play.frames += 1u64
+            }
+            continue
+        }
         if words[0u64] == "record" && words.len() >= 2u64 && words[1u64] == "start" {
             if play.printing && play.shots.is_empty() { play.shots = bt_script_ask(play.socket, ["shot-directory"])? }
             if !play.movie.is_empty() || play.shots.is_empty() { return bt_refuse("start one recording during shot or serve") }
@@ -284,7 +296,7 @@ priv fn bt_script_play(mut play: BtScript, file: str, body: str) -> Result<str, 
                 .Ok(text) => if play.printing || shot { let _ = try std.sys.Stdio.write_out(text) },
             }
         }
-        if !play.movie.is_empty() && play.still.is_empty() && play.sheet.is_empty() {
+        if !play.timeline && !play.movie.is_empty() && play.still.is_empty() && play.sheet.is_empty() {
             let _ = bt_script_ask(play.socket, ["picture", "${play.work}/${play.take}-${play.frames}.png"])?
             play.frames += 1u64
         }
@@ -413,7 +425,26 @@ priv fn bt_script_execute(words: [str]) -> Result<str, str> needs { std.sys.Proc
     let flat = bt_flag(mut args, "--flat")
     let lua = bt_flag(mut args, "--lua")
     let prelude = match bt_flag_value(mut args, "--prelude") { .Some(f) => std.sys.Fs.read_text(f) ?? return bt_refuse("cannot read $f"), .None => "" }
-    let size = bt_flag_value(mut args, "--size") ?? "1024x640"
+    let timeline = ""
+    let size = bt_flag_value(mut args, "--size") ?? ""
+    let fps = if film { bt_flag_value(mut args, "--fps") ?? "" } else { "" }
+    let mute = film && bt_flag(mut args, "--mute")
+    if film && !lua && !args.is_empty() && (args.contains("--plan") || args[0u64].ends_with(".lua") || args[0u64].ends_with(".json")) {
+        let dest = bt_flag_value(mut args, "--plan") ?? ""
+        let start = bt_flag_value(mut args, "--from") ?? ""
+        let stop = bt_flag_value(mut args, "--to") ?? ""
+        if args.is_empty() || args[0u64].starts_with("--") { return bt_refuse(BT_SCENARIO_HELP) }
+        let project = bt_over_local(["python3", "-I", "-c", BT_FILM_PLAN, args[0u64].clone(), dest.clone(), start, stop, fps.clone(), if mute { "1" } else { "" }])?
+        if !dest.is_empty() { return bt_done("$dest\n") }
+        let at = std.text.find(project, "\n") ?? return bt_refuse("missing film timeline")
+        let meta = std.text.split(project[0u64..at].clone(), " ")
+        if meta.len() != 4u64 { return bt_refuse("invalid film timeline") }
+        fps = meta[0u64].clone()
+        mute = meta[1u64] == "silent"
+        if size.is_empty() { size = "${meta[2u64]}x${meta[3u64]}" }
+        timeline = project[at + 1u64..project.len()].clone()
+    }
+    if size.is_empty() { size = "1024x640" }
     let dimensions = std.text.split(size, "@")
     let scale = bt_flag_value(mut args, "--scale") ?? (if dimensions.len() == 2u64 { dimensions[1u64].clone() } else { "1" })
     let wh = std.text.split(dimensions[0u64], "x")
@@ -436,7 +467,9 @@ priv fn bt_script_execute(words: [str]) -> Result<str, str> needs { std.sys.Proc
             play.audio = if audio == "auto" { bt_film_audio_name(out) } else { audio.clone() }
             if !(std.sys.Fs.exists(play.audio) ?? false) { return bt_refuse("missing audio: ${play.audio}") }
         }
-        play.fps = bt_number(bt_flag_value(mut args, "--fps") ?? "4") ?? 0u64
+        if mute { play.audio = "" }
+        play.timeline = !timeline.is_empty()
+        play.fps = if fps.is_empty() { 4u64 } else { bt_number(fps) ?? 0u64 }
         if args.len() != 1u64 || play.fps < 1u64 || play.fps > 60u64 { return bt_refuse(BT_SCENARIO_HELP) }
     }
     if lua && (args.len() != 1u64 || !args[0u64].ends_with(".lua")) { return bt_refuse("--lua expects a trusted .lua file") }
@@ -453,7 +486,7 @@ priv fn bt_script_execute(words: [str]) -> Result<str, str> needs { std.sys.Proc
     for file in files {
         let name = std.path.file_name(file) ?? "shot"
         if name.ends_with(".txt") || lua { name = name[0u64..name.len() - 4u64].clone() }
-        let body = if lua {
+        let body = if play.timeline { timeline.clone() } else if lua {
             let printed = bt_over_local(["lua", "--", file.clone()])?
             let lines = ""
             for line in bt_lua_project(printed) { lines.push("$line\n") }

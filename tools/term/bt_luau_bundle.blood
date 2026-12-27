@@ -1,0 +1,101 @@
+/// Restricted UI entries receive a keyed terminal view. Unlike service
+/// entries, they get no program, file, network, logging or native loader API.
+namespace bterm
+
+priv const BT_LUAU_BUNDLE: str = r##"mountBundle = function(model, send)
+  local env = {
+    assert = assert, error = error, pcall = pcall, pairs = pairs, ipairs = ipairs,
+    next = next, select = select, tonumber = tonumber, tostring = tostring,
+    type = type, typeof = typeof, unpack = unpack, string = string, table = table,
+    math = math, utf8 = utf8, bit32 = bit32,
+  }
+  local function evaluate(source, name)
+    local fn, err = loadstring(source, name)
+    assert(fn, err)
+    setfenv(fn, env)
+    return fn()
+  end
+  local loaded, loading = {}, {}
+  function env.require(name)
+    if loaded[name] ~= nil then return loaded[name] end
+    assert(not loading[name], "cycle in UI modules")
+    loading[name] = true
+    local source = assert(__bundle.modules[name], "undeclared UI module")
+    loaded[name] = evaluate(source, name)
+    loading[name] = nil
+    return loaded[name]
+  end
+  local app = evaluate(__bundle.entry, "bundle")
+  local root = {children = {}}
+  local nodes, timers, serial = {[""] = root}, {}, 0
+  local view = {}
+  local function find(key) return assert(nodes[key], "no such UI element") end
+  function view.el(key, parent, tag)
+    assert(type(key) == "string" and key ~= "" and not string.find(key, "[%c=]"), "invalid UI key")
+    if nodes[key] then
+      assert(nodes[key].parent == parent and nodes[key].tag == tag, "conflicting UI key")
+      return
+    end
+    local element = {key = key, tag = tag, parent = parent, children = {}, events = {}, text = ""}
+    table.insert(find(parent).children, element)
+    nodes[key] = element
+  end
+  function view.text(key, value) find(key).text = tostring(value) end
+  function view.bind(key, name) find(key).events[name] = true end
+  function view.cancel(id)
+    if timers[id] then timers[id].handle:cancel() timers[id] = nil end
+  end
+  function view.remove(key)
+    assert(key ~= "", "cannot remove root")
+    local element = find(key)
+    for _, child in table.clone(element.children) do view.remove(child.key) end
+    for id, timer in timers do if timer.owner == key then view.cancel(id) end end
+    local siblings = find(element.parent).children
+    table.remove(siblings, table.find(siblings, element))
+    nodes[key] = nil
+  end
+  local function schedule(ms, fn, owner, repeatIt)
+    if owner then find(owner) end
+    serial += 1
+    local id = serial
+    local function fire()
+      if not repeatIt then timers[id] = nil end
+      fn(view)
+      if timers[id] then timers[id].handle = tern.timer(ms, fire) end
+    end
+    timers[id] = {owner = owner, handle = tern.timer(ms, fire)}
+    return id
+  end
+  function view.after(ms, fn, owner) return schedule(ms, fn, owner, false) end
+  function view.every(ms, fn, owner) return schedule(ms, fn, owner, true) end
+  function view.send(key, name, value)
+    find(key)
+    send({key = key, target = key, ev = name, value = value or ""})
+  end
+  local function receive(event)
+    local action = happened(event)
+    if not action then return end
+    local key = action.act
+    local element = find(key)
+    local name = if action.value ~= nil then "submit" else "click"
+    if not element.events[name] then return end
+    local ev = {key = key, target = key, ev = name, value = action.value or ""}
+    if app.event then app.event(view, ev) else send(ev) end
+  end
+  local function draw(element)
+    for _, child in element.children do
+      local text = string.gsub(child.text, "[%c]", " ")
+      if child.events.submit then print("@input", child.key, text)
+      elseif child.events.click then print("@act", child.key, text)
+      elseif text ~= "" then print(text) end
+      draw(child)
+    end
+  end
+  app.mount(view, model)
+  return {
+    update = function(value) if app.update then app.update(view, value) end end,
+    receive = receive,
+    draw = function() draw(root) end,
+  }
+end
+"##

@@ -34,9 +34,10 @@ for root in map(Path, source_dirs):
         text = re.sub(r"(?m)^namespace ui$", "namespace bui", text)
         # Raw strings include the Luau plugin host. Its local ui.span and
         # other ui functions are independent of Blood's host namespace.
+        # The manifest parser also needs its literal "[ui." prefix unchanged.
         source.write_text(re.sub(
             r'(?s:r(?P<hashes>#+)".*?"(?P=hashes))|'
-            r'\bui\.(?!(?:desktop|authority|doc|handoff|render_plan|tokens)\.)',
+            r'(?<!"\[)\bui\.(?!(?:desktop|authority|doc|handoff|render_plan|tokens)\.)',
             lambda match: match[0] if match["hashes"] else "bui.", text,
         ))
 

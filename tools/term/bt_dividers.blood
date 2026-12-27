@@ -214,7 +214,15 @@ priv fn bt_block_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f
     let left = body.x + app.wins[wi].model.panes[pi].state.metrics.pad_x
     let cw = app.wins[wi].model.panes[pi].state.metrics.cell_w
     if x >= left && cw > 0.0 {
-        let hit = app.wins[wi].model.panes[pi].state.term.sink.tsp_hit(app.wins[wi].model.panes[pi].state.snap, ((y - top) / ch).to_u64(), ((x - left) / cw).to_u64())
+        let line = ((y - top) / ch).to_u64()
+        let col = ((x - left) / cw).to_u64()
+        if app.wins[wi].model.panes[pi].state.term.sink.tsp_place(app.wins[wi].model.panes[pi].state.snap, line, col) is .Some(events) {
+            let bytes = ""
+            for event in events { bytes.push(bt_tsp_wire(BtTspReply { kind: "e", body: event.clone() })) }
+            if bytes.is_empty() { return true }
+            return bt_type_into(mut app, wi, at.pane, bytes, mux)
+        }
+        let hit = app.wins[wi].model.panes[pi].state.term.sink.tsp_hit(app.wins[wi].model.panes[pi].state.snap, line, col)
         if hit is .Some((id, act)) {
             let action = bt_tsp_action(app.wins[wi].model.panes[pi].state.term.sink.tsp_id(), id, act)
             return bt_type_into(mut app, wi, at.pane, bt_tsp_wire(action), mux)

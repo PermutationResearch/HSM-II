@@ -92,13 +92,17 @@ priv fn bt_toml_words(value: str) -> Vec<str> {
     out
 }
 
-/// Tern's manifest: the entries, `capabilities`, `[[blocks]]` and `[[lenses]]`.
+priv struct BtBlockSpec { id: str = "", title: str = "", bundle_name: str = "" }
+priv struct BtUiSpec { name: str, entry: str = "", modules: Vec<str> = [] }
+
+/// Tern manifests can pair a service with a named UI or run a UI on its own.
 /// A block is a command that opens a pane running the host entry.
 priv fn bt_toml_manifest(mut p: BtPlugin, text: str) -> Result<(), str> {
     let table: str = ""
     let schema: str = ""
     let host: str = ""
-    let blocks: Vec<(str, str)> = []
+    let blocks: Vec<BtBlockSpec> = []
+    let bundles: Vec<BtUiSpec> = []
     let lenses: Vec<(str, Vec<str>)> = []
     let held: str = ""
     for raw in std.text.lines(text) {
@@ -106,7 +110,10 @@ priv fn bt_toml_manifest(mut p: BtPlugin, text: str) -> Result<(), str> {
         if line.is_empty() || line.starts_with("#") { continue }
         if held.is_empty() && line.starts_with("[") {
             table = line.clone()
-            if table == "[[blocks]]" { blocks.push(("", "")) }
+            if table == "[[blocks]]" { blocks.push(BtBlockSpec {}) }
+            if table.starts_with("[ui.") && table.ends_with("]") {
+                bundles.push(BtUiSpec { name: table[4u64..table.len() - 1u64].clone() })
+            }
             if table == "[[lenses]]" { lenses.push(("", [])) }
             continue
         }
@@ -129,8 +136,13 @@ priv fn bt_toml_manifest(mut p: BtPlugin, text: str) -> Result<(), str> {
             if key == "capabilities" { for w in words { if !p.capabilities.contains(w) { p.capabilities.push(w.clone()) } } }
         } else if table == "[[blocks]]" {
             let n: u64 = blocks.len() - 1u64
-            if key == "id" { blocks[n].0 = one.clone() }
-            if key == "title" { blocks[n].1 = one.clone() }
+            if key == "id" { blocks[n].id = one.clone() }
+            if key == "title" { blocks[n].title = one.clone() }
+            if key == "ui" { blocks[n].bundle_name = one.clone() }
+        } else if table.starts_with("[ui.") && table.ends_with("]") {
+            let n: u64 = bundles.len() - 1u64
+            if key == "entry" { bundles[n].entry = one.clone() }
+            if key == "modules" { bundles[n].modules = words.clone() }
         } else if table == "[[lenses]]" {
             let n: u64 = lenses.len() - 1u64
             if key == "id" { lenses[n].0 = one.clone() }
@@ -138,9 +150,24 @@ priv fn bt_toml_manifest(mut p: BtPlugin, text: str) -> Result<(), str> {
         }
     }
     if schema != "1" { return .Err("schema must be 1") }
-    if host.is_empty() && !(blocks.is_empty() && lenses.is_empty()) { return .Err("blocks and lenses need a host entry") }
-    for (id, title) in blocks {
-        p.commands.push(BtPCommand { name: id.clone(), title: if title.is_empty() { id.clone() } else { title.clone() }, run: [host.clone(), "block", id.clone()], place: "split" })
+    if host.is_empty() && !lenses.is_empty() { return .Err("lenses need a host entry") }
+    for block in blocks {
+        let id = block.id.clone()
+        let title = if block.title.is_empty() { id.clone() } else { block.title.clone() }
+        let ui_name: str = if block.bundle_name.is_empty() { "main" } else { block.bundle_name.clone() }
+        let run: Vec<str> = [host.clone(), "block", id.clone()]
+        for bundle in bundles {
+            if bundle.name != ui_name { continue }
+            if bundle.entry.is_empty() { return .Err("UI $ui_name needs an entry") }
+            let mode: str = if host.is_empty() { "ui-block" } else { "ui-service" }
+            let file = if host.is_empty() { bundle.entry.clone() } else { host.clone() }
+            run = [file, mode, id.clone(), bundle.entry.clone(), std.json.encode(bundle.modules)]
+        }
+        if run[1u64] == "block" {
+            if !block.bundle_name.is_empty() { return .Err("unknown UI $ui_name") }
+            if host.is_empty() { return .Err("blocks need a host entry or a UI") }
+        }
+        p.commands.push(BtPCommand { name: id.clone(), title: title.clone(), run: move run, place: "split" })
     }
     for (id, patterns) in lenses {
         for pattern in patterns { p.lenses.push(BtPMatch { pattern: pattern.clone(), run: [host.clone(), "lens", id.clone()] }) }
@@ -162,13 +189,13 @@ priv fn bt_plugin_caps(dir: str, p: BtPlugin) -> str needs { std.sys.Env, std.sy
 /// The shell line that runs a plugin's program in its folder.
 priv fn bt_plugin_line(dir: str, run: [str], more: [str]) -> str needs { std.sys.Env, std.sys.Fs } {
     let out: str = "cd ${desk.quoted(dir)} &&"
-    if !run.is_empty() && run[0u64].ends_with(".luau") {
+    if !run.is_empty() && (run[0u64].ends_with(".luau") || (run.len() >= 5u64 && (run[1u64] == "ui-block" || run[1u64] == "ui-service"))) {
         let .Ok(p) = bt_plugin_read(dir) else { return "false" }
         let installed = std.path.file_name(dir) ?? return "false"
         let id = if p.id.is_empty() { installed.clone() } else { p.id.clone() }
         let name = if p.name.is_empty() { id.clone() } else { p.name.clone() }
         out.push(" BTERM_PLUGIN_ID=${desk.quoted(id)} BTERM_PLUGIN_NAME=${desk.quoted(name)} BTERM_PLUGIN_FOLDER=${desk.quoted(installed)}")
-        out.push(" BTERM_CAPS=${desk.quoted(bt_plugin_caps(dir, p))} /bin/sh -c ${desk.quoted(BT_LUAU)} plugin-luau ${desk.quoted(BT_TERN_LUAU)}")
+        out.push(" BTERM_CAPS=${desk.quoted(bt_plugin_caps(dir, p))} python3 -I -c ${desk.quoted(BT_LUAU)} ${desk.quoted(BT_TERN_LUAU)} ${desk.quoted(BT_LUAU_BUNDLE)}")
     }
     for w in run { out.push(" ${desk.quoted(w)}") }
     for w in more { out.push(" ${desk.quoted(w)}") }

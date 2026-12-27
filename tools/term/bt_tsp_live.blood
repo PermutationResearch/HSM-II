@@ -12,7 +12,7 @@ priv fn bt_tsp_hello(payload: str, cols: u64) -> Option<BtTspReply> {
     for i in 0u64..versions.len() {
         let version = versions.at(i) ?? continue
         if version.as_u64() == .Some(1u64) {
-            return .Some(BtTspReply { kind: "r", body: "{\"r\":\"hello\",\"v\":1,\"term\":\"bterm\",\"cols\":$cols,\"kinds\":[\"col\",\"card\",\"text\",\"table\",\"button\"],\"features\":[\"flow\"],\"credits\":2,\"apc\":65536}" })
+            return .Some(BtTspReply { kind: "r", body: "{\"r\":\"hello\",\"v\":1,\"term\":\"bterm\",\"cols\":$cols,\"kinds\":[\"col\",\"card\",\"text\",\"table\",\"button\",\"input\",\"editor\"],\"features\":[\"flow\",\"dock\"],\"credits\":2,\"apc\":65536}" })
         }
     }
     .None

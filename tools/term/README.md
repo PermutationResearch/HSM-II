@@ -279,25 +279,37 @@ or macOS to check the workflow entirely with local fixtures.
   'log --oneline'`. Shell aliases beginning with `!`, short status formats,
   logs with patches or statistics, and individually disabled lenses keep their
   usual pager. The override lasts for one command.
-- A program can use the Tern Surface Protocol (TSP) in a terminal pane.
-  A static flow opens with `listen: false`, adds a single `main` region and
-  closes with `keep: true` to print its text, card headings and tables.
-  To receive replies, run `bterm ctl tsp PANE listen on` for a trusted program
-  that reads raw input. Its v1 hello receives an `r` reply before DA1. An open
-  flow now listens by default. The terminal shows each accepted frame over the
-  grid and sends an `e` acknowledgement with the surface ID and sequence number.
-  `keep: true` commits the final rows on close. Other closes discard them.
-  Use `bterm ctl tsp PANE listen off` to clear the surface and stop replies.
-- A listening flow starts at sequence 1. Send consecutive `f` frames with
-  `add`, `del`, `move`, `text` (append or replace), `splice` (UTF-16 offsets)
-  and `set` (text property) operations.
-  Each batch applies as a whole. The earlier `u` replacement for `main` also
-  works. The supported kinds are `col`, `card`, `text`, `table` and `button`.
-  A click on a label with `actions.click` sends its action. Buttons default to
+- The Tern Surface Protocol (TSP) draws a document in a pane. For a static
+  table or card, open a `flow` with `listen: false`, add a single `main`
+  region, then close with `keep: true`. This prints its rows without sending
+  anything to the shell.
+- Run `bterm ctl tsp PANE listen on` only for a trusted program that reads raw
+  input. Its v1 hello receives an `r` reply before DA1. A listening surface
+  receives an `e` acknowledgement for each accepted frame. Use
+  `bterm ctl tsp PANE listen off` to clear all surfaces and stop replies.
+- An `inline` document (the default mode) covers the shell until it closes.
+  Open a `screen` above it for a full-pane view. The inline document keeps
+  accepting frames underneath and returns when the screen closes. A screen
+  opened in the alternate buffer lasts only until the program leaves that
+  buffer. A `flow` draws among shell output. Closing with `keep: true`
+  retains the main inline region until the next prompt or commits a flow
+  to scrollback. Closing a screen always discards it.
+- Each live document supports a `main` region, a bottom `dock` and a `layer`
+  drawn over the top rows. Sequence numbers start at 1 per document. Each
+  `f` frame applies its operations together. They include `add`, `del`, `move`,
+  `text` (append or replace), `splice` (UTF-16 offsets), `set` and `focus`.
+  The earlier `u` replacement for `main` also works. Supported kinds are
+  `col`, `card`, `text`, `table`, `button`, `input` and `editor`.
+- Click a label with `actions.click` to send its action. Buttons default to
   `click`. The same event can be sent with `bterm ctl tsp PANE action ID ACT`.
-  One flow per pane can hold up to 96 nodes and 64 rows. Frame batches are
-  limited to 32 operations. Alternate-screen surfaces, dock regions, rich
-  editors, chunks and full Tern layout and animation are unsupported.
+  A program that lists `edit` in its hello receives caret clicks, Home and
+  End, and replacements of selections it has set with `anchor` and `cursor`.
+  Use `bterm ctl tsp PANE edit ID FROM TO TEXT` to propose a replacement
+  directly. Offsets are UTF-16 code units and must fall on scalar boundaries.
+  Only the program's next frame changes the field.
+- Each document holds up to 96 nodes and 64 rows. Frames are limited to 32
+  operations. Fields are single-line. Layout uses grid cells. CSS, drag
+  selection, chunked messages and persistent scroll anchors are unsupported.
 - "Tidy Tab Title" takes a name from the agent. "New Block…" lists the kinds of
   block; bind `new_block_chooser` to a tab or split key to be asked every time.
 - "Start at Login: On or Off" (`bterm ctl login-item`) writes a LaunchAgent.
@@ -552,11 +564,12 @@ security boundary.
 
 ### Luau
 
-An entry whose program ends in `.luau` is run by the `luau` program, if one is
-installed (`brew install luau`); without it the plugin says so. It gets these
-names of Tern's: `tern.command`, `tern.lens.define` (`open`, `line`, `finish`,
-`event`, `view`), `tern.block.define` (`init`, `event`, `key`, `view`),
-`tern.fs`, `tern.process.run`, `tern.log`, `print` and `tern.ui` (`span`, `link`,
+Luau plugins require Python 3.9 or newer and `luau` on PATH
+(`brew install luau` on macOS). The supervisor starts the interpreter for
+each request and keeps the plugin's child processes and timers alive between
+renders. The entry can use `tern.command`, `tern.lens.define` (`open`, `line`,
+`finish`, `event`, `view`), `tern.block.define` (`init`, `event`, `key`, `view` or
+`model`, `save`), `tern.fs`, `tern.process`, `tern.log`, `print` and `tern.ui` (`span`, `link`,
 `path`, `text`, `col`, `lines`, `row`, `card`, `section`, `rule`, `badge`, `kv`,
 `stats`, `meter`, `list`, `table`, `overflow`, `button`, `input`, `node`), drawn as
 plain text. A generic `el` node uses its text and children. Each Luau invocation
@@ -572,8 +585,8 @@ invocation without a pane or Keep session uses a process-local identity.
 The host renders the main, dock and layer trees as consecutive lines.
 The host also exposes `tern.context`, `tern.runtime`, `tern.plugin` and
 `tern.now()` (milliseconds since the Luau invocation began). Each program
-started by `tern.process.run` receives `TERN_PLUGIN_DATA`, the same folder
-as `tern.plugin.data`.
+started by `tern.process.run` or `tern.process.spawn` receives `TERN_PLUGIN_DATA`,
+the same folder as `tern.plugin.data`.
 
 The following helpers use Python 3 on the host for data conversion and IO.
 
@@ -588,19 +601,45 @@ The following helpers use Python 3 on the host for data conversion and IO.
 - `tern.fetch(url, opts)` sends one HTTP or HTTPS request with optional
   `method`, `headers`, `body` and `timeout_ms`. It returns the response status,
   headers, body and timeout flag. Redirects are returned to the caller.
-  The response body limit is 16 MiB. The timeout applies to socket operations.
+  The buffered response body limit is 16 MiB. The timeout applies to socket
+  operations. Pass `stream = function(bytes, head, cx) ... end` to receive
+  chunks as they arrive. The same `head` carries status and headers. Returning
+  `false` stops delivery with `error = "stopped"`. Streamed results have an
+  empty body.
+- `tern.timer(ms, fn)` schedules one callback, which receives a fresh window
+  context in a window command. Use `timer:cancel()` to drop it. Schedule another
+  timer inside the callback to repeat it.
+- `tern.process.spawn(argv, opts)` starts an independent child. The returned
+  handle has `pid`, `:write(bytes)`, `:close_stdin()` and `:kill(signal)`.
+  Choose `"terminate"`, `"interrupt"` or `"kill"`. The `stdout` and `stderr`
+  callbacks receive lines, or bytes with `split = "chunks"`. The `exit`
+  callback runs after the output drains and receives `pid`, `status` and the
+  last 64 KiB of stderr if no stderr callback was supplied.
 
 For `run` and `fetch`, pass a callback or use `:next(function(result) ... end)`.
-The host waits for one request at a time. Background timers, streaming fetch,
-independent child handles and UI bundles are unsupported.
+Buffered requests run synchronously. The supervisor dispatches timers, child
+output and streaming responses between handlers. Commands wait for active
+handles within their normal budget. Close stdin for children awaiting EOF.
 
-A folder may carry Tern's `plugin.toml`, alone or beside `plugin.json`: `schema`,
-`host`, `window`, `capabilities`, `styles`, `[[blocks]]` and `[[lenses]]`. A
-block is a command that opens a pane running it. A node with a click action is a
-line you can click in a lens; in a block it is numbered, and its digit does it.
+The manifest may be `plugin.toml`, `plugin.json` or both. The TOML reader
+recognizes `schema`, `host` (also `service`), `window`, `capabilities`, `styles`,
+`[[blocks]]`, `[ui.<name>]` and `[[lenses]]`. A block opens in a pane. Click an
+action in a lens or press its displayed number in a block.
 Use `ui.button(label, {actions = {click = "open"}})` for a button or
 `ui.input(label, {actions = {submit = "rename"}})` for a line of input in
 a block. The submitted line arrives as `ev.value`.
+
+Set `entry = "ui.luau"` in `[ui.main]` or select another bundle with
+`ui = "name"` in a block declaration. A service supplies the block's model.
+Without a service the UI receives `kind` and `args`. The UI returns a table
+with `mount(ui, model)` and optional `update(ui, model)` and `event(ui, ev)`.
+Use `ui.el`, `text`, `remove` and `bind` to build keyed text rows with click
+and submit actions. Call `ui.send` from an event handler to forward an event
+to the service. Bound events forward automatically without a handler.
+`ui.after`, `every` and `cancel` manage timers. Removing an owner node stops
+its timers. The UI can require only declared `modules` by stem and cannot call
+the service's process, file or network APIs. These terminal views lack native
+window mounts, CSS, canvas rendering and `ui.cap`.
 
 Declare `"fs"` for file access, `"process"` for command execution and
 `"network"` for `tern.fetch` in the plugin’s `capabilities`. Review them and
@@ -608,8 +647,9 @@ type `bterm ctl plugin allow NAME` at a terminal to grant them. Installation
 alone grants none of these Luau capabilities. An approved process can access
 the same files and network as any other command run under your account.
 
-The host runs the program again with earlier answers cached, so
-a block that reads a file again shows what it read first.
+On each event the interpreter replays earlier requests from cached answers.
+It issues a new request only when it reaches a new operation. Long-lived
+blocks retain this history for their lifetime.
 
 ## Themes from CSS
 
@@ -736,5 +776,35 @@ shot example
   the private terminal starts. Print one scenario command per line, e.g.
   `print("shot initial")`. Blank lines and lines starting with `--` are ignored.
   Use `bterm film --run SCRIPT.lua [ARGS...]` to run a trusted production
-  script directly and print its output. The native Tern timeline and
-  editing-plan APIs remain unsupported.
+  script directly and print its output.
+
+### Editable film cuts
+
+Use a trusted Lua 5.4 project that returns a table. The table names takes
+and places commands at beat offsets. At 120 BPM each beat lasts half a
+second. Cut points are in beats and a rate of 2 plays twice as fast.
+
+```lua
+return {
+  width = 960, height = 540, fps = 12, bpm = 120,
+  takes = {
+    demo = {duration = 4, setup = {"ready"}, events = {
+      {at = 0, cmd = "shot first"}, {at = 2, cmd = "split right"},
+      {at = 2, cmd = "ready"}, {at = 2, cmd = "shot pair"}
+    }}
+  },
+  shots = {{take = "demo", from = 0, to = 4, rate = 1}}
+}
+```
+
+Run `bterm film demo.lua --plan cuts.json` to write a new private plan
+without launching a terminal. Edit the JSON and run
+`bterm film cuts.json --from 1 --to 4 --out demo.mp4`. Add `--mute` to
+omit an audio track. A plain text scenario can also be exported with
+`--plan`, assigning one beat to each command.
+
+The planner needs Python 3. Render only trusted plans. Each setup and
+event runs as a terminal command, including commands needed to reconstruct
+a take before the first visible frame. Cuts share a terminal session.
+The renderer supports ordered cuts. Transitions, camera moves, title
+cards, timeline audio mixing and replay of saved Tern sessions are unsupported.

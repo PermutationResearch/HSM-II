@@ -1,0 +1,109 @@
+namespace bterm
+
+// Convert trusted Lua projects and editable cut lists to terminal commands.
+// Frame boundaries use cumulative beat times so short beats don't drift.
+priv const BT_FILM_PLAN: str = r#"import json, math, pathlib, subprocess, sys
+file, dest, start, stop, fps, mute = sys.argv[1:]
+path = pathlib.Path(file)
+# Projects return data. Encode tables rather than interpolating project text
+# into executable commands or evaluating an edited JSON file as Lua.
+lua = r'''
+local function encode(v)
+    local t = type(v)
+    if t == 'string' then
+        return '"' .. v:gsub('[%c\\"]', function(c) return string.format('\\u%04x', string.byte(c)) end) .. '"'
+    end
+    if t == 'number' or t == 'boolean' then return tostring(v) end
+    assert(t == 'table', 'expected timeline data')
+    local out = {}
+    if #v > 0 or next(v) == nil then
+        for i,item in ipairs(v) do out[i] = encode(item) end
+        return '[' .. table.concat(out, ',') .. ']'
+    end
+    for k,item in pairs(v) do table.insert(out, encode(k) .. ':' .. encode(item)) end
+    return '{' .. table.concat(out, ',') .. '}'
+end
+local file = arg[1]
+film = {root=file:match('^(.*)/') or '.'}
+function film.read(relative)
+    local f = assert(io.open(film.root..'/'..relative, 'r'))
+    local value = f:read('*a')
+    f:close()
+    return value
+end
+function film.include(relative) return dofile(film.root..'/'..relative) end
+local project = dofile(file)
+io.write(encode(project))
+'''
+if path.suffix == '.lua':
+    data = subprocess.run(['lua','-',str(path)], input=lua, text=True, stdout=subprocess.PIPE, check=True)
+    plan = json.loads(data.stdout)
+elif path.suffix == '.json':
+    plan = json.loads(path.read_text())
+else:
+    lines = [line.strip() for line in path.read_text().splitlines() if line.strip() and not line.lstrip().startswith('#')]
+    plan = {'takes':{'main':{'duration':max(len(lines),1), 'events':[{'at':i,'cmd':s} for i,s in enumerate(lines)]}}}
+def check(cond, msg):
+    if not cond: sys.exit(msg)
+def number(value):
+    n = float(value)
+    check(math.isfinite(n), 'invalid beat')
+    return n
+check(isinstance(plan,dict) and plan.get('takes'), 'expected a film project with takes')
+takes = plan['takes']
+order = plan.get('order') or sorted(takes)
+shots = plan.get('shots') or [{'take':k} for k in order]
+freq = number(fps or plan.get('fps',24))
+bpm = number(plan.get('bpm',120))
+check(1 <= freq <= 60 and freq.is_integer() and bpm > 0, 'invalid film fps or bpm')
+end = 0
+for shot in shots:
+    key = shot['take']
+    check(key in takes, 'unknown take '+key)
+    lo = number(shot.get('from',0))
+    hi = number(shot.get('to',takes[key].get('duration',4)))
+    rate = number(shot.get('rate',1))
+    anchor = number(shot.get('start',end))
+    check(0 <= lo < hi and rate > 0 and anchor >= end, 'expected ordered non-overlapping cuts')
+    shot.update({'from':lo,'to':hi,'start':anchor,'rate':rate})
+    end = anchor + (hi-lo)/rate
+first = number(start or plan.get('from',0))
+last = number(stop or plan.get('to',end))
+check(0 <= first < last <= end, 'empty or out-of-range film interval')
+plan.update({'order':order,'shots':shots,'from':first,'to':last,'bpm':bpm,'fps':int(freq),
+             'silent':bool(mute or plan.get('silent'))})
+if dest:
+    # Private and exclusive. A plan can contain literal terminal commands.
+    import os
+    with os.fdopen(os.open(dest, os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'w') as f:
+        json.dump(plan,f,ensure_ascii=False,indent=2)
+    sys.exit(0)
+print(int(freq), 'silent' if plan['silent'] else 'sound', int(plan.get('width',1024)), int(plan.get('height',640)))
+frame = 0
+def hold(until):
+    global frame
+    target = round((min(last,until)-first)*60*freq/bpm)
+    if target > frame:
+        print('film-frames',target-frame)
+        frame = target
+def command(cmd):
+    check(isinstance(cmd,str) and '\n' not in cmd and '\r' not in cmd, 'expected one scenario command per event')
+    print(cmd)
+for shot in shots:
+    key = shot['take']
+    take = takes[key]
+    anchor,rate,lo,hi = (shot[k] for k in ['start','rate','from','to'])
+    finish = anchor+(hi-lo)/rate
+    if finish <= first or anchor >= last: continue
+    check(shot.get('transition','cut')=='cut', 'unsupported transition')
+    hold(anchor)
+    for cmd in take.get('setup',[]): command(cmd)
+    for event in sorted(take.get('events',[]),key=lambda e:number(e['at'])):
+        beat = number(event['at'])
+        at = anchor+(beat-lo)/rate
+        if beat >= hi or at >= last: break
+        hold(at)
+        command(event['cmd'])
+    hold(finish)
+check(frame > 0, 'interval shorter than one frame')
+"#

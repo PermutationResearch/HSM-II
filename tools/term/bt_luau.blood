@@ -1,13 +1,13 @@
 /// A plugin's `.luau` program, run by the `luau` program when one is installed.
 /// That program has no files or processes, so a call for one stops it with a
-/// request; the shell around it does what was asked, if the person allowed it,
+/// request. The supervisor does what was asked, if the person allowed it,
 /// and runs it again with the answer. Each thing asked for is done once.
 namespace bterm
 
 priv const BT_TERN_LUAU: str = r##"local tern = { log = {}, lens = {}, ui = {}, fs = {}, process = {}, block = {} }
 local commands, lenses, blocks = {}, {}, {}
 -- What the program was given, filled in after these lines.
-local __args, __lines, __env, __events, __results
+local __args, __lines, __env, __events, __results, __bundle
 local __asked = 0
 local function escaped(s) return (string.gsub(tostring(s), "[\\\n\t]", { ["\\"] = "\\\\", ["\n"] = "\\n", ["\t"] = "\\t" })) end
 local function ask(op, ...)
@@ -77,8 +77,7 @@ tern.base64 = {}
 function tern.base64.encode(bytes, opts) return ask("base64", hex(bytes), if opts and opts.url then "url" else "") end
 function tern.base64.decode(text) return ask("unbase64", text) end
 function tern.sha256(bytes) return ask("sha256", hex(bytes)) end
-local origin = os.clock()
-function tern.now() return (os.clock() - origin) * 1000 end
+function tern.now() return ask("now") end
 function tern.fs.read(path, limit)
   if limit ~= nil then return ask("bounded", path, limit) end
   return ask("read", path)
@@ -88,9 +87,50 @@ function tern.fs.list(path) return ask("list", path) end
 function tern.fs.exists(path) return ask("exists", path) end
 function tern.fs.mkdir(path) ask("mkdir", path) end
 function tern.fs.remove(path) ask("remove", path) end
+local callbacks = {}
+local function window()
+  if tern.context == "window" then
+    return { toast = function(_, level, text) print(level .. ": " .. text) end }
+  end
+end
+local function dispatch(event)
+  local fn = callbacks[event.id]
+  if fn then fn(event) end
+end
+function tern.timer(ms, fn)
+  assert(type(fn) == "function", "tern.timer expects a function")
+  assert(type(ms) == "number" and math.abs(ms) < math.huge, "tern.timer: ms must be finite")
+  local id = ask("timer", ms)
+  callbacks[id] = function()
+    callbacks[id] = nil
+    fn(window())
+  end
+  return { cancel = function()
+    if callbacks[id] then
+      callbacks[id] = nil
+      ask("cancel", id)
+    end
+  end }
+end
+function tern.process.spawn(argv, opts)
+  opts = opts or {}
+  local child = ask("spawn", encode(argv, 0), encode({
+    cwd = opts.cwd, env = opts.env, split = opts.split,
+    stdout = opts.stdout ~= nil, stderr = opts.stderr ~= nil,
+  }, 0))
+  local id = child.id
+  callbacks[id] = function(e)
+    if e.kind == "exit" then callbacks[id] = nil end
+    if opts[e.kind] then opts[e.kind](e.value, window()) end
+  end
+  function child:write(bytes) ask("stdin", id, hex(bytes)) end
+  function child:close_stdin() ask("close", id) end
+  function child:kill(signal) ask("kill", id, signal or "terminate") end
+  return child
+end
 local function deliver(result, callback)
-  if callback then callback(result) return nil end
-  return { next = function(_, f) f(result, nil) end }
+  if callback then callback(result, window()) return nil end
+  return { next = function(_, f) f(result, nil, window()) end }
 end
 function tern.process.run(argv, opts, callback)
   if type(opts) == "function" then opts, callback = nil, opts end
@@ -98,8 +138,24 @@ function tern.process.run(argv, opts, callback)
 end
 function tern.fetch(url, opts, callback)
   if type(opts) == "function" then opts, callback = nil, opts end
-  if opts and opts.stream then error("streaming fetch requires the native Tern host") end
-  return deliver(ask("fetch", url, encode(opts or {}, 0)), callback)
+  if not (opts and opts.stream) then
+    return deliver(ask("fetch", url, encode(opts or {}, 0)), callback)
+  end
+  local options = table.clone(opts)
+  options.stream = nil
+  local id = ask("stream", url, encode(options, 0))
+  local head, nextFn
+  callbacks[id] = function(e)
+    if e.kind == "chunk" then
+      head = head or e.head
+      ask("resume", id, if opts.stream(e.value, head, window()) == false then "stop" else "next")
+    else
+      callbacks[id] = nil
+      if callback then callback(e.value, window())
+      elseif nextFn then nextFn(e.value, nil, window()) end
+    end
+  end
+  if not callback then return { next = function(_, fn) nextFn = fn end } end
 end
 function tern.block.define(id, def) blocks[id] = def end
 for _, level in { "debug", "info", "warn", "error" } do tern.log[level] = print end
@@ -220,12 +276,14 @@ end
 local __require = require
 local function require(path) if path == "tern" then return tern end return __require(path) end
 
+local mountBundle
 local function __finish()
   local kind, id = __args[1], __args[2]
   local cx = { toast = function(_, level, text) print(level .. ": " .. text) end }
   if kind == "command" then
     local def = commands[id] or error("there is no command " .. tostring(id))
     def.run(cx)
+    for _, event in __events do dispatch(event) end
   elseif kind == "lens" then
     local def = lenses[id] or error("there is no lens " .. tostring(id))
     local words = string.split(__env.command, " ")
@@ -233,7 +291,10 @@ local function __finish()
     local state = def.open(run, cx)
     for _, text in __lines do def.line(state, { text = text, links = {} }) end
     def.finish(state, __env.exit)
-    for _, event in __events do if def.event then def.event(state, (happened(event)), cx) end end
+    for _, event in __events do
+      if type(event) == "table" then dispatch(event)
+      elseif def.event then def.event(state, (happened(event)), cx) end
+    end
     local view = def.view(state)
     if view then
       local out = {}
@@ -241,7 +302,11 @@ local function __finish()
       for _, line in out do print(line) end
     end
   elseif kind == "block" then
-    local def = blocks[id] or error("there is no block " .. tostring(id))
+    local def = blocks[id]
+    if not def and __bundle and not __bundle.service then
+      def = { init = function(_, args) return {kind = id, args = args} end, model = function(s) return s end }
+    end
+    assert(def, "there is no block " .. tostring(id))
     local key = "block:" .. id .. ":" .. __env.pane
     local dirty = true
     function cx:save() dirty = true end
@@ -253,13 +318,27 @@ local function __finish()
       if dirty and def.save then tern.kv.set(key, def.save(state)) end
       dirty = false
     end
+    local bundle
+    if __bundle then
+      bundle = mountBundle(def.model(state, cx), function(ev)
+        if def.event then def.event(state, ev, cx) dirty = true end
+      end)
+    end
     checkpoint()
     for _, event in __events do
-      local ev, key = happened(event)
-      if ev and def.event then def.event(state, ev, cx) dirty = true
-      elseif key and def.key and def.key(state, key, cx) ~= false then dirty = true end
+      if type(event) == "table" then
+        dispatch(event)
+      elseif bundle then
+        bundle.receive(event)
+      else
+        local ev, key = happened(event)
+        if ev and def.event then def.event(state, ev, cx) dirty = true
+        elseif key and def.key and def.key(state, key, cx) ~= false then dirty = true end
+      end
+      if bundle and dirty then bundle.update(def.model(state, cx)) end
       checkpoint()
     end
+    if bundle then bundle.draw() return end
     local view = def.view(state, cx)
     local out = {}
     if view and view.k then render(view, out)
@@ -271,235 +350,4 @@ local function __finish()
     for name, def in commands do print(name .. "\t" .. (def.title or name)) end
   end
 end
-"##
-
-/// `$1` the names above, `$2` the plugin's file, the rest its arguments; what
-/// comes on its input is the output a lens reads. The files are put in one
-/// beside the plugin's, so that its own `require`s are found. `BTERM_CAPS` holds
-/// what the person allowed, `BTERM_EVENTS` what was clicked, a line each.
-priv const BT_LUAU: str = r##"command -v luau >/dev/null 2>&1 || { echo "$2 is written in Luau: install the luau program to run it (brew install luau)" >&2; exit 1; }
-prelude=$1 file=$2
-shift 2
-plugin_dir=$(pwd -P)
-folder=${BTERM_PLUGIN_FOLDER:-${plugin_dir##*/}}
-plugin_id=${BTERM_PLUGIN_ID:-$folder}
-plugin_name=${BTERM_PLUGIN_NAME:-$plugin_id}
-TERN_PLUGIN_DATA=$HOME/.local/share/bterm/plugins/$folder
-export TERN_PLUGIN_DATA
-mkdir -p "$TERN_PLUGIN_DATA" || exit 1
-case $(uname -s) in Darwin) platform=macos ;; Linux) platform=linux ;; *) platform=unknown ;; esac
-tmp=$(mktemp -d) || exit 1
-main=.run.$$.luau
-trap 'rm -rf "$tmp" "$main"' EXIT
-esc() { sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
-quoted() { esc | sed -e 's/.*/"&",/'; }
-# A file's whole text as a Luau string, its last line end kept.
-text() {
-  printf '"'
-  esc <"$1" | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }'
-  [ -s "$1" ] && [ -z "$(tail -c 1 "$1")" ] && printf '\\n'
-  printf '"'
-}
-no() { printf '{ err = "%s" }' "$(printf '%s' "$1" | esc)"; }
-allowed() { case " ${BTERM_CAPS-} " in *" $1 "*) return 0 ;; esac; return 1; }
-answer() {
-  op=$1
-  shift
-  case $op in
-  run) cap=process ;;
-  fetch) cap=network ;;
-  decode|base64|unbase64|sha256|kvget|kvset) cap= ;;
-  *) cap=fs ;;
-  esac
-  [ -z "$cap" ] || allowed "$cap" || { no "tern.$cap was not allowed: the manifest has to declare \"$cap\" in capabilities, and the person to say yes"; return; }
-  case $op in
-  decode|base64|unbase64|sha256|kvget|kvset|run|fetch|bounded)
-    # Response data is emitted only as escaped literals, never as source.
-    printf '%b' "$1" >"$tmp/key"
-    printf '%b' "${2-}" >"$tmp/body"
-    python3 -I - "$op" "$tmp" <<'PYTHON' || no "Luau host request failed (requires Python 3)"
-import json, os, pathlib, sys, tempfile
-def quote(s):
-    raw = s if isinstance(s, bytes) else s.encode('utf-8')
-    return '"' + ''.join('\\%03d' % b for b in raw) + '"'
-def literal(value):
-    if value is None: return 'nil'
-    if isinstance(value, (bytes, str)): return quote(value)
-    if isinstance(value, list):
-        return 'tern.json.array({' + ','.join(literal(v) if v is not None else 'tern.json.null' for v in value) + '})'
-    if isinstance(value, dict): return '{' + ','.join('['+quote(k)+']='+literal(v) for k,v in value.items()) + '}'
-    return json.dumps(value,allow_nan=False)
-
-def process(argv, opts):
-    import subprocess
-    if not isinstance(argv, list) or not argv: raise ValueError('expected argv')
-    timeout = opts.get('timeout_ms', 0) / 1000
-    try:
-        p = subprocess.run(argv, cwd=opts.get('cwd') or None, input=opts.get('stdin','').encode(),
-            env={**os.environ, **opts.get('env', {})}, timeout=timeout if timeout > 0 else None, capture_output=True)
-        return dict(status=max(-1,p.returncode), stdout=p.stdout, stderr=p.stderr, timed_out=False)
-    except subprocess.TimeoutExpired as e:
-        return dict(status=-1, stdout=e.stdout or b'', stderr=e.stderr or b'', timed_out=True)
-
-def fetch(url, opts):
-    import http.client, urllib.parse
-    u = urllib.parse.urlsplit(url)
-    if u.scheme not in ('http','https') or not u.hostname: raise ValueError('expected HTTP or HTTPS URL')
-    timeout = opts.get('timeout_ms', 30000) / 1000
-    cls = http.client.HTTPSConnection if u.scheme == 'https' else http.client.HTTPConnection
-    conn = cls(u.hostname, u.port, timeout=timeout if timeout > 0 else 30)
-    try:
-        target = urllib.parse.urlunsplit(('', '', u.path or '/', u.query, ''))
-        body = opts['body'].encode() if 'body' in opts else None
-        conn.request(opts.get('method', 'GET'), target, body, opts.get('headers', {}))
-        response = conn.getresponse()
-        data = response.read(16777217)
-        if len(data)>16777216: raise OSError('response exceeds 16 MiB')
-        return dict(status=response.status, headers={k.lower():v for k,v in response.getheaders()}, body=data, timed_out=False)
-    except (OSError, http.client.HTTPException) as e:
-        return dict(status=0, headers={}, body='', error=str(e), timed_out=isinstance(e,TimeoutError))
-    finally:
-        conn.close()
-
-def request(op, key, body):
-    if op == 'decode': return dict(value=json.loads(key))
-    if op == 'run': return process(json.loads(key), json.loads(body))
-    if op == 'fetch': return fetch(key, json.loads(body))
-    if op == 'sha256':
-        import hashlib
-        return hashlib.sha256(bytes.fromhex(key)).hexdigest()
-    if op in ('base64','unbase64'):
-        import base64
-        if op == 'base64':
-            raw = bytes.fromhex(key)
-            return base64.urlsafe_b64encode(raw).rstrip(b'=') if body=='url' else base64.b64encode(raw)
-        compact = ''.join(key.split())
-        if set(compact)&set('-_') and set(compact)&set('+/'): raise ValueError('mixed base64 alphabets')
-        if '=' not in compact: compact += '=' * (-len(compact)%4)
-        return base64.b64decode(compact, altchars=b'-_', validate=True)
-    if op == 'bounded':
-        import stat
-        limit = int(body)
-        if limit < 0: raise ValueError('negative byte limit')
-        with os.fdopen(os.open(key, os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW), 'rb') as f:
-            metadata = os.fstat(f.fileno())
-            if not stat.S_ISREG(metadata.st_mode): raise ValueError('expected regular file')
-            if metadata.st_size > limit: raise ValueError('byte limit exceeded')
-            data = f.read(limit+1)
-            if len(data)>limit: raise ValueError('byte limit exceeded')
-            return data
-    path = pathlib.Path(os.environ['TERN_PLUGIN_DATA'])/'kv.json'
-    values = json.loads(path.read_text()) if path.exists() else {}
-    if op == 'kvget': return dict(value=values.get(key))
-    value = json.loads(body)
-    if value is None: values.pop(key, None)
-    else: values[key] = value
-    data = json.dumps(values, allow_nan=False)
-    with tempfile.NamedTemporaryFile('w', dir=path.parent, delete=False) as f:
-        f.write(data)
-    os.replace(f.name, path)
-    return True
-
-op, tmp = sys.argv[1:]
-try:
-    root=pathlib.Path(tmp)
-    print(literal(request(op, (root/'key').read_text(), (root/'body').read_text())))
-except Exception as err:
-    print(literal(dict(err=op+': '+str(err))))
-PYTHON
-    return ;;
-  esac
-  a=$(printf '%b.' "${1-}"); a=${a%.}
-  case $op in
-  read) if [ -f "$a" ]; then text "$a"; else no "tern.fs.read $a: no such file"; fi ;;
-  write) if printf '%b' "${2-}" 2>/dev/null >"$a"; then echo true; else no "tern.fs.write $a failed"; fi ;;
-  list) if [ -d "$a" ]; then echo '{'; ls -A1 "$a" | quoted; echo '}'; else no "tern.fs.list $a: not a folder"; fi ;;
-  exists) if [ -e "$a" ]; then echo true; else echo false; fi ;;
-  mkdir) if mkdir -p -- "$a"; then echo true; else no "tern.fs.mkdir $a failed"; fi ;;
-  remove)
-    case $a in '' | / | "$HOME" | "$HOME/") no "tern.fs.remove will not remove $a" ;;
-    *) if rm -rf -- "$a"; then echo true; else no "tern.fs.remove $a failed"; fi ;;
-    esac ;;
-  esac
-}
-: >"$tmp/events"
-[ -n "${BTERM_EVENTS-}" ] && printf '%s\n' "$BTERM_EVENTS" >"$tmp/events"
-[ "${1-}" = lens ] && [ ! -t 0 ] && cat >"$tmp/lines"
-# What was asked and answered so far: kept, so that running again does nothing twice.
-results=${BTERM_RESULTS:-$tmp/results}
-[ -f "$results" ] || : >"$results"
-asked=$(grep -c . "$results")
-# One request, its words split at each tab. The dots keep empty ones.
-asks() {
-  old=$IFS
-  IFS='	'
-  set -f
-  set -- $(printf '%s' "$1" | sed 's/	/	./g')
-  set +f
-  IFS=$old
-  n=$#
-  while [ $n -gt 0 ]; do w=${1#.}; shift; set -- "$@" "$w"; n=$((n - 1)); done
-  answer "$@"
-}
-# Runs the program until it needs nothing more, and leaves what it printed.
-once() {
-  round=0
-  while :; do
-    {
-      printf '%s\n' "$prelude"
-      echo '__args = {'; [ $# = 0 ] || printf '%s\n' "$@" | quoted; echo '}'
-      echo '__lines = {'; [ -s "$tmp/lines" ] && quoted <"$tmp/lines"; echo '}'
-      echo '__events = {'; [ -s "$tmp/events" ] && quoted <"$tmp/events"; echo '}'
-      echo '__results = {}'; cat "$results"
-      echo '__env = { pane = '; printf '%s\n' "${BTERM_PANE:-${KEEP_NAME:-$$}}" | quoted
-      echo 'command = '; printf '%s\n' "${BTERM_COMMAND-}" | quoted; echo 'cwd = '; printf '%s\n' "${BTERM_CWD-}" | quoted; echo "exit = ${BTERM_EXIT:-0} }"
-      echo 'tern.context = if __args[1] == "command" or __args[1] == "list" then "window" else "host"'
-      printf 'tern.runtime = { os = "%s", jit = false }\n' "$platform"
-      echo 'tern.plugin = { id = '; printf '%s\n' "$plugin_id" | quoted
-      echo 'name = '; printf '%s\n' "$plugin_name" | quoted
-      echo 'dir = '; printf '%s\n' "$plugin_dir" | quoted
-      echo 'data = '; printf '%s\n' "$TERN_PLUGIN_DATA" | quoted; echo '}'
-      echo ';(function(...)'; cat "$file"; echo; echo 'end)(table.unpack(__args))'
-      echo '__finish()'
-    } >"$main"
-    # Each block render gets a fresh CPU allowance. Idle input waits are
-    # outside the child, so reading a block never consumes this budget.
-    (ulimit -t 2 && exec luau "$main") >"$tmp/said" 2>"$tmp/why"
-    code=$?
-    req=$(grep -m 1 '^@ask	' "$tmp/said") || return $code
-    asked=$((asked + 1))
-    round=$((round + 1))
-    [ $round -le 200 ] || { echo "it asked for more than 200 things" >"$tmp/why"; return 1; }
-    printf '__results[%d] = %s\n' "$asked" "$(asks "${req#*	}")" >>"$results"
-  done
-}
-if [ "${1-}" != block ]; then
-  once "$@"
-  code=$?
-  cat "$tmp/said"
-  cat "$tmp/why" >&2
-  exit $code
-fi
-old=$(stty -g)
-stty -icanon -echo
-trap 'stty "$old"; rm -rf "$tmp" "$main"' EXIT
-while :; do
-  once "$@" || { cat "$tmp/why"; sleep 5; exit 1; }
-  printf '\033[H\033[2J'
-  awk -F '\t' '$1 == "@act" || $1 == "@input" { n++; printf "[%d] %s\n", n, $3; next } { print }' "$tmp/said"
-  key=$(dd bs=1 count=1 2>/dev/null)
-  act=
-  case $key in [1-9])
-    chosen=$(awk -F '\t' -v n="$key" '($1 == "@act" || $1 == "@input") && ++i == n { print $1 " " $2; exit }' "$tmp/said")
-    act=${chosen#* }
-    if [ "${chosen%% *}" = "@input" ]; then
-      stty "$old"
-      printf 'Enter value > '
-      IFS= read -r value || break
-      stty -icanon -echo
-      act=$act=$value
-    fi
-  ;; esac
-  if [ -n "$act" ]; then printf '%s\n' "$act" >>"$tmp/events"; else printf 'key:%s\n' "$key" >>"$tmp/events"; fi
-done
 "##
