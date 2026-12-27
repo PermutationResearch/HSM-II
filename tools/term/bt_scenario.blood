@@ -3,8 +3,9 @@
 namespace bterm
 
 priv const BT_SCENARIO_HELP: str = "bterm shot FILE.txt... [--out DIR] [--flat] [--size WxH[@S]] [--theme light|dark|both] [--prelude FILE]
-bterm film FILE.txt --out FILE.mp4 [--fps N] [--still NAME] [--audio FILE.wav]
-Use record SECONDS in a movie. Pass --lua for a trusted Lua program that prints scenario lines.
+bterm film --run SCRIPT.lua [ARGS...]
+bterm film FILE.txt --out FILE.mp4 [--fps N] [--still NAME | --sheet NAME,NAME...] [--audio FILE.wav]
+Use record SECONDS in a movie, or record start NAME [fps N] [speed X], record speed X and record stop during shot. Pass --lua for a trusted Lua program that prints scenario lines.
 bterm serve [--control SOCKET] [--out DIR]
 bterm ctl [--control SOCKET] --file FILE.txt
 Only run trusted scenarios. Each line is a command, e.g. ready, split right,
@@ -42,11 +43,11 @@ priv fn bt_script_ask(socket: str, words: [str]) -> Result<str, str> needs { std
     if ok { bt_done(text) } else { bt_refuse(std.text.trim_end(text)) }
 }
 
-priv fn bt_script_prompt(socket: str, attempts: u64) -> Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+priv fn bt_script_prompt(mut play: BtScript, attempts: u64) -> Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
     let stable = 0u64
     for _ in 0u64..attempts {
-        std.sys.Clock.sleep(std.time.millis(50))
-        let state = bt_script_ask(socket, ["state", "@focused"])?
+        let _ = bt_script_poll(mut play)?
+        let state = bt_script_ask(play.socket, ["state", "@focused"])?
         let parts = std.text.split(state, "\t")
         if parts.len() != 5u64 || parts[1u64] == "0" { return bt_refuse("the focused shell has exited") }
         stable = if parts[3u64] == "1" { stable + 1u64 } else { 0u64 }
@@ -56,17 +57,17 @@ priv fn bt_script_prompt(socket: str, attempts: u64) -> Result<str, str> needs {
 }
 
 /// Wait for the split that opened last, even if focus has already moved.
-priv fn bt_script_ready(socket: str, all: bool) -> Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+priv fn bt_script_ready(mut play: BtScript, all: bool) -> Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
     let deadline = std.sys.Clock.wall().ns + 20_000_000_000i64
     let stable = 0u64
     while std.sys.Clock.wall().ns < deadline {
-        std.sys.Clock.sleep(std.time.millis(50))
-        let reply = bt_script_ask(socket, ["ls", "--json"])?
+        let _ = bt_script_poll(mut play)?
+        let reply = bt_script_ask(play.socket, ["ls", "--json"])?
         let rows = std.json.decode<Vec<BtListed>>(reply) ?? return bt_refuse("could not read terminal layout")
         let ready = true
         for row in rows {
             if !row.running || (!all && !row.shown) { continue }
-            let state = bt_script_ask(socket, ["state", "${row.window}.${row.pane}"])?
+            let state = bt_script_ask(play.socket, ["state", "${row.window}.${row.pane}"])?
             let parts = std.text.split(state, "\t")
             if parts.len() != 5u64 || parts[3u64] != "1" { ready = false; break }
         }
@@ -76,7 +77,7 @@ priv fn bt_script_ready(socket: str, all: bool) -> Result<str, str> needs { std.
     bt_refuse("timed out waiting for shell prompts")
 }
 
-priv fn bt_script_command(socket: str, words: [str]) -> Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+priv fn bt_script_command(mut play: BtScript, words: [str]) -> Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
     let verb = words[0u64].clone()
     let arg = if words.len() >= 2u64 { words[1u64].clone() } else { "" }
     let sent: Vec<str> = match verb {
@@ -86,17 +87,36 @@ priv fn bt_script_command(socket: str, words: [str]) -> Result<str, str> needs {
             std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
             return bt_done("")
         },
-        "ready" | "finished" => return bt_script_ready(socket, verb == "finished"),
+        "ready" | "finished" => return bt_script_ready(mut play, verb == "finished"),
         "run" if words.len() == 2u64 || (words.len() == 3u64 && words[2u64] == "done") => {
-            let _ = bt_script_ask(socket, ["type", "@focused", arg.clone(), "--enter"])?
-            return bt_script_prompt(socket, if words.len() == 3u64 { 400u64 } else { 24u64 })
+            let _ = bt_script_ask(play.socket, ["type", "@focused", arg.clone(), "--enter"])?
+            return bt_script_prompt(mut play, if words.len() == 3u64 { 400u64 } else { 24u64 })
         },
-        "expect" | "expect-gone" => {
+        "exited" if words.len() == 1u64 => {
+            let pane = bt_script_ask(play.socket, ["ls", "--json"])?
+            let rows = std.json.decode<Vec<BtListed>>(pane) ?? return bt_refuse("could not read terminal layout")
+            for row in rows {
+                if !row.focused { continue }
+                for _ in 0u64..400u64 {
+                    let ended = bt_script_ask(play.socket, ["gone", "${row.window}.${row.pane}"])?
+                    if ended.trim() == "yes" { return bt_done("") }
+                    let _ = bt_script_poll(mut play)?
+                }
+                return bt_refuse("timed out waiting for the focused pane to exit")
+            }
+            return bt_refuse("no focused pane")
+        },
+        "expect" | "expect-gone" | "expect-cursor" => {
             if words.len() != 2u64 || arg.is_empty() { return bt_refuse("$verb TEXT") }
             for _ in 0u64..400u64 {
-                let text = bt_script_ask(socket, ["view", "@focused"])?
-                if text.contains(arg) == (verb == "expect") { return bt_done("") }
-                std.sys.Clock.sleep(std.time.millis(50))
+                if verb == "expect-cursor" {
+                    let text = bt_script_ask(play.socket, ["cursor-tail"])?
+                    if text.starts_with(arg) { return bt_done("") }
+                } else {
+                    let text = bt_script_ask(play.socket, ["view", "@focused"])?
+                    if text.contains(arg) == (verb == "expect") { return bt_done("") }
+                }
+                let _ = bt_script_poll(mut play)?
             }
             return bt_refuse("timed out: $verb $arg")
         },
@@ -113,7 +133,7 @@ priv fn bt_script_command(socket: str, words: [str]) -> Result<str, str> needs {
         "equalize" => ["do", "equalize_splits"],
         "palette" | "find" => {
             let action = if verb == "palette" { "toggle_command_palette" } else { "start_search" }
-            let _ = bt_script_ask(socket, ["do", action])?
+            let _ = bt_script_ask(play.socket, ["do", action])?
             if words.len() == 1u64 { return bt_done("") }
             ["write", std.text.join(bt_owned(words[1u64..words.len()]), " ")]
         },
@@ -125,19 +145,57 @@ priv fn bt_script_command(socket: str, words: [str]) -> Result<str, str> needs {
         "close" if words.len() == 1u64 => ["close-pane"],
         _ => bt_owned(words),
     }
-    bt_script_ask(socket, sent.view_of())
+    bt_script_ask(play.socket, sent.view_of())
 }
 
 priv struct BtScript {
     socket: str,
     work: str = "",
     movie: str = "",
+    shots: str = "",
+    next_frame: u64 = 0u64,
+    speed: f64 = 1.0f64,
+    recording: bool = false,
+    take: u64 = 0u64,
     audio: str = "",
     still: str = "",
+    sheet: Vec<str> = [],
     fps: u64 = 4,
     frames: u64 = 0,
     printing: bool = false,
     suffix: str = "",
+}
+
+/// A slow shell command can outlast many video frames. Poll the terminal
+/// at the usual interval and capture intermediate output on frame deadlines.
+priv fn bt_script_poll(mut play: BtScript) -> Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    if !play.recording {
+        std.sys.Clock.sleep(std.time.millis(50))
+        return bt_done("")
+    }
+    let end = std.sys.Clock.now() + 50_000_000u64
+    let step = (1_000_000_000.0f64 * play.speed / play.fps.to_f64()).to_u64()
+    while play.next_frame <= end {
+        let now = std.sys.Clock.now()
+        if now < play.next_frame { std.sys.Clock.sleep(std.time.millis(((play.next_frame - now) / 1_000_000u64).to_i64())) }
+        let _ = bt_script_ask(play.socket, ["picture", "${play.work}/${play.take}-${play.frames}.png"])?
+        play.frames += 1u64
+        play.next_frame = std.num.max(play.next_frame + step, std.sys.Clock.now())
+        if play.next_frame >= end { break }
+    }
+    let now = std.sys.Clock.now()
+    if now < end { std.sys.Clock.sleep(std.time.millis(((end - now) / 1_000_000u64).to_i64())) }
+    bt_done("")
+}
+
+priv fn bt_record_stop(mut play: BtScript) -> Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    if !play.recording { return bt_refuse("no recording") }
+    let result = bt_script_film(play)?
+    let _ = try std.sys.Stdio.write_out("$result (${play.frames} frames)\n")
+    play.recording = false
+    play.movie = ""
+    play.frames = 0u64
+    bt_done("")
 }
 
 priv fn bt_script_play(mut play: BtScript, file: str, body: str) -> Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
@@ -146,14 +204,56 @@ priv fn bt_script_play(mut play: BtScript, file: str, body: str) -> Result<str, 
         number += 1u64
         let words = match bt_script_words(line) { .Ok(v) => v, .Err(why) => return bt_refuse("$file:$number: $why") }
         if words.is_empty() { continue }
-        if words[0u64] == "record" {
+        if words[0u64] == "record" && words.len() >= 2u64 && words[1u64] == "start" {
+            if play.printing && play.shots.is_empty() { play.shots = bt_script_ask(play.socket, ["shot-directory"])? }
+            if !play.movie.is_empty() || play.shots.is_empty() { return bt_refuse("start one recording during shot or serve") }
+            let name = if words.len() > 2u64 { words[2u64].clone() } else { "" }
+            if !bt_session_name_ok(name) || words.len() % 2u64 == 0u64 { return bt_refuse("record start NAME [fps N] [speed X]") }
+            play.fps = 60u64
+            play.speed = 1.0f64
+            let i = 3u64
+            while i < words.len() {
+                if words[i] == "fps" { play.fps = bt_number(words[i + 1u64]) ?? 0u64 }
+                else if words[i] == "speed" { play.speed = std.num.parse_f64(words[i + 1u64]) ?? 0.0f64 }
+                else { return bt_refuse("record start NAME [fps N] [speed X]") }
+                i += 2u64
+            }
+            if play.fps < 1u64 || play.fps > 240u64 || !(play.speed >= 0.01f64 && play.speed <= 1000.0f64) { return bt_refuse("invalid recording rate") }
+            if (try std.sys.Fs.make_dir_all(play.shots)) is .Err(_) { return bt_refuse("cannot create ${play.shots}") }
+            play.take += 1u64
+            play.movie = std.path.join(play.shots, "$name${play.suffix}.mp4")
+            play.recording = true
+        } else if words[0u64] == "record" && words.len() == 2u64 && words[1u64] == "stop" {
+            let _ = bt_record_stop(mut play)?
+            continue
+        } else if words[0u64] == "record" && words.len() == 3u64 && words[1u64] == "speed" {
+            let speed = std.num.parse_f64(words[2u64]) ?? 0.0f64
+            if !play.recording || !(speed >= 0.01f64 && speed <= 1000.0f64) { return bt_refuse("record speed requires an active recording and a positive rate") }
+            play.speed = speed
+            continue
+        } else if play.recording && words[0u64] == "wait" && words.len() == 2u64 {
+            let ms = bt_number(words[1u64]) ?? return bt_refuse("wait MILLISECONDS")
+            if ms > 600_000u64 { return bt_refuse("wait is limited to 600000 ms") }
+            let frames = (ms.to_f64() * play.fps.to_f64() / (1000.0f64 * play.speed)).to_u64()
+            let start = std.sys.Clock.now()
+            for i in 0u64..std.num.max(1u64, frames) {
+                let deadline = start + (i + 1u64) * ms * 1_000_000u64 / std.num.max(1u64, frames)
+                let now = std.sys.Clock.now()
+                if now < deadline { std.sys.Clock.sleep(std.time.millis(((deadline - now) / 1_000_000u64).to_i64())) }
+                if frames > 0u64 {
+                    let _ = bt_script_ask(play.socket, ["picture", "${play.work}/${play.take}-${play.frames}.png"])?
+                    play.frames += 1u64
+                }
+            }
+            continue
+        } else if words[0u64] == "record" {
             if words.len() != 2u64 || play.movie.is_empty() { return bt_refuse("$file:$number: record SECONDS requires film") }
             let seconds = bt_number(words[1u64]) ?? 0u64
             if seconds < 1u64 || seconds > 60u64 { return bt_refuse("$file:$number: record 1 to 60 seconds") }
-            if !play.still.is_empty() { continue }
+            if !play.still.is_empty() || !play.sheet.is_empty() { continue }
             let start = std.sys.Clock.now()
             for i in 0u64..bt_film_frames(seconds, play.fps) {
-                let _ = bt_script_ask(play.socket, ["picture", "${play.work}/${play.frames}.png"])?
+                let _ = bt_script_ask(play.socket, ["picture", "${play.work}/${play.take}-${play.frames}.png"])?
                 play.frames += 1u64
                 let deadline = start + (i + 1u64) * 1_000_000_000u64 / play.fps
                 let now = std.sys.Clock.now()
@@ -163,22 +263,33 @@ priv fn bt_script_play(mut play: BtScript, file: str, body: str) -> Result<str, 
         }
         let shot = words[0u64] == "shot" && words.len() == 2u64
         if shot && !play.suffix.is_empty() { words[1u64] = "${words[1u64]}${play.suffix}" }
+        if shot && !play.sheet.is_empty() {
+            for i in 0u64..play.sheet.len() {
+                if words[1u64] == play.sheet[i] {
+                    let _ = bt_script_ask(play.socket, ["picture", "${play.work}/beat-$i.png"])?
+                }
+            }
+            continue
+        }
         if !play.still.is_empty() && shot && words[1u64] == play.still {
             let _ = bt_script_ask(play.socket, ["picture", play.movie.clone()])?
             play.frames = 1u64
             break
         }
-        if play.movie.is_empty() || !shot {
-            match bt_script_command(play.socket, words.view_of()) {
+        let script_command = if play.recording { words[0u64] != "record" } else { play.movie.is_empty() || !shot }
+        if script_command {
+            if play.recording { play.next_frame = std.sys.Clock.now() + (1_000_000_000.0f64 * play.speed / play.fps.to_f64()).to_u64() }
+            match bt_script_command(mut play, words.view_of()) {
                 .Err(why) => return bt_refuse("$file:$number: $why"),
                 .Ok(text) => if play.printing || shot { let _ = try std.sys.Stdio.write_out(text) },
             }
         }
-        if !play.movie.is_empty() && play.still.is_empty() {
-            let _ = bt_script_ask(play.socket, ["picture", "${play.work}/${play.frames}.png"])?
+        if !play.movie.is_empty() && play.still.is_empty() && play.sheet.is_empty() {
+            let _ = bt_script_ask(play.socket, ["picture", "${play.work}/${play.take}-${play.frames}.png"])?
             play.frames += 1u64
         }
     }
+    if play.recording { return bt_record_stop(mut play) }
     bt_done("")
 }
 
@@ -186,9 +297,19 @@ priv fn bt_script_film(play: BtScript) -> Result<str, str> needs { std.sys.Proce
     if !play.still.is_empty() {
         return if play.frames == 0u64 { bt_refuse("no shot named ${play.still}") } else { bt_done(play.movie) }
     }
+    if !play.sheet.is_empty() {
+        let n = play.sheet.len()
+        for i in 0u64..n {
+            if !(std.sys.Fs.exists("${play.work}/beat-$i.png") ?? false) { return bt_refuse("no shot named ${play.sheet[i]}") }
+        }
+        let cols = std.num.min(n, 4u64)
+        let rows = (n + cols - 1u64) / cols
+        let _ = bt_over_local(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", "${play.work}/beat-%d.png", "-vf", "tile=${cols}x$rows", "-frames:v", "1", play.movie.clone()])?
+        return bt_done(play.movie)
+    }
     if play.frames == 0u64 { return bt_refuse("no frames to encode") }
     let cmd = std.sys.command("ffmpeg")
-    cmd.args = ["-nostdin", "-loglevel", "error", "-y", "-framerate", "${play.fps}", "-i", "${play.work}/%d.png"]
+    cmd.args = ["-nostdin", "-loglevel", "error", "-y", "-framerate", "${play.fps}", "-i", "${play.work}/${play.take}-%d.png"]
     if !play.audio.is_empty() {
         for arg in ["-i", play.audio.clone(), "-af", "apad", "-shortest", "-c:a", "aac"] { std.sys.arg(mut cmd, arg) }
     }
@@ -206,6 +327,7 @@ priv fn bt_script_session(play: BtScript, file: str, body: str, setup: str, dir:
     defer { let _ = try std.sys.Fs.remove_tree(work) }
     let script = play.clone()
     script.work = work.clone()
+    if play.movie.is_empty() { script.shots = dir.clone() }
     if !serve { script.socket = "$work/control.sock" }
     let socket = script.socket.clone()
     if std.sys.Fs.exists(socket) ?? false { return bt_refuse("control path already in use: $socket") }
@@ -258,16 +380,30 @@ priv fn bt_script_execute(words: [str]) -> Result<str, str> needs { std.sys.Proc
         if args.len() == 2u64 && args[0u64] == "--file" {
             let file = args[1u64].clone()
             let body = std.sys.Fs.read_text(file) ?? return bt_refuse("cannot read $file")
-            let play = BtScript { socket: ep, printing: true }
+            let work = "/tmp/bterm-file-${std.sys.Process.pid()}-${std.sys.Clock.wall().ns}"
+            if (try std.sys.Fs.create_dir_mode(work, 448u32)) is .Err(_) { return bt_refuse("cannot create private scenario directory") }
+            defer { let _ = try std.sys.Fs.remove_tree(work) }
+            let play = BtScript { socket: ep, printing: true, work: work.clone() }
             return bt_script_play(mut play, file, body)
         }
         if args.is_empty() || args[0u64].starts_with("--") { return bt_refuse(BT_SCENARIO_HELP) }
-        return bt_script_command(ep, args.view_of())
+        let play = BtScript { socket: ep }
+        return bt_script_command(mut play, args.view_of())
     }
     let _ = args.try_remove(0u64)
+    if verb == "film" && !args.is_empty() && args[0u64] == "--run" {
+        if args.len() < 2u64 || !args[1u64].ends_with(".lua") { return bt_refuse("--run expects a trusted .lua file") }
+        let cmd = std.sys.command("lua")
+        cmd.args = args.clone()
+        cmd.args[0u64] = "--"
+        let .Ok(status) = try std.sys.Process.run_status(cmd) else { return bt_refuse("film --run needs lua on PATH") }
+        if status.status is .Code { code } && code == 0u8 { return bt_done(status.stdout) }
+        return bt_refuse("Lua project failed: ${status.stderr}")
+    }
     if bt_flag(mut args, "--help") { return bt_done(BT_SCENARIO_HELP) }
     let film = verb == "film"
-    let out = bt_flag_value(mut args, "--out") ?? (if film { "film.mp4" } else { "target/shots/bterm" })
+    let default_out = if !film { "target/shots/bterm" } else if args.contains("--sheet") { "sheet.png" } else if args.contains("--still") { "still.png" } else { "film.mp4" }
+    let out = bt_flag_value(mut args, "--out") ?? default_out
     if verb == "serve" {
         let ep = bt_flag_value(mut args, "--control") ?? regular
         if !args.is_empty() { return bt_refuse(BT_SCENARIO_HELP) }
@@ -288,8 +424,15 @@ priv fn bt_script_execute(words: [str]) -> Result<str, str> needs { std.sys.Proc
     if film {
         play.movie = out.clone()
         play.still = bt_flag_value(mut args, "--still") ?? ""
+        if bt_flag_value(mut args, "--sheet") is .Some(beats) {
+            if !play.still.is_empty() { return bt_refuse("choose --sheet or --still") }
+            for beat in std.text.split(beats, ",") {
+                if beat.trim().is_empty() { return bt_refuse("expected comma-separated shot names") }
+                play.sheet.push(beat.trim().clone())
+            }
+        }
         if bt_flag_value(mut args, "--audio") is .Some(audio) {
-            if !play.still.is_empty() { return bt_refuse("audio requires a movie") }
+            if !play.still.is_empty() || !play.sheet.is_empty() { return bt_refuse("audio requires a movie") }
             play.audio = if audio == "auto" { bt_film_audio_name(out) } else { audio.clone() }
             if !(std.sys.Fs.exists(play.audio) ?? false) { return bt_refuse("missing audio: ${play.audio}") }
         }

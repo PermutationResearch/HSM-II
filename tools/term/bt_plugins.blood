@@ -25,6 +25,8 @@ priv struct BtPSchedule { name: str = "", say: str = "", every: u64 = 0, at: str
 
 @derive(std.Json)
 priv struct BtPlugin {
+    id: str = "",
+    name: str = "",
     commands: Vec<BtPCommand> = [],
     lenses: Vec<BtPMatch> = [],
     routes: Vec<BtPMatch> = [],
@@ -42,7 +44,7 @@ priv struct BtPlugin {
     /// A theme file, chosen as `theme = "plugin.NAME"`.
     theme: str = "",
     schedules: Vec<BtPSchedule> = [],
-    /// What its Luau asks to do: "fs", "process". The person says yes apart.
+    /// Files, processes and HTTP each require a separate plugin approval.
     capabilities: Vec<str> = [],
     /// Style sheets, read for every window.
     styles: Vec<str> = [],
@@ -119,6 +121,8 @@ priv fn bt_toml_manifest(mut p: BtPlugin, text: str) -> Result<(), str> {
         let one: str = if words.is_empty() { value.clone() } else { words[0u64].clone() }
         if table.is_empty() {
             if key == "schema" { schema = one.clone() }
+            if key == "id" { p.id = one.clone() }
+            if key == "name" { p.name = one.clone() }
             if key == "host" || key == "service" { host = one.clone() }
             if key == "window" { p.window = one.clone() }
             if key == "styles" { for w in words { p.styles.push(w.clone()) } }
@@ -147,11 +151,9 @@ priv fn bt_toml_manifest(mut p: BtPlugin, text: str) -> Result<(), str> {
 priv fn bt_plugin_allowed_file(name: str) -> str needs { std.sys.Env } { std.path.join(bt_plugin_home(), ".allowed-$name") }
 
 /// What it declares and the person has said yes to.
-priv fn bt_plugin_caps(dir: str) -> str needs { std.sys.Env, std.sys.Fs } {
+priv fn bt_plugin_caps(dir: str, p: BtPlugin) -> str needs { std.sys.Env, std.sys.Fs } {
     let name: str = std.path.file_name(dir) ?? return ""
     let yes: str = std.sys.Fs.read_text(bt_plugin_allowed_file(name)) ?? return ""
-    let read: Result<BtPlugin, str> = bt_plugin_read(dir)
-    let .Ok(p) = read else { return "" }
     let out: str = ""
     for c in p.capabilities { if " ${yes.trim()} ".contains(" $c ") { out.push("$c ") } }
     out
@@ -160,7 +162,14 @@ priv fn bt_plugin_caps(dir: str) -> str needs { std.sys.Env, std.sys.Fs } {
 /// The shell line that runs a plugin's program in its folder.
 priv fn bt_plugin_line(dir: str, run: [str], more: [str]) -> str needs { std.sys.Env, std.sys.Fs } {
     let out: str = "cd ${desk.quoted(dir)} &&"
-    if !run.is_empty() && run[0u64].ends_with(".luau") { out.push(" BTERM_CAPS=${desk.quoted(bt_plugin_caps(dir))} /bin/sh -c ${desk.quoted(BT_LUAU)} plugin-luau ${desk.quoted(BT_TERN_LUAU)}") }
+    if !run.is_empty() && run[0u64].ends_with(".luau") {
+        let .Ok(p) = bt_plugin_read(dir) else { return "false" }
+        let installed = std.path.file_name(dir) ?? return "false"
+        let id = if p.id.is_empty() { installed.clone() } else { p.id.clone() }
+        let name = if p.name.is_empty() { id.clone() } else { p.name.clone() }
+        out.push(" BTERM_PLUGIN_ID=${desk.quoted(id)} BTERM_PLUGIN_NAME=${desk.quoted(name)} BTERM_PLUGIN_FOLDER=${desk.quoted(installed)}")
+        out.push(" BTERM_CAPS=${desk.quoted(bt_plugin_caps(dir, p))} /bin/sh -c ${desk.quoted(BT_LUAU)} plugin-luau ${desk.quoted(BT_TERN_LUAU)}")
+    }
     for w in run { out.push(" ${desk.quoted(w)}") }
     for w in more { out.push(" ${desk.quoted(w)}") }
     out

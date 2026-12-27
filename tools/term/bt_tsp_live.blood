@@ -5,25 +5,25 @@ namespace bterm
 
 priv struct BtTspReply { kind: str, body: str }
 
-priv fn bt_tsp_hello(payload: str) -> BtTspReply {
-    let parsed = try std.json.Value.parse(payload)
-    if parsed is .Ok(request) && (try request.get("v")) is .Ok(versions) {
-        let compatible = false
-        for i in 0u64..versions.len() {
-            let version = versions.at(i) ?? continue
-            if version.as_u64() == .Some(1u64) { compatible = true; break }
+priv fn bt_tsp_hello(payload: str, cols: u64) -> Option<BtTspReply> {
+    let request = std.json.Value.parse(payload) ?? return .None
+    let versions = request.get("v") ?? return .None
+    if !versions.is_array() { return .None }
+    for i in 0u64..versions.len() {
+        let version = versions.at(i) ?? continue
+        if version.as_u64() == .Some(1u64) {
+            return .Some(BtTspReply { kind: "r", body: "{\"r\":\"hello\",\"v\":1,\"term\":\"bterm\",\"cols\":$cols,\"kinds\":[\"col\",\"card\",\"text\",\"table\",\"button\"],\"features\":[\"flow\"],\"credits\":2,\"apc\":65536}" })
         }
-        if !compatible { return BtTspReply { kind: "hello", body: "{\"ok\":false,\"v\":[1]}" } }
     }
-    BtTspReply { kind: "hello", body: "{\"ok\":true,\"v\":[1],\"listen\":true,\"update\":true}" }
+    .None
 }
 
-priv fn bt_tsp_ack(seq: u64) -> BtTspReply {
-    BtTspReply { kind: "ack", body: "{\"s\":$seq,\"ok\":true}" }
+priv fn bt_tsp_ack(sf: str, seq: u64) -> BtTspReply {
+    BtTspReply { kind: "e", body: "{\"ev\":\"ack\",\"sf\":${std.json.encode(sf)},\"s\":$seq}" }
 }
 
-priv fn bt_tsp_action(id: str, act: str) -> BtTspReply {
-    BtTspReply { kind: "action", body: "{\"id\":${std.json.encode(id)},\"act\":${std.json.encode(act)}}" }
+priv fn bt_tsp_action(sf: str, id: str, act: str) -> BtTspReply {
+    BtTspReply { kind: "e", body: "{\"ev\":\"action\",\"sf\":${std.json.encode(sf)},\"id\":${std.json.encode(id)},\"act\":${std.json.encode(act)}}" }
 }
 
 priv fn bt_tsp_accepts(verb: str, listen: bool) -> bool {
@@ -43,19 +43,19 @@ priv fn bt_tsp_wire(reply: BtTspReply) -> str {
     "\x1b_tsp;${reply.kind};${reply.body}\x1b\\"
 }
 
-priv fn bt_tsp_tick(mut app: BtApp, mux: view BtMux) needs { pty.PtySys, std.os.Libc, std.Log } {
-    for wi in 0u64..app.wins.len() {
-        for pi in 0u64..app.wins[wi].model.panes.len() {
-            if app.wins[wi].model.panes[pi].state.term.sink.tsp_pending.is_empty() { continue }
-            let pane = app.wins[wi].model.panes[pi].id
-            let pending = std.mem.replace(mut app.wins[wi].model.panes[pi].state.term.sink.tsp_pending, Vec.new<(str, str, u64)>())
-            for (verb, doc, seq) in pending {
-                let reply = if verb == "q" { bt_tsp_hello(doc) } else {
-                    if !bt_tsp_update_ok(doc) { continue }
-                    bt_tsp_ack(seq)
-                }
-                let _ = bt_type_into(mut app, wi, pane, bt_tsp_wire(reply), mux)
-            }
+/// Deliver hello before buffered terminal actions. Programs send DA1 in
+/// the same write and fall back to ANSI if that answer arrives first.
+priv fn bt_tsp_flush(mut app: BtApp, wi: u64, pi: u64, mux: view BtMux) needs { pty.PtySys, std.os.Libc, std.Log } {
+    if app.wins[wi].model.panes[pi].state.term.sink.tsp_pending.is_empty() { return }
+    let pane = app.wins[wi].model.panes[pi].id
+    let pending = std.mem.replace(mut app.wins[wi].model.panes[pi].state.term.sink.tsp_pending, Vec.new<(str, str, u64)>())
+    for (verb, doc, seq) in pending {
+        let reply = if verb == "q" { bt_tsp_hello(doc, app.wins[wi].model.panes[pi].state.term.size().cols) ?? continue } else {
+            if !bt_tsp_update_ok(doc) { continue }
+            let frame = std.json.Value.parse(doc) ?? continue
+            let sf = frame.get("sf") ?? continue
+            bt_tsp_ack(sf.as_str() ?? continue, seq)
         }
+        let _ = bt_type_into(mut app, wi, pane, bt_tsp_wire(reply), mux)
     }
 }

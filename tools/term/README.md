@@ -264,9 +264,11 @@ or macOS to check the workflow entirely with local fixtures.
   with more than `fold_output` lines (0, the default, never). A click on
   "⋯ N lines" opens it, and so does finding something inside it. Copy Command
   Output and a selection dragged across a fold take the folded rows too.
-  Folding leaves wrapped lines intact at the boundary and keeps absolute
-  Kitty image placements visible. Relative or virtual placements prevent a new
-  fold. A resize that wraps the lines anew may open folds.
+  Folding leaves wrapped lines intact at the boundary and keeps Kitty images
+  visible. It excludes rows occupied by absolute or relative placements and
+  virtual image placeholders. Images elsewhere in the pane leave folding
+  available. When a resize changes the wrapping, the fold follows the original
+  logical lines while both endpoints remain in scrollback.
 - What `du`, `ls -l`, `git status`, `git log --oneline` and `docker ps` printed
   is drawn as a table or with badges when the command ends; `Raw` and `Lens` on
   its badge turn it over to the text and back. A command with a pipe or a
@@ -277,15 +279,25 @@ or macOS to check the workflow entirely with local fixtures.
   'log --oneline'`. Shell aliases beginning with `!`, short status formats,
   logs with patches or statistics, and individually disabled lenses keep their
   usual pager. The override lasts for one command.
-- Programs can send a static TSP flow to display card headings, text and tables
-  in terminal cells. Open a non-listening flow, add one column to `main` and
-  close with `keep: true`. Alternate-screen flows are ignored.
-  `bterm ctl tsp PANE listen on` opts that pane into hello replies, frame
-  acknowledgements and sequential updates. Send one `["replace","main",NODE]`
-  operation per update with the next sequence number. The last accepted
-  frame renders on close with `keep: true`. While the surface is open,
-  `bterm ctl tsp PANE action ID ACT` sends an action to the program.
-  `bterm ctl tsp PANE listen off` clears the active surface and pending replies.
+- A program can use the Tern Surface Protocol (TSP) in a terminal pane.
+  A static flow opens with `listen: false`, adds a single `main` region and
+  closes with `keep: true` to print its text, card headings and tables.
+  To receive replies, run `bterm ctl tsp PANE listen on` for a trusted program
+  that reads raw input. Its v1 hello receives an `r` reply before DA1. An open
+  flow now listens by default. The terminal shows each accepted frame over the
+  grid and sends an `e` acknowledgement with the surface ID and sequence number.
+  `keep: true` commits the final rows on close. Other closes discard them.
+  Use `bterm ctl tsp PANE listen off` to clear the surface and stop replies.
+- A listening flow starts at sequence 1. Send consecutive `f` frames with
+  `add`, `del`, `move`, `text` (append or replace), `splice` (UTF-16 offsets)
+  and `set` (text property) operations.
+  Each batch applies as a whole. The earlier `u` replacement for `main` also
+  works. The supported kinds are `col`, `card`, `text`, `table` and `button`.
+  A click on a label with `actions.click` sends its action. Buttons default to
+  `click`. The same event can be sent with `bterm ctl tsp PANE action ID ACT`.
+  One flow per pane can hold up to 96 nodes and 64 rows. Frame batches are
+  limited to 32 operations. Alternate-screen surfaces, dock regions, rich
+  editors, chunks and full Tern layout and animation are unsupported.
 - "Tidy Tab Title" takes a name from the agent. "New Block…" lists the kinds of
   block; bind `new_block_chooser` to a tab or split key to be asked every time.
 - "Start at Login: On or Off" (`bterm ctl login-item`) writes a LaunchAgent.
@@ -296,6 +308,12 @@ or macOS to check the workflow entirely with local fixtures.
 - `bterm ctl register` installs a desktop entry on Linux or registers the
   application bundle on macOS. `register windows-script` prints file association
   commands for a Windows host with `bterm.exe` on its PATH.
+  From WSL with Windows interop enabled, run `bterm ctl register windows`
+  to register Explorer file and folder actions, the folder background menu,
+  `.bterm` files and `bterm:` chat links under the current Windows user.
+  Add `--tern` only to take over `tern:` links. Keep the same distribution
+  and executable path, or rerun registration after moving the program.
+  Opening a selection needs a graphical session in that distribution.
 - `bterm ctl browser draw FILE move X Y DX DY` moves the topmost shape at a
   point. `bterm ctl browser export-canvas FILE` writes board JSON to stdout.
 - `bterm ctl plugin status` reports loads, reloads and removals detected during
@@ -540,8 +558,41 @@ names of Tern's: `tern.command`, `tern.lens.define` (`open`, `line`, `finish`,
 `event`, `view`), `tern.block.define` (`init`, `event`, `key`, `view`),
 `tern.fs`, `tern.process.run`, `tern.log`, `print` and `tern.ui` (`span`, `link`,
 `path`, `text`, `col`, `lines`, `row`, `card`, `section`, `rule`, `badge`, `kv`,
-`stats`, `meter`, `list`, `table`, `overflow`), drawn as plain text. Spawn, kv,
-timers, fetch, save and UI bundles are not there.
+`stats`, `meter`, `list`, `table`, `overflow`, `button`, `input`, `node`), drawn as
+plain text. A generic `el` node uses its text and children. Each Luau invocation
+has a two-second CPU limit, separate from the hook limits above. Time spent
+waiting for input in a block does not count toward the CPU limit.
+
+`tern.kv.get(key)` and `tern.kv.set(key, value)` read and write JSON values
+in `~/.local/share/bterm/plugins/<folder>/kv.json` using Python 3. Setting a
+value to `nil` removes it. A block can define `save(state)` to checkpoint its
+state after each handled event. When the same pane or Keep session restarts
+the block, `init(cx, args, saved)` receives the checkpoint. A standalone
+invocation without a pane or Keep session uses a process-local identity.
+The host renders the main, dock and layer trees as consecutive lines.
+The host also exposes `tern.context`, `tern.runtime`, `tern.plugin` and
+`tern.now()` (milliseconds since the Luau invocation began). Each program
+started by `tern.process.run` receives `TERN_PLUGIN_DATA`, the same folder
+as `tern.plugin.data`.
+
+The following helpers use Python 3 on the host for data conversion and IO.
+
+- `tern.json` provides `encode`, `decode`, `array` and `null`. Empty arrays
+  retain their type. Pass `true` as the second argument to `encode` for
+  indented JSON. `tern.base64` supports standard and URL-safe data, and
+  `tern.sha256(bytes)` returns a hexadecimal checksum.
+- `tern.fs.read(path, max_bytes)` requires a regular file and rejects
+  symlinks and oversized files when given a byte limit.
+- `tern.process.run(argv, opts)` accepts `cwd`, `env`, `stdin` and `timeout_ms`.
+  A timeout produces status `-1` and `timed_out = true`.
+- `tern.fetch(url, opts)` sends one HTTP or HTTPS request with optional
+  `method`, `headers`, `body` and `timeout_ms`. It returns the response status,
+  headers, body and timeout flag. Redirects are returned to the caller.
+  The response body limit is 16 MiB. The timeout applies to socket operations.
+
+For `run` and `fetch`, pass a callback or use `:next(function(result) ... end)`.
+The host waits for one request at a time. Background timers, streaming fetch,
+independent child handles and UI bundles are unsupported.
 
 A folder may carry Tern's `plugin.toml`, alone or beside `plugin.json`: `schema`,
 `host`, `window`, `capabilities`, `styles`, `[[blocks]]` and `[[lenses]]`. A
@@ -551,10 +602,13 @@ Use `ui.button(label, {actions = {click = "open"}})` for a button or
 `ui.input(label, {actions = {submit = "rename"}})` for a line of input in
 a block. The submitted line arrives as `ev.value`.
 
-`tern.fs` and `tern.process` need `"fs"` or `"process"` in `capabilities`, and
-your yes to that, apart from the one that installed it:
-`bterm ctl plugin allow NAME`, typed at a terminal. Tern itself has no such list.
-A call is done once: the program is run again with the answers it already had, so
+Declare `"fs"` for file access, `"process"` for command execution and
+`"network"` for `tern.fetch` in the plugin’s `capabilities`. Review them and
+type `bterm ctl plugin allow NAME` at a terminal to grant them. Installation
+alone grants none of these Luau capabilities. An approved process can access
+the same files and network as any other command run under your account.
+
+The host runs the program again with earlier answers cached, so
 a block that reads a file again shows what it read first.
 
 ## Themes from CSS
@@ -651,17 +705,29 @@ shot example
   error and report its line number. `ready` waits for visible shells to reach
   their prompts. `finished` also checks background tabs. `run "COMMAND"` waits
   up to 1.2 seconds. Add `done` to require completion within about 20 seconds.
-  `expect` and `expect-gone` check visible
-  text. `wait MS` uses real time. Other commands include `key`, `type`, `click`,
+  `expect` and `expect-gone` check visible text. `expect-cursor "TEXT"` waits
+  for the rest of the cursor row to start with that text. `exited` waits for
+  the focused program to end. `wait MS` uses real time. Other commands include `key`, `type`, `click`,
   `tab new`, `rename`, `zoom`, `equalize`, `palette`, `find` and server-side
   `ctl` commands.
 - Start `bterm serve --control /path/to/private/term.sock --out shots` and send
   `bterm ctl --control /path/to/private/term.sock --file demo.txt`. Replace
   `--file demo.txt` with `state` to inspect the panes or `quit` to end the session.
   Choose a new Unix socket path inside a private folder.
+- In a `shot` script or a `ctl --file` script sent to `serve`, use
+  `record start demo fps 10 speed 1`, then `record speed 2` for double speed
+  and `record stop` to write `demo.mp4` next to the shots. The end of the file
+  also stops recording. The default is 60 fps and normal speed. Each command
+  captures its result. A `wait MS` captures frames during the wait at the
+  requested pace. During prompt, exit and text waits the recorder captures
+  intermediate frames as the shell works. Slow rendering can reduce the
+  effective frame rate. Keep the window size fixed during each
+  take. Encoding requires ffmpeg.
 - `bterm film demo.txt --out demo.mp4 --fps 4` renders one frame per command
   through ffmpeg. Keep the viewport fixed throughout a film. Use
-  `--still example --out example.png` to stop at one named shot. For continuous
+  `--still example --out example.png` to stop at one named shot. Use
+  `--sheet first,second --out sheet.png` for a contact sheet in the requested
+  order, with up to four shots per row. For continuous
   capture use `record SECONDS` in a movie script (1–60 seconds per command).
   Add `--audio FILE.wav` to mux a soundtrack, or `--audio auto` for a WAV
   beside the MP4 with the same base name.
@@ -669,3 +735,6 @@ shot example
   trusted Lua program with `lua` on PATH. It runs as the current user, before
   the private terminal starts. Print one scenario command per line, e.g.
   `print("shot initial")`. Blank lines and lines starting with `--` are ignored.
+  Use `bterm film --run SCRIPT.lua [ARGS...]` to run a trusted production
+  script directly and print its output. The native Tern timeline and
+  editing-plan APIs remain unsupported.

@@ -40,14 +40,7 @@ priv fn bt_fold(mut p: BtPaneEntry, c: BtCommand, over: u64) -> bool {
     let printed: u64 = last - first + 1u64
     if p.state.term.modes.screen is .Alternate || printed <= over || bt_folded(p, c) is .Some(_) { return false }
     let (start, end) = bt_fold_reflow(first, last, BT_FOLD_KEEP) ?? return false
-    let pictures: Vec<u64> = []
-    for place in p.state.term.kitty_placements_sorted(false) {
-        let .Absolute { abs_row, .. } = place.anchor else { return false }
-        let base = p.state.term.primary.evicted_rows
-        let lo = std.num.max(start, abs_row.saturating_sub(base))
-        let hi = std.num.min(end + 1u64, (abs_row + std.num.max(1u64, place.rows.to_u64())).saturating_sub(base))
-        if lo < hi { for row in lo..hi { pictures.push(row) } }
-    }
+    let pictures = ui.terminal.kitty_fold_rows(p.state.term, start, end)
     let (from, to) = bt_fold_skips_picture(start, end, pictures.view_of())
     while from <= to && bt_fold_continues(p.state.term, from - 1u64) { from += 1u64 }
     while from <= to && bt_fold_continues(p.state.term, to) { to -= 1u64 }

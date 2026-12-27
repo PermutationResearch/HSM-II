@@ -22,18 +22,84 @@ local function ask(op, ...)
   if type(got) == "table" and got.err then error(got.err, 3) end
   return got
 end
-function tern.fs.read(path) return ask("read", path) end
+-- Tern's persistent, per-plugin JSON values. A read is memoized across
+-- host replays just like a file read, so read/modify/write runs only once.
+local function jsonString(text)
+  return '"' .. string.gsub(text, '[%z\1-\31\\"]', function(c)
+    return string.format("\\u%04x", string.byte(c))
+  end) .. '"'
+end
+local arrays = setmetatable({}, { __mode = "k" })
+tern.json = { null = table.freeze({}) }
+function tern.json.array(t)
+  t = t or {}
+  arrays[t] = true
+  return t
+end
+local function encode(x, depth, pretty)
+  if depth > 128 then error("value is nested too deeply") end
+  if x == nil or x == tern.json.null then return "null" end
+  if type(x) == "string" then return jsonString(x) end
+  if type(x) == "number" and (x ~= x or math.abs(x) == math.huge) then error("non-finite number") end
+  if type(x) == "boolean" or type(x) == "number" then return tostring(x) end
+  if type(x) ~= "table" then error("expected a JSON value") end
+  local count, indexed = 0, true
+  for key in x do
+    count += 1
+    if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then indexed = false end
+  end
+  local list = indexed and count == #x and (count > 0 or arrays[x])
+  local open, close = if list then "[" else "{", if list then "]" else "}"
+  if count == 0 then return open .. close end
+  local items = {}
+  if list then
+    for i = 1, #x do table.insert(items, encode(x[i], depth + 1, pretty)) end
+  else
+    for key, value in x do
+      if type(key) ~= "string" and type(key) ~= "number" then error("expected string or numeric key") end
+      table.insert(items, jsonString(tostring(key)) .. (if pretty then ": " else ":") .. encode(value, depth + 1, pretty))
+    end
+    table.sort(items)
+  end
+  if not pretty then return open .. table.concat(items, ",") .. close end
+  local indent = "\n" .. string.rep("  ", depth)
+  return open .. indent .. "  " .. table.concat(items, "," .. indent .. "  ") .. indent .. close
+end
+function tern.json.encode(value, pretty) return encode(value, 0, pretty) end
+function tern.json.decode(text) return ask("decode", text).value end
+tern.kv = {}
+function tern.kv.get(key) return ask("kvget", key).value end
+function tern.kv.set(key, value) ask("kvset", key, encode(value, 0)) end
+local function hex(bytes)
+  return (string.gsub(bytes, ".", function(ch) return string.format("%02x", string.byte(ch)) end))
+end
+tern.base64 = {}
+function tern.base64.encode(bytes, opts) return ask("base64", hex(bytes), if opts and opts.url then "url" else "") end
+function tern.base64.decode(text) return ask("unbase64", text) end
+function tern.sha256(bytes) return ask("sha256", hex(bytes)) end
+local origin = os.clock()
+function tern.now() return (os.clock() - origin) * 1000 end
+function tern.fs.read(path, limit)
+  if limit ~= nil then return ask("bounded", path, limit) end
+  return ask("read", path)
+end
 function tern.fs.write(path, text) ask("write", path, text) end
 function tern.fs.list(path) return ask("list", path) end
 function tern.fs.exists(path) return ask("exists", path) end
 function tern.fs.mkdir(path) ask("mkdir", path) end
 function tern.fs.remove(path) ask("remove", path) end
-function tern.process.run(argv, opts, callback)
-  if type(opts) == "function" then opts, callback = nil, opts end
-  opts = opts or {}
-  local result = ask("run", opts.cwd or "", opts.stdin or "", table.unpack(argv))
+local function deliver(result, callback)
   if callback then callback(result) return nil end
   return { next = function(_, f) f(result, nil) end }
+end
+function tern.process.run(argv, opts, callback)
+  if type(opts) == "function" then opts, callback = nil, opts end
+  return deliver(ask("run", encode(argv, 0), encode(opts or {}, 0)), callback)
+end
+function tern.fetch(url, opts, callback)
+  if type(opts) == "function" then opts, callback = nil, opts end
+  if opts and opts.stream then error("streaming fetch requires the native Tern host") end
+  return deliver(ask("fetch", url, encode(opts or {}, 0)), callback)
 end
 function tern.block.define(id, def) blocks[id] = def end
 for _, level in { "debug", "info", "warn", "error" } do tern.log[level] = print end
@@ -46,6 +112,7 @@ function ui.path(p, cwd) return { t = p, s = "path" } end
 local function node(k, p, c) return { k = k, p = p or {}, c = c } end
 -- What a node does when clicked comes with its props.
 local function acts(n, p) if p then n.p.actions = p.actions end return n end
+function ui.node(kind, props, children) return node(kind, props, children) end
 function ui.text(spans, p) return acts(node("text", { spans = spans }), p) end
 function ui.button(label, p) return acts(node("button", { label = label }), p) end
 function ui.input(label, p) return acts(node("input", { label = label, value = p and p.value }), p) end
@@ -62,7 +129,7 @@ function ui.meter(value, label) return node("meter", { value = math.clamp(value,
 function ui.list(items) return node("list", { items = items }) end
 function ui.table(cols, rows) return node("table", { cols = cols, rows = rows }) end
 function ui.overflow(n) return node("overflow", { n = n }) end
-setmetatable(tern, { __index = function(_, name) error("tern." .. name .. " is not available to a Luau program here: there are commands, lenses, blocks, the log, tern.fs, tern.process and tern.ui", 2) end })
+setmetatable(tern, { __index = function(_, name) error("tern." .. name .. " is not available to a Luau program here: see the Blood Terminal Luau API list", 2) end })
 
 local function flat(spans)
   if spans == nil then return "" end
@@ -80,8 +147,10 @@ end
 local render
 local function draw_node(n, out)
   local p = n.p or {}
-  if n.k == "text" then table.insert(out, flat(p.spans))
-  elseif n.k == "button" then table.insert(out, flat(p.label))
+  if n.k == "text" or n.k == "el" then
+    if p.spans or p.text then table.insert(out, flat(p.spans or p.text)) end
+    for _, child in n.c or {} do render(child, out) end
+  elseif n.k == "button" then table.insert(out, flat(p.text or p.label))
   elseif n.k == "input" then table.insert(out, flat(p.label) .. ": " .. flat(p.value))
   elseif n.k == "col" then for _, c in n.c or {} do render(c, out) end
   elseif n.k == "row" then
@@ -153,7 +222,7 @@ local function require(path) if path == "tern" then return tern end return __req
 
 local function __finish()
   local kind, id = __args[1], __args[2]
-  local cx = { toast = function(_, level, text) print(level .. ": " .. text) end, render = function() end, save = function() end }
+  local cx = { toast = function(_, level, text) print(level .. ": " .. text) end }
   if kind == "command" then
     local def = commands[id] or error("there is no command " .. tostring(id))
     def.run(cx)
@@ -173,14 +242,30 @@ local function __finish()
     end
   elseif kind == "block" then
     local def = blocks[id] or error("there is no block " .. tostring(id))
-    local state = def.init(cx, {}, nil)
+    local key = "block:" .. id .. ":" .. __env.pane
+    local dirty = true
+    function cx:save() dirty = true end
+    function cx:render() dirty = true end
+    local state = def.init(cx, {table.unpack(__args, 3)}, if def.save then tern.kv.get(key) else nil)
+    -- Save in event order. Earlier answers are memoized by the host, so
+    -- replaying the block writes only the newly handled event.
+    local function checkpoint()
+      if dirty and def.save then tern.kv.set(key, def.save(state)) end
+      dirty = false
+    end
+    checkpoint()
     for _, event in __events do
       local ev, key = happened(event)
-      if ev and def.event then def.event(state, ev, cx) elseif key and def.key then def.key(state, key, cx) end
+      if ev and def.event then def.event(state, ev, cx) dirty = true
+      elseif key and def.key and def.key(state, key, cx) ~= false then dirty = true end
+      checkpoint()
     end
     local view = def.view(state, cx)
     local out = {}
-    if view and view.main then render(view.main, out) elseif view and view.k then render(view, out) end
+    if view and view.k then render(view, out)
+    elseif view then
+      for _, part in {"main","dock","layer"} do if view[part] then render(view[part], out) end end
+    end
     for _, line in out do print(line) end
   elseif kind == "list" then
     for name, def in commands do print(name .. "\t" .. (def.title or name)) end
@@ -195,6 +280,14 @@ end
 priv const BT_LUAU: str = r##"command -v luau >/dev/null 2>&1 || { echo "$2 is written in Luau: install the luau program to run it (brew install luau)" >&2; exit 1; }
 prelude=$1 file=$2
 shift 2
+plugin_dir=$(pwd -P)
+folder=${BTERM_PLUGIN_FOLDER:-${plugin_dir##*/}}
+plugin_id=${BTERM_PLUGIN_ID:-$folder}
+plugin_name=${BTERM_PLUGIN_NAME:-$plugin_id}
+TERN_PLUGIN_DATA=$HOME/.local/share/bterm/plugins/$folder
+export TERN_PLUGIN_DATA
+mkdir -p "$TERN_PLUGIN_DATA" || exit 1
+case $(uname -s) in Darwin) platform=macos ;; Linux) platform=linux ;; *) platform=unknown ;; esac
 tmp=$(mktemp -d) || exit 1
 main=.run.$$.luau
 trap 'rm -rf "$tmp" "$main"' EXIT
@@ -212,9 +305,110 @@ allowed() { case " ${BTERM_CAPS-} " in *" $1 "*) return 0 ;; esac; return 1; }
 answer() {
   op=$1
   shift
-  cap=fs
-  [ "$op" = run ] && cap=process
-  allowed $cap || { no "tern.$cap was not allowed: the manifest has to declare \"$cap\" in capabilities, and the person to say yes"; return; }
+  case $op in
+  run) cap=process ;;
+  fetch) cap=network ;;
+  decode|base64|unbase64|sha256|kvget|kvset) cap= ;;
+  *) cap=fs ;;
+  esac
+  [ -z "$cap" ] || allowed "$cap" || { no "tern.$cap was not allowed: the manifest has to declare \"$cap\" in capabilities, and the person to say yes"; return; }
+  case $op in
+  decode|base64|unbase64|sha256|kvget|kvset|run|fetch|bounded)
+    # Response data is emitted only as escaped literals, never as source.
+    printf '%b' "$1" >"$tmp/key"
+    printf '%b' "${2-}" >"$tmp/body"
+    python3 -I - "$op" "$tmp" <<'PYTHON' || no "Luau host request failed (requires Python 3)"
+import json, os, pathlib, sys, tempfile
+def quote(s):
+    raw = s if isinstance(s, bytes) else s.encode('utf-8')
+    return '"' + ''.join('\\%03d' % b for b in raw) + '"'
+def literal(value):
+    if value is None: return 'nil'
+    if isinstance(value, (bytes, str)): return quote(value)
+    if isinstance(value, list):
+        return 'tern.json.array({' + ','.join(literal(v) if v is not None else 'tern.json.null' for v in value) + '})'
+    if isinstance(value, dict): return '{' + ','.join('['+quote(k)+']='+literal(v) for k,v in value.items()) + '}'
+    return json.dumps(value,allow_nan=False)
+
+def process(argv, opts):
+    import subprocess
+    if not isinstance(argv, list) or not argv: raise ValueError('expected argv')
+    timeout = opts.get('timeout_ms', 0) / 1000
+    try:
+        p = subprocess.run(argv, cwd=opts.get('cwd') or None, input=opts.get('stdin','').encode(),
+            env={**os.environ, **opts.get('env', {})}, timeout=timeout if timeout > 0 else None, capture_output=True)
+        return dict(status=max(-1,p.returncode), stdout=p.stdout, stderr=p.stderr, timed_out=False)
+    except subprocess.TimeoutExpired as e:
+        return dict(status=-1, stdout=e.stdout or b'', stderr=e.stderr or b'', timed_out=True)
+
+def fetch(url, opts):
+    import http.client, urllib.parse
+    u = urllib.parse.urlsplit(url)
+    if u.scheme not in ('http','https') or not u.hostname: raise ValueError('expected HTTP or HTTPS URL')
+    timeout = opts.get('timeout_ms', 30000) / 1000
+    cls = http.client.HTTPSConnection if u.scheme == 'https' else http.client.HTTPConnection
+    conn = cls(u.hostname, u.port, timeout=timeout if timeout > 0 else 30)
+    try:
+        target = urllib.parse.urlunsplit(('', '', u.path or '/', u.query, ''))
+        body = opts['body'].encode() if 'body' in opts else None
+        conn.request(opts.get('method', 'GET'), target, body, opts.get('headers', {}))
+        response = conn.getresponse()
+        data = response.read(16777217)
+        if len(data)>16777216: raise OSError('response exceeds 16 MiB')
+        return dict(status=response.status, headers={k.lower():v for k,v in response.getheaders()}, body=data, timed_out=False)
+    except (OSError, http.client.HTTPException) as e:
+        return dict(status=0, headers={}, body='', error=str(e), timed_out=isinstance(e,TimeoutError))
+    finally:
+        conn.close()
+
+def request(op, key, body):
+    if op == 'decode': return dict(value=json.loads(key))
+    if op == 'run': return process(json.loads(key), json.loads(body))
+    if op == 'fetch': return fetch(key, json.loads(body))
+    if op == 'sha256':
+        import hashlib
+        return hashlib.sha256(bytes.fromhex(key)).hexdigest()
+    if op in ('base64','unbase64'):
+        import base64
+        if op == 'base64':
+            raw = bytes.fromhex(key)
+            return base64.urlsafe_b64encode(raw).rstrip(b'=') if body=='url' else base64.b64encode(raw)
+        compact = ''.join(key.split())
+        if set(compact)&set('-_') and set(compact)&set('+/'): raise ValueError('mixed base64 alphabets')
+        if '=' not in compact: compact += '=' * (-len(compact)%4)
+        return base64.b64decode(compact, altchars=b'-_', validate=True)
+    if op == 'bounded':
+        import stat
+        limit = int(body)
+        if limit < 0: raise ValueError('negative byte limit')
+        with os.fdopen(os.open(key, os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW), 'rb') as f:
+            metadata = os.fstat(f.fileno())
+            if not stat.S_ISREG(metadata.st_mode): raise ValueError('expected regular file')
+            if metadata.st_size > limit: raise ValueError('byte limit exceeded')
+            data = f.read(limit+1)
+            if len(data)>limit: raise ValueError('byte limit exceeded')
+            return data
+    path = pathlib.Path(os.environ['TERN_PLUGIN_DATA'])/'kv.json'
+    values = json.loads(path.read_text()) if path.exists() else {}
+    if op == 'kvget': return dict(value=values.get(key))
+    value = json.loads(body)
+    if value is None: values.pop(key, None)
+    else: values[key] = value
+    data = json.dumps(values, allow_nan=False)
+    with tempfile.NamedTemporaryFile('w', dir=path.parent, delete=False) as f:
+        f.write(data)
+    os.replace(f.name, path)
+    return True
+
+op, tmp = sys.argv[1:]
+try:
+    root=pathlib.Path(tmp)
+    print(literal(request(op, (root/'key').read_text(), (root/'body').read_text())))
+except Exception as err:
+    print(literal(dict(err=op+': '+str(err))))
+PYTHON
+    return ;;
+  esac
   a=$(printf '%b.' "${1-}"); a=${a%.}
   case $op in
   read) if [ -f "$a" ]; then text "$a"; else no "tern.fs.read $a: no such file"; fi ;;
@@ -226,16 +420,6 @@ answer() {
     case $a in '' | / | "$HOME" | "$HOME/") no "tern.fs.remove will not remove $a" ;;
     *) if rm -rf -- "$a"; then echo true; else no "tern.fs.remove $a failed"; fi ;;
     esac ;;
-  run)
-    dir=$a
-    printf '%b' "${2-}" >"$tmp/in"
-    shift 2
-    n=$#
-    while [ $n -gt 0 ]; do w=$(printf '%b.' "$1"); shift; set -- "$@" "${w%.}"; n=$((n - 1)); done
-    command -v "$1" >/dev/null 2>&1 || { no "tern.process.run $1: no such program"; return; }
-    (cd "${dir:-.}" && "$@") <"$tmp/in" >"$tmp/out" 2>"$tmp/err"
-    code=$?
-    printf '{ status = %d, timed_out = false, stdout = %s, stderr = %s }' "$code" "$(text "$tmp/out")" "$(text "$tmp/err")" ;;
   esac
 }
 : >"$tmp/events"
@@ -267,11 +451,20 @@ once() {
       echo '__lines = {'; [ -s "$tmp/lines" ] && quoted <"$tmp/lines"; echo '}'
       echo '__events = {'; [ -s "$tmp/events" ] && quoted <"$tmp/events"; echo '}'
       echo '__results = {}'; cat "$results"
-      echo '__env = { command = '; printf '%s\n' "${BTERM_COMMAND-}" | quoted; echo 'cwd = '; printf '%s\n' "${BTERM_CWD-}" | quoted; echo "exit = ${BTERM_EXIT:-0} }"
+      echo '__env = { pane = '; printf '%s\n' "${BTERM_PANE:-${KEEP_NAME:-$$}}" | quoted
+      echo 'command = '; printf '%s\n' "${BTERM_COMMAND-}" | quoted; echo 'cwd = '; printf '%s\n' "${BTERM_CWD-}" | quoted; echo "exit = ${BTERM_EXIT:-0} }"
+      echo 'tern.context = if __args[1] == "command" or __args[1] == "list" then "window" else "host"'
+      printf 'tern.runtime = { os = "%s", jit = false }\n' "$platform"
+      echo 'tern.plugin = { id = '; printf '%s\n' "$plugin_id" | quoted
+      echo 'name = '; printf '%s\n' "$plugin_name" | quoted
+      echo 'dir = '; printf '%s\n' "$plugin_dir" | quoted
+      echo 'data = '; printf '%s\n' "$TERN_PLUGIN_DATA" | quoted; echo '}'
       echo ';(function(...)'; cat "$file"; echo; echo 'end)(table.unpack(__args))'
       echo '__finish()'
     } >"$main"
-    luau "$main" >"$tmp/said" 2>"$tmp/why"
+    # Each block render gets a fresh CPU allowance. Idle input waits are
+    # outside the child, so reading a block never consumes this budget.
+    (ulimit -t 2 && exec luau "$main") >"$tmp/said" 2>"$tmp/why"
     code=$?
     req=$(grep -m 1 '^@ask	' "$tmp/said") || return $code
     asked=$((asked + 1))

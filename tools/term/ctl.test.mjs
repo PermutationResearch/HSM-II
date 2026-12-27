@@ -767,17 +767,21 @@ test(
     let data = "";
     process.stdin.on("data", (bytes) => {
       data += bytes;
-      for (const token of ["hello", "ack", "action"]) {
-        if (data.includes("\x1b_tsp;" + token + ";")) fs.writeFileSync(process.env.HOME + "/" + token, data);
+      if (data.includes("\x1b[?")) fs.writeFileSync(process.env.HOME + "/probe", data);
+      for (const match of data.matchAll(/\x1b_tsp;([re]);([^\x1b]+)\x1b\\/g)) {
+        const msg = JSON.parse(match[2]);
+        if (msg.r === "hello" && match[1] === "r") fs.writeFileSync(process.env.HOME + "/hello", match[2]);
+        if (msg.sf === "box" && match[1] === "e" && ["ack", "action"].includes(msg.ev))
+          fs.writeFileSync(process.env.HOME + "/" + msg.ev, match[2]);
       }
       if (data === "g") {
-        send("q", {q: "hello", v: [1]});
-        send("o", {id: "box", mode: "flow", listen: true});
+        process.stdout.write('\x1b_tsp;q;{"q":"hello","v":[1]}\x1b\\\x1b[c');
+        send("o", {id: "box", mode: "flow"});
         const text = (text) => ({id: "label", k: "text", p: {text}});
-        send("f", {sf: "box", s: 1, ops: [["add", "main", "box", null, text("old")]]});
-        send("u", {sf: "box", s: 2, ops: [["replace", "main", text("committed result")]]});
+        send("f", {sf: "box", s: 1, ops: [["add", "main", "box", null, {id:"main", k:"col", c:[text("old"), {id:"btn",k:"button",p:{text:"Commit",actions:{click:"submit"}}}]}]]});
+        send("f", {sf: "box", s: 2, ops: [["set","label",{text:"committed"}],["text","label","append"," result"]]});
       }
-      if (data.includes("\x1b_tsp;action;")) send("x", {id: "box", keep: true});
+      if (data.includes('"act":"submit"')) send("x", {id: "box", keep: true});
     });
   `,
     );
@@ -792,9 +796,22 @@ test(
       return existsSync(pathName) ? readFileSync(pathName, "utf8") : "";
     };
     await until(() => received("ack").includes('"s":2'), "frame and update replies");
-    assert.match(received("hello"), /"listen":true/);
+    await until(() => received("probe").includes("\x1b[?"), "DA1 response");
+    assert.ok(received("probe").startsWith("g\x1b_tsp;r;"));
+    const hello = JSON.parse(received("hello"));
+    assert.equal(hello.v, 1);
+    assert.ok(hello.features.includes("flow") && hello.cols > 0);
+    await until(() => m.ok("view", pane).includes("committed result"), "live surface before close");
     m.ok("tsp", pane, "action", "save", "click");
     await until(() => received("action").includes('"act":"click"'), "action reply");
+    const button = m
+      .ctl("view", pane, "--shown")
+      .stdout.split("\n")
+      .findIndex((line) => line.includes("[ Commit ]"));
+    assert.ok(button >= 0);
+    m.ok("click", String(Math.round(m.pane(pane).x + 30)), m.ok("row", String(button)));
+    await until(() => received("action").includes('"act":"submit"'), "click in the live document");
+    assert.equal(JSON.parse(received("action")).id, "btn");
     await until(() => m.ok("text", pane).includes("committed result"), "final cells");
     m.ok("tsp", pane, "listen", "off");
   },
@@ -2768,6 +2785,100 @@ test(
   },
 );
 
+test(
+  "Luau SDK codecs, bounded file reads, child process options and opt-in HTTP",
+  { skip: skip || !LUAU },
+  async (t) => {
+    const m = machine(t);
+    m.env.PATH = LUAU + ":" + m.env.PATH;
+    await m.start();
+    // ctl is synchronous, so the loopback responder needs its own event loop.
+    const port = path.join(m.root, "fixture-port");
+    const server = spawn(
+      process.execPath,
+      [
+        "-e",
+        `
+   const http = require("node:http");
+   const server = http.createServer((req, res) => {
+     let body = "";
+     req.on("data", chunk => body += chunk);
+     req.on("end", () => {
+       res.writeHead(req.method === "POST" && req.url === "/echo" ? 201 : 400, {"X-Reply":"ok"});
+       res.end(req.headers["x-test"] + ":" + body);
+     });
+   });
+   server.listen(0, "127.0.0.1", () => require("node:fs").writeFileSync("fixture-port", String(server.address().port)));
+ `,
+      ],
+      { env: m.env, cwd: m.root, stdio: "ignore" },
+    );
+    t.after(() => server.kill());
+    const number = await until(
+      () => existsSync(port) && Number(readFileSync(port, "utf8")),
+      "HTTP fixture",
+    );
+    linked(
+      m,
+      "sdk",
+      {
+        capabilities: ["fs", "process", "network"],
+        commands: ["inspect", "fetch"].map((name) => ({
+          name,
+          title: name,
+          run: ["sdk.luau", "command", name],
+          place: "quiet",
+        })),
+      },
+      {
+        note: "abcd",
+        "sdk.luau": String.raw`
+local tern = require("tern")
+tern.command({ id = "inspect", run = function()
+  assert(tern.context == "window")
+  assert(tern.runtime.os == "linux" or tern.runtime.os == "macos")
+  assert(tern.plugin.id == "sdk" and string.find(tern.plugin.dir, "/sdk$"))
+  assert(tern.now() >= 0)
+  local json = tern.json
+  local tree = json.decode('{"array":[null,"héllo"],"empty":[],"ignored":null}')
+  assert(tree.array[1] == json.null and tree.ignored == nil)
+  assert(json.encode(tree) == '{"array":[null,"héllo"],"empty":[]}')
+  assert(json.encode({empty = json.array()}) == '{"empty":[]}')
+  assert(not pcall(json.decode, "{broken"))
+  local bytes = string.char(251,255,0,1)
+  assert(tern.base64.encode(bytes) == "+/8AAQ==")
+  local url = tern.base64.encode(bytes, {url=true})
+  assert(url == "-_8AAQ" and tern.base64.decode(url) == bytes)
+  assert(tern.sha256("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+  assert(tern.fs.read("note", 4) == "abcd")
+  assert(not pcall(tern.fs.read,"note",3))
+  tern.process.run({"sh","-c",'printf "%s" "$CHECK"; cat'}, {env={CHECK="ok"},stdin="stdin"}):next(function(r)
+    assert(r.status == 0 and r.stdout == "okstdin" and not r.timed_out)
+  end)
+  tern.process.run({"sleep","2"}, {timeout_ms=50}, function(r)
+    assert(r.status == -1 and r.timed_out)
+  end)
+  print("codec and process checks passed")
+end })
+tern.command({ id = "fetch", run = function()
+  tern.fetch("http://127.0.0.1:__PORT__/echo", {method="POST",body="loopback",headers={["X-Test"]="yes"}}):next(function(r)
+    assert(r.status == 201 and r.body == "yes:loopback" and r.headers["x-reply"] == "ok")
+    print("fetch passed")
+  end)
+end })
+`.replace("__PORT__", String(number)),
+      },
+    );
+    assert.match(m.ctl("plugin", "run", "sdk.fetch").stderr, /tern\.network was not allowed/);
+    assert.match(
+      atTerminal(m, ["plugin", "allow", "sdk"], "sdk").stdout,
+      /may use: fs process network/,
+    );
+    assert.equal(m.ok("plugin", "run", "sdk.inspect"), "codec and process checks passed");
+    assert.equal(m.ok("plugin", "run", "sdk.fetch"), "fetch passed");
+  },
+);
+
 test("a plugin written in Luau adds commands and lenses", { skip: skip || !LUAU }, async (t) => {
   const m = machine(t);
   m.env.PATH = `${LUAU}:${m.env.PATH}`;
@@ -2786,7 +2897,14 @@ test("a plugin written in Luau adds commands and lenses", { skip: skip || !LUAU 
       "main.luau": `
 local tern = require("tern")
 local lib = require("./lib")
-tern.command({ id = "hi", title = "Hi", run = function(cx) tern.log.info("hello from", "luau") cx:toast("info", [[a "quoted" word]]) end })
+tern.command({ id = "hi", title = "Hi", run = function(cx)
+  local prev = tern.kv.get("greeting")
+  tern.kv.set("greeting", {count = if prev then prev.count + 1 else 1, words = {"hello", "世界"}})
+  local current = tern.kv.get("greeting")
+  assert(current.words[2] == "世界")
+  tern.log.info("hello from", "luau", current.count)
+  cx:toast("info", [[a "quoted" word]])
+end })
 tern.lens.define("sizes", {
   open = function(run) return { program = run.program, rows = {} } end,
   line = function(state, l) if l.text ~= "" then table.insert(state.rows, string.split(l.text, " ")) end end,
@@ -2802,7 +2920,12 @@ tern.lens.define("sizes", {
     },
   );
   assert.equal(m.ok("plugin", "test", dir), "2 programs can be run");
-  assert.equal(m.ok("plugin", "run", "moon.hi"), 'hello from\tluau\ninfo: a "quoted" word');
+  for (const count of [1, 2]) {
+    assert.equal(
+      m.ok("plugin", "run", "moon.hi"),
+      "hello from\tluau\t" + count + '\ninfo: a "quoted" word',
+    );
+  }
   const pane = m.ok("new-tab");
   await sleep(1500);
   // Two empty lines at the end make room for the table's head and the sum.
@@ -2872,13 +2995,17 @@ tern.lens.define("names", {
   end,
 })
 tern.block.define("list", {
-  init = function() return { books = { "Emma" } } end,
+  init = function(_, _, saved)
+    assert(tern.context == "host" and tern.plugin.id == "shelf" and tern.plugin.name == "Shelf")
+    return saved or { books = { "Emma" } }
+  end,
+  save = function(state) return state end,
   event = function(state, ev) table.insert(state.books, ev.value or "Dune") end,
   key = function(state, key) table.insert(state.books, "key " .. key) end,
   view = function(state)
     return { main = tern.ui.col({
       tern.ui.text(table.concat(state.books, ", ")),
-      tern.ui.button("Add a book", { actions = { click = "add" } }),
+      tern.ui.node("el", {tag = "button", text = "Add a book", actions = { click = "add" }}),
       tern.ui.input("Title", { actions = { submit = "name" } }),
     }) }
   end,
@@ -2925,6 +3052,10 @@ tern.block.define("list", {
     const focused = block();
     m.ok("type", [focused.window, focused.pane].join("."), "The Hobbit", "--enter");
     await until(shows_("Emma, Dune, key x, The Hobbit"), "submitted value");
+    const saved = JSON.parse(
+      readFileSync(path.join(m.root, ".local/share/bterm/plugins/shelf/kv.json"), "utf8"),
+    );
+    assert.deepEqual(Object.values(saved)[0].books, ["Emma", "Dune", "key x", "The Hobbit"]);
   },
 );
 
@@ -4389,6 +4520,7 @@ test("the patches of the toolkit's parts take its files as they are, and no othe
       const file = execFileSync("git", ["-C", source, "show", `${commit}:${dir}/${name}`], {
         maxBuffer: 1 << 26,
       });
+      mkdirSync(path.dirname(path.join(work, name)), { recursive: true });
       writeFileSync(path.join(work, name), file);
     }
     const applies = () =>
@@ -4418,7 +4550,10 @@ test(
     const script = path.join(m.root, "long");
     writeFileSync(
       script,
-      `printf '\\033]133;A\\007> \\033]133;B\\007long\\033]133;C\\007\\n'
+      // Register a virtual picture with no printed placeholders. It must
+      // leave both manual and automatic folding available.
+      `printf '\\033_Ga=T,i=3,p=3,U=1,f=32,s=1,v=1,c=1,r=1,q=2;AQID/w==\\033\\\\'
+printf '\\033]133;A\\007> \\033]133;B\\007long\\033]133;C\\007\\n'
 i=1; while [ $i -le 200 ]; do echo row-$i; i=$((i + 1)); done
 echo ${target}:60
 printf '\\033]133;D;0\\007'
@@ -4428,6 +4563,7 @@ printf '\\033]133;D;0\\007'
     await until(() => m.ok("view").includes("row-200"), "the output");
     const lines = () => m.ok("view").split("\n");
     assert.ok(!lines().includes("row-3"), "the start is scrolled away");
+    assert.equal(m.ok("images", "1.1"), "1 1");
 
     m.ok("do", "fold_output");
     // Five rows stay at each end, and rows from further up fill the view.
@@ -4474,6 +4610,29 @@ printf '\\033]133;D;0\\007'
     // Without `clear`: the terminal keeps the marks of the rows it erases.
     m.ok("type", "1.1", `sh ${script}`, "--enter");
     await until(() => /\tfold\t191 lines/.test(m.ok("blocks")), "the fold on ending");
+
+    // The final hidden logical line is several rows wide. Its continuation
+    // rows receive fresh IDs on resize, but the fold must still cover it.
+    writeFileSync(
+      script,
+      readFileSync(script, "utf8").replace(
+        "echo row-$i;",
+        'if [ "$i" = 196 ]; then printf "%0500d\\n" 42; else echo row-$i; fi;',
+      ),
+    );
+    m.ok("type", "1.1", "sh " + script, "--enter");
+    await until(
+      () =>
+        /\tfold\t2\d\d lines|\tfold\t19[2-9] lines/.test(m.ok("blocks")) &&
+        lines().includes("row-197"),
+      "wrapped fold",
+    );
+    for (const width of ["540", "1100"]) {
+      m.ok("size", width, "640");
+      await until(() => lines().includes("row-5") && lines().includes("row-197"), "resized fold");
+      assert.equal(lines().lastIndexOf("row-197"), lines().lastIndexOf("row-5") + 1);
+      assert.doesNotMatch(m.ok("view"), /0000000/);
+    }
   },
 );
 
@@ -5005,10 +5164,17 @@ test(
         "focus left",
         "ready",
         "shot result",
+        "record start served fps 4",
+        "wait 250",
+        "record stop",
+        'type "echo demo"',
+        "key left",
+        'expect-cursor "o"',
       ].join("\n"),
     );
     const played = send("--file", file);
     assert.equal(played.status, 0, played.stderr);
+    assert.ok(statSync(path.join(m.root, "served.mp4")).size > 0);
     const panes = JSON.parse(readFileSync(path.join(m.root, "result.json"), "utf8"));
     assert.equal(panes.length, 2);
     assert.equal(panes.find((pane) => pane.focused).x, Math.min(...panes.map((pane) => pane.x)));
@@ -5051,6 +5217,14 @@ test("shot and film capture real headless frames, layouts and named stills", { s
   const still = path.join(m.root, "still.png");
   run("film", file, "--still", "pair", "--out", still, ...options);
   assert.equal(readFileSync(still).subarray(1, 4).toString(), "PNG");
+  const sheet = path.join(m.root, "sheet.png");
+  run("film", file, "--sheet", "pair,initial", ...options);
+  const tiles = readFileSync(sheet);
+  assert.deepEqual([tiles.readUInt32BE(16), tiles.readUInt32BE(20)], [1080, 360]);
+  assert.throws(
+    () => run("film", file, "--sheet", "unknown", "--out", sheet, ...options),
+    /no shot named unknown/,
+  );
   const movie = path.join(m.root, "example.mp4");
   writeFileSync(file, "shot initial\nrecord 1\n");
   execFileSync("ffmpeg", [
@@ -5089,9 +5263,42 @@ test("shot and film capture real headless frames, layouts and named stills", { s
   const [stream] = JSON.parse(data).streams;
   assert.deepEqual([stream.width, stream.height], [540, 360]);
   assert.equal(Number(stream.nb_frames), 5);
+  writeFileSync(
+    file,
+    "record start timed fps 5\nwait 400\nrecord speed 2\nwait 400\nrecord stop\nrecord start second fps 2\nwait 500\n",
+  );
+  run("shot", file, "--out", m.root, ...options);
+  for (const [name, expected] of [
+    ["timed", 4],
+    ["second", 2],
+  ]) {
+    const counts = execFileSync("ffprobe", [
+      "-loglevel",
+      "error",
+      "-show_entries",
+      "stream=nb_frames",
+      "-of",
+      "json",
+      path.join(m.root, "demo", name + ".mp4"),
+    ]);
+    assert.equal(Number(JSON.parse(counts).streams[0].nb_frames), expected);
+  }
+  writeFileSync(file, 'record start command fps 8\nrun "sleep 0.65" done\nrecord stop\n');
+  run("shot", file, "--out", m.root, ...options);
+  const commandFrames = execFileSync("ffprobe", [
+    "-loglevel",
+    "error",
+    "-show_entries",
+    "stream=nb_frames",
+    "-of",
+    "json",
+    path.join(m.root, "demo", "command.mp4"),
+  ]);
+  assert.ok(Number(JSON.parse(commandFrames).streams[0].nb_frames) >= 5);
   if (spawnSync("lua", ["-v"]).status === 0) {
     const project = path.join(m.root, "project.lua");
     writeFileSync(project, 'for i=1,2 do print("shot lua" .. i) end\n');
+    assert.equal(run("film", "--run", project), "shot lua1\nshot lua2\n");
     run("shot", "--lua", project, "--out", m.root, ...options);
     for (const name of ["lua1", "lua2"])
       assert.ok(existsSync(path.join(m.root, "project", name + ".png")));

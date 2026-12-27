@@ -26,6 +26,7 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl plugin budgets                        plugin hooks that passed a budget
   bterm ctl backdrop                               the picture behind the panes (setting background_image)
   bterm ctl register [windows-script]             register with Linux or macOS, or print Windows commands
+  bterm ctl register windows [--tern]             install current-user Explorer handlers from WSL
   bterm ctl system                                 secure keyboard entry and the menu bar item
   bterm ctl bar [PANE]                           the bar under an agent's pane, and where Send is
   bterm ctl command [PANE] | output [PANE]       a marked shell's command and its output
@@ -544,7 +545,7 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
             }
             if words.len() != 4u64 || words[1u64] != "action" { return bt_refuse("tsp PANE listen on|off | tsp PANE action ID ACT") }
             if !bt_tsp_accepts("a", app.wins[at].model.panes[pi].state.term.sink.tsp_interactive()) { return bt_refuse("no listening surface") }
-            let reply = bt_tsp_action(words[2u64], words[3u64])
+            let reply = bt_tsp_action(app.wins[at].model.panes[pi].state.term.sink.tsp_id(), words[2u64], words[3u64])
             if !bt_type_into(mut app, at, pane, bt_tsp_wire(reply), mux) { return bt_refuse("its program has ended") }
             bt_done("")
         },
@@ -595,7 +596,7 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
             }
             if verb == "view" {
                 // A folded view shows rows that do not follow on, so it is read as drawn.
-                let shown: str = if app.wins[at].model.panes[pi].state.folded().is_empty() { bt_view_text(app.wins[at].model.panes[pi].state.term) } else { app.wins[at].model.panes[pi].state.shown_text() }
+                let shown: str = if app.wins[at].model.panes[pi].state.folded().is_empty() && !app.wins[at].model.panes[pi].state.term.sink.tsp_interactive() { bt_view_text(app.wins[at].model.panes[pi].state.term) } else { app.wins[at].model.panes[pi].state.shown_text() }
                 return bt_done("$shown\n")
             }
             if verb == "blocks" { return bt_done(bt_blocks_told(mut app.wins[at].model.panes[pi])) }
@@ -892,6 +893,17 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
         "side" => {
             bt_refresh_side(mut app)
             bt_done(bt_side_text(app.wins[wi].model))
+        },
+        "cursor-tail" => {
+            let pi = bt_active_index(app, wi) ?? return bt_refuse("there is no pane")
+            let cursor = app.wins[wi].model.panes[pi].state.term.cursor()
+            let row = app.wins[wi].model.panes[pi].state.term.scrollback_len() + cursor.row
+            let end = app.wins[wi].model.panes[pi].state.term.size().cols - 1u64
+            bt_done(bt_selected(mut app.wins[wi].model.panes[pi].state.term, vt.Selection { anchor: vt.AbsPoint.new(row, cursor.col), focus: vt.AbsPoint.new(row, end), kind: .Char }))
+        },
+        "shot-directory" => {
+            if !app.extra.hostless { return bt_refuse("recording requires a headless endpoint") }
+            bt_done(std.sys.Env.var_non_empty("HSM_TERM_SHOTS") ?? return bt_refuse("serve requires an output directory"))
         },
         "cursor" => {
             let pi: u64 = bt_active_index(app, wi) ?? return bt_refuse("there is no pane")
@@ -1285,6 +1297,15 @@ priv fn bt_ctl_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, st
     if words.is_empty() || words[0u64] == "--help" || words[0u64] == "-h" {
         let _ = try std.sys.Stdio.write_out(BT_CTL_HELP)
         return if words.is_empty() { 2u8 } else { 0u8 }
+    }
+    if words[0u64] == "windows-open" { return bt_windows_open(words) }
+    if words.len() >= 2u64 && words[0u64] == "register" && words[1u64] == "windows" {
+        let tern = words.len() == 3u64 && words[2u64] == "--tern"
+        if !tern && words.len() != 2u64 { std.sys.Stdio.eprintln("bterm: register windows [--tern]"); return 2u8 }
+        match bt_register_windows(tern) {
+            .Ok(text) => { let _ = try std.sys.Stdio.write_out(text); return 0u8 },
+            .Err(why) => { std.sys.Stdio.eprintln("bterm: $why"); return 1u8 },
+        }
     }
     if words[0u64] == "--file" || words[0u64] == "--control" {
         return bt_scenarios(words)

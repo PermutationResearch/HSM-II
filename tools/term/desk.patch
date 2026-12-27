@@ -3251,7 +3251,7 @@ index dc0518cc5..1b5d601ff 100644
 -            bt_forward_ev_to_pane(mut app, win_id, pr.pane, shifted, px - pr.rect.x, py - pr.rect.y, ime_text, mux, now_ns)
 +            if bt_tmux_press(mut app, win_id, pr, px, py) { return true }
 +            if bt_bar_press(mut app, win_id, pr, px, py, mux) { return true }
-+            if bt_block_press(mut app, win_id, pr, px, py, now_ns) { return true }
++            if bt_block_press(mut app, win_id, pr, px, py, now_ns, mux) { return true }
 +            if bt_lens_press(mut app, win_id, pr, px, py) { return true }
 +            let body: LyRect = bt_body(app.wins[wi].model, pr)
 +            if py < body.y {
@@ -3433,7 +3433,7 @@ index dc0518cc5..1b5d601ff 100644
      if events.len() == 0u64 {
          return
      }
-@@ -5756,12 +6374,30 @@ priv fn bt_apply_mux_events(
+@@ -5756,12 +6374,31 @@ priv fn bt_apply_mux_events(
                      let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { continue }
                      let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane_id) else { continue }
                      let actions: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
@@ -3454,6 +3454,7 @@ index dc0518cc5..1b5d601ff 100644
                          app.kitty_limits,
                          mut actions,
                      )
++                    bt_tsp_flush(mut app, wi, pi, mux)
 +                    let ended: Vec<vt.RowId> = bt_time_commands(mut app.wins[wi].model.panes[pi], now_ns)
 +                    bt_fold_long(mut app.wins[wi].model.panes[pi], ended.view_of(), app.cfg.fold_output)
 +                    bt_note_failed(mut app.wins[wi].model, pane_id, ended.view_of(), now_ns)
@@ -3464,7 +3465,7 @@ index dc0518cc5..1b5d601ff 100644
                      let is_active_tab: bool = match ly_find_pane(app.wins[wi].model.ws, pane_id) {
                          .Some(loc) => loc.tab_idx == app.wins[wi].model.ws.active,
                          .None => true,
-@@ -5787,15 +6423,19 @@ priv fn bt_apply_mux_events(
+@@ -5787,15 +6424,19 @@ priv fn bt_apply_mux_events(
              }
              .Exited { mux_id, exit_status, status } => {
                  if bt_find_pane_by_mux(app.wins.view_of(), mux_id) is .Some((win_id, pane_id)) {
@@ -3485,7 +3486,7 @@ index dc0518cc5..1b5d601ff 100644
                          bt_close_pane_force(mut app, win_id, pane_id, mux, now_ns)
                      } else if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi2) {
                          if bt_find_pane_idx(app.wins[wi2].model.panes.view_of(), pane_id) is .Some(pi2) {
-@@ -5843,6 +6483,8 @@ priv fn bt_tick_windows(
+@@ -5843,6 +6484,8 @@ priv fn bt_tick_windows(
              app.wins[wi].toast_until_ns = 0u64
              app.wins[wi].model.dirty = true
          }
@@ -3494,7 +3495,7 @@ index dc0518cc5..1b5d601ff 100644
          let pi: u64 = 0u64
          while pi < app.wins[wi].model.panes.len() {
              let pid: PaneId = app.wins[wi].model.panes[pi].id
-@@ -5862,6 +6504,7 @@ priv fn bt_win_wait_ms(w: BtWin, now_ns: u64, cur_wait: u64) -> u64 {
+@@ -5862,6 +6505,7 @@ priv fn bt_win_wait_ms(w: BtWin, now_ns: u64, cur_wait: u64) -> u64 {
          return 0u64
      }
      let wait: u64 = if w.scene.wants_frame() && cur_wait > 16u64 { 16u64 } else { cur_wait }
@@ -3502,7 +3503,7 @@ index dc0518cc5..1b5d601ff 100644
      if w.model.bell_flash {
          wait = dm_clamp_deadline_ms(wait, now_ns, .Some(w.bell_until_ns))
      }
-@@ -5904,9 +6547,13 @@ priv fn bt_compute_wait_ms(app: BtApp, now_ns: u64) -> u64 {
+@@ -5904,9 +6548,13 @@ priv fn bt_compute_wait_ms(app: BtApp, now_ns: u64) -> u64 {
          }
          wi += 1u64
      }
@@ -3516,7 +3517,7 @@ index dc0518cc5..1b5d601ff 100644
      wait
  }
 
-@@ -5992,14 +6639,15 @@ priv fn bt_run_headless_demo(
+@@ -5992,14 +6640,15 @@ priv fn bt_run_headless_demo(
      }
      match parsed.headless_mode {
          .Terminal => {}
@@ -3534,7 +3535,7 @@ index dc0518cc5..1b5d601ff 100644
              bt_sync_window_layout(mut app, win_id, mux, now0, true)
          }
          .Settings => {
-@@ -6040,7 +6688,7 @@ priv fn bt_run_app_inner(
+@@ -6040,7 +6689,7 @@ priv fn bt_run_app_inner(
      mut app: BtApp,
      parsed: DmArgs,
      mux: view BtMux,
@@ -3543,7 +3544,7 @@ index dc0518cc5..1b5d601ff 100644
      let now0: u64 = std.sys.Clock.now()
      app.last_cfg_poll_ns = now0
      if app.is_demo {
-@@ -6050,10 +6698,27 @@ priv fn bt_run_app_inner(
+@@ -6050,10 +6699,27 @@ priv fn bt_run_app_inner(
      }
      let init_cmd: str = app.initial_cmd.clone()
      let init_cwd: str = app.initial_cwd.clone()
@@ -3571,7 +3572,7 @@ index dc0518cc5..1b5d601ff 100644
      if bt_find_win_idx(app.wins.view_of(), first_id) is .Some(wi) {
          if app.initial_cmd.len() > 0u64 && app.wins[wi].model.panes.len() > 0u64 {
              app.initial_cmd_mux_id = app.wins[wi].model.panes[0u64].mux_id
-@@ -6063,7 +6728,24 @@ priv fn bt_run_app_inner(
+@@ -6063,7 +6729,23 @@ priv fn bt_run_app_inner(
      bt_sync_hotkey(mut app, mux, now0)
      while !app.quitting && app.wins.len() > 0u64 {
          app.quit_prompted_this_tick = false
@@ -3580,7 +3581,6 @@ index dc0518cc5..1b5d601ff 100644
 +        bt_ctl_listen(mut app)
 +        bt_ctl_serve(mut app, mux, now_ns)
 +        bt_apply_pane_themes(mut app, now_ns >= app.extra.next_ns)
-+        bt_tsp_tick(mut app, mux)
 +        bt_plugin_tick(mut app, mux, now_ns)
 +        bt_web_tick(mut app, mux, now_ns)
 +        bt_tmux_watch(mut app, mux, now_ns)

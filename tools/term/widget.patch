@@ -128,7 +128,7 @@ index df53d286f..72bbc3db3 100644
      selection: Option<vt.Selection>,
      sel_line_range: Option<(u64, u64)>,
      selection_from_hold: bool,
-@@ -188,6 +193,10 @@ pub struct PaneState {
+@@ -188,6 +193,11 @@ pub struct PaneState {
      blink_epoch_ns: u64,
      cursor_blink_on: bool,
      priv compress_pending: bool,
@@ -136,10 +136,11 @@ index df53d286f..72bbc3db3 100644
 +    priv folds: Vec<(vt.RowId, vt.RowId)> = [],
 +    /// Which row of all each row of the view shows; empty when they follow on.
 +    snap_abs: Vec<u64> = [],
++    tsp_drawn: bool = false,
      priv compressed_since_trim: bool,
      priv last_compress_ns: Option<u64>,
      priv last_tick_compressed: u64,
-@@ -208,6 +217,11 @@ pub struct PaneState {
+@@ -208,6 +218,11 @@ pub struct PaneState {
      pub dim_alpha: f32 = 0.0,
      pub cursor_blink_enabled: bool = true,
      pub copy_on_select: bool = false,
@@ -151,7 +152,7 @@ index df53d286f..72bbc3db3 100644
      /// When `true`, rows with RTL or Arabic-Indic scalars reorder visually via `vt.bidi_reorder_line`
      /// with `L4` bracket mirroring during rendering and pointer-column mapping (disabled by default
      /// so multi-pane TUIs and apps performing their own visual reordering remain untouched until
-@@ -410,7 +424,21 @@ priv fn default_view_width(metrics: CellMetrics, cols: u64) -> f32 {
+@@ -410,7 +425,21 @@ priv fn default_view_width(metrics: CellMetrics, cols: u64) -> f32 {
      cols.to_f32() * cell_width + padding_x * 2.0
  }
 
@@ -173,7 +174,7 @@ index df53d286f..72bbc3db3 100644
      if state.term.is_alt_screen() || !(state.snap.screen is .Primary) {
          return .None
      }
-@@ -479,6 +507,7 @@ priv fn clear_scrollbar_hover_outside(
+@@ -479,6 +508,7 @@ priv fn clear_scrollbar_hover_outside(
  }
 
  priv fn note_scrollbar_scroll(mut state: PaneState, now_ns: u64) {
@@ -181,7 +182,7 @@ index df53d286f..72bbc3db3 100644
      if (state.scrollbar is .Hovered) || (state.drag is .Scrollbar) {
          return
      }
-@@ -868,7 +897,7 @@ priv fn se_sync_sel_line_range(mut state: PaneState, from_snap: bool) {
+@@ -868,7 +898,7 @@ priv fn se_sync_sel_line_range(mut state: PaneState, from_snap: bool) {
              if sel.kind is vt.SelectionKind.Line {
                  if from_snap {
                      let (sa, ea) = sel.ordered()
@@ -190,7 +191,7 @@ index df53d286f..72bbc3db3 100644
                  } else {
                      .Some(se_compute_line_range_term(state.term, sel))
                  }
-@@ -1113,14 +1142,9 @@ priv fn se_strip_trailing_newlines(text: str) -> str {
+@@ -1113,14 +1143,9 @@ priv fn se_strip_trailing_newlines(text: str) -> str {
      text[0u64..end].clone()
  }
 
@@ -208,24 +209,25 @@ index df53d286f..72bbc3db3 100644
  }
 
  priv fn se_screen_has_scrollback(term: vt.Terminal) -> bool {
-@@ -1205,6 +1229,8 @@ priv fn se_remap_held_selection(
+@@ -1205,6 +1230,8 @@ priv fn se_remap_held_selection(
 
  priv fn se_refresh_snapshot(mut state: PaneState) {
      let prev_screen: vt.ActiveScreen = state.snap.screen
 +    // A folded view's rows are not where the terminal would look for them again.
-+    if !state.snap_abs.is_empty() { state.snap = vt.Snapshot.empty() }
++    if !state.snap_abs.is_empty() || state.tsp_drawn { state.snap = vt.Snapshot.empty() }
      if state.selection_from_hold {
          match state.selection {
              .Some(sel) => {
-@@ -1238,6 +1264,7 @@ priv fn se_refresh_snapshot(mut state: PaneState) {
+@@ -1238,6 +1265,8 @@ priv fn se_refresh_snapshot(mut state: PaneState) {
      state.held_sel_row_ids = .None
      state.held_anchor_row_id = .None
      state.term.snapshot_into(mut state.snap)
 +    se_fold_view(mut state)
++    state.tsp_drawn = state.term.sink.tsp_overlay(mut state.snap)
      state.term.clear_dirty()
      let sel_fg_changed: bool = state.selection_fg_override != state.live_selection_fg_override
      state.selection_bg_override = state.live_selection_bg_override
-@@ -1297,6 +1324,7 @@ priv fn se_refresh_media(mut state: PaneState) {
+@@ -1297,6 +1326,7 @@ priv fn se_refresh_media(mut state: PaneState) {
              state.term,
              state.snap.screen is vt.ActiveScreen.Alternate,
              state.snap_evicted_rows,
@@ -233,19 +235,35 @@ index df53d286f..72bbc3db3 100644
              state.snap.scroll.scrollback_len,
              state.snap.scroll.viewport_offset,
              state.snap.scroll.viewport_rows,
-@@ -1615,7 +1642,163 @@ priv fn se_term_row_line_size(term: vt.Terminal, row: u64) -> vt.LineSize {
+@@ -1615,7 +1644,181 @@ priv fn se_term_row_line_size(term: vt.Terminal, row: u64) -> vt.LineSize {
      }
  }
 
 +// Folding: the view leaves rows out and shows rows from further up in their place.
++
++/// Reflow keeps only the first row ID of each logical line. Continuations
++/// get fresh IDs, so the old binary search can miss even a surviving ID.
++priv fn se_fold_row(term: vt.Terminal, total: u64, id: vt.RowId) -> Option<u64> {
++    if se_find_row_by_id(term, total, id) is .Some(row) { return .Some(row) }
++    for row in 0u64..total {
++        if se_abs_row_id(term, row) == .Some(id) { return .Some(row) }
++    }
++    .None
++}
++
++priv fn se_fold_end(term: vt.Terminal, total: u64, id: vt.RowId) -> Option<u64> {
++    let row = se_fold_row(term, total, id) ?? return .None
++    while row + 1u64 < total && term.primary.row_meta(row).is_wrapped() { row += 1u64 }
++    .Some(row)
++}
 +
 +/// The folds as rows of all that is held. One whose rows are gone is passed over.
 +priv fn se_fold_spans(state: PaneState) -> Vec<(u64, u64)> {
 +    let out: Vec<(u64, u64)> = []
 +    let total: u64 = state.term.total_rows()
 +    for (first, last) in state.folds {
-+        let from: u64 = se_find_row_by_id(state.term, total, first) ?? continue
-+        let to: u64 = se_find_row_by_id(state.term, total, last) ?? continue
++        let from: u64 = se_fold_row(state.term, total, first) ?? continue
++        let to: u64 = se_fold_end(state.term, total, last) ?? continue
 +        if to >= from { out.push((from, to)) }
 +    }
 +    out
@@ -336,8 +354,8 @@ index df53d286f..72bbc3db3 100644
 +    let kept: Vec<(vt.RowId, vt.RowId)> = []
 +    let opened: bool = false
 +    for (first, last) in state.folds {
-+        let from: Option<u64> = se_find_row_by_id(state.term, total, first)
-+        let to: Option<u64> = se_find_row_by_id(state.term, total, last)
++        let from: Option<u64> = se_fold_row(state.term, total, first)
++        let to: Option<u64> = se_fold_end(state.term, total, last)
 +        if from is .Some(a) && to is .Some(b) && abs_row >= a && abs_row <= b { opened = true } else { kept.push((first, last)) }
 +    }
 +    if opened { state.set_folds(kept) }
@@ -347,7 +365,9 @@ index df53d286f..72bbc3db3 100644
 +/// of the view.
 +pub fn PaneState.fold_rows(mut state: PaneState, first: u64, last: u64) {
 +    let from: vt.RowId = se_abs_row_id(state.term, first) ?? return
-+    let to: vt.RowId = se_abs_row_id(state.term, last) ?? return
++    let anchor = last
++    while anchor > first && state.term.primary.row_meta(anchor - 1u64).is_wrapped() { anchor -= 1u64 }
++    let to: vt.RowId = se_abs_row_id(state.term, anchor) ?? return
 +    let kept: Vec<(vt.RowId, vt.RowId)> = state.folds.clone()
 +    kept.push((from, to))
 +    state.set_folds(kept)
@@ -397,7 +417,7 @@ index df53d286f..72bbc3db3 100644
      let total: u64 = state.term.total_rows()
      let rows: u64 = state.term.rows()
      let base: u64 = if total > rows { total - rows } else { 0u64 }
-@@ -1627,6 +1810,7 @@ priv fn se_viewport_abs_row(state: PaneState, row: u64) -> u64 {
+@@ -1627,6 +1830,7 @@ priv fn se_viewport_abs_row(state: PaneState, row: u64) -> u64 {
  }
 
  priv fn se_scroll_to_top_abs_row(mut state: PaneState, target_abs_row: u64) {
@@ -405,7 +425,7 @@ index df53d286f..72bbc3db3 100644
      if state.term.is_alt_screen() {
          return
      }
-@@ -1652,9 +1836,13 @@ priv fn se_scroll_to_top_abs_row(mut state: PaneState, target_abs_row: u64) {
+@@ -1652,9 +1856,13 @@ priv fn se_scroll_to_top_abs_row(mut state: PaneState, target_abs_row: u64) {
  }
 
  priv fn se_ensure_abs_row_visible(mut state: PaneState, target_abs_row: u64) {
@@ -420,7 +440,7 @@ index df53d286f..72bbc3db3 100644
          return
      }
      let margin: u64 = rows / 3u64
-@@ -1749,6 +1937,7 @@ priv fn se_refresh_find_if_open(mut state: PaneState) {
+@@ -1749,6 +1957,7 @@ priv fn se_refresh_find_if_open(mut state: PaneState) {
  }
 
  priv fn se_note_activity(mut state: PaneState, now_ns: u64) {
@@ -428,7 +448,7 @@ index df53d286f..72bbc3db3 100644
      state.last_activity_ns = now_ns
      state.blink_epoch_ns = now_ns
      if !state.cursor_blink_on {
-@@ -1945,6 +2134,15 @@ pub fn snap_row_text_and_cols(
+@@ -1945,6 +2154,15 @@ pub fn snap_row_text_and_cols(
      }
  }
 
@@ -444,7 +464,7 @@ index df53d286f..72bbc3db3 100644
  priv fn se_detect_link_at_cell(state: PaneState, row: u64, col: u64) -> Option<HoverLink> {
      if row >= state.snap.rows.len() {
          return .None
-@@ -2017,7 +2215,7 @@ priv fn se_detect_link_at_cell(state: PaneState, row: u64, col: u64) -> Option<H
+@@ -2017,7 +2235,7 @@ priv fn se_detect_link_at_cell(state: PaneState, row: u64, col: u64) -> Option<H
      }
 
      let .Some(hit_byte) = target_byte else { return .None }
@@ -453,7 +473,7 @@ index df53d286f..72bbc3db3 100644
      if !se_link_target_safe(found.target) {
          return .None
      }
-@@ -2060,13 +2258,13 @@ priv fn se_extract_snapshot_selection(state: PaneState, sel: vt.Selection) -> st
+@@ -2060,13 +2278,13 @@ priv fn se_extract_snapshot_selection(state: PaneState, sel: vt.Selection) -> st
      let (line_sr, line_er) = if is_line {
          match state.sel_line_range {
              .Some(rng) => rng,
@@ -469,16 +489,17 @@ index df53d286f..72bbc3db3 100644
      let method: ui.tokens.WidthMethod = state.snap_width_method
      let unmerged: [u64] = state.snap_unmerged_ri.view_of()
      let out: std.bytes.Bytes = std.bytes.Bytes.new()
-@@ -2568,7 +2766,7 @@ priv fn se_term_visual_changed(state: PaneState) -> bool {
+@@ -2568,7 +2786,8 @@ priv fn se_term_visual_changed(state: PaneState) -> bool {
          || se_screen_evicted_rows(state.term) != state.snap_evicted_rows
          || state.selection_bg_override != state.live_selection_bg_override
          || state.selection_fg_override != state.live_selection_fg_override
 -        || se_term_cursor_snapshot(state.term) != state.snap.cursor
++        || state.tsp_drawn || state.term.sink.tsp_interactive()
 +        || se_folded_cursor(state, se_term_cursor_snapshot(state.term)) != state.snap.cursor
          || state.selection != state.term.selection()
          || state.term.sink.title_str != state.snap_title
          || state.term.sink.cwd_str != state.snap_cwd
-@@ -3030,6 +3228,23 @@ priv fn se_handle_safepaste_input(
+@@ -3030,6 +3249,23 @@ priv fn se_handle_safepaste_input(
      }
  }
 
@@ -502,7 +523,7 @@ index df53d286f..72bbc3db3 100644
  /// Processes one translated `PaneInput`, mutating pane state and appending outbound `PaneAction`s.
  /// Automatically publishes any pending deferred snapshot first so hit-testing, selection, copy,
  /// and find see the live terminal state (still paused while DEC 2026 holds output).
-@@ -3166,9 +3381,10 @@ pub fn PaneState.handle_input(
+@@ -3166,9 +3402,10 @@ pub fn PaneState.handle_input(
                  }
                  return
              }
@@ -514,7 +535,7 @@ index df53d286f..72bbc3db3 100644
                  if plain_click && scrollbar_visible {
                      if scrollbar_hit(state, x_pt, y_pt) is .Some(geometry) {
                          let on_thumb = y_pt >= geometry.thumb_top && y_pt <= geometry.thumb_top + geometry.thumb_height
-@@ -3188,7 +3404,7 @@ pub fn PaneState.handle_input(
+@@ -3188,7 +3425,7 @@ pub fn PaneState.handle_input(
                      let rows: u64 = state.snap.rows.len()
                      if rows == 0u64 { return }
                      let cr: u64 = if row >= rows { rows - 1u64 } else { row }
@@ -523,7 +544,7 @@ index df53d286f..72bbc3db3 100644
                  } else {
                      let rows: u64 = state.term.rows()
                      let cr: u64 = if rows == 0u64 { 0u64 } else if row >= rows { rows - 1u64 } else { row }
-@@ -3210,7 +3426,7 @@ pub fn PaneState.handle_input(
+@@ -3210,7 +3447,7 @@ pub fn PaneState.handle_input(
                                  .Some((aid, _)) => .Some(aid),
                                  .None => match state.held_anchor_row_id {
                                      .Some(aid) => .Some(aid),
@@ -532,7 +553,7 @@ index df53d286f..72bbc3db3 100644
                                  },
                              }
                          } else {
-@@ -3312,7 +3528,7 @@ pub fn PaneState.handle_input(
+@@ -3312,7 +3549,7 @@ pub fn PaneState.handle_input(
                          let rows: u64 = state.snap.rows.len()
                          if rows == 0u64 { return }
                          let cr: u64 = if row >= rows { rows - 1u64 } else { row }
@@ -541,7 +562,7 @@ index df53d286f..72bbc3db3 100644
                      } else {
                          (se_viewport_abs_row(state, row), anchor_row_id)
                      }
-@@ -3407,6 +3623,11 @@ pub fn PaneState.handle_input(
+@@ -3407,6 +3644,11 @@ pub fn PaneState.handle_input(
                      if button is vt.MouseButton.Left {
                          state.drag = DragState.None
                          state.last_edge_scroll_ns = .None
@@ -553,7 +574,7 @@ index df53d286f..72bbc3db3 100644
                          if state.copy_on_select {
                              let selected: str = se_current_selected_text(state)
                              if selected.len() > 0u64 {
-@@ -3508,14 +3729,13 @@ pub fn PaneState.handle_input(
+@@ -3508,14 +3750,13 @@ pub fn PaneState.handle_input(
                  }
                  return
              }
@@ -574,7 +595,7 @@ index df53d286f..72bbc3db3 100644
          }
          .Resize { width_pt, height_pt } => {
              se_handle_resize(mut state, width_pt, height_pt, now_ns)
-@@ -3942,6 +4162,7 @@ priv fn se_blink_active(state: PaneState, now_ns: u64) -> bool {
+@@ -3942,6 +4183,7 @@ priv fn se_blink_active(state: PaneState, now_ns: u64) -> bool {
  /// drag-selection edge auto-scroll, overlay scrollbar fade-out, and incremental idle scrollback compression.
  pub fn PaneState.tick(mut state: PaneState, now_ns: u64, mut actions: Vec<PaneAction>) {
      state.last_tick_compressed = 0u64
@@ -582,7 +603,7 @@ index df53d286f..72bbc3db3 100644
      se_flush_safepaste_deferred(mut state, mut actions, true)
 
      // 1. Cursor blink.
-@@ -4078,6 +4299,7 @@ priv fn se_min_opt_u64(a: Option<u64>, b: u64) -> Option<u64> {
+@@ -4078,6 +4320,7 @@ priv fn se_min_opt_u64(a: Option<u64>, b: u64) -> Option<u64> {
  /// no I/O or `WindowHost` calls.
  pub fn PaneState.next_tick_deadline_ns(state: PaneState, now_ns: u64) -> Option<u64> {
      let best: Option<u64> = .None
@@ -593,7 +614,51 @@ index df53d286f..72bbc3db3 100644
 diff --git a/kitty_media.blood b/kitty_media.blood
 --- a/kitty_media.blood
 +++ b/kitty_media.blood
-@@ -540,6 +540,7 @@ pub fn resolve_kitty_snapshot(
+@@ -533,6 +533,43 @@
+     .Some(move out)
+ }
+
++/// Return only picture rows overlapping a possible fold in the primary buffer.
++/// A virtual image occupies its printed placeholders. Resolve children against
++/// original coordinates even if their parent is outside the candidate range.
++pub fn kitty_fold_rows(term: vt.Terminal, first: u64, last: u64) -> Vec<u64> {
++    let rows: Vec<u64> = []
++    if last < first || term.kitty_placement_count() == 0u64 { return rows }
++    let has_virtual = false
++    let has_relative = false
++    for place in term.sink.kitty.placements {
++        if place.alt_screen { continue }
++        if place.anchor is .Virtual { has_virtual = true }
++        if place.anchor is .Relative { .. } { has_relative = true }
++    }
++    let runs: Vec<vt.KittyVirtualRun> = []
++    if has_virtual {
++        let start = if has_relative { 0u64 } else { first }
++        let count = if has_relative { term.total_rows() } else { last - first + 1u64 }
++        runs = vt.kitty_scan_rows(term.primary, start, count, [])
++        for run in runs {
++            let row = start + run.row
++            if row >= first && row <= last { rows.push(row) }
++        }
++    }
++    let positions = km_resolve_positions(
++        term.sink.kitty.placements.view_of(), runs.view_of(), false, term.primary.evicted_rows,
++    )
++    for i in 0u64..positions.len() {
++        if !positions[i].known || term.sink.kitty.placements[i].anchor is .Virtual { continue }
++        let row = positions[i].row
++        let height = std.num.max(1u64, term.sink.kitty.placements[i].rows.to_u64())
++        let lo = std.num.max(first.to_i64(), row)
++        let hi = std.num.min(last.to_i64() + 1i64, row + height.to_i64())
++        if lo < hi { for y in lo.to_u64()..hi.to_u64() { rows.push(y) } }
++    }
++    rows
++}
++
+ /// Resolve all visible Kitty graphics placements (`.Absolute`, `.Relative`, and `.Virtual` +
+ /// `U+10EEEE` Unicode placeholder runs) into `out.draws`, clipped to `[0, grid_w] x [0, grid_h]`
+ /// and sorted by `(z_index, key_a, key_b, seq)`. Zero heap allocs when `term` has no images/placements.
+@@ -540,6 +577,7 @@
      term: vt.Terminal,
      alt_screen: bool,
      snap_evicted_rows: u64,
@@ -601,23 +666,58 @@ diff --git a/kitty_media.blood b/kitty_media.blood
      sb_len: u64,
      vp_offset: u64,
      vp_rows: u64,
-@@ -664,6 +665,19 @@ pub fn resolve_kitty_snapshot(
+@@ -607,7 +645,9 @@
+     }
+
+     if has_virtual {
+-        out.virtual_runs = if alt_screen == term.is_alt_screen() {
++        out.virtual_runs = if !folded_view.is_empty() {
++            vt.kitty_scan_rows(term.primary, 0u64, 0u64, folded_view)
++        } else if alt_screen == term.is_alt_screen() {
+             term.kitty_viewport_placeholders()
+         } else if alt_screen {
+             vt.kitty_scan_screen_placeholders(term.alt, term.palette)
+@@ -621,12 +661,22 @@
+
+     let vp_top_life: u64 = if alt_screen {
+         0u64
++    } else if !folded_view.is_empty() {
++        snap_evicted_rows
+     } else {
+         let top_in_buf: u64 = if vp_offset >= sb_len { 0u64 } else { sb_len - vp_offset }
+         vt.wrap_add_u64(snap_evicted_rows, top_in_buf)
+     }
+
+-    let positions: Vec<KmRelPos> = if has_relative {
++    let positions: Vec<KmRelPos> = if has_relative && !folded_view.is_empty() {
++        // Relative offsets are measured before folding, even for virtual parents.
++        let original = out.virtual_runs.clone()
++        for i in 0u64..original.len() {
++            let shown = original[i].row
++            original[i].row = folded_view[shown]
++        }
++        km_resolve_positions(term.sink.kitty.placements.view_of(), original.view_of(), false, vp_top_life)
++    } else if has_relative {
+         km_resolve_positions(
+             term.sink.kitty.placements.view_of(),
+             out.virtual_runs.view_of(),
+@@ -663,6 +713,19 @@
+                     }
                  },
                  .Virtual => {},
-             }
++            }
 +            // Place images in the same projected rows as the text. Resolve
 +            // before clipping so an image above the old viewport can appear.
 +            if has_pos && !folded_view.is_empty() {
-+                let top = vp_top_life - snap_evicted_rows
-+                let row = top.to_i64() + rel_row
-+                has_pos = false
++                let row = rel_row
++                has_pos = row < folded_view[0u64].to_i64()
++                if has_pos { rel_row = row - folded_view[0u64].to_i64() }
 +                for shown in 0u64..folded_view.len() {
 +                    if folded_view[shown].to_i64() != row { continue }
 +                    rel_row = shown.to_i64()
 +                    has_pos = true
 +                    break
 +                }
-+            }
+             }
              if has_pos {
                  km_emit_direct_placement(
-                     term.sink.kitty,

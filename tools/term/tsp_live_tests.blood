@@ -1,11 +1,11 @@
 namespace bterm
 
 test "TSP hello and acknowledgements are JSON replies" {
-    let hello = bt_tsp_hello("{\"v\":[1,2]}")
-    assert bt_tsp_hello("{\"v\":[2]}").body.contains("\"ok\":false")
-    assert hello.kind == "hello" && hello.body.contains("\"listen\":true")
-    assert bt_tsp_ack(2).body.contains("\"s\":2")
-    assert bt_tsp_action("ok", "press").body.contains("press")
+    let .Some(hello) = bt_tsp_hello("{\"v\":[1,2]}", 88u64) else { assert false; return }
+    assert bt_tsp_hello("{\"v\":[2]}", 88u64) is .None
+    assert hello.kind == "r" && hello.body.contains("\"cols\":88")
+    assert bt_tsp_ack("box", 2).body.contains("\"s\":2")
+    assert bt_tsp_action("box", "ok", "press").body.contains("press")
 }
 
 test "listening flows accept updates and actions" {
@@ -33,4 +33,31 @@ test "opted in flow acknowledges ordered replacements and commits only the last 
     assert term.row_text(1u64) == ""
     term.sink.tsp_listen(false)
     assert term.sink.tsp_pending.is_empty()
+}
+
+test "TSP frames apply ordered tree edits atomically and preserve previous content on invalid operations" {
+    let t = vt.Terminal.new(8u64, 40u64)
+    t.sink.tsp_listen(true)
+    t.feed_str("\x1b_tsp;o;{\"id\":\"report\",\"mode\":\"flow\",\"listen\":true}\x1b\\")
+    t.feed_str(bt_tsp_frame("{\"id\":\"main\",\"k\":\"col\"}"))
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"report\",\"s\":2,\"ops\":[[\"add\",\"status\",\"main\",null,$BT_TSP_CARD],[\"text\",\"result\",\"append\",\"!\"]]}\x1b\\")
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"report\",\"s\":3,\"ops\":[[\"text\",\"result\",\"replace\",\"broken\"],[\"del\",\"missing\"]]}\x1b\\")
+    assert t.sink.tsp_pending.len() == 2u64
+    t.feed_str(BT_TSP_CLOSE)
+    assert t.row_text(0u64) == "Build"
+    assert t.row_text(1u64) == "Passed!"
+}
+
+test "TSP moves subtrees and splices text only on UTF-16 boundaries" {
+    let t = vt.Terminal.new(8u64, 40u64)
+    t.sink.tsp_listen(true)
+    t.feed_str("\x1b_tsp;o;{\"id\":\"report\",\"mode\":\"flow\"}\x1b\\")
+    t.feed_str(bt_tsp_frame("{\"id\":\"main\",\"k\":\"col\",\"c\":[$BT_TSP_CARD,{\"id\":\"note\",\"k\":\"text\",\"p\":{\"text\":\"A😀Z\"}}]}"))
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"report\",\"s\":2,\"ops\":[[\"splice\",\"note\",2,1,\"no\"]]}\x1b\\")
+    assert t.sink.tsp_pending.len() == 1u64
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"report\",\"s\":2,\"ops\":[[\"move\",\"status\",\"main\",null],[\"splice\",\"note\",1,2,\" to \"]]}\x1b\\")
+    t.feed_str(BT_TSP_CLOSE)
+    assert t.row_text(0u64) == "A to Z"
+    assert t.row_text(1u64) == "Build"
+    assert t.row_text(2u64) == "Passed"
 }
