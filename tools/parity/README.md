@@ -51,15 +51,18 @@ separately on the process stand-in.
 The UI review used Tern 1.0.4, omp 19.8.14 and Vibemon 0.4.1. The original
 checklist versions remain above. Compare the first pane, split, second tab,
 command palette and find bar using a 1000 × 640 dark terminal. Test the
-palette by switching to a live split and then a saved session.
+palette by switching to a live split and then a saved session. Narrow the
+results with `#panes` followed by a pane title.
 
 Start Agent on a fresh terminal without credentials. Press Enter to defer
 setup, type `/` and try Tab, then narrow the menu to `/model`. An unsent
 draft must survive a missing provider. A script with no subcommand should
-still fail. These cases run in `tools/agent/start-settings.test.mjs`.
+still fail. Check `agent login` and `/login` for available clients and try
+cancelling the picker. See `start-settings.test.mjs` and `login.test.mjs`
+in `tools/agent`.
 
 For the fleet UI, check sign-in, the overview range, table alternatives,
-filters, the creation dialog, actions on paused and running guests and
+host and team links, template ID copying, filters, the creation dialog, actions on paused and running guests and
 sign-out. At phone width, each sandbox should show identity, state and its
 action menu without horizontal scrolling. The browser fixtures in
 `tools/microvm` exercise the UI separately from the QEMU boot path.
