@@ -4,6 +4,13 @@ Blood Terminal puts the Company OS cockpit beside its panes. It builds on
 `bterm`, the terminal that comes with Blood (MIT), with the changes in
 `desk.patch` and the panel of [`tools/desk`](../desk/README.md).
 
+The first tab exposes the same controls as a second tab. Wide windows
+include Split Right, Split Down and Find alongside the command palette.
+Open the palette with Cmd+Shift+P on macOS or Ctrl+Shift+P on Linux.
+Search by pane title, folder, session or command. Use the arrow keys to
+select, Enter to open and Esc to close. In Find, Enter steps forward,
+Shift+Enter steps back, Alt+C toggles case and Esc returns to the shell.
+
     tools/term/build.sh             # Linux binaries or a macOS app in tools/term/build
     tools/term/build.sh --test      # run Blood tests before building
     tools/term/build.sh --install   # ~/.local/bin on Linux or ~/Applications on macOS
@@ -89,7 +96,8 @@ or macOS to check the workflow entirely with local fixtures.
   pastes the selection, opens all the pane holds in your editor, and sizes a pane
   to a third, a half or two thirds. `bterm ctl` reads the same with `text`,
   `view`, `command` and `output`, and `whoami` names the pane a shell is in.
-- The command list also goes to any pane of another window or session: type part
+- The command list also goes to a split here or a pane in another window
+  or session. Type part
   of its folder, title, tab or session, or `running`. `bterm ctl find` does the
   same.
 - A shortcut may be several presses in a row, written `ctrl+b>c`. The palette's
@@ -146,7 +154,7 @@ or macOS to check the workflow entirely with local fixtures.
   open, split, focus, name, move and close tabs and panes, open `FILE:LINE` in
   your editor, and answer the pane that needs you. `bterm ctl --help` lists it
   all. The program is in the app at `Contents/MacOS/bterm`.
-- The command list (⌘K or ⇧⌘P, or the magnifying glass) starts with the other tabs,
+- The command list (⌘K, ⇧⌘P or the Command button) starts with the other tabs,
   those that need you first, with what their program said. ⇧⌘U goes straight to
   the next one that waits, stopped or is done.
 - "Rename Tab" and "Type in All Panes" are in that list. With the second, every
@@ -307,9 +315,17 @@ or macOS to check the workflow entirely with local fixtures.
   Use `bterm ctl tsp PANE edit ID FROM TO TEXT` to propose a replacement
   directly. Offsets are UTF-16 code units and must fall on scalar boundaries.
   Only the program's next frame changes the field.
-- Each document holds up to 96 nodes and 64 rows. Frames are limited to 32
-  operations. Fields are single-line. Layout uses grid cells. CSS, drag
-  selection, chunked messages and persistent scroll anchors are unsupported.
+- An `input` holds one line. An `editor` holds up to 64 logical lines, each
+  up to 256 bytes, with a 16 KiB total limit. Use `maxLines` to cap its
+  height. The view follows the caret unless `followCursor` is false or
+  `topline` pins a zero-based line. Set `topline` to null to release it.
+- Send bodies over 65,536 bytes in consecutive chunks with the same verb
+  and `c` token. Include `m=1` on every chunk except the last. A different
+  message interrupts the sequence. An `f` frame can carry up to 400,000,000
+  bytes after assembly. Other supported messages can carry up to 24 MiB.
+- Each document holds up to 96 nodes and 64 visible rows. Frames are limited
+  to 32 operations. Layout uses grid cells. CSS, soft wrapping in editors,
+  drag selection and persistent document scroll anchors are unsupported.
 - "Tidy Tab Title" takes a name from the agent. "New Block…" lists the kinds of
   block; bind `new_block_chooser` to a tab or split key to be asked every time.
 - "Start at Login: On or Off" (`bterm ctl login-item`) writes a LaunchAgent.
@@ -638,8 +654,17 @@ and submit actions. Call `ui.send` from an event handler to forward an event
 to the service. Bound events forward automatically without a handler.
 `ui.after`, `every` and `cancel` manage timers. Removing an owner node stops
 its timers. The UI can require only declared `modules` by stem and cannot call
-the service's process, file or network APIs. These terminal views lack native
-window mounts, CSS, canvas rendering and `ui.cap`.
+the service's process, file or network APIs. Use `ui.menu` and `ui.confirm` to ask for
+a choice, `ui.slider` for a range, and `ui.focus`, `ui.keydown`, `ui.attr` and
+`ui.class` to update a view.
+
+In `[ui.main]`, set `styles = ["style.css"]` for text styling. A key
+(`#button1`), class (`.accent`) or tag can set six-digit hex foreground and
+background colors, bold, italic and underline. The first matching key, class
+or tag supplies terminal attributes. Native window mounts, CSS layout and
+canvas drawing are unavailable. A bundle that declares
+`capabilities = ["session"]` can use `ui.cap("session", "panes")` to read
+the local pane list only after the user grants that capability.
 
 Declare `"fs"` for file access, `"process"` for command execution and
 `"network"` for `tern.fetch` in the plugin’s `capabilities`. Review them and
@@ -806,5 +831,36 @@ omit an audio track. A plain text scenario can also be exported with
 The planner needs Python 3. Render only trusted plans. Each setup and
 event runs as a terminal command, including commands needed to reconstruct
 a take before the first visible frame. Cuts share a terminal session.
-The renderer supports ordered cuts. Transitions, camera moves, title
-cards, timeline audio mixing and replay of saved Tern sessions are unsupported.
+
+For recorded terminal output, run `bterm film demo.cast --plan replay.json`.
+Keep recordings in asciicast v2 format contribute output events only. A
+recorded input event never becomes a command. Native Tern session files and
+Tern's render cache are unsupported.
+
+For example, replace the `shots` array in the demo plan and add an `audio`
+array alongside it. Set the plan's top-level `to` to 5 to include the title.
+
+```json
+{
+  "shots": [
+    { "take": "demo", "from": 0, "to": 1, "title": "Splitting a pane" },
+    {
+      "take": "demo",
+      "from": 0,
+      "to": 4,
+      "transition": "dissolve",
+      "camera": { "from": [1, 0, 0], "to": [2, 1, 0.5] }
+    }
+  ],
+  "audio": [{ "file": "voice.wav", "at": 1, "offset": 0, "gain": 0.8 }]
+}
+```
+
+Camera coordinates are `[zoom, x, y]`. Zoom ranges from 1 to 10 and each
+position ranges from 0 to 1 across the available crop. A transition can be
+`cut`, `fade`, `wipe` or `dissolve`. Its `duration` defaults to half a beat.
+A title fills its shot and requires FFmpeg's drawtext filter. Audio tracks
+use paths relative to the rendered plan. The timeline start (`at`) and
+source skip (`offset`) are in beats. Use `--still 2.5` or `--sheet 1,2.5,4`
+with a PNG output to sample the edited timeline. Plain scenarios use shot
+names for stills and sheets.

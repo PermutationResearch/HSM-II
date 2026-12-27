@@ -1,5 +1,5 @@
 diff --git a/render.blood b/render.blood
-index 76e117617..559ac63e3 100644
+index 76e117617..a4ceba627 100644
 --- a/render.blood
 +++ b/render.blood
 @@ -144,13 +144,21 @@ priv fn rn_underline_style(u: vt.Underline) -> UnderlineStyle {
@@ -103,7 +103,43 @@ index 76e117617..559ac63e3 100644
          1.0
      } else {
          match state.scrollbar {
-@@ -2911,7 +2921,7 @@ pub fn view_pane<Msg>(state: PaneState, mut v: ui.View<Msg>) {
+@@ -2711,7 +2721,7 @@ priv fn emit_find_icon<Msg>(mut v: ui.View<Msg>, ink: ui.Color) {
+             weight: 1u8, pt_size: 13.0, overlay: true,
+         }, v.style(ui.Style { color: .Some(ink) }))
+     } else {
+-        v.text_box("icon", "⌕", .Fixed { pt: 16.0 }, .Fixed { pt: 16.0 }, v.style(ui.Style {
++        v.text_box("icon", "/", .Fixed { pt: 16.0 }, .Fixed { pt: 16.0 }, v.style(ui.Style {
+             color: .Some(ink),
+             font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center),
+             text_trim: .Cap,
+@@ -2732,12 +2742,13 @@ priv fn emit_find_pill<Msg>(mut v: ui.View<Msg>, state: PaneState, find_bar: Fin
+         align: .End,
+     }) { mut v =>
+         let available_width = std.f32.max(0.0, pane_width - FIND_PILL_MARGIN_PT * 2.0)
++        let help = available_width >= 480.0 && find_bar.query.len() <= 12u64
+         v.row("term_find_pill", ui.Box {
+             style: overlay_pill_style(mut v, state.snap_theme, ui.Insets.xy(14.0, 0.0), 0.84, pane_frost(state)),
+             w: .Hug,
+             h: .Fixed { pt: FIND_PILL_HEIGHT_PT },
+             min_w: std.f32.min(FIND_PILL_MIN_WIDTH_PT, available_width),
+-            max_w: FIND_PILL_MAX_WIDTH_PT,
++            max_w: std.f32.min(available_width, if help { 480.0 } else { FIND_PILL_MAX_WIDTH_PT }),
+             gap: 8.0,
+             align: .Center,
+         }) { mut v =>
+@@ -2781,6 +2792,11 @@ priv fn emit_find_pill<Msg>(mut v: ui.View<Msg>, state: PaneState, find_bar: Fin
+                 }))
+             }
+             v.spacer("push", .Fill, .Hug)
++            if help {
++                v.text("keys", "Enter next   Shift+Enter previous   Esc close", v.style(ui.Style {
++                    color: .Some(quiet_ink), font: ui.Font.sized(11.0, ui.FACE_MEDIUM), text_trim: .Cap,
++                }))
++            }
+             v.text("cnt", rn_format_find_counter(find_bar), v.style(ui.Style {
+                 color: .Some(quiet_ink),
+                 font: ui.Font.sized(11.5, ui.FACE_TABULAR_MONO),
+@@ -2911,7 +2927,7 @@ pub fn view_pane<Msg>(state: PaneState, mut v: ui.View<Msg>) {
      let rows: u64 = state.snap.rows.len()
      let cols: u64 = state.snap.size.cols
 

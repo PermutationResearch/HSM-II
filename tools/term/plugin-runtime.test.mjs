@@ -216,3 +216,59 @@ test(
     assert.match(text, /hello world$/);
   },
 );
+
+test("scoped styling, menu and confirmation preserve keyed interaction", { skip }, async (t) => {
+  const result = await run(
+    t,
+    `
+    return {
+      mount=function(ui)
+        ui.el("submit","","button")
+        ui.text("submit","Change")
+        ui.class("submit","accent")
+        ui.bind("submit","click")
+      end,
+      event=function(ui,e)
+        if e.ev=="click" then ui.menu(e.key,{{id="apply",label="Apply"}})
+        elseif e.ev=="menu" and e.value=="apply" then ui.confirm(e.key,{title="Proceed?"})
+        else ui.text(e.key,e.ev) end
+      end,
+    }
+  `,
+    {
+      args: [
+        "ui-block",
+        "dialog",
+        "main.luau",
+        JSON.stringify({ modules: [], styles: ["style.css"] }),
+      ],
+      files: { "style.css": ".accent {color: #12ab34; font-weight: bold}" },
+      events: "submit\nchoice:1\nchoice:2",
+    },
+  );
+  assert.ok(result.includes("\x1b[38;2;18;171;52;1mcancel\x1b[0m"));
+});
+
+test("pane metadata needs both an entry declaration and approval", { skip }, async (t) => {
+  const program = `return {
+    mount=function(ui)
+      ui.el("status","","p")
+      ui.cap("session","panes")
+    end,
+    reply=function(ui,ticket,ok,value)
+      assert(ticket==1 and not ok)
+      ui.text("status",value)
+    end,
+  }`;
+  for (const [caps, capabilities, why] of [
+    ["", ["session"], "capability not available"],
+    ["session", [], "capability not available"],
+    ["session", ["session"], "no local terminal"],
+  ]) {
+    const text = await run(t, program, {
+      caps,
+      args: ["ui-block", "hello", "main.luau", JSON.stringify({ modules: [], capabilities })],
+    });
+    assert.ok(text.includes(why), text);
+  }
+});

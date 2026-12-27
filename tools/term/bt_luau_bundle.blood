@@ -42,6 +42,46 @@ priv const BT_LUAU_BUNDLE: str = r##"mountBundle = function(model, send)
   end
   function view.text(key, value) find(key).text = tostring(value) end
   function view.bind(key, name) find(key).events[name] = true end
+  local focus, dialog, tickets, ticket = nil, nil, {}, 0
+  function view.focus(key) find(key) focus = key end
+  function view.class(key, value) find(key).class = value end
+  function view.attr(key, name, value)
+    local node = find(key)
+    if name == "class" then node.class = value
+    elseif name == "hidden" then node.hidden = value ~= nil and value ~= false
+    elseif name == "value" then node.text = tostring(value or "") end
+  end
+  function view.cap(scope, op)
+    assert(type(scope)=="string" and type(op)=="string", "expected capability and operation")
+    ticket += 1
+    table.insert(tickets, {id=ticket, result=ask("ui-cap", scope, op)})
+    return ticket
+  end
+  local function replies()
+    local index = 1
+    while tickets[index] do
+      local item = tickets[index]
+      if app.reply then app.reply(view, item.id, item.result.ok, item.result.value) end
+      index += 1
+    end
+    table.clear(tickets)
+  end
+  function view.confirm(key, options)
+    find(key)
+    dialog = { key=key, kind="confirm", title=options.title, rows={
+      {id="confirm",label=options.confirm or "Confirm"}, {id="cancel",label="Cancel"} } }
+  end
+  function view.menu(key, rows)
+    find(key)
+    assert(#rows <= 9, "terminal menus support up to nine choices")
+    dialog = { key=key,kind="menu",rows=rows }
+  end
+  function view.slider(key, spec)
+    local node = find(key)
+    assert(#spec.steps > 0 and #spec.steps <= 9, "expected one to nine steps")
+    node.slider = spec
+    node.events.click = true
+  end
   function view.cancel(id)
     if timers[id] then timers[id].handle:cancel() timers[id] = nil end
   end
@@ -52,6 +92,8 @@ priv const BT_LUAU_BUNDLE: str = r##"mountBundle = function(model, send)
     for id, timer in timers do if timer.owner == key then view.cancel(id) end end
     local siblings = find(element.parent).children
     table.remove(siblings, table.find(siblings, element))
+    if focus == key then focus = nil end
+    if dialog and dialog.key == key then dialog = nil end
     nodes[key] = nil
   end
   local function schedule(ms, fn, owner, repeatIt)
@@ -72,30 +114,71 @@ priv const BT_LUAU_BUNDLE: str = r##"mountBundle = function(model, send)
     find(key)
     send({key = key, target = key, ev = name, value = value or ""})
   end
+  local function emit(key,name,value)
+    local ev = {key=key, target=key, ev=name, value=value or ""}
+    if app.event then app.event(view, ev) else send(ev) end
+  end
   local function receive(event)
+    if dialog then
+      local selected = dialog
+      local i = tonumber(string.match(event, "^choice:(%d+)$"))
+      local row = i and selected.rows[i]
+      if not row and event ~= "key:\27" then return end
+      dialog = nil
+      if selected.kind=="confirm" then
+        emit(selected.key, if row and row.id=="confirm" then "confirm" else "cancel")
+      elseif selected.kind=="slider" then
+        if row then
+          find(selected.key).slider.value = i-1
+          emit(selected.key,"step",row.id)
+          emit(selected.key,"change",row.id)
+        end
+      else emit(selected.key,"menu",if row then row.id else "") end
+      return
+    end
     local action = happened(event)
-    if not action then return end
+    if not action then
+      if focus and find(focus).events.keydown then emit(focus,"keydown",string.sub(event,5)) end
+      return
+    end
     local key = action.act
     local element = find(key)
     local name = if action.value ~= nil then "submit" else "click"
     if not element.events[name] then return end
-    local ev = {key = key, target = key, ev = name, value = action.value or ""}
-    if app.event then app.event(view, ev) else send(ev) end
+    if element.slider then
+      local rows = {}
+      for i,label in ipairs(element.slider.steps) do table.insert(rows,{id=tostring(i-1),label=label}) end
+      dialog = {key=key,kind="slider",title=element.slider.label,rows=rows}
+    else emit(key,name,action.value) end
   end
   local function draw(element)
     for _, child in element.children do
-      local text = string.gsub(child.text, "[%c]", " ")
+      if child.hidden then continue end
+      local label = child.text
+      if child.slider then label = child.slider.label .. "  " .. child.slider.steps[1+(child.slider.value or 0)] end
+      local text = string.gsub(label, "[%c]", " ")
+      local styles = __bundle.styles
+      local code = styles["#"..child.key] or styles["."..(child.class or "")] or styles[child.tag]
+      if code and text ~= "" then text = "\27["..code.."m"..text.."\27[0m" end
       if child.events.submit then print("@input", child.key, text)
       elseif child.events.click then print("@act", child.key, text)
       elseif text ~= "" then print(text) end
       draw(child)
     end
   end
+  local function paint()
+    if not dialog then draw(root) return end
+    if dialog.title then print((string.gsub(dialog.title,"[%c]"," "))) end
+    for i,row in ipairs(dialog.rows) do
+      print("@act","choice:"..i,(string.gsub(row.label or row.title or row.id,"[%c]"," ")))
+    end
+  end
   app.mount(view, model)
+  replies()
   return {
-    update = function(value) if app.update then app.update(view, value) end end,
-    receive = receive,
-    draw = function() draw(root) end,
+    update = function(value) if app.update then app.update(view, value) end replies() end,
+    receive = function(event) receive(event) replies() end,
+    draw = paint,
   }
 end
 "##

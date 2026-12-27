@@ -4,7 +4,7 @@ namespace bterm
 
 priv const BT_SCENARIO_HELP: str = "bterm shot FILE.txt... [--out DIR] [--flat] [--size WxH[@S]] [--theme light|dark|both] [--prelude FILE]
 bterm film --run SCRIPT.lua [ARGS...]
-bterm film PROJECT.lua|PLAN.json [--plan NEW.json] [--from BEAT] [--to BEAT] [--mute]
+bterm film PROJECT.lua|PLAN.json|SESSION.cast [--plan NEW.json] [--from BEAT] [--to BEAT] [--mute]
 bterm film FILE.txt --out FILE.mp4 [--fps N] [--still NAME | --sheet NAME,NAME...] [--audio FILE.wav]
 Use record SECONDS in a movie, or record start NAME [fps N] [speed X], record speed X and record stop during shot. Pass --lua for a trusted Lua program that prints scenario lines.
 bterm serve [--control SOCKET] [--out DIR]
@@ -158,6 +158,8 @@ priv struct BtScript {
     speed: f64 = 1.0f64,
     recording: bool = false,
     timeline: bool = false,
+    edits: str = "",
+    beats: str = "",
     take: u64 = 0u64,
     audio: str = "",
     still: str = "",
@@ -320,6 +322,10 @@ priv fn bt_script_film(play: BtScript) -> Result<str, str> needs { std.sys.Proce
         return bt_done(play.movie)
     }
     if play.frames == 0u64 { return bt_refuse("no frames to encode") }
+    if play.timeline && !play.edits.is_empty() {
+        let _ = bt_over_local(["python3", "-I", "-c", BT_FILM_ENCODE, play.edits.clone(), "${play.work}/${play.take}-%d.png", "${play.frames}", play.audio.clone(), play.movie.clone(), play.beats.clone()])?
+        return bt_done(play.movie)
+    }
     let cmd = std.sys.command("ffmpeg")
     cmd.args = ["-nostdin", "-loglevel", "error", "-y", "-framerate", "${play.fps}", "-i", "${play.work}/${play.take}-%d.png"]
     if !play.audio.is_empty() {
@@ -426,10 +432,11 @@ priv fn bt_script_execute(words: [str]) -> Result<str, str> needs { std.sys.Proc
     let lua = bt_flag(mut args, "--lua")
     let prelude = match bt_flag_value(mut args, "--prelude") { .Some(f) => std.sys.Fs.read_text(f) ?? return bt_refuse("cannot read $f"), .None => "" }
     let timeline = ""
+    let edits = ""
     let size = bt_flag_value(mut args, "--size") ?? ""
     let fps = if film { bt_flag_value(mut args, "--fps") ?? "" } else { "" }
     let mute = film && bt_flag(mut args, "--mute")
-    if film && !lua && !args.is_empty() && (args.contains("--plan") || args[0u64].ends_with(".lua") || args[0u64].ends_with(".json")) {
+    if film && !lua && !args.is_empty() && (args.contains("--plan") || args[0u64].ends_with(".lua") || args[0u64].ends_with(".json") || args[0u64].ends_with(".cast")) {
         let dest = bt_flag_value(mut args, "--plan") ?? ""
         let start = bt_flag_value(mut args, "--from") ?? ""
         let stop = bt_flag_value(mut args, "--to") ?? ""
@@ -442,7 +449,10 @@ priv fn bt_script_execute(words: [str]) -> Result<str, str> needs { std.sys.Proc
         fps = meta[0u64].clone()
         mute = meta[1u64] == "silent"
         if size.is_empty() { size = "${meta[2u64]}x${meta[3u64]}" }
-        timeline = project[at + 1u64..project.len()].clone()
+        let rest = project[at + 1u64..project.len()].clone()
+        let cut = std.text.find(rest, "\n") ?? return bt_refuse("missing film commands")
+        edits = rest[0u64..cut].clone()
+        timeline = rest[cut + 1u64..rest.len()].clone()
     }
     if size.is_empty() { size = "1024x640" }
     let dimensions = std.text.split(size, "@")
@@ -469,6 +479,21 @@ priv fn bt_script_execute(words: [str]) -> Result<str, str> needs { std.sys.Proc
         }
         if mute { play.audio = "" }
         play.timeline = !timeline.is_empty()
+        play.edits = edits.clone()
+        // Named stills keep their existing scenario semantics. Numeric beats
+        // sample the edited timeline after camera moves and transitions.
+        if play.timeline && !play.still.is_empty() && (try std.num.parse_f64(play.still)) is .Ok(_) {
+            play.beats = play.still.clone()
+            play.still = ""
+        }
+        if play.timeline && !play.sheet.is_empty() {
+            let numeric = true
+            for beat in play.sheet { if (try std.num.parse_f64(beat)) is .Err(_) { numeric = false } }
+            if numeric {
+                play.beats = std.text.join(play.sheet, ",")
+                play.sheet = []
+            }
+        }
         play.fps = if fps.is_empty() { 4u64 } else { bt_number(fps) ?? 0u64 }
         if args.len() != 1u64 || play.fps < 1u64 || play.fps > 60u64 { return bt_refuse(BT_SCENARIO_HELP) }
     }

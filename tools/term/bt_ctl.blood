@@ -910,6 +910,12 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
             let end = app.wins[wi].model.panes[pi].state.term.size().cols - 1u64
             bt_done(bt_selected(mut app.wins[wi].model.panes[pi].state.term, vt.Selection { anchor: vt.AbsPoint.new(row, cursor.col), focus: vt.AbsPoint.new(row, end), kind: .Char }))
         },
+        "film-output" => {
+            if !app.extra.hostless { return bt_refuse("recording replay requires a headless endpoint") }
+            let pi = bt_active_index(app, wi) ?? return bt_refuse("there is no pane")
+            app.wins[wi].model.panes[pi].state.term.feed_str(first)
+            bt_done("")
+        },
         "shot-directory" => {
             if !app.extra.hostless { return bt_refuse("recording requires a headless endpoint") }
             bt_done(std.sys.Env.var_non_empty("HSM_TERM_SHOTS") ?? return bt_refuse("serve requires an output directory"))

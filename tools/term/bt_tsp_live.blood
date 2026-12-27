@@ -50,12 +50,13 @@ priv fn bt_tsp_flush(mut app: BtApp, wi: u64, pi: u64, mux: view BtMux) needs { 
     let pane = app.wins[wi].model.panes[pi].id
     let pending = std.mem.replace(mut app.wins[wi].model.panes[pi].state.term.sink.tsp_pending, Vec.new<(str, str, u64)>())
     for (verb, doc, seq) in pending {
-        let reply = if verb == "q" { bt_tsp_hello(doc, app.wins[wi].model.panes[pi].state.term.size().cols) ?? continue } else {
-            if !bt_tsp_update_ok(doc) { continue }
-            let frame = std.json.Value.parse(doc) ?? continue
-            let sf = frame.get("sf") ?? continue
-            bt_tsp_ack(sf.as_str() ?? continue, seq)
-        }
+        let reply = if verb == "q" {
+            bt_tsp_hello(doc, app.wins[wi].model.panes[pi].state.term.size().cols) ?? continue
+        } else if verb == "error" {
+            BtTspReply { kind: "e", body: "{\"ev\":\"error\",\"msg\":${std.json.encode(doc)}}" }
+        } else if verb == "ack" {
+            bt_tsp_ack(doc, seq)
+        } else { continue }
         let _ = bt_type_into(mut app, wi, pane, bt_tsp_wire(reply), mux)
     }
 }

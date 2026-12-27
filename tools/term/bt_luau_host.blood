@@ -172,6 +172,7 @@ class Supervisor:
         self.start = time.monotonic()
         self.events = queue.Queue(maxsize=32)
         self.children, self.streams, self.timers = {}, {}, {}
+        self.ui_caps = set()
         self.caps = set(os.getenv('BTERM_CAPS', '').split())
         self.serial = 0
 
@@ -205,6 +206,18 @@ class Supervisor:
             raise PermissionError(f'tern.{cap} was not allowed: declare "{cap}" and approve the plugin')
         self.serial += 1
         id = self.serial
+        if op == 'ui-cap':
+            # An entry may see only the intersection of its declared and
+            # approved capabilities. Never accept a command from the bundle.
+            if key != 'session' or body != 'panes' or key not in self.caps or key not in self.ui_caps:
+                return dict(ok=False, value='capability not available')
+            binary = os.getenv('HSM_BTERM')
+            if not binary: return dict(ok=False, value='no local terminal')
+            try:
+                data = subprocess.check_output([binary,'ctl','ls','--json'], timeout=3, stderr=subprocess.DEVNULL)
+                return dict(ok=True, value=json.loads(data))
+            except (OSError, ValueError, subprocess.SubprocessError):
+                return dict(ok=False, value='cannot list panes')
         if op == 'now': return (time.monotonic() - self.start) * 1000
         if op == 'timer':
             self.timers[id] = time.monotonic() + max(0, float(key))/1000
@@ -308,6 +321,28 @@ def input_event(actions, old):
             if old: tty.setcbreak(0, termios.TCSANOW)
     return name
 
+def ui_styles(paths):
+    # Translate the terminal-safe subset of bundle CSS to SGR parameters.
+    rules = {}
+    for path in paths:
+        file = Path(path).resolve()
+        if Path.cwd() not in file.parents or file.suffix!='.css': raise ValueError('invalid UI stylesheet')
+        css = re.sub(r'/\*.*?\*/','',file.read_text(),flags=re.S)
+        for selector, body in re.findall(r'([^{}]+)\{([^{}]+)\}',css):
+            codes = []
+            for item in body.split(';'):
+                key,_,value = item.partition(':')
+                key,value = key.strip(),value.strip()
+                if key=='font-weight' and value in ('bold','600','700','800','900'): codes.append('1')
+                if key=='font-style' and value=='italic': codes.append('3')
+                if key=='text-decoration' and value=='underline': codes.append('4')
+                if key in ('color','background-color') and re.fullmatch(r'#[a-fA-F0-9]{6}',value):
+                    codes.append('38' if key=='color' else '48')
+                    codes.extend(['2',*(str(int(value[i:i+2],16)) for i in (1,3,5))])
+            for key in selector.split(','):
+                if codes: rules[key.strip()] = ';'.join(codes)
+    return rules
+
 def main(prelude, ui_code, file, *args):
     if not shutil.which('luau'):
         sys.exit(f'{file} is written in Luau: install the luau program to run it (brew install luau)')
@@ -327,8 +362,11 @@ def main(prelude, ui_code, file, *args):
             path = Path(path).resolve()
             if Path.cwd() not in path.parents or path.suffix not in ('.luau','.lua'): raise ValueError('invalid UI source')
             return path.read_text()
+        spec = json.loads(modules)
+        if isinstance(spec,list): spec = {'modules':spec}
         bundle = dict(entry=source(entry), service=mode=='ui-service',
-                      modules={Path(p).stem:source(p) for p in json.loads(modules)})
+                      modules={Path(p).stem:source(p) for p in spec['modules']},
+                      styles=ui_styles(spec.get('styles',[])), caps=spec.get('capabilities',[]))
         args = ['block', id, *rest]
     kind = args[0] if args else ''
     block = kind == 'block'
@@ -345,6 +383,7 @@ def main(prelude, ui_code, file, *args):
     events = os.getenv('BTERM_EVENTS','').splitlines()
     old = termios.tcgetattr(0) if block and os.isatty(0) else None
     supervisor = Supervisor()
+    if bundle: supervisor.ui_caps = set(bundle["caps"])
     if old: tty.setcbreak(0, termios.TCSANOW)
     with tempfile.NamedTemporaryFile(dir='.', prefix='.run.', suffix='.luau') as f:
         try:

@@ -85,3 +85,75 @@ test "TSP dock and layer share placement with hit tests and negotiated UTF-16 ed
     assert bt_surface(t).rows[0u64].runs[0u64].text == "chat"
     assert bt_surface(t).rows[5u64].runs.is_empty()
 }
+
+test "TSP chunks assemble bytes before decoding UTF-8 and only the last chunk acknowledges" {
+    let t = vt.Terminal.new(5u64, 40u64)
+    t.sink.tsp_listen(true)
+    bt_surface_show(mut t, "chat", "inline", "base")
+    let bytes = std.bytes.of_str("😀")
+    t.feed_str("\x1b_tsp;f;c=k7;m=1;{\"sf\":\"chat\",\"s\":2,\"ops\":[[\"text\",\"caption\",\"append\",\"")
+    t.feed(bytes[0u64..2u64])
+    t.feed_str("\x1b\\")
+    assert t.sink.tsp_pending.len() == 1u64
+    assert bt_surface(t).rows[0u64].runs[0u64].text == "base"
+    t.feed_str("\x1b_tsp;f;other-key=ignored;c=k7;")
+    t.feed(bytes[2u64..4u64])
+    t.feed_str(";x=1\"]]}\x1b\\")
+    assert t.sink.tsp_pending.len() == 2u64
+    assert bt_surface(t).rows[0u64].runs[0u64].text == "base😀;x=1"
+}
+
+test "TSP interrupted chunks report an error and process the interrupting packet independently" {
+    let t = vt.Terminal.new(5u64, 40u64)
+    t.sink.tsp_listen(true)
+    t.feed_str("\x1b_tsp;o;c=alpha;m=1;{\"id\":\"lost\x1b\\")
+    t.feed_str("\x1b_tsp;o;c=beta;m=1;{\"id\":\"new\x1b\\")
+    assert !t.sink.tsp_visible()
+    assert t.sink.tsp_pending.len() == 1u64
+    let (kind, message, _) = t.sink.tsp_pending[0u64]
+    assert kind == "error" && message == "chunked o message c=alpha dropped: interrupted"
+    t.feed_str("\x1b_tsp;o;c=beta;\"}\x1b\\")
+    assert t.sink.tsp_id() == "new"
+    t.feed_str("\x1b_tsp;f;c=stop;m=1;{\x1b\\")
+    t.feed_str("\x1b_tsp;x;{\"id\":\"new\",\"keep\":false}\x1b\\")
+    assert t.sink.tsp_pending.len() == 2u64
+    assert !t.sink.tsp_visible()
+}
+
+test "TSP accepts a chunked frame larger than the negotiated per-message body limit" {
+    let t = vt.Terminal.new(5u64, 40u64)
+    let spaces: str = " "
+    for _ in 0u64..15u64 { spaces = "$spaces$spaces" }
+    t.feed_str(BT_TSP_OPEN)
+    t.feed_str("\x1b_tsp;f;c=k;m=1;{\"sf\":\"report\",$spaces\x1b\\")
+    t.feed_str("\x1b_tsp;f;c=k;$spaces\"s\":1,\"ops\":[[\"add\",\"main\",\"report\",null,$BT_TSP_CARD]]}\x1b\\")
+    t.feed_str(BT_TSP_CLOSE)
+    assert t.row_text(0u64) == "Build"
+    assert t.sink.tsp_pending.is_empty()
+}
+
+test "TSP multiline editor scrolls to the cursor and maps visible rows to full UTF-16 offsets" {
+    let t = vt.Terminal.new(5u64, 40u64)
+    t.sink.tsp_listen(true)
+    t.feed_str("\x1b_tsp;q;{\"q\":\"hello\",\"v\":[1],\"features\":[\"edit\"]}\x1b\\")
+    t.feed_str("\x1b_tsp;o;{\"id\":\"chat\"}\x1b\\")
+    let editor = "{\"id\":\"note\",\"k\":\"editor\",\"p\":{\"text\":\"😀\\nabc\\nxy\",\"maxLines\":2,\"nowrap\":true}}"
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"chat\",\"s\":1,\"ops\":[[\"add\",\"main\",\"chat\",null,{\"id\":\"main\",\"k\":\"col\",\"c\":[$editor]}],[\"focus\",\"note\"]]}\x1b\\")
+    let snap = bt_surface(t)
+    assert snap.rows[0u64].runs[0u64].text == "abc"
+    assert snap.rows[1u64].runs[0u64].text == "xy"
+    let .Some(click) = t.sink.tsp_place(snap, 0u64, 1u64) else { assert false; return }
+    assert click[0u64].contains("\"from\":4,\"to\":4")
+    let .Some(home) = t.sink.tsp_key(vt.KeyEvent { key: .Home }) else { assert false; return }
+    assert home.contains("\"from\":7,\"to\":7")
+    assert t.sink.tsp_replace("note", 1u64, 4u64, "") is .None
+    assert t.sink.tsp_replace("note", 2u64, 8u64, "x") is .Some(_)
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"chat\",\"s\":2,\"ops\":[[\"set\",\"note\",{\"topline\":0}]]}\x1b\\")
+    let pinned = bt_surface(t)
+    assert pinned.rows[0u64].runs[0u64].text == "😀"
+    assert pinned.cursor is .Hidden
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"chat\",\"s\":3,\"ops\":[[\"set\",\"note\",{\"topline\":null,\"followCursor\":false}]]}\x1b\\")
+    assert bt_surface(t).rows[0u64].runs[0u64].text == "😀"
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"chat\",\"s\":4,\"ops\":[[\"set\",\"note\",{\"followCursor\":true}]]}\x1b\\")
+    assert bt_surface(t).rows[0u64].runs[0u64].text == "abc"
+}

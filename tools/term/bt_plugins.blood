@@ -93,7 +93,14 @@ priv fn bt_toml_words(value: str) -> Vec<str> {
 }
 
 priv struct BtBlockSpec { id: str = "", title: str = "", bundle_name: str = "" }
-priv struct BtUiSpec { name: str, entry: str = "", modules: Vec<str> = [] }
+@derive(std.Json)
+priv struct BtUiSpec {
+    name: str,
+    entry: str = "",
+    modules: Vec<str> = [],
+    styles: Vec<str> = [],
+    capabilities: Vec<str> = [],
+}
 
 /// Tern manifests can pair a service with a named UI or run a UI on its own.
 /// A block is a command that opens a pane running the host entry.
@@ -143,6 +150,15 @@ priv fn bt_toml_manifest(mut p: BtPlugin, text: str) -> Result<(), str> {
             let n: u64 = bundles.len() - 1u64
             if key == "entry" { bundles[n].entry = one.clone() }
             if key == "modules" { bundles[n].modules = words.clone() }
+            if key == "styles" { bundles[n].styles = words.clone() }
+            if key == "capabilities" {
+                for cap in words {
+                    if cap == "session" {
+                        bundles[n].capabilities.push(cap.clone())
+                        if !p.capabilities.contains(cap) { p.capabilities.push(cap.clone()) }
+                    }
+                }
+            }
         } else if table == "[[lenses]]" {
             let n: u64 = lenses.len() - 1u64
             if key == "id" { lenses[n].0 = one.clone() }
@@ -161,7 +177,8 @@ priv fn bt_toml_manifest(mut p: BtPlugin, text: str) -> Result<(), str> {
             if bundle.entry.is_empty() { return .Err("UI $ui_name needs an entry") }
             let mode: str = if host.is_empty() { "ui-block" } else { "ui-service" }
             let file = if host.is_empty() { bundle.entry.clone() } else { host.clone() }
-            run = [file, mode, id.clone(), bundle.entry.clone(), std.json.encode(bundle.modules)]
+            let spec = if bundle.styles.is_empty() && bundle.capabilities.is_empty() { std.json.encode(bundle.modules) } else { std.json.encode(bundle) }
+            run = [file, mode, id.clone(), bundle.entry.clone(), spec.clone()]
         }
         if run[1u64] == "block" {
             if !block.bundle_name.is_empty() { return .Err("unknown UI $ui_name") }

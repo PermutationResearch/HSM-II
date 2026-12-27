@@ -711,6 +711,24 @@ test("new tabs start in the home folder when the settings say so", { skip }, asy
   assert.doesNotMatch(m.screen(m.pane(tab).kept), /at .*work/);
 });
 
+test("the palette jumps to a split and switches to a saved session", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  const second = m.ok("split", "right");
+  m.ok("focus", "1.1");
+  const choose = (query) => {
+    m.ok("do", "toggle_command_palette");
+    m.ok("write", query);
+    m.ok("press", "enter");
+  };
+  choose("panes " + second);
+  await until(() => m.pane(second)?.focused, "same-window palette target");
+  m.ok("session", "new", "elsewhere");
+  await until(() => m.ok("session", "list").includes("main"), "saved main session");
+  choose("sessions main");
+  await until(() => m.ok("session", "list").includes("main *"), "selected saved session");
+});
+
 test("a pane is found in a window or in a session that is not shown", { skip }, async (t) => {
   const m = machine(t);
   mkdirSync(path.join(m.root, "needle"));
