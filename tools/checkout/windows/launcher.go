@@ -16,10 +16,46 @@ const start = `set -e
 engine=$(wslpath -u "$1")
 shift
 args=()
-for arg; do
+verb=
+while (($#)); do
+    arg=$1
+    shift
+    option=
     case "$arg" in
-        [a-zA-Z]:|[a-zA-Z]:[/\\]) ;;
-        [a-zA-Z]:[/\\]*|\\\\*) arg=$(wslpath -u "$arg") ;;
+        --state=*|--mount=*|--dir=*|--take=*)
+            option=${arg%%=*}
+            args+=("$option")
+            arg=${arg#*=} ;;
+        --state|--mount|--dir|--take|--color|--name|--rev|--rule|--label|-m)
+            option=$arg
+            args+=("$arg")
+            (($#)) || break
+            arg=$1
+            shift ;;
+        --)
+            if [[ $verb == run ]]; then
+                args+=("--" "$@")
+                break
+            fi ;;
+        -*) ;;
+        *) if [[ -z $verb ]]; then verb=$arg; fi ;;
+    esac
+    case "$option" in
+        --state|--mount|--dir|--take|"") ;;
+        *) args+=("$arg"); continue ;;
+    esac
+    case "$verb:$arg" in
+        mount:[a-zA-Z]:[/\\]|unmount:[a-zA-Z]:[/\\]) args+=("$arg"); continue ;;
+    esac
+    case "$arg" in
+        [a-zA-Z]:[/\\]*|\\\\*)
+            # Checkout separates the source and in-checkout path at the last colon.
+            if [[ $option == --take && ${arg:2} == *:* ]]; then
+                src=$(wslpath -u "${arg%:*}")
+                arg="$src:${arg##*:}"
+            else
+                arg=$(wslpath -u "$arg")
+            fi ;;
     esac
     args+=("$arg")
 done

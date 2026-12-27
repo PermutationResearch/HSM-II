@@ -745,8 +745,17 @@ select a distribution with Bash and `wslpath`, or use the WSL default.
 
 The Windows launcher runs the adjacent `checkout-linux` engine. It translates
 absolute Windows paths, preserves drive letters for mounts and passes through
-standard input, output and the engine's exit status. Use Linux paths inside
-shell command strings. The launcher needs WSL even for commands without a mount.
+standard input, output and the engine's exit status. A drive root such as
+`D:\` becomes a Linux path for `new` but stays a Windows drive for `mount`
+and `unmount`. For `--take`, write the source as a Windows or Linux path
+and the destination as a checkout-relative Linux path. Use `run --` before
+a child command to pass its arguments unchanged, including Windows paths
+intended for a Windows program. The launcher needs WSL for every command.
+
+```powershell
+.\checkout.exe new 'C:\work' --copy --name c --take 'D:\test data:fixtures'
+.\checkout.exe run --dir='C:\work' -- printf '%s\n' 'D:\test data'
+```
 
 Both drive modes need WSL interop, localhost forwarding and a free drive letter.
 The server listens on loopback with a fresh password for each mount.
