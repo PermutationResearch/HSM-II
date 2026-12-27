@@ -5,15 +5,15 @@ priv fn omp_event_fixture(mut s: OmpStream, mut v: View, line: str, now: u64, sp
     s.update_span(mut v, e, line, spoke, now)
 }
 
-test "omp tracks overlapping calls, limits output and isolates turns" {
+test "omp tracks overlapping calls, streams visible output and isolates turns" {
     let v = View { screen: true, root: "/repo" }
     let s = OmpStream { turn: 1 }
     let first = "{\"type\":\"tool_execution_start\",\"toolCallId\":\"private-1\",\"toolName\":\"mcp__agent_read\",\"args\":{\"path\":\"/repo/src/main.txt\"}}"
     assert omp_event_fixture(mut s, mut v, first, 100)
-    assert omp_event_fixture(mut s, mut v, "{\"type\":\"tool_execution_start\",\"toolCallId\":\"private-2\",\"toolName\":\"bash\",\"args\":{\"command\":\"private-command\"}}", 108)
-    assert omp_event_fixture(mut s, mut v, "{\"type\":\"tool_execution_update\",\"toolCallId\":\"private-2\",\"toolName\":\"bash\",\"partialResult\":{\"content\":[{\"text\":\"private-result\"}]}}", 110)
+    assert omp_event_fixture(mut s, mut v, "{\"type\":\"tool_execution_start\",\"toolCallId\":\"private-2\",\"toolName\":\"bash\",\"args\":{\"command\":\"make check\"}}", 108)
+    assert omp_event_fixture(mut s, mut v, "{\"type\":\"tool_execution_update\",\"toolCallId\":\"private-2\",\"toolName\":\"bash\",\"partialResult\":{\"content\":[{\"text\":\"compiling\"}]}}", 110)
     assert v.events.len() == 2 && v.events[0].title == "Read · src/main.txt"
-    assert v.events[1].text == "1 line" && v.events[1].ms == 2 && v.events[1].state == "running"
+    assert v.events[1].text == "$$ make check\ncompiling" && v.events[1].ms == 2 && v.events[1].state == "running"
     assert omp_event_fixture(mut s, mut v, "{\"type\":\"tool_execution_end\",\"toolCallId\":\"private-2\",\"toolName\":\"bash\",\"isError\":true}", 122)
     assert v.events[1].state == "error" && v.events[1].ms == 14
     assert omp_event_fixture(mut s, mut v, "{\"type\":\"tool_execution_end\",\"toolCallId\":\"private-1\",\"toolName\":\"read\",\"result\":{\"content\":[{\"text\":\"private-read\"}]}}", 140)
@@ -36,4 +36,50 @@ test "omp keeps thinking private and joins split Markdown fences exactly once" {
     assert v.events.len() == 2 && v.events[0].kind == "thought" && v.events[0].text.is_empty()
     assert v.events[1].state == "done" && v.events[1].text == "```js\n1\n```"
     assert !std.json.encode(v.events).contains("private")
+}
+
+test "omp preserves whole snapshots through announcement, arguments, command, partial output and completion" {
+    let v = View { screen: true }
+    let s = OmpStream { turn: 4 }
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_stream_update","toolName":"mcp__agent_bash","toolCallId":"a"}"#, 1)
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","toolCall":{"id":"a","name":"mcp__agent_bash","arguments":{"command":"test","unrelated":"private"}}}}"#, 3)
+    assert v.events[0].text == "$$ test"
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_start","toolName":"bash","toolCallId":"a","args":{"command":"test"}}"#, 5)
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_update","toolName":"bash","toolCallId":"a","partialResult":{"content":[{"type":"text","text":"a\nb"}]}}"#, 6)
+    assert v.events[0].text == "$$ test\na\nb"
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_update","toolName":"bash","toolCallId":"a","partialResult":{"content":[{"type":"text","text":"a\nb\nc"}]}}"#, 7)
+    assert v.events[0].text == "$$ test\na\nb\nc"
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_end","toolName":"bash","toolCallId":"a","result":{"content":[{"type":"text","text":"1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12"},{"type":"image","data":"private"},{"type":"text","text":"\u001b[32mcomplete\u001b[0m"}]}}"#, 20)
+    assert v.events.len() == 1 && v.events[0].state == "done"
+    assert v.events[0].text == "$$ test\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n[a picture]\ncomplete"
+    assert s.active.is_empty()
+}
+
+test "omp shows the executed diff in place of suggested edits and honors limited display modes" {
+    let v = View { screen: true }
+    let s = OmpStream { turn: 5 }
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_start","toolName":"edit","toolCallId":"a","args":{"path":"a.txt","old":"a\nb","new":"c"}}"#, 1)
+    assert v.events[0].title == "Edit · a.txt" && v.events[0].text == "- a\n- b\n+ c"
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_end","toolName":"edit","toolCallId":"a","result":{"details":{"diff":"- b\n+ c"},"content":[{"text":"edited"}]}}"#, 2)
+    assert v.events[0].text == "- b\n+ c"
+    v.activity = "concise"
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_start","toolName":"bash","toolCallId":"b","args":{"command":"private"}}"#, 3)
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_end","toolName":"bash","toolCallId":"b","result":{"content":[{"text":"private"}]}}"#, 4)
+    assert v.events[1].text.is_empty() && v.events[1].state == "done"
+    v.activity = "detailed"
+    v.read_shown = true
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_end","toolName":"read","toolCallId":"c","result":{"content":[{"text":"1\n2\n3\n4\n5\n6\n7\n8\n9\n10"}]}}"#, 5)
+    assert v.events[2].text.ends_with("8\n9\n10")
+}
+
+test "omp tracks a background job through its final frame and reports aborted requests" {
+    let v = View { screen: true }
+    let s = OmpStream { turn: 6 }
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_start","toolName":"bash","toolCallId":"b","args":{"command":"run"}}"#, 1)
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_end","toolName":"bash","toolCallId":"b","result":{"details":{"async":{"state":"running"}}}}"#, 3)
+    assert v.events[0].state == "running"
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_update","toolName":"bash","toolCallId":"b","partialResult":{"details":{"async":{"state":"failed"}},"content":[{"text":"failed"}]}}"#, 7)
+    assert v.events.len() == 1 && v.events[0].text == "$$ run\nfailed" && v.events[0].state == "error"
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"message_end","message":{"role":"assistant","stopReason":"aborted","errorMessage":"private"}}"#, 9)
+    assert v.events[1].title == "Stopped" && !std.json.encode(v.events).contains("private")
 }

@@ -528,12 +528,15 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
                 surface = "active"
                 v.dock_seq = 0
                 if line.dock_seq > 0 && t.kept.engine is .Omp {
+                    v.root = t.kept.root.clone()
                     v.dock_seq = line.dock_seq
-                    v.events = line.events.clone()
+                    v.events = std.mem.replace(mut line.events, Vec.new<OmpEventBlock>())
+                    v.event_base = line.event_base
                     v.events.push(OmpEventBlock { kind: "user", text: plain(text), state: "done" })
                     v.publish_events()?
                 } else if line.dock_seq > 0 {
                     line.events = []
+                    line.event_base = 0
                     line.show_dock(OmpDock { text: "", cursor: 0, ghost: "", chat: true, busy: true, choices: [], selected: 0, hints: [] })?
                 }
                 t.tell_bar("streaming")
@@ -544,7 +547,8 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
                 if t.broke && !v.trouble.is_empty() && (v.events.is_empty() || v.events[v.events.len() - 1].kind != "error") {
                     v.events.push(OmpEventBlock { kind: "error", state: "error", text: if Halt.asked() { "Stopped" } else { "Model request failed" } })
                 }
-                line.events = omp_event_window(v.events)
+                line.events = std.mem.replace(mut v.events, Vec.new<OmpEventBlock>())
+                line.event_base = v.event_base
                 line.dock_seq = v.dock_seq
                 v.dock_seq = 0
             }

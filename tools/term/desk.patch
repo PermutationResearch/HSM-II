@@ -200,13 +200,14 @@ index 5e60141f8..3ffdc0521 100644
      title: str,
      cwd: str,
      running: bool,
-@@ -153,6 +188,11 @@ priv struct BtPaneEntry {
+@@ -153,6 +188,12 @@ priv struct BtPaneEntry {
      is_remote: bool,
      notif_buf: Vec<DmNotifPending>,
      a11y_tracker: DmA11yTracker,
 +    reports: keep.Reports = keep.Reports {},
-+    omp_open: str = "",
-+    omp_scroll: u64 = 0,
++    omp_folds: BtOmpFolds = BtOmpFolds {},
++    omp_review: BtReview = BtReview {},
++    omp_scroll: Option<u64> = .None,
 +    times: BtTimes = BtTimes {},
 +    tmux: BtTmuxStatus = BtTmuxStatus {},
      priv progress: Option<PaneProgress> = .None,
@@ -3969,7 +3970,7 @@ index dc0518cc5..7154febdc 100644
                  bt_exec_action(mut app, win_id, action, mux, now_ns)
                  return true
              }
-@@ -5310,6 +5858,11 @@ priv fn bt_handle_host_event(
+@@ -5310,6 +5858,12 @@ priv fn bt_handle_host_event(
              .Unmatched => {}
          }
      }
@@ -3978,6 +3979,7 @@ index dc0518cc5..7154febdc 100644
 +        return true
 +    }
 +    if in_desk && ev.kind == ui.engine.EV_KEY_UP { return true }
++    if bt_review_key(mut app, wi, ev) || ev.kind == ui.engine.EV_KEY && bt_omp_key(mut app, wi, ev) { return true }
      if ev.kind == ui.engine.EV_KEY {
          if ly_active_pane(app.wins[wi].model.ws) is .Some(pid) {
              if bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pid) is .Some(pi) {
@@ -4560,7 +4562,7 @@ diff --git a/package.blood b/package.blood
 index f35a713d9..a9b49c2d3 100644
 --- a/package.blood
 +++ b/package.blood
-@@ -5,35 +5,22 @@ Package {
+@@ -5,35 +5,23 @@ Package {
      src: "."
      entry: "bterm.main"
      deps: [
@@ -4574,6 +4576,7 @@ index f35a713d9..a9b49c2d3 100644
 -        Dep { name: "log", caps: [.Clock, .Env, .Fs, .Stdio] }
 -        Dep { name: "toml" }
 +        Dep { name: "keep", source: .Path { path: "../keep" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio], allow_ffi: true }
++        Dep { name: "look", source: .Path { path: "../look" }, caps: [.Clock, .Env, .Fs, .Process] }
 +        Dep { name: "desk", source: .Path { path: "../desk" }, caps: [.Clock, .Env, .Fs, .Process], allow_ffi: true }
 +        Dep { name: "web", source: .Path { path: "../web" }, allow_ffi: true }
 +        Dep { name: "ui.terminal", source: .Path { path: "../widget" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }

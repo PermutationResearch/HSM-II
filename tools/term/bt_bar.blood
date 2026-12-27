@@ -103,19 +103,54 @@ priv fn bt_omp_surface(m: BtWinModel, pi: u64, w: f32, h: f32) -> Option<BtOmpSu
     if bt_omp_prompt(m.panes[pi].state.term, m.panes[pi].reports.bar) is .Some(home) && bt_omp_layout(home, w, h) is .Some(layout) {
         return .Some(.Home { home: home, layout: layout })
     }
-    if bt_omp_chat(m.panes[pi].state.term, m.panes[pi].reports.bar, w, h, m.panes[pi].omp_open, m.panes[pi].omp_scroll) is .Some(chat) { return .Some(.Chat(chat)) }
+    if bt_omp_chat(m.panes[pi].state.term, m.panes[pi].reports.bar, w, h, .Some(m.panes[pi].omp_folds.clone()), m.panes[pi].omp_scroll) is .Some(chat) { return .Some(.Chat(chat)) }
     .None
+}
+
+/// Only unmatched shortcuts on a live structured transcript belong here.
+priv fn bt_omp_key(mut app: BtApp, wi: u64, ev: ui.engine.HostEvent) -> bool {
+    let chord = bt_chord_of(ev, app.platform) ?? return false
+    if chord.super_key || chord.alt || chord.shift { return false }
+    let fold = chord.ctrl && chord.key == 111i32
+    let up = chord.key == ui.engine.HOST_KEY_PAGE_UP
+    if !fold && (chord.ctrl || !up && chord.key != ui.engine.HOST_KEY_PAGE_DOWN) { return false }
+    let pid = ly_active_pane(app.wins[wi].model.ws) ?? return false
+    let pi = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pid) ?? return false
+    let rect = bt_pane_rect_for(app.wins[wi].model, pid)
+    let .Some(.Chat(chat)) = bt_omp_surface(app.wins[wi].model, pi, rect.w, rect.h) else { return false }
+    if chat.editor.events.is_empty() || chat.box.count > 0 { return false }
+    if fold {
+        let all = !app.wins[wi].model.panes[pi].omp_folds.all
+        app.wins[wi].model.panes[pi].omp_folds = BtOmpFolds { all }
+    } else {
+        let step = std.num.max(1u64, (chat.end - chat.start).saturating_sub(1u64))
+        app.wins[wi].model.panes[pi].omp_scroll = bt_omp_scroll(chat, up, step)
+    }
+    // Ctrl+O and page keys produce no text. A subsequent paste is a new input.
+    app.extra.swallow = false
+    app.wins[wi].model.dirty = true
+    true
 }
 
 priv fn bt_omp_wheel(mut app: BtApp, win_id: u64, at: LyPaneRect, dy: i32, mux: view BtMux) -> bool needs { pty.PtySys, std.os.Libc, std.Log } {
     let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return false }
     let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), at.pane) else { return false }
     if dy == 0 { return false }
+    if !app.wins[wi].model.panes[pi].omp_review.pages.is_empty() {
+        let last = app.wins[wi].model.panes[pi].omp_review.pages.len() - 1
+        let box = bt_review_box(at.rect.w, at.rect.h, app.wins[wi].model.panes[pi].omp_review.pages[last].text)
+        let side = bt_review_side(app.wins[wi].model.panes[pi].omp_review, at.rect.w)
+        let by = if dy > 0 { -3i64 } else { 3i64 }
+        if side > 0.0 && app.wins[wi].pointer_x - at.rect.x < box.x + box.width - side {
+            bt_preview_scroll(mut app.wins[wi].model.panes[pi].omp_review.preview, by, bt_preview_count(box))
+        } else { bt_review_step(mut app.wins[wi].model.panes[pi].omp_review, by, box.count) }
+        app.wins[wi].model.dirty = true
+        return true
+    }
     if !app.wins[wi].model.panes[pi].state.term.is_alt_screen() {
         let .Some(.Chat(chat)) = bt_omp_surface(app.wins[wi].model, pi, at.rect.w, at.rect.h) else { return false }
         if chat.editor.events.is_empty() { return false }
-        let offset = chat.rows.len().saturating_sub(chat.end)
-        app.wins[wi].model.panes[pi].omp_scroll = if dy > 0 { offset + 3 } else { offset.saturating_sub(3u64) }
+        app.wins[wi].model.panes[pi].omp_scroll = bt_omp_scroll(chat, dy > 0, 3u64)
         app.wins[wi].model.dirty = true
         return true
     }
@@ -155,22 +190,75 @@ priv fn bt_effort_move(mut app: BtApp, wi: u64, x: f32, mux: view BtMux) -> bool
 }
 
 /// A press on the bar is not the program's: Send types Enter into the pane.
-priv fn bt_bar_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f32, mux: view BtMux) -> bool needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.Log } {
+priv fn bt_bar_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f32, mux: view BtMux) -> bool needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.Log, look.Disk } {
     let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return false }
     let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), at.pane) else { return false }
     if bt_omp_surface(app.wins[wi].model, pi, at.rect.w, at.rect.h) is .Some(surface) {
         let dx = x - at.rect.x
         let dy = y - at.rect.y
-        if surface is .Chat(chat) && bt_tool_at(chat, dx, dy, at.rect.w) is .Some(id) {
-            let closing = app.wins[wi].model.panes[pi].omp_open == id
-            app.wins[wi].model.panes[pi].omp_open = if closing { "" } else { id.clone() }
+        if !app.wins[wi].model.panes[pi].omp_review.pages.is_empty() {
+            let busy = match surface { .Chat(chat) => chat.busy, _ => false }
+            if bt_review_press(mut app.wins[wi].model.panes[pi].omp_review, dx, dy, at.rect.w, at.rect.h, busy) {
+                let bytes = std.bytes.Bytes.new()
+                bytes.push_str("\x1b[95;1~")
+                bt_send_pty_bytes(mut app, app.wins[wi].model.panes[pi].mux_id, move bytes, mux)
+            }
             app.wins[wi].model.dirty = true
             return true
+        }
+        if surface is .Chat(chat) {
+            if bt_latest_at(chat, dx, dy) {
+                app.wins[wi].model.panes[pi].omp_scroll = .None
+                app.wins[wi].model.dirty = true
+                return true
+            }
+            if bt_tool_hit(chat, dx, dy, at.rect.w) is .Some(hit) {
+                let left = (at.rect.w - bt_omp_chat_width(at.rect.w)) * 0.5
+                let link = dx >= left + 30.0 && dx < std.f32.min(at.rect.w - left - 56.0, left + 44.0 + bt_bar_text_w(hit.title))
+                if link && bt_tool_file(hit) is .Some(relative) && !app.wins[wi].model.panes[pi].is_remote {
+                    let review = bt_review_open(chat.editor.root, 2u64, at.rect.w)
+                    if review.dir.starts_with("/") {
+                        let path = std.path.join(review.dir, relative)
+                        bt_review_push(mut review, .File(path))
+                    }
+                    app.wins[wi].model.panes[pi].omp_review = review.clone()
+                    app.wins[wi].model.dirty = true
+                    return true
+                }
+                let id = hit.id.clone()
+                if id.is_empty() { return true }
+                for i in chat.start..chat.end {
+                    if chat.rows[i].event is .Some(event) && event.id == id {
+                        let open = !chat.rows[i].open
+                        bt_fold_set(mut app.wins[wi].model.panes[pi].omp_folds, id, open)
+                        // Opening a long result must leave its header in reach.
+                        app.wins[wi].model.panes[pi].omp_scroll = .Some(chat.start)
+                        if bt_omp_surface(app.wins[wi].model, pi, at.rect.w, at.rect.h) is .Some(.Chat(next)) && next.end == next.rows.len() {
+                            app.wins[wi].model.panes[pi].omp_scroll = .None
+                        }
+                        break
+                    }
+                }
+                app.wins[wi].model.dirty = true
+                return true
+            }
         }
         let key = match surface {
             .Picker(panel) => bt_omp_picker_press(panel, dx, dy, at.rect.w, at.rect.h),
             .Home { home: home, layout: layout } => bt_omp_press(home, layout, dx, dy),
             .Chat(chat) => bt_omp_chat_press(chat, dx, dy, at.rect.w, at.rect.h),
+        }
+        if key == "review-git" || key == "review-files" {
+            let dir = match surface {
+                .Home { home, .. } => home.root.clone(),
+                .Chat(chat) => chat.editor.root.clone(),
+                _ => "",
+            }
+            if dir.is_empty() { dir = app.wins[wi].model.panes[pi].cwd.clone() }
+            if app.wins[wi].model.panes[pi].is_remote { dir = "" }
+            app.wins[wi].model.panes[pi].omp_review = bt_review_open(dir, if key == "review-git" { 0u64 } else { 2u64 }, at.rect.w)
+            app.wins[wi].model.dirty = true
+            return true
         }
         if key.is_empty() {
             key = match surface {
@@ -207,6 +295,18 @@ priv fn bt_draw_pane(m: BtWinModel, pal: ChPalette, pane: PaneId, w: f32, h: f32
     let bar: f32 = bt_bar_h(m.panes[pi].reports, w, h)
     let tmux: f32 = bt_tmux_line_h(m, pane, h)
     if bt_omp_surface(m, pi, w, h) is .Some(surface) {
+        if !m.panes[pi].omp_review.pages.is_empty() && !(surface is .Picker(_)) {
+            v.stack("review_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                let busy = match surface { .Chat(chat) => chat.busy, _ => false }
+                match surface {
+                    .Home { home, layout } => bt_draw_omp(mut v, pal, home, layout, w, h),
+                    .Chat(chat) => bt_draw_omp_chat(mut v, pal, chat, w, h),
+                    _ => {}
+                }
+                bt_draw_review(mut v, pal, m.panes[pi].omp_review, w, h, busy)
+            }
+            return
+        }
         match surface {
             .Picker(panel) => {
                 if panel.mode == "folder" || bt_picker_box(panel, w, h).floating {

@@ -1,21 +1,65 @@
 namespace bterm
 
-test "tool preview tails shell output and expands only the chosen call" {
+test "tool previews pin shell commands, follow shell output and keep file heads" {
+    let output = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve"
     let events: Vec<BtOmpEvent> = [
-        BtOmpEvent { kind: "tool", id: "a", title: "Bash · build", text: "one\ntwo\nthree\nfour", state: "running" },
-        BtOmpEvent { kind: "tool", id: "b", title: "Read · src/main.txt", text: "a\nb\nc\nd", state: "done", ms: 1250 },
+        BtOmpEvent { kind: "tool", id: "a", title: "Shell", text: "$$ build\n$output", state: "running" },
+        BtOmpEvent { kind: "tool", id: "b", title: "Read · src/main.txt", text: output.clone(), state: "done", ms: 1250 },
     ]
     let rows: Vec<BtOmpRow> = []
-    bt_event_rows(mut rows, events, 64u64, "")
-    assert rows.len() == 8 && !rows[0].open
-    assert rows[0].event is .Some(call) && call.state == "running" && call.id == "a" && call.text == "+1"
-    assert rows[1].text == "two" && rows[3].text == "four"
-    assert rows[5].text == "a" && rows[7].text == "c"
+    let folds = BtOmpFolds {}
+    bt_event_rows(mut rows, events, 64u64, folds)
+    assert rows.len() == 23 && !rows[0].open
+    assert rows[0].event is .Some(call) && call.state == "running" && call.id == "a" && call.text == "+2"
+    assert rows[1].text == "$$ build" && rows[2].text == "three" && rows[11].text == "twelve"
+    assert rows[13].text == "one" && rows[22].text == "ten"
     rows.clear()
-    bt_event_rows(mut rows, events, 64u64, "a")
-    assert rows.len() == 9 && rows[0].open && !rows[5].open
-    assert rows[1].text == "one" && rows[6].text == "a"
+    bt_fold_set(mut folds, "a", true)
+    bt_event_rows(mut rows, events, 64u64, folds)
+    assert rows.len() == 25 && rows[0].open && !rows[14].open
+    assert rows[2].text == "one" && rows[13].text == "twelve"
+    bt_fold_set(mut folds, "b", true)
+    rows.clear()
+    bt_event_rows(mut rows, events, 64u64, folds)
+    assert rows.len() == 27 && rows[0].open && rows[14].open && rows[26].text == "twelve"
+    bt_fold_set(mut folds, "a", false)
+    assert !bt_fold_open(folds, "a", true) && bt_fold_open(folds, "b", false)
     assert bt_event_duration(1250u64) == "1.2s" && bt_event_duration(61234u64) == "1m 1s"
+}
+
+test "edit previews stream expanded and mark only actual diff lines" {
+    let rows: Vec<BtOmpRow> = []
+    let edit = BtOmpEvent { kind: "tool", id: "e", title: "Edit · src/main.txt", text: "- before\n+ after\n1\n2\n3\n4\n5\n6\n7\n8\n9", state: "running" }
+    bt_event_block(mut rows, edit, 64u64, BtOmpFolds {})
+    assert rows.len() == 12 && rows[0].open
+    assert rows[1].event is .Some(del) && del.kind == "removed"
+    assert rows[2].event is .Some(add) && add.kind == "added"
+    edit.state = "done"
+    rows.clear()
+    bt_event_block(mut rows, edit, 64u64, BtOmpFolds {})
+    assert rows.len() == 11 && !rows[0].open
+    edit.title = "Shell"
+    rows.clear()
+    bt_event_block(mut rows, edit, 64u64, BtOmpFolds { all: true })
+    assert rows.len() == 12 && rows[1].event is .Some(out) && out.kind == "output"
+}
+
+test "new stream rows leave a reader anchored until jumping to latest" {
+    let home = BtOmp { model: "test" }
+    let .Some(box) = bt_omp_layout(home, 900.0, 520.0) else { assert false; return }
+    box.top = 338.0
+    let chat = BtOmpChat { editor: home, box, busy: true }
+    for i in 0u64..100u64 { bt_event_line(mut chat.rows, "output", "$i", "running", 64u64) }
+    bt_omp_page(mut chat, .None)
+    assert chat.start == 86 && chat.end == 100
+    let pos = bt_omp_scroll(chat, true, 3u64)
+    for i in 100u64..200u64 { bt_event_line(mut chat.rows, "output", "$i", "running", 64u64) }
+    bt_omp_page(mut chat, pos)
+    assert chat.start == 83 && chat.end == 97 && chat.rows[83].text == "83"
+    assert bt_latest_at(chat, chat.box.left + 40.0, chat.box.top - 20.0)
+    bt_omp_page(mut chat, .None)
+    assert chat.start == 186 && chat.end == 200
+    assert !bt_latest_at(chat, chat.box.left + 40.0, chat.box.top - 20.0)
 }
 
 test "streamed replies keep indentation in open fences and cannot impersonate tool headers" {
@@ -24,7 +68,7 @@ test "streamed replies keep indentation in open fences and cannot impersonate to
         BtOmpEvent { kind: "user", text: "explain" },
         BtOmpEvent { kind: "reply", text: "● read\n~~~js\n    你好abc", state: "running" },
     ]
-    bt_event_rows(mut rows, events, 8u64, "")
+    bt_event_rows(mut rows, events, 8u64, BtOmpFolds {})
     assert rows.len() == 5 && rows[0].role is .User
     assert rows[1].event is .Some(reply) && reply.kind == "reply"
     assert rows[2].text == "js" && rows[3].text == "    你好" && rows[4].text == "abc"
@@ -37,7 +81,7 @@ test "thought blocks and failures remain distinct from prose" {
         BtOmpEvent { kind: "thought", id: "t", text: "first\nlast", state: "running" },
         BtOmpEvent { kind: "error", text: "Denied", state: "error" },
     ]
-    bt_event_rows(mut rows, events, 64u64, "")
+    bt_event_rows(mut rows, events, 64u64, BtOmpFolds {})
     assert rows.len() == 3 && rows[0].text == "Thinking" && rows[1].text == "last"
     assert rows[2].event is .Some(err) && err.kind == "error" && err.state == "error"
 }
@@ -45,12 +89,44 @@ test "thought blocks and failures remain distinct from prose" {
 test "TSP event headers use the same coordinates for drawing and disclosure" {
     let t = vt.Terminal.new(24u64, 96u64)
     t.feed_str("\x1b_tsp;o;{\"id\":\"omp.editor\",\"mode\":\"inline\",\"listen\":false}\x1b\\")
-    t.feed_str("\x1b_tsp;f;{\"sf\":\"omp.editor\",\"s\":1,\"ops\":[[\"add\",\"dock\",\"omp.editor\",null,{\"id\":\"dock\",\"k\":\"col\",\"c\":[{\"id\":\"input\",\"k\":\"editor\",\"p\":{\"text\":\"\",\"cursor\":0,\"chat\":true,\"busy\":true,\"events\":[{\"id\":\"run1\",\"kind\":\"tool\",\"title\":\"Shell\",\"state\":\"done\",\"text\":\"one\\ntwo\\nthree\\nfour\"}]}}]}],[\"focus\",\"input\"]]}\x1b\\")
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"omp.editor\",\"s\":1,\"ops\":[[\"add\",\"dock\",\"omp.editor\",null,{\"id\":\"dock\",\"k\":\"col\",\"c\":[{\"id\":\"input\",\"k\":\"editor\",\"p\":{\"text\":\"\",\"cursor\":0,\"chat\":true,\"busy\":true,\"events\":[{\"id\":\"run1\",\"kind\":\"tool\",\"title\":\"Shell\",\"state\":\"done\",\"text\":\"one\\ntwo\\nthree\\nfour\\nfive\\nsix\\nseven\\neight\\nnine\\nten\\neleven\"}]}}]}],[\"focus\",\"input\"]]}\x1b\\")
     let bar = "model\tstudio/small"
     let .Some(chat) = bt_omp_chat(t, bar, 1000.0, 600.0) else { assert false; return }
-    assert chat.rows.len() == 4 && chat.rows[1].text == "two"
-    assert bt_tool_at(chat, 200.0, 26.0, 1000.0) == .Some("run1")
-    assert bt_tool_at(chat, 200.0, 62.0, 1000.0) is .None
-    let .Some(open) = bt_omp_chat(t, bar, 1000.0, 600.0, "run1") else { assert false; return }
-    assert open.rows.len() == 5 && open.rows[0].open && open.rows[1].text == "one"
+    assert chat.rows.len() == 11 && chat.rows[1].text == "two"
+    assert bt_tool_hit(chat, 200.0, 26.0, 1000.0) is .Some(hit) && hit.id == "run1"
+    assert bt_tool_hit(chat, 200.0, 62.0, 1000.0) is .None
+    let .Some(open) = bt_omp_chat(t, bar, 1000.0, 600.0, .Some(BtOmpFolds { all: true })) else { assert false; return }
+    assert open.rows.len() == 12 && open.rows[0].open && open.rows[1].text == "one"
+}
+
+test "long tool output wraps at cell boundaries without clipping any text" {
+    let rows: Vec<BtOmpRow> = []
+    let line = std.text.repeat("a你", 2048u64)
+    bt_event_line(mut rows, "output", line, "running", 32u64)
+    let seen = ""
+    for row in rows {
+        assert std.text.str_width(row.text) <= 32
+        seen.push(row.text)
+    }
+    assert seen == line
+}
+
+test "a nested code sample does not close the outer streamed fence" {
+    let rows: Vec<BtOmpRow> = []
+    let events: Vec<BtOmpEvent> = [
+        BtOmpEvent { kind: "reply", text: "## Example\n~~~~md\n~~~\n- code\n~~~~\n- prose", state: "running" },
+    ]
+    bt_event_rows(mut rows, events, 64u64, BtOmpFolds {})
+    assert rows.len() == 5 && rows[0].text == "Example" && rows[1].text == "md"
+    assert rows[2].text == "~~~" && rows[3].text == "- code" && rows[4].text == "•  prose"
+}
+
+test "file links only open project paths in tool headers" {
+    for name in ["Read", "Write", "Edit"] {
+        assert bt_tool_file(BtOmpEvent { kind: "tool", title: "$name · src/main file.txt" }) == .Some("src/main file.txt")
+    }
+    assert bt_tool_file(BtOmpEvent { kind: "reply", title: "Read · example.txt" }) is .None
+    for name in ["Read · /tmp/item", "Write · ../file", "Read · foo/../../x", "Shell · ls", "Edit · short\nname"] {
+        assert bt_tool_file(BtOmpEvent { kind: "tool", title: name.clone() }) is .None
+    }
 }

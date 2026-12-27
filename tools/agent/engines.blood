@@ -125,8 +125,11 @@ pub fn Mind.omp_live(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, mut 
     let child = start(m.omp_command(s, prompt, talk, budget)?, .Null)?
     let turn = Turn { said: "", talk: "", cost: 0.0 }
     let stream = OmpStream { turn: std.sys.Clock.wall().ns }
+    v.omp_results = true
     let went = try hear_omp(mut child, mut turn, mut v, m.until, mut stream)
     child.abort()
+    let rested = try v.rest()
+    v.omp_results = false
     if v.dock_seq > 0 && !stream.active.is_empty() {
         let now = omp_millis()
         while !stream.active.is_empty() {
@@ -135,7 +138,7 @@ pub fn Mind.omp_live(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, mut 
         }
         v.publish_events()?
     }
-    v.rest()?
+    rested?
     went?
     if Halt.asked() { turn.trouble = "stopped" }
     turn
@@ -145,13 +148,21 @@ priv fn hear_omp(mut child: std.sys.IoChild, mut turn: Turn, mut v: View, until:
     let got = std.bytes.Bytes.new()
     let other: str = ""
     let spoke = false
+    let veil = if v.dock_seq > 0 { veil_of(v.root) } else { Veil {} }
     while true {
         let line = std.text.trim(next_of(mut child, mut got, mut v)? ?? break)
         if line.is_empty() { continue }
         if until > 0 && std.sys.Clock.wall().ns > until { turn.trouble = LATE.clone(); return }
         let read = try std.json.decode<OmpEvent>(line)
         let .Ok(e) = read else { other = clip(line, 600); continue }
-        if v.dock_seq > 0 && stream.update_span(mut v, e, line, spoke, omp_millis()) { v.publish_events()? }
+        if v.dock_seq > 0 && stream.update_span(mut v, e, line, spoke, omp_millis()) {
+            // The JSON stream can expose call arguments before Shop masks them.
+            if stream.changed_tool is .Some(i) {
+                v.events[i].title = hidden(veil.hide(v.events[i].title))
+                v.events[i].text = hidden(veil.hide(v.events[i].text))
+            }
+            v.publish_events()?
+        }
         match e.type {
             "message_update" => match text_at(e.assistantMessageEvent, "type") {
                 "text_delta" => { spoke = true; v.speak(text_at(e.assistantMessageEvent, "delta"))? },

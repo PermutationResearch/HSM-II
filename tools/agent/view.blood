@@ -10,6 +10,7 @@ pub const OFF: str = "\u{1b}[0m"
 pub struct View {
     pub dock_seq: u64 = 0
     pub events: Vec<OmpEventBlock> = []
+    pub event_base: u64 = 0
     /// A terminal, held in raw mode, where a line break needs a return.
     pub screen: bool
     priv paint: Paint = Paint {}
@@ -53,6 +54,8 @@ pub struct View {
     priv musing: bool = false
     /// Shows what was read (`read.toolResultPreview`).
     pub read_shown: bool = false
+    /// The omp engine's text transcript also keeps the full tool result.
+    pub omp_results: bool = false
     /// Shows a Markdown file that was read as it is meant to look
     /// (`read.renderMarkdown`).
     pub read_marked: bool = false
@@ -166,6 +169,9 @@ priv fn View.put(v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fails {
     if !text.starts_with("\r") { v.note_down(themed) }
     if v.full.holds() { return }
     if !v.into.is_empty() { into_file(v.into, themed)?; return }
+    // The native dock owns this turn. Keep the file transcript, but don't
+    // stream the same command or reply into the terminal behind it.
+    if v.omp_results && v.dock_seq > 0 { return }
     let out = if v.screen { std.text.replace(themed, "\n", "\r\n") } else { bare(text) }
     try { std.sys.Stdio.write_out(out)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write to the terminal: ${kind.message()}" } }
 }
@@ -244,7 +250,7 @@ pub fn View.tick(mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fail
     // `display.requestStatusDelaySeconds` without a word, also after the first.
     let quiet = if v.pieces > 0 { (now - v.last_piece) / 1_000_000_000 } else { 0 }
     let stalled = v.pieces > 0 && quiet >= v.status_delay && v.status_delay > 0
-    if !v.screen || v.musing || v.spoke && !stalled && (!v.rate_shown || !v.log.is_empty()) { return }
+    if !v.screen || v.dock_seq > 0 || v.musing || v.spoke && !stalled && (!v.rate_shown || !v.log.is_empty()) { return }
     if now - v.drawn < if v.pace > 0 { v.pace } else { 1_000_000_000 } { return }
     v.drawn = now
     let frame: str = if v.pace > 0 && v.ascii { let k = ((now / v.pace) % 4).to_u64(); "|/-\\"[k..k + 1].clone() } else if v.pace > 0 { FRAMES[((now / v.pace) % 10).to_u64()].clone() } else { "·" }
@@ -366,7 +372,7 @@ priv fn View.voiced(v: View, text: str) needs { std.sys.Fs } {
 }
 
 priv fn View.land(v: View, painted: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
-    if v.smooth && v.screen && !v.full.holds() { v.reveal(painted)? } else { v.put(painted)? }
+    if v.smooth && v.screen && !v.full.holds() && v.dock_seq == 0 { v.reveal(painted)? } else { v.put(painted)? }
 }
 
 /// Writes what arrived in at most a dozen steps, cut after spaces, so that a
@@ -439,10 +445,11 @@ priv fn View.unpreview(mut v: View) needs { std.sys.Stdio, std.sys.Fs } fails { 
 priv fn View.read_show(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
     v.note_down(SHUT)
     let rows: Vec<str> = []
-    for line in first_lines(text, if v.marking { 40 } else { 8 }) {
+    let read = if v.omp_results { std.text.lines(text) } else { first_lines(text, if v.marking { 40 } else { 8 }) }
+    for line in read {
         let cut = try std.text.split_once(line, "\t")
         // Without its number, a line of Markdown is Markdown again.
-        rows.push(if v.marking { match cut { .Ok(both) => both.after.clone(), .Err(_) => line.clone() } } else { clip(line, 300) })
+        rows.push(if v.marking { match cut { .Ok(both) => both.after.clone(), .Err(_) => line.clone() } } else if v.omp_results { line.clone() } else { clip(line, 300) })
     }
     if v.marking {
         let paint = Paint { cols: v.paint.cols, links: v.paint.links, urls: v.paint.urls, claimed: v.paint.claimed.clone(), root: v.paint.root.clone() }
@@ -472,6 +479,7 @@ pub fn View.call(mut v: View, name: str, input: str) needs { Machine, std.sys.St
         return
     }
     v.card = "$BLUE● ${plain(name)}$OFF\n${plain(input)}\n\n"
+    if v.omp_results && v.dock_seq > 0 && v.log.is_empty() && v.into.is_empty() { return }
     // The badge under the person's message, and nothing about the call.
     if name == "react" { v.say("  ${plain(clip((std.json.decode<Reaction>(input) ?? Reaction {}).emoji, 16))}\n")?; return }
     let how: str = if !v.drawn_as.is_empty() { v.drawn_as.clone() } else { v.activity.clone() }
@@ -534,6 +542,7 @@ pub fn View.result(mut v: View, name: str, text: str) needs { Machine, std.sys.S
     v.wipe()?
     if v.cards.len() >= 50 { let _ = try v.cards.remove(0) }
     v.cards.push("${v.card}${plain(text)}\n")
+    if v.omp_results && v.dock_seq > 0 && v.log.is_empty() && v.into.is_empty() { return }
     let bad = text.starts_with("Failed: ")
     v.note_down("$OPEN$DIM${plain(clip(text, 40_000))}$OFF\n$MARK_END")
     let how: str = if !v.drawn_as.is_empty() { v.drawn_as.clone() } else { v.activity.clone() }
@@ -555,7 +564,11 @@ pub fn View.result(mut v: View, name: str, text: str) needs { Machine, std.sys.S
     }
     if !found.hits.is_empty() { return }
     v.note_down(SHUT)
-    for l in first_lines(text, 8) { v.say("${if bad { RED } else { DIM }}  ${plain(clip(l, 300))}$OFF\n")? }
+    let output = if v.omp_results { std.text.lines(text) } else { first_lines(text, 8) }
+    for l in output {
+        let shown = if v.omp_results { plain(l) } else { plain(clip(l, 300)) }
+        v.say("${if bad { RED } else { DIM }}  $shown$OFF\n")?
+    }
     v.note_down(MARK_END)
 }
 

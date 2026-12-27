@@ -1,0 +1,296 @@
+namespace bterm
+
+/// A read-only Look navigation stack inside the current agent pane. Nothing
+/// from the repository gets typed into a shell or sent to the model.
+priv struct BtReview {
+    dir: str = "", root: str = "", branch: str = "", tab: u64 = 0,
+    pages: Vec<look.Page> = [], preview: BtReviewPreview = BtReviewPreview {}
+}
+
+priv struct BtReviewBox { x: f32, y: f32, width: f32, height: f32, count: u64, step: f32 }
+
+priv fn bt_review_box(w: f32, h: f32, text: bool) -> BtReviewBox {
+    let width = std.f32.min(1392.0, w - 32.0)
+    let height = std.f32.min(760.0, h - 48.0)
+    let step = if text { 21.0 } else { 32.0 }
+    let count = std.f32.max(1.0, (height - 136.0) / step).to_u64()
+    BtReviewBox { x: (w - width) * 0.5, y: (h - height) * 0.5, width, height, count, step }
+}
+
+priv fn bt_review_contains(root: str, file: str) -> bool {
+    root.starts_with("/") && (file == root || file.starts_with(if root == "/" { "/" } else { "$root/" }))
+}
+
+priv fn bt_review_rows(root: str, base: str, place: look.Place) -> Vec<look.Row> needs { look.Disk } fails { look.Failed } {
+    // Only the clicked row can open content. Resolve links before passing
+    // local files to Look, including untracked files that have no Git diff.
+    let selected = match place {
+        .Folder(path) | .File(path) => path.clone(),
+        .Diff { path, part: .New } => std.path.join(root, path),
+        _ => "",
+    }
+    if !selected.is_empty() {
+        let real = std.sys.Fs.resolve(selected) ?? fail look.Failed { why: "This item is no longer available." }
+        if !bt_review_contains(base, real) { fail look.Failed { why: "This link points outside the project." } }
+    }
+    match place {
+        .Changes => look.changes(root)?,
+        .Branches => look.branches(root)?,
+        .Branch(name) => look.commit(root, name)?,
+        .Folder(path) => look.folder(path, false)?,
+        .File(path) => look.file(path)?,
+        .Diff { path, part } => look.diff(root, path, part)?,
+        _ => [],
+    }
+}
+
+priv fn bt_review_push(mut r: BtReview, place: look.Place) needs { look.Disk } {
+    let title = match place {
+        .Changes => r.root.clone(),
+        .Branches => r.root.clone(),
+        .Branch(name) => name.clone(),
+        .Folder(path) | .File(path) => path.clone(),
+        .Diff { path, .. } => path.clone(),
+        _ => return,
+    }
+    let text = place is .File(_) || place is .Diff { .. } || place is .Branch(_)
+    let base = if r.tab == 2 { r.dir.clone() } else { r.root.clone() }
+    let rows: Vec<look.Row> = match (try bt_review_rows(r.root, base, place)) {
+        .Ok(found) => found.clone(),
+        .Err(why) => [look.Row { text: look.plain(why.why), tone: .Bad }],
+    }
+    if rows.is_empty() { rows.push(look.Row { text: if text { "Empty file" } else { "Empty folder" }, tone: .Quiet }) }
+    let at = 0u64
+    if place is .Changes && rows.len() > 1 { at = 1 }
+    r.pages.push(look.Page { place: place.clone(), title: look.plain(title), text, at, rows })
+}
+
+priv fn bt_review_tab(mut r: BtReview, tab: u64, w: f32) needs { look.Disk } {
+    r.tab = tab
+    r.pages.clear()
+    let place: look.Place = if tab == 0 { .Changes } else if tab == 1 { .Branches } else { .Folder(r.dir.clone()) }
+    bt_review_push(mut r, place)
+    r.preview = BtReviewPreview {}
+    if bt_review_side(r, w) > 0.0 { bt_review_preview(mut r, "Split", true) }
+}
+
+priv fn bt_review_open(dir: str, tab: u64, w: f32) -> BtReview needs { look.Disk } {
+    let r = BtReview { dir: dir.clone() }
+    if !dir.starts_with("/") {
+        r.pages.push(look.Page { place: .Nowhere, title: "No local folder", rows: [look.Row { text: "Open a local project to browse files.", tone: .Quiet }] })
+        return r
+    }
+    r.dir = std.sys.Fs.resolve(dir) ?? dir.clone()
+    r.root = look.root_of(r.dir) ?? r.dir.clone()
+    r.branch = look.plain(look.standing(r.root))
+    bt_review_tab(mut r, tab, w)
+    r
+}
+
+priv fn bt_review_step(mut r: BtReview, by: i64, count: u64) {
+    if r.pages.is_empty() { return }
+    let last = r.pages.len() - 1
+    let n = r.pages[last].rows.len()
+    let end = n.saturating_sub(count)
+    if r.pages[last].text {
+        r.pages[last].top = std.num.clamp(r.pages[last].top.to_i64() + by, 0, end.to_i64()).to_u64()
+        return
+    }
+    let at = std.num.clamp(r.pages[last].at.to_i64() + by, 0, n.saturating_sub(1u64).to_i64()).to_u64()
+    r.pages[last].at = at
+    r.pages[last].top = std.num.clamp(r.pages[last].top, (at + 1).saturating_sub(count), at)
+}
+
+priv fn bt_review_action(mut r: BtReview, action: str, count: u64, w: f32) needs { look.Disk } {
+    if r.pages.is_empty() { return }
+    let last = r.pages.len() - 1
+    if action == "close" { r.pages.clear(); return }
+    if action == "back" { let _ = try r.pages.pop(); return }
+    if !r.dir.starts_with("/") { return }
+    if bt_review_side(r, w) > 0.0 {
+        if action == "enter" { bt_review_preview(mut r, "Split", false); return }
+        if action == "file" { bt_review_preview(mut r, "File", false); return }
+    }
+    match action {
+        "up" => bt_review_step(mut r, -1, count),
+        "down" => bt_review_step(mut r, 1, count),
+        "pageup" => bt_review_step(mut r, -count.to_i64(), count),
+        "pagedown" => bt_review_step(mut r, count.to_i64(), count),
+        "left" | "right" | "tab" => {
+            let target = (r.tab + if action == "left" { 2u64 } else { 1u64 }) % 3
+            bt_review_tab(mut r, target, w)
+        },
+        "changes" => bt_review_tab(mut r, 0, w),
+        "branches" => bt_review_tab(mut r, 1, w),
+        "files" => bt_review_tab(mut r, 2, w),
+        "file" => {
+            if r.pages[last].place is .Diff { path, .. } {
+                let file = std.path.join(r.root, path)
+                bt_review_push(mut r, .File(file))
+            }
+        },
+        "enter" => {
+            let at = r.pages[last].at
+            if at < r.pages[last].rows.len() {
+                let place = r.pages[last].rows[at].place.clone()
+                bt_review_push(mut r, place)
+            }
+        },
+        _ => {}
+    }
+}
+
+/// The Move action is the only path out to the original folder chooser.
+priv fn bt_review_press(mut r: BtReview, x: f32, y: f32, w: f32, h: f32, busy: bool) -> bool needs { look.Disk } {
+    let last = r.pages.len() - 1
+    let box = bt_review_box(w, h, r.pages[last].text)
+    let dx = x - box.x
+    let dy = y - box.y
+    if dx < 0.0 || dx >= box.width || dy < 0.0 || dy >= box.height || dy < 48.0 && dx >= box.width - 50.0 { r.pages.clear(); return false }
+    let side = bt_review_side(r, w)
+    if side > 0.0 {
+        let left = box.width - side
+        if dx < left {
+            let end = left - 13.0
+            if dy >= 10.0 && dy < 42.0 && dx < end && !r.preview.title.is_empty() {
+                let only = r.preview.place is .Diff { part: .New, .. }
+                let start = end - if only { 60.0 } else { 180.0 }
+                if dx >= start {
+                    let mode = if dx < start + 60.0 { "File" } else if dx < start + 120.0 { "Split" } else { "Inline" }
+                    bt_review_preview(mut r, mode, false)
+                }
+            }
+            return false
+        }
+        dx -= left
+        box.width = side
+    }
+    if dy < 48.0 {
+        if dx < 52.0 && last > 0 { let _ = try r.pages.pop(); return false }
+        if dx >= box.width - 132.0 {
+            if r.pages[last].place is .Diff { .. } { bt_review_action(mut r, "file", box.count, w) }
+            else if r.tab == 2 && !busy && r.dir.starts_with("/") { r.pages.clear(); return true }
+        }
+    } else if dy < 88.0 && dx >= 12.0 && dx < box.width - 12.0 {
+        let tab = std.num.min(2u64, ((dx - 12.0) * 3.0 / (box.width - 24.0)).to_u64())
+        if r.dir.starts_with("/") { bt_review_tab(mut r, tab, w) }
+    } else if dy >= 96.0 && dy < 96.0 + box.step * box.count.to_f32() && !r.pages[last].text {
+        let at = r.pages[last].top + ((dy - 96.0) / box.step).to_u64()
+        if at < r.pages[last].rows.len() {
+            r.pages[last].at = at
+            bt_review_action(mut r, "enter", box.count, w)
+        }
+    }
+    false
+}
+
+priv fn bt_review_color(pal: ChPalette, tone: look.Tone) -> ui.Color {
+    match tone {
+        .Quiet => ch_tone(pal, 0xA4A3B5, 0x686876),
+        .Good => ch_tone(pal, 0x80D5A0, 0x227141),
+        .Bad => ch_tone(pal, 0xFF9B90, 0xAC312B),
+        .Warn => ch_tone(pal, 0xF4B562, 0x865110),
+        .Blue => ch_tone(pal, 0xB2A6FC, 0x5941A5),
+        _ => ch_ink(pal),
+    }
+}
+
+priv fn bt_review_button(mut v: ui.View<BtMsg>, pal: ChPalette, label: str, width: f32, active: bool) {
+    let bg = if active { ch_tone(pal, 0x393746, 0xDFDDEB) } else { ui.Color.clear() }
+    let style = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(ch_tone(pal, 0x343442, 0xE4E4EB)), radius: 9.0, transition: .Curve(ui.motion.LEAD.enter) })
+    v.row(label, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style }) { mut v =>
+        v.on_click(.Noop)
+        v.describe(ch_selection(active), label.clone())
+        v.text("caption", label.clone(), ch_text_style(mut v, ch_ink(pal), 13.0, ui.FACE_MEDIUM))
+    }
+}
+
+priv fn bt_draw_review(mut v: ui.View<BtMsg>, pal: ChPalette, r: BtReview, w: f32, h: f32, busy: bool) {
+    let last = r.pages.len() - 1
+    let p = r.pages[last]
+    let box = bt_review_box(w, h, p.text)
+    let side = bt_review_side(r, w)
+    let panel = if side > 0.0 { side } else { box.width }
+    let dim = ch_text_style(mut v, bt_review_color(pal, .Quiet), 12.0, ui.FACE_REGULAR)
+    let edge = ch_tone(pal, 0x363944, 0xD7D8DD)
+    let style = v.style(ui.Style { fade_enter: true, enter_dy: 5.0, transition: .Curve(ui.motion.SWIFT.enter), clip_children: true, radius: 18.0, bg: .Some(ch_tone(pal, 0x1C1D25, 0xF7F7F9)), border: .Some(edge), border_w: 1.0, shadow_alpha: 0.3, shadow_blur: 20.0, shadow_dy: 5.0 })
+    v.col("veil", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(box.x, box.y), style: v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.25)) }) }) { mut v =>
+        v.row("review", ui.Box { style, w: .Fill, h: .Fill }) { mut v =>
+            if side > 0.0 { bt_draw_preview(mut v, pal, r.preview, box, box.width - side) }
+            v.col("browser", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                v.row("heading", ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, align: .Center, gap: 6.0 }) { mut v =>
+                    if last > 0 { bt_review_button(mut v, pal, "‹", 32.0, false) }
+                    else { bt_omp_icon(mut v, "arrow.triangle.branch", "⑂", ch_ink(pal)) }
+                    v.text_box("project", if last > 0 { p.title.clone() } else { r.branch.clone() }, .Fill, .Hug, ch_text_style(mut v, ch_ink(pal), 14.0, ui.FACE_SEMIBOLD))
+                    if p.place is .Diff { .. } { bt_review_button(mut v, pal, "File", 70.0, false) }
+                    else if r.tab == 2 && !busy && r.dir.starts_with("/") { bt_review_button(mut v, pal, "Move…", 70.0, false) }
+                    bt_review_button(mut v, pal, "×", 32.0, false)
+                }
+                v.row("tabs", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center }) { mut v =>
+                    let names: Vec<str> = ["Changes", "Branches", "Files"]
+                    for i in 0u64..3u64 { bt_review_button(mut v, pal, names[i], (panel - 24.0) / 3.0, r.tab == i) }
+                }
+                v.spacer("gap", .Fill, .Fixed { pt: 8.0 })
+                v.col("rows", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                    let end = std.num.min(p.rows.len(), p.top + box.count)
+                    for i in p.top..end {
+                        let row = p.rows[i]
+                        let link = !(row.place is .Nowhere)
+                        let active = link && i == p.at
+                        let base = if active { ch_tone(pal, 0x343246, 0xE3E0F3) } else { ui.Color.clear() }
+                        let highlight = v.style(ui.Style { radius: 7.0, bg: .Some(base), hover_bg: if link { .Some(ch_tone(pal, 0x30313D, 0xE7E6ED)) } else { .None }, clip_children: true })
+                        v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: box.step }, align: .Center, gap: 6.0, pad: ui.Insets.xy(9.0, 0.0), style: highlight }) { mut v =>
+                            if link {
+                                v.on_click(.Noop)
+                                v.describe(ch_selection(active), row.text.clone())
+                                if row.place is .Folder(_) { bt_omp_icon(mut v, "folder", "▱", bt_review_color(pal, .Blue)) }
+                                else if row.place is .Branch(_) { bt_omp_icon(mut v, "arrow.triangle.branch", "⑂", bt_review_color(pal, row.tone)) }
+                                else { bt_omp_icon(mut v, "doc", "▤", bt_review_color(pal, row.tone)) }
+                            }
+                            v.text_box("line", row.text.clone(), .Fill, .Hug, ch_text_style(mut v, bt_review_color(pal, row.tone), 12.5, if p.text || r.tab == 0 { ui.FACE_MONO } else { ui.FACE_REGULAR }))
+                            if link { v.text("arrow", "›", dim) }
+                        }
+                    }
+                }
+                v.rect("rule", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(edge) }) })
+                v.row("hint", ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, align: .Center, gap: 12.0 }) { mut v =>
+                    v.text_box("keys", if last > 0 { "Esc  back     ↑ ↓  navigate" } else if panel < 480.0 { "↵  open     Esc  close" } else { "← →  tabs     ↑ ↓  navigate     ↵  open     Esc  close" }, .Fill, .Hug, dim)
+                    v.text("position", "${std.num.min(p.top + box.count, p.rows.len())} / ${p.rows.len()}", dim)
+                }
+            }
+        }
+    }
+}
+
+priv fn bt_review_key(mut app: BtApp, wi: u64, ev: ui.engine.HostEvent) -> bool needs { look.Disk } {
+    if ev.kind != ui.engine.EV_KEY && ev.kind != ui.engine.EV_KEY_UP && ev.kind != ui.engine.EV_TEXT && ev.kind != ui.engine.EV_COMMIT && ev.kind != ui.engine.EV_PREEDIT { return false }
+    let pid = ly_active_pane(app.wins[wi].model.ws) ?? return false
+    let pi = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pid) ?? return false
+    let n = app.wins[wi].model.panes[pi].omp_review.pages.len()
+    if n == 0 { return false }
+    let rect = bt_pane_rect_for(app.wins[wi].model, pid)
+    let surface = bt_omp_surface(app.wins[wi].model, pi, rect.w, rect.h)
+    if surface is .None || surface is .Some(.Picker(_)) {
+        app.wins[wi].model.panes[pi].omp_review.pages.clear()
+        return false
+    }
+    if ev.kind != ui.engine.EV_KEY { return true }
+    let chord = bt_chord_of(ev, app.platform) ?? return true
+    let action = match bt_chord_word(chord) {
+        "escape" | "backspace" => "back",
+        "q" => "close",
+        "shift+tab" => "left",
+        "f" => "file",
+        _ => bt_chord_word(chord),
+    }
+    let box = bt_review_box(rect.w, rect.h, app.wins[wi].model.panes[pi].omp_review.pages[n - 1].text)
+    if (action == "pageup" || action == "pagedown") && bt_review_side(app.wins[wi].model.panes[pi].omp_review, rect.w) > 0.0 {
+        let count = bt_preview_count(box)
+        bt_preview_scroll(mut app.wins[wi].model.panes[pi].omp_review.preview, if action == "pageup" { -count.to_i64() } else { count.to_i64() }, count)
+    } else {
+        bt_review_action(mut app.wins[wi].model.panes[pi].omp_review, action, box.count, rect.w)
+    }
+    app.extra.swallow = action == "close"
+    app.wins[wi].model.dirty = true
+    true
+}

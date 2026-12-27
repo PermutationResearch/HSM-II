@@ -349,6 +349,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
                 if dock is .Some(editor) {
                     line.home_starts = text.starts.clone()
                     let next = editor.clone()
+                    next.root = root.clone()
                     next.selected = line.home_index
                     for name in line.home_menu {
                         next.choices.push(if name.starts_with("@") { std.text.trim_end(name) } else { no_escapes(menu_row(name, cols, help, false)) })

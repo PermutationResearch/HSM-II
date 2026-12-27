@@ -7,7 +7,7 @@ const OMP_CLOSE_EDITOR: str = "\x1b_tsp;x;{\"id\":\"omp.editor\",\"keep\":false}
 @derive(std.Json)
 struct OmpDock {
     text: str, cursor: u64, ghost: str, chat: bool,
-    busy: bool = false, bar: str = "", events: Vec<OmpEventBlock> = [],
+    busy: bool = false, bar: str = "", events: Vec<OmpEventBlock> = [], event_base: u64 = 0, root: str = "",
     choices: Vec<str>, selected: u64, hints: Vec<str>
 }
 
@@ -34,7 +34,22 @@ fn omp_editor_frame(dock: OmpDock, seq: u64) -> str {
     let ops = if seq == 1 {
         "[[\"add\",\"dock\",\"omp.editor\",null,{\"id\":\"dock\",\"k\":\"col\",\"c\":[{\"id\":\"input\",\"k\":\"editor\",\"p\":$props}]}],[\"focus\",\"input\"]]"
     } else { "[[\"set\",\"input\",$props]]" }
-    "$open\x1b_tsp;f;{\"sf\":\"omp.editor\",\"s\":$seq,\"ops\":$ops}\x1b\\"
+    let body = "{\"sf\":\"omp.editor\",\"s\":$seq,\"ops\":$ops}"
+    if body.len() <= 60_000 { return "$open\x1b_tsp;f;$body\x1b\\" }
+    // TSP commits a chunked frame only at the last APC. Split on UTF-8
+    // boundaries and leave room for the chunk header in the 64 KiB limit.
+    let wire = open.clone()
+    let start = 0u64
+    while start < body.len() {
+        let end = std.num.min(start + 60_000u64, body.len())
+        while !std.text.is_char_boundary(body, end) { end -= 1 }
+        let more = if end < body.len() { "m=1;" } else { "" }
+        wire.push("\x1b_tsp;f;c=omp-$seq;$more")
+        wire.push(body[start..end])
+        wire.push("\x1b\\")
+        start = end
+    }
+    wire
 }
 
 /// A turn owns the same dock as the edit that started it. In particular
@@ -42,7 +57,11 @@ fn omp_editor_frame(dock: OmpDock, seq: u64) -> str {
 fn Line.show_dock(mut l: Line, props: OmpDock) needs { Addons, std.sys.Stdio } fails { std.sys.IoError } {
     let next = props.clone()
     next.bar = Addons.noted("omp_bar")
-    if next.chat { next.events = l.events.clone() }
+    if next.chat {
+        next.event_base = if l.dock_seq == 0 { 0u64 } else { l.event_base }
+        next.events = [e.clone() for e in l.events[next.event_base..l.events.len()]]
+        l.event_base = l.events.len()
+    }
     l.dock_seq += 1
     std.sys.Stdio.write_out(omp_editor_frame(next, l.dock_seq))?
 }
@@ -53,38 +72,22 @@ fn Line.close_dock(mut l: Line) needs { std.sys.Stdio } {
     l.dock_seq = 0
 }
 
-/// Bound the live view independently of the saved conversation. Account for
-/// JSON escaping before applying the 64 KiB APC limit. Leave room for the
-/// editor, completions and the rest of the TSP envelope.
-fn omp_event_window(events: Vec<OmpEventBlock>) -> Vec<OmpEventBlock> {
-    let kept: Vec<OmpEventBlock> = []
-    let remaining = 32768u64
-    let i = events.len()
-    while i > 0 && kept.len() < 64 {
-        i -= 1
-        let item = events[i].clone()
-        let size = std.json.encode(item).len() + 1
-        if size > remaining {
-            if !kept.is_empty() { break }
-            item.text = clip(item.text, 4096u64)
-            if std.json.encode(item).len() > remaining { break }
-            kept.push(item)
-            break
-        }
-        kept.push(item)
-        remaining -= size
-    }
-    kept.reverse()
-    kept
+/// Only the suffix beginning with the oldest live span can still change.
+fn omp_committed(events: Vec<OmpEventBlock>, base: u64) -> u64 {
+    let i = base
+    while i < events.len() && events[i].state != "running" { i += 1 }
+    i
 }
 
 fn View.publish_events(mut v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
     if v.dock_seq == 0 { return }
     let props = OmpDock {
         text: "", cursor: 0, ghost: "", chat: true, busy: true,
-        bar: Addons.noted("omp_bar"), events: omp_event_window(v.events),
+        bar: Addons.noted("omp_bar"), event_base: v.event_base, root: v.root.clone(),
+        events: [e.clone() for e in v.events[v.event_base..v.events.len()]],
         choices: [], selected: 0, hints: []
     }
+    v.event_base = omp_committed(v.events, v.event_base)
     v.dock_seq += 1
     let wire = omp_editor_frame(props, v.dock_seq)
     try { std.sys.Stdio.write_out(wire)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write to the terminal: ${kind.message()}" } }

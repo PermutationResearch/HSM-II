@@ -44,7 +44,12 @@ priv fn bt_dock_editor(term: vt.Terminal, bar: str, chat: bool) -> Option<BtOmp>
     let meta = bar.clone()
     if (try props.get("bar")) is .Ok(raw) && raw.as_str() is .Some(saved) && !saved.is_empty() { meta = saved.clone() }
     let home = BtOmp { model: bt_bar_read(meta).model, dock: true }
-    if (try props.get("events")) is .Ok(feed) && feed.is_array() { home.events = std.json.decode<Vec<BtOmpEvent>>(feed.encode()) ?? [] }
+    if (try props.get("root")) is .Ok(raw) && raw.as_str() is .Some(path) && path.starts_with("/") { home.root = path.clone() }
+    if chat {
+        for e in term.sink.tsp_editor_events("omp.editor", "input") {
+            home.events.push(BtOmpEvent { kind: e.kind.clone(), id: e.id.clone(), title: e.title.clone(), text: e.text.clone(), state: e.state.clone(), ms: e.ms })
+        }
+    }
     if (try props.get("busy")) is .Ok(busy) { home.streaming = busy.as_bool() ?? false }
     if home.model.is_empty() { return .None }
     bt_omp_metadata(mut home, meta)

@@ -15,6 +15,21 @@ Press Esc to close the picker. The composer moves below the conversation
 after the first message. Press Esc in the composer to keep editing inline. The `omp` command still starts upstream
 omp when installed.
 
+During a reply, scroll up to read earlier output. Click **Latest** to resume
+following the stream. Shell previews keep the command and the last ten lines
+of output. Click the chevron on a long tool result to read its full text.
+Ctrl+O expands or collapses all results. Click a relative path on a Read,
+Write or Edit result to open the file without leaving the chat. The agent's visibility settings
+still determine which details reach the terminal.
+
+Click the branch under the composer to review changes in the same pane.
+On wide windows, choose **Split**, **Inline** or **File** beside the diff.
+Use the **Branches** tab to inspect a branch tip. The folder under the
+composer opens **Files**. Choose **Move…** there to change the agent's
+working directory when idle. Browsing a project is read-only and keeps
+your draft. Use Left and Right to change tabs, Up and Down to select a
+row, Enter to open it, Esc to go back and Q to close the review.
+
 ## Window controls
 
 The first tab exposes the same controls as a second tab. Wide windows

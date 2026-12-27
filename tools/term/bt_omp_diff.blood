@@ -1,0 +1,112 @@
+namespace bterm
+
+/// Paths on the right, selected diff on the left. Keep each side's scroll
+/// independent, and never load an untracked file until it has been clicked.
+priv struct BtReviewPreview {
+    place: look.Place = .Nowhere, title: str = "", top: u64 = 0,
+    mode: str = "Split", rows: Vec<look.Row> = [], pairs: Vec<(look.Row, look.Row)> = []
+}
+
+priv fn bt_review_side(r: BtReview, w: f32) -> f32 {
+    if w < 800.0 || r.tab != 0 || r.pages.len() != 1 || !(r.pages[0].place is .Changes) { return 0.0 }
+    std.f32.min(350.0, std.f32.max(300.0, w * 0.31))
+}
+
+/// Pair a run of deleted lines with the additions which replace it. Leave
+/// unmatched lines blank on the other side and preserve the hunk boundaries.
+priv fn bt_review_pairs(rows: Vec<look.Row>) -> Vec<(look.Row, look.Row)> {
+    let out: Vec<(look.Row, look.Row)> = []
+    let blank = look.Row { text: "" }
+    let i = 0u64
+    while i < rows.len() {
+        let row = rows[i]
+        if row.tone == .Bad || row.tone == .Good {
+            let a = i
+            while i < rows.len() && rows[i].tone == .Bad { i += 1 }
+            let b = i
+            while i < rows.len() && rows[i].tone == .Good { i += 1 }
+            for j in 0u64..std.num.max(b - a, i - b) {
+                let old = if a + j < b { rows[a + j].clone() } else { blank.clone() }
+                let new = if b + j < i { rows[b + j].clone() } else { blank.clone() }
+                out.push((old, new))
+            }
+        } else {
+            if row.tone != .Quiet || !(row.text.starts_with("diff ") || row.text.starts_with("index ") || row.text.starts_with("--- ") || row.text.starts_with("+++ ")) {
+                out.push((row.clone(), row.clone()))
+            }
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn bt_review_preview(mut r: BtReview, mode: str, initial: bool) needs { look.Disk } {
+    let at = r.pages[0].at
+    if at >= r.pages[0].rows.len() { return }
+    let .Diff { path, part } = r.pages[0].rows[at].place else { return }
+    let preview = BtReviewPreview { title: look.plain(path), mode: mode.clone(), place: .Diff { path: path.clone(), part } }
+    if initial && part == .New { r.preview = preview; return }
+    let place: look.Place = if mode == "File" || part == .New { .File(std.path.join(r.root, path)) } else { preview.place.clone() }
+    if part == .New { preview.mode = "File" }
+    preview.rows = match (try bt_review_rows(r.root, r.root, place)) {
+        .Ok(rows) => rows.clone(),
+        .Err(err) => [look.Row { text: look.plain(err.why), tone: .Warn }],
+    }
+    if preview.mode == "Split" { preview.pairs = bt_review_pairs(preview.rows) }
+    r.preview = move preview
+}
+
+priv fn bt_preview_count(box: BtReviewBox) -> u64 { ((box.height - 72.0) / 21.0).to_u64() }
+
+priv fn bt_preview_scroll(mut p: BtReviewPreview, by: i64, count: u64) {
+    let n = if p.mode == "Split" { p.pairs.len() } else { p.rows.len() }
+    p.top = std.num.clamp(p.top.to_i64() + by, 0, n.saturating_sub(count).to_i64()).to_u64()
+}
+
+priv fn bt_preview_cell(mut v: ui.View<BtMsg>, pal: ChPalette, id: str, row: look.Row) {
+    let bg = if row.tone == .Good { ch_tone(pal, 0x192D25, 0xE1F0E4) }
+        else if row.tone == .Bad { ch_tone(pal, 0x352028, 0xFBE5E5) }
+        else { ui.Color.clear() }
+    v.row(id, ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(bg), clip_children: true }), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.text_box("body", row.text.clone(), .Fill, .Hug, ch_text_style(mut v, bt_review_color(pal, row.tone), 12.5, ui.FACE_MONO))
+    }
+}
+
+priv fn bt_draw_preview(mut v: ui.View<BtMsg>, pal: ChPalette, p: BtReviewPreview, box: BtReviewBox, width: f32) {
+    let ink = ch_ink(pal)
+    let rule = v.style(ui.Style { bg: .Some(ch_tone(pal, 0x353642, 0xDDDEE3)) })
+    let dim = ch_text_style(mut v, bt_review_color(pal, .Quiet), 12.0, ui.FACE_REGULAR)
+    v.col("preview", ui.Box { w: .Fixed { pt: width - 1.0 }, h: .Fill, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        v.row("tools", ui.Box { w: .Fill, h: .Fixed { pt: 52.0 }, align: .Center }) { mut v =>
+            v.text_box("path", if p.title.is_empty() { "Working tree" } else { p.title.clone() }, .Fill, .Hug, ch_text_style(mut v, ink, 13.0, ui.FACE_MEDIUM))
+            if !p.title.is_empty() {
+                bt_review_button(mut v, pal, "File", 60.0, p.mode == "File")
+                if !(p.place is .Diff { part: .New, .. }) {
+                    bt_review_button(mut v, pal, "Split", 60.0, p.mode == "Split")
+                    bt_review_button(mut v, pal, "Inline", 60.0, p.mode == "Inline")
+                }
+            }
+        }
+        let surface = v.style(ui.Style { bg: .Some(ch_tone(pal, 0x15161D, 0xF1F1F3)), radius: 10.0, border: .Some(ch_tone(pal, 0x353642, 0xDDDEE3)), border_w: 1.0, clip_children: true })
+        v.col("diff", ui.Box { w: .Fill, h: .Fill, style: surface }) { mut v =>
+            let n = if p.mode == "Split" { p.pairs.len() } else { p.rows.len() }
+            if n == 0 {
+                v.row("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.text("note", if p.title.is_empty() { "No changes to review" } else { "Choose a file to preview" }, dim)
+                }
+            }
+            let end = std.num.min(n, p.top + bt_preview_count(box))
+            for i in p.top..end {
+                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 21.0 } }) { mut v =>
+                    if p.mode == "Split" {
+                        bt_preview_cell(mut v, pal, "original", p.pairs[i].0)
+                        v.rect("rule", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: rule })
+                        bt_preview_cell(mut v, pal, "working", p.pairs[i].1)
+                    } else { bt_preview_cell(mut v, pal, "line", p.rows[i]) }
+                }
+            }
+        }
+        v.spacer("bottom", .Fill, .Fixed { pt: 12.0 })
+    }
+    v.rect("separator", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: rule })
+}

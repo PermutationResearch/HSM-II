@@ -218,3 +218,20 @@ test "TSP semantic spans carry styles and document scroll keeps hit testing alig
     assert t.sink.tsp_scroll(top, 0u64, -3i64)
     assert t.sink.tsp_hit(bt_surface(t), 0u64, 4u64) is .None
 }
+
+test "TSP replaces a live tool tail and retains completed output across draft edits" {
+    let t = vt.Terminal.new(18u64, 80u64)
+    t.feed_str("\x1b_tsp;o;{\"id\":\"omp.editor\",\"mode\":\"inline\",\"listen\":false}\x1b\\")
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"omp.editor\",\"s\":1,\"ops\":[[\"add\",\"dock\",\"omp.editor\",null,{\"id\":\"dock\",\"k\":\"col\",\"c\":[{\"id\":\"input\",\"k\":\"editor\",\"p\":{\"text\":\"\",\"chat\":true,\"events\":[{\"kind\":\"user\",\"text\":\"hello\"},{\"kind\":\"tool\",\"text\":\"running\"}]}}]}],[\"focus\",\"input\"]]}\x1b\\")
+    let first = std.text.repeat("a", 42_000u64)
+    t.feed_str("\x1b_tsp;f;c=omp-2;m=1;{\"sf\":\"omp.editor\",\"s\":2,\"ops\":[[\"set\",\"input\",{\"chat\":true,\"event_base\":1,\"events\":[{\"kind\":\"tool\",\"text\":\"$first\x1b\\")
+    let before = t.sink.tsp_editor_events("omp.editor", "input")
+    assert before.len() == 2 && before[1].text == "running"
+    t.feed_str("\x1b_tsp;f;c=omp-2;$first-tail\"}]}]]}\x1b\\")
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"omp.editor\",\"s\":3,\"ops\":[[\"set\",\"input\",{\"chat\":true,\"text\":\"draft\",\"event_base\":2,\"events\":[]}]]}\x1b\\")
+    let after = t.sink.tsp_editor_events("omp.editor", "input")
+    assert after.len() == 2 && after[0].text == "hello"
+    assert after[1].text.len() == 84_005 && after[1].text.ends_with("tail")
+    t.feed_str("\x1b_tsp;x;{\"id\":\"omp.editor\",\"keep\":false}\x1b\\")
+    assert t.sink.tsp_editor_events("omp.editor", "input").is_empty()
+}

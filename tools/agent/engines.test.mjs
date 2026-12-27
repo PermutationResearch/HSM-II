@@ -147,20 +147,42 @@ test("no engine is sent `off` or `persistent` as a word it refuses", async (t) =
   }
 });
 
+// Reassemble a frame only on its final APC, just as the terminal does.
+function transcriptUpdates(wire) {
+  const events = [];
+  const updates = [];
+  let pending = "";
+  for (const [, chunk, more, body] of wire.matchAll(/\x1b_tsp;f;(?:c=([^;]+);(m=1;)?)?([^\x1b]+)\x1b\\/g)) {
+    assert.ok(Buffer.byteLength(body) <= 65536);
+    if (chunk) pending += body;
+    if (more) continue;
+    const frame = JSON.parse(chunk ? pending : body);
+    pending = "";
+    for (const [op, field, props] of frame.ops) {
+      if (op !== "set" || field !== "input") continue;
+      assert.ok(props.event_base <= events.length);
+      events.length = props.event_base;
+      events.push(...props.events);
+      updates.push(events.slice());
+    }
+  }
+  return updates;
+}
+
 test("BloodTerminal keeps a single TSP dock through omp tool output and streaming", async (t) => {
   const l = await with_engine(t, "omp", OMP);
   Object.assign(l.env, { TERM_PROGRAM: "BloodTerminal", BTERM_OMP_HOME: "1", BTERM_OMP_TSP: "1" });
   const ui = await typing(t, l, "chat", "--engine", "omp", "--model", "studio/small");
   await ui.see(/"k":"editor"/);
+  let wire = "";
   for (const message of ["write code", "continue"]) {
     ui.type(message + "\r");
     await ui.see(/"busy":true[^]*greet\.txt[^]*One two\.[^]*"busy":false/);
     assert.doesNotMatch(ui.all(), /_tsp;[ox];|╭─ omp ·/);
     assert.match(ui.all(), /"chat":true,"busy":true,"bar":"[^"]*studio\/small/);
-    const updates = [...ui.all().matchAll(/\x1b_tsp;f;([^\x1b]+)\x1b\\/g)]
-      .flatMap((match) => JSON.parse(match[1]).ops)
-      .filter(([op, field]) => op === "set" && field === "input")
-      .map(([, , props]) => props.events);
+    wire += ui.all();
+    assert.doesNotMatch(wire.replace(/\x1b_tsp;[^\x1b]+\x1b\\/g, ""), /greet\.txt|One two\./);
+    const updates = transcriptUpdates(wire);
     const tools = updates.flat().filter((e) => e.kind === "tool");
     const running = tools.findLast((e) => e.state === "running");
     assert.equal(running.title, "Read · greet.txt");
@@ -178,6 +200,30 @@ test("BloodTerminal keeps a single TSP dock through omp tool output and streamin
   ui.type("next draft");
   await ui.see(/"text":"next draft"/);
   assert.doesNotMatch(ui.all(), /_tsp;[ox];/);
+  ui.type("\x15/quit\r");
+  await ui.see(/_tsp;x;/);
+});
+
+test("BloodTerminal streams a multiline tool beyond one APC without replaying it on each key", async (t) => {
+  const script = OMP.replaceAll("mcp__agent_read", "mcp__agent_bash").replace(
+    '"text":"hello"',
+    '"text":"first\\n"+("🐚"*18000)+"\\nlast-row"',
+  );
+  const l = await with_engine(t, "omp", script);
+  Object.assign(l.env, { TERM_PROGRAM: "BloodTerminal", BTERM_OMP_HOME: "1", BTERM_OMP_TSP: "1" });
+  const ui = await typing(t, l, "chat", "--engine", "omp", "--model", "studio/small");
+  await ui.see(/"k":"editor"/);
+  ui.type("show output\r");
+  await ui.see(/last-row[^]*"busy":false/);
+  const wire = ui.all();
+  assert.match(wire, /;m=1;/);
+  const events = transcriptUpdates(wire).at(-1);
+  const tool = events.find((e) => e.kind === "tool");
+  assert.ok(tool.text.includes("first\n" + "🐚".repeat(18000) + "\nlast-row"));
+  assert.equal(events.at(-1).text, "One two.");
+  ui.type("after");
+  await ui.see(/"text":"after"/);
+  assert.doesNotMatch(ui.all(), /last-row|_tsp;[ox];/);
   ui.type("\x15/quit\r");
   await ui.see(/_tsp;x;/);
 });

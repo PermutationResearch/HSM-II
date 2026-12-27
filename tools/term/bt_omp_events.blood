@@ -3,15 +3,34 @@ namespace bterm
 /// Keep transcript identity independent of any glyphs the model writes.
 /// A row carries only its own display text, not another copy of the stream.
 priv fn bt_event_line(mut rows: Vec<BtOmpRow>, kind: str, text: str, state: str, cols: u64) {
-    let mono = kind == "code" || kind == "output"
+    let mono = bt_event_mono(kind)
     let width = std.num.max(cols, 4u64)
     let rest = std.text.replace(text, "\t", "    ")
+    let detail = BtOmpEvent { kind: kind.clone(), state: state.clone() }
+    if mono {
+        // Walk unbroken output once. Repeatedly measuring and copying the
+        // entire remaining line stalls streaming on minified tool output.
+        let start = 0u64
+        let i = 0u64
+        let cells = 0u64
+        while i < rest.len() {
+            let next = i + 1
+            while next < rest.len() && rest.byte(next) & 192u8 == 128u8 { next += 1 }
+            let span = if next == i + 1 { 1u64 } else { std.text.str_width(rest[i..next]) }
+            if cells + span > width {
+                rows.push(BtOmpRow { text: rest[start..i].clone(), role: .Event, height: 20.0, event: .Some(detail.clone()) })
+                start = i
+                cells = 0
+            }
+            i = next
+            cells += span
+        }
+        rows.push(BtOmpRow { text: rest[start..rest.len()].clone(), role: .Event, height: 20.0, event: .Some(detail) })
+        return
+    }
     while true {
-        let (part, tail) = if mono && std.text.str_width(rest) > width {
-            bt_omp_split(rest, width)
-        } else { bt_omp_wrap(rest, width) }
-        let detail = BtOmpEvent { kind: kind.clone(), state: state.clone() }
-        rows.push(BtOmpRow { text: part, role: .Event, height: if mono { 20.0 } else { 22.0 }, event: .Some(detail) })
+        let (part, tail) = bt_omp_wrap(rest, width)
+        rows.push(BtOmpRow { text: part, role: .Event, height: if kind == "heading" { 28.0 } else { 22.0 }, event: .Some(detail.clone()) })
         if tail.is_empty() { break }
         rest = tail
     }
@@ -24,50 +43,97 @@ priv fn bt_event_duration(ms: u64) -> str {
     "${ms / 60000}m ${ms % 60000 / 1000}s"
 }
 
-/// Shell previews follow new output at the tail. A file preview starts at
-/// the first requested line. Expanded output is still individually scrollable.
-priv fn bt_event_block(mut rows: Vec<BtOmpRow>, event: BtOmpEvent, cols: u64, expanded: str) {
-    let thought = event.kind == "thought"
-    let running = event.state == "running"
-    let title = if thought { if running { "Thinking" } else { "Thought" } }
-        else if event.title.is_empty() { "Tool" } else { event.title.clone() }
-    let body: Vec<BtOmpRow> = []
-    for line in std.text.lines(event.text) {
-        bt_event_line(mut body, if thought { "reasoning" } else { "output" }, line, event.state, cols.saturating_sub(3u64))
-    }
-    let open = !event.id.is_empty() && event.id == expanded
-    let limit = if thought { 1u64 } else { 3u64 }
-    let count = if open { body.len() } else { std.num.min(limit, body.len()) }
-    let start = if std.text.lower(title).starts_with("read") { 0u64 } else { body.len() - count }
-    let hidden = body.len() - count
-    let summary = if hidden > 0 { "+$hidden" } else { "" }
-    let head = BtOmpEvent { kind: event.kind.clone(), id: if body.len() > limit { event.id.clone() } else { "" }, title: title.clone(), state: event.state.clone(), ms: event.ms, text: summary }
-    rows.push(BtOmpRow { role: .Event, text: title, height: 32.0, event: .Some(head), open })
-    for i in start..start + count { rows.push(body[i].clone()) }
+/// Per-call disclosure survives subsequent deltas. Ctrl+O resets the local
+/// choices, matching omp's transcript-wide expansion.
+priv struct BtOmpFolds {
+    all: bool = false, choices: Vec<(str, bool)> = []
 }
 
-priv fn bt_event_rows(mut rows: Vec<BtOmpRow>, events: Vec<BtOmpEvent>, cols: u64, expanded: str) {
+priv fn bt_fold_open(folds: BtOmpFolds, id: str, live: bool) -> bool {
+    for choice in folds.choices { if choice.0 == id { return choice.1 } }
+    folds.all || live
+}
+
+priv fn bt_fold_set(mut folds: BtOmpFolds, id: str, open: bool) {
+    for i in 0u64..folds.choices.len() {
+        if folds.choices[i].0 == id {
+            folds.choices[i] = (id.clone(), open)
+            return
+        }
+    }
+    folds.choices.push((id.clone(), open))
+}
+
+priv fn bt_event_mono(kind: str) -> bool {
+    kind == "code" || kind == "output" || kind == "language" || kind == "command" || kind == "added" || kind == "removed"
+}
+
+/// A collapsed shell keeps its command and follows its latest ten result
+/// lines. Other tools start at the top. Only lay out visible preview lines.
+priv fn bt_event_block(mut rows: Vec<BtOmpRow>, event: BtOmpEvent, cols: u64, folds: BtOmpFolds) {
+    let thought = event.kind == "thought"
+    let running = event.state == "running" || event.state == "pending"
+    let title = if thought { if running { "Thinking" } else { "Thought" } }
+        else if event.title.is_empty() { "Tool" } else { event.title.clone() }
+    let shell = title.starts_with("Shell") || title.starts_with("Bash") || title.starts_with("Eval")
+    let edit = title.starts_with("Edit") || title.starts_with("Write")
+    let lines = std.text.lines(event.text)
+    let command = shell && !lines.is_empty() && lines[0].starts_with("$$ ")
+    let pinned = if command { 1u64 } else { 0u64 }
+    let limit = if thought { 1u64 } else { 10u64 }
+    let extra = lines.len().saturating_sub(limit + pinned)
+    let clickable = extra > 0 && !event.id.is_empty()
+    let open = clickable && bt_fold_open(folds, event.id, running && (edit || title.starts_with("Ask")))
+    let hidden = if open || !clickable { 0u64 } else { extra }
+    let summary = if hidden > 0 { "+$hidden" } else { "" }
+    let head = BtOmpEvent { kind: event.kind.clone(), id: if clickable { event.id.clone() } else { "" }, title: title.clone(), state: event.state.clone(), ms: event.ms, text: summary }
+    rows.push(BtOmpRow { role: .Event, text: title, height: 32.0, event: .Some(head), open })
+    let width = cols.saturating_sub(3u64)
+    if command { bt_event_line(mut rows, "command", lines[0], event.state, width) }
+    let start = if shell || thought { pinned + hidden } else { pinned }
+    let count = lines.len() - pinned - hidden
+    for i in start..start + count {
+        let line = lines[i]
+        let kind = if thought { "reasoning" }
+            else if edit && line.starts_with("+ ") { "added" }
+            else if edit && line.starts_with("- ") { "removed" }
+            else { "output" }
+        bt_event_line(mut rows, kind, line, event.state, width)
+    }
+}
+
+priv fn bt_event_rows(mut rows: Vec<BtOmpRow>, events: Vec<BtOmpEvent>, cols: u64, folds: BtOmpFolds) {
     for event in events {
         if event.kind == "user" {
             bt_omp_append(mut rows, "› ${event.text}", std.num.max(cols, 4u64))
         } else if event.kind == "tool" || event.kind == "thought" {
-            bt_event_block(mut rows, event, cols, expanded)
+            bt_event_block(mut rows, event, cols, folds)
         } else {
             let fence = ""
             let content = if event.text.is_empty() && event.kind == "error" { event.title.clone() } else { event.text.clone() }
             for line in std.text.split(content, "\n") {
                 let trimmed = line.trim()
                 if event.kind == "reply" && (trimmed.starts_with("```") || trimmed.starts_with("~~~")) {
+                    let n = 3u64
+                    while n < trimmed.len() && trimmed.byte(n) == trimmed.byte(0) { n += 1 }
                     if fence.is_empty() {
-                        fence = trimmed[0..3].clone()
-                        let language = trimmed[3..trimmed.len()].trim().clone()
+                        fence = trimmed[0..n].clone()
+                        let language = trimmed[n..trimmed.len()].trim().clone()
                         if !language.is_empty() { bt_event_line(mut rows, "language", language, event.state, cols) }
                         continue
                     }
-                    if trimmed == fence { fence = ""; continue }
+                    if trimmed.starts_with(fence) && n == trimmed.len() { fence = ""; continue }
                 }
-                let kind = if fence.is_empty() { event.kind.clone() } else { "code" }
-                bt_event_line(mut rows, kind, line, event.state, cols)
+                if !fence.is_empty() {
+                    bt_event_line(mut rows, "code", line, event.state, cols)
+                } else if event.kind == "reply" && (line.starts_with("# ") || line.starts_with("## ") || line.starts_with("### ")) {
+                    let space = std.text.find(line, " ") ?? 0u64
+                    bt_event_line(mut rows, "heading", line[space + 1..line.len()].clone(), event.state, cols * 4 / 5)
+                } else if event.kind == "reply" && (line.starts_with("- ") || line.starts_with("* ")) {
+                    bt_event_line(mut rows, "reply", "•  ${line[2..line.len()]}", event.state, cols)
+                } else {
+                    bt_event_line(mut rows, event.kind, line, event.state, cols)
+                }
             }
         }
     }
@@ -76,21 +142,22 @@ priv fn bt_event_rows(mut rows: Vec<BtOmpRow>, events: Vec<BtOmpEvent>, cols: u6
 priv fn bt_event_header(mut v: ui.View<BtMsg>, pal: ChPalette, at: u64, row: BtOmpRow, detail: BtOmpEvent) {
     let muted = ch_tone(pal, 0xA7A5BA, 0x666477)
     let failure = detail.state == "error"
-    let running = detail.state == "running"
+    let running = detail.state == "running" || detail.state == "pending"
     let accent = if failure { ch_tone(pal, 0xFF918A, 0xA42C2D) } else if running { ch_tone(pal, 0xB6A0FC, 0x6743B3) } else { ch_tone(pal, 0x68D3AB, 0x15784D) }
     let background = v.style(ui.Style {
         radius: 8.0, clip_children: true, hover_bg: .Some(ch_tone(pal, 0x262631, 0xE9E8EF)),
         transition: .Curve(ui.motion.LEAD.enter),
     })
     v.row_ix(at, ui.Box { style: background, w: .Fill, h: .Fixed { pt: row.height }, align: .Center, gap: 8.0, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
-        if !detail.id.is_empty() { v.on_click(.Noop) }
+        let link = bt_tool_file(detail) is .Some(_)
+        if link || !detail.id.is_empty() { v.on_click(.Noop) }
         let status = if running { "Running" } else if failure { "Failed" } else { "Done" }
         let elapsed = bt_event_duration(detail.ms)
         v.describe(ch_selection(row.open), "${row.text} · $status $elapsed")
         let hot = v.hover_within(v.scope_id())
         let symbol = if running { "circle.dotted" } else if failure { "xmark.circle" } else { "checkmark.circle" }
         bt_omp_icon(mut v, symbol, if running { "◌" } else if failure { "×" } else { "✓" }, accent)
-        v.text_box("title", row.text.clone(), .Fill, .Hug, ch_text_style(mut v, if failure { accent } else { ch_ink(pal) }, 13.0, ui.FACE_MEDIUM))
+        v.text_box("title", row.text.clone(), .Fill, .Hug, ch_text_style(mut v, if failure { accent } else if link && hot { ch_tone(pal, 0xC9BBFF, 0x563C97) } else { ch_ink(pal) }, 13.0, ui.FACE_MEDIUM))
         if !detail.text.is_empty() { v.text("hidden", detail.text.clone(), ch_text_style(mut v, muted, 11.0, ui.FACE_MONO)) }
         if !elapsed.is_empty() { v.text("elapsed", elapsed, ch_text_style(mut v, muted, 11.0, ui.FACE_MONO)) }
         if !detail.id.is_empty() {
@@ -112,18 +179,24 @@ priv fn bt_event_row(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at: u
         bt_event_header(mut v, pal, at, row, detail)
         return
     }
-    let mono = kind == "output" || kind == "code" || kind == "language"
+    let mono = bt_event_mono(kind)
     let muted = ch_tone(pal, 0xAAA8BB, 0x646170)
-    let tint = if kind == "error" || detail.state == "error" { ch_tone(pal, 0xFFA196, 0xAC312B) }
+    let tint = if kind == "added" { ch_tone(pal, 0x89DCAE, 0x126640) }
+        else if kind == "removed" || kind == "error" || detail.state == "error" { ch_tone(pal, 0xFFA196, 0xAC312B) }
         else if kind == "reasoning" || kind == "output" { muted }
         else if kind == "language" { ch_tone(pal, 0xB7A6F9, 0x6145A6) }
         else { ch_ink(pal) }
     let block = kind == "code" || kind == "language"
-    let style = v.style(ui.Style { clip_children: true, bg: if block { .Some(ch_tone(pal, 0x1C1C25, 0xEEEFF4)) } else { .None } })
-    let inset = if block { 12.0 } else if kind == "output" || kind == "reasoning" { 32.0 } else { 0.0 }
+    let style = v.style(ui.Style { clip_children: true,
+        bg: if block { .Some(ch_tone(pal, 0x1C1C25, 0xEEEFF4)) }
+            else if kind == "added" { .Some(ch_tone(pal, 0x152A24, 0xDFF4E6)) }
+            else if kind == "removed" { .Some(ch_tone(pal, 0x321E26, 0xFCE3E3)) }
+            else { .None },
+    })
+    let inset = if block { 12.0 } else if mono || kind == "reasoning" { 32.0 } else { 0.0 }
     v.row_ix(at, ui.Box { style, w: .Fill, h: .Fixed { pt: row.height }, pad: ui.Insets { left: inset, top: 0.0, right: 0.0, bottom: 0.0 }, align: .Center }) { mut v =>
-        let face = if mono { ui.FACE_MONO } else { ui.FACE_REGULAR }
-        v.text("body", row.text.clone(), ch_text_style(mut v, tint, if mono { 12.5 } else { 14.0 }, face))
+        let face = if mono { ui.FACE_MONO } else if kind == "heading" { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+        v.text("body", row.text.clone(), ch_text_style(mut v, tint, if mono { 12.5 } else if kind == "heading" { 16.0 } else { 14.0 }, face))
         if caret && detail.state == "running" {
             v.rect("caret", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fixed { pt: 15.0 }, style: v.style(ui.Style { bg: .Some(ch_tone(pal, 0xA28AFD, 0x6C49C4)) }) })
         }

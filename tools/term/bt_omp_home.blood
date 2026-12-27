@@ -5,7 +5,7 @@ namespace bterm
 /// never goes into a status report or the terminal's stored session metadata.
 priv struct BtOmpItem { name: str, summary: str, state: str, selected: bool }
 priv struct BtOmp {
-    events: Vec<BtOmpEvent> = [],
+    root: str = "", events: Vec<BtOmpEvent> = [],
     dock: bool = false, streaming: bool = false, expanded: bool = false,
     model: str = "", label: str = "", context: str = "", path: str = "", branch: str = "", before: str = "", after: str = "",
     lines: Vec<str> = [], caret: u64 = 0, ghost: str = "", hints: Vec<str> = [],
@@ -173,9 +173,9 @@ priv fn bt_omp_control_press(home: BtOmp, box: BtOmpLayout, dx: f32) -> str {
     if dx >= 13.0 && dx < 13.0 + box.pill { return "\x1bp" }
     let (folder, git) = bt_omp_chips(home, box)
     let x = dx - 23.0 - box.pill
-    if x >= 0.0 && x < folder { return "\x1b[95;1~" }
+    if x >= 0.0 && x < folder { return "review-files" }
     let start = if folder > 0.0 { folder + 6.0 } else { 0.0 }
-    if x >= start && x < start + git { return "\x1b[95;2~" }
+    if x >= start && x < start + git { return "review-git" }
     ""
 }
 
@@ -277,7 +277,7 @@ priv fn bt_omp_card_at(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: 
                 if folder > 0.0 {
                     v.row("path", ui.Box { style: chip, w: .Fixed { pt: folder }, h: .Fill, align: .Center, gap: 3.0, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
                         v.on_click(.Noop)
-                        v.describe(ch_selection(false), "Move agent · ${home.path}")
+                        v.describe(ch_selection(false), "Browse files · ${home.path}")
                         bt_omp_icon(mut v, "folder", "▱", muted)
                         v.text_box("dir", home.path.clone(), .Fill, .Hug, ch_text_style(mut v, muted, 12.0, ui.FACE_REGULAR))
                     }

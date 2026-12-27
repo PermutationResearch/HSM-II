@@ -39,12 +39,24 @@ test(
       await frame.getByRole("button", { name: "Review" }).click();
       const events = [];
       for (let i = 0; i < 20; i++) {
-        const title = await page.title();
-        if (!title.startsWith("zeron:openui:")) break;
-        const event = JSON.parse(title.slice(13));
-        if (events.some((e) => e.id === event.id)) break;
+        // An empty queue leaves the last acknowledged title in place. The
+        // iframe can post the submit after we have already drained the state.
+        const next = await page.waitForFunction(
+          (lastId) => {
+            const prefix = "zeron:openui:";
+            const title = document.title;
+            if (!title.startsWith(prefix)) return false;
+            const event = JSON.parse(title.slice(prefix.length));
+            return event.id > lastId && event;
+          },
+          events.at(-1)?.id ?? 0,
+          { timeout: 5000 },
+        );
+        const event = await next.jsonValue();
+        await next.dispose();
         events.push(event);
         await page.evaluate((id) => window.zeronOpenUIAck(id), event.id);
+        if (event.data.type === "company-os:openui-submit") break;
       }
       assert.ok(
         events.some(

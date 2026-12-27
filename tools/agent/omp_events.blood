@@ -7,8 +7,15 @@ pub struct OmpEventBlock {
 }
 
 /// The provider's call IDs stay private and are scoped to this engine turn.
-struct OmpSpan { key: str, id: str, began: u64 }
-struct OmpStream { turn: i64, serial: u64 = 0, active: Vec<OmpSpan> = [] }
+struct OmpSpan {
+    key: str, id: str, began: u64,
+    /// Keep only what the call displays when later snapshots omit args.
+    input: str = "", parked: bool = false
+}
+struct OmpStream {
+    turn: i64, serial: u64 = 0, active: Vec<OmpSpan> = [],
+    changed_tool: Option<u64> = .None
+}
 
 fn OmpStream.span_index(mut s: OmpStream, mut blocks: Vec<OmpEventBlock>, key: str, kind: str, title: str, now: u64) -> u64 {
     for span in s.active {
@@ -50,8 +57,8 @@ fn OmpStream.finish_span(mut s: OmpStream, mut blocks: Vec<OmpEventBlock>, key: 
 /// Keep commands, searches, absolute paths, and edits out of the title.
 priv fn omp_tool_title(name: str, args: std.json.Value, root: str) -> str {
     let title: str = match name {
-        "read" => "Read", "write" => "Write", "edit" => "Edit",
-        "bash" | "shell" => "Shell", "code_search" | "grep" => "Search",
+        "read" => "Read", "write" => "Write", "edit" | "apply_patch" => "Edit",
+        "bash" | "shell" => "Shell", "code_search" | "code_grep" | "grep" => "Search",
         "find" => "Find files", "ls" => "List files",
         _ => if skill_name(name) { plain(clip(name, 48)) } else { "Tool" },
     }
@@ -63,38 +70,126 @@ priv fn omp_tool_title(name: str, args: std.json.Value, root: str) -> str {
     "$title · $label"
 }
 
-/// A partial result may contain more than View displays. Report its size only.
-fn OmpStream.tool_span(mut s: OmpStream, mut v: View, e: OmpEvent, raw: std.json.Value, now: u64) -> bool {
+/// Commands and tool output are untrusted display text. Strip terminal controls
+/// and known key shapes, including secrets in a Bearer header.
+priv fn omp_display(text: str) -> str {
+    let clean = no_escapes(text)
+    let keys = key_spans(clean, true)
+    if keys.is_empty() { return clean }
+    let shown: str = ""
+    let at: u64 = 0
+    for key in keys {
+        shown.push(clean[at..key.lo])
+        shown.push("[hidden]")
+        at = key.hi
+    }
+    shown.push(clean[at..clean.len()])
+    shown
+}
+
+priv fn omp_change(mut lines: Vec<str>, before: str, after: str) {
+    for line in std.text.lines(before) { lines.push("- $line") }
+    for line in std.text.lines(after) { lines.push("+ $line") }
+}
+
+/// Only the fields understood by a tool's presenter can become visible.
+priv fn omp_input(name: str, args: std.json.Value) -> str {
+    let lines: Vec<str> = []
+    match name {
+        "bash" | "shell" => {
+            let command = text_at(args, "command")
+            if !command.is_empty() { lines.push("$$ $command") }
+        },
+        "edit" | "apply_patch" => {
+            for field in ["input", "patch", "diff"] {
+                let patch = text_at(args, field)
+                if !patch.is_empty() { return omp_display(patch) }
+            }
+            omp_change(mut lines, text_at(args, "old"), text_at(args, "new"))
+            omp_change(mut lines, text_at(args, "oldText"), text_at(args, "newText"))
+            for edit in parts_of(dig(args, ["edits"])) {
+                let diff = text_at(edit, "diff")
+                if !diff.is_empty() { lines.push(diff) }
+                omp_change(mut lines, text_at(edit, "oldText"), text_at(edit, "newText"))
+            }
+        },
+        "write" => omp_change(mut lines, "", text_at(args, "content")),
+        "code_search" => lines.push(text_at(args, "query")),
+        "code_grep" | "grep" => lines.push(text_at(args, "pattern")),
+        _ => {},
+    }
+    omp_display(std.text.join(lines, "\n"))
+}
+
+/// A result is a complete snapshot. Keep its line breaks, skip metadata
+/// and use the same image placeholder for native and MCP attachments.
+priv fn omp_output(result: std.json.Value) -> str {
+    let lines: Vec<str> = []
+    for part in parts_of(dig(result, ["content"])) {
+        let kind = text_at(part, "type")
+        if kind == "image" { lines.push("[a picture]"); continue }
+        if !kind.is_empty() && kind != "text" { continue }
+        let text = text_at(part, "text")
+        if picture_in(text) is .Some(_) { lines.push("[a picture]") }
+        else if !text.is_empty() { lines.push(text) }
+    }
+    omp_display(std.text.join(lines, "\n"))
+}
+
+/// The JSON print stream announces a call (id/name), finishes its args,
+/// then delivers execution snapshots. All three update the same row.
+fn OmpStream.tool_span(mut s: OmpStream, mut v: View, e: OmpEvent, raw: std.json.Value, now: u64, announced: str = "") -> bool {
     let how = if v.drawn_as.is_empty() { v.activity.clone() } else { v.drawn_as.clone() }
     let name = omp_tool(e.toolName)
-    if how == "hidden" || name == "react" { return false }
-    let call = text_at(raw, "toolCallId")
+    if v.activity == "hidden" || how == "hidden" || name == "react" || name.is_empty() { return false }
+    let call = if announced.is_empty() { text_at(raw, "toolCallId") } else { announced.clone() }
     let key = if call.is_empty() { "name/$name" } else { "call/$call" }
-    let title = omp_tool_title(name, e.args, v.root)
+    let title = if v.drawn_label.is_empty() { omp_tool_title(name, e.args, v.root) } else { omp_display(v.drawn_label) }
     let i = s.span_index(mut v.events, key, "tool", title, now)
-    if e.type == "tool_execution_start" { return true }
+    s.changed_tool = .Some(i)
+    let k: u64 = 0
+    while k < s.active.len() && s.active[k].key != key { k += 1 }
+    if k == s.active.len() { return false }
+    let full = how == "detailed" || how == "full"
+    let custom = !v.drawn_label.is_empty() || !v.drawn_rows.is_empty()
+    if e.type == "tool_stream_update" { return true }
+    if e.type == "tool_execution_start" {
+        if !e.args.is_null() { v.events[i].title = title.clone() }
+        if custom {
+            s.active[k].input = omp_display(std.text.join(v.drawn_rows, "\n"))
+        } else if full && !e.args.is_null() {
+            s.active[k].input = omp_input(name, e.args)
+        }
+        v.events[i].text = s.active[k].input.clone()
+        return true
+    }
     let end = e.type == "tool_execution_end"
     let result = if end { e.result.clone() } else { dig(raw, ["partialResult"]) }
-    let text = std.text.join([text_at(c, "text") for c in parts_of(dig(result, ["content"]))], "")
-    let failed = (dig(raw, ["isError"]).as_bool() ?? false) || (dig(result, ["isError"]).as_bool() ?? false) || text.starts_with("Failed: ")
-    if (how == "detailed" || how == "full") && (name != "read" || v.read_shown) && !text.is_empty() {
-        let n = std.text.lines(std.text.trim(text)).len()
-        v.events[i].text = if n == 1 { "1 line" } else { "$n lines" }
-        // Mirror the visible result excerpt, never the full provider payload.
-        if end && (failed || name == "bash" || name == "shell" || name == "read" && v.read_shown) {
-            let shown: Vec<str> = []
-            for line in first_lines(text, 8) { shown.push(plain(clip(line, 300))) }
-            if !shown.is_empty() { v.events[i].text = std.text.join(shown, "\n") }
-        }
+    let job = text_at(dig(result, ["details", "async"]), "state")
+    let settled = job == "completed" || job == "failed" || job == "cancelled"
+    let text = if full && !custom && (name != "read" || v.read_shown) { omp_output(result) } else { "" }
+    let failed = (dig(raw, ["isError"]).as_bool() ?? false) || (dig(result, ["isError"]).as_bool() ?? false) || text.starts_with("Failed: ") || job == "failed" || job == "cancelled"
+    if full && !custom && (name == "edit" || name == "apply_patch" || name == "write") {
+        let diff = text_at(dig(result, ["details"]), "diff")
+        if !diff.is_empty() { s.active[k].input = omp_display(diff) }
+        if !failed && !s.active[k].input.is_empty() { text = "" }
+        v.events[i].text = s.active[k].input.clone()
     }
-    if end { let _ = s.finish_span(mut v.events, key, now, failed) }
+    if !text.is_empty() {
+        let input = s.active[k].input.clone()
+        v.events[i].text = if input.is_empty() { text } else { "$input\n$text" }
+    }
+    // A backgrounded command can keep receiving frames after its call returned.
+    if end && job == "running" && !failed { s.active[k].parked = true }
+    else if end || (settled && s.active[k].parked) { let _ = s.finish_span(mut v.events, key, now, failed) }
     true
 }
 
 /// Keep split Markdown fences intact. Reasoning blocks carry timing only.
 fn OmpStream.update_span(mut s: OmpStream, mut v: View, e: OmpEvent, line: str, spoke: bool, now: u64) -> bool {
+    s.changed_tool = .None
     if v.mute || v.hush || !(v.wire is .None) { return false }
-    if e.type.starts_with("tool_execution_") {
+    if e.type.starts_with("tool_execution_") || e.type == "tool_stream_update" {
         let raw = std.json.Value.parse(line) ?? return false
         return s.tool_span(mut v, e, raw, now)
     }
@@ -111,13 +206,22 @@ fn OmpStream.update_span(mut s: OmpStream, mut v: View, e: OmpEvent, line: str, 
                 let _ = s.span_index(mut v.events, "thought", "thought", "Thinking", now)
                 return true
             },
+            "toolcall_end" => {
+                let tool = dig(delta, ["toolCall"])
+                let id = text_at(tool, "id")
+                if id.is_empty() { return false }
+                let start = OmpEvent { type: "tool_execution_start", toolName: text_at(tool, "name"), args: dig(tool, ["arguments"]) }
+                return s.tool_span(mut v, start, tool, now, id)
+            },
             "thinking_end" => return s.finish_span(mut v.events, "thought", now),
             "text_end" => return s.finish_span(mut v.events, "reply", now),
             _ => return false,
         }
     }
     if e.type != "message_end" || e.message.role != "assistant" { return false }
-    let failed = !e.message.errorMessage.is_empty()
+    let raw = std.json.Value.parse(line) ?? std.json.Value.Null
+    let stop = text_at(dig(raw, ["message"]), "stopReason")
+    let failed = !e.message.errorMessage.is_empty() || stop == "aborted" || stop == "error"
     let _ = s.finish_span(mut v.events, "thought", now, failed)
     if !spoke {
         for part in e.message.content {
@@ -128,7 +232,8 @@ fn OmpStream.update_span(mut s: OmpStream, mut v: View, e: OmpEvent, line: str, 
     }
     let _ = s.finish_span(mut v.events, "reply", now, failed)
     if failed {
-        let _ = s.span_index(mut v.events, "error", "error", "Model request failed", now)
+        let label = if stop == "aborted" { "Stopped" } else { "Model request failed" }
+        let _ = s.span_index(mut v.events, "error", "error", label, now)
         let _ = s.finish_span(mut v.events, "error", now, true)
     }
     true
