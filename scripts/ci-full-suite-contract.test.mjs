@@ -566,6 +566,39 @@ test("cache restore consumes the suite digest and never uploads an empty depende
   assert.equal(evaluate(save.if, { github, steps }), false);
 });
 
+test("script shards retain source, recovery inputs and manifests without archived builds or media", (t) => {
+  const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+  const paths = template(checkout["sparse-checkout"], {
+    matrix: { suite: { id: "node:scripts" } },
+    env: suites.env,
+  });
+  const result = shell(
+    `
+    git init -q
+    keep="scripts/a.test.mjs web_interface/company-os-harness-atlas.js claudedocs/runtime-baseline.json
+          claudedocs/2026-10-13-zeron-desktop-qa/run/package.json
+          tasks/session-integration-recovery-01a134ae/human-inventory/fixture/migrations/source.sql"
+    omit="claudedocs/zeron-pi-review-01a11964/verification/native-transport/transport-tests
+          claudedocs/2026-10-13-zeron-desktop-qa/run/C7/trace.json
+          dogfood-output/company-os-desktop/screenshots/01-launch.png
+          Skills-Keychain-mascot-scene.glb CompanyConsoleAd.mp4
+          web/remotion-company-console-ad/public/skills-keychain-mascot-scene.glb"
+    for file in $keep $omit; do mkdir -p "$(dirname "$file")"; touch "$file"; done
+    git add -f -- $keep $omit
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qm initial
+    printf '%s' "$PATTERNS" | git sparse-checkout set --no-cone --stdin
+    for file in $keep; do test -f "$file" || { echo "missing $file"; exit 1; }; done
+    for file in $omit; do
+      git ls-files --error-unmatch -- "$file" >/dev/null
+      test ! -f "$file" || { echo "unexpected $file"; exit 1; }
+    done
+    `,
+    fixture(t),
+    { PATTERNS: paths },
+  );
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+});
+
 test("matrix checkout avoids ad audio while retaining tracked tests and all history", (t) => {
   const root = fixture(t);
   const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
