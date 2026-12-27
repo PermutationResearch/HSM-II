@@ -245,6 +245,7 @@ for (const registered of [false, true]) {
             new URLSearchParams((await req.setEncoding("utf8").toArray()).join("")),
           ),
         );
+        if (grants.length === 5) return json({ access_token: "expired", expires_in: 0 });
         if (grants.length === 4)
           return res.writeHead(307, { location: base + "/unexpected" }).end("renew-3");
         return json({
@@ -337,5 +338,14 @@ fetch(callback);
     }
     assert.match(await g.agent("logout", "plan"), /signed out/);
     await assert.rejects(g.agent("token", "plan"), /sign in first/);
+
+    // A short-lived grant need not include a refresh token.
+    mismatch = false;
+    await g.agent("login", "plan");
+    await assert.rejects(g.agent("token", "plan"), /sign in first/);
+    await assert.rejects(g.agent("token", "plan", "--force-refresh"), /sign in first/);
+    await assert.rejects(g.agent("models", "plan"), /no server answered/);
+    assert.equal(grants.length, 5);
+    assert.deepEqual(requests, ["Bearer session-2"]);
   });
 }

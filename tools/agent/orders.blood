@@ -238,7 +238,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
                 let got = choose_one("Model ·", all, "", at) ?? return .Stay
                 name = all[got.at].clone()
             }
-            if !name.is_empty() { name = if name == "next" || name == "prev" { t.next_model(name == "prev")? } else { t.model_named(name)? }; t.kept.model = name.clone(); t.mind.model = name; t.settle()? }
+            if !name.is_empty() { name = if name == "next" || name == "prev" { t.next_model(name == "prev")? } else { t.model_named(name)? }; t.select_model(name)? }
             v.say("${DIM}model: ${if t.kept.model.is_empty() { "the engine's own" } else { plain(t.kept.model) }}$OFF\n")?
         },
         "/think" => {
@@ -584,6 +584,14 @@ priv fn Talk.model_role(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio
     }
     if roles[role.at] == "default" { t.kept.model = full.clone(); t.mind.model = full.clone(); t.settle()? }
     v.say("${DIM}${plain(roles[role.at])}: ${plain(full)}$OFF\n")?
+}
+
+/// Choose an available model before leaving offline setup.
+pub fn Talk.select_model(mut t: Talk, name: str) needs { Machine } fails { Failed } {
+    if t.needs_login { model_ready(name, t.kept.url)?; t.needs_login = false }
+    t.kept.model = name.clone()
+    t.mind.model = name.clone()
+    t.settle()?
 }
 
 /// A model's name from a part of it, if only one fits.

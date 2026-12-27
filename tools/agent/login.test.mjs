@@ -87,3 +87,19 @@ test("/login gives the terminal to it and comes back", async (t) => {
   await s.see(/ok/);
   assert.deepEqual(l.did(), ["codex login"]);
 });
+
+test("slash login filters and cancels without spawning a vendor, then hands over the selection", async (t) => {
+  const l = await signers(t);
+  const s = await typing(t, l, "chat", l.src, "--url", l.url, "--model", "m");
+  await s.see(/›/);
+  s.type("/login\r");
+  await s.see(/Sign in to a provider/);
+  s.type("\x1b");
+  await s.see(/Ask a question/);
+  s.type("/login\r");
+  await s.see(/Sign in to a provider/);
+  s.type("codex\r");
+  await s.see(/codex has the terminal/);
+  assert.deepEqual(l.did(), ["codex login"]);
+  s.type("/quit\r");
+});

@@ -14,7 +14,7 @@ import {
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BIN, lab } from "./chat-bench.mjs";
+import { BIN, lab, typing } from "./chat-bench.mjs";
 
 const call = (name, args = {}) => ({ calls: [[name, args]] });
 
@@ -291,6 +291,74 @@ const keyring = (l) => {
   return log;
 };
 
+test("bare terminal can postpone login and choose a local model without sending a prompt", async (t) => {
+  const l = await lab(t, []);
+  delete l.env.AGENT_API_KEY;
+  delete l.env.DEEPSEEK_API_KEY;
+  l.env.TERM_PROGRAM = "BloodTerminal";
+  keyring(l);
+  const piped = await run(l.env, []);
+  assert.notEqual(piped.code, 0);
+  assert.match(piped.err, /subcommand/);
+  const ui = await typing(t, l);
+  await ui.see(/Which provider/);
+  ui.type("\r");
+  await ui.see(/Ask a question/);
+  const bar = await ui.see(/\]7501;state=idle:id=composer:bar=([A-Za-z0-9+/=]+)/);
+  assert.match(Buffer.from(bar[1], "base64").toString(), /^model\tNo model connected$/m);
+  assert.doesNotMatch(ui.all(), /Which symbols|Which colours/);
+  ui.type("draft only\r");
+  await ui.see(/Your draft is still here/);
+  ui.type("\x15/model ollama/local-demo\r");
+  await ui.see(/model: ollama\/local-demo/);
+  ui.type("/quit\r");
+  assert.equal(l.asked.length, 0);
+});
+
+test("skip leaves setup and slash exposes commands with Tab selection and model status", async (t) => {
+  const l = await lab(t, []);
+  delete l.env.AGENT_API_KEY;
+  keyring(l);
+  const r = await l.type([
+    ["Which provider", "skip\r"],
+    ["Ask a question", "/"],
+    ["Sign in to a provider", "\t"],
+    ["› /model ", "\x15/quit\r"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.doesNotMatch(r.out, /Which symbols|Which colours/);
+  assert.match(r.out, /agent setup/);
+  assert.match(r.out, /Switch the model for this chat[^\r\n]*m/);
+  assert.match(r.out, /Plan changes with files locked[^\r\n]*off/);
+  assert.equal(l.asked.length, 0);
+});
+
+test("setup offers enabled models from local config without querying the provider", async (t) => {
+  const l = await lab(t, []);
+  config(l, {
+    providers: {
+      demo: { url: l.url, models: ["one", { id: "two" }, "one", "hidden-model"] },
+      blocked: { url: l.url },
+      cacheWarming: "off",
+    },
+    disabledProviders: ["blocked"],
+    enabledModels: ["demo/one", "demo/two"],
+  });
+  const ui = await typing(t, l, "setup");
+  await ui.see(/Which provider/);
+  await ui.see(/demo/);
+  assert.doesNotMatch(ui.all(), /cacheWarming|blocked/);
+  ui.type("demo\r");
+  await ui.see(/Configured models for demo/);
+  await ui.see(/2 +two/);
+  assert.doesNotMatch(ui.all(), /hidden-model|3 +one/);
+  ui.type("2\r");
+  await ui.see(/new chats start on demo\/two/);
+  const saved = JSON.parse(readFileSync(join(l.env.AGENT_CONFIG, "config.json"), "utf8"));
+  assert.equal(saved.modelRoles.default, "demo/two");
+  assert.equal(l.asked.length, 0);
+});
+
 test("startup.setupWizard asks once for provider, key and model", async (t) => {
   const l = await lab(t, []);
   delete l.env.AGENT_API_KEY;
@@ -311,6 +379,7 @@ test("startup.setupWizard asks once for provider, key and model", async (t) => {
     ...leave,
   ]);
   assert.match(first.out, /stored/);
+  assert.match(first.out, /agent models openrouter/);
   assert.match(first.out, /new chats start on openrouter\/some\/model/);
   assert.doesNotMatch(first.out, /sk-typed-here/);
   const hex = Buffer.from("sk-typed-here").toString("hex");

@@ -15,6 +15,16 @@ priv const VAULT: str = "agent-signin"
 @derive(std.Json)
 priv struct Signed { access_token: str = "", refresh_token: str = "", expires_at: i64 = 0, client_id: str = "", client_secret: str = "", token_endpoint: str = "", resource: str = "", minted: i64 = 0 }
 
+/// Status does not contact the issuer or spend a refresh token.
+priv fn Signed.available(s: Signed, now: i64) -> bool {
+    !s.refresh_token.is_empty() || !s.access_token.is_empty() && (s.expires_at == 0 || s.expires_at > now)
+}
+
+priv fn signed_in(account: str) -> bool needs { Machine } {
+    let s = std.json.decode<Signed>(secret_get(VAULT, account)) ?? return false
+    s.available(std.sys.Clock.wall().ns / 1_000_000_000)
+}
+
 /// The token for an address, renewed if it has run out; empty if there is none.
 pub fn token_for(url: str) -> str needs { Machine } fails { Failed } {
     let lent = lent_token(url)?
@@ -40,6 +50,7 @@ priv fn renewed(url: str, within: i64) -> str needs { Machine } fails { Failed }
 priv fn renewed_alone(url: str, within: i64) -> str needs { Machine } fails { Failed } {
     let s = std.json.decode<Signed>(secret_get(VAULT, url)) ?? return ""
     let now = std.sys.Clock.wall().ns / 1_000_000_000
+    if !s.available(now) { return "" }
     let last = within == std.i64.MAX
     if s.refresh_token.is_empty() || !last && (s.expires_at == 0 || s.expires_at > now + within) { return s.access_token.clone() }
     let more = if s.client_secret.is_empty() { "" } else { "&client_secret=${web_quoted(s.client_secret)}" }

@@ -47,6 +47,10 @@ priv fn Provider.subscription_id(p: Provider) -> str {
     "$base:${id_of("public-client", p.url, std.json.encode(p.oauth_client))}"
 }
 
+priv fn subscription_signed(p: Provider) -> bool needs { Machine } {
+    signed_in(p.subscription_id())
+}
+
 pub fn Provider.subscription(p: Provider, force: bool) -> str needs { Machine } fails { Failed } {
     let key = renewed(p.subscription_id(), if force { std.i64.MAX } else { 60 })?
     if key.is_empty() { fail Failed { why: "sign in first with agent login ${p.name}" } }
@@ -75,7 +79,7 @@ pub fn vendor_sign(what: str, name: str) -> u8 needs { Machine, std.sys.Stdio, s
         }
         for p in places()? {
             if !p.oauth { continue }
-            let signed = !secret_get(VAULT, p.subscription_id()).is_empty()
+            let signed = subscription_signed(p)
             std.sys.Stdio.write_out("${if signed { "✓" } else { "·" }} ${p.name} (OAuth)\n")?
         }
         let _ = manage_keys("list", "", "")?
@@ -110,8 +114,15 @@ priv fn terminal_command(words: Vec<str>) -> u8 needs { Machine, std.sys.Stdio }
 }
 
 /// `/login` and `/logout`: the same, which gets the terminal for a while.
-pub fn Talk.sign(t: Talk, what: str, name: str, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
-    if name.is_empty() { fail Failed { why: "say ${if what == "login" { "where" } else { "of what" }}: $SIGNERS" } }
+pub fn Talk.sign(t: Talk, what: str, name: str, v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
     if !v.screen { fail Failed { why: "that needs a terminal; from a shell: agent $what $name" } }
-    hand_over("${shell_line([t.mind.me.clone(), what.clone()])}", name)?
+    let target = name.clone()
+    if target.is_empty() {
+        let choices = login_names()
+        if what == "login" && !choices.contains("omp") { choices.push("omp") }
+        let title = if what == "login" { "Sign in to a provider" } else { "Sign out of a provider" }
+        let picked = choose_one("$title · Type to filter · Esc cancels", choices, "", 0) ?? return
+        target = choices[picked.at].clone()
+    }
+    hand_over("${shell_line([t.mind.me.clone(), what.clone()])}", target)?
 }

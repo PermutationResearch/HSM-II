@@ -46,6 +46,24 @@ the same, with a notification only after more than 10 seconds.
 
 ## Chat
 
+Run `code-agent` with no arguments in a terminal to open a chat in the current
+folder. Input and output must both be terminals. Scripts still need an explicit
+command such as `code-agent chat`.
+
+On a fresh terminal without a configured provider, press Enter to connect later
+or select a provider and model now. If the selected provider has models in
+your local configuration, you can choose an enabled model by number or type
+a name. Building this list makes no provider request. Type `skip` to skip
+all remaining questions. `code-agent setup` offers additional choices for
+symbols, the input line and colors. The local Ollama option uses a model you
+already have installed. Use `/model ollama/NAME` with a name from `ollama list`.
+The chat keeps an unsent draft in the editor if credentials are missing.
+
+Type `/` at the start of a line to discover commands. Tab inserts a suggestion
+and cycles through the list. Enter runs the command on the input line.
+`/model` and `/plan` show the current selection in the suggestions. A narrow
+terminal shows names alone.
+
 `agent chat [DIR]` changes the files in DIR directly, so commit first what you
 do not want touched. It has the same tools and the same limits as a run; see
 [What it may do](#what-it-may-do).

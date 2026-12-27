@@ -11,11 +11,11 @@ priv const BAR_ITEMS: str = "mode path git pr collab stream cost"
 /// A terminal that lacks room drops from the end.
 priv fn Talk.bar_lines(t: Talk, branch: str) -> Vec<str> needs { Machine } {
     let out: Vec<str> = []
-    if t.set.yes("composer", "providerIcon") && t.kept.engine is .Local {
+    if !t.needs_login && t.set.yes("composer", "providerIcon") && t.kept.engine is .Local {
         let chosen = try choose(t.mind.model, t.mind.url)
         match chosen { .Ok(c) => out.push("provider\t${c.place.name}"), .Err(_) => {} }
     }
-    out.push("model\t${if t.kept.model.is_empty() { "own model" } else { t.kept.model }}")
+    out.push("model\t${if t.needs_login { "No model connected" } else if t.kept.model.is_empty() { "own model" } else { t.kept.model }}")
     if !t.kept.think.is_empty() { out.push("effort\t${t.kept.think}") }
     let named: Vec<str> = []
     if t.set.value("composer", "bar") is .Some(_) { named = t.set.list("composer", "bar") } else { for n in std.text.split(BAR_ITEMS, " ") { named.push(n.clone()) } }

@@ -8,7 +8,7 @@ priv const START_STEPS_VERSION: u64 = 1
 
 priv const START_SPLASH: [str; 5] = ["  __ _  __ _  ___ _ __ | |_ ", " / _` |/ _` |/ _ \\ '_ \\| __|", "| (_| | (_| |  __/ | | | |_ ", " \\__,_|\\__, |\\___|_| |_|\\__|", "       |___/                 "]
 
-pub fn Talk.start_hello(t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+pub fn Talk.start_hello(mut t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
     if t.set.on_or("startup", "quiet", false) { return }
     if t.set.yes("startup", "showSplash") {
         for line in START_SPLASH {
@@ -28,7 +28,13 @@ pub fn Talk.start_hello(t: Talk, v: View) needs { Machine, std.sys.Stdio } fails
         std.sys.Fs.make_dir_all(settings_folder())?
         std.sys.Fs.write_atomic(seen, "$START_STEPS_VERSION\n")?
     } catch { std.sys.IoError { .. } => return }
-    try { start_setup(v)? } catch {
+    try {
+        let chosen = setup_choices(v, t.needs_login)?
+        if t.needs_login && !chosen.is_empty() {
+            t.select_model(chosen)?
+            let _ = configure("modelRoles.default", std.json.encode(chosen), false)?
+        }
+    } catch {
         Failed { why } => v.say("$DIM${plain(why)}$OFF\n")?,
         std.sys.IoError { kind, .. } => v.say("$DIM${kind.message()}$OFF\n")?,
     }
@@ -68,21 +74,55 @@ priv fn start_picked(v: View, key: str, text: str, choices: [str]) needs { Machi
 /// omp's steps: the provider and where its key comes from, the model, the
 /// symbols, the input line's shape and the colours.
 pub fn start_setup(v: View) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
-    v.say("${DIM}Setting up, once. Enter leaves a step out.$OFF\n")?
-    let names: Vec<str> = ["anthropic", "openai", "openrouter", "deepseek", "ollama"]
-    for n in names_in(own_part("providers")?) { if !names.contains(n) { names.push(n.clone()) } }
+    let _ = setup_choices(v, false)?
+}
+
+/// Use only the configured inventory. Setup must not probe a provider or
+/// execute a key command just to populate suggestions.
+priv fn setup_models(configured: std.json.Value, provider: str) -> Vec<str> needs { Machine } fails { Failed } {
+    let names: Vec<str> = []
+    let enabled = scoped_list(own_part("enabledModels")?)
+    for m in parts_of(dig(configured, [provider.clone(), "models"])) {
+        let id = m.as_str() ?? text_at(m, "id")
+        if id.is_empty() || plain(id) != id || id.contains("\n") || id.contains("\t") { continue }
+        if !names.contains(id) && model_enabled(enabled, provider, id) { names.push(id.clone()) }
+    }
+    names
+}
+
+priv fn setup_choices(v: View, quick: bool) -> str needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    v.say("\n${BLUE}AGENT$OFF   1  Provider    ${DIM}2  Model$OFF\n")?
+    v.say("${DIM}Setting up, once. Type skip to go straight to chat.$OFF\n")?
+    v.say("Ollama runs locally. Hosted models require a provider account.\n")?
+    v.say(if quick { "Press Enter to connect later.\n\n" } else { "Press Enter to skip one step.\n\n" })?
+    let configured = own_part("providers")?
+    let providers = places()?
+    let available = [p.name.clone() for p in providers]
+    let names: Vec<str> = []
+    for n in ["anthropic", "openai", "openrouter", "deepseek", "ollama"] {
+        if available.contains(n) { names.push(n.clone()) }
+    }
+    for n in names_in(configured) {
+        if available.contains(n) && !names.contains(n) { names.push(n.clone()) }
+    }
     // A step that goes wrong is asked again: the setup is not shown twice.
     let provider: str = ""
     let found: Option<Provider> = .None
     while true {
         provider = start_asked("Which provider answers you? A number or a name", names[0..names.len()])
+        if provider == "skip" || quick && provider.is_empty() {
+            v.say("Run `agent setup` later or use /model PROVIDER/NAME in chat.\n")?
+            return ""
+        }
         if provider.is_empty() { break }
-        for p in places()? { if maker_named(p.name) == maker_named(provider) { found = .Some(p.clone()); break } }
+        for p in providers { if maker_named(p.name) == maker_named(provider) { found = .Some(p.clone()); provider = p.name.clone(); break } }
         if found is .Some(_) { break }
         v.say("there is no provider ${plain(provider)}; add it to `providers` in ${std.path.join(settings_folder(), "config.json")}, or name another\n")?
     }
     if found is .Some(p) {
-        if !on_this_mac(p.url) {
+        if p.oauth {
+            v.say("Use /login ${plain(p.name)} to sign in with your account.\n")?
+        } else if !on_this_mac(p.url) {
             let typed: str = "type it now, to be kept in ${vault_name()}"
             let ways: Vec<str> = [typed.clone()]
             if !p.env.is_empty() { ways.push("the variable ${p.env}, which I set myself") }
@@ -93,12 +133,27 @@ pub fn start_setup(v: View) needs { Machine, std.sys.Stdio } fails { Failed, std
             }
         }
     }
-    let model = start_asked("Which model? Its name, as the provider calls it", [])
+    v.say("\n${BLUE}AGENT$OFF   ${DIM}1  Provider$OFF    2  Model\n")?
+    let models = setup_models(configured, provider)?
+    if provider.is_empty() {
+        v.say("Enter PROVIDER/NAME, for example ollama/NAME from `ollama list`.\n")?
+    } else if !models.is_empty() {
+        v.say("Configured models for ${plain(provider)}. Choose a number or type another model name.\n")?
+    } else if provider == "ollama" {
+        v.say("Use a name from `ollama list` on this machine.\n")?
+    } else {
+        v.say("No models listed in settings. Run `agent models ${plain(provider)}` after signing in.\n")?
+    }
+    v.say("${DIM}Enter skips this step. Use /model PROVIDER/NAME later.$OFF\n")?
+    let model = start_asked("Which model? Its name, as the provider calls it", models[0..models.len()])
+    if model == "skip" { return "" }
+    let full = if provider.is_empty() { model.clone() } else { "$provider/$model" }
     if !model.is_empty() {
-        let full: str = if provider.is_empty() { model.clone() } else { "$provider/$model" }
+        if quick { return full }
         let _ = configure("modelRoles.default", std.json.encode(full), false)?
         v.say("${DIM}new chats start on ${plain(full)}; /model changes this one$OFF\n")?
     }
+    if quick { return "" }
     start_picked(v, "symbolPreset", "Which symbols? A number or a name", ["unicode", "nerd", "ascii"])?
     start_picked(v, "composer.shape", "Which shape of the input line?", SHAPES[0..SHAPES.len()])?
     // `theme.dark` or `theme.light`, whichever this terminal uses.
@@ -106,4 +161,5 @@ pub fn start_setup(v: View) needs { Machine, std.sys.Stdio } fails { Failed, std
     let key: str = if behind.ends_with(";15") || behind.ends_with(";7") { "theme.light" } else { "theme.dark" }
     start_picked(v, key, "Which colours?", THEMES[0..THEMES.len()])?
     v.say("${DIM}`agent config` shows every setting.$OFF\n")?
+    ""
 }

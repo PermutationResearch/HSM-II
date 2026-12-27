@@ -23,7 +23,56 @@ priv fn next_line(mut input: std.bytes.Bytes) -> Option<str> needs { std.sys.Std
 priv enum Typed { Text { text: str }, End, Due, Picture, Editor, Find, Order { text: str } }
 
 /// Which help with writing the person wants.
-pub struct Help { pub veils: bool = false, pub on: bool, pub corrects: bool, pub emoji: bool, pub holds: bool, pub submit: str, pub shape: str = "", pub menu_from: u64 = 100, pub spill_over: u64 = 2000, starts_normal: bool = false, shows_command: bool = true, mode_shown: str = "text", ime_safe: bool = false, reflows: bool = false, accent: str = "" }
+pub struct Help { current_model: str = "", planning: bool = false, pub veils: bool = false, pub on: bool, pub corrects: bool, pub emoji: bool, pub holds: bool, pub submit: str, pub shape: str = "", pub menu_from: u64 = 100, pub spill_over: u64 = 2000, starts_normal: bool = false, shows_command: bool = true, mode_shown: str = "text", ime_safe: bool = false, reflows: bool = false, accent: str = "" }
+
+/// The empty filter introduces commands. Keep the same trailing space as
+/// the command table so Tab inserts a whole word.
+priv fn command_choices(word: str, commands: [str], limit: u64) -> Vec<str> {
+    if word != "/" { return like_most(limit, [c.clone() for c in commands], word) }
+    let choices: Vec<str> = []
+    for c in ["/model ", "/login ", "/settings ", "/plan ", "/goal ", "/resume ", "/git ", "/help "] {
+        if choices.len() < limit && one_of(commands, c) { choices.push(c.clone()) }
+    }
+    choices
+}
+
+/// Shorten the most common commands and use the full help for others.
+priv fn menu_summary(name: str) -> str {
+    match name {
+        "/model" => "Switch the model for this chat",
+        "/modelpreset" => "Save or switch a set of models",
+        "/settings" => "Open settings",
+        "/login" => "Sign in to a provider account",
+        "/plan" => "Plan changes with files locked",
+        "/goal" => "Work toward a goal",
+        "/resume" => "Return to a previous chat",
+        "/git" => "Review and stage changes",
+        "/help" => "Show every command",
+        _ => {
+            for item in ORDERS { if item.0 == name { return item.1.clone() } }
+            ""
+        },
+    }
+}
+
+priv fn menu_row(word: str, cols: u64, help: Help, selected: bool) -> str {
+    let name = plain(std.text.trim(word))
+    let lead: str = if selected { "${BLUE}› $OFF" } else { "  " }
+    let width = std.num.max(cols, 3) - 3
+    let about = menu_summary(name)
+    if width < 31 || about.is_empty() || std.text.str_width(name) > 15 { return "$lead$DIM${first_columns(name, width)}$OFF" }
+    let status: str = match name {
+        "/model" => plain(first_columns(help.current_model, width / 3)),
+        "/plan" => if help.planning { "on" } else { "off" },
+        _ => "",
+    }
+    let space = width - 17 - std.text.str_width(status)
+    let summary = first_columns(about, space)
+    let gap = if status.is_empty() { "" } else { std.text.repeat(" ", space - std.text.str_width(summary) + 1) }
+    let label = "$name${std.text.repeat(" ", 16 - std.text.str_width(name))}"
+    let ink: str = if selected { BLUE.clone() } else { DIM.clone() }
+    "$lead$DIM$label$OFF$summary$gap$ink$status$OFF"
+}
 
 /// Lets the person type, starting with what came in during the last answer.
 priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, root: str, desk: str, commands: [str], due: i64, status: str, me: str, help: Help) -> Typed needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { std.sys.IoError } {
@@ -123,6 +172,9 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let shape: str = if asked is .Nothing { if chosen.is_empty() { help.shape.clone() } else { chosen } } else { "" }
         let text = line.rows(cols - std.num.min(shape_takes(shape), cols))
         let ghost = plain(line.ghost())
+        if asked is .Nothing && shape.is_empty() && line.text.is_empty() && ghost.is_empty() && !line.normal && !line.soft && cols >= 48 && !line.full.on && !help.ime_safe {
+            ghost = "Ask a question   ·   / commands   @ files"
+        }
         if asked is .Nothing && !ghost.is_empty() && text.col + 1 < cols && !text.rows.is_empty() { text.rows[text.rows.len() - 1].push("$DIM${first_columns(ghost, cols - text.col - 1)}$OFF") }
         line.v.cols = cols - std.num.min(shape_takes(help.shape), cols)
         let begun: str = if help.shows_command && !line.begun.is_empty() { " ${line.begun}" } else { "" }
@@ -134,6 +186,13 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let ascii = Addons.noted("ascii") == "on"
         let around = if shape_of_extension(shape) && Addons.on() { framed_by_extension(desk, shape, text, cols, state) } else { framed(shape, text, cols, state, help.ime_safe, tint, ascii) }
         let r = around.rows.clone()
+        if asked is .Nothing && shape.is_empty() && !line.full.on && high >= 16 && cols >= 48 && !help.ime_safe && !line.vim && !ascii {
+            let frame: Vec<str> = ["${BLUE}╭─ Agent $OFF${DIM}${std.text.repeat("─", cols - 10)}╮$OFF"]
+            for row in r.rows { frame.push(row.clone()) }
+            frame.push("${DIM}╰${std.text.repeat("─", cols - 3)}╯$OFF")
+            r.rows = frame
+            r.row += 1
+        }
         let shown_status: str = if around.holds_status { "" } else { state }
         // Only what fits; the part with the cursor when not all of it does.
         let most = std.num.max(high, 3) - 1
@@ -148,13 +207,22 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let extra: Vec<str> = []
         if asked is .Nothing {
             let word = line.word_before()
-            if offers.is_empty() && word.len() > 1 && (word.starts_with("@") || (word.starts_with("/") && line.word_before().len() == line.at)) {
-                if word.starts_with("@") && files is .None { files = .Some(names_here(root)) }
-                let near = like_most(line.ways.shown, if word.starts_with("@") { files ?? [] } else { [c.clone() for c in commands] }, if word.starts_with("@") { word[1..word.len()].clone() } else { word.clone() })
-                for n in near { extra.push("  $DIM${plain(first_columns(n, cols - 3))}$OFF") }
+            if offers.is_empty() && word.starts_with("/") && word.len() == line.at {
+                let room = most - (last - first)
+                let count = std.num.min(line.ways.shown, if room > 2 { room - 2 } else { 0 })
+                let near = command_choices(word, commands, count)
+                if !near.is_empty() && cols >= 43 { extra.push("  ${BLUE}Commands$OFF   ${DIM}Tab cycles   Enter runs$OFF") }
+                for n in near { extra.push(menu_row(n, cols, help, false)) }
+            } else if offers.is_empty() && word.len() > 1 && word.starts_with("@") {
+                if files is .None { files = .Some(names_here(root)) }
+                for n in like_most(line.ways.shown, files ?? [], word[1..word.len()].clone()) { extra.push("  $DIM${plain(first_columns(n, std.num.max(cols, 3) - 3))}$OFF") }
             }
             if help.emoji && offers.is_empty() && word.len() > 2 && word.starts_with(":") { for e in emoji_starting(word, 6) { if extra.len() < 6 { extra.push("  $DIM$e$OFF") } } }
-            for k in 0..offers.len() { extra.push(if k + 1 == turn { "› ${plain(first_columns(offers[k], cols - 3))}" } else { "  $DIM${plain(first_columns(offers[k], cols - 3))}$OFF" }) }
+            for k in 0..offers.len() {
+                if offers[k].starts_with("/") { extra.push(menu_row(offers[k], cols, help, k + 1 == turn)); continue }
+                let label = plain(first_columns(offers[k], std.num.max(cols, 3) - 3))
+                extra.push(if k + 1 == turn { "› $label" } else { "  $DIM$label$OFF" })
+            }
             if !foot.is_empty() || line.normal {
                 // Above the status, the widgets of extensions, one a line.
                 let rows = std.text.split(foot, "\n")
@@ -209,10 +277,10 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
                     if !offers.is_empty() { line.swap_word(offers[0]); turn = 1; continue }
                     let sure = completion(root, word, commands)
                     line.put(sure)
-                    if !sure.is_empty() || word.len() < 2 { continue }
+                    if !sure.is_empty() || word.len() < 2 && word != "/" { continue }
                     let at = word.starts_with("@")
                     if at && files is .None { files = .Some(names_here(root)) }
-                    offers = if at { ["@$n " for n in like_most(line.ways.shown, files ?? [], word[1..word.len()].clone())] } else { like_most(line.ways.shown, [c.clone() for c in commands], word) }
+                    offers = if at { ["@$n " for n in like_most(line.ways.shown, files ?? [], word[1..word.len()].clone())] } else { command_choices(word, commands, line.ways.shown) }
                     if offers.is_empty() { continue }
                 }
                 line.swap_word(offers[turn % offers.len()])

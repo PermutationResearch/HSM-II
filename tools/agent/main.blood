@@ -1186,9 +1186,11 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
 /// The command of `--engine acp:…` is kept where a server's address is.
 priv fn outer_or(engine: str, url: str) -> str { if engine.starts_with("acp:") { engine.clone() } else { url.clone() } }
 
-priv fn read_args(args: Vec<str>) -> (Cli, Vec<str>) needs { std.sys.Fs } fails { cli.Usage } {
+priv fn read_args(args: Vec<str>) -> (Cli, Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { cli.Usage } {
     let words: Vec<str> = [w.clone() for w in args]
     let natives: Vec<str> = []
+    // Preserve the usage error for scripts and pipelines.
+    if words.is_empty() && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) { words.push("chat") }
     while words.len() > 1 && words[0] == "chat" && natives.len() < 20 {
         match (try parsed_command(words.clone())) {
             .Ok(c) => return (c, natives),
