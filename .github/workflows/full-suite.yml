@@ -302,6 +302,20 @@ jobs:
             echo "$status" > result.tmp
             mv result.tmp result
           ) </dev/null >"$work/install.log" 2>&1 &
+      - name: Start pinned Node install during workspace checkout
+        if: matrix.suite.id == 'rust:workspace' && runner.os == 'Linux' && runner.arch == 'X64'
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/node-workspace.XXXXXXXX")
+          echo "CI_NODE_DIR=$work" >> "$GITHUB_ENV"
+          (
+            cd "$work"
+            trap 'echo "$?" > result.tmp; mv result.tmp result' EXIT
+            curl --proto '=https' --proto-redir '=https' -fsSL --max-time 25 \
+              https://nodejs.org/dist/v24.22.1/node-v24.22.1-linux-x64.tar.xz > node.tar.xz
+            echo "6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6  node.tar.xz" | sha256sum -c -
+            tar -xJf node.tar.xz --strip-components=1
+          ) </dev/null >"$work/install.log" 2>&1 &
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           filter: blob:none
@@ -310,7 +324,18 @@ jobs:
           sparse-checkout: "${{ matrix.suite.id == 'rust:workspace' && env.WORKSPACE_CHECKOUT || matrix.suite.id == 'node:services/executor/seatbelt' && env.NATIVE_CHECKOUT || matrix.suite.id == 'node:tools/term/web' && '/tools/term/web/' || matrix.suite.id == 'node:web/research/sources/yahoo-chart' && '/web/research/sources/yahoo-chart/' || matrix.suite.id == 'node:skills/anatomy/scripts' && env.ANATOMY_CHECKOUT || matrix.suite.id == 'package:services/companyos-pi-durable' && env.DURABLE_CHECKOUT || matrix.suite.id == 'package:web/market-desk' && env.MARKET_CHECKOUT || (matrix.suite.id == 'node:console-orphans' || matrix.suite.id == 'package:web/company-console') && env.CONSOLE_CHECKOUT || (matrix.suite.id == 'package:services/company-os-mcp-server' || matrix.suite.id == 'package:integrations/company-os-chatgpt') && env.MCP_CHECKOUT || (matrix.suite.id == 'python:scripts/meta-harness:pytest' || matrix.suite.id == 'python:scripts/meta-harness:unittest' || matrix.suite.id == 'python:scripts/overeasy_experiment:unittest' || matrix.suite.id == 'python:tests:unittest') && env.PYTHON_CHECKOUT || '/*' }}\n${{ env.INVENTORY_CHECKOUT }}\n!/web/remotion-company-console-ad/public/**/*.wav"
           # The SDK is needed by cross-package contracts and the Rust workspace.
           submodules: ${{ (matrix.suite.kind == 'rust' || contains(fromJSON('["node:console-orphans","node:scripts","package:web/company-console","package:integrations/company-os-openui"]'), matrix.suite.id)) && 'recursive' || 'false' }}
+      - name: Require pinned Node before workspace preparation
+        if: matrix.suite.id == 'rust:workspace' && runner.os == 'Linux' && runner.arch == 'X64'
+        run: |
+          set -euo pipefail
+          cd "$CI_NODE_DIR"
+          for ((i=0; i<300; i++)); do test -f result && break; sleep .1; done
+          cat install.log
+          test "$(cat result)" = 0
+          test "$(bin/node --version)" = v24.22.1
+          echo "$CI_NODE_DIR/bin" >> "$GITHUB_PATH"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: matrix.suite.id != 'rust:workspace' || runner.os != 'Linux' || runner.arch != 'X64'
         with:
           node-version: "24.22.1"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
