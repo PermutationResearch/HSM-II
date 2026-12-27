@@ -73,15 +73,17 @@ pub fn hand_over(run: str, path: str) needs { Machine } fails { Failed } {
 
 /// The same; and the program is ended once a module has answered `asked` of
 /// the chat at `desk`. Its shell watches for the file `stop`.
-pub fn hand_over_until(run: str, path: str, stop: str, desk: str, asked: str) needs { Machine } fails { Failed } {
+pub fn hand_over_until(run: str, path: str, stop: str, desk: str, asked: str, check_exit: bool = false) needs { Machine } fails { Failed } {
     let cmd = std.sys.command("/bin/sh")
     let ran: str = if stop.is_empty() { "$run \"$$1\"" } else { "$run \"$$1\" < /dev/tty & p=$$!; while kill -0 $$p 2>/dev/null; do if [ -e \"$$2\" ]; then kill $$p; sleep 0.3; kill -9 $$p 2>/dev/null; printf '\\033[?1049l'; fi; sleep 0.1; done; wait $$p" }
-    for a in ["-c", "exec < /dev/tty > /dev/tty; old=$$(stty -g); stty sane; $ran; stty \"$$old\"", "agent", path.clone(), stop.clone()] { std.sys.arg(mut cmd, a) }
+    for a in ["-c", "exec < /dev/tty > /dev/tty; old=$$(stty -g); stty sane; $ran; result=$$?; stty \"$$old\"; exit \"$$result\"", "agent", path.clone(), stop.clone()] { std.sys.arg(mut cmd, a) }
     if !stop.is_empty() { let _ = try std.sys.Fs.remove(stop) }
+    let success = false
     try {
         let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
         while true {
             let done = try child.try_wait()
+            if done is .Ok(.Some(exit)) && exit is .Code { code } { success = code == 0 }
             if !(done is .Ok(.None)) { break }
             std.sys.Clock.sleep(std.time.millis(30))
             if stop.is_empty() { continue }
@@ -91,6 +93,7 @@ pub fn hand_over_until(run: str, path: str, stop: str, desk: str, asked: str) ne
         child.abort()
         if !stop.is_empty() { let _ = try std.sys.Fs.remove(stop) }
     } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot start it: ${kind.message()}" } }
+    if check_exit && !success { fail Failed { why: "account command failed for ${plain(path)}. Check the provider client and try again." } }
 }
 
 /// Shows a long text a screen at a time: it scrolls with the wheel, and `/`

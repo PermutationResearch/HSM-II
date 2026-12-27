@@ -331,11 +331,12 @@ fetch(callback);
       configure({ ...client, client_secret: "fixture-only" });
       await assert.rejects(g.agent("login", "plan"), /without a client secret/);
       configure(client);
-      mismatch = true;
-      await assert.rejects(g.agent("login", "plan"), /does not match the configured issuer/);
-      assert.equal(await g.agent("token", "plan"), "session-3\n");
-      assert.equal(grants.length, 4);
     }
+    mismatch = true;
+    await assert.rejects(g.agent("login", "plan"), /does not match the configured issuer/);
+    assert.equal(await g.agent("token", "plan"), "session-3\n");
+    assert.equal(grants.length, 4);
+    assert.equal(registrations, registered ? 0 : 1);
     assert.match(await g.agent("logout", "plan"), /signed out/);
     await assert.rejects(g.agent("token", "plan"), /sign in first/);
 

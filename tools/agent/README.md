@@ -706,8 +706,8 @@ They were tried against stand-ins that check the signature, not the real clouds.
     agent login omp:anthropic        open a specific provider’s login in omp
     agent login openrouter           get a key from OpenRouter in the browser (PKCE); a
                                      key of your own: `agent key add openrouter`
-    agent login                      who is signed in, and which keys there are; at a
-                                     terminal one may then be picked
+    agent login                      choose by number, provider or client name at a terminal
+                                     redirect output for account and key status
     agent key add anthropic [NAME]   store a key in the login keychain; NAME adds one more,
                                      used when the first is used up
     agent stats [--days 7] [--json]  what was used, by model and day
@@ -717,6 +717,14 @@ They were tried against stand-ins that check the signature, not the real clouds.
     agent wm-bench MODEL...          how much each keeps in mind
     agent size-bench MODEL...        what each knows by heart, beside a 1.5B model
     agent count FILE --model M       tokens, as the model's server counts them
+
+In chat, type `/login` or `/logout` and filter by provider or client name.
+Use the arrow keys and Enter to choose. Esc clears a filter or closes the
+list. “Installed” refers to the local client. The picker checks for a stored
+OAuth session locally and contacts no provider. Vendor subscriptions stay
+with their client. For example, after signing in to Codex, run
+`agent chat --engine codex`. If a configured default needs browser sign-in, open
+`agent` at a terminal and use `/login` before sending a message.
 
 For a provider that supports OAuth discovery, dynamic client registration and
 PKCE, enable browser sign-in in your own `config.json`.

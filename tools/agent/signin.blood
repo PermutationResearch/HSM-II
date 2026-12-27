@@ -137,7 +137,7 @@ pub fn sign_in_here(url: str, account: str = "", client: OAuthClient = OAuthClie
         doors = std.json.Value.parse(ask_web(at, "") ?? "") ?? continue
         if !text_at(doors, "authorization_endpoint").is_empty() { break }
     }
-    if !client.client_id.is_empty() && text_at(doors, "issuer") != issuer {
+    if (!client.client_id.is_empty() || !text_at(doors, "issuer").is_empty()) && text_at(doors, "issuer") != issuer {
         fail Failed { why: "OAuth metadata does not match the configured issuer" }
     }
     let start = text_at(doors, "authorization_endpoint")

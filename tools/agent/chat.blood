@@ -197,7 +197,7 @@ priv fn open_talk(w: Wish, screen: bool = false) -> Talk needs { Machine, std.sy
     if kept.think.is_empty() && !again { kept.think = text_at(w.set.preset(), "defaultThinkingLevel") }
     // Unconfigured terminals can choose a model before the first request.
     // Explicit targets, pipelines and RPC keep their original preflight.
-    let interactive_setup = screen && !again && !w.fleeting && w.first.is_empty() && w.draft.is_empty() && kept.model.is_empty() && kept.url.is_empty() && kept.engine is .Local
+    let interactive_setup = screen && !again && !w.fleeting && w.first.is_empty() && w.draft.is_empty() && w.model.is_empty() && kept.url.is_empty() && kept.engine is .Local
     if kept.engine is .Local && kept.url.is_empty() { kept.url = DEEPSEEK.clone() }
     if kept.engine is .Local && kept.model.is_empty() { kept.model = "deepseek-flash" }
     // A first chat with a model that cannot be used writes nothing. An extension
@@ -223,7 +223,7 @@ priv fn open_talk(w: Wish, screen: bool = false) -> Talk needs { Machine, std.sy
     if kept.engine is .Local {
         let found = try model_ready(kept.model, kept.url)
         if found is .Err(e) {
-            if interactive_setup && e.why.starts_with("no key for ") { needs_login = true } else {
+            if interactive_setup && (e.why.starts_with("no key for ") || e.why.starts_with("sign in first with agent login ")) { needs_login = true } else {
                 let why = e.why.clone()
                 if !again { let _ = try std.sys.Fs.remove_tree(desk) }
                 fail Failed { why }

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { stripVTControlCharacters } from "node:util";
 import { lab } from "./chat-bench.mjs";
 
 const settings = (l, value, keys) => {
@@ -133,9 +134,10 @@ test("the title, progress and spinner follow the settings", async (t) => {
     ["answer", String.fromCharCode(4)],
   ]);
   assert.equal(r.code, 0, r.err + r.out);
-  assert.match(r.out, /2;P . hi/);
-  assert.match(r.out, /9;4;3/);
-  assert.doesNotMatch(r.out, /7501/);
+  assert.match(r.out, /\x1b\]2;P . hi/);
+  assert.match(r.out, /\x1b\]9;4;3/);
+  // A session timestamp such as 075011 can contain the same digits as OSC 7501.
+  assert.doesNotMatch(r.out, /\x1b\]7501;/);
 });
 
 test("disabledExtensions, the extensions setting and --no-extensions", async (t) => {
@@ -241,11 +243,11 @@ test("--motion, --spinner-interval and --hide-thinking", async (t) => {
   ];
   settings(l, { chat: { hide_thinking: false } });
   const still = await l.type(ask(), "--motion", "none", "--hide-thinking");
-  assert.match(still.out, /. 0s . Ctrl-C/);
-  assert.ok(still.out.includes(String.fromCharCode(0xb7) + " 0s"), still.out);
+  // The shimmer can insert ANSI color boundaries inside the status text.
+  assert.match(stripVTControlCharacters(still.out), /· 0s · Ctrl-C stops/);
   assert.doesNotMatch(still.out, /quiet-musing.*\n/);
   const zero = await l.type(ask(), "--spinner-interval", "0", "--max-fps", "5");
-  assert.ok(zero.out.includes(String.fromCharCode(0xb7) + " 0s"), zero.out);
+  assert.match(stripVTControlCharacters(zero.out), /· 0s · Ctrl-C stops/);
   assert.match(zero.out, /quiet-musing/);
 });
 
