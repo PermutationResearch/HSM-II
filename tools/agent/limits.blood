@@ -5,7 +5,11 @@ pub fn Mind.paid(m: Mind) -> f64 needs { std.sys.Fs } { std.num.parse_f64(std.te
 
 pub fn Mind.pay(m: Mind, u: Usage) needs { Machine } {
     let c = m.choice() ?? return
-    if cost_of(c, u) is .Some(x) { let _ = try std.sys.Fs.write_atomic(std.path.join(m.desk, "paid"), "${m.paid() + x}") }
+    m.pay_price(cost_of(c, u))
+}
+
+pub fn Mind.pay_price(m: Mind, price: Option<f64>) needs { std.sys.Fs } {
+    if price is .Some(x) { let _ = try std.sys.Fs.write_atomic(std.path.join(m.desk, "paid"), "${m.paid() + x}") }
 }
 
 /// Fails once the time or the money of the chat is up.

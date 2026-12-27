@@ -157,8 +157,10 @@ pub fn Shop.read_call(s: Shop, input: str) -> str needs { Machine } fails { Fail
     }
     let p = Selected { path: a.path.clone(), ranges: [] }
     let resolved: str = ""
-    // A file of that very name is read as it is.
-    if !s.there(a.path)? {
+    // A managed Mac reads the selected text in one confined operation.
+    let guarded = guarded_files()
+    if guarded { p = picked(a.path) }
+    else if !s.there(a.path)? {
         p = picked(a.path)
         let colon = place(a.path, ":", 0) ?? a.path.len()
         let parted = colon < a.path.len() && has_parts(a.path[0..colon].clone()) && s.there(a.path[0..colon].clone())?
@@ -176,10 +178,12 @@ pub fn Shop.read_call(s: Shop, input: str) -> str needs { Machine } fails { Fail
         }
     }
     if p.conflicts { return s.conflicts("{\"path\":${std.json.encode(p.path)}}")? }
-    if s.special(p.path)? is .Some(kind) { fail Failed { why: "Cannot read '${p.path}': it is $kind, not a regular file or directory." } }
-    let whole = s.read_any(p.path)?
-    if whole.starts_with(PICTURE) { return whole }
-    if s.is_folder(p.path)? { return "$resolved$whole" }
+    let whole = if guarded { s.text_of(p.path)? } else {
+        if s.special(p.path)? is .Some(kind) { fail Failed { why: "Cannot read '${p.path}': it is $kind, not a regular file or directory." } }
+        s.read_any(p.path)?
+    }
+    if !guarded && whole.starts_with(PICTURE) { return whole }
+    if !guarded && s.is_folder(p.path)? { return "$resolved$whole" }
     if !p.raw {
         for k in 0..std.num.min(whole.len(), 8_000) {
             if whole.byte(k) == 0 { return "$resolved[${p.path} is a binary file; `${p.path}:raw` reads it as text]" }

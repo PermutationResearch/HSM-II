@@ -16,6 +16,24 @@ extensions for this kind of work.
 
 Cursor also has a program named `agent`, so ours is installed as `code-agent`.
 
+### Managed macOS launchers
+
+The OMP/Blood privacy launcher applies its network sandbox before starting
+the agent. macOS refuses a second sandbox in its children. For this launcher,
+plain text reads, writes and edits use a fixed file handler inside the existing
+sandbox. It checks the guard's policy marker and opens files relative to the
+workspace directory, refusing parent traversal, links, special files, closed
+paths and sensitive files. Read-only sessions stay read-only. The handler
+uses the system Python in isolated mode and accepts at most 8 MiB per read.
+
+This path is for regular workspace files. It does not run shell commands,
+formatters or document converters. Commands still require their usual
+sandbox and can fail when the launcher already confines the process.
+
+Run the boundary tests from this directory on a guarded Mac.
+
+    AGENT_BIN="$(command -v blood-agent)" node --test guarded-files.integration.mjs
+
 ## How a run works
 
 1. Opens a checkout of the folder.

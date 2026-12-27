@@ -269,26 +269,45 @@ priv fn gemini_body(c: Choice, messages: [str], tools: str) -> str {
 }
 
 priv fn chat_body(c: Choice, messages: [str], tools: str, live: bool) -> str {
-    let rows: Vec<str> = []
-    // Nobody else knows our field.
-    for m in messages { rows.push(if m.contains(NATIVE) { changed(std.json.Value.parse(m) ?? std.json.Value.Null, "native", .None) } else { m.clone() }) }
-    let think = if c.think.is_empty() { "" } else { ",\"reasoning_effort\":${std.json.encode(c.think)}" }
-    let offer = if tools.is_empty() { "" } else { ",\"tools\":[$tools]" }
-    let flow = if live { ",\"stream\":true,\"stream_options\":{\"include_usage\":true}" } else { "" }
-    "{\"model\":${std.json.encode(c.model)},\"messages\":[${std.text.join(rows, ",")}]$offer$flow$think}"
+    let body = "{\"model\":${std.json.encode(c.model)},\"messages\":["
+    for k in 0..messages.len() {
+        if k > 0 { body.push(",") }
+        let m: view str = messages[k]
+        if m.contains(NATIVE) { body.push(changed(std.json.Value.parse(m) ?? std.json.Value.Null, "native", .None)) }
+        else { body.push(m) }
+    }
+    body.push("]")
+    if !tools.is_empty() { body.push(",\"tools\":["); body.push(tools); body.push("]") }
+    if live { body.push(",\"stream\":true,\"stream_options\":{\"include_usage\":true}") }
+    if !c.think.is_empty() { body.push(",\"reasoning_effort\":${std.json.encode(c.think)}") }
+    body.push("}")
+    body
 }
 
 /// Puts the fields of `more` in place of, or beside, those of a request.
 /// Within an object, too, so that one field can be added.
 pub fn with_more(body: str, more: std.json.Value) -> str {
-    let out = body.clone()
-    for k in names_in(more) {
-        let v = std.json.Value.parse(out) ?? return body.clone()
-        let new = dig(more, [k.clone()])
-        let old = dig(v, [k.clone()])
-        out = changed(v, k, if new is .Null { .None } else if new.is_object() && old.is_object() { .Some(with_more(old.encode(), new)) } else { .Some(new.encode()) })
+    let keys = names_in(more)
+    if keys.is_empty() { return body.clone() }
+    // Merge in one pass. Preserve the order of existing fields for prompt
+    // caches, then append new fields in the order supplied by the model.
+    let v = std.json.Value.parse(body) ?? return body.clone()
+    let fields: Vec<str> = []
+    let names = names_in(v)
+    for k in names {
+        let old = v.get(k) ?? std.json.Value.Null
+        let value = if (try more.get(k)) is .Ok(new) {
+            if new is .Null { continue }
+            if old.is_object() && new.is_object() { with_more(old.encode(), new) } else { new.encode() }
+        } else { old.encode() }
+        fields.push("${std.json.encode(k)}:$value")
     }
-    out
+    for k in keys {
+        if names.contains(k) { continue }
+        let new = more.get(k) ?? continue
+        if !(new is .Null) { fields.push("${std.json.encode(k)}:${new.encode()}") }
+    }
+    "{${std.text.join(fields, ",")}}"
 }
 
 /// The request for these messages. `tools` as in `Shop.functions`.

@@ -32,8 +32,9 @@ pub struct Peer {
 }
 
 pub fn dig(v: std.json.Value, keys: [str]) -> std.json.Value {
-    let at = v.clone()
-    for k in keys { at = at.get(k) ?? std.json.Value.Null }
+    if keys.is_empty() { return v.clone() }
+    let at = v.get(keys[0]) ?? return std.json.Value.Null
+    for k in 1..keys.len() { at = at.get(keys[k]) ?? return std.json.Value.Null }
     at
 }
 
