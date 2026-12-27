@@ -830,6 +830,57 @@ exit ${code}
   }
 });
 
+test("workspace Node overlaps checkout and requires the pinned Linux x64 binary", (t) => {
+  const launch = suiteSteps.find((step) => step.name?.startsWith("Start pinned Node"));
+  const joinNode = suiteSteps.find((step) => step.name?.startsWith("Require pinned Node"));
+  const setup = suiteSteps.find((step) => step.uses?.startsWith("actions/setup-node@"));
+  const checkout = suiteSteps.findIndex((step) => step.uses?.startsWith("actions/checkout@"));
+  assert.ok(launch && joinNode);
+  assert.ok(suiteSteps.indexOf(launch) < checkout && checkout < suiteSteps.indexOf(joinNode));
+  assert.ok(suiteSteps.indexOf(joinNode) < prepareIndex);
+  const version = setup.with["node-version"];
+  assert.ok(launch.run.includes("node-v" + version + "-linux-x64.tar.xz"));
+  for (const [id, os, arch, parallel] of [
+    ["rust:workspace", "Linux", "X64", true],
+    ["rust:workspace", "Linux", "ARM64", false],
+    ["rust:workspace", "macOS", "X64", false],
+    ["node:scripts", "Linux", "X64", false],
+  ]) {
+    const context = { matrix: { suite: { id } }, runner: { os, arch } };
+    assert.equal(evaluate(launch.if, context), parallel);
+    assert.equal(evaluate(joinNode.if, context), parallel);
+    assert.equal(evaluate(setup.if, context), !parallel);
+  }
+  for (const fault of ["digest", "version", "none"]) {
+    const root = fixture(t);
+    const envFile = join(root, "env");
+    const pathFile = join(root, "path");
+    const env = {
+      GITHUB_ENV: envFile,
+      GITHUB_PATH: pathFile,
+      RUNNER_TEMP: root,
+      PATH: root + ":" + process.env.PATH,
+    };
+    for (const [name, script] of Object.entries({
+      curl: "echo archive",
+      sha256sum:
+        "grep -Eq '^[0-9a-f]{64}  node.tar.xz$' || exit 1\nexit " + (fault === "digest" ? 1 : 0),
+      tar: `mkdir bin; printf '#!/bin/sh\\necho v${fault === "version" ? "0" : version}\\n' > bin/node; chmod +x bin/node`,
+    })) {
+      writeFileSync(join(root, name), "#!/bin/bash\n" + script + "\n", { mode: 0o755 });
+    }
+    const launched = shell(launch.run, root, env);
+    assert.equal(launched.status, 0, launched.stderr);
+    const dir = readFileSync(envFile, "utf8")
+      .trim()
+      .replace(/^CI_NODE_DIR=/, "");
+    writeFileSync(pathFile, "");
+    const done = shell(joinNode.run, root, { ...env, CI_NODE_DIR: dir });
+    assert.equal(done.status === 0, fault === "none", done.stderr);
+    assert.equal(readFileSync(pathFile, "utf8").trim(), fault === "none" ? join(dir, "bin") : "");
+  }
+});
+
 test("only workspace PRs borrow the read-only cognitive dependency cache", (t) => {
   const index = suiteSteps.findIndex((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
   assert.ok(index > 0 && index < prepareIndex);

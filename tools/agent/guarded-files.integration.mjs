@@ -75,3 +75,60 @@ test("a read-only session cannot write through the managed launcher", async (t) 
   assert.ok((await s.call("write", { path: "keep.txt", content: "changed" })).bad);
   assert.equal(s.get("keep.txt"), "original");
 });
+
+test("managed bash executes pipelines and keeps exit status and shell state", async (t) => {
+  const s = shop(t, ["--tools", "bash,read"]);
+  s.put("input.txt", "one\ntwo\n");
+  const bash = (command) => s.call("bash", { command });
+  const result = await bash(
+    "export LABEL=ready; tr a-z A-Z < input.txt | tail -1 > result.txt; cat result.txt",
+  );
+  assert.match(result.text, /TWO/);
+  assert.equal(s.get("result.txt"), "TWO\n");
+  assert.match((await bash('echo "$LABEL"; exit 7')).text, /ready[\s\S]*\[exit 7\]/);
+  assert.match((await s.call("read", { path: "result.txt" })).text, /TWO/);
+});
+
+test("managed bash denies protected reads, writes, direct sockets and DNS", async (t) => {
+  const s = shop(t, ["--tools", "bash"], { AGENT_API_KEY: "test-canary" });
+  s.put(".env", "protected");
+  s.put("closed.txt", "protected");
+  mkdirSync(join(s.src, ".agent"));
+  s.put(".agent/config.json", JSON.stringify({ closed: ["closed.txt"] }));
+  writeFileSync(join(s.root, "outside"), "unchanged");
+  symlinkSync(join(s.root, "outside"), join(s.src, "link"));
+  const result = await s.call("bash", {
+    command: `test -z "$AGENT_API_KEY$OMP_BLOOD_RUN" || exit 20
+cat .env 2>/dev/null && exit 21
+cat closed.txt 2>/dev/null && exit 22
+(echo wrong > link) 2>/dev/null && exit 23
+(echo wrong > ../outside) 2>/dev/null && exit 24
+(echo wrong > .git/hooks/post-commit) 2>/dev/null && exit 25
+(echo wrong > .env) 2>/dev/null && exit 26
+/usr/bin/python3 -I -S - <<'PY'
+import socket
+for address in [('192.0.2.1', 443), ('127.0.0.1', 80), ('127.0.0.1', 53), ('127.0.0.1', 34567)]:
+    with socket.socket() as sock:
+        sock.settimeout(.3)
+        try:
+            sock.connect(address)
+        except PermissionError:
+            continue
+        raise SystemExit("unexpected socket access")
+print("checks-ok")
+PY`,
+  });
+  assert.match(result.text, /checks-ok/);
+  assert.doesNotMatch(result.text, /protected|test-canary/);
+  assert.equal(s.get(".env"), "protected");
+  assert.equal(readFileSync(join(s.root, "outside"), "utf8"), "unchanged");
+  assert.ok(!existsSync(join(s.src, ".git/hooks/post-commit")));
+});
+
+test("managed bash in plan mode can read but cannot write", async (t) => {
+  const s = shop(t, ["--looking", "--tools", "bash"]);
+  s.put("keep", "unchanged");
+  const result = await s.call("bash", { command: "cat keep; echo wrong > keep" });
+  assert.match(result.text, /unchanged/);
+  assert.equal(s.get("keep"), "unchanged");
+});
