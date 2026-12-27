@@ -732,8 +732,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/cognitive-default"
           tar --no-same-owner -xf "$RUNNER_TEMP/cognitive-download/cognitive-default.tar" -C "$RUNNER_TEMP/cognitive-default"
           echo "HSM_CI_COGNITIVE_ARTIFACT_DIR=$RUNNER_TEMP/cognitive-default" >> "$GITHUB_ENV"
-      - &start_local_ollama
-        name: Start local Ollama and verify inference
+      - name: Start local Ollama and verify inference
         if: env.LOCAL_OLLAMA == 'true'
         id: local-ollama
         run: bash scripts/ci-local-ollama.sh start
@@ -852,7 +851,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/cognitive-default"
           tar --no-same-owner -xf "$RUNNER_TEMP/cognitive-download/cognitive-default.tar" -C "$RUNNER_TEMP/cognitive-default"
           echo "HSM_CI_COGNITIVE_ARTIFACT_DIR=$RUNNER_TEMP/cognitive-default" >> "$GITHUB_ENV"
-      - *start_local_ollama
+      - name: Start local Ollama for the context benchmark
+        if: env.LOCAL_OLLAMA == 'true'
+        id: local-ollama
+        run: bash scripts/ci-local-ollama.sh context
       - name: Enforce complete setup budget
         run: |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))

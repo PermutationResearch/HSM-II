@@ -33,7 +33,7 @@ test("the Ollama fallback must generate a reply before each live lane can pass",
   for (const [job, mode] of [
     [preflight, "probe"],
     [smoke, "start"],
-    [jobs["context-benchmark"], "start"],
+    [jobs["context-benchmark"], "context"],
   ]) {
     assert.equal(job.env.LOCAL_OLLAMA, "${{ matrix.provider == 'ollama' && !secrets.OLLAMA_URL }}");
     assert.equal(
@@ -45,7 +45,7 @@ test("the Ollama fallback must generate a reply before each live lane can pass",
     );
     assert.equal(step.if, "env.LOCAL_OLLAMA == 'true'");
     assert.ok(!step["continue-on-error"]);
-    if (mode === "start") {
+    if (mode !== "probe") {
       assert.ok(
         job.steps.indexOf(step) <
           job.steps.indexOf(stepNamed(job, "Enforce complete setup budget")),
@@ -67,10 +67,12 @@ test("the Ollama fallback must generate a reply before each live lane can pass",
 
 test("Ollama smoke uses the model that passed the probe and preserves an external selection", () => {
   const bootstrap = readFileSync(new URL("ci-local-ollama.sh", import.meta.url), "utf8");
-  const tag = bootstrap.match(/ollama create ([\w.:-]+) /)?.[1];
-  assert.ok(tag);
-  assert.ok(bootstrap.includes(`"model":"${tag}"`));
-  assert.ok(bootstrap.includes(`'OLLAMA_MODEL=${tag}' >>"\${GITHUB_ENV:?}"`));
+  const tag = "hsm-smoke:0.5b";
+  assert.ok(bootstrap.includes(`probe|start) model=${tag}; limit=16`));
+  assert.ok(bootstrap.includes("context) model=hsm-context:0.5b; limit=64"));
+  assert.ok(bootstrap.includes('ollama create "$model"'));
+  assert.ok(bootstrap.includes('reply.get("model") != sys.argv[1]'));
+  assert.ok(bootstrap.includes('echo "OLLAMA_MODEL=$model" >>"${GITHUB_ENV:?}"'));
   const step = stepNamed(jobs["smoke-provider-matrix"], "Provider smoke (${{ matrix.provider }})");
   const script = step.run.replaceAll("${{ matrix.provider }}", "ollama");
   for (const model of [tag, "team-model:latest"]) {
@@ -311,7 +313,7 @@ test("the local context benchmark uses the probed model with no fallback or repl
     "Context assembly benchmark (${{ matrix.provider }})",
   );
   const script = step.run.replaceAll("${{ matrix.provider }}", "ollama");
-  for (const model of ["hsm-smoke:0.5b", "team-model:latest"]) {
+  for (const model of ["hsm-context:0.5b", "team-model:latest"]) {
     const result = shell(
       'node() { printf "%s %s %s %s" "$HSM_LLM_PROVIDER_ORDER" "$DEFAULT_LLM_MODEL" "$HSM_LLM_MAX_RETRIES" "$HSM_EVAL_CACHE_DIR"; }\n' +
         script,

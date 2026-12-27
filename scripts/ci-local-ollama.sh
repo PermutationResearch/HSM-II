@@ -3,7 +3,11 @@
 # The configured external server path never invokes this script.
 set -euo pipefail
 mode=${1:-}
-[[ "$mode" == probe || "$mode" == start ]] || { echo "expected probe or start" >&2; exit 2; }
+case "$mode" in
+  probe|start) model=hsm-smoke:0.5b; limit=16 ;;
+  context) model=hsm-context:0.5b; limit=64 ;;
+  *) echo "expected probe, start or context" >&2; exit 2 ;;
+esac
 [[ $(uname -sm) == 'Linux x86_64' ]] || { echo 'local Ollama requires Linux x86_64' >&2; exit 1; }
 [[ ${OLLAMA_URL:-} == http://127.0.0.1:11434 ]] || { echo 'expected the local Ollama URL' >&2; exit 1; }
 
@@ -50,23 +54,24 @@ canonical = json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
 if hashlib.sha256(canonical).hexdigest() != "01262239c827b3016002318ded94f1d422269107db283769b9078f3b487894b5":
     raise SystemExit("Unexpected qwen2.5 manifest")
 PY
-# Use the smaller pinned CPU model for all 38 turns within the PR time limit.
-# External Ollama deployments keep their configured model.
-# The Ollama client sends
-# temperature and top_p but no num_predict. Bound only this disposable tag.
-printf 'FROM qwen2.5:0.5b\nPARAMETER num_predict 16\n' >Modelfile
-timeout 10 ./bin/ollama create hsm-smoke:0.5b -f Modelfile >create.log 2>&1 || { tail -c 300 create.log >&2; exit 1; }
+# The 38-turn smoke only needs dispatch evidence. Give the 22 scored
+# context turns more room, with the same sampling seed on both sides.
+printf 'FROM qwen2.5:0.5b\nPARAMETER num_predict %s\n' "$limit" >Modelfile
+if [[ "$mode" == context ]]; then
+  printf 'PARAMETER seed 42\n' >>Modelfile
+fi
+timeout 10 ./bin/ollama create "$model" -f Modelfile >create.log 2>&1 || { tail -c 300 create.log >&2; exit 1; }
 curl -fsS --max-time 20 "$OLLAMA_URL/api/chat" \
-  -d '{"model":"hsm-smoke:0.5b","messages":[{"role":"user","content":"Say hello."}],"stream":false}' |
+  -d '{"model":"'"$model"'","messages":[{"role":"user","content":"Say hello."}],"stream":false}' |
   python3 -c 'import json,sys
 reply=json.load(sys.stdin)
-if reply.get("model") != "hsm-smoke:0.5b" or not 0 < reply.get("eval_count", 0) <= 16:
+if reply.get("model") != sys.argv[1] or not 0 < reply.get("eval_count", 0) <= int(sys.argv[2]):
     sys.exit("Unexpected Ollama model or output length")
 if not reply.get("done") or not reply["message"]["content"].strip():
     sys.exit("Ollama returned no completed reply")
-print("Local Ollama inference passed:",reply["model"])'
-if [[ "$mode" == start ]]; then
-  echo 'OLLAMA_MODEL=hsm-smoke:0.5b' >>"${GITHUB_ENV:?}"
+print("Local Ollama inference passed:",reply["model"])' "$model" "$limit"
+if [[ "$mode" != probe ]]; then
+  echo "OLLAMA_MODEL=$model" >>"${GITHUB_ENV:?}"
   printf 'pid=%s\nwork=%s\n' "$pid" "$work" >>"${GITHUB_OUTPUT:?}"
   trap - EXIT
 fi
