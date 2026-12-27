@@ -60,6 +60,7 @@ public final class Main extends Activity {
     }
 
     private void pair(String address) {
+        stopService(new Intent(this, Monitor.class));
         paired = address;
         seen.clear();
         getPreferences(MODE_PRIVATE).edit().putString("address", address).apply();
@@ -89,7 +90,23 @@ public final class Main extends Activity {
             }
         });
         web.loadUrl(paired);
-        setContentView(web);
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        Button watch = new Button(this);
+        watch.setText(Monitor.active ? "Stop background alerts" : "Monitor while away");
+        watch.setOnClickListener(v -> {
+            Intent monitor = new Intent(this, Monitor.class);
+            if (Monitor.active) {
+                stopService(monitor);
+                watch.setText("Monitor while away");
+            } else {
+                startForegroundService(monitor.putExtra("pair", paired));
+                watch.setText("Stop background alerts");
+            }
+        });
+        column.addView(watch);
+        column.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
+        setContentView(column);
     }
 
     private void ask() {
@@ -130,6 +147,9 @@ public final class Main extends Activity {
     public void onBackPressed() {
         // Back from the sessions asks which computer again.
         if (web != null) {
+            stopService(new Intent(this, Monitor.class));
+            getPreferences(MODE_PRIVATE).edit().remove("address").apply();
+            getSystemService(NotificationManager.class).cancelAll();
             web.destroy();
             web = null;
             paired = null;
@@ -146,6 +166,7 @@ public final class Main extends Activity {
                 NotificationManager notes = getSystemService(NotificationManager.class);
                 PendingIntent open = PendingIntent.getActivity(Main.this, 0, new Intent(Main.this, Main.class), PendingIntent.FLAG_IMMUTABLE);
                 for (String line : Logic.news(seen, lines)) {
+                    if (Monitor.active) continue;
                     notes.notify(line.hashCode(), new Notification.Builder(Main.this, "agents")
                             .setSmallIcon(android.R.drawable.ic_dialog_info)
                             .setContentTitle(line)

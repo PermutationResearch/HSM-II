@@ -3,8 +3,11 @@
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
   <!-- `keep serve` answers over http on the person's own network; what is typed and shown is sealed. -->
   <application android:label="Blood Terminal" android:usesCleartextTraffic="true" android:allowBackup="false">
+    <service android:name=".Monitor" android:exported="false" android:foregroundServiceType="dataSync" />
     <activity android:name=".Main" android:exported="true" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize">
       <intent-filter>
         <action android:name="android.intent.action.MAIN" />
