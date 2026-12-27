@@ -283,7 +283,9 @@ jobs:
         run: |
           set -euo pipefail
           work=$(mktemp -d "$RUNNER_TEMP/rust-workspace.XXXXXXXX")
-          echo "RUST_SETUP_DIR=$work" >> "$GITHUB_ENV"
+          # rust-cache hashes RUST_* variables. A random per-run path there
+          # makes the shared cognitive dependency cache unreachable.
+          echo "CI_TOOLCHAIN_DIR=$work" >> "$GITHUB_ENV"
           (
             cd "$work"
             status=0
@@ -356,12 +358,13 @@ jobs:
         if: matrix.suite.id == 'rust:workspace'
         run: |
           set -euo pipefail
-          cd "$RUST_SETUP_DIR"
+          cd "$CI_TOOLCHAIN_DIR"
           for ((i=0; i<300; i++)); do test -f result && break; sleep .1; done
           cat install.log
           test "$(cat result)" = 0
           rustup default stable
           rustc +stable --version --verbose
+          echo "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" >> "$GITHUB_ENV"
           echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
           echo "CARGO_TERM_COLOR=always" >> "$GITHUB_ENV"
       # desktop-binding runs typed commands through company-os-command-bootstrap.sh,

@@ -790,9 +790,12 @@ exit ${code}
     assert.equal(launched.status, 0, launched.stderr);
     const dir = readFileSync(file, "utf8")
       .trim()
-      .replace(/^RUST_SETUP_DIR=/, "");
-    const done = shell(suiteSteps[finish].run, root, { ...env, RUST_SETUP_DIR: dir });
+      .replace(/^CI_TOOLCHAIN_DIR=/, "");
+    const done = shell(suiteSteps[finish].run, root, { ...env, CI_TOOLCHAIN_DIR: dir });
     assert.equal(done.status === 0, code === 0, done.stderr);
+    const exported = readFileSync(file, "utf8");
+    assert.doesNotMatch(exported, /^RUST_.*rust-workspace/m);
+    if (code === 0) assert.match(exported, /^CARGO_HOME=.+/m);
     assert.equal(readFileSync(join(dir, "result"), "utf8").trim(), String(code));
   }
 });

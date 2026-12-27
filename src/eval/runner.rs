@@ -624,47 +624,16 @@ struct TrackedSkill {
     avg_keyword_score: f64,
 }
 
-// Retain names and constraints from the user's project. Replaying old assistant
-// examples (especially code and schemas) can turn them into unintended templates.
+// Keep the user's actual requirements together, including resource names
+// and quantities. Replaying old assistant examples can turn an unrelated
+// response format into a template for the next turn.
 fn engineering_notes(history: &[Message]) -> String {
-    let requests: Vec<_> = history
+    history
         .iter()
         .filter(|m| m.role == "user")
         .map(|m| m.content.as_str())
-        .collect();
-    let mut notes = Vec::new();
-    for request in &requests {
-        for word in request.split(|c: char| !c.is_alphanumeric() && c != '_') {
-            if word.chars().skip(1).any(|c| c.is_uppercase() || c == '_') && !notes.contains(&word)
-            {
-                notes.push(word);
-            }
-        }
-    }
-    for request in &requests {
-        for clause in request.split(['.', '?', '!']).map(str::trim) {
-            let lower = clause.to_lowercase();
-            if clause.contains(|c: char| c.is_ascii_digit())
-                || [
-                    "we chose",
-                    "we decided",
-                    "we went with",
-                    "must ",
-                    "instead of",
-                    "correction:",
-                ]
-                .iter()
-                .any(|phrase| lower.contains(phrase))
-            {
-                notes.push(clause);
-            }
-        }
-    }
-    if notes.is_empty() {
-        requests.join(" ")
-    } else {
-        notes.join(", ")
-    }
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Summary of a completed session (for cross-session recall)
@@ -1567,7 +1536,7 @@ impl<P: HarnessPolicy> HsmRunner<P> {
 
                 // System prompt with skill guidance
                 let mut system = if engineering {
-                    "Answer as a senior engineer. Use short technical bullets. Give a decision, a working example and one verification step. Name the relevant APIs, algorithms or settings and their trade-offs. No preamble.".to_string()
+                    "You are a senior engineer. Give one concise answer in plain text, no headings. Start with the solution to the latest question. Include the key details from the user's project.".to_string()
                 } else {
                     self.system_prompt.clone()
                 };
@@ -1604,8 +1573,8 @@ impl<P: HarnessPolicy> HsmRunner<P> {
 
                 // Keep notes at user priority and distinguish the active request.
                 if engineering && !ctx.injected_text.is_empty() {
-                    messages.push(Message::user(&format!(
-                        "Use this project context where relevant: {}.\nCurrent request: {}",
+                    messages.push(Message::user(format!(
+                        "Project history: {}\nCurrent request: {}",
                         ctx.injected_text, turn.user
                     )));
                 } else {
@@ -2085,6 +2054,10 @@ impl<P: HarnessPolicy> HsmRunner<P> {
             {
                 return Some(skill.clone());
             }
+            // A different specialist in the same field is a poor fallback.
+            if domain == "software_engineering" {
+                return None;
+            }
         }
         let mut candidates: Vec<&TrackedSkill> = self
             .skills
@@ -2445,7 +2418,8 @@ mod tests {
             domain,
             1,
             &[
-                Message::user("Use DataStore and DataStore. Limit to 30 clients."),
+                Message::user("Design a REST service for accounts and projects."),
+                Message::user("Limit to 30 clients."),
                 Message::assistant("Example using AlienAPI"),
             ],
         );
@@ -2453,8 +2427,12 @@ mod tests {
             runner.build_ranked_context("storage", domain, true, "project", None, Some(1));
         assert!(current.injected_text.is_empty());
         let recall = runner.build_ranked_context("storage", domain, true, "project", None, Some(2));
-        assert_eq!(recall.injected_text, "DataStore, Limit to 30 clients");
+        assert_eq!(
+            recall.injected_text,
+            "Design a REST service for accounts and projects. Limit to 30 clients."
+        );
         assert_eq!(recall.session_summary_sessions, vec![1]);
+        assert!(runner.select_skill(domain, Some("refactoring")).is_none());
         let generic = runner.build_ranked_context("storage", domain, true, "project", None, None);
         assert!(!generic.belief_ranks.is_empty());
         assert!(generic
