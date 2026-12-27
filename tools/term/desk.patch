@@ -136,12 +136,15 @@ index 5e60141f8..6782ba031 100644
      SettingsTab(BtSettingsTab),
      PickTheme(u64),
      StepFontSize(i32),
-@@ -142,9 +163,17 @@ priv struct PaneProgress {
+@@ -142,9 +163,20 @@ priv struct PaneProgress {
  }
 
  priv struct BtPaneEntry {
 +    /// What `keep` knows its program as. Empty when the program ends with the pane.
 +    kept: str = "",
++    theme_pending: bool = true,
++    pane_theme: str = "",
++    pane_sheet: str = "",
      id: PaneId,
      mux_id: u64,
      state: ui.terminal.PaneState,
@@ -2081,11 +2084,12 @@ index dc0518cc5..1b5d601ff 100644
      if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
          app.wins[wi].model.toast = msg.clone()
          app.wins[wi].toast_until_ns = now_ns.saturating_add(bt_TOAST_NS)
-@@ -2757,9 +2776,13 @@ priv fn bt_apply_pane_config(
+@@ -2757,9 +2776,14 @@ priv fn bt_apply_pane_config(
      apply_metrics: bool,
  ) {
      pane.state.set_custom_theme(move bt_clone_theme(theme), theme_kind)
 -    pane.state.bg_alpha = bt_effective_bg_alpha(cfg)
++    pane.theme_pending = true
 +    pane.state.bg_alpha = 0.0
      pane.state.cursor_blink_enabled = cfg.cursor_blink
 +    pane.state.term.modes.prompt_cursor = cfg.shell_integration
@@ -3567,7 +3571,7 @@ index dc0518cc5..1b5d601ff 100644
      if bt_find_win_idx(app.wins.view_of(), first_id) is .Some(wi) {
          if app.initial_cmd.len() > 0u64 && app.wins[wi].model.panes.len() > 0u64 {
              app.initial_cmd_mux_id = app.wins[wi].model.panes[0u64].mux_id
-@@ -6063,7 +6728,22 @@ priv fn bt_run_app_inner(
+@@ -6063,7 +6728,24 @@ priv fn bt_run_app_inner(
      bt_sync_hotkey(mut app, mux, now0)
      while !app.quitting && app.wins.len() > 0u64 {
          app.quit_prompted_this_tick = false
@@ -3575,6 +3579,8 @@ index dc0518cc5..1b5d601ff 100644
          let now_ns: u64 = std.sys.Clock.now()
 +        bt_ctl_listen(mut app)
 +        bt_ctl_serve(mut app, mux, now_ns)
++        bt_apply_pane_themes(mut app, now_ns >= app.extra.next_ns)
++        bt_tsp_tick(mut app, mux)
 +        bt_plugin_tick(mut app, mux, now_ns)
 +        bt_web_tick(mut app, mux, now_ns)
 +        bt_tmux_watch(mut app, mux, now_ns)
@@ -3800,7 +3806,7 @@ index 1eebe1757..8d3483c4f 100644
 @@ -457,7 +457,7 @@
      .None
  }
- 
+
 -/// Stages shell integration scripts for Zsh/Bash/Fish when enabled and returns extra env pairs
 +/// Stages the selected interactive shell integration and returns extra env pairs
  /// plus an optional replacement Bash rcfile path. Always sets `TERM_PROGRAM` and
@@ -3884,14 +3890,14 @@ index 1eebe1757..8d3483c4f 100644
 +        },
      }
  }
- 
+
  priv fn dm_open_transport(mode: DmMode, move auth_header: Option<str>, size: vt.GridSize, mut pane: ui.terminal.PaneState, now_ns: u64, mut actions: Vec<ui.terminal.PaneAction>) -> Option<DmTransport>
      needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, pty.PtySys, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
  {
 -    dm_open_transport_in(mode, move auth_header, size, "", false, false, mut pane, now_ns, mut actions)
 +    dm_open_transport_in(mode, move auth_header, size, "", false, false, [], 0u64, "", mut pane, now_ns, mut actions)
  }
- 
+
  priv fn dm_open_transport_in(
 @@ -588,6 +612,11 @@
      cwd: str,

@@ -401,14 +401,20 @@ priv fn bt_plugin_spawn(cmd: str) -> str needs { std.sys.Env, std.sys.Fs, std.sy
     out
 }
 
-/// Tells hooks and lenses of each command that has ended since last looked.
-priv fn bt_plugin_tick(mut app: BtApp, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+/// Refresh the same manifest snapshot used by both the tick and CTL status.
+/// A control request can arrive before the next draw or timer event.
+priv fn bt_plugin_refresh(mut extra: BtExtra) -> (Vec<str>, str) needs { std.sys.Env, std.sys.Fs } {
     let names: Vec<str> = bt_plugin_names()
     let sheets: str = ""
+    for i in 0u64..extra.plugin_lives.len() {
+        let name = extra.plugin_lives[i].name.clone()
+        if !names.contains(name) { bt_plugin_observe(mut extra, name, "") }
+    }
     for name in names {
         let dir: str = std.path.join(bt_plugin_home(), name)
         let read: Result<BtPlugin, str> = bt_plugin_read(dir)
-        let .Ok(p) = read else { continue }
+        let .Ok(p) = read else { bt_plugin_observe(mut extra, name, ""); continue }
+        bt_plugin_observe(mut extra, name, std.json.encode(p))
         for file in p.styles {
             // A sheet of the plugin's own folder, and no larger than Tern takes.
             if file.starts_with("/") || file.contains("..") { continue }
@@ -416,6 +422,12 @@ priv fn bt_plugin_tick(mut app: BtApp, mux: view BtMux, now_ns: u64) needs { ui.
             if sheets.len() + text.len() <= 262144u64 { sheets.push(text); sheets.push("\n") }
         }
     }
+    (names, sheets)
+}
+
+/// Tells hooks and lenses of each command that has ended since last looked.
+priv fn bt_plugin_tick(mut app: BtApp, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let (names, sheets) = bt_plugin_refresh(mut app.extra)
     for wi in 0u64..app.wins.len() {
         if app.wins[wi].model.cfg.plugin_css != sheets {
             app.wins[wi].model.cfg.plugin_css = sheets.clone()

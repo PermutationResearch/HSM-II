@@ -290,6 +290,13 @@ priv fn bt_web_ctl(mut app: BtApp, win_id: u64, mut words: Vec<str>, cwd: str, m
             bt_web_open(mut app, win_id, "", "", file, down, in_tab, stay, mux, now_ns)
         },
         // What a program, the assistant first, draws on a board.
+        "export-canvas" => {
+            if words.len() != 1u64 { return .Err("browser export-canvas FILE") }
+            let file = if one.starts_with("/") { one.clone() } else { std.path.join(cwd, one) }
+            let text = bt_canvas_board(file)?
+            let board = std.json.decode<BtBoard>(text) ?? return .Err("invalid shapes")
+            .Ok("${bt_canvas_export(board)}\n")
+        },
         "draw" => {
             if words.len() < 5u64 { return .Err("browser draw FILE rect|ellipse|arrow|text X Y [W H | WORDS]") }
             let file: str = if one.starts_with("/") { one.clone() } else { std.path.join(cwd, one) }

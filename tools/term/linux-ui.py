@@ -27,9 +27,12 @@ for root in (ui, Path("term"), Path("desk"), Path("widget")):
             continue
         text = source.read_text()
         text = re.sub(r"(?m)^namespace ui$", "namespace bui", text)
+        # Raw strings include the Luau plugin host. Its local ui.span and
+        # other ui functions are independent of Blood's host namespace.
         source.write_text(re.sub(
-            r"\bui\.(?!(?:desktop|authority|doc|handoff|render_plan|tokens)\.)",
-            "bui.", text,
+            r'(?s:r(?P<hashes>#+)".*?"(?P=hashes))|'
+            r'\bui\.(?!(?:desktop|authority|doc|handoff|render_plan|tokens)\.)',
+            lambda match: match[0] if match["hashes"] else "bui.", text,
         ))
 
 for directory in ("term", "desk", "widget"):

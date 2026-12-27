@@ -25,12 +25,34 @@ priv fn bt_folded(p: BtPaneEntry, c: BtCommand) -> Option<(u64, u64)> {
     .None
 }
 
+/// Check actual wrap metadata before treating adjacent rows as one line.
+priv fn bt_fold_continues(term: vt.Terminal, row: u64) -> bool {
+    if row >= term.total_rows() || !term.primary.row_meta(row).is_wrapped() { return false }
+    let top = term.scrollback_len()
+    let prev = if row < top { term.scrollback_row_text(row) } else { term.row_text(row - top + term.viewport_offset()) }
+    let next = if row + 1u64 < top { term.scrollback_row_text(row + 1u64) } else { term.row_text(row + 1u64 - top + term.viewport_offset()) }
+    bt_fold_join_wrap(prev, next, term.size().cols)
+}
+
 /// Folds output of more than `over` rows.
 priv fn bt_fold(mut p: BtPaneEntry, c: BtCommand, over: u64) -> bool {
     let .Some((first, last)) = bt_output_rows(c) else { return false }
     let printed: u64 = last - first + 1u64
-    if printed <= over || printed <= BT_FOLD_KEEP * 2u64 || bt_folded(p, c) is .Some(_) { return false }
-    p.state.fold_rows(first + BT_FOLD_KEEP, last - BT_FOLD_KEEP)
+    if p.state.term.modes.screen is .Alternate || printed <= over || bt_folded(p, c) is .Some(_) { return false }
+    let (start, end) = bt_fold_reflow(first, last, BT_FOLD_KEEP) ?? return false
+    let pictures: Vec<u64> = []
+    for place in p.state.term.kitty_placements_sorted(false) {
+        let .Absolute { abs_row, .. } = place.anchor else { return false }
+        let base = p.state.term.primary.evicted_rows
+        let lo = std.num.max(start, abs_row.saturating_sub(base))
+        let hi = std.num.min(end + 1u64, (abs_row + std.num.max(1u64, place.rows.to_u64())).saturating_sub(base))
+        if lo < hi { for row in lo..hi { pictures.push(row) } }
+    }
+    let (from, to) = bt_fold_skips_picture(start, end, pictures.view_of())
+    while from <= to && bt_fold_continues(p.state.term, from - 1u64) { from += 1u64 }
+    while from <= to && bt_fold_continues(p.state.term, to) { to -= 1u64 }
+    if from > to { return false }
+    p.state.fold_rows(from, to)
     true
 }
 

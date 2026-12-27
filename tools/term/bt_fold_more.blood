@@ -15,12 +15,12 @@ priv fn bt_fold_skips_picture(from: u64, to: u64, pictures: [u64]) -> (u64, u64)
     let end = to
     for row in pictures {
         if row >= start && row <= end {
-            if row - start < end - row { start = row + 1u64 } else { end = row - 1u64 }
+            if row == 0u64 || row - start < end - row { start = row + 1u64 } else { end = row - 1u64 }
         }
     }
     (start, end)
 }
 
 priv fn bt_fold_join_wrap(prev: str, next: str, cols: u64) -> bool {
-    cols > 0u64 && prev.len() >= cols && !next.is_empty()
+    cols > 0u64 && std.text.str_width(prev) >= cols && !next.is_empty()
 }

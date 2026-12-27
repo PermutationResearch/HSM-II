@@ -157,11 +157,13 @@ diff --git a/terminal.blood b/terminal.blood
 index f11c40f0b..de778e46e 100644
 --- a/terminal.blood
 +++ b/terminal.blood
-@@ -160,6 +160,7 @@ pub struct TermSink {
+@@ -160,6 +160,9 @@ pub struct TermSink {
      priv kitty_pending_request: Option<KittyTransferRequest>,
      pub kitty: KittyGraphicsStore,
      pub glyphs: GlyphGlossary,
 +    priv flow: TspFlow = TspFlow {},
++    pub tsp_enabled: bool = false,
++    pub tsp_pending: Vec<(str, str, u64)> = [],
  }
 
  pub fn TermSink.new() -> TermSink {
@@ -206,15 +208,27 @@ new file mode 100644
 index 000000000..7e7a0242b
 --- /dev/null
 +++ b/tsp.blood
-@@ -0,0 +1,156 @@
-+/// Static TSP command output. Only consume the documented non-listening flow
-+/// sequence o, f (one add into main), x (keep). Never answer hello, acknowledge
-+/// frames, install actions or feed document text back into the escape parser.
+@@ -0,0 +1,204 @@
++/// Non-listening flows are the default. Only panes explicitly opted into
++/// interactive replies may queue a hello or replace a pending main node.
++/// Program labels are data and never fed back through the escape parser.
 +namespace vt
 +
 +priv struct TspFlow {
 +    id: str = "",
++    listen: bool = false,
++    seq: u64 = 0u64,
 +    rows: Vec<TableRow> = [],
++}
++
++pub fn TermSink.tsp_listen(mut sink: TermSink, enabled: bool) {
++    sink.tsp_enabled = enabled
++    sink.tsp_pending = []
++    sink.flow = TspFlow {}
++}
++
++pub fn TermSink.tsp_interactive(sink: TermSink) -> bool {
++    sink.tsp_enabled && sink.flow.listen && !sink.flow.id.is_empty()
 +}
 +
 +priv fn tsp_label(value: std.json.Value) -> Option<str> {
@@ -347,12 +361,48 @@ index 000000000..7e7a0242b
 +priv fn tsp_dispatch(mut s: Screen, modes: Modes, mut sink: TermSink, payload: [u8]) {
 +    if payload.len() < 4u64 || payload[1u64] != ';' { sink.flow = TspFlow {}; return }
 +    let verb = payload[0u64]
++    if verb == 'q' && sink.tsp_enabled {
++        let doc = std.json.Value.parse_bytes(payload[2u64..payload.len()]) ?? return
++        if tsp_field(doc, "q") == "hello" && sink.tsp_pending.len() < 32u64 {
++            sink.tsp_pending.push(("q", std.text.from_utf8_lossy(payload[2u64..payload.len()]), 0u64))
++        }
++        return
++    }
 +    if verb == 'o' { sink.flow = TspFlow {} }
 +    else if sink.flow.id.is_empty() { return }
 +    let doc = std.json.Value.parse_bytes(payload[2u64..payload.len()]) ?? { sink.flow = TspFlow {}; return }
 +    if verb == 'o' && tsp_field(doc, "mode") == "flow" {
 +        let listen = doc.get("listen") ?? return
-+        if listen.as_bool() == .Some(false) { sink.flow.id = tsp_field(doc, "id") }
++        if listen.as_bool() == .Some(false) || (listen.as_bool() == .Some(true) && sink.tsp_enabled) {
++            sink.flow.id = tsp_field(doc, "id")
++            sink.flow.listen = listen.as_bool() == .Some(true)
++        }
++        return
++    }
++    if sink.tsp_interactive() && (verb == 'f' || verb == 'u') {
++        if sink.tsp_pending.len() >= 32u64 { return }
++        if verb == 'f' {
++            if !tsp_frame(doc, mut sink.flow) { sink.flow.rows = []; return }
++            sink.flow.seq = 1u64
++        } else {
++            if sink.flow.seq == 0u64 || tsp_field(doc, "sf") != sink.flow.id { return }
++            let seq = doc.get("s") ?? return
++            if seq.as_u64() != .Some(sink.flow.seq + 1u64) { return }
++            let ops = doc.get("ops") ?? return
++            if ops.len() != 1u64 { return }
++            let op = ops.at(0u64) ?? return
++            if op.len() != 3u64 { return }
++            let what = op.at(0u64) ?? return
++            let target = op.at(1u64) ?? return
++            if what.as_str() != .Some("replace") || target.as_str() != .Some("main") { return }
++            let budget = 96u64
++            let rows: Vec<TableRow> = []
++            if !tsp_node(op.at(2u64) ?? return, 0u64, mut budget, mut rows) || rows.is_empty() { return }
++            sink.flow.rows = move rows
++            sink.flow.seq += 1u64
++        }
++        let tag = if verb == 'f' { "f" } else { "u" }
++        sink.tsp_pending.push((tag, std.text.from_utf8_lossy(payload[2u64..payload.len()]), sink.flow.seq))
 +        return
 +    }
 +    if verb == 'f' && tsp_frame(doc, mut sink.flow) { return }

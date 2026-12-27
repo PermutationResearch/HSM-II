@@ -112,16 +112,6 @@ index 76e117617..559ac63e3 100644
      let match_cursor: u64 = match state.overlay {
          .Find(fb) => {
              if cols > 0u64 && rows > 0u64 && fb.matches.len() > 0u64 {
-@@ -2936,7 +2946,8 @@ pub fn view_pane<Msg>(state: PaneState, mut v: ui.View<Msg>) {
-
-         let grid_w: f32 = cols.to_f32() * cw
-         let grid_h: f32 = rows.to_f32() * ch
--        let has_kitty_draws: bool = state.media.draws.len() > 0u64
-+        // Pictures are placed by rows that follow on, so a folded view leaves them out.
-+        let has_kitty_draws: bool = state.media.draws.len() > 0u64 && state.snap_abs.is_empty()
-         if has_kitty_draws {
-             rn_emit_kitty_layer(mut v, state, "term_kitty_bg", false, false, pad_x, pad_y, grid_w, grid_h)
-         }
 diff --git a/session.blood b/session.blood
 index df53d286f..72bbc3db3 100644
 --- a/session.blood
@@ -235,6 +225,14 @@ index df53d286f..72bbc3db3 100644
      state.term.clear_dirty()
      let sel_fg_changed: bool = state.selection_fg_override != state.live_selection_fg_override
      state.selection_bg_override = state.live_selection_bg_override
+@@ -1297,6 +1324,7 @@ priv fn se_refresh_media(mut state: PaneState) {
+             state.term,
+             state.snap.screen is vt.ActiveScreen.Alternate,
+             state.snap_evicted_rows,
++            state.snap_abs.view_of(),
+             state.snap.scroll.scrollback_len,
+             state.snap.scroll.viewport_offset,
+             state.snap.scroll.viewport_rows,
 @@ -1615,7 +1642,163 @@ priv fn se_term_row_line_size(term: vt.Terminal, row: u64) -> vt.LineSize {
      }
  }
@@ -592,3 +590,34 @@ index df53d286f..72bbc3db3 100644
 
      // 1. Cursor blink (and returning to solid-on after blur, disable, or idle stop).
      if !se_blink_active(state, now_ns) {
+diff --git a/kitty_media.blood b/kitty_media.blood
+--- a/kitty_media.blood
++++ b/kitty_media.blood
+@@ -540,6 +540,7 @@ pub fn resolve_kitty_snapshot(
+     term: vt.Terminal,
+     alt_screen: bool,
+     snap_evicted_rows: u64,
++    folded_view: [u64],
+     sb_len: u64,
+     vp_offset: u64,
+     vp_rows: u64,
+@@ -664,6 +665,19 @@ pub fn resolve_kitty_snapshot(
+                 },
+                 .Virtual => {},
+             }
++            // Place images in the same projected rows as the text. Resolve
++            // before clipping so an image above the old viewport can appear.
++            if has_pos && !folded_view.is_empty() {
++                let top = vp_top_life - snap_evicted_rows
++                let row = top.to_i64() + rel_row
++                has_pos = false
++                for shown in 0u64..folded_view.len() {
++                    if folded_view[shown].to_i64() != row { continue }
++                    rel_row = shown.to_i64()
++                    has_pos = true
++                    break
++                }
++            }
+             if has_pos {
+                 km_emit_direct_placement(
+                     term.sink.kitty,

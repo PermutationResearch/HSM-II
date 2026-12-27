@@ -15,7 +15,7 @@ if ! command -v gcc >/dev/null || ! command -v make >/dev/null ||
   ! printf 'int main(void) { return 0; }\n' | gcc -x c - -o /dev/null 2>/dev/null; then
   missing+=(build-essential)
 fi
-for p in patch zsh fish tmux sqlite3 jq perl lsof pdftoppm:poppler-utils ffmpeg yacc:bison /usr/sbin/sshd:openssh-server zbarimg:zbar-tools; do
+for p in patch zsh fish tmux sqlite3 jq perl lsof pdftoppm:poppler-utils ffmpeg lua:lua5.4 yacc:bison /usr/sbin/sshd:openssh-server zbarimg:zbar-tools; do
   command -v "${p%:*}" >/dev/null || missing+=("${p#*:}")
 done
 missing+=(libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libxkbcommon-dev libxcb1-dev mesa-vulkan-drivers libvulkan1 fonts-dejavu-core curl unzip ncurses-bin python3 util-linux)

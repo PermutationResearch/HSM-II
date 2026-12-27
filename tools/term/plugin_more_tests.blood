@@ -7,3 +7,15 @@ test "plugin lifecycle reload counts and chrome kinds" {
     assert bt_plugin_block_kinds().contains("button")
     assert bt_plugin_chrome_ok("css") && !bt_plugin_chrome_ok("eval")
 }
+
+test "a manifest rewritten in place counts as one reload" {
+    let extra = BtExtra {}
+    bt_plugin_observe(mut extra, "live", "first")
+    bt_plugin_observe(mut extra, "live", "")
+    assert !extra.plugin_lives[0u64].loaded
+    bt_plugin_observe(mut extra, "live", "second")
+    bt_plugin_observe(mut extra, "live", "second")
+    assert extra.plugin_lives.len() == 1u64
+    assert extra.plugin_lives[0u64].loaded
+    assert extra.plugin_lives[0u64].reloads == 1u64
+}

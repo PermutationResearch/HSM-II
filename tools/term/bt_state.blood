@@ -79,6 +79,7 @@ priv struct BtExtra {
     plugin_buttons: Vec<(str, str)> = [],
     /// Each pane with the title plugins last gave it.
     titled: Vec<str> = [],
+    plugin_lives: Vec<BtPluginLife> = [],
     /// What the system was last told of secure entry and the menu bar.
     system_told: str = "",
     /// The key registered to show the app, and the window it was registered on.

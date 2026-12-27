@@ -120,7 +120,7 @@ priv fn bt_canvas_draw(file: str, words: [str]) -> Result<(), str> needs { std.s
             shape.text.push(words[i])
         }
         if shape.text.is_empty() { return .Err("there are no words to write") }
-    } else if kind == "rect" || kind == "ellipse" || kind == "arrow" {
+    } else if kind == "rect" || kind == "ellipse" || kind == "arrow" || kind == "move" {
         if words.len() != 5u64 { return .Err("$kind takes X Y W H") }
         let w: Option<i64> = try std.num.parse_i64(words[3u64])
         let h: Option<i64> = try std.num.parse_i64(words[4u64])
@@ -128,13 +128,19 @@ priv fn bt_canvas_draw(file: str, words: [str]) -> Result<(), str> needs { std.s
         shape.w = w
         shape.h = h
     } else {
-        return .Err("$kind is not rect, ellipse, arrow or text")
+        return .Err("$kind is not rect, ellipse, arrow, text or move")
     }
     let text: str = bt_canvas_board(file)?
     let read: Option<BtBoard> = try std.json.decode<BtBoard>(text)
     let .Some(board) = read else { return .Err("$file has a shape that is not understood") }
-    board.items.push(move shape)
-    let wrote = try std.sys.Fs.write(file, std.bytes.of_str(std.json.encode(board)))
+    let changed = if kind == "move" {
+        let index = bt_canvas_select(board, x, y) ?? return .Err("no shape at $x,$y")
+        bt_canvas_move(move board, index, shape.w, shape.h)
+    } else {
+        board.items.push(move shape)
+        move board
+    }
+    let wrote = try std.sys.Fs.write(file, std.bytes.of_str(bt_canvas_export(changed)))
     if wrote is .Err(_) { return .Err("$file cannot be written") }
     .Ok(())
 }

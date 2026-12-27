@@ -3,7 +3,8 @@
 namespace bterm
 
 priv const BT_SCENARIO_HELP: str = "bterm shot FILE.txt... [--out DIR] [--flat] [--size WxH[@S]] [--theme light|dark|both] [--prelude FILE]
-bterm film FILE.txt --out FILE.mp4 [--fps N] [--still NAME]
+bterm film FILE.txt --out FILE.mp4 [--fps N] [--still NAME] [--audio FILE.wav]
+Use record SECONDS in a movie. Pass --lua for a trusted Lua program that prints scenario lines.
 bterm serve [--control SOCKET] [--out DIR]
 bterm ctl [--control SOCKET] --file FILE.txt
 Only run trusted scenarios. Each line is a command, e.g. ready, split right,
@@ -131,6 +132,7 @@ priv struct BtScript {
     socket: str,
     work: str = "",
     movie: str = "",
+    audio: str = "",
     still: str = "",
     fps: u64 = 4,
     frames: u64 = 0,
@@ -144,6 +146,21 @@ priv fn bt_script_play(mut play: BtScript, file: str, body: str) -> Result<str, 
         number += 1u64
         let words = match bt_script_words(line) { .Ok(v) => v, .Err(why) => return bt_refuse("$file:$number: $why") }
         if words.is_empty() { continue }
+        if words[0u64] == "record" {
+            if words.len() != 2u64 || play.movie.is_empty() { return bt_refuse("$file:$number: record SECONDS requires film") }
+            let seconds = bt_number(words[1u64]) ?? 0u64
+            if seconds < 1u64 || seconds > 60u64 { return bt_refuse("$file:$number: record 1 to 60 seconds") }
+            if !play.still.is_empty() { continue }
+            let start = std.sys.Clock.now()
+            for i in 0u64..bt_film_frames(seconds, play.fps) {
+                let _ = bt_script_ask(play.socket, ["picture", "${play.work}/${play.frames}.png"])?
+                play.frames += 1u64
+                let deadline = start + (i + 1u64) * 1_000_000_000u64 / play.fps
+                let now = std.sys.Clock.now()
+                if now < deadline { std.sys.Clock.sleep(std.time.millis(((deadline - now) / 1_000_000u64).to_i64())) }
+            }
+            continue
+        }
         let shot = words[0u64] == "shot" && words.len() == 2u64
         if shot && !play.suffix.is_empty() { words[1u64] = "${words[1u64]}${play.suffix}" }
         if !play.still.is_empty() && shot && words[1u64] == play.still {
@@ -171,7 +188,11 @@ priv fn bt_script_film(play: BtScript) -> Result<str, str> needs { std.sys.Proce
     }
     if play.frames == 0u64 { return bt_refuse("no frames to encode") }
     let cmd = std.sys.command("ffmpeg")
-    cmd.args = ["-nostdin", "-loglevel", "error", "-y", "-framerate", "${play.fps}", "-i", "${play.work}/%d.png", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-movflags", "+faststart", play.movie.clone()]
+    cmd.args = ["-nostdin", "-loglevel", "error", "-y", "-framerate", "${play.fps}", "-i", "${play.work}/%d.png"]
+    if !play.audio.is_empty() {
+        for arg in ["-i", play.audio.clone(), "-af", "apad", "-shortest", "-c:a", "aac"] { std.sys.arg(mut cmd, arg) }
+    }
+    for arg in ["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-movflags", "+faststart", play.movie.clone()] { std.sys.arg(mut cmd, arg) }
     let .Ok(out) = try std.sys.Process.run_status(cmd) else { return bt_refuse("film needs ffmpeg on PATH") }
     if out.status is .Code { code } && code == 0 { return bt_done(play.movie) }
     bt_refuse("ffmpeg: ${out.stderr}")
@@ -254,6 +275,7 @@ priv fn bt_script_execute(words: [str]) -> Result<str, str> needs { std.sys.Proc
         return bt_script_session(BtScript { socket: ep }, "", "", "", out, true)
     }
     let flat = bt_flag(mut args, "--flat")
+    let lua = bt_flag(mut args, "--lua")
     let prelude = match bt_flag_value(mut args, "--prelude") { .Some(f) => std.sys.Fs.read_text(f) ?? return bt_refuse("cannot read $f"), .None => "" }
     let size = bt_flag_value(mut args, "--size") ?? "1024x640"
     let dimensions = std.text.split(size, "@")
@@ -266,9 +288,15 @@ priv fn bt_script_execute(words: [str]) -> Result<str, str> needs { std.sys.Proc
     if film {
         play.movie = out.clone()
         play.still = bt_flag_value(mut args, "--still") ?? ""
+        if bt_flag_value(mut args, "--audio") is .Some(audio) {
+            if !play.still.is_empty() { return bt_refuse("audio requires a movie") }
+            play.audio = if audio == "auto" { bt_film_audio_name(out) } else { audio.clone() }
+            if !(std.sys.Fs.exists(play.audio) ?? false) { return bt_refuse("missing audio: ${play.audio}") }
+        }
         play.fps = bt_number(bt_flag_value(mut args, "--fps") ?? "4") ?? 0u64
         if args.len() != 1u64 || play.fps < 1u64 || play.fps > 60u64 { return bt_refuse(BT_SCENARIO_HELP) }
     }
+    if lua && (args.len() != 1u64 || !args[0u64].ends_with(".lua")) { return bt_refuse("--lua expects a trusted .lua file") }
     if args.is_empty() { args = ["single", "split", "palette", "find", "tabs"] }
     let files: Vec<str> = []
     for path in args {
@@ -281,12 +309,17 @@ priv fn bt_script_execute(words: [str]) -> Result<str, str> needs { std.sys.Proc
     if files.is_empty() { return bt_refuse("no .txt scenarios") }
     for file in files {
         let name = std.path.file_name(file) ?? "shot"
-        if name.ends_with(".txt") { name = name[0u64..name.len() - 4u64].clone() }
-        let body = match file {
+        if name.ends_with(".txt") || lua { name = name[0u64..name.len() - 4u64].clone() }
+        let body = if lua {
+            let printed = bt_over_local(["lua", "--", file.clone()])?
+            let lines = ""
+            for line in bt_lua_project(printed) { lines.push("$line\n") }
+            lines
+        } else { match file {
             "single" => "shot single", "split" => "split right\nready\nshot split",
             "palette" => "palette\nshot palette", "find" => "find\nshot find", "tabs" => "tab new\nready\nshot tabs",
             _ => std.sys.Fs.read_text(file) ?? return bt_refuse("cannot read $file"),
-        }
+        } }
         for mode in themes {
             let suffix = if theme == "both" && mode == "dark" { "-dark" } else { "" }
             let dir = if flat || film { out.clone() } else { std.path.join(out, "$name$suffix") }

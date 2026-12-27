@@ -263,10 +263,10 @@ or macOS to check the workflow entirely with local fixtures.
   command list (`bterm ctl do fold_output`), or by itself when a command ends
   with more than `fold_output` lines (0, the default, never). A click on
   "⋯ N lines" opens it, and so does finding something inside it. Copy Command
-  Output and a selection dragged across a fold take the folded rows too. While
-  anything is folded, pictures are not drawn in that pane, and a selected line
-  is not joined to the rows it wraps onto. A resize that wraps the lines anew
-  may open folds.
+  Output and a selection dragged across a fold take the folded rows too.
+  Folding leaves wrapped lines intact at the boundary and keeps absolute
+  Kitty image placements visible. Relative or virtual placements prevent a new
+  fold. A resize that wraps the lines anew may open folds.
 - What `du`, `ls -l`, `git status`, `git log --oneline` and `docker ps` printed
   is drawn as a table or with badges when the command ends; `Raw` and `Lens` on
   its badge turn it over to the text and back. A command with a pipe or a
@@ -279,12 +279,28 @@ or macOS to check the workflow entirely with local fixtures.
   usual pager. The override lasts for one command.
 - Programs can send a static TSP flow to display card headings, text and tables
   in terminal cells. Open a non-listening flow, add one column to `main` and
-  close with `keep: true`. The terminal ignores alternate-screen flows and
-  does not send acknowledgements or handle interactive controls or updates.
+  close with `keep: true`. Alternate-screen flows are ignored.
+  `bterm ctl tsp PANE listen on` opts that pane into hello replies, frame
+  acknowledgements and sequential updates. Send one `["replace","main",NODE]`
+  operation per update with the next sequence number. The last accepted
+  frame renders on close with `keep: true`. While the surface is open,
+  `bterm ctl tsp PANE action ID ACT` sends an action to the program.
+  `bterm ctl tsp PANE listen off` clears the active surface and pending replies.
 - "Tidy Tab Title" takes a name from the agent. "New Block…" lists the kinds of
   block; bind `new_block_chooser` to a tab or split key to be asked every time.
 - "Start at Login: On or Off" (`bterm ctl login-item`) writes a LaunchAgent.
-- "All Settings" lists every setting in pages; Enter changes one.
+- "All Settings" lists settings by page. Enter changes one.
+  `bterm ctl settings catalog [KEY]` prints keys, pages, types and defaults
+  separated by tabs. `bterm ctl theme pane NAME` changes the active pane's
+  colours. Use `theme pane default` to restore the window theme.
+- `bterm ctl register` installs a desktop entry on Linux or registers the
+  application bundle on macOS. `register windows-script` prints file association
+  commands for a Windows host with `bterm.exe` on its PATH.
+- `bterm ctl browser draw FILE move X Y DX DY` moves the topmost shape at a
+  point. `bterm ctl browser export-canvas FILE` writes board JSON to stdout.
+- `bterm ctl plugin status` reports loads, reloads and removals detected during
+  manifest refresh. `plugin supports block KIND` and `plugin supports chrome KIND`
+  check the advertised plugin vocabulary.
 - `bterm ctl closed` lists what was closed; `reopen N` brings that one back.
 - Notes sent with OSC 9 or OSC 777 come as notifications when the pane is out of
   sight, and are kept in the Notification Center.
@@ -531,6 +547,9 @@ A folder may carry Tern's `plugin.toml`, alone or beside `plugin.json`: `schema`
 `host`, `window`, `capabilities`, `styles`, `[[blocks]]` and `[[lenses]]`. A
 block is a command that opens a pane running it. A node with a click action is a
 line you can click in a lens; in a block it is numbered, and its digit does it.
+Use `ui.button(label, {actions = {click = "open"}})` for a button or
+`ui.input(label, {actions = {submit = "rename"}})` for a line of input in
+a block. The submitted line arrives as `ev.value`.
 
 `tern.fs` and `tern.process` need `"fs"` or `"process"` in `capabilities`, and
 your yes to that, apart from the one that installed it:
@@ -587,10 +606,11 @@ cost as it lists them, and the model beside Send. With less room the last ones g
 first. Send types Enter into the pane. `bterm ctl bar` says what it shows.
 
 Updates are off until you name your own checkout: `bterm ctl update from FOLDER`.
-`bterm ctl update` lists what the branch it follows has that you do not; `update
-apply` asks for a typed yes at a terminal, fast-forwards, and builds and installs
-the terminal (and `tools/agent` as `code-agent`); `update back` builds what was
-there before. Nothing is checked or installed on its own.
+`bterm ctl update` lists upstream commits. `update notes` summarizes the first 20. After a typed yes at a terminal, `update apply` fast-forwards the checkout,
+builds and installs the terminal and installs `tools/agent` as `code-agent`.
+If installation fails, it attempts to rebuild and reinstall the previous Git
+revision and still reports failure. `update back` does the same rebuild on
+request. Neither operation rewinds the checkout.
 
 `bterm FOLDER` starts there, and `-e COMMAND` runs a command, as `--cmd` does.
 
@@ -641,6 +661,11 @@ shot example
   Choose a new Unix socket path inside a private folder.
 - `bterm film demo.txt --out demo.mp4 --fps 4` renders one frame per command
   through ffmpeg. Keep the viewport fixed throughout a film. Use
-  `--still example --out example.png` to stop at one named shot. This records
-  a silent sequence of command results. Lua production projects, continuous
-  animation capture and audio tracks remain unsupported.
+  `--still example --out example.png` to stop at one named shot. For continuous
+  capture use `record SECONDS` in a movie script (1–60 seconds per command).
+  Add `--audio FILE.wav` to mux a soundtrack, or `--audio auto` for a WAV
+  beside the MP4 with the same base name.
+- `bterm shot --lua project.lua` or `bterm film --lua project.lua` runs a
+  trusted Lua program with `lua` on PATH. It runs as the current user, before
+  the private terminal starts. Print one scenario command per line, e.g.
+  `print("shot initial")`. Blank lines and lines starting with `--` are ignored.

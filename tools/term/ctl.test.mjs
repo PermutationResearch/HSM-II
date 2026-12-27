@@ -749,6 +749,83 @@ test("dropped paths land at the prompt, each as one word", { skip }, async (t) =
   await shows(m, "1.1", "[/tmp/a b][/tmp/it's]");
 });
 
+test(
+  "TSP replies reach only the listening pane and closing commits the update",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    const pane = "1.1";
+    const fixture = path.join(m.root, "surface.cjs");
+    writeFileSync(
+      fixture,
+      String.raw`
+    const fs = require("node:fs");
+    const send = (tag, data) => process.stdout.write("\x1b_tsp;" + tag + ";" + JSON.stringify(data) + "\x1b\\");
+    process.stdin.setRawMode(true);
+    console.log("surface ready");
+    let data = "";
+    process.stdin.on("data", (bytes) => {
+      data += bytes;
+      for (const token of ["hello", "ack", "action"]) {
+        if (data.includes("\x1b_tsp;" + token + ";")) fs.writeFileSync(process.env.HOME + "/" + token, data);
+      }
+      if (data === "g") {
+        send("q", {q: "hello", v: [1]});
+        send("o", {id: "box", mode: "flow", listen: true});
+        const text = (text) => ({id: "label", k: "text", p: {text}});
+        send("f", {sf: "box", s: 1, ops: [["add", "main", "box", null, text("old")]]});
+        send("u", {sf: "box", s: 2, ops: [["replace", "main", text("committed result")]]});
+      }
+      if (data.includes("\x1b_tsp;action;")) send("x", {id: "box", keep: true});
+    });
+  `,
+    );
+    await shows(m, pane, "$");
+    m.ok("type", pane, "node " + fixture, "--enter");
+    await shows(m, pane, "surface ready");
+    assert.match(m.ctl("tsp", pane, "action", "save", "click").stderr, /no listening surface/);
+    m.ok("tsp", pane, "listen", "on");
+    m.ok("type", pane, "g");
+    const received = (name) => {
+      const pathName = path.join(m.root, name);
+      return existsSync(pathName) ? readFileSync(pathName, "utf8") : "";
+    };
+    await until(() => received("ack").includes('"s":2'), "frame and update replies");
+    assert.match(received("hello"), /"listen":true/);
+    m.ok("tsp", pane, "action", "save", "click");
+    await until(() => received("action").includes('"act":"click"'), "action reply");
+    await until(() => m.ok("text", pane).includes("committed result"), "final cells");
+    m.ok("tsp", pane, "listen", "off");
+  },
+);
+
+test("settings catalog, plugin lifecycle, capabilities and registration", { skip }, async (t) => {
+  const m = machine(t);
+  const dir = installed(m, "live", { theme: "first" });
+  await m.start();
+  assert.match(m.ok("settings", "catalog", "shell"), /^shell\tTerminal\ttext\t""$/);
+  assert.match(m.ok("settings", "catalog"), /^smooth_scroll\tTerminal\tbool\tfalse$/m);
+  assert.match(m.ctl("settings", "catalog", "unknown").stderr, /unknown setting/);
+  assert.equal(m.ok("plugin", "supports", "block", "card"), "yes");
+  assert.equal(m.ok("plugin", "supports", "chrome", "title"), "yes");
+  assert.equal(m.ok("plugin", "supports", "chrome", "unknown"), "no");
+  const status = () => m.ok("plugin", "status");
+  await until(() => status() === "live\tloaded\treloads=0", "plugin load");
+  // Publish one complete replacement, so an empty file cannot look like an unload.
+  writeFileSync(path.join(dir, "next.json"), JSON.stringify({ theme: "second" }));
+  renameSync(path.join(dir, "next.json"), path.join(dir, "plugin.json"));
+  await until(() => status() === "live\tloaded\treloads=1", "linked plugin reload");
+  rmSync(dir, { recursive: true });
+  await until(() => status() === "live\tunloaded\treloads=1", "plugin removal");
+  assert.match(m.ok("register", "windows-script"), /ftype BloodTerminal="bterm\.exe" "%1"/);
+  if (process.platform === "linux") {
+    assert.equal(m.ok("register"), "registered");
+    const entry = path.join(m.root, ".local/share/applications/blood-terminal.desktop");
+    assert.match(readFileSync(entry, "utf8"), /x-scheme-handler\/bterm/);
+  }
+});
+
 test("settings, shortcuts of one and several presses, and recording one", { skip }, async (t) => {
   const m = machine(t);
   await m.start();
@@ -793,6 +870,14 @@ test("a theme of one's own is imported from a file and chosen", { skip }, async 
   m.ok("theme", "set", "campfire");
   assert.match(m.ok("theme", "colors"), /background 29 32 33/);
   assert.equal(m.ctl("theme", "set", "nothing").status, 1);
+  m.ok("theme", "pane", "Blood Dark");
+  assert.equal(m.ok("theme", "pane"), "Blood Dark");
+  assert.doesNotMatch(m.ok("theme", "colors"), /background 29 32 33/);
+  assert.match(m.ok("theme", "list"), /^campfire \*$/m);
+  m.ok("theme", "pane", "default");
+  assert.match(m.ok("theme", "colors"), /background 29 32 33/);
+  writeFileSync(source, ":root { --tv-bg: #fff; }");
+  assert.match(m.ctl("theme", "import", source).stderr, /both background and foreground/);
   writeFileSync(source, "hello\n");
   assert.equal(m.ctl("theme", "import", source).status, 1);
 });
@@ -2355,6 +2440,17 @@ test("the assistant's tool operates the terminal over MCP", { skip }, async (t) 
     ],
   );
   assert.notEqual(m.ctl("browser", "draw", board, "blob", "1", "2").status, 0);
+  m.ok("browser", "draw", board, "move", "85", "35", "-3", "12");
+  const moved = JSON.parse(m.ok("browser", "export-canvas", board));
+  assert.deepEqual(
+    moved.items.map((it) => [it.x, it.y]),
+    [
+      [7, 32],
+      [-5, 8],
+    ],
+  );
+  assert.match(m.ctl("browser", "draw", board, "move", "500", "50", "1", "2").stderr, /no shape/);
+  assert.deepEqual(JSON.parse(readFileSync(board, "utf8")), moved);
 });
 
 /** `plugin install|link` at a terminal, where the person types `answer`. */
@@ -2777,12 +2873,13 @@ tern.lens.define("names", {
 })
 tern.block.define("list", {
   init = function() return { books = { "Emma" } } end,
-  event = function(state) table.insert(state.books, "Dune") end,
+  event = function(state, ev) table.insert(state.books, ev.value or "Dune") end,
   key = function(state, key) table.insert(state.books, "key " .. key) end,
   view = function(state)
     return { main = tern.ui.col({
       tern.ui.text(table.concat(state.books, ", ")),
-      tern.ui.text("Add a book", { actions = { click = "add" } }),
+      tern.ui.button("Add a book", { actions = { click = "add" } }),
+      tern.ui.input("Title", { actions = { submit = "name" } }),
     }) }
   end,
 })
@@ -2822,6 +2919,12 @@ tern.block.define("list", {
     await until(shows_("Emma, Dune"), "its action");
     m.ok("write", "x");
     await until(shows_("Emma, Dune, key x"), "a key");
+    await until(shows_("[2] Title:"), "editable field");
+    m.ok("write", "2");
+    await until(shows_("Enter value"), "input prompt");
+    const focused = block();
+    m.ok("type", [focused.window, focused.pane].join("."), "The Hobbit", "--enter");
+    await until(shows_("Emma, Dune, key x, The Hobbit"), "submitted value");
   },
 );
 
@@ -3293,6 +3396,7 @@ test("updates from the owner's checkout, only after a yes, and goes back", { ski
   assert.equal(m.ok("update"), "Up to date.");
   release("two");
   assert.match(m.ok("update"), /^[0-9a-f]+ release two$/);
+  assert.match(m.ok("update", "notes"), /^- [0-9a-f]+ release two$/);
   assert.match(m.ctl("update", "apply").stderr, /a person at a terminal/);
   assert.ok(!existsSync(at("installed")));
   atTerminal(m, ["update", "apply"], "yes");
@@ -3313,6 +3417,11 @@ test("updates from the owner's checkout, only after a yes, and goes back", { ski
   m.ok("set", "update_check", "true");
   await until(() => m.ok("notices").includes("newer version"), "the news", 30_000);
   assert.notEqual(known(), 0, "nothing was downloaded");
+  writeFileSync(at("there/tools/term/build.sh"), "exit 1\n");
+  git("there", "commit", "-qam", "broken build");
+  const rollback = atTerminal(m, ["update", "apply"], "yes");
+  assert.match(rollback.stdout, /install failed, previous revision reinstalled/);
+  assert.equal(readFileSync(at(".local/bin/code-agent"), "utf8"), "two");
   m.ok("update", "from", "off");
   assert.match(m.ctl("update").stderr, /updates are off/);
 });
@@ -3693,6 +3802,15 @@ test(
     writeFileSync(settings, "theme.dark: dark-nord\n");
     await sleep(1100);
     assert.equal(m.ok("theme", "colors"), fixed);
+    m.ok("theme", "pane", "omp-dark");
+    assert.doesNotMatch(m.ok("theme", "colors"), /^background 13 17 23/);
+    writeFileSync(settings, "theme.dark: dark-github\n");
+    await until(
+      () => /^background 13 17 23/.test(m.ok("theme", "colors")),
+      "the pane's own omp profile",
+    );
+    m.ok("theme", "pane", "default");
+    assert.equal(m.ok("theme", "colors"), fixed);
   },
 );
 
@@ -3988,7 +4106,8 @@ test(
     await shows(m, `${last.window}.${last.pane}`, "a line");
     ask("/not/there");
     await until(() => m.ok("toast").includes("/not/there is not there"), "a word about it");
-    assert.equal(m.ctl("register").status, 1, "not in an application bundle");
+    if (process.platform === "darwin")
+      assert.equal(m.ctl("register").status, 1, "not in an application bundle");
   },
 );
 
@@ -4933,7 +5052,29 @@ test("shot and film capture real headless frames, layouts and named stills", { s
   run("film", file, "--still", "pair", "--out", still, ...options);
   assert.equal(readFileSync(still).subarray(1, 4).toString(), "PNG");
   const movie = path.join(m.root, "example.mp4");
-  run("film", file, "--out", movie, ...options);
+  writeFileSync(file, "shot initial\nrecord 1\n");
+  execFileSync("ffmpeg", [
+    "-loglevel",
+    "error",
+    "-f",
+    "lavfi",
+    "-i",
+    "sine=duration=0.5",
+    path.join(m.root, "example.wav"),
+  ]);
+  run("film", file, "--out", movie, "--audio", "auto", ...options);
+  const audio = execFileSync("ffprobe", [
+    "-loglevel",
+    "error",
+    "-select_streams",
+    "a:0",
+    "-show_entries",
+    "stream=codec_name",
+    "-of",
+    "json",
+    movie,
+  ]);
+  assert.equal(JSON.parse(audio).streams[0].codec_name, "aac");
   const data = execFileSync("ffprobe", [
     "-loglevel",
     "error",
@@ -4947,6 +5088,13 @@ test("shot and film capture real headless frames, layouts and named stills", { s
   ]);
   const [stream] = JSON.parse(data).streams;
   assert.deepEqual([stream.width, stream.height], [540, 360]);
-  assert.ok(Number(stream.nb_frames) >= 2);
+  assert.equal(Number(stream.nb_frames), 5);
+  if (spawnSync("lua", ["-v"]).status === 0) {
+    const project = path.join(m.root, "project.lua");
+    writeFileSync(project, 'for i=1,2 do print("shot lua" .. i) end\n');
+    run("shot", "--lua", project, "--out", m.root, ...options);
+    for (const name of ["lua1", "lua2"])
+      assert.ok(existsSync(path.join(m.root, "project", name + ".png")));
+  }
   assert.equal(m.ctl("ls").status, 1);
 });

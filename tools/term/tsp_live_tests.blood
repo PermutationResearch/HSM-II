@@ -1,7 +1,8 @@
 namespace bterm
 
 test "TSP hello and acknowledgements are JSON replies" {
-    let hello = bt_tsp_hello("{}")
+    let hello = bt_tsp_hello("{\"v\":[1,2]}")
+    assert bt_tsp_hello("{\"v\":[2]}").body.contains("\"ok\":false")
     assert hello.kind == "hello" && hello.body.contains("\"listen\":true")
     assert bt_tsp_ack(2).body.contains("\"s\":2")
     assert bt_tsp_action("ok", "press").body.contains("press")
@@ -13,4 +14,23 @@ test "listening flows accept updates and actions" {
     assert bt_tsp_accepts("u", true)
     assert bt_tsp_update_ok("{\"ops\":[[\"replace\",\"main\"]]}")
     assert !bt_tsp_update_ok("{\"ops\":[]}")
+}
+
+test "opted in flow acknowledges ordered replacements and commits only the last frame" {
+    let term = vt.Terminal.new(8u64, 40u64)
+    term.sink.tsp_listen(true)
+    term.feed_str("\x1b_tsp;q;{\"q\":\"hello\",\"v\":[1]}\x1b\\")
+    term.feed_str("\x1b_tsp;o;{\"id\":\"report\",\"mode\":\"flow\",\"listen\":true}\x1b\\")
+    assert term.sink.tsp_interactive()
+    term.feed_str(bt_tsp_frame(BT_TSP_CARD))
+    let update = "\x1b_tsp;u;{\"sf\":\"report\",\"s\":2,\"ops\":[[\"replace\",\"main\",{\"id\":\"msg\",\"k\":\"text\",\"p\":{\"text\":\"Done\"}}]]}\x1b\\"
+    term.feed_str(update)
+    term.feed_str(update)
+    term.feed_str(BT_TSP_CLOSE)
+    assert !term.sink.tsp_interactive()
+    assert term.sink.tsp_pending.len() == 3u64
+    assert term.row_text(0u64) == "Done"
+    assert term.row_text(1u64) == ""
+    term.sink.tsp_listen(false)
+    assert term.sink.tsp_pending.is_empty()
 }

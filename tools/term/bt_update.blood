@@ -88,6 +88,17 @@ priv fn bt_update_watch(mut app: BtApp) needs { std.sys.Env, std.sys.Fs, std.sys
     bt_add_notice(mut app, 0u64, pane, "update", "There is a newer version: `bterm ctl update` lists it", std.sys.Clock.now())
 }
 
+priv fn bt_update_restore(u: BtUpdate) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let aside: str = std.path.join(bt_state_dir(), "before")
+    // The checkout stays as it is: the old commit is unpacked beside it.
+    let script: str = "rm -rf \"$$2\" && mkdir -p \"$$2\" && git -C \"$$1\" archive \"$$3\" | tar -x -C \"$$2\""
+    if bt_over_local(["sh", "-c", script, "sh", u.from.clone(), aside.clone(), u.before.clone()]) is .Err(why) {
+        std.sys.Stdio.eprintln("bterm: $why")
+        return 1u8
+    }
+    return if bt_update_install(aside) { 0u8 } else { 1u8 }
+}
+
 /// `bterm ctl update [from FOLDER|off] | [apply|back]`.
 priv fn bt_ctl_update(words: [str]) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs } {
     let what: str = if words.len() > 1u64 { words[1u64].clone() } else { "" }
@@ -110,14 +121,7 @@ priv fn bt_ctl_update(words: [str]) -> u8 needs { std.sys.Process, std.sys.Env, 
     if what == "back" {
         if u.before.is_empty() { std.sys.Stdio.eprintln("bterm: there was no update to go back from"); return 1u8 }
         if !bt_update_yes("This builds and installs ${u.before} again.") { return 1u8 }
-        let aside: str = std.path.join(bt_state_dir(), "before")
-        // The checkout stays as it is: the old commit is unpacked beside it.
-        let script: str = "rm -rf \"$$2\" && mkdir -p \"$$2\" && git -C \"$$1\" archive \"$$3\" | tar -x -C \"$$2\""
-        if bt_over_local(["sh", "-c", script, "sh", u.from.clone(), aside.clone(), u.before.clone()]) is .Err(why) {
-            std.sys.Stdio.eprintln("bterm: $why")
-            return 1u8
-        }
-        return if bt_update_install(aside) { 0u8 } else { 1u8 }
+        return bt_update_restore(u)
     }
     git.push("fetch")
     git.push("--quiet")
@@ -126,10 +130,11 @@ priv fn bt_ctl_update(words: [str]) -> u8 needs { std.sys.Process, std.sys.Env, 
         .Ok(text) => text,
         .Err(why) => { std.sys.Stdio.eprintln("bterm: $why"); return 1u8 },
     }
+    if what == "notes" { let _ = try std.sys.Stdio.write_out(bt_release_notes(new)); return 0u8 }
     if new.is_empty() { let _ = try std.sys.Stdio.write_out("Up to date.\n"); return 0u8 }
     let _ = try std.sys.Stdio.write_out(new)
     if what != "apply" { return 0u8 }
-    if !bt_update_yes("This builds and installs the commits above.") { return 1u8 }
+    if !bt_update_yes("This builds and installs the commits above and rebuilds the previous revision if installation fails.") { return 1u8 }
     let was: str = match bt_over_local(["git", "-C", u.from.clone(), "rev-parse", "HEAD"]) {
         .Ok(text) => std.text.trim(text).clone(),
         .Err(why) => { std.sys.Stdio.eprintln("bterm: $why"); return 1u8 },
@@ -138,6 +143,13 @@ priv fn bt_ctl_update(words: [str]) -> u8 needs { std.sys.Process, std.sys.Env, 
         std.sys.Stdio.eprintln("bterm: $why")
         return 1u8
     }
-    let _ = bt_update_keep(BtUpdate { from: u.from.clone(), before: was })
-    if bt_update_install(u.from) { 0u8 } else { 1u8 }
+    let previous = BtUpdate { from: u.from.clone(), before: was }
+    if !bt_update_keep(previous) { std.sys.Stdio.eprintln("bterm: cannot save rollback revision"); return 1u8 }
+    let installed = bt_update_install(u.from)
+    if bt_update_should_rollback(installed, previous.before) {
+        if bt_update_restore(previous) == 0u8 {
+            std.sys.Stdio.eprintln("bterm: install failed, previous revision reinstalled")
+        } else { std.sys.Stdio.eprintln("bterm: install and rollback failed") }
+    }
+    if installed { 0u8 } else { 1u8 }
 }

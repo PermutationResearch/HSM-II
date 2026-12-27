@@ -108,7 +108,7 @@ priv fn bt_css_color(value: str, vars: [(str, str)], depth: u64) -> Option<ui.te
 /// The variables of Tern's sheets that name a colour the terminal has.
 priv fn bt_css_name(name: str) -> str {
     match name {
-        "--tv-bg" | "--bg-3" => "background", "--tv-fg" | "--t1" => "foreground", "--tv-cur" => "cursor-color",
+        "--tv-bg" | "--bg-3" | "--background" => "background", "--tv-fg" | "--t1" | "--foreground" => "foreground", "--tv-cur" => "cursor-color",
         "--tv-cur-ink" => "cursor-text", "--tv-sel" | "--tv-sel-a" => "selection-background",
         _ => if name.starts_with("--ansi") { "ansi ${name[6u64..name.len()]}" } else { "" },
     }

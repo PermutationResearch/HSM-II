@@ -47,6 +47,8 @@ local function node(k, p, c) return { k = k, p = p or {}, c = c } end
 -- What a node does when clicked comes with its props.
 local function acts(n, p) if p then n.p.actions = p.actions end return n end
 function ui.text(spans, p) return acts(node("text", { spans = spans }), p) end
+function ui.button(label, p) return acts(node("button", { label = label }), p) end
+function ui.input(label, p) return acts(node("input", { label = label, value = p and p.value }), p) end
 function ui.col(c, p) return acts(node("col", nil, c), p) end
 ui.lines = ui.col
 function ui.row(c, p) return acts(node("row", nil, c), p) end
@@ -79,6 +81,8 @@ local render
 local function draw_node(n, out)
   local p = n.p or {}
   if n.k == "text" then table.insert(out, flat(p.spans))
+  elseif n.k == "button" then table.insert(out, flat(p.label))
+  elseif n.k == "input" then table.insert(out, flat(p.label) .. ": " .. flat(p.value))
   elseif n.k == "col" then for _, c in n.c or {} do render(c, out) end
   elseif n.k == "row" then
     local parts = {}
@@ -88,7 +92,10 @@ local function draw_node(n, out)
     table.insert(out, flat(p.head))
     local sub = {}
     for _, c in n.c or {} do render(c, sub) end
-    for _, line in sub do table.insert(out, "  " .. line) end
+    for _, line in sub do
+      local marker, label = string.match(line, "^(@%a+\t[^\t]*\t)(.*)$")
+      table.insert(out, (marker or "") .. "  " .. (label or line))
+    end
   elseif n.k == "rule" then table.insert(out, "--- " .. flat(p.label))
   elseif n.k == "badge" then table.insert(out, "[" .. p.t .. "]")
   elseif n.k == "kv" then for _, i in p.items do table.insert(out, flat(i[1]) .. ": " .. flat(i[2])) end
@@ -127,9 +134,12 @@ end
 function render(n, out)
   local before = #out
   draw_node(n, out)
-  local act = n.p and n.p.actions and n.p.actions.click
-  if act and #out > before and string.sub(out[before + 1], 1, 5) ~= "@act\t" then
-    out[before + 1] = "@act\t" .. act .. "\t" .. out[before + 1]
+  local actions = n.p and n.p.actions
+  local input = n.k == "input" and __args[1] == "block"
+  local act = actions and (if input then actions.submit else actions.click)
+  if act and #out > before and not string.match(out[before + 1], "^@%a+\t") then
+    local prefix = if input then "@input\t" else "@act\t"
+    out[before + 1] = prefix .. act .. "\t" .. out[before + 1]
   end
 end
 local function happened(event)
@@ -283,10 +293,20 @@ trap 'stty "$old"; rm -rf "$tmp" "$main"' EXIT
 while :; do
   once "$@" || { cat "$tmp/why"; sleep 5; exit 1; }
   printf '\033[H\033[2J'
-  awk -F '\t' '$1 == "@act" { n++; printf "[%d] %s\n", n, $3; next } { print }' "$tmp/said"
+  awk -F '\t' '$1 == "@act" || $1 == "@input" { n++; printf "[%d] %s\n", n, $3; next } { print }' "$tmp/said"
   key=$(dd bs=1 count=1 2>/dev/null)
   act=
-  case $key in [1-9]) act=$(awk -F '\t' -v n="$key" '$1 == "@act" { if (++i == n) print $2 }' "$tmp/said") ;; esac
+  case $key in [1-9])
+    chosen=$(awk -F '\t' -v n="$key" '($1 == "@act" || $1 == "@input") && ++i == n { print $1 " " $2; exit }' "$tmp/said")
+    act=${chosen#* }
+    if [ "${chosen%% *}" = "@input" ]; then
+      stty "$old"
+      printf 'Enter value > '
+      IFS= read -r value || break
+      stty -icanon -echo
+      act=$act=$value
+    fi
+  ;; esac
   if [ -n "$act" ]; then printf '%s\n' "$act" >>"$tmp/events"; else printf 'key:%s\n' "$key" >>"$tmp/events"; fi
 done
 "##

@@ -13,17 +13,19 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl agents                               panes that say how they are doing
   bterm ctl peek [next|previous]                cycle waiting panes over this tab
   bterm ctl answer [PANE] TEXT                   type TEXT and Enter into the pane that needs you
+  bterm ctl tsp PANE listen on|off | tsp PANE action ID ACT
   bterm ctl type PANE TEXT [--enter]             type into a pane
   bterm ctl text [PANE] | view [PANE]            all the pane holds, or what it shows
-  bterm ctl update [from FOLDER|off] | [apply|back]  new commits of your own checkout
+  bterm ctl update [from FOLDER|off] | [notes|apply|back]  new commits of your own checkout
   bterm ctl omp [install|check|stop|status]  manage the stable omp in terminal shells
   bterm ctl picture FILE.png                       the window as drawn, not the screen
   bterm ctl widgets                                the widget bar, and where each is
   bterm ctl notified                              what was handed to the system's notifications
   bterm ctl lens                                  what lenses show in place of output
+  bterm ctl plugin status | supports block|chrome KIND
   bterm ctl plugin budgets                        plugin hooks that passed a budget
   bterm ctl backdrop                               the picture behind the panes (setting background_image)
-  bterm ctl register                              tell macOS this app opens folders, files and bterm: links
+  bterm ctl register [windows-script]             register with Linux or macOS, or print Windows commands
   bterm ctl system                                 secure keyboard entry and the menu bar item
   bterm ctl bar [PANE]                           the bar under an agent's pane, and where Send is
   bterm ctl command [PANE] | output [PANE]       a marked shell's command and its output
@@ -72,6 +74,7 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl look [changes|find|processes|board FILE|db FILE|PATH]
   bterm ctl browser open URL [--down|--tab] [--no-focus] [--profile P]   a browser pane, store agents
   bterm ctl browser draw FILE rect|ellipse|arrow|text X Y [W H | WORDS]
+  bterm ctl browser draw FILE move X Y DX DY | browser export-canvas FILE
   bterm ctl browser canvas FILE | ls | tab PANE URL | select|close-tab PANE ID
   bterm ctl browser goto PANE URL | back|forward|reload PANE | url|title PANE
   bterm ctl browser wait PANE [--timeout SECONDS]  until the page has loaded
@@ -113,6 +116,8 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl compose TEXT                         what an input method holds, not yet committed
   bterm ctl composing [PANE]                     the preview drawn at the cursor
   bterm ctl toast                                what the window says at the moment
+  bterm ctl theme pane [NAME|default]           override colours in the active pane
+  bterm ctl settings catalog [KEY]               key, page, type and default value
   bterm ctl theme list | set NAME | colors       the colours
   bterm ctl theme import FILE|URL [--name NAME]  a Ghostty or Alacritty scheme
   bterm ctl account [status|login TOKEN|logout|sync]  Stencil Cloud sign-in
@@ -530,6 +535,19 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
         // The agents that run in a terminal, from what they report, a line of
         // JSON each as the inspector reads a chat.
         "terminal-chats" => bt_done(bt_terminal_chats(app)),
+        "tsp" => {
+            let (at, pane) = bt_pane_numbered(app.wins.view_of(), first) ?? return bt_refuse("there is no pane $first")
+            let pi = bt_find_pane_idx(app.wins[at].model.panes.view_of(), pane) ?? return bt_refuse("there is no pane $first")
+            if words.len() == 3u64 && words[1u64] == "listen" && (words[2u64] == "on" || words[2u64] == "off") {
+                app.wins[at].model.panes[pi].state.term.sink.tsp_listen(words[2u64] == "on")
+                return bt_done("")
+            }
+            if words.len() != 4u64 || words[1u64] != "action" { return bt_refuse("tsp PANE listen on|off | tsp PANE action ID ACT") }
+            if !bt_tsp_accepts("a", app.wins[at].model.panes[pi].state.term.sink.tsp_interactive()) { return bt_refuse("no listening surface") }
+            let reply = bt_tsp_action(words[2u64], words[3u64])
+            if !bt_type_into(mut app, at, pane, bt_tsp_wire(reply), mux) { return bt_refuse("its program has ended") }
+            bt_done("")
+        },
         "type" => {
             if words.len() < 2u64 { return bt_refuse("type PANE TEXT [--enter]") }
             let (at, pane) = bt_pane_numbered(app.wins.view_of(), words[0u64]) ?? return bt_refuse("there is no pane ${words[0u64]}")
@@ -740,6 +758,21 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
                 return bt_plugin_run(mut app, win_id, second, more.view_of(), mux, now_ns)
             }
             if first == "budgets" { return bt_done(bt_budgets_said()) }
+            if first == "status" {
+                let _ = bt_plugin_refresh(mut app.extra)
+                let out = ""
+                for life in app.extra.plugin_lives {
+                    let state = if life.loaded { "loaded" } else { "unloaded" }
+                    out.push("${life.name}\t$state\treloads=${life.reloads}\n")
+                }
+                return bt_done(out)
+            }
+            if first == "supports" {
+                if words.len() != 3u64 || (second != "block" && second != "chrome") { return bt_refuse("plugin supports block|chrome KIND") }
+                let kind = words[2u64].clone()
+                let supported = if second == "block" { bt_has_name(bt_plugin_block_kinds().view_of(), kind) } else { bt_plugin_chrome_ok(kind) }
+                return bt_done(if supported { "yes\n" } else { "no\n" })
+            }
             if first == "layout" {
                 // Each step is a command of this door, so a layout can do what a person can.
                 for step in bt_plugin_steps(second)? {
@@ -802,7 +835,17 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
         "integrate" => match bt_integrate_ctl(words.view_of()) { .Ok(text) => bt_done(text), .Err(why) => bt_refuse(why.clone()) },
         "pip-corner" | "pip-hide" => bt_pip_turn(mut app, verb == "pip-hide"),
         // Every setting with its value, as the config file writes them.
-        "settings" => bt_done(cfg_render_toml(app.cfg)),
+        "settings" => {
+            if words.is_empty() { return bt_done(cfg_render_toml(app.cfg)) }
+            if first != "catalog" || words.len() > 2u64 { return bt_refuse("settings catalog [KEY]") }
+            let key = if words.len() == 2u64 { words[1u64].clone() } else { "" }
+            if !key.is_empty() && !bt_setting_known(key) { return bt_refuse("unknown setting $key") }
+            let out = ""
+            for item in bt_setting_catalog() {
+                if key.is_empty() || key == item.key { out.push("${item.key}\t${item.page}\t${item.kind}\t${item.initial}\n") }
+            }
+            bt_done(out)
+        },
         "set" => {
             if words.len() != 2u64 { return bt_refuse("set KEY VALUE") }
             let text: bool = !(words[1u64] == "true" || words[1u64] == "false" || (try std.num.parse_f64(words[1u64])) is .Ok(_))
@@ -892,9 +935,12 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
             bt_done(out)
         },
         "system" => bt_done(web.system()),
-        // Tells macOS what this app opens: folders, files and bterm: links.
+        // Register on this host, or export Windows association commands.
         "register" => {
             let me: str = bt_myself()
+            if first == "windows-script" && words.len() == 1u64 { return bt_done(bt_windows_register_cmd("bterm.exe")) }
+            if !words.is_empty() { return bt_refuse("register [windows-script]") }
+            if std.os.target() is .Linux { return bt_register_linux(me) }
             let at: u64 = std.text.find(me, ".app/Contents/MacOS/") ?? return bt_refuse("this build is not in an application bundle: $me")
             let cmd: std.sys.Command = std.sys.command("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
             std.sys.arg(mut cmd, "-f")
@@ -1115,7 +1161,7 @@ priv fn bt_ctl_session(mut app: BtApp, win_id: u64, words: [str], mux: view BtMu
     match went { .Ok(_) => bt_done(""), .Err(why) => bt_refuse(why.clone()) }
 }
 
-priv fn bt_ctl_theme(mut app: BtApp, win_id: u64, words: [str], mux: view BtMux, now_ns: u64) -> Result<str, str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+priv fn bt_ctl_theme(mut app: BtApp, win_id: u64, words: [str], mux: view BtMux, now_ns: u64) -> Result<str, str> needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let verb: str = if words.is_empty() { "list" } else { words[0u64].clone() }
     let name: str = if words.len() > 1u64 { words[1u64].clone() } else { "" }
     match verb {
@@ -1131,10 +1177,29 @@ priv fn bt_ctl_theme(mut app: BtApp, win_id: u64, words: [str], mux: view BtMux,
             if bt_theme_index(name) is .None && !bt_has_name(bt_custom_themes(app.cfg_store.path).view_of(), name) { return bt_refuse("there is no theme $name") }
             match bt_set(mut app, win_id, "theme", name, true, mux, now_ns) { .Ok(_) => bt_done(""), .Err(why) => bt_refuse(why.clone()) }
         },
+        "pane" => {
+            let wi = bt_find_win_idx(app.wins.view_of(), win_id) ?? return bt_refuse("there is no window")
+            let pi = bt_active_index(app, wi) ?? return bt_refuse("there is no pane")
+            let key = "$win_id.${ly_pane_raw(app.wins[wi].model.panes[pi].id)}"
+            if words.len() == 1u64 {
+                let saved = bt_pane_theme_get(key)
+                return bt_done(if saved.is_empty() { "default\n" } else { "$saved\n" })
+            }
+            if words.len() != 2u64 { return bt_refuse("theme pane [NAME|default]") }
+            if name != "default" && !bt_follows_omp(name) && bt_theme_index(name) is .None && !bt_has_name(bt_custom_themes(app.cfg_store.path).view_of(), name) { return bt_refuse("there is no theme $name") }
+            let chosen = if name == "default" { "" } else { name.clone() }
+            if !bt_pane_theme_set(key, chosen) { return bt_refuse("cannot save pane theme") }
+            app.wins[wi].model.panes[pi].theme_pending = true
+            bt_apply_pane_themes(mut app, false)
+            bt_done("")
+        },
         // What the client read, to be saved and shown.
         "add" => {
             if words.len() != 3u64 { return bt_refuse("theme import FILE|URL [--name NAME]") }
-            if bt_parse_theme(words[2u64]) is .None { return bt_refuse("that is not a Ghostty or Alacritty colour scheme") }
+            if bt_parse_theme(words[2u64]) is .None {
+                if !bt_css_vars(words[2u64]).is_empty() && !bt_css_complete(words[2u64]) { return bt_refuse("a CSS theme needs both background and foreground") }
+                return bt_refuse("that is not a Ghostty or Alacritty colour scheme")
+            }
             if !bt_theme_name_ok(name) { return bt_refuse("$name cannot name a theme") }
             let saved: str = if bt_theme_index(name) is .Some(_) { "$name-imported" } else { name }
             let dir: str = bt_themes_dir(app.cfg_store.path)
@@ -1153,7 +1218,8 @@ priv fn bt_ctl_theme(mut app: BtApp, win_id: u64, words: [str], mux: view BtMux,
             let fg: ui.terminal.Srgb = app.wins[wi].model.panes[pi].state.theme.fg
             let out: str = "background ${bg.r} ${bg.g} ${bg.b}\nforeground ${fg.r} ${fg.g} ${fg.b}\n"
             // A CSS theme names more than the two, so say what came of it.
-            let vars: Vec<(str, str)> = bt_css_vars(app.wins[wi].model.cfg.theme_colors)
+            let custom = !app.wins[wi].model.panes[pi].pane_theme.is_empty()
+            let vars = bt_css_vars(if custom { app.wins[wi].model.panes[pi].pane_sheet.clone() } else { app.wins[wi].model.cfg.theme_colors.clone() })
             if !vars.is_empty() {
                 let t: ui.terminal.Theme = app.wins[wi].model.panes[pi].state.theme
                 let accent: ui.terminal.Srgb = bt_css_chrome(vars.view_of(), "--accent", CH_ACCENT)
