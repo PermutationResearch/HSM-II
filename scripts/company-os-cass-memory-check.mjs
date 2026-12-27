@@ -6,9 +6,24 @@ import { resolve } from "node:path";
 const repoRoot = resolve(import.meta.dirname, "..");
 const outPath = resolve(repoRoot, "runs", "cass-memory-check.json");
 
+const deadline = performance.now() + 120_000;
+
 function run(command, args) {
+  const remaining = Math.ceil(deadline - performance.now());
+  if (remaining <= 0) {
+    return {
+      command: [command, ...args].join(" "),
+      ok: false,
+      status: null,
+      stdout: "",
+      stderr: "deadline exceeded",
+      json: null,
+    };
+  }
   const result = spawnSync(command, args, {
     cwd: repoRoot,
+    timeout: remaining,
+    killSignal: "SIGKILL",
     encoding: "utf8",
     maxBuffer: 1024 * 1024 * 5,
   });
@@ -23,7 +38,7 @@ function run(command, args) {
     ok: result.status === 0,
     status: result.status,
     stdout: (result.stdout ?? "").slice(-4000),
-    stderr: (result.stderr ?? "").slice(-4000),
+    stderr: (result.error?.message ?? result.stderr ?? "").slice(-4000),
     json,
   };
 }
