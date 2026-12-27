@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>Visuals Bible · HSM-II</title>
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="collection.js"></script>
+    <script defer src="gallery.js"></script>
+    <script defer src="examples.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header>
+      <div class="wrap bar">
+        <a class="brand" href="#gallery" aria-label="HSM-II gallery"
+          ><svg viewBox="0 0 36 32" width="36" height="32" fill="currentColor" aria-hidden="true">
+            <path
+              d="M1 9 18 0l17 9-17 9zM1 16l5-2.7 12 6.4 12-6.4 5 2.7-17 9zM1 23l5-2.7 12 6.4 12-6.4 5 2.7-17 9z"
+            /></svg
+          >HSM-II</a
+        >
+        <nav aria-label="Sections">
+          <a href="#gallery">Gallery</a><a href="#foundations">Foundations</a
+          ><a href="#patterns">Patterns</a><a href="#review">Review</a>
+        </nav>
+        <a class="book" href="../HSM_II_VISUALS_BIBLE.md"
+          >Field guide <span aria-hidden="true">↗</span></a
+        >
+      </div>
+    </header>
+    <main class="wrap" id="main">
+      <section id="gallery" aria-labelledby="heading">
+        <div class="intro">
+          <h1 id="heading">
+            Visuals Bible<svg viewBox="0 0 40 40" aria-hidden="true">
+              <path
+                d="M20 0v40M0 20h40M6 6l28 28M34 6 6 34"
+                stroke="currentColor"
+                stroke-width="6.5"
+              />
+            </svg>
+          </h1>
+          <label class="search"
+            ><svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              aria-hidden="true"
+            >
+              <circle cx="10.5" cy="10.5" r="7.25" />
+              <path d="m16 16 5 5" />
+            </svg>
+            <input
+              type="search"
+              placeholder="Search the collection"
+              aria-label="Search the collection"
+              id="query"
+            /><kbd>/</kbd></label
+          >
+        </div>
+        <div class="tools">
+          <div id="filters" class="choices" role="group" aria-label="Filter by purpose"></div>
+          <div class="view" role="group" aria-label="View">
+            <button id="grid" aria-label="Grid view" aria-pressed="true">
+              <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                <path d="M2 2h7v7H2zM11 2h7v7h-7zM2 11h7v7H2zM11 11h7v7h-7z" />
+              </svg>
+            </button>
+            <button id="list" aria-label="List view" aria-pressed="false">
+              <svg
+                viewBox="0 0 20 20"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                aria-hidden="true"
+              >
+                <path d="M1 4h18M1 10h18M1 16h18" />
+              </svg>
+            </button>
+          </div>
+        </div>
+        <p class="sr" id="total" role="status"></p>
+        <div id="results"></div>
+        <noscript
+          >Enable JavaScript to filter the screenshots, or open the
+          <a href="../HSM_II_VISUALS_BIBLE.md">written guide</a>.</noscript
+        >
+      </section>
+
+      <section id="foundations" hidden>
+        <h1>Foundations</h1>
+        <p class="lead">
+          Choose a visual language by the work in front of the reader. Try the same message at
+          different sizes, then inspect the colors in context.
+        </p>
+        <div class="lesson">
+          <div>
+            <h2>01 / Type</h2>
+            <p>
+              Set the task in sans, the editorial aside in serif and the identifier in mono. Use
+              tabular figures for values that change in place.
+            </p>
+          </div>
+          <div>
+            <div class="sample">
+              <span class="mono">WORK ORDER / 0148</span
+              ><strong id="specimen">Review dispatch</strong><em>One decision remains.</em>
+              <p>Check the destination and the proposed time before approving.</p>
+            </div>
+            <label class="range"
+              >Geist <input id="size" type="range" min="24" max="96" value="56" /><output
+                for="size"
+                id="value"
+                >56 px</output
+              ></label
+            >
+          </div>
+        </div>
+        <div class="lesson">
+          <div>
+            <h2>02 / Color</h2>
+            <p>
+              Select a swatch to copy its value. Use the color’s role to choose the right token.
+              Test contrast on the actual background.
+            </p>
+          </div>
+          <div id="colors"></div>
+        </div>
+        <div class="lesson">
+          <div>
+            <h2>03 / Space</h2>
+            <p>
+              Increase separation when the relationship changes. In a busy queue, keep labels near
+              values and reserve extra room between decisions.
+            </p>
+          </div>
+          <div id="scale"></div>
+        </div>
+        <div class="lesson">
+          <div>
+            <h2>04 / Motion</h2>
+            <p>
+              A short exit from motion draws attention to the new state. Reduced motion shows the
+              same information immediately.
+            </p>
+          </div>
+          <div>
+            <div class="sample" id="motion">
+              <strong>Evidence attached</strong>
+              <p>Check the report before deciding.</p>
+            </div>
+            <div class="range">
+              <button id="replay" class="primary">Replay transition</button
+              ><span class="mono" id="timing">180 ms · ease-out</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="patterns" hidden>
+        <h1>Patterns</h1>
+        <p class="lead">
+          Try an operator decision and a market comparison. Both examples use local sample data. No
+          action leaves this page.
+        </p>
+        <div class="lesson">
+          <div>
+            <h2>01 / Authority</h2>
+            <p>
+              What can the operator truthfully say happened? Change the recorded event and check the
+              available next step.
+            </p>
+            <a href="#gallery/company-hsm-proof">Inspect the approval example ↗</a>
+          </div>
+          <div>
+            <label class="field"
+              >Recorded event
+              <select id="event">
+                <option>Request submitted</option>
+                <option>Approval recorded</option>
+                <option>Dispatch timed out</option>
+                <option>Contractor accepted</option>
+                <option>Field check passed</option>
+                <option>Request reopened</option>
+              </select></label
+            >
+            <div class="sample decision" id="decision" aria-live="polite"></div>
+          </div>
+        </div>
+        <div class="lesson">
+          <div>
+            <h2>02 / Comparison</h2>
+            <p>
+              App Intel distinguishes an observed position from a modeled range. Switch the metric.
+              Watch the order, rank, unit and legend change together.
+            </p>
+            <a href="#gallery/app">Inspect App Intel ↗</a>
+          </div>
+          <div>
+            <div id="metrics" class="choices" role="group" aria-label="Sort fictional apps">
+              <button aria-pressed="true">Revenue</button
+              ><button aria-pressed="false">Downloads</button>
+            </div>
+            <div id="chart" aria-live="polite"></div>
+          </div>
+        </div>
+        <div class="lesson">
+          <div>
+            <h2>03 / Comparison view</h2>
+            <p>
+              Compare the same project at different stages or two approaches to the same task. Open
+              either example for notes.
+            </p>
+          </div>
+          <div class="pair">
+            <label>First example<select id="left"></select></label
+            ><label>Second example<select id="right"></select></label>
+          </div>
+        </div>
+        <div class="pair" id="compare"></div>
+      </section>
+
+      <section id="review" hidden>
+        <h1>Review</h1>
+        <p class="lead">
+          Use a real task for this pass. Record failures before you ship. Checks stay in this tab
+          until you reload.
+        </p>
+        <div class="lesson">
+          <div>
+            <h2 id="progress" role="status">0 checked</h2>
+            <p>
+              Test a first visit and a returning operator with a keyboard. Repeat on a narrow
+              screen.
+            </p>
+            <button class="outline" id="reset">Clear checks</button>
+          </div>
+          <div id="checks"></div>
+        </div>
+        <div class="lesson">
+          <h2>Source coverage</h2>
+          <div>
+            <p id="coverage"></p>
+            <p>
+              Captures are offline examples. Product previews are historical. A screenshot cannot
+              certify functionality, accessibility or a business outcome.
+            </p>
+            <a href="../VISUAL_SOURCES.md">Browse the portfolio inventory ↗</a>
+          </div>
+        </div>
+      </section>
+    </main>
+    <footer class="wrap">
+      <span>HSM-II / Visuals Bible</span><a href="../VISUAL_SOURCES.md">Source inventory ↗</a>
+    </footer>
+    <dialog id="detail" aria-labelledby="caption">
+      <div class="dialogbar">
+        <h2 id="caption"></h2>
+        <button id="close" aria-label="Close example" autofocus>×</button>
+      </div>
+      <div class="study">
+        <div class="plate"><div id="frame"></div></div>
+        <div class="notes">
+          <div class="choices" id="widths" role="group" aria-label="Capture width"></div>
+          <div id="annotations"></div>
+          <div class="source"></div>
+        </div>
+      </div>
+      <div class="bottom">
+        <button id="prev">← Previous</button><span class="mono" id="position"></span
+        ><button id="next">Next →</button>
+      </div>
+    </dialog>
+    <div id="toast" role="status"></div>
+  </body>
+</html>
