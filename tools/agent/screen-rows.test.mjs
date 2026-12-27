@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 
 import { BIN, lab, PTY } from "./chat-bench.mjs";
 
@@ -36,13 +37,19 @@ const ANSWERED = [
 const count = (text, mark) => text.split(mark).length - 1;
 
 test("statusLine.segmentOptions shapes the model, path and time segments", async (t) => {
-  const line = async (segment, segmentOptions) => {
-    const statusLine = { leftSegments: [segment], rightSegments: [], segmentOptions };
+  const line = async (segment, segmentOptions, compactThinkingLevel) => {
+    const statusLine = {
+      leftSegments: [segment],
+      rightSegments: [],
+      segmentOptions,
+      compactThinkingLevel,
+    };
     return await chat(t, { chat: { think: "high" }, statusLine }, QUIT);
   };
-  assert.match((await line("model", {})).out, /m \(high\)/);
+  assert.match((await line("model", {})).out, /m ◕/);
+  assert.match((await line("model", {}, false)).out, /m \(high\)/);
   const bare = await line("model", { model: { showThinkingLevel: false } });
-  assert.doesNotMatch(bare.out, /\(high\)/);
+  assert.doesNotMatch(bare.out, /\(high\)|◕/);
   const short = await line("path", {});
   assert.ok(!short.out.includes(`m · ${short.l.src}`));
   const long = await line("path", { path: { maxLength: 500 } });
@@ -153,7 +160,8 @@ test("tui.titleState spins the title while the model works, unless off", async (
   assert.doesNotMatch(off.out, /\x1b\]2;/);
 });
 
-const frames = (out) => count(out, "Ctrl-C stops");
+// The shimmer moves ANSI colour sequences through the middle of these words.
+const frames = (out) => count(stripVTControlCharacters(out), "Ctrl-C stops");
 
 test("tui.motion reduced turns the spinner slower and leaves the title still", async (t) => {
   const terminal = { programStatus: false };
@@ -168,7 +176,10 @@ test("tui.motion reduced turns the spinner slower and leaves the title still", a
     OTHER,
   );
   assert.match(moving.out, SPUN);
-  assert.ok(frames(reduced.out) * 2 <= frames(moving.out), `${frames(reduced.out)}`);
+  assert.ok(
+    frames(reduced.out) > 0 && frames(reduced.out) * 2 <= frames(moving.out),
+    `${frames(reduced.out)} and ${frames(moving.out)}`,
+  );
   assert.doesNotMatch(reduced.out, SPUN);
 });
 
@@ -178,13 +189,13 @@ test("--max-fps holds the frames of the working line back", async (t) => {
     return frames((await chat(t, {}, ANSWERED, slow, undefined, args)).out);
   };
   const [few, many] = [await run("2"), await run("60")];
-  assert.ok(few * 3 <= many, `${few} and ${many}`);
+  assert.ok(few > 0 && few * 3 <= many, `${few} and ${many}`);
 });
 
 test("display.requestStatusDelaySeconds also says of a stall after the first words", async (t) => {
   const replies = [{ say: "begun\n\n", wait: 2600, later: ["ended"] }];
   const { out } = await chat(t, { display: { requestStatusDelaySeconds: 1 } }, ANSWERED, replies);
-  assert.match(out, /begun[^]*nothing from the provider for 1s[^]*ended/);
+  assert.match(stripVTControlCharacters(out), /begun[^]*nothing from the provider for 1s[^]*ended/);
 });
 
 test("autocompleteMaxVisible says how many commands are offered", async (t) => {
@@ -344,8 +355,8 @@ test("what is printed again holds the calls of a turn", async (t) => {
   assert.equal(await new Promise((done) => child.on("close", done)), 0, out);
   // The call, what it gave, and the answer.
   assert.match(
-    out.slice(out.indexOf("\x1b[3J")),
-    /bash [^\r]*echo marker-call[^]*\n[^\r]*marker-call[^]*all seen/,
+    stripVTControlCharacters(out.slice(out.indexOf("\x1b[3J"))),
+    /● bash\r?\n +\$ echo marker-call\r?\n +✓ done · 1 line[^]*\n +marker-call\r?\n[^]*all seen/,
   );
 });
 

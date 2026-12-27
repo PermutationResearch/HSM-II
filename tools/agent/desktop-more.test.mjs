@@ -198,6 +198,16 @@ test("running programs are listed, and one is started with a file", async (t) =>
   );
   for (let k = 0; k < 100 && !existsSync(got); k++) await new Promise((r) => setTimeout(r, 100));
   assert.match(readFileSync(got, "utf8"), /src\/note\.txt/);
+
+  standIn(data, "gtk-launch", "exit 9");
+  const failing = server(t, ["--answering"], {
+    settings: ON,
+    env: { ...d.env, XDG_DATA_HOME: data, PATH: `${data}:${process.env.PATH}` },
+  });
+  failing.answer("y");
+  const result = await failing.call("computer", { action: "launch", name: "Idle Viewer" });
+  assert.ok(result.bad);
+  assert.match(result.text, /gtk-launch exited with status 9/);
 });
 
 async function computer(t, d, more = {}) {

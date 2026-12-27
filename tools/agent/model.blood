@@ -222,8 +222,7 @@ pub struct OmpEvent { type: str = "", message: OmpMessage = OmpMessage {}, assis
 
 /// omp's command, with its folder made ready.
 pub fn Mind.omp_command(m: Mind, s: Shop, prompt: str, talk: str, budget: f64) -> std.sys.Command needs { Machine } fails { Failed } {
-    let named = std.sys.Env.var("OMP_BIN") ?? ""
-    let program = if named.is_empty() { std.sys.which("omp", .AllowScripts) ?? fail Failed { why: "omp is not installed" } } else { named }
+    let program = omp_program()?
     let servers = "{\"mcpServers\":{\"agent\":{\"command\":${std.json.encode(m.me)},\"args\":${std.json.encode(s.server_words())},\"timeout\":900000}}}"
     let home = std.path.join(m.desk, "omp")
     let settings = std.path.join(home, ".omp")

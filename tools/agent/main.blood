@@ -279,7 +279,7 @@ priv enum Command {
         words: Vec<str>,
     },
     /// Skills: list, add, remove; and from a registry: install, update, uninstall,
-    /// search, info, publish, version, tag, yank, deprecate.
+    /// search, info, publish, version, tag, yank, deprecate. Skillshare also supports owner, token and import.
     Skill {
         @cli.Command(positional: true)
         what: str = "list",
@@ -297,9 +297,13 @@ priv enum Command {
         tag: str = "",
         dry_run: bool = false,
         allow_secrets: bool = false,
-        @cli.Command(help: "A folder or Git address; else skills.registry_url")
+        @cli.Command(help: "Folder, Git or web address, or https://skills.omp.sh through omp. Default: skills.registry_url")
         registry: str = "",
         undo: bool = false,
+        @cli.Command(long: "package", help: "Restrict a Skillshare token to a package. May be repeated")
+        packages: Vec<str> = [],
+        @cli.Command(help: "Skillshare token lifetime in days")
+        expires: str = "",
     },
     /// Other machines the model may run commands on, with your ssh: list, add, remove, test.
     Ssh {
@@ -1077,7 +1081,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Mcp { what, name, words } => manage_servers(what, name, words)?,
         .Pack { what, from, more, force, enable, disable, fix, scope, dry_run, dir, json, local } => pack(PackWords { json, what: what.clone(), from: from.clone(), more: more.clone(), force, scope: if local && scope.is_empty() { "project" } else { scope.clone() }, dry: dry_run, root: dir.clone(), enable: enable.clone(), disable: disable.clone(), fix })?,
         .Sessions { what, name, days, yes, words } => sessions(what, name, words, days, yes, me)?,
-        .Skill { what, words, global, yes, json, sort, scope, tag, dry_run, allow_secrets, registry, undo } => skill_cli(SkillWords { what: what.clone(), words: [x.clone() for x in words], global, yes, json, scope: scope.clone(), tag: tag.clone(), dry: dry_run, allow_secrets, registry: registry.clone(), undo }, sort)?,
+        .Skill { what, words, global, yes, json, sort, scope, tag, dry_run, allow_secrets, registry, undo, packages, expires } => skill_cli(SkillWords { what: what.clone(), words: [x.clone() for x in words], global, yes, json, scope: scope.clone(), tag: tag.clone(), dry: dry_run, allow_secrets, registry: registry.clone(), undo, packages: [x.clone() for x in packages], expires: expires.clone() }, sort)?,
         .Ssh { what, host } => manage_hosts(what, host)?,
         .Schedule { what, name, say, dir, every, at } => schedule(what, name, say, dir, every, at, me)?,
         .Setup => setup("", false, false)?,

@@ -6,6 +6,7 @@ import { once } from "node:events";
 import { existsSync, mkdirSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import { stripVTControlCharacters } from "node:util";
 import { BIN, PTY, lab } from "./chat-bench.mjs";
 
 const roles = (a) => a.body.messages.map((m) => m.role);
@@ -218,8 +219,13 @@ test("claude is shown live, stopped with ctrl-c, and its talk goes on", async (t
   );
   assert.equal(r.code, 0, r.err + r.out);
   assert.ok(Date.now() - started < 15_000);
-  assert.match(r.out, /Let me \u001b\[1mlook\u001b\[22m\./);
-  assert.match(r.out, /bash \u001b\[2mls -a/);
+  // Bold also uses the theme's accent colour. The tool card puts the
+  // command on the next line and the result below its completion status.
+  assert.match(r.out, /Let me \u001b\[1m\u001b\[33mlook\u001b\[22m\u001b\[39m\./);
+  const answer = stripVTControlCharacters(r.out);
+  const call = /● bash\r?\n +\$ ls -a\r?\n +✓ done · 1 line\r?\n +greet\.txt/g;
+  assert.equal(answer.match(call)?.length, 2, answer);
+  assert.match(answer, /greet\.txt[^]*stopped[^]*Let me look\.[^]*\$0\.012/);
   assert.match(
     readFileSync(join(l.root, "args"), "utf8").trim().split("\n").at(-1),
     /--resume s-1 -- again$/,
@@ -495,4 +501,23 @@ test("a chat of the first version is still found", async (t) => {
     l.asked[1].body.messages.slice(1).map((m) => m.content),
     ["a", "one", "b"],
   );
+});
+
+test("Claude text is shown once with deltas, completed blocks or only the final result", async (t) => {
+  const l = await lab(t, []);
+  l.env.CLAUDE_BIN = join(l.root, "claude");
+  const text = "FALLBACK_TEXT";
+  const delta = {
+    type: "stream_event",
+    event: { type: "content_block_delta", delta: { type: "text_delta", text } },
+  };
+  const assistant = { type: "assistant", message: { content: [{ type: "text", text }] } };
+  const result = { type: "result", subtype: "success", result: text, session_id: "s-1" };
+  for (const events of [[delta, assistant, result], [assistant, result], [result]]) {
+    const lines = events.map((e) => JSON.stringify(e)).join("\n");
+    writeFileSync(l.env.CLAUDE_BIN, `#!/bin/sh\ncat <<'EOF'\n${lines}\nEOF\n`, { mode: 0o755 });
+    const r = await l.pipe("hello\n", "--engine", "claude");
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.out.split(text).length, 2, r.out + r.err);
+  }
 });

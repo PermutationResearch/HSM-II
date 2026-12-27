@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BIN, lab } from "./chat-bench.mjs";
+import { BIN, fixtureGit as git, lab } from "./chat-bench.mjs";
 
 const files = (at, all) => {
   for (const [name, text] of Object.entries(all)) {
@@ -14,7 +14,6 @@ const files = (at, all) => {
   }
   return at;
 };
-const git = (at, ...words) => execFileSync("git", words, { cwd: at, encoding: "utf8" }).trim();
 
 // The registry runs apart: the tests wait on the agent without giving up the loop.
 const SERVER = `

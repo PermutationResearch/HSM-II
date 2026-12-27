@@ -10,7 +10,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { BIN, lab } from "./chat-bench.mjs";
 
@@ -1289,11 +1289,14 @@ test("without bun and node the chat says so, and a run does not start", async (t
   commit(l);
   const bin = join(l.root, "bin");
   mkdirSync(bin);
-  for (const name of ["git", "sh", "bash", "checkout"])
-    symlinkSync(
-      execFileSync("sh", ["-c", `command -v ${name}`], { encoding: "utf8" }).trim(),
-      join(bin, name),
-    );
+  const program = (name) =>
+    execFileSync("sh", ["-c", `command -v ${name}`], { encoding: "utf8" }).trim();
+  for (const name of ["git", "sh", "bash"]) symlinkSync(program(name), join(bin, name));
+  const sibling = join(import.meta.dirname, "../checkout/checkout");
+  const checkout =
+    process.env.CHECKOUT_BIN ?? (existsSync(sibling) ? sibling : program("checkout"));
+  l.env.CHECKOUT_BIN = join(bin, "checkout");
+  symlinkSync(resolve(checkout), l.env.CHECKOUT_BIN);
   l.env.PATH = bin;
   const file = ext(l, "g.js", `pi.on("tool_call", () => ({ block: true }));`);
   const chat = await l.pipe("", "-e", file);

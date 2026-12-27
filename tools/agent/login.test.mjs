@@ -66,6 +66,17 @@ test("agent login alone tells who is signed in", async (t) => {
   assert.match(stdout, /✓ codex\n/);
 });
 
+test("an explicit omp provider is a single login argument", async (t) => {
+  const l = await signers(t);
+  assert.equal(l.run(["login", "omp:openai-codex"], { CODE: "9" }).status, 9);
+  for (const name of ["omp:", "omp:--help", "omp:a b"]) {
+    const r = l.run(["login", name]);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /omp:PROVIDER/);
+  }
+  assert.deepEqual(l.did(), ["omp login openai-codex"]);
+});
+
 test("/login gives the terminal to it and comes back", async (t) => {
   const l = await signers(t);
   const s = await typing(t, l, "chat", l.src, "--url", l.url, "--model", "m");

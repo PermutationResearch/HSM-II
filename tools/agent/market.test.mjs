@@ -1,11 +1,11 @@
 // Plugins from marketplaces, in the format of Claude Code and omp.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BIN, lab } from "./chat-bench.mjs";
+import { BIN, fixtureGit as git, lab } from "./chat-bench.mjs";
 
 const files = (at, all) => {
   for (const [name, text] of Object.entries(all)) {
@@ -14,7 +14,6 @@ const files = (at, all) => {
   }
 };
 const skill = (about, more = "") => `---\ndescription: ${about}\n---\n${more}`;
-const git = (at, ...words) => execFileSync("git", words, { cwd: at, encoding: "utf8" }).trim();
 const repo = (at, all) => {
   files(at, all);
   git(at, "init", "-q");

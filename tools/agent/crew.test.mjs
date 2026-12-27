@@ -506,9 +506,12 @@ test("tui.mouse: a click on a pinned helper's row opens it, outside fullscreen",
     ["under way", "", 3],
     // The terminal says the cursor is on row 5; the helper's row is below it.
     ["◆ eye at work", "\x1b[5;3R\x1b[<0;4;6M", 1],
-    ["", "\x04", 2],
+    // The click opens less. Leave the pager before closing the chat.
+    ["greet.txt", "q"],
+    ["› ", "\x04", 0.5],
     ["", "\x04", 0.5],
   ]);
+  assert.equal(r.code, 0, r.out);
   assert.ok(r.out.includes("\x1b[?1000h") && r.out.includes("\x1b[?1000l"), r.out);
   assert.match(r.out, /greet\.txt/);
 });

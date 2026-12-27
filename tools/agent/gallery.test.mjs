@@ -1,7 +1,7 @@
 // omp's `gallery`: the card of a tool call in each of its states, without a model.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -44,12 +44,23 @@ test("gallery draws each tool in each state, narrowed, plain or pictured", async
     assert.ok(all.includes(`── composer · ${shape}\n`), shape);
   }
   assert.ok(all.includes("── segment · context_pct\n"));
-  const box = (await agent("gallery", "--composer", "box", "--plain", "-w", "100")).stdout;
+  const box = async () =>
+    (await agent("gallery", "--composer", "box", "--plain", "-w", "100")).stdout;
+  const compact = await box();
   assert.match(
-    box,
+    compact,
+    /^── composer · box\n╭─ [^\n]*gallery-model ◕[^\n]*─╮\n╰─ Ask anything[^\n]*─╯/,
+  );
+  assert.ok(!compact.includes("── segment") && !compact.includes("· success"));
+  mkdirSync(env.AGENT_CONFIG, { recursive: true });
+  writeFileSync(
+    join(env.AGENT_CONFIG, "config.json"),
+    JSON.stringify({ statusLine: { compactThinkingLevel: false } }),
+  );
+  assert.match(
+    await box(),
     /^── composer · box\n╭─ [^\n]*gallery-model \(high\)[^\n]*─╮\n╰─ Ask anything[^\n]*─╯/,
   );
-  assert.ok(!box.includes("── segment") && !box.includes("· success"));
   const segment = (await agent("gallery", "--segment", "token_total", "--plain")).stdout;
   assert.equal(segment, "── segment · token_total\n15.5k\n");
   const some = (await agent("gallery", "--surface", "segment", "--plain")).stdout;

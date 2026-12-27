@@ -21,6 +21,9 @@ const script = (file, body) => {
 
 /** A stand-in for `checkout` that notes what it is asked and names a copy. */
 const checkouts = (l) => {
+  // These cases intentionally choose ovnfs.path, below CHECKOUT_BIN in
+  // precedence. Other fixtures still use the actual compiled checkout.
+  delete l.env.CHECKOUT_BIN;
   const log = join(l.root, "checkout.log");
   const path = script(
     join(l.root, "ovnfs"),

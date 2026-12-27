@@ -109,7 +109,8 @@ chat that is resumed starts counting anew.
 `chat.manage_skills` the model may write some itself, and change only those.
 
 A registry of your own is a folder, a Git repository, or a web address serving
-the same files (read only). `--registry` or `skills.registry_url` names it:
+the same files (read only). The `--registry` flag takes precedence over
+`skills.registry_url`, followed by omp’s `skills.registryUrl` setting.
 
     agent skill publish [FOLDER] [--scope WHO] [--tag T] [--dry-run]
     agent skill version major|minor|patch|1.2.3 [FOLDER]
@@ -122,8 +123,16 @@ the same files (read only). `--registry` or `skills.registry_url` names it:
 
 `install` writes `skills.json` and `skills.lock.json`, checks each version
 against its published sum, and wants `-y` for one that ships scripts. `publish`
-refuses files that hold what looks like a key. The protocol of skills.omp.sh is
-not published, so that registry cannot be used.
+refuses files that hold what looks like a key.
+
+For Skillshare, explicitly pass `--registry https://skills.omp.sh`. The installed
+`omp` client (`OMP_BIN` to choose it) handles the whole operation, including
+authentication, prompts, project detection, install paths and lock files.
+Its account actions `owner`, `token` and `import` are available this way.
+Local registry errors never trigger a fallback to Skillshare.
+
+    agent skill search "pdf" --sort downloads --json --registry https://skills.omp.sh
+    agent skill install @alice/pdf-tools --registry https://skills.omp.sh
 
 ### Settings
 
@@ -646,6 +655,7 @@ They were tried against stand-ins that check the signature, not the real clouds.
     agent login claude|codex|omp     sign in with a plan, through that program, which keeps
                                      the login; also `vertex` and `bedrock`, `/login` in a
                                      chat, and `agent logout`
+    agent login omp:anthropic        open a specific provider’s login in omp
     agent login openrouter           get a key from OpenRouter in the browser (PKCE); a
                                      key of your own: `agent key add openrouter`
     agent login                      who is signed in, and which keys there are; at a
@@ -986,9 +996,14 @@ as does a `dap.json` in the project: `{"adapters": {"mine": {"command": "mydbg",
 Flutter, Elixir and shell scripts. It stops at lines, functions, addresses or when
 data changes, also only `when` something is true, and reads values, threads,
 modules, machine code and memory. Tested with real ones: gdb, lldb-dap, debugpy,
-Delve, js-debug and rdbg, on Linux. A started program stays in the sandbox. To go
-to one that runs already (`attach`, by process or port) it leaves the sandbox, so
-you are asked each time. A debugger that nobody has used for ten minutes
+Delve, js-debug and rdbg, on Linux. A started program stays in the sandbox.
+Install the adapter and its runtime files outside `/tmp` and `/var/tmp`. Linux
+launches see private temporary directories, so a `js-debug-adapter` wrapper
+on PATH must reference a persistent location such as
+`/opt/js-debug/src/dapDebugServer.js`.
+
+Attaching to a running program (`attach`, by process or port) leaves the
+sandbox and asks for permission each time. A debugger idle for ten minutes
 (`debug.idleTimeout`, in seconds) is ended with the program it started; one that
 went to a program already running is left alone. On a Mac, compiled programs
 need developer mode.
@@ -2103,10 +2118,16 @@ separately with
 `node --test --test-timeout=120000 browser-relay.test.mjs`. A missing Chromium
 is reported as a skip. The two X11 browser tests need Linux with Xvfb.
 
-`desktop.test.mjs` also needs `Xvfb`, `xdotool`, `xclip` and ImageMagick.
-`desktop-more.test.mjs` adds `tesseract`, GTK 3 and AT-SPI for
-Python, `dbus-daemon` and `xrandr`; `desktop-extra.test.mjs` also `ffmpeg` and
-`pulseaudio`. A test of `dsm.test.mjs` uses radare2 where it is installed.
+`desktop.test.mjs` starts Chrome or Chromium in a disposable profile on
+`Xvfb`. It honors the same `CHROME_BIN` and `CHROMIUM_BIN` settings and
+requires `xdotool`, `xclip` and ImageMagick. The other desktop suites use
+GTK 3, `tesseract`, `dbus-daemon`, `xrandr`, `xprop`, `xwininfo`, `ffmpeg`
+and PulseAudio. On Debian, install `libgtk-3-bin` for `gtk-launch`, `xterm` and
+`xfonts-base` for window tests, and both `gir1.2-atspi-2.0` and `at-spi2-core`
+for accessibility tests. `at-spi2-core` provides the `org.a11y.Bus`
+service. Include `x11-utils`, `pulseaudio-utils` and `python3-gi-cairo` when
+installing without recommended packages. A test of `dsm.test.mjs` uses
+radare2 where it is installed.
 
 ## Small commands
 

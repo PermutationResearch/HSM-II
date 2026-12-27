@@ -30,8 +30,8 @@ export function chrome() {
   return path;
 }
 
-export async function launch(t, executable, args) {
-  const child = spawn(executable, args, { stdio: "ignore" });
+export async function launch(t, executable, args, env = process.env) {
+  const child = spawn(executable, args, { stdio: "ignore", env });
   await once(child, "spawn");
   // A missing program or an early exit must never hang the test's cleanup.
   t.after(async () => {

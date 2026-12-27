@@ -18,6 +18,8 @@ pub struct SkillWords {
     allow_secrets: bool = false
     registry: str = ""
     undo: bool = false
+    packages: Vec<str> = []
+    expires: str = ""
 }
 
 priv struct Release { files: Vec<str> = [], sha256: str = "", yanked: bool = false, deprecated: str = "" }
@@ -34,7 +36,11 @@ priv fn web_bytes(url: str, to: str) needs { Machine } fails { Failed, std.sys.I
 }
 
 priv fn SkillWords.open(w: SkillWords) -> Registry needs { Machine } fails { Failed, std.sys.IoError } {
-    let address = if w.registry.is_empty() { text_at(own_part("skills")?, "registry_url") } else { w.registry.clone() }
+    let address = if w.registry.is_empty() {
+        let own = own_part("skills")?
+        let native = text_at(own, "registry_url")
+        if native.is_empty() { text_at(own, "registryUrl") } else { native }
+    } else { w.registry.clone() }
     if address.is_empty() { fail Failed { why: "say which registry: --registry, or skills.registry_url; a folder or a Git address" } }
     let r = Registry { address: address.clone() }
     let remote = address.starts_with("git@") || address.starts_with("ssh://") || address.starts_with("file://") || address.ends_with(".git") && address.starts_with("https://")
@@ -448,8 +454,35 @@ priv fn SkillWords.look(w: SkillWords, sort: str) -> u8 needs { Machine, std.sys
     if hits.is_empty() { 1 } else { 0 }
 }
 
+// Keep Skillshare's account protocol and credentials in its own client.
+// This path is selected only by an explicit --registry, never by a failed
+// local lookup. A target after -- cannot turn into an extra client flag.
+priv fn SkillWords.skillshare(w: SkillWords, sort: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    match w.what {
+        "install" | "update" | "uninstall" | "publish" | "version" | "tag" | "yank" | "deprecate" | "search" | "info" | "list" | "owner" | "token" | "import" => {},
+        _ => fail Failed { why: "unknown Skillshare action: ${plain(w.what)}" },
+    }
+    let args: Vec<str> = [omp_program()?, "skill", w.what.clone(), "--registry=https://skills.omp.sh"]
+    if w.global { args.push("--global") }
+    if w.yes { args.push("--yes") }
+    if w.json { args.push("--json") }
+    if w.dry { args.push("--dry-run") }
+    if w.allow_secrets { args.push("--allow-secrets") }
+    if w.undo { args.push("--undo") }
+    if !sort.is_empty() { args.push("--sort=$sort") }
+    if !w.scope.is_empty() { args.push("--scope=${w.scope}") }
+    if !w.tag.is_empty() { args.push("--tag=${w.tag}") }
+    if !w.expires.is_empty() { args.push("--expires=${w.expires}") }
+    for name in w.packages { args.push("--package=$name") }
+    if !w.words.is_empty() { args.push("--") }
+    for word in w.words { args.push(word.clone()) }
+    terminal_command(args)?
+}
+
 /// `agent skill`, all of it.
 pub fn skill_cli(w: SkillWords, sort: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if w.registry == "https://skills.omp.sh" || w.registry == "https://skills.omp.sh/" { return w.skillshare(sort)? }
+    if !w.packages.is_empty() || !w.expires.is_empty() { fail Failed { why: "--package and --expires require --registry https://skills.omp.sh" } }
     match w.what {
         "list" | "add" | "remove" => {
             if w.what == "list" && w.json {
@@ -470,7 +503,7 @@ pub fn skill_cli(w: SkillWords, sort: str) -> u8 needs { Machine, std.sys.Stdio 
         "tag" | "yank" | "deprecate" => w.mark()?,
         "search" | "info" => return w.look(sort)?,
         // Folders and repositories say who may write to them themselves.
-        "owner" | "token" => fail Failed { why: "${w.what} belongs to the accounts of the skills.omp.sh service; a folder or Git registry has its own rights" },
+        "owner" | "token" | "import" => fail Failed { why: "${w.what} belongs to the accounts of the skills.omp.sh service; a folder or Git registry has its own rights" },
         _ => fail Failed { why: "it is agent skill list, add, remove, install, update, uninstall, search, info, publish, version, tag, yank or deprecate" },
     }
     0

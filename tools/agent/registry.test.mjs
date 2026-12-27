@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 
-const BIN = join(import.meta.dirname, "agent");
+const BIN = process.env.AGENT_BIN ?? join(import.meta.dirname, "agent");
 const run = promisify(execFile);
 
 function world(t) {
@@ -84,6 +84,21 @@ test("publish, search, info, install, update and uninstall with a folder registr
   assert.equal(w.read("skills.json"), '{"skills":{}}\n');
 });
 
+test("registry precedence is the flag, native setting, then omp setting", async (t) => {
+  const w = world(t);
+  const folder = join(w.root, "registry");
+  const empty = join(w.root, "empty");
+  for (const path of [folder, empty, w.env.AGENT_CONFIG]) mkdirSync(path, { recursive: true });
+  const config = (skills) =>
+    writeFileSync(join(w.env.AGENT_CONFIG, "config.json"), JSON.stringify({ skills }));
+  config({ registryUrl: folder });
+  await w.agent("publish", w.skill("tidy", "1.0.0"), "--scope", "me");
+  assert.match(await w.agent("search", "tidy"), /me\/tidy/u);
+  config({ registry_url: empty, registryUrl: folder });
+  await assert.rejects(w.agent("search", "tidy"), /no skill in the registry/u);
+  assert.match(await w.agent("search", "tidy", "--registry", folder), /me\/tidy/u);
+});
+
 test("publish refuses a key, install asks about scripts and checks the sum", async (t) => {
   const w = world(t);
   const reg = join(w.root, "reg");
@@ -120,4 +135,58 @@ test("a Git registry is pushed to, and a web address is read", async (t) => {
   const got = readFileSync(join(w.env.AGENT_CONFIG, "skills/shared/SKILL.md"), "utf8");
   assert.match(got, /2\.0\.0/u);
   await assert.rejects(w.agent("yank", "us/shared@2.0.0", ...web), /only read/u);
+});
+
+test("explicit Skillshare operations preserve argv, prompts and the client's status", async (t) => {
+  const w = world(t);
+  w.env.OMP_BIN = join(w.root, "test omp");
+  writeFileSync(w.env.OMP_BIN, '#!/bin/sh\nprintf "%s\\n" "$@"\nexit "${CODE:-0}"\n', {
+    mode: 0o755,
+  });
+  const url = "https://skills.omp.sh";
+  const runOmp = async (...args) => (await w.agent(...args, "--registry", url)).trim().split("\n");
+  assert.deepEqual(await runOmp("search", "two words", "--json", "--sort", "downloads"), [
+    "skill",
+    "search",
+    `--registry=${url}`,
+    "--json",
+    "--sort=downloads",
+    "--",
+    "two words",
+  ]);
+  assert.deepEqual(
+    await runOmp(
+      "token",
+      "create",
+      "ci",
+      "--package",
+      "@a/x",
+      "--package",
+      "@a/y",
+      "--expires",
+      "10",
+    ),
+    [
+      "skill",
+      "token",
+      `--registry=${url}`,
+      "--expires=10",
+      "--package=@a/x",
+      "--package=@a/y",
+      "--",
+      "create",
+      "ci",
+    ],
+  );
+  assert.deepEqual(await runOmp("install", "@a/x@^1.2", "-g", "-y"), [
+    "skill",
+    "install",
+    `--registry=${url}`,
+    "--global",
+    "--yes",
+    "--",
+    "@a/x@^1.2",
+  ]);
+  w.env.CODE = "7";
+  await assert.rejects(runOmp("publish", ".", "--dry-run"), { code: 7 });
 });

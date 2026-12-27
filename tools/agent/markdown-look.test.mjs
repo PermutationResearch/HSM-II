@@ -64,7 +64,10 @@ test("colorfulMarkdown colours headings by level, and italic", async (t) => {
   assert.ok(out.includes(`${ESC}[36mUnder`), out);
   assert.ok(out.includes(`${ESC}[3m${ESC}[35mslanted`), out);
   assert.ok(out.includes("*.rs"), out);
-  const plain = await answered(t, MARKED);
+  const defaults = await answered(t, MARKED);
+  assert.ok(defaults.includes(`${ESC}[35mTitle`), defaults);
+  assert.ok(defaults.includes(`${ESC}[3m${ESC}[35mslanted`), defaults);
+  const plain = await answered(t, MARKED, { tui: { colorfulMarkdown: false } });
   assert.ok(plain.includes("*slanted*"), plain);
   assert.ok(!plain.includes(`${ESC}[35mTitle`), plain);
 });

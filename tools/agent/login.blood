@@ -3,6 +3,11 @@ namespace agent
 // Signing in with a plan or an account instead of a key. The vendor's own
 // program does it and keeps what it gets; none of it passes through here.
 
+priv fn omp_program() -> str needs { Machine } fails { Failed } {
+    let named = std.sys.Env.var("OMP_BIN") ?? ""
+    if named.is_empty() { std.sys.which("omp", .AllowScripts) ?? fail Failed { why: "omp is not installed" } } else { named }
+}
+
 /// How the program of `name` signs in and out, and tells who is signed in.
 priv fn sign_words(name: str, what: str) -> Option<Vec<str>> needs { Machine } fails { Failed } {
     let out = what == "logout"
@@ -15,12 +20,13 @@ priv fn sign_words(name: str, what: str) -> Option<Vec<str>> needs { Machine } f
         let program = std.sys.which("codex", .AllowScripts) ?? fail Failed { why: "codex is not installed: https://developers.openai.com/codex" }
         return .Some(if status { [program, "login", "status"] } else { [program, what.clone()] })
     }
-    if name == "omp" {
+    if name == "omp" || name.starts_with("omp:") {
         if status { return .None }
         if out { fail Failed { why: "omp signs out only from its own chat: start omp and type /logout" } }
-        let named = std.sys.Env.var("OMP_BIN") ?? ""
-        let program = if named.is_empty() { std.sys.which("omp", .AllowScripts) ?? fail Failed { why: "omp is not installed" } } else { named }
-        return .Some([program, "login"])
+        if name == "omp" { return .Some([omp_program()?, "login"]) }
+        let provider = name[4..name.len()].clone()
+        if !skill_name(provider) { fail Failed { why: "say omp:PROVIDER, for example omp:anthropic" } }
+        return .Some([omp_program()?, "login", provider])
     }
     if name == "vertex" {
         let program = std.sys.which("gcloud", .AllowScripts) ?? fail Failed { why: "gcloud is not installed" }
@@ -33,7 +39,7 @@ priv fn sign_words(name: str, what: str) -> Option<Vec<str>> needs { Machine } f
     .None
 }
 
-priv const SIGNERS: str = "claude, codex, omp, openrouter, vertex or bedrock; for others, a provider's name and its key"
+priv const SIGNERS: str = "claude, codex, omp, omp:PROVIDER, openrouter, vertex or bedrock; for others, a provider's name and its key"
 
 /// `agent login` and `agent logout`.
 pub fn vendor_sign(what: str, name: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
@@ -50,7 +56,7 @@ pub fn vendor_sign(what: str, name: str) -> u8 needs { Machine, std.sys.Stdio, s
         let _ = manage_keys("list", "", "")?
         // At a terminal one may pick at once, as with omp.
         if !std.sys.Stdio.is_tty(0) { return 0 }
-        std.sys.Stdio.write_out("\nsign in to which? (claude, codex, vertex, bedrock, openrouter or a provider; Enter for none) ")?
+        std.sys.Stdio.write_out("\nsign in to which? (claude, codex, omp, omp:PROVIDER, vertex, bedrock, openrouter or a provider; Enter for none) ")?
         let got = std.bytes.Bytes.new()
         let _ = try std.sys.Stdio.read_in(mut got)
         let picked = std.text.trim(std.text.from_utf8_lossy(got.view_range(0, got.len())))
@@ -58,6 +64,11 @@ pub fn vendor_sign(what: str, name: str) -> u8 needs { Machine, std.sys.Stdio, s
     }
     if what == "login" && name == "openrouter" { openrouter_sign_in("")?; std.sys.Stdio.write_out("signed in to openrouter\n")?; return 0 }
     let words = sign_words(name, what)? ?? return manage_keys(if what == "login" { "add" } else { "remove" }, name, "")?
+    terminal_command(words)?
+}
+
+/// Interactive vendor operations own the terminal and their credentials.
+priv fn terminal_command(words: Vec<str>) -> u8 needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
     let child = std.sys.spawn_io(std.sys.argv_command(words), std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
     match child.close()?.status { .Code { code } => code, _ => 1 }
 }

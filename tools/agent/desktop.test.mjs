@@ -11,6 +11,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { server } from "./hands-bench.mjs";
 import { lab } from "./chat-bench.mjs";
+import { chrome, launch } from "./browser-bench.mjs";
 
 const ON = { computer: { enabled: true, max_width: 800 } };
 
@@ -19,11 +20,19 @@ async function screen(t) {
   const x = spawn("Xvfb", ["-displayfd", "3", "-screen", "0", "1000x700x24"], {
     stdio: ["ignore", "ignore", "ignore", "pipe"],
   });
-  const [n] = await once(x.stdio[3], "data");
+  await once(x, "spawn");
   t.after(async () => {
+    if (x.exitCode !== null || x.signalCode !== null) return;
+    const closed = once(x, "exit");
     x.kill();
-    await once(x, "exit");
+    await closed;
   });
+  const [n] = await Promise.race([
+    once(x.stdio[3], "data"),
+    once(x, "exit").then(([code]) => {
+      throw new Error(`Xvfb exited before publishing a display (${code})`);
+    }),
+  ]);
   return `:${String(n).trim()}`;
 }
 
@@ -52,8 +61,14 @@ say("ready");
   }).listen(0, "127.0.0.1");
   await once(web, "listening");
   const dir = realpathSync(mkdtempSync(join(homedir(), ".screen-")));
-  const app = spawn(
-    "chromium",
+  t.after(() => {
+    web.closeAllConnections();
+    web.close();
+  });
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+  const app = await launch(
+    t,
+    chrome(),
     [
       `--user-data-dir=${dir}`,
       "--no-first-run",
@@ -63,18 +78,13 @@ say("ready");
       "--password-store=basic",
       `http://127.0.0.1:${web.address().port}/`,
     ],
-    { stdio: "ignore", env: { ...process.env, DISPLAY } },
+    { ...process.env, DISPLAY },
   );
-  t.after(async () => {
-    app.kill();
-    await once(app, "exit");
-    web.closeAllConnections();
-    web.close();
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-  });
   const saw = async (pattern) => {
     for (let k = 0; k < 100; k++) {
       if (seen.some((x) => pattern.test(x))) return;
+      if (app.exitCode !== null || app.signalCode !== null)
+        assert.fail(`Browser exited before ${pattern}: ${app.exitCode ?? app.signalCode}`);
       await new Promise((r) => setTimeout(r, 100));
     }
     assert.fail(`never ${pattern}: ${seen.join(" | ")}`);

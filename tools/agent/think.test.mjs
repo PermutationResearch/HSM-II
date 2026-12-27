@@ -1614,12 +1614,13 @@ test("omp's costlier choices are taken with one setting", async (t) => {
     const composer = { predictions: false };
     const l = await copying(t, { ...config, cache, composer }, [{ say: "first" }, { say: "." }]);
     put(l.root, { "config/memory/everywhere.md": "- KNOWN-FACT\n" });
-    await l.type([
+    // The band composer has no second › prompt. Stay idle through the
+    // one-second warm interval after the answer, then exit normally.
+    const r = await l.type([
       ["› ", "hi\r"],
-      ["first", ""],
-      ["› ", ""],
-      ["NEVER-SHOWN", ""],
+      ["first", "\x04", 3],
     ]);
+    assert.equal(r.code, 0, r.err + r.out);
     const [{ body }] = l.asked;
     assert.equal(body.reasoning_effort === "high", omp);
     assert.equal(!body.tools.some((x) => x.function.name === "memory"), omp);
@@ -2175,17 +2176,18 @@ test("steering_target aside answers what is typed at once, and steers only reque
   const l = await set(t, { chat: { steering_target: "aside" } }, [
     { calls: [["bash", { command: "sleep 2; echo BUSY" }]] },
     { say: "Green it is. <inject>Paint it green.</inject>" },
-    { say: "done" },
+    { say: "ALL-STEPS-DONE" },
   ]);
   const r = await l.type(
     [
       ["› ", "go\r"],
       ["sleep 2", "make it green\r"],
-      ["done", ""],
+      ["ALL-STEPS-DONE", "\x04"],
     ],
     "--approve",
     "never",
   );
+  assert.equal(r.code, 0, r.err + r.out);
   assert.match(content(l.asked[1].body), /typed while you were at it[^]*Now: make it green/);
   const last = l.asked[2].body.messages.at(-1);
   assert.deepEqual([last.role, last.content], ["user", "Paint it green."], r.out);
@@ -2200,10 +2202,12 @@ test("a goal shows its tokens, and goes on only in the modes named", async (t) =
     const r = await l.type([
       ["› ", "/goal paint\r"],
       ["ONE-ANSWER", ""],
-      ["› ", ""],
+      ["› ", "\x04"],
     ]);
+    assert.equal(r.code, 0, r.err + r.out);
     assert.equal(l.asked.length, 1, r.out);
-    assert.equal(/goal [0-9]+ tokens/u.test(r.out), shown, r.out);
+    if (shown) assert.match(r.out, /goal 107 tokens/u);
+    else assert.doesNotMatch(r.out, /goal [0-9]+ tokens/u);
   }
 });
 

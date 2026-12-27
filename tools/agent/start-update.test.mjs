@@ -92,6 +92,8 @@ test("session.worktreeScope repo lists the chats of the other worktrees too", as
   await chat(other, "OTHERQUESTION\n");
   assert.match(await chat(other, "/chats\n"), /OTHERQUESTION/);
   const there = () => chat(l.src, "/chats\n");
+  assert.ok((await there()).includes("OTHERQUESTION"), "the default scope is the repository");
+  settings(l, { session: { worktreeScope: "directory" } });
   assert.ok(!(await there()).includes("OTHERQUESTION"));
   settings(l, { session: { worktreeScope: "repo" } });
   assert.match(await there(), /OTHERQUESTION/);

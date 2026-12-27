@@ -18,6 +18,19 @@ import "./keychain-bench.mjs";
 
 export const BIN = process.env.AGENT_BIN ?? resolve(import.meta.dirname, "agent");
 
+// Keep fixture commits independent of the host's Git identity and signing setup.
+export function fixtureGit(cwd, ...words) {
+  const config = [
+    "user.name=Fixture",
+    "user.email=fixture@example.invalid",
+    "commit.gpgSign=false",
+  ];
+  return execFileSync("git", [...config.flatMap((v) => ["-c", v]), ...words], {
+    cwd,
+    encoding: "utf8",
+  }).trim();
+}
+
 export async function lab(t, steps) {
   const root = realpathSync(mkdtempSync(join(homedir(), ".agent-chat-test-")));
   // What works beside a chat may still write there.
@@ -25,7 +38,8 @@ export async function lab(t, steps) {
   const src = join(root, "src");
   mkdirSync(src);
   writeFileSync(join(src, "greet.txt"), "hello\n");
-  execFileSync("git", ["init", "-q"], { cwd: src });
+  // Terminal fixtures display the branch before the first commit.
+  fixtureGit(src, "init", "-q", "-b", "main");
   const asked = [];
   const server = createServer(async (req, res) => {
     if (req.url.endsWith("/key")) return res.end(JSON.stringify(steps.key ?? {}));

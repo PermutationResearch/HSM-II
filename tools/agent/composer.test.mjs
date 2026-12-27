@@ -133,7 +133,8 @@ test("tui.imeSafeCursor leaves nothing after the text that is typed", async (t) 
     ]);
     assert.equal(r.code, 0, r.err + r.out);
     assert.match(r.out, /╰─/);
-    assert.equal(/╰─[^\r]*\x1b\[\d+G(\x1b\[2m)?─╯/.test(r.out), !imeSafeCursor);
+    // On a 60-column terminal the accent-coloured edge starts at column 59.
+    assert.equal(/╰─[^\r]*\x1b\[59G\x1b\[3[1-6]m─╯/.test(r.out), !imeSafeCursor, r.out);
   }
 });
 

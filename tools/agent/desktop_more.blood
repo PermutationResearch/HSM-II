@@ -489,8 +489,18 @@ priv fn Shop.apps(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
     }
     let exact = [p.clone() for p in all if p.len() == 3 && (std.text.lower(p[0]) == wanted || std.text.lower(p[1]) == wanted)]
     if exact.len() != 1 { fail Failed { why: if exact.is_empty() { "there is no program ${a.name}; see `apps`" } else { "more than one program is called ${a.name}; give its id" } } }
-    // It goes on by itself, so its output is let go.
-    let _ = desk_run(["/bin/bash", "-c", "[ -n \"$$2\" ] || set -- \"$$1\"; setsid gtk-launch \"$$@\" >/dev/null 2>&1 </dev/null &", "launch", exact[0][0].clone(), if a.path.is_empty() { "" } else { std.path.join(s.root, a.path) }])?
+    // gtk-launch exits once it has handed off the request. Wait for that
+    // result, with no pipes for the application to inherit and keep open.
+    let words: Vec<str> = ["setsid", "--wait", "gtk-launch", exact[0][0].clone()]
+    if !a.path.is_empty() { words.push(std.path.join(s.root, a.path)) }
+    let status = try {
+        let child = std.sys.spawn_io(std.sys.argv_command(words), std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
+        child.close()?.status
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run gtk-launch: ${kind.message()}" } }
+    match status {
+        .Code { code } => if code != 0 { fail Failed { why: "gtk-launch exited with status $code" } },
+        _ => fail Failed { why: "gtk-launch was interrupted" },
+    }
     "started ${exact[0][1]}"
 }
 

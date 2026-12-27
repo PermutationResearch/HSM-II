@@ -714,6 +714,8 @@ pub fn Mind.claude_live(m: Mind, s: Shop, prompt: str, talk: str, branch: bool, 
 priv fn hear_claude(mut child: std.sys.IoChild, mut turn: Turn, mut v: View, until: i64) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let got = std.bytes.Bytes.new()
     let names: std.Map<str, str> = std.Map.new()
+    let streamed = false
+    let shown = false
     while true {
         let line = std.text.trim(next_of(mut child, mut got, mut v)? ?? break)
         if line.is_empty() { continue }
@@ -726,11 +728,24 @@ priv fn hear_claude(mut child: std.sys.IoChild, mut turn: Turn, mut v: View, unt
                 // Only now is there something to go back to.
                 if !e.session_id.is_empty() { turn.talk = e.session_id.clone() }
                 let d = e.event.get("delta") ?? std.json.Value.Null
-                match text_at(d, "type") { "text_delta" => v.speak(text_at(d, "text"))?, "thinking_delta" => v.think(text_at(d, "thinking"))?, _ => {} }
+                if text_at(e.event, "type") == "message_start" { streamed = false }
+                match text_at(d, "type") {
+                    "text_delta" => {
+                        let text = text_at(d, "text")
+                        if !text.is_empty() { v.speak(text)?; streamed = true; shown = true }
+                    },
+                    "thinking_delta" => v.think(text_at(d, "thinking"))?,
+                    _ => {},
+                }
                 if text_at(e.event, "type") == "content_block_stop" { v.rest()? }
             },
             "assistant" => for k in 0..parts.len() {
                 let p = parts.at(k) ?? continue
+                // Some clients omit deltas and emit only completed blocks.
+                if !streamed && text_at(p, "type") == "text" {
+                    let text = text_at(p, "text")
+                    if !text.is_empty() { v.speak(text)?; v.rest()?; shown = true }
+                }
                 if text_at(p, "type") != "tool_use" { continue }
                 let name = std.text.replace(text_at(p, "name"), "mcp__agent__", "")
                 names.insert(text_at(p, "id"), name.clone())
@@ -750,6 +765,7 @@ priv fn hear_claude(mut child: std.sys.IoChild, mut turn: Turn, mut v: View, unt
                 turn.cost = r.total_cost_usd
                 if !r.session_id.is_empty() { turn.talk = r.session_id.clone() }
                 turn.trouble = if r.is_error || r.subtype.starts_with("error") { if r.result.is_empty() { r.subtype.clone() } else { r.result.clone() } } else { "" }
+                if !shown && turn.trouble.is_empty() && !turn.said.is_empty() { v.speak(turn.said)? }
                 break
             },
             _ => {},

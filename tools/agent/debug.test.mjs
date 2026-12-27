@@ -274,6 +274,8 @@ test("rdbg: Ruby", needs("rdbg"), async (t) => {
   const s = bench(t);
   s.put("p.rb", "def twice(n)\n  n * 2\nend\nputs twice(21)\n");
   let r = await s.debug("start", { program: "p.rb", stops: [{ path: "p.rb", line: 2 }] });
+  // Preserve launch errors. Some Ruby versions initially stop at entry.
+  assert.doesNotMatch(r, /^BAD /);
   if (!/p\.rb:2/.test(r)) r = await s.debug("go");
   assert.match(r, /p\.rb:2 {2}n \* 2/);
   assert.match(await s.debug("value", { text: "n" }), /^21/);
