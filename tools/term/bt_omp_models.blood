@@ -131,7 +131,7 @@ priv fn bt_models_item(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpChoice, 
     let bg = if selected { ch_tone(pal, 0x30303C, 0xDDDDDF) } else { ui.Color.clear() }
     let style = v.style(ui.Style { bg: .Some(bg), transition: .Curve(ui.motion.LEAD.enter), hover_bg: .Some(hover), radius: 8.0, clip_children: true })
     v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: BT_MODELS_ROW }, style, pad: ui.Insets.xy(10.0, 0.0), align: .Center, gap: 8.0 }) { mut v =>
-        v.on_click(.Noop)
+        bt_omp_button(mut v, .Picker)
         v.describe(ch_selection(selected), if title == row.label { title.clone() } else { "$title · ${row.label}" })
         bt_omp_provider_mark(mut v, pal, row.label)
         let text = ch_text_style(mut v, ink, 13.0, ui.FACE_REGULAR)
@@ -175,7 +175,7 @@ priv fn bt_models_options(mut v: ui.View<BtMsg>, pal: ChPalette, p: BtOmpPicker,
             for k in start..stop {
                 let st = v.style(ui.Style { radius: 7.0, bg: .Some(if k + 1 == p.provider { ch_tone(pal, 0x31313E, 0xDEDEE4) } else { ui.Color.clear() }), transition: .Curve(ui.motion.LEAD.enter), hover_bg: .Some(ch_tone(pal, 0x252533, 0xE7E7ED)) })
                 v.row_ix(k, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, style: st, align: .Center, justify: .Center }) { mut v =>
-                    v.on_click(.Noop)
+                    bt_omp_button(mut v, .Picker)
                     v.describe(ch_selection(k + 1 == p.provider), p.providers[k].clone())
                     bt_omp_provider_mark(mut v, pal, p.providers[k])
                 }
@@ -221,7 +221,7 @@ priv fn bt_draw_models(mut v: ui.View<BtMsg>, pal: ChPalette, p: BtOmpPicker, bo
         v.col("list", ui.Box { style: sheet, w: .Fixed { pt: width }, h: .Fixed { pt: height } }) { mut v =>
             v.row("header", ui.Box { w: .Fill, h: .Fixed { pt: BT_MODELS_HEAD - 1.0 }, align: .Center }) { mut v =>
                 v.row("all", ui.Box { style: tool, w: .Fixed { pt: BT_MODELS_RAIL }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    v.on_click(.Noop)
+                    bt_omp_button(mut v, .Picker)
                     v.describe(ch_selection(p.provider == 0), "All providers")
                     bt_omp_icon(mut v, "person.2", "◎", dim)
                 }
@@ -237,7 +237,7 @@ priv fn bt_draw_models(mut v: ui.View<BtMsg>, pal: ChPalette, p: BtOmpPicker, bo
             v.rect("base", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: edge })
             v.row("thinking", ui.Box { w: .Fill, h: .Fixed { pt: BT_MODELS_FOOT - 1.0 }, align: .Center }) { mut v =>
                 v.row("brain", ui.Box { style: tool, w: .Fixed { pt: BT_MODELS_RAIL }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    v.on_click(.Noop)
+                    bt_omp_button(mut v, .Picker)
                     v.describe(ch_selection(false), "Cycle reasoning effort · Ctrl-T")
                     bt_omp_brain(mut v, pal)
                 }

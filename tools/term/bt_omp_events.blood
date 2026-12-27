@@ -65,7 +65,7 @@ priv fn bt_fold_set(mut folds: BtOmpFolds, id: str, open: bool) {
 }
 
 priv fn bt_event_mono(kind: str) -> bool {
-    kind == "code" || kind == "output" || kind == "language" || kind == "command" || kind == "added" || kind == "removed"
+    kind == "table-head" || kind == "table-body" || kind == "code" || kind == "output" || kind == "language" || kind == "command" || kind == "added" || kind == "removed"
 }
 
 priv fn bt_event_block(mut rows: Vec<BtOmpRow>, event: BtOmpEvent, cols: u64, folds: BtOmpFolds) {
@@ -82,32 +82,12 @@ priv fn bt_event_rows(mut rows: Vec<BtOmpRow>, events: Vec<BtOmpEvent>, cols: u6
             bt_omp_append(mut rows, "› ${event.text}", std.num.max(cols, 4u64))
         } else if event.kind == "tool" || event.kind == "thought" {
             bt_event_block(mut rows, event, cols, folds)
+        } else if event.kind == "reply" {
+            bt_markdown_rows(mut rows, event, cols)
         } else {
-            let fence = ""
             let content = if event.text.is_empty() && event.kind == "error" { event.title.clone() } else { event.text.clone() }
             for line in std.text.split(content, "\n") {
-                let trimmed = line.trim()
-                if event.kind == "reply" && (trimmed.starts_with("```") || trimmed.starts_with("~~~")) {
-                    let n = 3u64
-                    while n < trimmed.len() && trimmed.byte(n) == trimmed.byte(0) { n += 1 }
-                    if fence.is_empty() {
-                        fence = trimmed[0..n].clone()
-                        let language = trimmed[n..trimmed.len()].trim().clone()
-                        if !language.is_empty() { bt_event_line(mut rows, "language", language, event.state, cols) }
-                        continue
-                    }
-                    if trimmed.starts_with(fence) && n == trimmed.len() { fence = ""; continue }
-                }
-                if !fence.is_empty() {
-                    bt_event_line(mut rows, "code", line, event.state, cols)
-                } else if event.kind == "reply" && (line.starts_with("# ") || line.starts_with("## ") || line.starts_with("### ")) {
-                    let space = std.text.find(line, " ") ?? 0u64
-                    bt_event_line(mut rows, "heading", line[space + 1..line.len()].clone(), event.state, cols * 4 / 5)
-                } else if event.kind == "reply" && (line.starts_with("- ") || line.starts_with("* ")) {
-                    bt_event_line(mut rows, "reply", "•  ${line[2..line.len()]}", event.state, cols)
-                } else {
-                    bt_event_line(mut rows, event.kind, line, event.state, cols)
-                }
+                bt_event_line(mut rows, event.kind, line, event.state, cols)
             }
         }
         for i in first..rows.len() { rows[i].source = source }
@@ -115,12 +95,15 @@ priv fn bt_event_rows(mut rows: Vec<BtOmpRow>, events: Vec<BtOmpEvent>, cols: u6
 }
 
 priv fn bt_event_disclosure(mut v: ui.View<BtMsg>, pal: ChPalette, open: bool, hot: bool, muted: ui.Color) {
-    let turn = v.spring("disclosure", if open { 1.0 } else { 0.0 }, ui.motion.SWIFT)
+    let target = if open { 1.0 } else { 0.0 }
+    let turn = v.spring("disclosure", target, ui.motion.SWIFT)
     v.canvas("arrow", ui.Size { w: 12.0, h: 12.0 }, |mut c, _| {
         let pen = bt_mark_pen(if hot { ch_ink(pal) } else { muted }, 1.35)
-        let tip = bt_mark_pt(8.0 - 2.0 * turn, 6.0 + 2.0 * turn)
-        ui.canvas.Ctx.line(mut c, bt_mark_pt(4.5 + 5.0 * turn, 2.5 + 2.0 * turn), tip, pen)
-        ui.canvas.Ctx.line(mut c, tip, bt_mark_pt(4.5 - 2.0 * turn, 9.5 - 5.0 * turn), pen)
+        let x = std.f32.cos(turn * 1.5707963)
+        let y = std.f32.sin(turn * 1.5707963)
+        let tip = bt_mark_pt(6.0 + 2.0 * x, 6.0 + 2.0 * y)
+        ui.canvas.Ctx.line(mut c, bt_mark_pt(6.0 - 1.5 * x + 3.5 * y, 6.0 - 1.5 * y - 3.5 * x), tip, pen)
+        ui.canvas.Ctx.line(mut c, tip, bt_mark_pt(6.0 - 1.5 * x - 3.5 * y, 6.0 - 1.5 * y + 3.5 * x), pen)
     })
 }
 
@@ -132,7 +115,8 @@ priv fn bt_event_row(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at: u
         return
     }
     if row.thought is .Some(line) {
-        bt_thought_row(mut v, pal, at, row, line, caret && detail.state == "running")
+        if kind == "reasoning" { bt_thought_row(mut v, pal, at, row, line, caret && detail.state == "running") }
+        else { bt_markdown_row(mut v, pal, at, row, line, kind, caret && detail.state == "running") }
         return
     }
     if kind == "tool" || kind == "tool-footer" || kind == "output" || kind == "added" || kind == "removed" || kind == "command" {
@@ -141,7 +125,7 @@ priv fn bt_event_row(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at: u
     }
     let mono = bt_event_mono(kind)
     let tint = if kind == "error" || detail.state == "error" { ch_tone(pal, 0xFFA196, 0xAC312B) }
-        else if kind == "language" { ch_tone(pal, 0xB7A6F9, 0x6145A6) }
+        else if kind == "language" || kind == "table-head" { ch_tone(pal, 0xB7A6F9, 0x6145A6) }
         else { ch_ink(pal) }
     let style = v.style(ui.Style { clip_children: true,
         bg: if mono { .Some(ch_tone(pal, 0x1C1C25, 0xEEEFF4)) } else { .None },
@@ -149,7 +133,8 @@ priv fn bt_event_row(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at: u
     let inset = if mono { 12.0 } else { 0.0 }
     v.row_ix(at, ui.Box { style, w: .Fill, h: .Fixed { pt: row.height }, pad: ui.Insets { left: inset, top: 0.0, right: 0.0, bottom: 0.0 }, align: .Center }) { mut v =>
         let face = if mono { ui.FACE_MONO } else if kind == "heading" { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
-        v.text("body", row.text.clone(), ch_text_style(mut v, tint, if mono { 12.5 } else if kind == "heading" { 16.0 } else { 14.0 }, face))
+        if kind == "code" { bt_eval_line(mut v, pal, row.text, tint) }
+        else { v.text("body", row.text.clone(), ch_text_style(mut v, tint, if mono { 12.5 } else if kind == "heading" { 16.0 } else { 14.0 }, face)) }
         if caret && detail.state == "running" {
             v.rect("caret", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fixed { pt: 15.0 }, style: v.style(ui.Style { bg: .Some(ch_tone(pal, 0xA28AFD, 0x6C49C4)) }) })
         }

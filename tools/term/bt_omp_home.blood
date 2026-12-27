@@ -5,7 +5,7 @@ namespace bterm
 /// never goes into a status report or the terminal's stored session metadata.
 priv struct BtOmpItem { name: str, summary: str, state: str, selected: bool }
 priv struct BtOmp {
-    root: str = "", events: Vec<BtOmpEvent> = [],
+    pace: u64 = 80, root: str = "", events: Vec<BtOmpEvent> = [],
     dock: bool = false, streaming: bool = false, expanded: bool = false,
     context_pct: Option<u64> = .None, cost: str = "",
     model: str = "", label: str = "", context: str = "", path: str = "", branch: str = "", before: str = "", after: str = "",
@@ -114,6 +114,9 @@ priv fn bt_omp_editor(term: vt.Terminal, bar: str, title: str) -> Option<BtOmp> 
 
 priv fn bt_omp_metadata(mut home: BtOmp, bar: str) {
     for part in std.text.lines(bar) {
+        if part.starts_with("omp_pace\t") {
+            home.pace = std.num.min(60_000u64, std.num.parse_u64(part["omp_pace\t".len()..part.len()]) ?? 80u64)
+        }
         if part.starts_with("omp_label\t") { home.label = part["omp_label\t".len()..part.len()].clone() }
         if part.starts_with("omp_context\t") { home.context = part["omp_context\t".len()..part.len()].clone() }
         if part.starts_with("cost\t") { home.cost = part[5..part.len()].clone() }
@@ -326,7 +329,7 @@ priv fn bt_omp_card_at(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: 
         v.row("controls", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0 }) { mut v =>
             let pill = v.style(ui.Style { bg: .Some(ch_tone(pal, 0x25252F, 0xF9F9FB)), border: .Some(ch_tone(pal, 0x41404D, 0xD5D5D8)), border_w: 0.75, radius: 14.0, hover_border: .Some(ch_tone(pal, 0x626177, 0xB2B2BD)), transition: .Curve(ui.motion.LEAD.enter), hover_bg: .Some(ch_tone(pal, 0x363640, 0xDADADD)), clip_children: true })
             v.row("model", ui.Box { style: pill, w: .Fixed { pt: box.pill }, h: .Fixed { pt: 28.0 }, align: .Center, gap: 4.0, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
-                if !home.streaming { v.on_click(.Noop) }
+                if !home.streaming { bt_omp_button(mut v, .Content) }
                 v.describe(ch_selection(false), home.model.clone())
                 if home.model.contains("/") { bt_omp_provider_mark(mut v, pal, home.model) }
                 else { bt_omp_icon(mut v, "sparkle", "✧", muted) }
@@ -346,7 +349,7 @@ priv fn bt_omp_card_at(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: 
             v.row("location", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 6.0 }) { mut v =>
                 if folder > 0.0 {
                     v.row("path", ui.Box { style: chip, w: .Fixed { pt: folder }, h: .Fill, align: .Center, gap: 3.0, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
-                        v.on_click(.Noop)
+                        bt_omp_button(mut v, .Content)
                         v.describe(ch_selection(false), "Browse files · ${home.path}")
                         bt_omp_icon(mut v, "folder", "▱", muted)
                         let label = bt_omp_chip_caption(home.path, folder)
@@ -355,7 +358,7 @@ priv fn bt_omp_card_at(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: 
                 }
                 if git > 0.0 {
                     v.row("git", ui.Box { style: chip, w: .Fixed { pt: git }, h: .Fill, align: .Center, gap: 3.0, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
-                        v.on_click(.Noop)
+                        bt_omp_button(mut v, .Content)
                         v.describe(ch_selection(false), "Review changes · ${home.branch}")
                         bt_omp_icon(mut v, "arrow.triangle.branch", "⑂", muted)
                         let parts = std.text.split(home.branch, " ")
@@ -381,7 +384,7 @@ priv fn bt_omp_card_at(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: 
                 let hover = if ready { ch_tone(pal, 0xF5F3FF, 0x534978) } else { ch_tone(pal, 0x454454, 0xD8D8DC) }
                 let button = v.style(ui.Style { bg: .Some(fill), corners: .Circle, transition: .Curve(ui.motion.LEAD.enter), hover_bg: .Some(hover) })
                 v.row("send", ui.Box { style: button, w: .Fixed { pt: 32.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    v.on_click(.Noop)
+                    bt_omp_button(mut v, .Content)
                     v.describe(ch_selection(false), if home.items.is_empty() { "Send message" } else { "Accept suggestion" })
                     bt_omp_icon(mut v, "return", "↵", if ready { ch_tone(pal, 0x08080B, 0xFFFFFF) } else { muted })
                 }
@@ -410,7 +413,7 @@ priv fn bt_omp_menu(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: BtO
                     _ => ("command", "/"),
                 }
                 bt_omp_icon(mut v, symbol, glyph, muted)
-                v.on_click(.Noop)
+                bt_omp_button(mut v, .Content)
                 v.describe(ch_selection(i == home.selected), if item.name == "@" { item.summary.clone() } else { item.name.clone() })
                 if item.name != "@" { v.text("name", item.name.clone(), ch_text_style(mut v, ink, 13.0, ui.FACE_MEDIUM)) }
                 v.text_box("summary", item.summary.clone(), .Fill, .Hug, ch_text_style(mut v, if item.name == "@" { ink } else { muted }, 13.0, ui.FACE_REGULAR))

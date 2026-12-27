@@ -4,7 +4,8 @@ namespace bterm
 /// the terminal projection. Approvals and alternate screens stay interactive.
 @derive(std.Json)
 priv struct BtOmpEvent {
-    kind: str = "", id: str = "", title: str = "", text: str = "", state: str = "", ms: u64 = 0,
+    pace: u64 = 80, kind: str = "", id: str = "", title: str = "", text: str = "", state: str = "", ms: u64 = 0,
+    images: Vec<str> = [], image_cols: u64 = 100, image_rows: u64 = 20,
     rate: f64 = 0.0, tokens: u64 = 0, expanded: bool = false
 }
 
@@ -13,6 +14,7 @@ priv struct BtOmpRow {
     source: u64 = 0, text: str, role: BtOmpRole, height: f32, lines: Vec<str> = [],
     event: Option<BtOmpEvent> = .None, open: bool = false,
     first: bool = false, last: bool = false, added: u64 = 0, removed: u64 = 0,
+    picture: Option<BtOmpPicture> = .None,
     gutter: str = "", fade: bool = false, eval_code: bool = false,
     thought: Option<BtThoughtLine> = .None
 }
@@ -89,7 +91,11 @@ priv fn bt_omp_chat(term: vt.Terminal, bar: str, w: f32, h: f32, folds: Option<B
     let chat = BtOmpChat { editor, box, busy }
     let cols = ((bt_omp_chat_width(w) - 40.0) / 8.5).to_u64()
     if !chat.editor.events.is_empty() {
+        for i in 0u64..chat.editor.events.len() { chat.editor.events[i].pace = chat.editor.pace }
         bt_event_rows(mut chat.rows, chat.editor.events, cols, folds ?? BtOmpFolds {})
+        for i in 0u64..chat.rows.len() {
+            if chat.rows[i].picture is .Some(_) { chat.rows[i].height = std.f32.min(chat.rows[i].height, std.f32.max(20.0, chat.box.top - 60.0)) }
+        }
         if busy {
             for event in chat.editor.events {
                 if event.state != "running" { continue }
@@ -337,7 +343,7 @@ priv fn bt_draw_omp_chat(mut v: ui.View<BtMsg>, pal: ChPalette, chat: BtOmpChat,
                 if chat.end < chat.rows.len() && box.count == 0 && box.left < 116.0 {
                     let bg = v.style(ui.Style { radius: 14.0, bg: .Some(ch_tone(pal, 0x282637, 0xEAE6F7)), hover_bg: .Some(ch_tone(pal, 0x38334D, 0xDBD4F7)), transition: .Curve(ui.motion.LEAD.enter) })
                     v.row("latest", ui.Box { w: .Fixed { pt: 92.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: bg }) { mut v =>
-                        v.on_click(.Noop)
+                        bt_omp_button(mut v, .Content)
                         v.describe(ch_selection(false), "Jump to latest output")
                         v.text("label", "↓  Latest", ch_text_style(mut v, ch_tone(pal, 0xD2C7FF, 0x584484), 13.0, ui.FACE_MEDIUM))
                     }
@@ -365,7 +371,7 @@ priv fn bt_draw_omp_chat(mut v: ui.View<BtMsg>, pal: ChPalette, chat: BtOmpChat,
             v.col("stop", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: box.left + box.width - 45.0, top: box.top + box.rise + 46.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                 let button = v.style(ui.Style { bg: .Some(ch_tone(pal, 0xDBD9EF, 0x373344)), hover_bg: .Some(ch_tone(pal, 0xF5F3FF, 0x534978)), transition: .Curve(ui.motion.LEAD.enter), corners: .Circle })
                 v.row("control", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: button }) { mut v =>
-                    v.on_click(.Noop)
+                    bt_omp_button(mut v, .Content)
                     v.describe(ch_selection(false), "Stop response")
                     v.rect("square", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 }, style: v.style(ui.Style { bg: .Some(ch_tone(pal, 0x08080B, 0xFFFFFF)), radius: 2.0 }) })
                 }
@@ -385,7 +391,7 @@ priv fn bt_stream_status(mut v: ui.View<BtMsg>, pal: ChPalette, chat: BtOmpChat)
     let ink = ch_tone(pal, 0xA9A7BD, 0x605D74)
     let violet = ch_tone(pal, 0xA18AFB, 0x6244C1)
     v.row("activity", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 7.0, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-        bt_thought_mark(mut v, true, violet)
+        bt_thought_mark(mut v, true, violet, chat.editor.pace)
         if chat.elapsed >= 1000 && chat.box.width >= 540.0 {
             let ms = chat.elapsed
             let clock = if ms >= 3600000 { "${ms / 3600000}h ${ms / 60000 % 60}m" } else { bt_event_duration(ms) }

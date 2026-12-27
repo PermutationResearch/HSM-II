@@ -103,7 +103,7 @@ priv fn bt_tool_block(mut rows: Vec<BtOmpRow>, event: BtOmpEvent, cols: u64, fol
     let open = clickable && bt_fold_open(folds, event.id, running && (edit || title.starts_with("Ask")))
     let hidden = if open || !clickable { 0u64 } else { extra }
     let head = BtOmpEvent {
-        kind: "tool", id: if clickable { event.id.clone() } else { "" },
+        pace: event.pace, kind: "tool", id: if clickable { event.id.clone() } else { "" },
         title: title.clone(), state: event.state.clone(), ms: event.ms,
         text: if hidden > 0 { "+$hidden" } else { "" },
     }
@@ -130,6 +130,7 @@ priv fn bt_tool_block(mut rows: Vec<BtOmpRow>, event: BtOmpEvent, cols: u64, fol
             if !gutter.is_empty() { rows[j].gutter = if j == at { gutter.clone() } else { " " } }
         }
     }
+    bt_media_rows(mut rows, event, cols)
     if rows.len() == first { return }
     rows[first].first = true
     rows[first].height += 5.0
@@ -170,15 +171,16 @@ priv fn bt_tool_header(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at:
         transition: .Curve(ui.motion.LEAD.enter),
     })
     v.row_ix(at, ui.Box { style, w: .Fill, h: .Fixed { pt: row.height }, align: .Center, gap: 7.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-        if clickable { v.on_click(.Noop) }
+        if clickable { bt_omp_button(mut v, .Fold) }
         let status = if running { "Running" } else if failed { "Failed" } else { "Done" }
-        let elapsed = bt_event_duration(detail.ms)
+        let elapsed = bt_tool_clock(detail.ms)
         v.describe(ch_selection(row.open), "${row.text} · $status $elapsed")
         let hot = v.hover_within(v.scope_id())
         let (symbol, glyph) = bt_tool_symbol(row.text)
         bt_omp_icon(mut v, symbol, glyph, if running { ch_tone(pal, 0xB6A0FC, 0x6743B3) } else { muted })
         let ink = if link && hot { ch_tone(pal, 0xC9BBFF, 0x563C97) } else { ch_ink(pal) }
         v.text_box("title", row.text.clone(), .Fill, .Hug, ch_text_style(mut v, ink, 13.0, ui.FACE_MEDIUM))
+        if running { bt_thought_mark(mut v, true, muted, detail.pace) }
         if row.added > 0 { v.text("added", "+${row.added}", ch_text_style(mut v, ch_tone(pal, 0x73D5A0, 0x126640), 11.5, ui.FACE_MONO)) }
         if row.removed > 0 { v.text("removed", "-${row.removed}", ch_text_style(mut v, red, 11.5, ui.FACE_MONO)) }
         if failed {
@@ -240,7 +242,7 @@ priv fn bt_tool_row(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at: u6
     if detail.kind == "tool" { bt_tool_header(mut v, pal, row, at, detail); return }
     let footer = detail.kind == "tool-footer"
     let failed = detail.state == "error"
-    let rail = if failed { ch_tone(pal, 0xE36771, 0xB94349) } else { ch_tone(pal, 0x39A69A, 0x147C74) }
+    let rail = if detail.state == "running" { ch_tone(pal, 0xDD916C, 0xA54C23) } else if failed { ch_tone(pal, 0xE36771, 0xB94349) } else { ch_tone(pal, 0x39A69A, 0x147C74) }
     let bg = if detail.kind == "added" { ch_tone(pal, 0x142921, 0xDFF4E6) }
         else if detail.kind == "removed" { ch_tone(pal, 0x321E26, 0xFCE3E3) }
         else { ch_tone(pal, 0x101116, 0xEEEFF4) }
@@ -251,11 +253,13 @@ priv fn bt_tool_row(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at: u6
     })
     v.row_ix(at, ui.Box { style, w: .Fill, h: .Fixed { pt: row.height }, gap: 10.0, align: .Center }) { mut v =>
         if footer {
-            v.on_click(.Noop)
+            bt_omp_button(mut v, .Fold)
             v.describe(ch_selection(false), if row.eval_code { "Expand · ${row.text}" } else { "${row.text} · Show all · Control O" })
         }
         v.rect("rail", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(rail) }) })
-        if footer {
+        if row.picture is .Some(pic) {
+            bt_media_view(mut v, pal, pic, row.height)
+        } else if footer {
             let muted = ch_tone(pal, 0xA7A7B8, 0x5F5E70)
             let ink = if v.hover_within(v.scope_id()) { ch_ink(pal) } else { ch_tone(pal, 0xD5D5E2, 0x333443) }
             if row.eval_code {

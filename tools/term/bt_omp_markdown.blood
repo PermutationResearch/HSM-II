@@ -1,0 +1,321 @@
+namespace bterm
+
+/// Only explicitly clicked web links are actionable. Incomplete destinations,
+/// file paths and unknown protocols remain visible as source text.
+priv fn bt_web_target(url: str) -> bool {
+    let start = if url.starts_with("https://") { 8u64 } else if url.starts_with("http://") { 7u64 } else { return false }
+    if url.len() <= start || url.byte(start) == '/' { return false }
+    for i in start..url.len() {
+        let c = url.byte(i)
+        if c <= 32u8 || c == 127u8 || c == '\\' { return false }
+    }
+    true
+}
+
+priv fn bt_md_link(raw: str, at: u64) -> Option<(u64, u64, str)> {
+    let label = at + 1
+    let split = std.text.find(raw[label..raw.len()], "](") ?? return .None
+    let target = label + split + 2
+    if split == 0 || raw[label..label + split].contains("[") { return .None }
+    let depth = 1u64
+    for i in target..raw.len() {
+        if raw.byte(i) == '(' { depth += 1 }
+        if raw.byte(i) != ')' { continue }
+        depth -= 1
+        if depth != 0 { continue }
+        let url = raw[target..i].clone()
+        if !bt_web_target(url) { return .None }
+        return .Some((label + split, i + 1, url))
+    }
+    .None
+}
+
+/// Parse complete inline spans before wrapping. This preserves styling and
+/// click targets across physical rows without modifying the provider text.
+priv fn bt_md_inline(raw: str, face: u8) -> (str, Vec<BtThoughtRun>) {
+    let text = ""
+    let runs: Vec<BtThoughtRun> = []
+    let plain = 0u64
+    let i = 0u64
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b == '\\' && i + 1 < raw.len() && raw.byte(i + 1) < 128u8 && "`*_[]|".contains(raw[i + 1..i + 2]) {
+            text.push(raw[plain..i])
+            plain = i + 1
+            i += 2
+            continue
+        }
+        if b == '[' && (i == 0 || raw.byte(i - 1) != '!') && bt_md_link(raw, i) is .Some(link) {
+            if plain < i {
+                text.push(raw[plain..i])
+                runs.push(BtThoughtRun { end: text.len(), face })
+            }
+            text.push(raw[i + 1..link.0])
+            runs.push(BtThoughtRun { end: text.len(), face: ui.FACE_MEDIUM, href: link.2.clone() })
+            i = link.1
+            plain = i
+            continue
+        }
+        if b != '`' && b != '*' && b != '_' { i += 1; continue }
+        if b == '_' && i > 0 && bt_eval_word(raw.byte(i - 1)) { i += 1; continue }
+        let doubled = i + 1 < raw.len() && raw.byte(i + 1) == b
+        let start = i + if doubled { 2u64 } else { 1u64 }
+        let mark = raw[i..start].clone()
+        let count = std.text.find(raw[start..raw.len()], mark) ?? 0u64
+        if count == 0 || (b != '`' && (raw.byte(start) == ' ' || raw.byte(start + count - 1) == ' ')) {
+            i = start
+            continue
+        }
+        if plain < i {
+            text.push(raw[plain..i])
+            runs.push(BtThoughtRun { end: text.len(), face })
+        }
+        let font = if b == '`' { ui.FACE_MONO } else if doubled { ui.FACE_SEMIBOLD } else { BT_THOUGHT_FACE }
+        text.push(raw[start..start + count])
+        runs.push(BtThoughtRun { end: text.len(), face: font })
+        i = start + count + mark.len()
+        plain = i
+    }
+    if plain < raw.len() {
+        text.push(raw[plain..raw.len()])
+        runs.push(BtThoughtRun { end: text.len(), face })
+    }
+    (text, runs)
+}
+
+priv fn bt_md_line(mut rows: Vec<BtOmpRow>, line: str, state: str, cols: u64) {
+    let raw = std.text.replace(line, "\t", "    ")
+    let trim = raw.trim().clone()
+    if trim.is_empty() {
+        rows.push(BtOmpRow { role: .Gap, text: "", height: 9.0 })
+        return
+    }
+    let kind = "reply"
+    let n = 0u64
+    while n < trim.len() && trim.byte(n) == '#' { n += 1 }
+    if n > 0 && n <= 6 && n < trim.len() && trim.byte(n) == ' ' {
+        kind = "heading"
+        raw = trim[n + 1..trim.len()].clone()
+    } else if trim.starts_with("> ") {
+        kind = "quote"
+        raw = trim[2..trim.len()].clone()
+    } else if trim.starts_with("- ") || trim.starts_with("* ") || trim.starts_with("+ ") {
+        let indent = raw.len() - std.text.trim_start(raw).len()
+        let item = trim[2..trim.len()].clone()
+        let prefix = if item.starts_with("[ ] ") { "☐  " } else if item.starts_with("[x] ") || item.starts_with("[X] ") { "☑  " } else { "•  " }
+        if prefix != "•  " { item = item[4..item.len()].clone() }
+        raw = "${std.text.repeat(" ", indent)}${prefix}$item"
+    }
+    let (text, runs) = bt_md_inline(raw, if kind == "heading" { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+    let cell: f32 = if kind == "heading" { 6.6 } else { 7.75 }
+    let width = std.num.max(cols, 4u64).to_f32() * cell
+    bt_wrap_runs(mut rows, text, runs, state, width, kind, false, false)
+}
+
+/// Shield escaped pipes and code spans when finding a table's columns.
+priv fn bt_md_cells(line: str) -> Vec<str> {
+    let raw = line.trim()
+    let cells: Vec<str> = []
+    let start = if raw.starts_with("|") { 1u64 } else { 0u64 }
+    let code = false
+    let i = start
+    while i < raw.len() {
+        let c = raw.byte(i)
+        if c == '\\' { i += 2; continue }
+        if c == '`' { code = !code }
+        if c == '|' && !code {
+            cells.push(raw[start..i].trim().clone())
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < raw.len() { cells.push(raw[start..raw.len()].trim().clone()) }
+    cells
+}
+
+priv fn bt_md_separator(line: str, n: u64) -> bool {
+    let cells = bt_md_cells(line)
+    if n == 0 || cells.len() != n || !line.contains("|") { return false }
+    for cell in cells {
+        if !cell.contains("-") { return false }
+        for i in 0u64..cell.len() {
+            if cell.byte(i) == ':' && (i == 0 || i + 1 == cell.len()) { continue }
+            if cell.byte(i) != '-' { return false }
+        }
+    }
+    true
+}
+
+/// Fit each column to its content, sharing room among wide columns. Wrap
+/// vertically instead of clipping text. Each physical line is independently
+/// scrollable, just like the rest of the transcript.
+priv fn bt_md_table(mut rows: Vec<BtOmpRow>, lines: Vec<str>, start: u64, cols: u64, state: str) -> u64 {
+    let header = bt_md_cells(lines[start])
+    if !bt_md_separator(lines[start + 1], header.len()) { return start }
+    let rules = bt_md_cells(lines[start + 1])
+    let widths: Vec<u64> = []
+    for cell in header { widths.push(std.num.max(2u64, std.text.str_width(cell))) }
+    let end = start + 2
+    while end < lines.len() && lines[end].contains("|") {
+        // omp defers only the uncommitted final row. A closed response
+        // without a trailing newline must still show the complete table.
+        if state == "running" && end + 1 == lines.len() { break }
+        let cells = bt_md_cells(lines[end])
+        if cells.len() != widths.len() { break }
+        for j in 0u64..widths.len() { widths[j] = std.num.max(widths[j], std.text.str_width(cells[j])) }
+        end += 1
+    }
+    let available = cols.saturating_sub((widths.len() - 1) * 3)
+    if available < 2 * widths.len() { return start }
+    let cap = 2u64
+    while cap < available {
+        let need = 0u64
+        for size in widths { need += std.num.min(cap + 1, size) }
+        if need > available { break }
+        cap += 1
+    }
+    for j in 0u64..widths.len() { widths[j] = std.num.min(widths[j], cap) }
+    for i in start..end {
+        if i == start + 1 { continue }
+        let cells = bt_md_cells(lines[i])
+        let kind = if i == start { "table-head" } else { "table-body" }
+        while true {
+            let more = false
+            let text = ""
+            for j in 0u64..cells.len() {
+                if j != 0 { text.push(" │ ") }
+                let (part, rest) = bt_omp_split(cells[j], widths[j])
+                if rules[j].ends_with(":") {
+                    let body = std.text.trim_end(part)
+                    let gap = widths[j].saturating_sub(std.text.str_width(body))
+                    let pad = if rules[j].starts_with(":") { gap / 2 } else { gap }
+                    text.push(std.text.repeat(" ", pad))
+                    text.push(body)
+                    text.push(std.text.repeat(" ", gap - pad))
+                } else { text.push(part) }
+                if !rest.is_empty() { more = true }
+                cells[j] = rest
+            }
+            bt_event_line(mut rows, kind, text, state, cols)
+            if !more { break }
+        }
+    }
+    if state == "running" && end + 1 == lines.len() && lines[end].contains("|") { return end + 1 }
+    end
+}
+
+priv fn bt_markdown_rows(mut rows: Vec<BtOmpRow>, event: BtOmpEvent, cols: u64) {
+    let lines = std.text.split(event.text, "\n")
+    let fence = ""
+    let i = 0u64
+    while i < lines.len() {
+        let line = lines[i]
+        let trim = line.trim()
+        if trim.starts_with("```") || trim.starts_with("~~~") {
+            let n = 3u64
+            while n < trim.len() && trim.byte(n) == trim.byte(0) { n += 1 }
+            if fence.is_empty() {
+                fence = trim[0..n].clone()
+                let language = trim[n..trim.len()].trim().clone()
+                if !language.is_empty() { bt_event_line(mut rows, "language", language, event.state, cols) }
+                i += 1
+                continue
+            }
+            if trim.starts_with(fence) && n == trim.len() {
+                fence = ""
+                i += 1
+                continue
+            }
+        }
+        if !fence.is_empty() {
+            bt_event_line(mut rows, "code", line, event.state, cols)
+        } else {
+            if line.contains("|") && i + 1 < lines.len() && lines[i + 1].contains("|") {
+                let end = bt_md_table(mut rows, lines, i, cols, event.state)
+                if end > i { i = end; continue }
+            }
+            bt_md_line(mut rows, line, event.state, cols)
+        }
+        i += 1
+    }
+}
+
+priv fn bt_md_run_width(text: str, face: u8, heading: bool) -> f32 {
+    let used: f32 = if face == ui.FACE_MONO { 8.0 } else { 0.0 }
+    let i = 0u64
+    while i < text.len() {
+        let next = i + 1
+        while next < text.len() && text.byte(next) & 192u8 == 128u8 { next += 1 }
+        used += bt_thought_advance(text, i, next, face)
+        i = next
+    }
+    if face == ui.FACE_MONO { used } else if heading { used * 1.23 } else { used * 1.07 }
+}
+
+/// Use the same advances for drawing and pointer hit testing on link rows.
+priv fn bt_markdown_link_at(chat: BtOmpChat, x: f32, y: f32, w: f32) -> Option<str> {
+    let side = (w - bt_omp_chat_width(w)) * 0.5
+    if x < side || x >= w - side || y >= chat.box.top - 40.0 { return .None }
+    if chat.box.count > 0 && y >= chat.box.top - chat.box.count.to_f32() * 32.0 - 18.0 { return .None }
+    let (logo, space) = bt_thread_origin(chat)
+    let top = if logo { 56.0 + 2.0 * space } else { space }
+    for i in chat.start..chat.end {
+        let row = chat.rows[i]
+        if y >= top && y < top + row.height {
+            let detail = row.event ?? return .None
+            let line = row.thought ?? return .None
+            let left = side + if detail.kind == "quote" { 14.0 } else { 0.0 }
+            let start = 0u64
+            for run in line.runs {
+                let width = bt_md_run_width(row.text[start..run.end], run.face, detail.kind == "heading")
+                if x >= left && x < left + width && !run.href.is_empty() { return .Some(run.href.clone()) }
+                left += width
+                start = run.end
+            }
+            return .None
+        }
+        top += row.height
+    }
+    .None
+}
+
+priv fn bt_markdown_row(mut v: ui.View<BtMsg>, pal: ChPalette, at: u64, row: BtOmpRow, line: BtThoughtLine, kind: str, caret: bool) {
+    let quote = kind == "quote"
+    let heading = kind == "heading"
+    let linked = false
+    for run in line.runs { if !run.href.is_empty() { linked = true; break } }
+    let muted = ch_tone(pal, 0xB6B3C9, 0x605C70)
+    let accent = ch_tone(pal, 0xB9A6FF, 0x6044B3)
+    let size: f32 = if heading { 16.0 } else { 14.0 }
+    v.row_ix(at, ui.Box { w: .Fill, h: .Fixed { pt: row.height }, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        if quote {
+            v.rect("rail", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(ch_tone(pal, 0x564C74, 0xC0B5DB)) }) })
+            v.spacer("inset", .Fixed { pt: 12.0 }, .Fill)
+        }
+        let start = 0u64
+        for n in 0u64..line.runs.len() {
+            let run = line.runs[n]
+            let code = run.face == ui.FACE_MONO
+            let link = !run.href.is_empty()
+            let text = row.text[start..run.end].clone()
+            let style = v.style(ui.Style {
+                bg: if code { .Some(ch_tone(pal, 0x262632, 0xEAEAF1)) } else { .None },
+                hover_bg: if link { .Some(ch_tone(pal, 0x252335, 0xEAE7FA)) } else { .None },
+                radius: 4.0,
+            })
+            let width = bt_md_run_width(text, run.face, heading)
+            v.row_ix(n, ui.Box { w: if linked { .Fixed { pt: width } } else { .Hug }, h: .Fixed { pt: 20.0 }, style, align: .Center, pad: ui.Insets.xy(if code { 4.0 } else { 0.0 }, 0.0) }) { mut v =>
+                if link {
+                    v.on_click(BtMsg.MarkdownLink(run.href.clone()))
+                    v.describe(ch_selection(false), "$text · ${run.href}")
+                }
+                let ink = if link { accent } else if quote { muted } else { ch_ink(pal) }
+                v.text("text", text.clone(), ch_text_style(mut v, ink, if code { 12.5 } else { size }, run.face))
+            }
+            start = run.end
+        }
+        if caret {
+            v.rect("caret", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fixed { pt: 15.0 }, style: v.style(ui.Style { bg: .Some(accent) }) })
+        }
+    }
+}

@@ -217,7 +217,7 @@ new file mode 100644
 index 000000000..293090fc9
 --- /dev/null
 +++ b/tsp.blood
-@@ -0,0 +1,1025 @@
+@@ -0,0 +1,1058 @@
 +/// Tern Surface Protocol. A document lives in a screen buffer. Overlays
 +/// leave both the underlying document and the terminal grid intact.
 +namespace vt
@@ -228,6 +228,7 @@ index 000000000..293090fc9
 +pub struct TspEvent {
 +    pub kind: str = "", pub id: str = "", pub title: str = "", pub text: str = "",
 +    pub state: str = "", pub ms: u64 = 0,
++    pub images: Vec<str> = [], pub image_cols: u64 = 100, pub image_rows: u64 = 20,
 +    pub rate: f64 = 0.0, pub tokens: u64 = 0, pub expanded: bool = false
 +}
 +
@@ -235,7 +236,7 @@ index 000000000..293090fc9
 +    id: str, kind: str, depth: u64, click: str = "", rows: Vec<TableRow> = [],
 +    value: str = "", top: u64 = 0u64, cap: u64 = 0u64, pinned_top: bool = false, follow: bool = true,
 +    editor_props: Option<std.json.Value> = .None,
-+    transcript: Vec<TspEvent> = [],
++    transcript: Vec<TspEvent> = [], running_from: u64 = 0,
 +    editable: bool = false, cursor: u64 = 0u64, anchor: u64 = 0u64,
 +}
 +
@@ -684,6 +685,36 @@ index 000000000..293090fc9
 +    .None
 +}
 +
++pub fn TermSink.tsp_has_images(sink: TermSink, surface: str, field: str) -> bool {
++    for doc in sink.tsp.docs {
++        if doc.id != surface || doc.closed || doc.mode != "inline" || doc.focus != field { continue }
++        if tsp_index(doc.items.view_of(), field) is .Some(i) {
++            for e in doc.items[i].transcript { if !e.images.is_empty() { return true } }
++        }
++    }
++    false
++}
++
++/// Advance the display clock locally during a silent tool. The final provider
++/// frame replaces these elapsed values, including when a tool fails.
++pub fn TermSink.tsp_advance_editor(mut sink: TermSink, surface: str, field: str, delta_ms: u64) -> bool {
++    let active = false
++    for d in 0u64..sink.tsp.docs.len() {
++        if sink.tsp.docs[d].id != surface || sink.tsp.docs[d].closed || sink.tsp.docs[d].mode != "inline" || sink.tsp.docs[d].focus != field { continue }
++        let i = tsp_index(sink.tsp.docs[d].items.view_of(), field) ?? continue
++        let first = sink.tsp.docs[d].items[i].running_from
++        for j in first..sink.tsp.docs[d].items[i].transcript.len() {
++            if sink.tsp.docs[d].items[i].transcript[j].state != "running" { continue }
++            let kind = sink.tsp.docs[d].items[i].transcript[j].kind
++            if kind != "tool" && kind != "thought" { continue }
++            let ms = sink.tsp.docs[d].items[i].transcript[j].ms
++            sink.tsp.docs[d].items[i].transcript[j].ms = ms.saturating_add(delta_ms)
++            active = true
++        }
++    }
++    active
++}
++
 +pub fn TermSink.tsp_editor_events(sink: TermSink, surface: str, field: str) -> Vec<TspEvent> {
 +    for doc in sink.tsp.docs {
 +        if doc.id != surface || doc.closed || doc.mode != "inline" || doc.focus != field { continue }
@@ -722,6 +753,8 @@ index 000000000..293090fc9
 +                let delta = std.json.decode<Vec<TspEvent>>(events.encode()) ?? return false
 +                while item.transcript.len() > base { let _ = try item.transcript.pop() }
 +                for entry in delta { item.transcript.push(entry.clone()) }
++                item.running_from = std.num.min(item.running_from, base)
++                while item.running_from < item.transcript.len() && item.transcript[item.running_from].state != "running" { item.running_from += 1 }
 +            }
 +            item.editor_props = .Some(props.clone())
 +        }

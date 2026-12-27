@@ -10,7 +10,9 @@ Run `code-agent chat` with the matching [Agent](../agent/README.md) build
 in a new shell. The PR preview also installs that build as `blood-agent`.
 On first launch, choose an account and a default model or press Tab on
 the provider screen to skip. Use `/login` to return to accounts. Click the
-model name under a draft or press Alt+P to switch models for this chat.
+model name under a draft or press Ctrl+Shift+M to switch models for this chat.
+Alt+P also works when Option sends Escape. In the model picker, Tab cycles
+providers and Ctrl+T cycles reasoning effort. Press Enter to choose a model.
 Press Esc to close the picker. The composer moves below the conversation
 after the first message. Press Esc in the composer to keep editing inline. The `omp` command still starts upstream
 omp when installed.
@@ -40,6 +42,8 @@ Write or Edit result to open the file without leaving the chat. The agent's visi
 still determine which details reach the terminal.
 
 Click the branch under the composer to review changes in the same pane.
+The **Git Changes Here** and **Files Here** shortcuts use the same review
+panel in omp. On a Mac, press Cmd+Shift+G or Cmd+Shift+F respectively.
 On wide windows, choose **Split**, **Inline** or **File** beside the diff.
 Use the **Branches** tab to inspect a branch tip. The folder under the
 composer opens **Files**. Choose **Move…** there to change the agent's

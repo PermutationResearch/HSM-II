@@ -7,16 +7,16 @@ priv fn bt_thought_title(ms: u64, running: bool) -> str {
     "Thought for $elapsed"
 }
 
-priv fn bt_thought_mark(mut v: ui.View<BtMsg>, running: bool, ink: ui.Color) {
+priv fn bt_thought_mark(mut v: ui.View<BtMsg>, running: bool, ink: ui.Color, pace: u64) {
     v.canvas("thought", ui.Size { w: 16.0, h: 16.0 }, |mut c, time| {
-        let phase = if running { ui.Time.cycle_ns(time, 2_400_000_000u64) * 6.283185 } else { 0.0 }
+        let phase = if running { bt_tool_phase(time, pace) } else { 0.0 }
         for i in 0u64..10u64 {
             let angle = phase + i.to_f32() * 0.6283185
             let x = std.f32.cos(angle)
             let y = std.f32.sin(angle)
             let length = if i % 2 == 0 { 7.0 } else { 5.0 }
             let pen = bt_mark_pen(ink, 1.55)
-            if running { pen.drift = .Breathe { period_ns: 1_200_000_000u64, low: 0.52 } }
+            if running && pace > 0 && pace < 250 { pen.drift = .Breathe { period_ns: 1_200_000_000u64, low: 0.52 } }
             ui.canvas.Ctx.line(mut c, bt_mark_pt(8.0 + 2.4 * x, 8.0 + 2.4 * y), bt_mark_pt(8.0 + length * x, 8.0 + length * y), pen)
         }
     })
@@ -32,12 +32,12 @@ priv fn bt_thought_header(mut v: ui.View<BtMsg>, pal: ChPalette, at: u64, row: B
         transition: .Curve(ui.motion.LEAD.enter),
     })
     v.row_ix(at, ui.Box { style: background, w: .Fill, h: .Fixed { pt: row.height }, align: .Center, gap: 8.0, pad: ui.Insets.xy(1.0, 0.0) }) { mut v =>
-        if !detail.id.is_empty() { v.on_click(.Noop) }
+        if !detail.id.is_empty() { bt_omp_button(mut v, .Fold) }
         let status = if running { "Running" } else if failure { "Failed" } else { "Done" }
         let elapsed = if !running { "" } else { bt_event_duration(detail.ms) }
         v.describe(ch_selection(row.open), "${row.text} · $status $elapsed")
         let hot = v.hover_within(v.scope_id())
-        bt_thought_mark(mut v, running, if running || failure { accent } else { muted })
+        bt_thought_mark(mut v, running, if running || failure { accent } else { muted }, detail.pace)
         v.text_box("title", row.text.clone(), .Fill, .Hug, ch_text_style(mut v, if failure { accent } else if hot { ch_ink(pal) } else { muted }, 13.0, BT_THOUGHT_FACE))
         if hot && detail.tokens > 0 {
             v.text("tokens", "${detail.tokens} tokens", ch_text_style(mut v, muted, 11.0, ui.FACE_MONO))
@@ -64,7 +64,7 @@ priv fn bt_thought_fonts(mut sh: ui.Window) needs { ui.WindowHost } {
     }
 }
 
-priv struct BtThoughtRun { end: u64, face: u8 }
+priv struct BtThoughtRun { end: u64, face: u8, href: str = "" }
 priv struct BtThoughtLine { dot: bool, runs: Vec<BtThoughtRun> = [] }
 
 /// Each run ends on a byte boundary in the display text. Leave unpaired
@@ -120,6 +120,10 @@ priv fn bt_thought_advance(text: str, i: u64, next: u64, face: u8) -> f32 {
 
 priv fn bt_thought_wrap(mut rows: Vec<BtOmpRow>, raw: str, state: str, width: f32, dot: bool, gap: bool) {
     let (text, runs) = bt_thought_inline(raw)
+    bt_wrap_runs(mut rows, text, runs, state, width, "reasoning", dot, gap)
+}
+
+priv fn bt_wrap_runs(mut rows: Vec<BtOmpRow>, text: str, runs: Vec<BtThoughtRun>, state: str, width: f32, kind: str, dot: bool, gap: bool) {
     let start = 0u64
     let first = 0u64
     while start < text.len() {
@@ -144,11 +148,11 @@ priv fn bt_thought_wrap(mut rows: Vec<BtOmpRow>, raw: str, state: str, width: f3
         let line = BtThoughtLine { dot: dot && start == 0 }
         for n in first..runs.len() {
             let end = std.num.min(i, runs[n].end)
-            line.runs.push(BtThoughtRun { end: end - start, face: runs[n].face })
+            line.runs.push(BtThoughtRun { end: end - start, face: runs[n].face, href: runs[n].href.clone() })
             if end == i { break }
         }
-        let detail = BtOmpEvent { kind: "reasoning", state: state.clone() }
-        let height: f32 = if gap && start == 0 { 28.0 } else { 20.0 }
+        let detail = BtOmpEvent { kind: kind.clone(), state: state.clone() }
+        let height: f32 = if kind == "heading" || gap && start == 0 { 28.0 } else if kind == "reasoning" { 20.0 } else { 22.0 }
         rows.push(BtOmpRow { text: text[start..i].clone(), role: .Event, height, event: .Some(detail), thought: .Some(line) })
         start = i
         while start < text.len() && text.byte(start) == ' ' { start += 1 }
@@ -163,7 +167,7 @@ priv fn bt_thought_block(mut rows: Vec<BtOmpRow>, event: BtOmpEvent, cols: u64, 
     let title = bt_thought_title(event.ms, running)
     let id = if empty { "" } else { event.id.clone() }
     let open = !empty && (id.is_empty() || bt_fold_open(folds, id, running || event.expanded))
-    let head = BtOmpEvent { kind: "thought", id, title: title.clone(), state: event.state.clone(), ms: event.ms, tokens: event.tokens, rate: event.rate }
+    let head = BtOmpEvent { pace: event.pace, kind: "thought", id, title: title.clone(), state: event.state.clone(), ms: event.ms, tokens: event.tokens, rate: event.rate }
     rows.push(BtOmpRow { role: .Event, text: title, height: 32.0, event: .Some(head), open })
     if !open { return }
     let first = rows.len()

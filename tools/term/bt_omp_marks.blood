@@ -129,7 +129,7 @@ priv fn bt_omp_effort(mut v: ui.View<BtMsg>, pal: ChPalette, w: f32, fraction: f
     let dim = ch_tone(pal, 0x89869D, 0x777486)
     let track = v.style(ui.Style { corners: .Capsule, clip_children: true, bg: .Some(ch_tone(pal, 0x1D1D27, 0xE8E8ED)), transition: .Curve(ui.motion.LEAD.enter), hover_bg: .Some(ch_tone(pal, 0x282835, 0xDADAE4)), border: .Some(ch_tone(pal, 0x2B2B36, 0xD9D9DF)), border_w: 1.0 })
     v.stack("effort", ui.Box { style: track, w: .Fixed { pt: w }, h: .Fixed { pt: 22.0 } }) { mut v =>
-        v.on_click(.Noop)
+        bt_omp_button(mut v, .Effort)
         v.describe(ch_selection(false), "Reasoning effort · $level")
         let hot = v.hover_within(v.scope_id())
         let heat = v.spring("heat", if hot { 1.0 } else { 0.0 }, ui.motion.LEAD)

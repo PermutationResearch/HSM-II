@@ -49,7 +49,7 @@ priv fn bt_draw_folder(mut v: ui.View<BtMsg>, pal: ChPalette, p: BtOmpPicker, w:
                     let bg = if selected { ch_tone(pal, 0x393C47, 0xDFDFE3) } else { ui.Color.clear() }
                     let style = v.style(ui.Style { bg: .Some(bg), transition: .Curve(ui.motion.LEAD.enter), hover_bg: .Some(ch_tone(pal, 0x303340, 0xE6E6EA)), radius: 8.0, clip_children: true })
                     v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, style, pad: ui.Insets.xy(15.0, 0.0), gap: 12.0, align: .Center }) { mut v =>
-                        v.on_click(.Noop)
+                        bt_omp_button(mut v, .Picker)
                         v.describe(ch_selection(selected), row.label.clone())
                         let (icon, mark) = match row.label { "Move here" => ("checkmark", "✓"), ".." => ("chevron.left", "‹"), _ => ("folder", "▱") }
                         bt_omp_icon(mut v, icon, mark, muted)

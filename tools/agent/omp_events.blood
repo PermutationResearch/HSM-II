@@ -4,6 +4,7 @@ namespace agent
 pub struct OmpEventBlock {
     kind: str = "", id: str = "", title: str = "", text: str = "",
     state: str = "running", ms: u64 = 0,
+    images: Vec<str> = [], image_cols: u64 = 100, image_rows: u64 = 20,
     tokens: u64 = 0, rate: f64 = 0.0, expanded: bool = false
 }
 
@@ -135,17 +136,50 @@ priv fn omp_input(name: str, args: std.json.Value) -> str {
     omp_display(std.text.join(lines, "\n"))
 }
 
-/// A result is a complete snapshot. Keep its line breaks, skip metadata
-/// and use the same image placeholder for native and MCP attachments.
-priv fn omp_output(result: std.json.Value) -> str {
+/// Only inline raster bytes go to the terminal. Neither a URL nor a local
+/// path is a picture. The receiver verifies the pixels before uploading.
+priv fn omp_attach(mut images: Vec<str>, mut budget: u64, gallery: Gallery, mime: str, data: str) -> bool {
+    if !gallery.on || gallery.rows == 0 || gallery.cols == 0 || images.len() >= std.num.min(8u64, gallery.most) { return false }
+    if data.is_empty() || data.len() > budget { return false }
+    let ok = match mime {
+        "" | "image/png" => data.starts_with("iVBORw0KGgo"),
+        "image/jpeg" => data.starts_with("/9j/"),
+        "image/gif" => data.starts_with("R0lGOD"),
+        "image/bmp" => data.starts_with("Qk"),
+        "image/webp" => data.starts_with("UklGR"),
+        _ => false,
+    }
+    if !ok { return false }
+    let decoded = std.enc.base64_decode_vec(std.bytes.of_str(data), .Standard) ?? return false
+    if decoded.is_empty() { return false }
+    budget -= data.len()
+    images.push(data.clone())
+    true
+}
+
+/// Results are snapshots. Keep the text and any displayable pictures
+/// separate so previews never wrap, search or copy the base64 payload.
+priv fn omp_output(result: std.json.Value, gallery: Gallery, mut images: Vec<str>) -> str {
     let lines: Vec<str> = []
+    let budget = 4_194_304u64
     for part in parts_of(dig(result, ["content"])) {
         let kind = text_at(part, "type")
-        if kind == "image" { lines.push("[a picture]"); continue }
+        if kind == "image" {
+            if !omp_attach(mut images, mut budget, gallery, text_at(part, "mimeType"), text_at(part, "data")) { lines.push("[a picture]") }
+            continue
+        }
         if !kind.is_empty() && kind != "text" { continue }
         let text = text_at(part, "text")
-        if picture_in(text) is .Some(_) { lines.push("[a picture]") }
-        else if !text.is_empty() { lines.push(text) }
+        if picture_in(text) is .Some(p) {
+            if !omp_attach(mut images, mut budget, gallery, p.0, p.1) { lines.push("[a picture]") }
+        } else if !text.is_empty() { lines.push(text) }
+    }
+    // Eval exposes progress images in details before the final result
+    // moves them into content. Match the order of omp's tool presenter.
+    for part in parts_of(dig(result, ["details", "images"])) {
+        let data = text_at(part, "data")
+        if data.is_empty() { continue }
+        if !omp_attach(mut images, mut budget, gallery, text_at(part, "mimeType"), data) { lines.push("[a picture]") }
     }
     omp_display(std.text.join(lines, "\n"))
 }
@@ -181,7 +215,14 @@ fn OmpStream.tool_span(mut s: OmpStream, mut v: View, e: OmpEvent, raw: std.json
     let result = if end { e.result.clone() } else { dig(raw, ["partialResult"]) }
     let job = text_at(dig(result, ["details", "async"]), "state")
     let settled = job == "completed" || job == "failed" || job == "cancelled"
-    let text = if full && !custom && (name != "read" || v.read_shown) { omp_output(result) } else { "" }
+    let images: Vec<str> = []
+    let text = if full && !custom && (name != "read" || v.read_shown) { omp_output(result, v.gallery, mut images) } else { "" }
+    if !images.is_empty() || !text.is_empty() {
+        v.events[i].images = move images
+        v.events[i].image_cols = v.gallery.cols
+        v.events[i].image_rows = v.gallery.rows
+        v.events[i].text = s.active[k].input.clone()
+    }
     let failed = (dig(raw, ["isError"]).as_bool() ?? false) || (dig(result, ["isError"]).as_bool() ?? false) || text.starts_with("Failed: ") || job == "failed" || job == "cancelled"
     if full && !custom && (name == "edit" || name == "apply_patch" || name == "write") {
         let diff = text_at(dig(result, ["details"]), "diff")

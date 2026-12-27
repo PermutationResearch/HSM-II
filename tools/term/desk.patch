@@ -141,7 +141,7 @@ index 5e60141f8..3ffdc0521 100644
  priv const CH_SETTINGS_TABS: [BtSettingsTab; 5] = [
      BtSettingsTab.Appearance,
      BtSettingsTab.Typography,
-@@ -96,15 +106,28 @@ priv enum BtOverlay {
+@@ -96,15 +106,30 @@ priv enum BtOverlay {
      Confirm { kind: BtConfirmKind, running_count: u64, title: str },
  }
 
@@ -150,6 +150,8 @@ index 5e60141f8..3ffdc0521 100644
      Noop,
 +    ToggleDesk,
 +    ToggleWeb,
++    OmpPress(ui.Id, BtOmpLayer),
++    MarkdownLink(str),
 +    /// Something done in the desk panel.
 +    Desk(desk.Msg),
      SelectTab(u64),
@@ -208,7 +210,7 @@ index 5e60141f8..3ffdc0521 100644
 +    omp_folds: BtOmpFolds = BtOmpFolds {},
 +    omp_review: BtReview = BtReview {},
 +    omp_scroll: Option<BtOmpAnchor> = .None,
-+    omp_wheel: BtOmpWheel = BtOmpWheel {},
++    omp_wheel: BtOmpWheel = BtOmpWheel {}, omp_clock_ns: u64 = 0,
 +    times: BtTimes = BtTimes {},
 +    tmux: BtTmuxStatus = BtTmuxStatus {},
      priv progress: Option<PaneProgress> = .None,
@@ -234,7 +236,7 @@ index 5e60141f8..3ffdc0521 100644
      config_warn_count: u64,
      config_path: str,
      has_ghostty: bool,
-@@ -184,6 +234,38 @@ priv struct BtWinModel {
+@@ -184,6 +234,39 @@ priv struct BtWinModel {
      dirty: bool,
      pending_msgs: Vec<BtMsg>,
      config_is_default: bool = true,
@@ -270,6 +272,7 @@ index 5e60141f8..3ffdc0521 100644
 +    backdrop: ui.ImageId = ui.ImageId { raw: 0u32 },
 +    backdrop_w: f32 = 0.0,
 +    backdrop_h: f32 = 0.0,
++    omp_media: Vec<BtOmpPicture> = [],
  }
 
  /// Compact theme snapshot carried across chrome draw helpers.
@@ -3335,7 +3338,7 @@ index dc0518cc5..7154febdc 100644
              win.model.overlay = BtOverlay.Palette { query: move next_q, selected: 0u64 }
              win.model.dirty = true
          }
-@@ -4181,32 +4308,243 @@ priv fn bt_palette_append(mut win: BtWin, extra: str) {
+@@ -4181,32 +4308,244 @@ priv fn bt_palette_append(mut win: BtWin, extra: str) {
      }
  }
 
@@ -3539,6 +3542,7 @@ index dc0518cc5..7154febdc 100644
 +/// Opens `look` beside the terminal, in its folder. A login shell starts it, so
 +/// that it finds git and the person's editor.
 +priv fn bt_open_look(mut app: BtApp, win_id: u64, changes: bool, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
++    if bt_omp_review_shortcut(mut app, win_id, changes) { return }
 +    let words: Vec<str> = if changes { ["changes"] } else { [] }
 +    bt_look_open(mut app, win_id, words.view_of(), mux, now_ns)
 +}
@@ -3757,11 +3761,13 @@ index dc0518cc5..7154febdc 100644
          .JumpPrevPrompt => bt_send_focused_input(mut app, win_id, ui.terminal.PaneInput.JumpPrompt(-1i64), mux, now_ns),
          .JumpNextPrompt => bt_send_focused_input(mut app, win_id, ui.terminal.PaneInput.JumpPrompt(1i64), mux, now_ns),
          .ClearScrollback => {
-@@ -4488,11 +4930,57 @@ priv fn bt_handle_msg(
+@@ -4488,11 +4930,59 @@ priv fn bt_handle_msg(
  ) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
      match msg {
          .Noop => {}
 -        .SelectTab(idx) => bt_exec_action(mut app, win_id, BtAction.SelectTab(idx), mux, now_ns),
++        .OmpPress(id, layer) => bt_omp_activate(mut app, win_id, id, layer, mux),
++        .MarkdownLink(uri) => dm_open_link(.Url(uri.clone()), false),
 +        .SideSession(line) => {
 +            if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
 +                let rows: Vec<BtSideRow> = bt_side_rows(app.wins[wi].model)
@@ -3989,7 +3995,7 @@ index dc0518cc5..7154febdc 100644
 +        return true
 +    }
 +    if in_desk && ev.kind == ui.engine.EV_KEY_UP { return true }
-+    if bt_review_key(mut app, wi, ev) || ev.kind == ui.engine.EV_KEY && bt_omp_key(mut app, wi, ev) { return true }
++    if bt_review_key(mut app, wi, ev) || ev.kind == ui.engine.EV_KEY && bt_omp_key(mut app, wi, ev, mux) { return true }
      if ev.kind == ui.engine.EV_KEY {
          if ly_active_pane(app.wins[wi].model.ws) is .Some(pid) {
              if bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pid) is .Some(pi) {
@@ -4311,19 +4317,23 @@ index dc0518cc5..7154febdc 100644
                          bt_close_pane_force(mut app, win_id, pane_id, mux, now_ns)
                      } else if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi2) {
                          if bt_find_pane_idx(app.wins[wi2].model.panes.view_of(), pane_id) is .Some(pi2) {
-@@ -5843,6 +6512,8 @@ priv fn bt_tick_windows(
+@@ -5843,6 +6512,9 @@ priv fn bt_tick_windows(
              app.wins[wi].toast_until_ns = 0u64
              app.wins[wi].model.dirty = true
          }
++        bt_omp_clock_step(mut app.wins[wi].model, now_ns)
 +        bt_cards_step(mut app.wins[wi].model, now_ns)
 +        if bt_front_step(mut app.wins[wi].model, now_ns) { bt_sync_window_layout(mut app, win_id, mux, now_ns, false) }
          let pi: u64 = 0u64
          while pi < app.wins[wi].model.panes.len() {
              let pid: PaneId = app.wins[wi].model.panes[pi].id
-@@ -5862,6 +6533,7 @@ priv fn bt_win_wait_ms(w: BtWin, now_ns: u64, cur_wait: u64) -> u64 {
+@@ -5862,6 +6533,10 @@ priv fn bt_win_wait_ms(w: BtWin, now_ns: u64, cur_wait: u64) -> u64 {
          return 0u64
      }
      let wait: u64 = if w.scene.wants_frame() && cur_wait > 16u64 { 16u64 } else { cur_wait }
++    for pane in w.model.panes {
++        if pane.omp_clock_ns != 0 { wait = dm_clamp_deadline_ms(wait, now_ns, .Some(pane.omp_clock_ns + BT_OMP_FRAME_NS)) }
++    }
 +    if w.model.desk_open { wait = dm_clamp_deadline_ms(wait, now_ns, .Some(w.desk_next_ns)) }
      if w.model.bell_flash {
          wait = dm_clamp_deadline_ms(wait, now_ns, .Some(w.bell_until_ns))
@@ -4438,9 +4448,10 @@ index dc0518cc5..7154febdc 100644
          let ev_now_ns: u64 = std.sys.Clock.now()
          for pair in move polled {
              let (wid, evs) = move pair
-@@ -6121,6 +6834,8 @@ priv fn bt_run_app_inner(
+@@ -6121,6 +6834,9 @@ priv fn bt_run_app_inner(
              break
          }
++        bt_media_tick(mut app)
          bt_tick_windows(mut app, mux, post_ns)
 +        bt_tick_desks(mut app, post_ns)
 +        bt_tick_web(mut app, mux, post_ns)

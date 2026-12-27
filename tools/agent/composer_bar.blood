@@ -63,6 +63,7 @@ pub fn Talk.tell_bar(t: Talk, surface: str = "") needs { Machine, std.sys.Stdio 
     if ours && !surface.is_empty() { lines.push("omp_chat\t$surface") }
     if ours && native_omp() {
         if Addons.noted("omp_model") != t.kept.model { Addons.note("omp_usage", "") }
+        if (try spinner_pace(t.set)) is .Ok(pace) { lines.push("omp_pace\t${pace / 1_000_000}") }
         Addons.note("omp_model", t.kept.model)
         Addons.note("omp_window", "$window")
         Addons.note("omp_bar", std.text.join(lines, "\n"))

@@ -149,3 +149,28 @@ test "omp context meter only uses measured usage and an available model window" 
     assert omp_usage_label(42, 0).is_empty() && omp_usage_label(0, 42).is_empty()
     assert omp_usage_label(200, 100) == "\ncontext_pct\t100%"
 }
+
+test "omp transports only permitted inline tool images and respects gallery limits" {
+    let v = View { screen: true, gallery: Gallery { on: true, most: 1, rows: 6, cols: 42 } }
+    let s = OmpStream { turn: 71 }
+    let data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMQKPj/HwAEkgJ/0yV/gwAAAABJRU5ErkJggg=="
+    let raw = r#"{"type":"tool_execution_end","toolName":"eval","toolCallId":"inline","result":{"content":[{"type":"text","text":"Plot"},{"type":"image","mimeType":"image/png","data":"DATA"},{"type":"image","mimeType":"image/png","data":"DATA"}]}}"#
+    let line = std.text.replace(raw, "DATA", data)
+    let partial = r#"{"type":"tool_execution_update","toolName":"eval","toolCallId":"inline","partialResult":{"details":{"images":[{"data":"DATA"}]}}}"#
+    assert omp_event_fixture(mut s, mut v, std.text.replace(partial, "DATA", data), 3)
+    assert v.events[0].images == [data.clone()] && v.events[0].state == "running"
+    assert omp_event_fixture(mut s, mut v, line, 4)
+    assert v.events.len() == 1 && v.events[0].state == "done"
+    assert v.events[0].images == [data.clone()] && v.events[0].image_rows == 6 && v.events[0].image_cols == 42
+    assert v.events[0].text == "Plot\n[a picture]"
+    v.gallery.on = false
+    assert omp_event_fixture(mut s, mut v, line, 5)
+    assert v.events[1].images.is_empty() && !v.events[1].text.contains(data)
+    v.gallery.on = true
+    let native = r#"{"type":"tool_execution_end","toolName":"bash","result":{"content":[{"type":"text","text":"\u0001picture image/png DATA"}]}}"#
+    assert omp_event_fixture(mut s, mut v, std.text.replace(native, "DATA", data), 6)
+    assert v.events[2].images == [data.clone()] && v.events[2].text.is_empty()
+    let blocked = std.text.replace(raw, "DATA", "https://invalid.example/x.png")
+    assert omp_event_fixture(mut s, mut v, blocked, 7)
+    assert v.events[3].images.is_empty() && !v.events[3].text.contains("https")
+}

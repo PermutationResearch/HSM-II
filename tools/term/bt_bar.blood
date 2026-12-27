@@ -103,13 +103,18 @@ priv fn bt_omp_surface(m: BtWinModel, pi: u64, w: f32, h: f32) -> Option<BtOmpSu
     if bt_omp_prompt(m.panes[pi].state.term, m.panes[pi].reports.bar) is .Some(home) && bt_omp_layout(home, w, h) is .Some(layout) {
         return .Some(.Home { home: home, layout: layout })
     }
-    if bt_omp_chat(m.panes[pi].state.term, m.panes[pi].reports.bar, w, h, .Some(m.panes[pi].omp_folds.clone()), m.panes[pi].omp_scroll) is .Some(chat) { return .Some(.Chat(chat)) }
+    if bt_omp_chat(m.panes[pi].state.term, m.panes[pi].reports.bar, w, h, .Some(m.panes[pi].omp_folds.clone()), m.panes[pi].omp_scroll) is .Some(chat) {
+        let shown = chat
+        bt_media_bind(mut shown, m.omp_media)
+        return .Some(.Chat(shown))
+    }
     .None
 }
 
 /// Only unmatched shortcuts on a live structured transcript belong here.
-priv fn bt_omp_key(mut app: BtApp, wi: u64, ev: ui.engine.HostEvent) -> bool {
+priv fn bt_omp_key(mut app: BtApp, wi: u64, ev: ui.engine.HostEvent, mux: view BtMux) -> bool needs { pty.PtySys, std.os.Libc, std.Log } {
     let chord = bt_chord_of(ev, app.platform) ?? return false
+    if bt_omp_model_key(chord) { return bt_omp_model_shortcut(mut app, wi, mux) }
     let action = bt_nav_key(chord)
     if action.is_empty() { return false }
     let pid = ly_active_pane(app.wins[wi].model.ws) ?? return false
@@ -191,7 +196,7 @@ priv fn bt_effort_move(mut app: BtApp, wi: u64, x: f32, mux: view BtMux) -> bool
 }
 
 /// A press on the bar is not the program's: Send types Enter into the pane.
-priv fn bt_bar_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f32, mux: view BtMux) -> bool needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.Log, look.Disk } {
+priv fn bt_bar_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f32, mux: view BtMux) -> bool needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.Log, look.Disk } {
     let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return false }
     let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), at.pane) else { return false }
     if bt_omp_surface(app.wins[wi].model, pi, at.rect.w, at.rect.h) is .Some(surface) {
@@ -221,6 +226,10 @@ priv fn bt_bar_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f32
             if !chat.editor.events.is_empty() && !jump.is_empty() {
                 bt_nav_jump(mut app.wins[wi].model.panes[pi], chat, jump)
                 app.wins[wi].model.dirty = true
+                return true
+            }
+            if bt_markdown_link_at(chat, dx, dy, at.rect.w) is .Some(uri) {
+                dm_open_link(.Url(uri.clone()), false)
                 return true
             }
             if bt_tool_hit(chat, dx, dy, at.rect.w) is .Some(hit) {
@@ -260,15 +269,7 @@ priv fn bt_bar_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f32
             .Chat(chat) => bt_omp_chat_press(chat, dx, dy, at.rect.w, at.rect.h),
         }
         if key == "review-git" || key == "review-files" {
-            let dir = match surface {
-                .Home { home, .. } => home.root.clone(),
-                .Chat(chat) => chat.editor.root.clone(),
-                _ => "",
-            }
-            if dir.is_empty() { dir = app.wins[wi].model.panes[pi].cwd.clone() }
-            if app.wins[wi].model.panes[pi].is_remote { dir = "" }
-            app.wins[wi].model.panes[pi].omp_review = bt_review_open(dir, if key == "review-git" { 0u64 } else { 2u64 }, at.rect.w)
-            app.wins[wi].model.dirty = true
+            bt_omp_show_review(mut app, wi, pi, surface, key == "review-git", at.rect.w)
             return true
         }
         if key.is_empty() {
