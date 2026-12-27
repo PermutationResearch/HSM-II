@@ -2670,12 +2670,32 @@ fn mirror_jj_tree(
 }
 
 #[cfg(target_os = "macos")]
+struct PinnedCommandDirectory {
+    file: std::fs::File,
+    owns_lease: bool,
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for PinnedCommandDirectory {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+
+        if self.owns_lease {
+            // A concurrent fork can hold a duplicate until exec, even with O_CLOEXEC.
+            // End our lease now instead of waiting for the last descriptor to close.
+            // SAFETY: the pinned file still owns this descriptor for the entire call.
+            unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn pin_command_directory(
     path: &Path,
     expected: FilesystemIdentity,
     label: &str,
     acquire_lease: bool,
-) -> Result<std::fs::File, String> {
+) -> Result<PinnedCommandDirectory, String> {
     use std::ffi::CString;
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::ffi::OsStrExt;
@@ -2683,13 +2703,7 @@ fn pin_command_directory(
 
     let path_c = CString::new(path.as_os_str().as_bytes())
         .map_err(|_| format!("{label} path contains NUL"))?;
-    // O_CLOEXEC matters here: this descriptor carries the exclusive `flock`
-    // lease taken below, and every `jj`/`git` child spawned while it is held
-    // would otherwise inherit it and keep the lease alive past the drop of the
-    // `File` that owns it. The next inspection in the same process then fails
-    // with EAGAIN against a lock nothing in-process still holds. The descriptor
-    // is only ever used in-process (flock/openat/unlinkat), never handed to a
-    // child, so closing it on exec costs nothing.
+    // Keep metadata descriptors out of the executed Git and Jujutsu processes.
     let fd = unsafe {
         libc::open(
             path_c.as_ptr(),
@@ -2717,19 +2731,23 @@ fn pin_command_directory(
             std::io::Error::last_os_error()
         ));
     }
-    Ok(directory)
+    Ok(PinnedCommandDirectory {
+        file: directory,
+        owns_lease: acquire_lease,
+    })
 }
 
 #[cfg(target_os = "macos")]
 fn verify_pinned_command_directory(
     path: &Path,
-    pinned: &std::fs::File,
+    pinned: &PinnedCommandDirectory,
     expected: FilesystemIdentity,
     label: &str,
 ) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt;
 
     let pinned_metadata = pinned
+        .file
         .metadata()
         .map_err(|error| format!("{label} pinned metadata failed: {error}"))?;
     let visible_metadata = std::fs::symlink_metadata(path)
@@ -4604,6 +4622,30 @@ mod tests {
             result.is_err(),
             "isolated Git followed core.worktree outside its authorized root"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn jj_command_lease_ends_before_an_inherited_descriptor_closes() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        let label = "Jujutsu repository store";
+        let identity = capture_directory_identity(path, label).unwrap();
+        let pin = |lease| pin_command_directory(path, identity, label, lease);
+
+        let owner = pin(true).unwrap();
+        // Like a fork before exec, this keeps the same open file description alive.
+        let inherited = owner.file.try_clone().unwrap();
+        let nested = pin(false).unwrap();
+        verify_pinned_command_directory(path, &nested, identity, label).unwrap();
+        drop(nested);
+        assert!(matches!(pin(true), Err(error) if error.contains("exclusive metadata lease")));
+
+        drop(owner);
+        let next = pin(true).expect("the completed command must release its lease");
+        drop(inherited);
+        assert!(matches!(pin(true), Err(error) if error.contains("exclusive metadata lease")));
+        verify_pinned_command_directory(path, &next, identity, label).unwrap();
     }
 
     #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
