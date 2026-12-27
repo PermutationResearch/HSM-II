@@ -532,6 +532,88 @@ test("workspace readiness probes the TCP server before the runner's second poll"
   assert.equal(interval * retries, 10_000, "keep the ten-second health check window");
 });
 
+test("workspace pulls pgvector during checkout and requires a healthy job-local server before setup ends", (t) => {
+  const byId = (id) => suiteSteps.find((step) => step.id === id);
+  const pull = byId("workspace_pg_pull");
+  const start = byId("workspace_pg_start");
+  const ready = byId("workspace_pg_ready");
+  const stop = byId("workspace_pg_stop");
+  const checkout = suiteSteps.findIndex((step) => step.uses?.startsWith("actions/checkout@"));
+  const budget = suiteSteps.findIndex((step) => step.name === "Enforce complete setup budget");
+  const at = (step) => suiteSteps.indexOf(step);
+  assert.ok(at(pull) > 0 && at(pull) < checkout && checkout < at(start));
+  assert.ok(at(start) < at(ready) && at(ready) < budget && at(stop) > runIndex);
+  const postgres = suites.services.postgres;
+  for (const [id, kind, service] of [
+    ["rust:workspace", "rust", false],
+    ["node:scripts:handbook", "node", true],
+    ["rust:extra", "rust", true],
+    ["node:scripts", "node", false],
+  ]) {
+    const context = { matrix: { suite: { id, kind } } };
+    for (const step of [pull, start, ready])
+      assert.equal(evaluate(step.if, context), id === "rust:workspace");
+    assert.equal(Boolean(evaluate(postgres.image, context)), service);
+  }
+  assert.deepEqual(start.env.POSTGRES_USER, postgres.env.POSTGRES_USER);
+  assert.equal(start.env.POSTGRES_PASSWORD, postgres.env.POSTGRES_PASSWORD);
+  assert.equal(start.env.POSTGRES_DB, postgres.env.POSTGRES_DB);
+  assert.ok(start.run.replaceAll(/\\\s*\n\s*/g, "").includes(postgres.options));
+  assert.match(stop.if, /always\(\).*workspace_pg_start.outputs.container/);
+  assert.equal(start.env.STATE, "${{ steps.workspace_pg_pull.outputs.state }}");
+  for (const step of [ready, stop])
+    assert.equal(step.env.CONTAINER, "${{ steps.workspace_pg_start.outputs.container }}");
+  const root = fixture(t);
+  const output = join(root, "output");
+  const environment = {
+    PATH: root + ":" + env.PATH,
+    GITHUB_OUTPUT: output,
+    RUNNER_TEMP: root,
+    CI_SETUP_STARTED: String(Math.floor(Date.now() / 1000)),
+  };
+  const docker = join(root, "docker");
+  writeFileSync(
+    docker,
+    `#!/bin/bash
+set -eu
+case "$1" in
+  pull) test "$2" = pgvector/pgvector:pg16; exit "$PULL_EXIT" ;;
+  run)
+    [[ "$*" == *"--pull=never"* && "$*" == *"127.0.0.1:5432:5432"* && "$*" == *"pgvector/pgvector:pg16" ]]
+    [[ "$*" == *"-e POSTGRES_USER -e POSTGRES_PASSWORD -e POSTGRES_DB"* ]]
+    echo database-id ;;
+  inspect) [[ "$*" == *database-id ]]; echo "$HEALTH" ;;
+  stop) test "$2" = database-id ;;
+  *) exit 1 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  for (const code of [45, 0]) {
+    writeFileSync(output, "");
+    const launched = shell(pull.run, root, { ...environment, PULL_EXIT: String(code) });
+    assert.equal(launched.status, 0, launched.stderr);
+    const state = readFileSync(output, "utf8").trim().split("=")[1];
+    const result = shell(start.run, root, { ...environment, ...start.env, STATE: state });
+    assert.equal(result.status, code, result.stderr);
+  }
+  assert.match(readFileSync(output, "utf8"), /container=database-id/);
+  const active = { ...environment, CONTAINER: "database-id" };
+  for (const health of ["healthy", "unhealthy", ""]) {
+    const result = shell(ready.run, root, { ...active, HEALTH: health });
+    assert.equal(result.status === 0, health === "healthy", result.stderr);
+  }
+  assert.equal(
+    shell(ready.run, root, { ...active, HEALTH: "starting", CI_SETUP_STARTED: "0" }).status,
+    124,
+  );
+  assert.equal(
+    shell(start.run, root, { ...environment, STATE: root, CI_SETUP_STARTED: "0" }).status,
+    124,
+  );
+  assert.equal(shell(stop.run, root, active).status, 0);
+});
+
 test("dependency-free Node jobs avoid Bun setup while the executor still gets Bun", () => {
   const bun = suiteSteps.find((step) => step.uses?.startsWith("oven-sh/setup-bun@"));
   for (const [id, cacheDependencies] of [

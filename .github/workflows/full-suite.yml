@@ -100,7 +100,7 @@ jobs:
         suite: ${{ fromJSON(needs.inventory.outputs.suites) }}
     services:
       postgres:
-        image: ${{ (matrix.suite.kind == 'rust' || matrix.suite.id == 'node:scripts:handbook') && 'pgvector/pgvector:pg16' || '' }}
+        image: ${{ ((matrix.suite.kind == 'rust' && matrix.suite.id != 'rust:workspace') || matrix.suite.id == 'node:scripts:handbook') && 'pgvector/pgvector:pg16' || '' }}
         env:
           POSTGRES_USER: hsm
           POSTGRES_PASSWORD: hsm
@@ -283,6 +283,21 @@ jobs:
             echo "$code" > "$state/result"
             mv "$state/result" "$state/complete"
           ) </dev/null >"$state/probe.log" 2>&1 &
+      # Job services pull before checkout. Fetch this image alongside the Rust
+      # toolchain instead, then start a private server before cache extraction.
+      - name: Fetch workspace PostgreSQL image
+        id: workspace_pg_pull
+        if: matrix.suite.id == 'rust:workspace'
+        run: |
+          set -euo pipefail
+          state=$(mktemp -d "$RUNNER_TEMP/workspace-pg.XXXXXXXX")
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          (
+            code=0
+            docker pull pgvector/pgvector:pg16 || code=$?
+            echo "$code" > "$state/result"
+            mv "$state/result" "$state/complete"
+          ) </dev/null >"$state/pull.log" 2>&1 &
       # The hosted image can lag stable. Overlap the independent update with
       # checkout and Node setup, still inside the original job-start budget.
       - name: Start workspace stable update
@@ -381,6 +396,29 @@ jobs:
         if: matrix.suite.kind == 'rust' || matrix.suite.id == 'package:crates/hsm-agent-bindings' || matrix.suite.id == 'node:scripts:desktop-binding'
         with:
           toolchain: ${{ matrix.suite.id == 'node:scripts:desktop-binding' && '1.97.0' || 'stable' }}
+      - name: Start workspace PostgreSQL on loopback
+        id: workspace_pg_start
+        if: matrix.suite.id == 'rust:workspace'
+        env:
+          STATE: ${{ steps.workspace_pg_pull.outputs.state }}
+          POSTGRES_USER: hsm
+          POSTGRES_PASSWORD: hsm
+          POSTGRES_DB: hsm_ci
+        run: |
+          set -euo pipefail
+          until test -f "$STATE/complete"; do
+            if (( $(date +%s) - CI_SETUP_STARTED >= 60 )); then exit 124; fi
+            sleep 0.1
+          done
+          cat "$STATE/pull.log"
+          code=$(cat "$STATE/complete")
+          test "$code" = 0 || exit "$code"
+          id=$(docker run --detach --rm --pull=never -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_USER -e POSTGRES_PASSWORD -e POSTGRES_DB \
+            --health-cmd "pg_isready -h 127.0.0.1 -U hsm -d hsm_ci" \
+            --health-interval 500ms --health-timeout 1s --health-retries 20 pgvector/pgvector:pg16)
+          test -n "$id"
+          echo "container=$id" >> "$GITHUB_OUTPUT"
       # Check for an exact dependency match without downloading a second archive.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         id: workspace_probe
@@ -526,6 +564,23 @@ jobs:
           chrome=$(cat "$STATE/chrome")
           test -x "$chrome"
           echo "CHROME_PATH=$chrome" >> "$GITHUB_ENV"
+      - name: Require a healthy workspace PostgreSQL server
+        id: workspace_pg_ready
+        if: matrix.suite.id == 'rust:workspace'
+        env:
+          CONTAINER: ${{ steps.workspace_pg_start.outputs.container }}
+        run: |
+          set -euo pipefail
+          while true; do
+            health=$(docker inspect --format '{{.State.Health.Status}}' "$CONTAINER")
+            case "$health" in
+              healthy) break ;;
+              starting)
+                if (( $(date +%s) - CI_SETUP_STARTED >= 60 )); then exit 124; fi
+                sleep 0.1 ;;
+              *) echo "::error::Workspace PostgreSQL is not healthy ($health)"; exit 1 ;;
+            esac
+          done
       - name: Enforce complete setup budget
         run: |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
@@ -660,6 +715,13 @@ jobs:
           name: timings-${{ strategy.job-index }}
           path: timings.jsonl
           if-no-files-found: warn
+
+      - name: Stop the workspace database even after a failed check
+        id: workspace_pg_stop
+        if: always() && steps.workspace_pg_start.outputs.container != ''
+        env:
+          CONTAINER: ${{ steps.workspace_pg_start.outputs.container }}
+        run: docker stop "$CONTAINER"
 
   # Only a successful main build can populate the test dependency cache.
   # The matrix still builds and runs every target under its own deadlines.
