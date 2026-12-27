@@ -18,7 +18,11 @@ const prelude = embedded("bt_luau.blood");
 const bundle = embedded("bt_luau_bundle.blood");
 const skip = !process.env.LUAU_DIR && "set LUAU_DIR to run Luau plugin checks";
 
-async function run(t, source, { caps = "", args = ["command", "go"], files = {}, events = "" } = {}) {
+async function run(
+  t,
+  source,
+  { caps = "", args = ["command", "go"], files = {}, events = "" } = {},
+) {
   const root = mkdtempSync(path.join(tmpdir(), "luau-plugin-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   writeFileSync(path.join(root, "main.luau"), source);
@@ -44,7 +48,9 @@ async function run(t, source, { caps = "", args = ["command", "go"], files = {},
 }
 
 test("timers cancel, rearm and run in a window context", { skip }, async (t) => {
-  const text = await run(t, `
+  const text = await run(
+    t,
+    `
     tern.command({id="go",run=function()
       local bad = tern.timer(-1, function() error("cancelled") end)
       bad:cancel()
@@ -57,12 +63,15 @@ test("timers cancel, rearm and run in a window context", { skip }, async (t) => 
       end)
       print("started")
     end})
-  `);
+  `,
+  );
   assert.equal(text, "started\nok: tick\nagain");
 });
 
 test("independent children deliver lines, raw bytes and exits in order", { skip }, async (t) => {
-  const text = await run(t, String.raw`
+  const text = await run(
+    t,
+    String.raw`
     tern.command({id="go",run=function()
       local first, second, buffer, got = nil, nil, "", {}
       first = tern.process.spawn({"sh","-c","cat; printf warn >&2"},{
@@ -90,12 +99,16 @@ test("independent children deliver lines, raw bytes and exits in order", { skip 
       end})
       sleeper:kill("kill")
     end})
-  `, {caps: "process"});
+  `,
+    { caps: "process" },
+  );
   assert.deepEqual(text.split("\n").sort(), ["one", "stopped", "two"]);
 });
 
 test("spawn and stream require separate grants", { skip }, async (t) => {
-  const text = await run(t, `
+  const text = await run(
+    t,
+    `
     tern.command({id="go",run=function()
       local ok, why = pcall(tern.process.spawn, {"cat"})
       assert(not ok and string.find(why, "tern.process was not allowed",1,true))
@@ -103,7 +116,8 @@ test("spawn and stream require separate grants", { skip }, async (t) => {
       assert(not ok2 and string.find(why2, "tern.network was not allowed",1,true))
       print("denied")
     end})
-  `);
+  `,
+  );
   assert.equal(text, "denied");
 });
 
@@ -118,7 +132,9 @@ test("streaming HTTP invokes callbacks before EOF and honors stop", { skip }, as
   t.after(() => server.close());
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  const text = await run(t, `
+  const text = await run(
+    t,
+    `
     tern.command({id="go",run=function()
       local url = "http://127.0.0.1:${server.address().port}"
       local head, data = nil, ""
@@ -139,7 +155,9 @@ test("streaming HTTP invokes callbacks before EOF and honors stop", { skip }, as
         print("stopped")
       end)
     end})
-  `, {caps:"network"});
+  `,
+    { caps: "network" },
+  );
   assert.deepEqual(text.split("\n").sort(), ["all", "stopped"]);
   assert.equal(count, 2);
 });
@@ -163,7 +181,9 @@ test("restricted UI modules and clicks update the host model", { skip }, async (
     `,
     "label.luau": 'return function(n) return "Count "..n end',
   };
-  const text = await run(t, `
+  const text = await run(
+    t,
+    `
     tern.block.define("count",{
       init=function() return {n=0} end,
       model=function(s) return {n=s.n} end,
@@ -172,17 +192,27 @@ test("restricted UI modules and clicks update the host model", { skip }, async (
         s.n += tonumber(ev.value)
       end,
     })
-  `, {args:["ui-service","count","ui.luau",'["label.luau"]'], files, events:"inc\ninc"});
+  `,
+    { args: ["ui-service", "count", "ui.luau", '["label.luau"]'], files, events: "inc\ninc" },
+  );
   assert.match(text, /\[1\] Count 2$/);
 });
 
-test("service-less bundles receive arguments without executing an unrestricted entry", {skip}, async(t) => {
-  const text = await run(t, `
+test(
+  "service-less bundles receive arguments without executing an unrestricted entry",
+  { skip },
+  async (t) => {
+    const text = await run(
+      t,
+      `
     assert(tern == nil)
     return {mount=function(ui,m)
       ui.el("a","","p")
       ui.text("a",m.kind.." "..m.args[1])
     end}
-  `, {args:["ui-block","hello","main.luau","[]","world"]});
-  assert.match(text, /hello world$/);
-});
+  `,
+      { args: ["ui-block", "hello", "main.luau", "[]", "world"] },
+    );
+    assert.match(text, /hello world$/);
+  },
+);

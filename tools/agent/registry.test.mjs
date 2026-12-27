@@ -385,25 +385,39 @@ test("Skillshare publishes a deterministic release without sending official cred
   const w = world(t);
   const at = w.skill("example", "1.2.3", { ".env": "private", "readme.txt": "docs" });
   const manifest = join(at, "SKILL.md");
-  writeFileSync(manifest, readFileSync(manifest, "utf8").replace("version: 1.2.3", 'metadata:\n  version: "1.2.3"'));
+  writeFileSync(
+    manifest,
+    readFileSync(manifest, "utf8").replace("version: 1.2.3", 'metadata:\n  version: "1.2.3"'),
+  );
   const received = [];
   const server = createServer(async (req, res) => {
     const parts = [];
     for await (const block of req) parts.push(block);
-    received.push({ headers: req.headers, method: req.method, path: req.url, body: Buffer.concat(parts) });
+    received.push({
+      headers: req.headers,
+      method: req.method,
+      path: req.url,
+      body: Buffer.concat(parts),
+    });
     if (received.length === 2) res.writeHead(307, { Location: "/elsewhere" });
-    res.end(JSON.stringify({ scope: "sample", name: "example", version: "1.2.3", tags: ["preview"] }));
+    res.end(
+      JSON.stringify({ scope: "sample", name: "example", version: "1.2.3", tags: ["preview"] }),
+    );
   }).listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => server.close());
   mkdirSync(w.env.AGENT_CONFIG, { recursive: true });
-  writeFileSync(join(w.env.AGENT_CONFIG, "config.json"), JSON.stringify({
-    skills: { registryUrl: "http://127.0.0.1:" + server.address().port },
-  }));
+  writeFileSync(
+    join(w.env.AGENT_CONFIG, "config.json"),
+    JSON.stringify({
+      skills: { registryUrl: "http://127.0.0.1:" + server.address().port },
+    }),
+  );
   w.env.OMP_BIN = join(w.root, "missing-client");
   w.env.SKILLS_TOKEN = "official-fixture";
   delete w.env.AGENT_SKILLS_MIRROR_TOKEN;
-  const publish = (...args) => w.agent("publish", at, "--scope", "sample", "--tag", "preview", ...args);
+  const publish = (...args) =>
+    w.agent("publish", at, "--scope", "sample", "--tag", "preview", ...args);
   const preview = await publish("--dry-run");
   await assert.rejects(publish(), /AGENT_SKILLS_MIRROR_TOKEN/);
   assert.equal(received.length, 0);

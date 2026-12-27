@@ -5306,14 +5306,17 @@ test("shot and film capture real headless frames, layouts and named stills", { s
   assert.equal(m.ctl("ls").status, 1);
 });
 
-test("TSP edits travel to a raw PTY and a screen overlay restores the inline document", { skip }, async (t) => {
-  const m = machine(t);
-  await m.start();
-  const pane = "1.1";
-  const fixture = path.join(m.root, "composer.cjs");
-  writeFileSync(
-    fixture,
-    String.raw`
+test(
+  "TSP edits travel to a raw PTY and a screen overlay restores the inline document",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    const pane = "1.1";
+    const fixture = path.join(m.root, "composer.cjs");
+    writeFileSync(
+      fixture,
+      String.raw`
     const fs = require("node:fs");
     const send = (tag, msg) => process.stdout.write("\x1b_tsp;" + tag + ";" + JSON.stringify(msg) + "\x1b\\");
     const add = (sf, id, child) => ["add", id, sf, null, {id, k:"col", c:[child]}];
@@ -5349,51 +5352,81 @@ test("TSP edits travel to a raw PTY and a screen overlay restores the inline doc
       }
     });
   `,
-  );
-  await shows(m, pane, "$");
-  m.ok("type", pane, "node " + fixture, "--enter");
-  await shows(m, pane, "editor ready");
-  m.ok("tsp", pane, "listen", "on");
-  m.ok("type", pane, "g");
-  await until(() => m.ok("view", pane).includes("transcript"), "live inline transcript");
-  assert.match(m.ctl("tsp", pane, "edit", "field", "1", "2", "bad").stderr, /invalid editor range/);
-  m.ok("tsp", pane, "edit", "field", "1", "3", "ok");
-  await until(() => m.ok("view", pane).includes("overlay"), "screen covers the transcript");
-  assert.doesNotMatch(m.ok("view", pane), /transcript/);
-  assert.deepEqual(JSON.parse(readFileSync(path.join(m.root, "edit.json"), "utf8")), {
-    ev: "edit", sf: "chat", id: "field", from: 1, to: 3, text: "ok", cursor: 3, len: 4,
-  });
-  m.ok("tsp", pane, "action", "back", "click");
-  await until(() => m.ok("view", pane).includes("AokZ"), "updated dock under the screen");
-  assert.match(m.ok("view", pane), /transcript/);
-});
+    );
+    await shows(m, pane, "$");
+    m.ok("type", pane, "node " + fixture, "--enter");
+    await shows(m, pane, "editor ready");
+    m.ok("tsp", pane, "listen", "on");
+    m.ok("type", pane, "g");
+    await until(() => m.ok("view", pane).includes("transcript"), "live inline transcript");
+    assert.match(
+      m.ctl("tsp", pane, "edit", "field", "1", "2", "bad").stderr,
+      /invalid editor range/,
+    );
+    m.ok("tsp", pane, "edit", "field", "1", "3", "ok");
+    await until(() => m.ok("view", pane).includes("overlay"), "screen covers the transcript");
+    assert.doesNotMatch(m.ok("view", pane), /transcript/);
+    assert.deepEqual(JSON.parse(readFileSync(path.join(m.root, "edit.json"), "utf8")), {
+      ev: "edit",
+      sf: "chat",
+      id: "field",
+      from: 1,
+      to: 3,
+      text: "ok",
+      cursor: 3,
+      len: 4,
+    });
+    m.ok("tsp", pane, "action", "back", "click");
+    await until(() => m.ok("view", pane).includes("AokZ"), "updated dock under the screen");
+    assert.match(m.ok("view", pane), /transcript/);
+  },
+);
 
-test("film timeline exports editable cuts, preserves beats and renders a trimmed movie", { skip }, (t) => {
-  const m = machine(t);
-  const file = path.join(m.root, "timeline.lua");
-  const plan = path.join(m.root, "cuts.json");
-  const movie = path.join(m.root, "cuts.mp4");
-  writeFileSync(file, `return {
+test(
+  "film timeline exports editable cuts, preserves beats and renders a trimmed movie",
+  { skip },
+  (t) => {
+    const m = machine(t);
+    const file = path.join(m.root, "timeline.lua");
+    const plan = path.join(m.root, "cuts.json");
+    const movie = path.join(m.root, "cuts.mp4");
+    writeFileSync(
+      file,
+      `return {
     width=540, height=360, fps=4, bpm=120,
     takes={demo={duration=4, setup={"ready"}, events={
       {at=0,cmd="shot first"},{at=2,cmd="split right"},{at=2,cmd="ready"},{at=2,cmd="shot pair"}
     }}},
     shots={{take="demo",from=0,to=4}}
-  }`);
-  const film = (...args) => execFileSync(BTERM, ["film", ...args], {
-    env: m.env, cwd: m.root, encoding: "utf8", timeout: 60000,
-  });
-  film(file, "--plan", plan, "--mute");
-  const cuts = JSON.parse(readFileSync(plan, "utf8"));
-  assert.equal(cuts.shots[0].start, 0);
-  assert.equal(cuts.silent, true);
-  assert.equal(cuts.takes.demo.events[3].cmd, "shot pair");
-  cuts.shots[0].rate = 2;
-  cuts.to = 2;
-  writeFileSync(plan, JSON.stringify(cuts));
-  film(plan, "--from", "0.5", "--out", movie);
-  const result = execFileSync("ffprobe", ["-v","error","-show_entries","stream=nb_frames,width,height","-of","json",movie]);
-  const [stream] = JSON.parse(result).streams;
-  assert.deepEqual([stream.width, stream.height, Number(stream.nb_frames)], [540,360,3]);
-  assert.throws(() => film(plan, "--from", "3", "--out", movie), /out-of-range/);
-});
+  }`,
+    );
+    const film = (...args) =>
+      execFileSync(BTERM, ["film", ...args], {
+        env: m.env,
+        cwd: m.root,
+        encoding: "utf8",
+        timeout: 60000,
+      });
+    film(file, "--plan", plan, "--mute");
+    const cuts = JSON.parse(readFileSync(plan, "utf8"));
+    assert.equal(cuts.shots[0].start, 0);
+    assert.equal(cuts.silent, true);
+    assert.equal(cuts.takes.demo.events[3].cmd, "shot pair");
+    cuts.shots[0].rate = 2;
+    cuts.to = 2;
+    writeFileSync(plan, JSON.stringify(cuts));
+    film(plan, "--from", "0.5", "--out", movie);
+    const result = execFileSync("ffprobe", [
+      "-v",
+      "error",
+      "-show_entries",
+      "stream=nb_frames,width,height",
+      "-of",
+      "json",
+      movie,
+    ]);
+    const [stream] = JSON.parse(result).streams;
+    assert.deepEqual([stream.width, stream.height, Number(stream.nb_frames)], [540, 360, 3]);
+    assert.throws(() => film(plan, "--from", "3", "--out", movie), /out-of-range/);
+  },
+);

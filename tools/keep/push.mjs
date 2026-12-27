@@ -62,10 +62,15 @@ export function notifications(previous, sessions, now, settings = {}, lastBusy =
     },
   };
   const busy = sessions.some((s) => s.state === "working" || s.state === "blocked");
-  const canStart = busy && !near && !end && sessions.some((s) =>
-    (s.state === "working" || s.state === "blocked") &&
-    (!s.attached || s.desktop_idle_ms >= 0 || now - current.get(s.name).since >= delay)
-  );
+  const canStart =
+    busy &&
+    !near &&
+    !end &&
+    sessions.some(
+      (s) =>
+        (s.state === "working" || s.state === "blocked") &&
+        (!s.attached || s.desktop_idle_ms >= 0 || now - current.get(s.name).since >= delay),
+    );
   return { current, messages, live, lastBusy, busy, canStart };
 }
 
@@ -181,8 +186,12 @@ async function run(config) {
       try {
         if (device.platform === "ios-start") {
           const owner = device.id.replace(/-start$/, "");
-          const active = registered.some((other) => other.platform === "ios-live" &&
-            other.id === owner + "-live" && !devices.get(other.token)?.ended);
+          const active = registered.some(
+            (other) =>
+              other.platform === "ios-live" &&
+              other.id === owner + "-live" &&
+              !devices.get(other.token)?.ended,
+          );
           const start = activityStart(snapshot, before.started || active);
           if (start) await deliver(device, start, config, token);
           next.set(device.token, {

@@ -43,7 +43,10 @@ test("remote starts respect recent input, focus delay, user choices and existing
   assert.equal(activityStart(notifications(new Map(), [], 1), false), null);
   const first = notifications(new Map(), [session], 1);
   assert.equal(activityStart(first, false), null);
-  assert.equal(activityStart(notifications(first.current, [session], 31), false).aps.event, "start");
+  assert.equal(
+    activityStart(notifications(first.current, [session], 31), false).aps.event,
+    "start",
+  );
   for (const setting of [{ live: false }, { attention: false, finished: false }]) {
     assert.equal(activityStart(notifications(first.current, [session], 60, setting), false), null);
   }
