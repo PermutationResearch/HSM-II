@@ -842,6 +842,9 @@ test("only workspace PRs borrow the read-only cognitive dependency cache", (t) =
     });
   assert.equal(cache.with["shared-key"], "${{ env.CI_RUST_CACHE_KEY }}");
   assert.equal(key("rust:workspace", "pull_request"), "cognitive-default");
+  // rust-cache hashes job environment names starting with RUST. Checkout
+  // filters must not make workspace PRs miss the producer's dependency cache.
+  assert.deepEqual(Object.keys(suites.env).filter((key) => key.startsWith("RUST")), []);
   assert.equal(key("rust:workspace", "push"), "full-rust:workspace");
   for (const id of ["node:scripts:desktop-binding", "package:crates/hsm-agent-bindings"]) {
     assert.equal(key(id, "pull_request"), "full-" + id);
@@ -1517,7 +1520,12 @@ test("the renderer has its own complete setup and running clocks and transfers o
     name,
   );
   for (const i of [download, unpack]) {
-    for (const id of ["node:console-orphans", "node:console-keychain", "node:scripts"]) {
+    for (const id of [
+      "node:console-orphans",
+      "node:console-keychain",
+      "node:scripts",
+      "package:web/company-console",
+    ]) {
       assert.equal(
         evaluate(suiteSteps[i].if, { matrix: { suite: { id } } }),
         id === "node:console-orphans",
@@ -1584,6 +1592,39 @@ test("the renderer archive rejects a stale revision or digest before extracting 
     readFileSync(join(target, ".ci/console-docs/revenue.compiled.html"), "utf8"),
     "compiled\n",
   );
+});
+
+test("agent chat requires the verified backend and private admission session", () => {
+  const matrix = { suite: { id: "package:web/company-console" } };
+  for (const name of [
+    "Download this revision's admission backend",
+    "Verify admission backend identity",
+  ]) {
+    const step = suiteSteps.find((item) => item.name === name);
+    assert.equal(evaluate(step.if, { matrix }), true);
+    assert.ok(suiteSteps.indexOf(step) < runIndex);
+  }
+  const run = template(suiteSteps[runIndex].run, {
+    matrix,
+    github: { event_name: "pull_request" },
+  });
+  assert.match(
+    run,
+    /HSM_ADMISSION_CHAT_ONLY=1 bash scripts\/check-committed-tree-starts\.sh HEAD --console-admission/,
+  );
+  const start = suiteSteps.find((item) => item.id === "agent-chat-model");
+  assert.ok(start && suiteSteps.indexOf(start) < runIndex);
+  for (const id of [matrix.suite.id, "node:console-orphans", "node:scripts"]) {
+    assert.equal(evaluate(start.if, { matrix: { suite: { id } } }), id === matrix.suite.id);
+  }
+  assert.equal(start.env.OLLAMA_URL, "http://127.0.0.1:11434");
+  assert.match(start.run, /bash scripts\/ci-local-ollama\.sh context/);
+  assert.match(start.run, /HSM_LLM_PROVIDER_ORDER=ollama/);
+  assert.doesNotMatch(start.run, /OPENROUTER|mock-provider/);
+  const stop = suiteSteps.find((item) => item.name === "Stop agent chat model");
+  assert.ok(stop && suiteSteps.indexOf(stop) > runIndex);
+  assert.match(stop.if, /always\(\).*agent-chat-model\.outputs\.pid/);
+  assert.match(stop.run, /kill "\$SERVICE_PID"/);
 });
 
 test("the Console requires a verified current-revision backend before starting the suite", (t) => {

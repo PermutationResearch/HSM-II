@@ -17,7 +17,7 @@
  *   - Memory write → read round-trip
  *   - Task stigmergic-note creation
  *   - Agent-chat /api/agent-chat-reply → worker dispatch → evidence confirmed
- *   - OpenRouter free-model stream produces tool output (not empty)
+ *   - Live OpenRouter or CI-local Ollama completions with text and streaming output
  *
  * Run unit tests only:
  *   node --test scripts/agent-chat-e2e.test.mjs
@@ -32,6 +32,8 @@
  */
 
 import test from "node:test";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 import {
   AGENT_CHAT_CAPABILITY_CONTRACT,
@@ -748,11 +750,137 @@ test("buildSystemPrompt policy: headless section excludes capability contract", 
 // LAYER 2: Live integration tests (skipped when env vars absent)
 // ────────────────────────────────────────────────────────────────────────────
 
-const UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "").replace(/\/+$/, "");
-const COMPANY_ID = process.env.HSM_COMPANY_ID ?? "";
-const TASK_ID = process.env.HSM_TASK_ID ?? "";
-const PERSONA = process.env.HSM_PERSONA ?? "ceo";
-const OPENROUTER_KEY = process.env.HSM_OPENROUTER_API_KEY ?? process.env.OPENROUTER_API_KEY ?? "";
+// CI's admission launcher owns a private operator, tenant and database.
+// Keep these cookies local to the console. Provider requests use fetch directly.
+const admission = process.env.HSM_ADMISSION_LIVE === "1";
+const UPSTREAM = (
+  (admission ? process.env.HSM_ADMISSION_URL : process.env.HSM_CONSOLE_URL) ?? ""
+).replace(/\/+$/, "");
+const cookies = new Map();
+let operatorCookies;
+let ownerCookies;
+
+async function consoleFetch(url, options = {}) {
+  if (!admission) return fetch(url, options);
+  assert.equal(new URL(url).origin, "http://127.0.0.1:3051");
+  const headers = new Headers(options.headers);
+  headers.set("origin", UPSTREAM);
+  // The heartbeat is a global operator read. Memory writes require the
+  // bootstrap owner's scoped company_os:memory delegation. All task calls
+  // continue through the signed device and its task execution credential.
+  const path = new URL(url).pathname;
+  const session =
+    path === "/api/company/runtime/activity"
+      ? operatorCookies
+      : (path.endsWith("/memory") || path.endsWith("/work-packages/delegations")) &&
+          options.method === "POST"
+        ? ownerCookies
+        : cookies;
+  headers.set("cookie", [...session].map(([k, v]) => k + "=" + v).join("; "));
+  const response = await fetch(url, { ...options, headers, redirect: "error" });
+  for (const header of response.headers.getSetCookie()) {
+    // Governance sets its /api cookie and expires the old /api/company
+    // cookie with the same name. Only keep cookies shared by all API calls.
+    if (!/;\s*Path=\/(?:api)?(?:;|$)/i.test(header)) continue;
+    const pair = header.split(";", 1)[0];
+    const split = pair.indexOf("=");
+    if (split > 0) {
+      const key = pair.slice(0, split);
+      const value = pair.slice(split + 1);
+      if (value) session.set(key, value);
+      else session.delete(key);
+    }
+  }
+  return response;
+}
+
+async function startAdmissionTask() {
+  assert.equal(UPSTREAM, "http://127.0.0.1:3051");
+  const directory = process.env.HSM_ADMISSION_AUTH_DIR;
+  assert.ok(directory, "Missing private admission directory");
+  const { company, bootstrap } = JSON.parse(
+    await readFile(join(directory, "company.json"), "utf8"),
+  );
+  const companyId = company.id;
+  const principalToken = bootstrap.governance.principal_token;
+  const token = await readFile(join(directory, "operator"), "utf8");
+  assert.ok(companyId && principalToken && token, "Missing scratch company credentials");
+  async function post(route, data) {
+    const result = await api("/api/" + route, data);
+    assert.ok(result.ok, route + " rejected the admission fixture with HTTP " + result.status);
+    return result.json;
+  }
+  assert.ok((await post("operator-session", { token })).authenticated);
+  operatorCookies = new Map(cookies);
+  assert.ok((await post("governance-session", { companyId, principalToken })).active);
+  ownerCookies = new Map(cookies);
+  assert.ok((await post("human-session", { displayName: "Agent Chat CI" })).authenticated);
+  const active = await post("company-session", { companyId });
+  assert.ok(active.active && active.company_id === companyId);
+  // Provision the actual task worker before the transcript opens.
+  const roster = await get("/api/company/companies/" + companyId + "/agents");
+  assert.ok(roster.ok, "Agent roster returned HTTP " + roster.status);
+  const worker = roster.json.agents?.find((agent) => agent.name?.startsWith("zeron-desktop-"));
+  assert.ok(worker, "The signed device must have a task worker");
+  const created = await post("company/companies/" + companyId + "/tasks", {
+    title: "Agent chat integration",
+    specification: "Exercise the operator chat and workspace tools in the scratch tenant.",
+    owner_persona: worker.name,
+    priority: 10,
+  });
+  const taskId = (created.task ?? created.row ?? created).id;
+  assert.ok(taskId, "Missing scratch task");
+  const grant = await consoleFetch(
+    UPSTREAM + "/api/company/companies/" + companyId + "/work-packages/delegations",
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        grantor: "owner",
+        grantee: worker.name,
+        action_scope: "company_os:tools",
+        expires_in_hours: 1,
+      }),
+    },
+  );
+  assert.ok(grant.ok, "Scratch task worker delegation failed with HTTP " + grant.status);
+  await grant.arrayBuffer();
+  // Discovery and schema tests may run before the explicit seed test.
+  const seeded = await post("company/companies/" + companyId + "/tools/seed-builtin", {});
+  assert.ok(seeded.ok && seeded.seeded > 50);
+  return { companyId, taskId, persona: worker.name };
+}
+
+const {
+  companyId: COMPANY_ID,
+  taskId: TASK_ID,
+  persona: PERSONA,
+} = admission
+  ? await startAdmissionTask()
+  : {
+      companyId: process.env.HSM_COMPANY_ID,
+      taskId: process.env.HSM_TASK_ID,
+      persona: process.env.HSM_PERSONA ?? "ceo",
+    };
+// Follow the offline certification contract. The launcher selects the
+// verified local model. Never fall back to a paid provider.
+const model = process.env.OLLAMA_MODEL;
+const hostModelBinding = admission
+  ? {
+      schema: "hsm.company_os.host_model_binding.v1",
+      source: "zeron_selected",
+      attestation: { authority: "zeron", reference: "agent-chat-ci:" + TASK_ID },
+      provider: "ollama",
+      model,
+      effective_model: model,
+      fallback_policy: "deny",
+    }
+  : undefined;
+if (admission) {
+  assert.equal(process.env.OLLAMA_URL, "http://127.0.0.1:11434");
+  assert.ok(model && !/:cloud|-cloud|:free/i.test(model), "Expected local Ollama model");
+}
+
 const LIVE = !!(UPSTREAM && COMPANY_ID && TASK_ID);
 
 function skipIfNotLive(t) {
@@ -761,7 +889,7 @@ function skipIfNotLive(t) {
 
 /** POST JSON and return parsed body + status. */
 async function api(path, body) {
-  const res = await fetch(`${UPSTREAM}${path}`, {
+  const res = await consoleFetch(`${UPSTREAM}${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -771,7 +899,7 @@ async function api(path, body) {
 }
 
 async function get(path) {
-  const res = await fetch(`${UPSTREAM}${path}`);
+  const res = await consoleFetch(`${UPSTREAM}${path}`);
   const json = await res.json().catch(() => ({}));
   return { status: res.status, ok: res.ok, json };
 }
@@ -859,11 +987,12 @@ test(
     assert.equal(looksLikeImplicitWorkspacePointer(query), true, "classifier should trigger");
 
     // Call stream endpoint so we can assert router + worker phases directly.
-    const res = await fetch(`${UPSTREAM}/api/agent-chat-reply/stream`, {
+    const res = await consoleFetch(`${UPSTREAM}/api/agent-chat-reply/stream`, {
       method: "POST",
       signal: t.signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
+        hostModelBinding,
         taskId: TASK_ID,
         persona: PERSONA,
         companyId: COMPANY_ID,
@@ -924,11 +1053,12 @@ test(
     skipIfNotLive(t);
     const query = "run cargo check and fix any failing tests";
 
-    const res = await fetch(`${UPSTREAM}/api/agent-chat-reply/stream`, {
+    const res = await consoleFetch(`${UPSTREAM}/api/agent-chat-reply/stream`, {
       method: "POST",
       signal: t.signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
+        hostModelBinding,
         taskId: TASK_ID,
         persona: PERSONA,
         companyId: COMPANY_ID,
@@ -978,11 +1108,12 @@ test(
   async (t) => {
     skipIfNotLive(t);
     const title = `E2E test task ${Date.now()}`;
-    const res = await fetch(`${UPSTREAM}/api/agent-chat-reply/stream`, {
+    const res = await consoleFetch(`${UPSTREAM}/api/agent-chat-reply/stream`, {
       method: "POST",
       signal: t.signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
+        hostModelBinding,
         taskId: TASK_ID,
         persona: PERSONA,
         companyId: COMPANY_ID,
@@ -1024,80 +1155,95 @@ test(
   },
 );
 
-// ── OpenRouter free model responds (if key set) ──────────────────────────────
+// ── Real provider completions, both JSON and SSE ────────────────────────────
 
-test(
-  "live: OpenRouter free model returns non-empty text",
-  { skip: !(LIVE && OPENROUTER_KEY) },
-  async (t) => {
-    if (!LIVE || !OPENROUTER_KEY) {
-      t.skip("requires HSM_OPENROUTER_API_KEY");
-      return;
-    }
-    const OR_BASE = (process.env.OPENROUTER_API_BASE ?? "https://openrouter.ai/api/v1").replace(
-      /\/+$/,
-      "",
-    );
-    const model = process.env.HSM_AGENT_CHAT_MODEL ?? "openai/gpt-oss-120b:free";
-
-    const res = await fetch(`${OR_BASE}/chat/completions`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${OPENROUTER_KEY}`,
-        "Content-Type": "application/json",
-        "HTTP-Referer": "https://hsm.local/e2e-test",
-      },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: "user", content: "Reply with exactly: OPENROUTER_OK" }],
-        max_tokens: 20,
-        stream: false,
-      }),
-      signal: AbortSignal.timeout(30_000),
-    });
-    assert.ok(res.ok, `OpenRouter returned ${res.status}`);
-    const j = await res.json();
-    const content = normalizeChatContent(j.choices?.[0]?.message?.content ?? "");
+// Use the provisioned local model only in keyless admission. An explicitly
+// configured OpenRouter request must fail on error, without a local retry.
+function completionProvider(env, localAdmission) {
+  const key = env.HSM_OPENROUTER_API_KEY || env.OPENROUTER_API_KEY;
+  if (key) {
+    const base = (env.OPENROUTER_API_BASE ?? "https://openrouter.ai/api/v1").replace(/\/+$/, "");
+    const target = new URL(base);
     assert.ok(
-      content.length > 0,
-      `OpenRouter free model returned empty content: ${JSON.stringify(j)}`,
+      target.protocol === "https:" && !/^(?:localhost|127\.|\[::1\])/.test(target.hostname),
+      "OpenRouter requires a remote HTTPS endpoint",
     );
-  },
-);
+    return {
+      name: "OpenRouter",
+      url: base + "/chat/completions",
+      model: env.HSM_AGENT_CHAT_MODEL ?? "openai/gpt-oss-120b:free",
+      headers: { Authorization: `Bearer ${key}`, "HTTP-Referer": "https://hsm.local/e2e-test" },
+    };
+  }
+  if (!localAdmission) return null;
+  assert.equal(env.OLLAMA_URL, "http://127.0.0.1:11434");
+  assert.ok(env.OLLAMA_MODEL, "Expected a verified local model");
+  return {
+    name: "Ollama",
+    url: env.OLLAMA_URL + "/v1/chat/completions",
+    model: env.OLLAMA_MODEL,
+    headers: {},
+  };
+}
+
+test("admission uses credential-free local inference only without an OpenRouter key", () => {
+  const env = { OLLAMA_MODEL: "fixture", OLLAMA_URL: "http://127.0.0.1:11434" };
+  assert.equal(completionProvider(env, false), null);
+  const local = completionProvider(env, true);
+  assert.equal(local.url, "http://127.0.0.1:11434/v1/chat/completions");
+  assert.equal(local.model, env.OLLAMA_MODEL);
+  assert.deepEqual(local.headers, {});
+  assert.throws(() => completionProvider({ ...env, OLLAMA_URL: "https://external.invalid" }, true));
+  const configured = { ...env, OPENROUTER_API_KEY: "fixture" };
+  for (const mode of [false, true]) {
+    const cloud = completionProvider(configured, mode);
+    assert.equal(cloud.url, "https://openrouter.ai/api/v1/chat/completions");
+    assert.equal(cloud.headers.Authorization, "Bearer fixture");
+    assert.throws(() =>
+      completionProvider({ ...configured, OPENROUTER_API_BASE: env.OLLAMA_URL }, mode),
+    );
+  }
+});
+
+const provider = LIVE ? completionProvider(process.env, admission) : null;
+const providerName = provider?.name ?? "OpenRouter";
+
+async function requestCompletion(stream) {
+  const res = await fetch(provider.url, {
+    method: "POST",
+    headers: { ...provider.headers, "Content-Type": "application/json" },
+    redirect: "error",
+    body: JSON.stringify({
+      model: provider.model,
+      messages: [
+        {
+          role: "user",
+          content: stream ? "Reply with exactly: STREAM_OK" : "Reply with exactly: OPENROUTER_OK",
+        },
+      ],
+      max_tokens: 20,
+      stream,
+    }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  assert.ok(res.ok, `${provider.name} returned ${res.status}`);
+  return res;
+}
+
+test(`live: ${providerName} model returns non-empty text`, { skip: !provider }, async () => {
+  const res = await requestCompletion(false);
+  const j = await res.json();
+  const content = normalizeChatContent(j.choices?.[0]?.message?.content ?? "");
+  assert.ok(content.length > 0, `${provider.name} returned empty content`);
+});
 
 test(
-  "live: OpenRouter streaming delta accumulates to non-empty text",
-  { skip: !(LIVE && OPENROUTER_KEY) },
-  async (t) => {
-    if (!LIVE || !OPENROUTER_KEY) {
-      t.skip("requires HSM_OPENROUTER_API_KEY");
-      return;
-    }
-    const OR_BASE = (process.env.OPENROUTER_API_BASE ?? "https://openrouter.ai/api/v1").replace(
-      /\/+$/,
-      "",
-    );
-    const model = process.env.HSM_AGENT_CHAT_MODEL ?? "openai/gpt-oss-120b:free";
-
-    const res = await fetch(`${OR_BASE}/chat/completions`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${OPENROUTER_KEY}`,
-        "Content-Type": "application/json",
-        "HTTP-Referer": "https://hsm.local/e2e-test",
-      },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: "user", content: "Reply with exactly: STREAM_OK" }],
-        max_tokens: 20,
-        stream: true,
-      }),
-      signal: AbortSignal.timeout(30_000),
-    });
-    assert.ok(res.ok, `OpenRouter stream returned ${res.status}`);
-
+  `live: ${providerName} streaming delta accumulates to non-empty text`,
+  { skip: !provider },
+  async () => {
+    const res = await requestCompletion(true);
     const accumulated = await openRouterStreamText(res.body);
-    assert.ok(accumulated.length > 0, "Streaming accumulated empty text from OpenRouter");
+    assert.ok(accumulated.length > 0, `Streaming accumulated empty text from ${provider.name}`);
   },
 );
 
@@ -1115,11 +1261,14 @@ test("live: persona is in the agent roster", { skip: !LIVE }, async (t) => {
   const r = await get(`/api/company/companies/${COMPANY_ID}/agents`);
   const agents = r.json.agents ?? [];
   const found = agents.find(
-    (a) => a.agent_ref === PERSONA || (a.title ?? "").toLowerCase() === PERSONA.toLowerCase(),
+    (a) =>
+      a.name === PERSONA ||
+      a.agent_ref === PERSONA ||
+      (a.title ?? "").toLowerCase() === PERSONA.toLowerCase(),
   );
   assert.ok(
     found,
-    `Persona "${PERSONA}" not found in agents: ${agents.map((a) => a.agent_ref).join(", ")}`,
+    `Persona "${PERSONA}" not found in agents: ${agents.map((a) => a.name ?? a.agent_ref).join(", ")}`,
   );
 });
 
@@ -1141,7 +1290,7 @@ test(
   async (t) => {
     skipIfNotLive(t);
     const seedUrl = `${UPSTREAM}/api/company/companies/${COMPANY_ID}/tools/seed-builtin`;
-    const r = await fetch(seedUrl, { method: "POST" });
+    const r = await consoleFetch(seedUrl, { method: "POST" });
     assert.ok(r.ok, `seed-builtin returned ${r.status}`);
     const body = await r.json();
     assert.ok(body.ok === true, `seed-builtin body.ok not true: ${JSON.stringify(body)}`);
@@ -1155,7 +1304,7 @@ test(
 test("live: tool catalog discover returns results after seed", { skip: !LIVE }, async (t) => {
   skipIfNotLive(t);
   // discover_tools lazy-seeds on first call — also works after explicit seed above
-  const r = await fetch(`${UPSTREAM}/api/company/companies/${COMPANY_ID}/tools/discover`, {
+  const r = await consoleFetch(`${UPSTREAM}/api/company/companies/${COMPANY_ID}/tools/discover`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ query: "read file", limit: 5 }),
@@ -1174,7 +1323,9 @@ test("live: tool catalog discover returns results after seed", { skip: !LIVE }, 
 
 test("live: tool catalog describe returns schema for 'bash'", { skip: !LIVE }, async (t) => {
   skipIfNotLive(t);
-  const r = await fetch(`${UPSTREAM}/api/company/companies/${COMPANY_ID}/tools/bash/describe`);
+  const r = await consoleFetch(
+    `${UPSTREAM}/api/company/companies/${COMPANY_ID}/tools/bash/describe`,
+  );
   assert.ok(r.ok, `describe bash returned ${r.status}`);
   const body = await r.json();
   assert.ok(body.tool?.tool_key === "bash", `Unexpected tool key: ${JSON.stringify(body.tool)}`);

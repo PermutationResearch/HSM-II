@@ -189,7 +189,7 @@ jobs:
       # Rust setup shares the same clock as checkout and cache restore.
       # Leave historical QA captures and recovery copies out of this job.
       # INVENTORY_CHECKOUT below still selects test and package manifests.
-      RUST_CHECKOUT: |-
+      WORKSPACE_CHECKOUT: |-
         /*
         !/dogfood-output/**/*.png
         !/claudedocs/2026-10-13-zeron-desktop-qa/**/*.json
@@ -307,7 +307,7 @@ jobs:
           filter: blob:none
           fetch-depth: 0
           sparse-checkout-cone-mode: false
-          sparse-checkout: "${{ matrix.suite.id == 'rust:workspace' && env.RUST_CHECKOUT || matrix.suite.id == 'node:services/executor/seatbelt' && env.NATIVE_CHECKOUT || matrix.suite.id == 'node:tools/term/web' && '/tools/term/web/' || matrix.suite.id == 'node:web/research/sources/yahoo-chart' && '/web/research/sources/yahoo-chart/' || matrix.suite.id == 'node:skills/anatomy/scripts' && env.ANATOMY_CHECKOUT || matrix.suite.id == 'package:services/companyos-pi-durable' && env.DURABLE_CHECKOUT || matrix.suite.id == 'package:web/market-desk' && env.MARKET_CHECKOUT || (matrix.suite.id == 'node:console-orphans' || matrix.suite.id == 'package:web/company-console') && env.CONSOLE_CHECKOUT || (matrix.suite.id == 'package:services/company-os-mcp-server' || matrix.suite.id == 'package:integrations/company-os-chatgpt') && env.MCP_CHECKOUT || (matrix.suite.id == 'python:scripts/meta-harness:pytest' || matrix.suite.id == 'python:scripts/meta-harness:unittest' || matrix.suite.id == 'python:scripts/overeasy_experiment:unittest' || matrix.suite.id == 'python:tests:unittest') && env.PYTHON_CHECKOUT || '/*' }}\n${{ env.INVENTORY_CHECKOUT }}\n!/web/remotion-company-console-ad/public/**/*.wav"
+          sparse-checkout: "${{ matrix.suite.id == 'rust:workspace' && env.WORKSPACE_CHECKOUT || matrix.suite.id == 'node:services/executor/seatbelt' && env.NATIVE_CHECKOUT || matrix.suite.id == 'node:tools/term/web' && '/tools/term/web/' || matrix.suite.id == 'node:web/research/sources/yahoo-chart' && '/web/research/sources/yahoo-chart/' || matrix.suite.id == 'node:skills/anatomy/scripts' && env.ANATOMY_CHECKOUT || matrix.suite.id == 'package:services/companyos-pi-durable' && env.DURABLE_CHECKOUT || matrix.suite.id == 'package:web/market-desk' && env.MARKET_CHECKOUT || (matrix.suite.id == 'node:console-orphans' || matrix.suite.id == 'package:web/company-console') && env.CONSOLE_CHECKOUT || (matrix.suite.id == 'package:services/company-os-mcp-server' || matrix.suite.id == 'package:integrations/company-os-chatgpt') && env.MCP_CHECKOUT || (matrix.suite.id == 'python:scripts/meta-harness:pytest' || matrix.suite.id == 'python:scripts/meta-harness:unittest' || matrix.suite.id == 'python:scripts/overeasy_experiment:unittest' || matrix.suite.id == 'python:tests:unittest') && env.PYTHON_CHECKOUT || '/*' }}\n${{ env.INVENTORY_CHECKOUT }}\n!/web/remotion-company-console-ad/public/**/*.wav"
           # The SDK is needed by cross-package contracts and the Rust workspace.
           submodules: ${{ (matrix.suite.kind == 'rust' || contains(fromJSON('["node:console-orphans","node:scripts","package:web/company-console","package:integrations/company-os-openui"]'), matrix.suite.id)) && 'recursive' || 'false' }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -577,13 +577,13 @@ jobs:
           HSM_CARGO_TEST_JOBS: "4"
         run: bash scripts/cargo-reliable.sh test --no-run -p company-os-db-cli --bin company-os-db
       - name: Download this revision's admission backend
-        if: matrix.suite.id == 'node:console-orphans'
+        if: matrix.suite.id == 'node:console-orphans' || matrix.suite.id == 'package:web/company-console'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: admission-console-${{ github.sha }}-${{ needs.admission-console.outputs.attempt }}
           path: ${{ runner.temp }}/admission-console
       - name: Verify admission backend identity
-        if: matrix.suite.id == 'node:console-orphans'
+        if: matrix.suite.id == 'node:console-orphans' || matrix.suite.id == 'package:web/company-console'
         working-directory: ${{ runner.temp }}/admission-console
         env:
           DIGEST: ${{ needs.admission-console.outputs.digest }}
@@ -647,6 +647,19 @@ jobs:
           compression-level: 0
           path: ${{ runner.temp }}/company-os-console-oss.tar.zst
           if-no-files-found: error
+      - name: Start verified local model for agent chat
+        if: matrix.suite.id == 'package:web/company-console'
+        id: agent-chat-model
+        env:
+          OLLAMA_URL: http://127.0.0.1:11434
+        run: |
+          set -euo pipefail
+          bash scripts/ci-local-ollama.sh context
+          # Use the verified base model for tools, without the benchmark's 64-token cap.
+          echo "OLLAMA_MODEL=qwen2.5:0.5b" >> "$GITHUB_ENV"
+          echo "OLLAMA_URL=$OLLAMA_URL" >> "$GITHUB_ENV"
+          echo "HSM_LLM_PROVIDER_ORDER=ollama" >> "$GITHUB_ENV"
+          echo "HSM_AGENT_CHAT_PROVIDER=ollama" >> "$GITHUB_ENV"
       - name: Run every test in this suite exactly once
         env:
           CI_SCRIPT_SHARD: ${{ matrix.suite.shard }}
@@ -655,10 +668,21 @@ jobs:
           set -euo pipefail
           # macOS Bash 3.2 treats an empty array as unset under nounset.
           launcher=(env)
-          if [[ '${{ matrix.suite.id }}' == node:console-orphans ]]; then
+          if [[ '${{ matrix.suite.id }}' == package:web/company-console ]]; then
+            launcher=(env HSM_ADMISSION_CHAT_ONLY=1 bash scripts/check-committed-tree-starts.sh HEAD --console-admission)
+          elif [[ '${{ matrix.suite.id }}' == node:console-orphans ]]; then
             launcher=(bash scripts/check-committed-tree-starts.sh HEAD --console-admission)
           fi
           "${launcher[@]}" node scripts/ci-budget.mjs --seconds ${{ github.event_name == 'pull_request' && '60' || '150' }} --label '${{ matrix.suite.id }}' -- node scripts/ci-suite-inventory.mjs run --suite '${{ matrix.suite.id }}'
+      - name: Stop agent chat model
+        if: always() && steps.agent-chat-model.outputs.pid != ''
+        env:
+          SERVICE_PID: ${{ steps.agent-chat-model.outputs.pid }}
+          SERVICE_DIR: ${{ steps.agent-chat-model.outputs.work }}
+        run: |
+          [[ "$SERVICE_PID" =~ ^[1-9][0-9]+$ && "$SERVICE_DIR" == "$RUNNER_TEMP"/ci-ollama.* ]] || exit 1
+          kill "$SERVICE_PID"
+          rm -rf -- "$SERVICE_DIR"
       - name: Enforce total running budget
         run: &running_budget |
           elapsed=$(( $(date +%s) - CI_RUNNING_STARTED ))
