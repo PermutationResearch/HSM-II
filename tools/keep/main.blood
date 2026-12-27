@@ -8,7 +8,8 @@ Usage:
   keep end NAME                         end a program
   keep lines N                          write the last N lines of each program to disk, for
                                         when its keeper dies; 0: none, and remove them
-  keep serve [--pair] [--listen ADDRESS:PORT]    show and type into them from a web browser; prints
+  keep serve [--pair] [--listen ADDRESS:PORT] [--also IP[,IP]]
+                                        show and type into them from a web browser; prints
                                         the address and its code for a phone
   keep qr TEXT                          TEXT as a code a camera reads
 
@@ -50,7 +51,7 @@ priv fn after_dashes(all: [str]) -> Vec<str> fails { Failed } {
 priv fn run(all: [str], me: str) -> u8 needs { Keep, pty.PtySys, std.sys.Stdio, std.sys.Tty, std.sys.Random } fails { Failed, std.sys.IoError } {
     let first = if all.len() > 0 { all[0].clone() } else { "" }
     if first == "list" {
-        let kept = keep.all()
+        let kept = if all.len() > 1 && all[1] == "--json" { mobile_sessions() } else { keep.all() }
         if all.len() > 1 && all[1] == "--json" { std.sys.Stdio.write_out("${std.json.encode(kept)}\n")?; return 0u8 }
         for a in kept {
             let how = if a.state.is_empty() { "" } else { "  [${a.state}${if a.said.is_empty() { "" } else { ": ${a.said}" }}]" }
@@ -67,8 +68,10 @@ priv fn run(all: [str], me: str) -> u8 needs { Keep, pty.PtySys, std.sys.Stdio, 
     if first == "serve" {
         let pair = all.len() > 1 && all[1] == "--pair"
         let at = if pair { 2u64 } else { 1u64 }
-        if all.len() != at && !(all.len() == at + 2u64 && all[at] == "--listen") { std.sys.Stdio.write_out(HELP)?; return 2u8 }
-        serve_http(if all.len() == at + 2u64 { all[at + 1u64].clone() } else { "127.0.0.1:8477" }, pair)?
+        let routes = pair && all.len() == at + 4u64 && all[at + 2u64] == "--also"
+        if all.len() != at && !((all.len() == at + 2u64 || routes) && all[at] == "--listen") { std.sys.Stdio.write_out(HELP)?; return 2u8 }
+        let extra = if routes { pair_routes(all[at + 3u64]) ?? fail Failed { why: "--also expects one or two private IPv4 addresses" } } else { "" }
+        serve_http(if all.len() > at { all[at + 1u64].clone() } else { "127.0.0.1:8477" }, pair, extra)?
         return 0u8
     }
     if first == "qr" && all.len() == 2 {

@@ -45,3 +45,21 @@ priv fn list_devices() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { 
         }
     }
 }
+
+/// Each additional route reuses the main port. Only the operator chooses these.
+priv fn pair_routes(hosts: str) -> Option<str> {
+    let routes = std.text.split(hosts, ",")
+    if routes.is_empty() || routes.len() > 2u64 { return .None }
+    for host in routes {
+        let parts = std.text.split(host, ".")
+        if parts.len() != 4u64 { return .None }
+        for part in parts {
+            let n = std.num.parse_u64(part) ?? return .None
+            if n > 255u64 || "$n" != part { return .None }
+        }
+        let second = std.num.parse_u64(parts[1]) ?? return .None
+        if !(parts[0] == "10" || parts[0] == "127" || host.starts_with("192.168.") || host.starts_with("169.254.") ||
+            (parts[0] == "172" && second >= 16u64 && second <= 31u64)) { return .None }
+    }
+    .Some(",$hosts")
+}

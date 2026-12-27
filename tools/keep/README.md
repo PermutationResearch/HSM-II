@@ -79,6 +79,14 @@ credential in the sealed response. The host share key stays on the host.
 Restart with `--pair` for another invitation. Existing paired devices
 continue working after restart at the same address.
 
+If the computer is on two private networks, add its other address to the
+invitation, for example `keep serve --pair --listen 0.0.0.0:8477 --also 10.0.0.12`.
+You can specify two alternate private IPv4 addresses separated by a comma.
+Use only trusted addresses that route to this listener. The app shows all
+destinations before connecting, uses the same scheme and port for each and
+keeps only the address that returns the authenticated device credential.
+Adding an address does not create another listener.
+
 Use `keep mobile devices` to list device IDs. Compare with the ID shown
 under Alerts on Android or the bell on iOS. Run `keep mobile revoke ID`
 to invalidate one device key and remove its push registrations. Revoke
@@ -101,10 +109,18 @@ By default, a wait needs attention, turn completion is silent and live
 status is enabled. While viewing a session the phone waits 30 seconds
 before alerting. A still-attached computer terminal that received input
 in the last minute holds alerts back until that minute expires. A wait
-that resolves in the meantime stays quiet. Keep measures input on its
-own attached terminals only. It cannot see activity in unrelated apps.
-An attached terminal with no observed input gets the shorter grace
-period. Choose different delays in either app.
+that resolves in the meantime stays quiet. By default Keep measures input
+on its own attached terminals only. An attached terminal with no observed
+input gets the shorter grace period. Choose different delays in either app.
+
+On macOS, opt in to desktop-wide quiet time with
+`HSM_KEEP_DESKTOP_PRESENCE=1` in the environments of both `keep serve`
+and `node push.mjs`. With an attached session, `keep list --json` and the
+sealed session list use the shorter of the terminal idle time and the
+system's aggregate HID idle time. The system duration is rounded down
+to whole seconds and capped at five minutes. No key codes, pointer
+coordinates or app names are recorded. An unavailable idle counter leaves
+terminal timing in effect.
 
 Android offers an opt-in foreground monitor. For background iOS delivery
 run `node push.mjs` alongside the paired Keep server. Set `KEEP_BIN` to the
@@ -119,7 +135,11 @@ or loopback tests.
 The sender shares session names, status, counts and prompt identifiers
 with APNs. Terminal text and pairing keys stay out of notifications.
 Enabling the bell registers device and activity tokens in the owner's
-private `mobile.json`. Use `keep mobile list` to see IDs without tokens.
+private `mobile.json`. On iOS 17.2 and later the app can register an
+`ios-start` token when it enters the background. While work is active,
+the sender can start a Live Activity remotely and then use the separate
+`ios-live` token for updates and dismissal. Returning to the app requests
+removal of both activity tokens. Use `keep mobile list` to see IDs without tokens.
 Muting requests removal. If the computer was unreachable, remove each
 listed registration with `keep mobile register ID PLATFORM -`.
 

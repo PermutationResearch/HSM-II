@@ -28,7 +28,7 @@ priv fn mobile_save(all: Vec<MobileDevice>) needs { std.sys.Env, std.sys.Fs } fa
 
 priv fn mobile_register(id: str, platform: str, token: str, settings: MobileSettings, transport: str) needs { std.sys.Env, std.sys.Fs } fails { Failed, std.sys.IoError } {
     if id.is_empty() || token.is_empty() { fail Failed { why: "mobile register ID PLATFORM TOKEN" } }
-    if platform != "ios" && platform != "ios-live" && platform != "android" { fail Failed { why: "platform is ios, ios-live or android" } }
+    if platform != "ios" && platform != "ios-live" && platform != "ios-start" && platform != "android" { fail Failed { why: "platform is ios, ios-live, ios-start or android" } }
     if settings.delay > 300 || settings.away > 300 || settings.linger > 600 { fail Failed { why: "invalid notification timing" } }
     let out: Vec<MobileDevice> = []
     for d in mobile_devices() { if d.id != id { out.push(d.clone()) } }
@@ -94,5 +94,42 @@ pub fn mobile_command(words: [str]) -> u8 needs { Keep, std.sys.Stdio } fails { 
         let _ = ask_one(words[1], DECIDE, std.bytes.of_str(decision).view_of(), HEARD)?
         return 0u8
     }
-    fail Failed { why: "keep mobile list|register ID ios|ios-live|android TOKEN|alert NAME STATE [TEXT]|decide NAME allow|deny" }
+    fail Failed { why: "keep mobile list|register ID ios|ios-live|ios-start|android TOKEN|alert NAME STATE [TEXT]|decide NAME allow|deny" }
+}
+
+/// macOS exposes a single idle duration in nanoseconds. Retain only whole
+/// seconds, capped at the longest configurable quiet period.
+priv fn hid_idle_ms(report: str) -> Option<i64> {
+    for line in std.text.lines(report) {
+        let field = try std.text.split_once(line, "\"HIDIdleTime\" = ")
+        if field is .Ok(entry) {
+            let ns = std.num.parse_u64(std.text.trim(entry.after)) ?? return .None
+            return .Some(std.num.min(ns / 1_000_000_000u64, 300u64).to_i64() * 1000i64)
+        }
+    }
+    .None
+}
+
+priv fn presence_age(attached: bool, terminal: i64, aggregate: i64) -> i64 {
+    if !attached { return terminal }
+    if terminal < 0i64 { return aggregate }
+    std.num.min(terminal, aggregate)
+}
+
+priv fn mobile_sessions() -> Vec<About> needs { Visit } {
+    let sessions = all()
+    if std.sys.Env.var("HSM_KEEP_DESKTOP_PRESENCE") != .Some("1") { return sessions }
+    let attached = false
+    for s in sessions { if s.attached { attached = true; break } }
+    if !attached || !(std.sys.Fs.exists("/usr/sbin/ioreg") ?? false) { return sessions }
+    let cmd = std.sys.command("/usr/sbin/ioreg")
+    for option in ["-r", "-c", "IOHIDSystem", "-d", "1", "-k", "HIDIdleTime"] { std.sys.arg(mut cmd, option) }
+    let result: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let .Some(output) = result else { return sessions }
+    let age = hid_idle_ms(output.stdout) ?? return sessions
+    for i in 0u64..sessions.len() {
+        let current = presence_age(sessions[i].attached, sessions[i].desktop_idle_ms, age)
+        sessions[i].desktop_idle_ms = current
+    }
+    sessions
 }

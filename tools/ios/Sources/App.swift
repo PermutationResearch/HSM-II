@@ -97,7 +97,10 @@ private struct PairView: View {
           .accessibilityLabel("Keep share link")
           .onChange(of: link) { problem = "" }
         if let target = Pairing(link) {
-          Label(target.machine, systemImage: "desktopcomputer").font(.headline)
+          ForEach(target.routes, id: \.self) { route in
+            Label(route.host() ?? "", systemImage: "desktopcomputer").font(.headline)
+              .badge(route.port.map { String($0) } ?? "")
+          }
         }
         if !problem.isEmpty { Text(problem).foregroundStyle(.orange) }
         Button {

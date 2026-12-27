@@ -12,3 +12,12 @@ test "an invitation is valid before ten minutes only and is single use" {
     assert device_id_ok("0123456789abcdef")
     assert !device_id_ok("../device-file-x")
 }
+
+test "additional routes keep the transport and fit a version six QR" {
+    assert pair_routes("10.0.0.2,172.16.1.8") == .Some(",10.0.0.2,172.16.1.8")
+    for bad in ["", "10.0.1.1:22", "10.0.1.1/", "10.0.256.1", "10.0.00.1", "172.32.0.1", "203.0.113.42", "10.0.0.1,10.0.0.2,10.0.0.3"] {
+        assert pair_routes(bad) is .None
+    }
+    let text = "http://192.168.255.255:65535/#pair-0000000000000000000000000000000000000000000000000000000000000000,192.168.255.255,169.254.255.255"
+    assert qr(text) is .Some(_)
+}

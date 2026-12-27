@@ -162,12 +162,13 @@ struct TerminalView: View {
     .onReceive(
       NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
     ) { _ in
-      if alerts { Alerts.startLive(sessions, client: client) }
+      if alerts { Alerts.startLive(sessions) }
     }
     .task(id: revision) { await poll() }
     .onChange(of: phase) {
       revision += 1
       if phase == .active { Task { await Alerts.endLive(client) } }
+      if alerts && phase == .background { Alerts.enableRemoteStart() }
     }
   }
 
@@ -239,6 +240,7 @@ struct TerminalView: View {
       == true
     if alerts {
       UIApplication.shared.registerForRemoteNotifications()
+      Alerts.observeActivities()
     } else {
       notice = "Allow notifications in Settings."
     }

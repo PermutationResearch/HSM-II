@@ -11,7 +11,7 @@ public final class LogicTest {
         if (got == null ? want != null : !got.equals(want)) throw new AssertionError("got " + got + ", want " + want);
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         String key = "ab".repeat(32);
         String address = "http://10.0.0.5:8477/#" + key;
         is(Logic.address(address), address);
@@ -30,6 +30,30 @@ public final class LogicTest {
             Logic.issued(invite, key + "~../another");
             throw new AssertionError("accepted invalid device");
         } catch (IllegalArgumentException expected) { checked++; }
+
+        String routes = invite + ",192.168.1.14,172.20.0.2";
+        is(Logic.address(routes), routes);
+        is(Logic.destinations(routes), "http://10.0.0.5:8477\nhttp://192.168.1.14:8477\nhttp://172.20.0.2:8477");
+        String issued = Logic.redeem(routes, route -> {
+            if (!route.startsWith("http://172.20.0.2:8477/")) throw new java.io.IOException();
+            return key + "~0123456789abcdef";
+        });
+        is(issued, "http://172.20.0.2:8477/#" + key + "~0123456789abcdef");
+        is(Logic.address(invite + ",203.0.113.12"), null);
+        is(Logic.address(invite + ",192.168.1.256"), null);
+        is(Logic.address(invite + ",192.168.1.1:9999"), null);
+        is(Logic.address(invite + ",10.0.0.1/other"), null);
+        is(Logic.address(invite + ",10.0.0.1.evil"), null);
+        is(Logic.address("http://user@host/#" + key), null);
+        is(Logic.address(address + ",127.0.0.1"), null);
+        Logic.Live live = new Logic.Live();
+        is(live.show(0, true, true, false, true, 180), false);
+        is(live.show(1, true, true, false, false, 180), true);
+        is(live.show(5, true, true, false, true, 180), true);
+        is(live.show(184, false, true, false, false, 180), true);
+        is(live.show(185, false, true, false, false, 180), false);
+        is(live.show(190, true, true, true, false, 180), false);
+        is(live.show(191, true, false, false, false, 180), false);
 
         is(Logic.ofMachine("http://10.0.0.5:8477/#x", address), true);
         is(Logic.ofMachine("http://10.0.0.5:84770/", address), false);

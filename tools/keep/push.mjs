@@ -61,7 +61,32 @@ export function notifications(previous, sessions, now, settings = {}, lastBusy =
       ...(end ? { "dismissal-date": now } : { "stale-date": now + 120 }),
     },
   };
-  return { current, messages, live, lastBusy };
+  const busy = sessions.some((s) => s.state === "working" || s.state === "blocked");
+  const canStart = busy && !near && !end && sessions.some((s) =>
+    (s.state === "working" || s.state === "blocked") &&
+    (!s.attached || s.desktop_idle_ms >= 0 || now - current.get(s.name).since >= delay)
+  );
+  return { current, messages, live, lastBusy, busy, canStart };
+}
+
+// A push-to-start token is independent of the token for an existing activity.
+// Start once per stretch of work. The phone supplies the update token after launch.
+export function activityStart(snapshot, alreadyStarted) {
+  if (!snapshot.canStart || alreadyStarted) return null;
+  const state = snapshot.live.aps["content-state"];
+  return {
+    aps: {
+      ...snapshot.live.aps,
+      event: "start",
+      "attributes-type": "KeepActivity",
+      attributes: {},
+      "input-push-token": 1,
+      alert: {
+        title: "Blood Terminal",
+        body: state.blocked ? "A session needs attention" : "Session in progress",
+      },
+    },
+  };
 }
 
 function providerToken(config, now) {
@@ -78,7 +103,7 @@ function providerToken(config, now) {
 
 export async function deliver(device, payload, config, token, open = connect) {
   if (!/^[0-9a-f]{2,512}$/i.test(device.token)) throw new Error("Invalid APNs device");
-  const live = device.platform === "ios-live";
+  const live = device.platform === "ios-live" || device.platform === "ios-start";
   const bundle = config.APNS_BUNDLE_ID || "ca.hsm.bterm.ios";
   const client = open(
     config.APNS_PRODUCTION === "1"
@@ -94,7 +119,7 @@ export async function deliver(device, payload, config, token, open = connect) {
         ":path": "/3/device/" + device.token,
         authorization: "bearer " + token,
         "apns-push-type": live ? "liveactivity" : "alert",
-        "apns-priority": live ? "5" : "10",
+        "apns-priority": live && payload.aps.event !== "start" ? "5" : "10",
         "apns-topic": live ? bundle + ".push-type.liveactivity" : bundle,
         "apns-expiration": "0",
       });
@@ -136,7 +161,7 @@ async function run(config) {
     );
     const next = new Map();
     for (const device of registered) {
-      if (!["ios", "ios-live"].includes(device.platform)) continue;
+      if (!["ios", "ios-live", "ios-start"].includes(device.platform)) continue;
       if (
         device.transport &&
         (!/^[0-9a-f]{16}$/.test(device.transport) ||
@@ -144,15 +169,29 @@ async function run(config) {
       )
         continue;
       const before = devices.get(device.token) || { sessions: new Map(), at: 0 };
-      const { current, messages, live, lastBusy } = notifications(
+      const snapshot = notifications(
         before.sessions,
         sessions,
         now,
         device.settings,
         before.lastBusy,
       );
+      const { current, messages, live, lastBusy, busy } = snapshot;
       const summary = JSON.stringify(live.aps["content-state"]);
       try {
+        if (device.platform === "ios-start") {
+          const owner = device.id.replace(/-start$/, "");
+          const active = registered.some((other) => other.platform === "ios-live" &&
+            other.id === owner + "-live" && !devices.get(other.token)?.ended);
+          const start = activityStart(snapshot, before.started || active);
+          if (start) await deliver(device, start, config, token);
+          next.set(device.token, {
+            sessions: current,
+            lastBusy,
+            started: busy && Boolean(start || active || before.started),
+          });
+          continue;
+        }
         if (device.platform === "ios-live") {
           if (
             before.ended ||

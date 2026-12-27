@@ -245,7 +245,7 @@ priv struct Reply { ok: bool, text: str }
 priv fn done_of(q: Question, transport: str) -> Result<str, Failed> needs { Visit } {
     let done: Result<str, Failed> = try {
     match q.op {
-        "sessions" => std.json.encode(all()),
+        "sessions" => std.json.encode(mobile_sessions()),
         "decide" => { let _ = ask_one(q.name, DECIDE, std.bytes.of_str(q.data).view_of(), HEARD)?; "" },
         "mobile-register" => { register_phone(q.name, q.data, transport)?; "" },
         "clips" => std.json.encode(clips()),
@@ -382,10 +382,10 @@ priv fn address(listen: str) -> Option<std.sys.SocketAddr> {
 /// `keep serve [--listen ADDRESS:PORT]`: answers until it is ended. Without
 /// `--listen` only this machine reaches it.
 pub fn web_serve(listen: str) needs { Visit, std.sys.Stdio, std.sys.Random } fails { Failed, std.sys.IoError } {
-    serve_http(listen, false)?
+    serve_http(listen, false, "")?
 }
 
-priv fn serve_http(listen: str, pair: bool) needs { Visit, std.sys.Stdio, std.sys.Random } fails { Failed, std.sys.IoError } {
+priv fn serve_http(listen: str, pair: bool, extra: str) needs { Visit, std.sys.Stdio, std.sys.Random } fails { Failed, std.sys.IoError } {
     let invite = Invitation {}
     if pair { invite.key = std.sys.Random.bytes(32) ?? fail Failed { why: "no random numbers" } }
     let addr = address(listen) ?? fail Failed { why: "--listen ADDRESS:PORT, such as 0.0.0.0:8477" }
@@ -403,7 +403,7 @@ priv fn serve_http(listen: str, pair: bool) needs { Visit, std.sys.Stdio, std.sy
     } else { listen[0..place_of(listen, ":") ?? listen.len()].clone() }
     invite.issued = std.sys.Clock.now()
     let credential = if pair { "pair-${std.enc.hex_str(invite.key.view_of())}" } else { std.enc.hex_str(key.view_of()) }
-    let url = "http://$host:$port/#$credential"
+    let url = "http://$host:$port/#$credential$extra"
     let _ = try std.sys.Stdio.write_out("$url\n")
     if std.sys.Stdio.is_tty(1) && qr_text(url) is .Some(code) { let _ = try std.sys.Stdio.write_out(code) }
     if !listen.starts_with("127.") { let _ = try std.sys.Stdio.write_out("What is shown and typed is sealed with the key above; the page itself is not, so use it on a network you trust.\n") }

@@ -1,6 +1,9 @@
 package ca.hsm.bterm;
 
+import java.net.URI;
 import java.util.ArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -12,17 +15,87 @@ public final class Logic {
     private Logic() {}
 
     /** The address `bterm ctl share` prints: the machine, then the key after `#`. */
-    private static final Pattern ADDRESS = Pattern.compile("(https?://[^\\s/#?]+)/?#((?:pair-)?[0-9a-f]{64})(?![0-9a-zA-Z~])");
+    private static final Pattern ADDRESS = Pattern.compile("(https?://[^\\s/#?]+)/?#((?:pair-)?[0-9a-f]{64}(?:,[0-9.]+){0,2})(?![0-9a-zA-Z~,/:@.])");
 
     /** The address in a text that was pasted or shared, or null. */
     public static String address(String text) {
         if (text == null) return null;
         Matcher found = ADDRESS.matcher(text);
-        return found.find() ? found.group(1) + "/#" + found.group(2) : null;
+        if (!found.find()) return null;
+        String address = found.group(1) + "/#" + found.group(2);
+        try {
+            URI uri = URI.create(address);
+            if (uri.getHost() == null || uri.getRawUserInfo() != null || uri.getPort() == 0
+                    || uri.getPort() > 65535) return null;
+            if (address.contains(",")) {
+                if (!invitation(address)) return null;
+                candidates(address);
+            }
+            return address;
+        } catch (IllegalArgumentException error) {
+            return null;
+        }
     }
 
     public static boolean invitation(String address) {
         return address != null && address.contains("/#pair-");
+    }
+
+    /** Extra routes share the original port and protocol. No paths or server-provided addresses. */
+    static List<String> candidates(String address) {
+        String[] parts = address.split(",", -1);
+        URI uri = URI.create(parts[0]);
+        List<String> links = new ArrayList<>();
+        links.add(parts[0]);
+        for (int i = 1; i < parts.length; i++) {
+            String host = parts[i];
+            String[] octets = host.split("\\.", -1);
+            if (octets.length != 4) throw new IllegalArgumentException("Invalid route");
+            for (String octet : octets) {
+                if (!octet.matches("0|[1-9][0-9]{0,2}") || Integer.parseInt(octet) > 255)
+                    throw new IllegalArgumentException("Invalid IPv4 address");
+            }
+            int a = Integer.parseInt(octets[0]), b = Integer.parseInt(octets[1]);
+            if (!(a == 10 || a == 127 || (a == 192 && b == 168) || (a == 169 && b == 254)
+                    || (a == 172 && b >= 16 && b <= 31))) throw new IllegalArgumentException("Not local");
+            String next = uri.getScheme() + "://" + host + (uri.getPort() < 0 ? "" : ":" + uri.getPort())
+                    + "/#" + uri.getRawFragment();
+            if (!links.contains(next)) links.add(next);
+        }
+        return links;
+    }
+
+    public static String destinations(String address) {
+        List<String> origins = new ArrayList<>();
+        for (String link : candidates(address)) origins.add(link.substring(0, link.indexOf("/#")));
+        return String.join("\n", origins);
+    }
+
+    public interface Redeem { String pair(String link) throws Exception; }
+
+    /** The server consumes the code once. A refused or offline route cannot win the race. */
+    public static String redeem(String address, Redeem request) throws Exception {
+        List<String> routes = candidates(address);
+        ExecutorService pool = Executors.newFixedThreadPool(routes.size());
+        try {
+            List<java.util.concurrent.Callable<String>> tasks = new ArrayList<>();
+            for (String route : routes) tasks.add(() -> issued(route, request.pair(route)));
+            return pool.invokeAny(tasks);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    public static final class Live {
+        private long lastBusy = -1;
+        private boolean showing;
+
+        public boolean show(long now, boolean busy, boolean enabled, boolean visible, boolean near, int linger) {
+            if (busy) lastBusy = now;
+            showing = enabled && !visible && (busy || (lastBusy >= 0 && now - lastBusy < linger))
+                    && (showing || (busy && !near));
+            return showing;
+        }
     }
 
     /** The origin comes from the invitation, never from a server response. */

@@ -39,7 +39,7 @@ public final class Main extends Activity {
         NotificationManager notes = getSystemService(NotificationManager.class);
         notes.createNotificationChannel(new NotificationChannel("agents", "Agents that need you", NotificationManager.IMPORTANCE_DEFAULT));
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 0);
-        paired = getPreferences(MODE_PRIVATE).getString("address", null);
+        paired = getSharedPreferences("Main", MODE_PRIVATE).getString("address", null);
         take(getIntent());
         show();
     }
@@ -56,16 +56,20 @@ public final class Main extends Activity {
         String text = intent.getStringExtra(Intent.EXTRA_TEXT);
         String address = Logic.address(text);
         if (address != null) {
-            new android.app.AlertDialog.Builder(this)
-                    .setTitle("Pair this computer?")
-                    .setMessage(address.substring(0, address.indexOf("/#")))
-                    .setPositiveButton("Pair", (dialog, which) -> connect(address))
-                    .setNegativeButton("Cancel", null).show();
+            confirm(address);
             return true;
         }
         waiting = Logic.typed(text);
         if (web != null) hand();
         return false;
+    }
+
+    private void confirm(String address) {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Pair this computer?")
+                .setMessage(Logic.destinations(address))
+                .setPositiveButton("Pair", (dialog, which) -> connect(address))
+                .setNegativeButton("Cancel", null).show();
     }
 
     private void connect(String address) {
@@ -78,8 +82,7 @@ public final class Main extends Activity {
         // Redeem natively so an HTTP page never receives the one-use invitation.
         new Thread(() -> {
             try {
-                String issued = new Keep(address).call("pair", "", "");
-                String link = Logic.issued(address, issued);
+                String link = Logic.redeem(address, route -> new Keep(route).call("pair", "", ""));
                 new Keep(link).call("sessions", "", "");
                 runOnUiThread(() -> {
                     connecting = false;
@@ -103,7 +106,7 @@ public final class Main extends Activity {
         stopService(new Intent(this, Monitor.class));
         paired = address;
         alerts = new Logic.Alerts();
-        getPreferences(MODE_PRIVATE).edit().putString("address", address).apply();
+        getSharedPreferences("Main", MODE_PRIVATE).edit().putString("address", address).apply();
         show();
     }
 
@@ -174,7 +177,7 @@ public final class Main extends Activity {
                 field.setError("Not an address of a shared terminal");
                 return;
             }
-            connect(address);
+            confirm(address);
         });
         column.addView(how);
         column.addView(field);
@@ -195,7 +198,7 @@ public final class Main extends Activity {
         // Back from the sessions asks which computer again.
         if (web != null) {
             stopService(new Intent(this, Monitor.class));
-            getPreferences(MODE_PRIVATE).edit().remove("address").apply();
+            getSharedPreferences("Main", MODE_PRIVATE).edit().remove("address").apply();
             getSystemService(NotificationManager.class).cancelAll();
             web.destroy();
             web = null;

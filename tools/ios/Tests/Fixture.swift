@@ -11,6 +11,15 @@ struct Fixture {
     precondition(pairing?.clip == "example.cast")
     precondition(Pairing("\(local)/#pair-\(key)")?.endpoint.path == "/pair")
     precondition(Pairing("\(local)/#pair-\(key):clip.cast") == nil)
+    let code = "https://studio.local:9435/#pair-\(key)"
+    let choices = Pairing(code + ",10.0.0.1,172.16.3.77")
+    precondition(choices?.routes.map(\.absoluteString) == [
+      "https://studio.local:9435/pair", "https://10.0.0.1:9435/pair", "https://172.16.3.77:9435/pair"
+    ])
+    for bad in ["", "10.0.0.1:90", "172.32.0.1", "10.1.1.256", "10.1.1.1/redirect",
+                "10.0.0.1.evil", "10.0.0.1,10.0.0.2,10.0.0.3"] {
+      precondition(Pairing(code + "," + bad) == nil)
+    }
     precondition(
       Pairing("\(local)/#\(key)~0123456789abcdef")?.endpoint.path == "/call/0123456789abcdef")
     precondition(Pairing("\(local)/#\(key)~../other") == nil)
@@ -58,10 +67,15 @@ struct Fixture {
     print("Passed pairing, endpoint, input, notification, screen and clip fixtures")
 
     if CommandLine.arguments.contains("--live") {
-      guard let raw = readLine(), let link = Pairing(raw), link.endpoint.host == "127.0.0.1"
+      guard let raw = readLine(), let link = Pairing(raw),
+        link.routes.map({ $0.host }) == ["127.0.0.1", "127.0.0.2"]
       else { throw KeepError.invalidReply }
-      let address = try await link.redeem()
-      guard let device = Pairing(address), device.deviceID != nil else {
+      // The primary listener does not exist. The second address must win without a retry.
+      guard let routes = Pairing(raw.replacingOccurrences(of: "127.0.0.1:", with: "127.0.0.2:")
+        .replacingOccurrences(of: ",127.0.0.2", with: ",127.0.0.1"))
+      else { throw KeepError.invalidReply }
+      let address = try await routes.redeem()
+      guard let device = Pairing(address), device.deviceID != nil, device.endpoint.host == "127.0.0.1" else {
         throw KeepError.invalidReply
       }
       let client = Keep(device)

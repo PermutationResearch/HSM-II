@@ -22,7 +22,7 @@ public final class Monitor extends Service {
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
     private final Map<String, String> seen = new HashMap<>();
     private final Logic.Alerts alerts = new Logic.Alerts();
-    private long lastBusy = -1;
+    private final Logic.Live live = new Logic.Live();
     private NotificationManager notes;
     private Keep client;
     private String status = "";
@@ -51,19 +51,28 @@ public final class Monitor extends Service {
         return builder.build();
     }
 
-    private Notification ongoing(String text) {
-        return note("watch", text).setOngoing(true).setOnlyAlertOnce(true)
-                .addAction(action("Stop", "all", "now")).build();
+    private Notification ongoing(String text, boolean showing, String name, String prompt) {
+        Notification.Builder builder = note("watch", text).setOngoing(true).setOnlyAlertOnce(true);
+        if (showing && android.os.Build.VERSION.SDK_INT >= 36) {
+            // Notification.EXTRA_REQUEST_PROMOTED_ONGOING on API 36. Older SDK builds use its public key.
+            builder.getExtras().putBoolean("android.requestPromotedOngoing", true);
+        }
+        if (showing && name != null)
+            builder.addAction(action("Allow", name, prompt)).addAction(action("Deny", name, prompt));
+        return builder.addAction(action("Stop", "all", "now")).build();
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
-        String label = intent.getAction();
+        String label = intent == null ? null : intent.getAction();
+        // A sticky restart gets a null intent. Use the current private pairing only.
+        String link = intent == null ? getSharedPreferences("Main", MODE_PRIVATE).getString("address", null)
+                : intent.getStringExtra("pair");
         if ("Stop".equals(label)) {
             stopSelf();
-        } else if (intent.hasExtra("pair") && !active) {
-            startForeground(1, ongoing("Connecting to Keep…"));
+        } else if (link != null && !active) {
+            startForeground(1, ongoing("Connecting to Keep…", false, null, null));
             try {
-                client = new Keep(intent.getStringExtra("pair"));
+                client = new Keep(link);
                 active = true;
                 worker.scheduleWithFixedDelay(this::poll, 0, 4, TimeUnit.SECONDS);
             } catch (Exception error) {
@@ -83,11 +92,13 @@ public final class Monitor extends Service {
                 }
             });
         }
-        return START_NOT_STICKY;
+        return active && !"Stop".equals(label) ? START_STICKY : START_NOT_STICKY;
     }
 
     private void poll() {
         String next;
+        boolean showing = false, busy = false;
+        String waitingName = null, waitingPrompt = null;
         try {
             JSONArray sessions = new JSONArray(client.call("sessions", "", ""));
             Map<String, String> current = new HashMap<>();
@@ -107,8 +118,14 @@ public final class Monitor extends Service {
                 String prompt = session.optString("prompt");
                 String revision = state + ":" + prompt;
                 current.put(name, revision);
-                if ("blocked".equals(state)) blocked++;
-                if ("working".equals(state) || "blocked".equals(state)) lastBusy = now;
+                if ("blocked".equals(state)) {
+                    blocked++;
+                    if (waitingName == null && prefs.attention && !prompt.isEmpty()) {
+                        waitingName = name;
+                        waitingPrompt = prompt;
+                    }
+                }
+                if ("working".equals(state) || "blocked".equals(state)) busy = true;
                 boolean focused = Main.visible || (session.optBoolean("attached") && session.optLong("desktop_idle_ms", -1) < 0);
                 if (!revision.equals(seen.get(name)) || near || ("blocked".equals(state) && !prefs.attention))
                     notes.cancel(name, 2);
@@ -123,14 +140,17 @@ public final class Monitor extends Service {
             alerts.retain(current.keySet());
             seen.clear();
             seen.putAll(current);
-            boolean show = prefs.live && (prefs.attention || prefs.finished) && !near && !Main.visible
-                    && lastBusy >= 0 && (now == lastBusy || now - lastBusy < prefs.linger);
-            next = show ? sessions.length() + " sessions · " + blocked + " waiting" : "Monitoring Keep";
+            showing = live.show(now, busy, prefs.live && (prefs.attention || prefs.finished),
+                    Main.visible, near, prefs.linger);
+            next = showing ? sessions.length() + " sessions · " + blocked + " waiting" : "Monitoring Keep";
         } catch (Exception error) {
             next = "Keep disconnected · retrying";
         }
-        if (active && !status.equals(next)) notes.notify(1, ongoing(next));
-        status = next;
+        String revision = next + ":" + waitingName + ":" + waitingPrompt;
+        if (active && !status.equals(revision)) {
+            notes.notify(1, ongoing(next, showing, waitingName, waitingPrompt));
+            status = revision;
+        }
     }
 
     @Override public void onDestroy() {

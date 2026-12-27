@@ -8,7 +8,9 @@ browser tab lacks.
   and share the link to the app, or paste it. Confirm the host. The code expires
   in ten minutes and works once. The issued credential stays in private settings.
   Find the device ID under **Alerts** for `keep mobile revoke ID`. Old shared
-  links remain compatible.
+  links remain compatible. For computers on multiple networks, use
+  [alternate addresses](../keep/README.md#pair-one-phone). Confirm all listed
+  addresses. The app keeps the first one that authenticates the invitation.
 - Notifications for blocked, stopped and completed sessions. Grant notification
   permission and tap **Monitor while away** to keep a native foreground service
   polling the paired machine every four seconds, including when the WebView
@@ -21,8 +23,15 @@ browser tab lacks.
   are 30 seconds when viewing, 60 seconds after computer terminal input,
   and 180 seconds of live counts after work stops. When counts are hidden
   Android still requires an indicator while the monitor runs.
-  Monitoring requires reachability and stops if Android kills the service.
-  It uses no FCM credentials.
+  On Android 16 and newer, active counts request
+  [Live Update promotion](https://developer.android.com/develop/ui/views/notifications/live-update).
+  The user and the OS control promotion. A waiting prompt adds authenticated
+  Allow and Deny actions on Android 12 and newer. Older devices show ordinary
+  notification actions.
+  After a system process reclaim Android can restart the foreground service
+  using the saved pairing. Force-stop, explicit Stop, device restart and
+  system limits can interrupt monitoring. Start it again in the app if needed.
+  Monitoring needs a route to Keep and uses no FCM credentials.
 - The share sheet: text shared to the app is typed at the prompt, without Enter;
   the page's Share button sends what is on the screen to another app.
 

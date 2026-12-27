@@ -9,7 +9,9 @@ extension Data {
 @MainActor
 final class Alerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
   private static let settings = UserDefaults.standard
-  private static var tokenWatcher: Task<Void, Error>?
+  private static var tokenWatcher: Task<Void, Never>?
+  private static var startWatcher: Task<Void, Never>?
+  private static var activityWatcher: Task<Void, Never>?
   private static var installation: String {
     if let id = settings.string(forKey: "installation") { return id }
     let id = UUID().uuidString
@@ -30,7 +32,10 @@ final class Alerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDel
     center.setNotificationCategories([
       UNNotificationCategory(identifier: "KEEP_PROMPT", actions: actions, intentIdentifiers: [])
     ])
-    if Self.settings.bool(forKey: "sessionAlerts") { application.registerForRemoteNotifications() }
+    if Self.settings.bool(forKey: "sessionAlerts") {
+      application.registerForRemoteNotifications()
+      Self.observeActivities()
+    }
     return true
   }
 
@@ -85,16 +90,81 @@ final class Alerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDel
     }
   }
 
+  // APNs may launch the app in the background while the device is locked.
+  // Keep the pairing protected and resume token registration when it can be read.
+  func applicationProtectedDataDidBecomeAvailable(_ application: UIApplication) {
+    if Self.settings.bool(forKey: "sessionAlerts") {
+      application.registerForRemoteNotifications()
+      if let activity = Activity<KeepActivity>.activities.first { Self.observe(activity) }
+    }
+  }
+
+  static func observeActivities() {
+    guard #available(iOS 17.2, *), activityWatcher == nil else { return }
+    activityWatcher = Task {
+      for await activity in Activity<KeepActivity>.activityUpdates {
+        guard !Task.isCancelled else { return }
+        observe(activity)
+      }
+    }
+    if let current = Activity<KeepActivity>.activities.first { observe(current) }
+    startWatcher = Task {
+      for await token in Activity<KeepActivity>.pushToStartTokenUpdates {
+        guard !Task.isCancelled else { return }
+        if UIApplication.shared.applicationState == .background {
+          await registerActivity(token, start: true)
+        }
+      }
+    }
+  }
+
+  private static func observe(_ activity: Activity<KeepActivity>) {
+    tokenWatcher?.cancel()
+    tokenWatcher = Task {
+      if let token = activity.pushToken { await registerActivity(token, start: false) }
+      for await token in activity.pushTokenUpdates {
+        guard !Task.isCancelled else { return }
+        await registerActivity(token, start: false)
+      }
+    }
+  }
+
+  private static func registerActivity(_ token: Data, start: Bool) async {
+    let prefs = AlertSettings.saved
+    guard settings.bool(forKey: "sessionAlerts"), prefs.live, prefs.attention || prefs.finished,
+      UIApplication.shared.applicationState != .active, !Task.isCancelled,
+      let pairing = try? PairStore.read() else { return }
+    let client = Keep(pairing)
+    defer { client.close() }
+    let platform = start ? "ios-start" : "ios-live"
+    let id = installation + (start ? "-start" : "-live")
+    guard let data = try? prefs.registration(platform: platform, token: token.hex) else { return }
+    _ = try? await client.call("mobile-register", id, data)
+  }
+
   static func endLive(_ client: Keep) async {
     tokenWatcher?.cancel()
     tokenWatcher = nil
     for activity in Activity<KeepActivity>.activities {
       await activity.end(nil, dismissalPolicy: .immediate)
-      _ = try? await client.call("mobile-register", installation + "-live", "ios-live:-")
+    }
+    guard let id = settings.string(forKey: "installation") else { return }
+    _ = try? await client.call("mobile-register", id + "-start", "ios-start:-")
+    _ = try? await client.call("mobile-register", id + "-live", "ios-live:-")
+  }
+
+  static func enableRemoteStart() {
+    guard #available(iOS 17.2, *), ActivityAuthorizationInfo().areActivitiesEnabled,
+      let token = Activity<KeepActivity>.pushToStartToken else { return }
+    let app = UIApplication.shared
+    let background = app.beginBackgroundTask(withName: "Register Live Activity")
+    Task {
+      defer { if background != .invalid { app.endBackgroundTask(background) } }
+      await registerActivity(token, start: true)
     }
   }
 
-  static func startLive(_ sessions: [Session], client: Keep) {
+  static func startLive(_ sessions: [Session]) {
     let settings = AlertSettings.saved
     guard settings.live, settings.attention || settings.finished, !settings.near(sessions),
       sessions.contains(where: { $0.state == "working" || $0.state == "blocked" })
@@ -116,24 +186,20 @@ final class Alerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDel
       _ = try? Activity.request(attributes: KeepActivity(), content: content, pushType: nil)
       return
     }
-    let id = installation + "-live"
-    tokenWatcher = Task {
-      for await token in activity.pushTokenUpdates {
-        guard !Task.isCancelled else { return }
-        let data = try settings.registration(platform: "ios-live", token: token.hex)
-        try await client.call("mobile-register", id, data)
-      }
-    }
+    observe(activity)
   }
 
   static func stop(_ client: Keep) async {
     settings.set(false, forKey: "sessionAlerts")
+    startWatcher?.cancel()
+    startWatcher = nil
+    activityWatcher?.cancel()
+    activityWatcher = nil
     UIApplication.shared.unregisterForRemoteNotifications()
     await endLive(client)
     UNUserNotificationCenter.current().removeAllDeliveredNotifications()
     let id = installation
     settings.removeObject(forKey: "installation")
     _ = try? await client.call("mobile-register", id, "ios:-")
-    _ = try? await client.call("mobile-register", id + "-live", "ios-live:-")
   }
 }

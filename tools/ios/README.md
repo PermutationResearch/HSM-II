@@ -13,7 +13,10 @@ computer runs the programs. Closing the app leaves them running.
    works. The default loopback listener is reachable only from the computer.
 2. In the app, scan the QR code on supported devices or paste the entire link.
    Check the displayed computer and tap **Connect**. Allow local network access.
-   If pairing fails, check that both clocks agree within two minutes.
+   For computers on multiple networks, [add alternate addresses](../keep/README.md#pair-one-phone)
+   to the invitation and check each destination before connecting. The first
+   authenticated address wins. If pairing fails, check that both clocks agree
+   within two minutes.
 3. Select a session. **Type** sends one line without a Return. Press **enter**
    explicitly to submit it. The key strip also includes arrows, Escape, Tab,
    Backspace, page keys and Ctrl-C. The share button exports the visible text.
@@ -26,7 +29,11 @@ computer runs the programs. Closing the app leaves them running.
    The app requests an activity when leaving it during active work and
    dismisses it on return. Remote updates and timed dismissal while away
    require the APNs sender. Without it, the last status expires after two
-   minutes. The app cannot start an activity for work begun after it closed.
+   minutes. On iOS 17.2 or later the app also registers an
+   [ActivityKit push-to-start token](https://developer.apple.com/documentation/activitykit/activity/pushtostarttokenupdates)
+   in the background so the computer can start an activity when work begins
+   later. If iOS wakes the app with the Keychain locked, the update token
+   may have to wait for unlock and a connection to Keep.
    Allow or Deny answers a waiting terminal with `y` or `n` and Return. A Live Activity link opens
    a confirmation and checks that the same prompt is still waiting. Read
    the terminal before answering. A blocked report can also mean a question.

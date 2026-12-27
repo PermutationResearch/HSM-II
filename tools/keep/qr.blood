@@ -1,5 +1,5 @@
 /// A QR code of a short text, so that a phone's camera opens an address:
-/// bytes, error correction L, versions 1 to 5 (to 106 bytes), mask 0.
+/// bytes, error correction L, versions 1 to 6 (to 134 bytes), mask 0.
 namespace keep
 
 priv struct Grid { side: u64, dark: Vec<u8>, fixed: Vec<u8> }
@@ -67,10 +67,10 @@ priv fn corrections(data: [u8], n: u64) -> Vec<u8> {
 
 /// The squares of the code for `text`, row by row, 1 dark; none when it is too long.
 pub fn qr(text: str) -> Option<(u64, Vec<u8>)> {
-    let sizes = [19u64, 34, 55, 80, 108]
-    let checks = [7u64, 10, 15, 20, 26]
+    let sizes = [19u64, 34, 55, 80, 108, 136]
+    let checks = [7u64, 10, 15, 20, 26, 18]
     let version: u64 = 0
-    for i in 0..5 { if version == 0 && text.len() + 2 <= sizes[i] { version = i + 1 } }
+    for i in 0..6 { if version == 0 && text.len() + 2 <= sizes[i] { version = i + 1 } }
     if version == 0 { return .None }
     let room = sizes[version - 1]
     // Mode "bytes", the length, the bytes, then the fillers.
@@ -86,8 +86,18 @@ pub fn qr(text: str) -> Option<(u64, Vec<u8>)> {
     bits.push((held * 16).to_u8())
     let pad: u64 = 236
     while bits.len() < room { bits.push(pad.to_u8()); pad = if pad == 236 { 17 } else { 236 } }
-    let extra = corrections(bits.view_of(), checks[version - 1])
-    for e in extra { bits.push(e) }
+    if version == 6 {
+        // Version 6-L interleaves two equal blocks, first the data then the correction bytes.
+        let a = corrections(bits[0u64..68u64], 18u64)
+        let b = corrections(bits[68u64..136u64], 18u64)
+        let words: Vec<u8> = []
+        for i in 0u64..68u64 { words.push(bits[i]); words.push(bits[i + 68u64]) }
+        for i in 0u64..18u64 { words.push(a[i]); words.push(b[i]) }
+        bits = words
+    } else {
+        let extra = corrections(bits.view_of(), checks[version - 1])
+        for e in extra { bits.push(e) }
+    }
 
     let side = 17 + 4 * version
     let g = Grid { side, dark: Vec.filled<u8>(side * side, 0u8), fixed: Vec.filled<u8>(side * side, 0u8) }

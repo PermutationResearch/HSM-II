@@ -8,7 +8,7 @@ import { createServer } from "node:http2";
 import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import { webCall, sealed, readAnswer } from "./webcall.mjs";
-import { notifications, deliver } from "./push.mjs";
+import { notifications, deliver, activityStart } from "./push.mjs";
 
 test("defer pending waits while typing, discard resolved waits and honor notification settings", () => {
   const waiting = { name: "job", state: "blocked", prompt: "one", attached: true };
@@ -31,6 +31,22 @@ test("defer pending waits while typing, discard resolved waits and honor notific
   assert.equal(notifications(fresh.current, done, 184, {}, 5).live.aps.event, "update");
   assert.equal(notifications(fresh.current, done, 185, {}, 5).live.aps.event, "end");
   assert.equal(notifications(fresh.current, [waiting], 185, { live: false }).live.aps.event, "end");
+});
+
+test("remote starts respect recent input, focus delay, user choices and existing activities", () => {
+  const session = { name: "job", state: "working", attached: true };
+  const near = notifications(new Map(), [{ ...session, desktop_idle_ms: 500 }], 1);
+  assert.equal(activityStart(near, false), null);
+  const away = notifications(near.current, [{ ...session, desktop_idle_ms: 60000 }], 61);
+  assert.equal(activityStart(away, false).aps.event, "start");
+  assert.equal(activityStart(away, true), null);
+  assert.equal(activityStart(notifications(new Map(), [], 1), false), null);
+  const first = notifications(new Map(), [session], 1);
+  assert.equal(activityStart(first, false), null);
+  assert.equal(activityStart(notifications(first.current, [session], 31), false).aps.event, "start");
+  for (const setting of [{ live: false }, { attention: false, finished: false }]) {
+    assert.equal(activityStart(notifications(first.current, [session], 60, setting), false), null);
+  }
 });
 
 test("APNs alert and Live Activity payloads over a local HTTP/2 connection", async (t) => {
@@ -56,6 +72,7 @@ test("APNs alert and Live Activity payloads over a local HTTP/2 connection", asy
   for (const [platform, payload] of [
     ["ios", messages[0]],
     ["ios-live", live],
+    ["ios-start", activityStart(notifications(new Map(), sessions, 60), false)],
   ]) {
     await deliver({ id: "phone", token: "abcd", platform }, payload, {}, "test", () =>
       connect("http://127.0.0.1:" + server.address().port),
@@ -70,6 +87,12 @@ test("APNs alert and Live Activity payloads over a local HTTP/2 connection", asy
     name: "job",
     prompt: "one",
   });
+  assert.equal(received[2][0]["apns-push-type"], "liveactivity");
+  assert.equal(received[2][0]["apns-priority"], "10");
+  assert.equal(received[2][1].aps.event, "start");
+  assert.equal(received[2][1].aps["attributes-type"], "KeepActivity");
+  assert.deepEqual(received[2][1].aps.attributes, {});
+  assert.deepEqual(received[2][1].aps["content-state"], received[1][1].aps["content-state"]);
   assert.ok(!JSON.stringify(received).includes("private"));
 });
 
@@ -198,14 +221,15 @@ test(
     assert.equal(await sessions(a), 200);
     assert.equal(await sessions({ id: b.id, secret: a.secret }), 401);
     assert.deepEqual(run("devices").trim().split("\n").sort(), [a.id, b.id].sort());
-    const register = async ({ id, secret }) => {
-      const body = sealed(secret, "mobile-register", id, "ios:abcd");
+    const register = async ({ id, secret }, suffix = "", platform = "ios") => {
+      const body = sealed(secret, "mobile-register", id + suffix, platform + ":abcd");
       const response = await fetch(legacy.origin + "/call/" + id, { method: "POST", body });
       assert.ok(readAnswer(secret, body, await response.text()).ok);
     };
     await register(a);
+    await register(a, "-start", "ios-start");
     await register(b);
-    assert.equal(JSON.parse(run("list")).length, 2);
+    assert.equal(JSON.parse(run("list")).length, 3);
     run("revoke", a.id);
     assert.deepEqual(
       JSON.parse(run("list")).map((d) => d.id),

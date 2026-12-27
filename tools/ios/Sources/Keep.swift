@@ -10,6 +10,7 @@ import Foundation
 /// A Keep share link contains a secret. Only the endpoint can become a request URL.
 struct Pairing: Equatable, Sendable {
   let endpoint: URL
+  let routes: [URL]
   let key: Data
   let invitation: Bool
   let deviceID: String?
@@ -31,7 +32,10 @@ struct Pairing: Equatable, Sendable {
       scheme == "https" || Self.isLocal(host.lowercased()),
       let fragment = parts.percentEncodedFragment
     else { return nil }
-    let fields = fragment.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+    let addresses = fragment.hasPrefix("pair-")
+      ? fragment.split(separator: ",", omittingEmptySubsequences: false) : [fragment[...]]
+    guard addresses.count <= 3 else { return nil }
+    let fields = addresses[0].split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
     let credential = fields[0].split(separator: "~", omittingEmptySubsequences: false)
     guard credential.count <= 2 else { return nil }
     invitation = credential[0].hasPrefix("pair-")
@@ -72,6 +76,17 @@ struct Pairing: Equatable, Sendable {
     target.path = invitation ? "/pair" : "/call" + (deviceID.map { "/" + $0 } ?? "")
     guard let url = target.url else { return nil }
     endpoint = url
+    var choices = [url]
+    for field in addresses.dropFirst() {
+      let other = String(field)
+      guard other.utf8.allSatisfy({ (48...57).contains($0) || $0 == 46 }),
+        Self.isLocal(other)
+      else { return nil }
+      target.host = other
+      guard let alternate = target.url else { return nil }
+      if !choices.contains(alternate) { choices.append(alternate) }
+    }
+    routes = choices
     key = bytes
   }
 
@@ -80,8 +95,23 @@ struct Pairing: Equatable, Sendable {
     guard invitation else { throw KeepError.invalidReply }
     let client = Keep(self)
     defer { client.close() }
-    let issued = try await client.call("pair")
-    guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else {
+    return try await withThrowingTaskGroup(of: String?.self) { group in
+      for route in routes {
+        group.addTask { try? await self.redeem(client, route) }
+      }
+      for try await result in group {
+        if let result {
+          group.cancelAll()
+          return result
+        }
+      }
+      throw KeepError.unavailable
+    }
+  }
+
+  private func redeem(_ client: Keep, _ route: URL) async throws -> String {
+    let issued = try await client.exchange("pair", "", "", at: route)
+    guard var components = URLComponents(url: route, resolvingAgainstBaseURL: false) else {
       throw KeepError.invalidReply
     }
     components.path = "/"
@@ -269,6 +299,10 @@ final class Keep: Sendable {
 
   @discardableResult
   func call(_ op: String, _ name: String = "", _ data: String = "") async throws -> String {
+    try await exchange(op, name, data, at: pairing.endpoint)
+  }
+
+  fileprivate func exchange(_ op: String, _ name: String, _ data: String, at route: URL) async throws -> String {
     let question = Question(
       op: op, name: name, data: data,
       at: Int64(Date().timeIntervalSince1970 * 1000))
@@ -278,12 +312,12 @@ final class Keep: Sendable {
     guard let body = sealed.combined?.base64EncodedData(), body.count < 63_000 else {
       throw KeepError.tooLong
     }
-    var request = URLRequest(url: pairing.endpoint)
+    var request = URLRequest(url: route)
     request.httpMethod = "POST"
     request.setValue("text/plain", forHTTPHeaderField: "Content-Type")
     request.httpBody = body
     let (reply, response) = try await transport.data(for: request)
-    guard let http = response as? HTTPURLResponse, response.url == pairing.endpoint else {
+    guard let http = response as? HTTPURLResponse, response.url == route else {
       throw KeepError.invalidReply
     }
     if http.statusCode == 401 { throw KeepError.rejected }
