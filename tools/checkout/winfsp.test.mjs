@@ -4,13 +4,15 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { connect } from "node:net";
+import { once } from "node:events";
 import { join } from "node:path";
 import { test } from "node:test";
 import { BIN, lab } from "./lab.mjs";
 
-function client(t, path) {
+async function client(t, path) {
   const socket = connect(path);
   t.after(() => socket.destroy());
+  await once(socket, "connect");
   let got = Buffer.alloc(0);
   let wake = () => {};
   socket.on("data", (more) => {
@@ -38,6 +40,7 @@ test("drive letters are accepted and other mount names are not", (t) => {
   const bad = l.run("mount", "c", "not-a-drive", "--proto", "winfsp");
   assert.notEqual(bad.status, 0);
   assert.match(bad.stderr, /WinFsp|drive|nfs, fuse or smb|winfsp/i);
+  delete l.env.WSL_INTEROP;
   const drive = l.run("mount", "c", "O:", "--proto", "winfsp");
   assert.notEqual(drive.status, 0);
   assert.match(`${drive.stderr}${drive.stdout}`, /Windows|WinFsp|drive/i);
@@ -48,11 +51,14 @@ test("WinFsp protocol server answers stat, list, read and write", async (t) => {
   l.ok("new", ".", "--name", "c", "--copy");
   const child = spawn(BIN, ["win-fsp-serve", "c", "rw"], { cwd: l.src, env: l.env });
   t.after(() => child.kill());
+  let errors = "";
+  child.stderr.on("data", (chunk) => (errors += chunk));
   const sock = join(l.env.CHECKOUTS_STATE, "winfsp", "c.sock");
   const started = Date.now();
   while (Date.now() - started < 5000) {
+    assert.equal(child.exitCode, null, errors);
     try {
-      const call = client(t, sock);
+      const call = await client(t, sock);
       const stat = JSON.parse(await call({ op: "stat", path: "a" }));
       assert.equal(stat.size, 6);
       const list = JSON.parse(await call({ op: "list", path: "" }));
@@ -64,7 +70,8 @@ test("WinFsp protocol server answers stat, list, read and write", async (t) => {
         ok: true,
       });
       return;
-    } catch {
+    } catch (error) {
+      if (error.code !== "ENOENT" && error.code !== "ECONNREFUSED") throw error;
       await new Promise((done) => setTimeout(done, 50));
     }
   }

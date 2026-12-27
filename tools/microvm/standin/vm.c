@@ -25,35 +25,9 @@ extern int unshare(int);
 #include <sys/wait.h>
 #include <unistd.h>
 
-// The nearest Linux has: only the last part of a path is not followed.
-#define O_NOFOLLOW_ANY O_NOFOLLOW
-#include "../native/serve.m"
-#include "../native/jail_limits.h"
+#include "../native/linux_keeper.h"
 
 size_t mv_guest(uint8_t *out, size_t cap) { (void)out, (void)cap; return 0; }
-
-int mv_wait(const int32_t *fds, size_t n, const uint8_t *wants, size_t wants_n, uint8_t *came, size_t came_n, int32_t ms) {
-  if (n > 128 || wants_n < n || came_n < n) return -1;
-  struct pollfd w[128];
-  for (size_t i = 0; i < n; i++) w[i] = (struct pollfd){fds[i], (wants[i] & 1 ? POLLIN : 0) | (wants[i] & 4 ? POLLOUT : 0), 0};
-  int got = poll(w, n, ms);
-  for (size_t i = 0; i < n; i++) came[i] = got <= 0 ? 0 : (w[i].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL) ? 1 : 0) | (w[i].revents & POLLOUT ? 4 : 0);
-  return got;
-}
-
-bool mv_clone(const uint8_t *from, size_t from_n, const uint8_t *to, size_t to_n) {
-  char a[PATH_MAX], b[PATH_MAX], piece[65536];
-  if (!text_of(a, from, from_n) || !text_of(b, to, to_n)) return false;
-  int in = open(a, O_RDONLY), out = open(b, O_WRONLY | O_CREAT | O_EXCL, 0600);
-  ssize_t got = -1;
-  while (in >= 0 && out >= 0 && (got = read(in, piece, sizeof piece)) > 0)
-    if (write(out, piece, got) != got) got = -1;
-  close(in);
-  close(out);
-  return got == 0;
-}
-
-static pid_t guest;
 
 // A machine that a firmware starts: with MV_QEMU, a program that boots the disk
 // in QEMU and connects the guest's line to a socket, so that a test goes through
@@ -127,6 +101,9 @@ int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size
     if (first) _exit(waitpid(first, 0, 0) < 0);
     mount(0, "/", 0, MS_REC | MS_PRIVATE, 0);
     mount("proc", "/proc", "proc", 0, 0);
+    // Keep SDK test origin names on the server side of the DNS forwarder.
+    const char *hosts = getenv("MV_GUEST_HOSTS");
+    if (hosts && mount(hosts, "/etc/hosts", 0, MS_BIND, 0)) _exit(126);
     // What a guest keeps on its disk for itself is each machine's own.
     char layers[PATH_MAX];
     if (disk_n && snprintf(layers, sizeof layers, "%.*s.var", (int)disk_n, (const char *)disk) > 0) {
@@ -181,5 +158,3 @@ void mv_volumes(const uint8_t *list, size_t n) {
 }
 
 bool mv_go_on(void) { return true; }
-bool mv_alive(void) { return waitpid(guest, 0, WNOHANG) == 0; }
-void mv_end(void) { kill(-guest, SIGKILL); waitpid(guest, 0, 0); }

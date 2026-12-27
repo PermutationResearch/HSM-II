@@ -2513,7 +2513,8 @@ int main(int argc, char **argv) {
   system_folders("/");
   compressed_swap();
   for (int i = 0; i < 3; i++) open("/dev/null", RDWR);
-  line = open("/dev/hvc1", RDWR | NOCTTY | CLOEXEC);
+  const char *port = getenv("microvm_serial") ? "/dev/ttyS1" : "/dev/hvc1";
+  line = open(port, RDWR | NOCTTY | CLOEXEC);
   char tty[256];
   tcgetattr(line, tty); cfmakeraw(tty); tcsetattr(line, 0, tty);
 

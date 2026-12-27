@@ -4,6 +4,9 @@ test "TAP pool addresses stay inside the CIDR" {
     assert(tap_pool_address("172.20.0.0/16", 0u64)? == "172.20.0.1")
     assert(tap_pool_address("172.20.0.0/16", 1u64)? == "172.20.0.2")
     assert(tap_pool_address("10.0.0.0/30", 0u64)? == "10.0.0.1")
+    assert(tap_pool_address("10.0.0.0/30", 1u64)? == "10.0.0.2")
+    assert((try tap_pool_address("10.0.0.0/30", 2u64)) is .Err(_))
+    assert((try tap_pool_address("256.0.0.0/30", 0u64)) is .Err(_))
     let bad = try tap_pool_address("10.0.0.0/30", 4u64)
     assert(bad is .Err(_))
 }

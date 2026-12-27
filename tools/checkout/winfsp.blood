@@ -117,9 +117,8 @@ pub fn Places.winfsp_serve(p: Places, what: str, writable: bool) needs { Disk, s
     std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: WINFSP_LISTENER }, std.sys.Interest.of(.Readable))?
     let conns: Map<i32, std.bytes.Bytes> = Map.new()
     let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
-    let until = std.sys.Clock.wall().ns + 30_000_000_000
-    while std.sys.Clock.wall().ns < until {
-        let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(200_000_000))?
+    while true {
+        let _ = std.sys.Poll.wait(mut poll, mut ready, .None)?
         for i in 0..ready.len() {
             let token = ready[i].token.raw
             if token == WINFSP_LISTENER {
@@ -146,16 +145,23 @@ pub fn Places.winfsp_serve(p: Places, what: str, writable: bool) needs { Disk, s
     }
 }
 
-/// Mounts a checkout on a Windows drive letter through WinFsp.
-pub fn Places.mount_winfsp(p: Places, what: str, drive: str) -> str needs { Disk } fails { Refused, std.sys.IoError } {
-    let letter = drive_letter(drive) ?? fail Refused { why: "$drive is not a drive root: checkouts on Windows mount on a free drive letter such as O:" }
-    if !std.os.linux() && kind_of("/sbin/mount_nfs") is .Some(_) {
-        fail Refused { why: "WinFsp drive mounting is for Windows; this host is not Windows", exit: 1 }
+/// The Windows process serves the drive until the user unmounts it. Keep
+/// the per-mount SMB password out of argv and out of rclone's config file.
+fn winfsp_drive(letter: str, share: str, port: str, said: str) needs { Disk } fails { Refused, std.sys.IoError } {
+    let encoded = run_for(["/bin/sh", "-c", "sed -n 's/^password //p' \"$$1\" | rclone.exe obscure -", "checkout", said.clone()]) ?? fail Refused { why: "cannot start rclone.exe from WSL", exit: 1 }
+    if encoded.is_empty() { fail Refused { why: "rclone.exe did not encode the SMB password", exit: 1 } }
+    let cmd = std.sys.command("rclone.exe")
+    for arg in ["mount", ":smb:$share", letter.clone(), "--smb-host", "127.0.0.1", "--smb-port", port.clone(), "--smb-user", "checkout", "--vfs-cache-mode", "writes", "--dir-cache-time", "1s"] {
+        std.sys.arg(mut cmd, arg)
     }
-    if std.os.linux() {
-        fail Refused { why: "WinFsp drive $letter needs Windows and the WinFsp driver; the protocol server is `checkout win-fsp-serve $what`", exit: 1 }
+    let env = ["${pair.0}=${pair.1}" for pair in std.sys.Env.vars() if pair.0 != "WSLENV" && pair.0 != "RCLONE_SMB_PASS"]
+    let pass_through = std.sys.Env.var("WSLENV") ?? ""
+    env.push("WSLENV=RCLONE_SMB_PASS/w:$pass_through")
+    env.push("RCLONE_SMB_PASS=$encoded")
+    cmd.env = .Some(env)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    let done = child.close()?
+    if !(done.status is .Code(code) && code == 0) {
+        fail Refused { why: "rclone.exe failed to serve WinFsp drive $letter", exit: 1 }
     }
-    if !winfsp_installed() { fail Refused { why: "WinFsp is not installed", exit: 1 } }
-    let _ = p.export(what)?
-    fail Refused { why: "WinFsp is present but this build has no Windows driver binding yet", exit: 1 }
 }

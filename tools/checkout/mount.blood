@@ -199,9 +199,8 @@ pub fn Places.client_command(p: Places, what: str) -> str needs { Disk } fails {
 /// Mounts a checkout or `snap:ID` at `dir`, which must be empty.
 pub fn Places.mount(p: Places, what: str, dir: str, proto: str = "") -> str needs { Disk } fails { Refused, std.sys.IoError } {
     if drive_letter(dir) is .Some(_) || proto == "winfsp" {
-        let how = windows_mount_proto(if proto.is_empty() { "winfsp" } else { proto.clone() })?
-        if how == "winfsp" { return p.mount_winfsp(what, dir)? }
-        fail Refused { why: "Windows SMB drive mounting needs a Windows host", exit: 1 }
+        let _ = windows_mount_proto(proto)?
+        return p.mount_winfsp(what, dir)?
     }
     // Asked for anew: what was kept for this folder is not to come back first.
     if kind_of(dir) is .Some(_) {
@@ -310,14 +309,27 @@ priv fn Places.mount_all(p: Places, at: str) needs { Disk } fails { Refused, std
 /// Where each SMB mount has its server's say: it serves while the file is there.
 priv fn Places.smb_dir(p: Places) -> str { std.path.join(p.serve_dir(), "smb-mounts") }
 
+/// Mounts a checkout on a Windows drive letter through WinFsp.
+pub fn Places.mount_winfsp(p: Places, what: str, drive: str) -> str needs { Disk } fails { Refused, std.sys.IoError } {
+    let letter = drive_letter(drive) ?? fail Refused { why: "$drive is not a drive root: checkouts on Windows mount on a free drive letter such as O:" }
+    if !std.os.linux() || (std.sys.Env.var("WSL_INTEROP") ?? "").is_empty() {
+        fail Refused { why: "WinFsp drive $letter needs Windows with WSL interop, rclone.exe and WinFsp", exit: 1 }
+    }
+    p.mount_smb(what, letter, true)?
+    letter.clone()
+}
+
 /// Mounts by SMB, with a server of its own for this mount: `mount_smbfs` on a
 /// Mac, and on Linux `mount -t cifs`, which only root may run.
-priv fn Places.mount_smb(p: Places, what: str, at: str) needs { Disk } fails { Refused, std.sys.IoError } {
+priv fn Places.mount_smb(p: Places, what: str, at: str, windows: bool = false) needs { Disk } fails { Refused, std.sys.IoError } {
     folder(p.smb_dir())?
     let said = std.path.join(p.smb_dir(), random_name()?)
     write(said, "")?
+    set_mode(said, 384) catch { std.os.Errno { .. } => fail Refused { why: "cannot protect $said" } }
+    // The foreground Windows mount's server must also exit on Ctrl+C.
+    let wanted = if windows { "/proc/${Mac.getpid()}" } else { said.clone() }
     let cmd = std.sys.command(program()?)
-    for a in ["--state", p.state.clone(), "--mount", p.work.clone(), "smb", what.clone(), "--wanted", said.clone()] { std.sys.arg(mut cmd, a) }
+    for a in ["--state", p.state.clone(), "--mount", p.work.clone(), "smb", what.clone(), "--wanted", wanted.clone()] { std.sys.arg(mut cmd, a) }
     let log = std.path.join(p.smb_dir(), "log")
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: said.clone(), append: true }, stderr: .File { path: log.clone(), append: true }, own_group: true, reset_sigpipe: true, detached: true })?
     match child.detach() {
@@ -343,6 +355,10 @@ priv fn Places.mount_smb(p: Places, what: str, at: str) needs { Disk } fails { R
     let trouble: str = ""
     if password.is_empty() {
         trouble = "the SMB server did not start; see $log"
+    } else if windows {
+        defer { let _ = try std.sys.Fs.remove(said) }
+        winfsp_drive(at, share, port, said)?
+        return
     } else {
         let mac = run_for(["/bin/sh", "-c", "command -v mount_smbfs"]) is .Some(_)
         let mounting = std.sys.command(if mac { "mount_smbfs" } else { "mount" })

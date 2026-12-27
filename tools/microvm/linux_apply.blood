@@ -40,7 +40,10 @@ pub fn gpu_count() -> u32 needs { Stay } {
     let listed = zeros(256)
     let n = Host.vfio_list(mut listed)
     let text = std.text.from_utf8_lossy(listed[0..n])
-    if text == "none" || Host.vfio_open() < 0i32 { return 0u32 }
+    if text == "none" { return 0u32 }
+    let fd = Host.vfio_open()
+    if fd < 0i32 { return 0u32 }
+    let _ = Host.tap_close(fd)
     let lines = std.text.split(std.text.trim(text), "\n")
     let count = 0u32
     for line in lines { if line != "vfio" && !line.is_empty() { count += 1u32 } }

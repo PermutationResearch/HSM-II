@@ -1,21 +1,53 @@
 // Linux host stand-in checks: TAP, KSM, CoW, jail, VFIO honesty, portable RAM.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-const blood = process.env.BLOOD || `${process.env.HOME}/.blood/bin/blood`;
-
-test("linux host C helpers compile and report missing hardware honestly", () => {
-  execFileSync("cc", ["-O1", "-Wall", "-c", "native/linux_host.c", "-o", "/tmp/linux_host.o"], {
-    cwd: new URL(".", import.meta.url).pathname,
-  });
-  assert.equal(existsSync("/dev/kvm"), false, "this runner is documented as having no nested KVM");
-  assert.equal(existsSync("/dev/vfio/vfio"), false);
-  assert.equal(existsSync("/dev/nvidia0"), false);
-});
+test(
+  "linux host C helpers report actual devices and execute a KVM guest when available",
+  {
+    skip: process.platform !== "linux",
+  },
+  (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "microvm-host-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const lib = join(dir, "host.so");
+    execFileSync("cc", ["-O1", "-Wall", "-shared", "-fPIC", "native/linux_host.c", "-o", lib], {
+      cwd: new URL(".", import.meta.url).pathname,
+    });
+    const result = execFileSync(
+      "python3",
+      [
+        "-c",
+        `
+import ctypes, json, os, platform, sys
+lib = ctypes.CDLL(sys.argv[1])
+buf = ctypes.create_string_buffer(1024)
+size = lib.mv_host_probe(buf, len(buf))
+probe = json.loads(buf.raw[:size])
+if platform.machine() == "x86_64" and os.access("/dev/kvm", os.R_OK | os.W_OK):
+    assert lib.mv_kvm_probe() == 0
+    assert lib.mv_kvm_vm_smoke() == 0
+elif not probe["kvm"]:
+    assert lib.mv_kvm_probe() < 0
+    assert lib.mv_kvm_vm_smoke() < 0
+if not probe["vfio"]:
+    assert lib.mv_vfio_open() < 0
+print(json.dumps(probe))
+`,
+        lib,
+      ],
+      { encoding: "utf8", timeout: 15000 },
+    );
+    const probe = JSON.parse(result);
+    assert.equal(probe.kvm, existsSync("/dev/kvm"));
+    assert.equal(probe.vfio, existsSync("/dev/vfio/vfio"));
+    assert.equal(probe.nvidia, existsSync("/dev/nvidia0"));
+  },
+);
 
 test(
   "TAP, KSM and userfaultfd work under sudo on this Linux host",
@@ -132,3 +164,60 @@ test("Windows host backend source is present for a WHP build", () => {
   assert.match(src, /WHvGetCapability/);
   assert.match(src, /WinHvPlatform/);
 });
+
+// After build.sh generated native/page.inc, exercise the same keeper helpers
+// that are linked into both Linux builds. Resource limits apply to this
+// throwaway helper process only.
+test(
+  "linux host C helpers clean partial clones and reap only the owned guest",
+  {
+    skip: process.platform !== "linux",
+  },
+  (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "microvm-keeper-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const helper = join(dir, "keeper");
+    const program = String.raw`
+#define _GNU_SOURCE
+#include <assert.h>
+#include "linux_keeper.h"
+
+static bool copy(const char *from, const char *to) {
+  return mv_clone((const uint8_t *)from, strlen(from), (const uint8_t *)to, strlen(to));
+}
+
+int main(void) {
+  assert(!copy("missing", "new"));
+  assert(access("new", F_OK) < 0 && errno == ENOENT);
+  assert(copy("source", "dest"));
+  assert(!copy("source", "dest"));
+
+  guest = fork();
+  assert(guest >= 0);
+  if (!guest) { setsid(); sleep(5); _exit(1); }
+  pid_t owned = guest;
+  assert(mv_alive());
+  mv_end();
+  assert(!mv_alive());
+  assert(waitpid(owned, NULL, WNOHANG) < 0 && errno == ECHILD);
+  mv_end();
+
+  // The first write succeeds partially. The rest cannot fit.
+  struct rlimit one = {1, 1};
+  signal(SIGXFSZ, SIG_IGN);
+  assert(setrlimit(RLIMIT_FSIZE, &one) == 0);
+  assert(!copy("source", "partial"));
+  assert(access("partial", F_OK) < 0 && errno == ENOENT);
+  return 0;
+}
+`;
+    execFileSync("cc", ["-O1", "-I", "native", "-x", "c", "-", "-o", helper], {
+      cwd: new URL(".", import.meta.url).pathname,
+      input: program,
+    });
+    const content = Buffer.alloc(70001, 23);
+    writeFileSync(join(dir, "source"), content);
+    execFileSync(helper, [], { cwd: dir, timeout: 10000 });
+    assert.deepEqual(readFileSync(join(dir, "dest")), content);
+  },
+);

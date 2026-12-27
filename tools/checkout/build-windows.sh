@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# Build checkout.exe for Windows x86-64 with the pinned Blood toolchain.
-# Blood 0.0.19 publishes no Windows compiler archive; this script still records
-# the target and fails honestly when the installed compiler cannot emit PE.
+# The pinned compiler may lack a Windows target. Never ship a host executable
+# under a Windows name, or replace a previous build after a failed cross-link.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here"
-export BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.19}"
+export BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.23}"
 out=${1:-checkout.exe}
 if ! command -v blood >/dev/null; then
   echo "blood is not on PATH" >&2
   exit 1
 fi
+tmp=$(mktemp -d)
+trap 'rm -f "$tmp/checkout.exe"; rmdir "$tmp"' EXIT
 echo "building $out with $(blood --version) for x86_64-pc-windows-gnu"
-if blood build -o "$out" --target x86_64-pc-windows-gnu; then
-  test -f "$out"
+if blood build checkout.main -o "$tmp/checkout.exe" --target x86_64-pc-windows-gnu &&
+  file -b "$tmp/checkout.exe" | grep -Eq 'PE32\+.*x86-64'; then
+  mv "$tmp/checkout.exe" "$out"
   echo "wrote $out"
   exit 0
 fi

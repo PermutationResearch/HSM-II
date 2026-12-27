@@ -12,9 +12,9 @@ Package {
             c_flags: ["-std=c23", "-fobjc-arc"]
             frameworks: ["Foundation", "Virtualization", "vmnet"]
         }
-        // Only for tests: the server without machines, see standin/vm.c.
+        // Real QEMU keeper. The stand-in build substitutes its own C backend.
         linux: Link {
-            c_sources: ["standin/vm.c", "native/linux_host.c"]
+            c_sources: ["native/linux_vm.c", "native/linux_host.c"]
             include_dirs: ["native"]
         }
         windows: Link {

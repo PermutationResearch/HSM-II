@@ -1,7 +1,9 @@
 # microvm
 
-Small Linux machines on a Mac: one for a single command, or one that stays, can
-be paused, and can be copied. It replaces what we used of vibemon.
+Run a Linux machine for one command or keep it available for later commands.
+On Apple Silicon the machine can also be paused and copied. On x86-64 Linux
+use the [QEMU keeper](#use-a-linux-guest-with-the-keeper). The following
+folder-sharing examples use Apple Virtualization.
 
     microvm run --dir CHECKOUT -- /work/program ARGS
     microvm run --dir CHECKOUT --rw --disk system.ext4 -- sh -c "make test"
@@ -731,7 +733,14 @@ microvm serve --cluster-listen 10.0.0.4:7100 --cluster-secret-file secret --role
 
 ## Setup
 
-Needs an Apple Silicon Mac, Rust's `aarch64-unknown-linux-musl` target (only
+On x86-64 Linux use Blood 0.0.23, a C compiler with static libc, GNU
+coreutils and QEMU. Run `bash build.sh` to build `./microvm` with its
+embedded Linux init. The [Linux keeper](#use-a-linux-guest-with-the-keeper)
+takes a local x86 kernel. The kernel download described below targets arm64.
+
+### Apple Silicon
+
+The Mac build needs Rust's `aarch64-unknown-linux-musl` target (only
 its musl library and linker) and a guest kernel. After building, `microvm kernel`
 fetches the one that vibemon pins and checks its hash;
 A kernel of one's own, such as `vmon-kernel-aarch64` from a vibemon release, goes
@@ -821,9 +830,68 @@ shutdown and socket removal. It drives the provider's wire protocol directly.
 `native/linux_host.c` is the Linux backend: KSM, hugepages, TAP, conntrack,
 copy-on-write RAM mappings, userfaultfd fills, VFIO, Landlock, seccomp and
 cgroups. `native/windows_host.c` is the Windows Hypervisor Platform probe.
-This tree's Linux stand-in still runs the guest as a host process. Nested
-KVM, a Windows host and an NVIDIA VFIO device were not present on the
-verification machine, so those paths are compiled and probed, not booted.
+
+### Boot x86-64 guests
+
+The foreground `x86` command drives QEMU with a serial console, a Q35
+machine and a temporary overlay for a raw boot disk. Choose an accelerator
+explicitly. The Linux default is KVM. A hardware error stops the boot.
+
+```sh
+./microvm x86 --accel kvm --disk /tmp/guest.raw --cpus 2 --memory 1024
+./microvm x86 --accel tcg --kernel bzImage --initrd initrd --cmdline "console=ttyS0"
+# In WSL, using Windows QEMU with Windows Hypervisor Platform enabled
+./microvm x86 --accel whpx --disk 'C:\VMs\guest.raw'
+```
+
+Install `qemu-system-x86_64` or for WHPX `qemu-system-x86_64.exe`, or point
+`MICROVM_QEMU` at the executable. QEMU reads paths in its own OS. The guest
+has no NIC by default. On Linux, `--tap tap0` uses an existing interface.
+On KVM, `--vfio 0000:02:00.0` passes a device already assigned to VFIO.
+Supply one flag per function. Neither option configures the host. Only use
+trusted guests with devices you intend to expose.
+
+`MICROVM_TEST_ACCEL=tcg node --test x86.test.mjs` boots a generated serial
+test image. Use `kvm` or `whpx` on the matching hardware to test that path.
+
+### Use a Linux guest with the keeper
+
+For a guest managed by `start`, `exec` and `cp`, select an x86-64 Linux
+bzImage with initramfs, devtmpfs and 8250 serial built in. The production
+build links `native/linux_vm.c` and embeds the static agent compiled from
+`native/guest.c`. The agent uses COM2 for its private channel. QEMU and
+the keeper communicate through a socket pair without an incoming port.
+
+```sh
+bash build.sh
+export MICROVM_KERNEL=/path/to/bzImage
+export MICROVM_X86_ACCEL=kvm MICROVM_BUSYBOX=/path/to/busybox-static
+./microvm start demo --bare
+./microvm exec demo -- /busybox uname -a
+./microvm stop demo
+```
+
+Choose `MICROVM_X86_ACCEL=tcg` to emulate a CPU. A missing accelerator
+fails the start. `MICROVM_BUSYBOX` adds an optional static binary at
+`/busybox` for diskless guests. A local raw ext4 disk needs built-in
+virtio-blk, ext4 and overlayfs drivers. Use `--bare` to omit the host's
+working folder. Direct NICs, folder shares, RAM snapshots and memory
+ballooning are rejected in this backend. Run the real keeper check after
+`bash build.sh` with
+`bash standin/x86-keeper.sh /path/to/bzImage /path/to/busybox-static`.
+It verifies boot, command output, file transfer and shutdown.
+
+### Linux SDK harness
+
+Only use the test harness on a disposable Linux machine. It changes kernel
+settings and runs a guest agent directly as a host process. Its build
+command `bash standin/build.sh` substitutes `standin/vm.c` in a temporary
+package and **replaces ./microvm with the test executable**. Never deploy
+that executable. Run `bash build.sh` again for a production build.
+
+The stand-in's SDK suite serves its own TLS origins and scopes their names
+to the server's mount namespace. Set `MV_SDK_PREINSTALLED=1` after installing
+`e2b@2.68.0` under `/tmp/sdk` to run `bash standin/try.sh sdk.mjs` offline.
 
 ## Not carried over
 
@@ -832,6 +900,22 @@ memory, moving a machine's memory to another Mac and NVIDIA cards have no
 counterpart. `tools/parity` lists every feature.
 
 ## Tests
+
+On x86-64 Linux, use local kernel and BusyBox paths. These checks run
+without elevated privileges and leave host kernel settings alone.
+
+```sh
+bash build.sh
+blood test
+MICROVM_TEST_ACCEL=tcg node --test x86.test.mjs
+node --test --test-name-pattern='linux host C helpers' linux.test.mjs
+bash standin/x86-keeper.sh /path/to/bzImage /path/to/busybox-static
+```
+
+The other Linux host tests write kernel settings with sudo. Reserve the
+full Linux suite for a disposable machine.
+
+On Apple Silicon run the Mac tests with
 
     ./build.sh && MICROVM_KERNEL=... node --test *.test.mjs
 

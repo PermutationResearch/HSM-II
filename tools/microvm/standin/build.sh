@@ -4,20 +4,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.blood/bin:$PATH"
-# The test machines have no xxd.
-for f in page/page.html page/page.js page/page.css template/code-interpreter.Dockerfile template/tls.py template/uefi.sh template/desktop.Dockerfile template/cuda.Dockerfile template/gpu-check.py; do
-  n=${f#*/}
-  n=${n//[.-]/_}
-  echo "unsigned char ${n}[] = {$(od -An -v -tu1 "$f" | tr -s ' \n' ',' | sed 's/^,//;s/,$//')};"
-  echo "unsigned int ${n}_len = $(wc -c <"$f");"
-done >native/page.inc
-# The sources of the template mcp-gateway, packed, as text.
-packed=$(mktemp)
-tar -czf - --exclude=__pycache__ -C template mcp-gateway | base64 >"$packed"
-{
-  echo "unsigned char mcp_gateway_b64[] = {$(od -An -v -tu1 "$packed" | tr -s ' \n' ',' | sed 's/^,//;s/,$//')};"
-  echo "unsigned int mcp_gateway_b64_len = $(wc -c <"$packed");"
-} >>native/page.inc
-rm "$packed"
+bash build-native.sh
 cc -DSTANDIN -O1 -w -fno-builtin -o standin/guest native/guest.c
-blood build microvm.main -o microvm
+# A fresh package keeps the host-process backend out of the production
+# manifest and compiler cache. Never change the real package in place.
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/standin"
+cp ./*.blood package.lock "$work/"
+cp -R native "$work/"
+cp standin/vm.c "$work/standin/"
+sed 's|native/linux_vm.c|standin/vm.c|' package.blood >"$work/package.blood"
+out=$PWD/microvm
+(cd "$work" && blood build microvm.main -o "$out")

@@ -46,9 +46,10 @@ pub fn tap_pool_address(pool: str, index: u64) -> str fails { Refused } {
     let b = std.num.parse_u64(parts[1]) ?? fail Refused { why: "NET_POOL is an IPv4 CIDR" }
     let c = std.num.parse_u64(parts[2]) ?? fail Refused { why: "NET_POOL is an IPv4 CIDR" }
     let d = std.num.parse_u64(parts[3]) ?? fail Refused { why: "NET_POOL is an IPv4 CIDR" }
-    let host = index + 1u64
+    if a > 255 || b > 255 || c > 255 || d > 255 { fail Refused { why: "NET_POOL is an IPv4 CIDR" } }
     let width = 32u64 - prefix
-    if host >= (1u64 << width) { fail Refused { why: "NET_POOL is exhausted" } }
+    if index >= (1u64 << width) - 2u64 { fail Refused { why: "NET_POOL is exhausted" } }
+    let host = index + 1u64
     let base = (a << 24u64) | (b << 16u64) | (c << 8u64) | d
     let mask = if prefix == 0u64 { 0u64 } else { (0xffff_ffffu64 << width) & 0xffff_ffffu64 }
     let addr = (base & mask) | host

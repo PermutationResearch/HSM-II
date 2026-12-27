@@ -20,6 +20,9 @@ priv fn shared(dir: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Refuse
 }
 
 priv fn guest_kernel() -> str needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    if std.sys.Env.var("MICROVM_X86_ACCEL") is .Some(_) && env_of("KERNEL") is .None {
+        fail Refused { why: "select an x86-64 bzImage with MICROVM_KERNEL" }
+    }
     full(kernel_for_start()?)?
 }
 
@@ -42,6 +45,12 @@ priv fn guest_archive(k: Kind) -> Vec<u8> needs { Machine, std.sys.Env, std.sys.
     let archive = Archive {}
     archive.file("init", 448, guest.view_of())
     archive.file("setup", 384, list)
+    if k.disk.is_empty() && env_of("X86_ACCEL") is .Some(_) && env_of("BUSYBOX") is .Some(path) {
+        let data = try std.sys.Fs.read(path)
+        let .Ok(binary) = move data else { fail Refused { why: "cannot read $path" } }
+        if !runs_alone(binary.view_of(), guest.view_of()) { fail Refused { why: "$path must be a static guest executable" } }
+        archive.file("busybox", 493, binary.view_of())
+    }
     archive.finish()
 }
 
@@ -53,7 +62,10 @@ pub fn guest_program() -> Vec<u8> needs { Machine, std.sys.Env, std.sys.Fs } fai
     let ours: Vec<u8> = []
     ours.push_bytes(guest[0..size])
     let at = env_of("AGENT") ?? ""
-    if at.is_empty() { return ours }
+    if at.is_empty() {
+        if ours.is_empty() && std.sys.Env.var("MICROVM_X86_ACCEL") is .Some(_) { fail Refused { why: "rebuild the embedded Linux guest with build.sh" } }
+        return ours
+    }
     let read = try std.sys.Fs.read(at)
     let .Ok(theirs) = move read else { fail Refused { why: "the agent $at cannot be read" } }
     if !runs_alone(theirs.view_of(), ours.view_of()) { fail Refused { why: "the agent $at is not a static Linux program for this processor" } }
@@ -118,6 +130,7 @@ priv struct Wish {
 }
 
 priv fn kind_of(w: Wish, me: str) -> Kind needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    if w.bare && (w.dir is .Some(_) || w.rw) { fail Refused { why: "--bare cannot be combined with --dir or --rw" } }
     let more: Vec<Share> = []
     for t in w.share {
         let s = share_of(t) ?? fail Refused { why: "write --share as FOLDER:/PLACE, or FOLDER:/PLACE:rw; not $t" }
@@ -141,7 +154,7 @@ priv fn kind_of(w: Wish, me: str) -> Kind needs { Stay, std.sys.Tty } fails { Re
         let k = Kind {
             shares,
             remote,
-            volume_slot: true,
+            volume_slot: std.sys.Env.var("MICROVM_X86_ACCEL") is .None,
             disk: match w.disk { .Some(d) => full(d)?, .None => "" },
             own_disk: w.own_disk,
             mac: if w.net { new_mac()? } else { "" },

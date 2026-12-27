@@ -8,6 +8,7 @@ import { createServer } from "node:https";
 import tls from "node:tls";
 import net from "node:net";
 import { Sandbox, Secret, Volume } from "e2b";
+import { origin } from "./sdk-origin.mjs";
 import { done, step } from "./steps.mjs";
 
 let box;
@@ -512,11 +513,18 @@ await step("requests that meet a sandbox while it wakes", async () => {
   assert.equal(woke[0], 201, JSON.stringify(woke));
   assert.equal(stopped[0], 204, JSON.stringify(stopped));
 });
+const insideAddress = execSync("hostname -I").toString().split(" ")[0];
+assert.equal(net.isIPv4(insideAddress), true);
+const certificate = {
+  key: readFileSync("/tmp/upstream.key"),
+  cert: readFileSync("/tmp/upstream.crt"),
+};
+const target = await origin(insideAddress, certificate);
 // What a program in a sandbox gets from an address, through its proxy.
 const status = async (sandbox, address) =>
   (
     await sandbox.commands.run(
-      `curl -s -m 15 -o /dev/null -w '%{http_code} %{http_connect}' ${address} || true`,
+      `curl --cacert /tmp/upstream.crt -s -m 15 -o /dev/null -w '%{http_code} %{http_connect}' ${address} || true`,
     )
   ).stdout;
 await step("secrets", async () => {
@@ -530,36 +538,36 @@ await step("network rules, a change of them, and a secret added on the way out",
   const ruled = await Sandbox.create("base", {
     timeoutMs: 300_000,
     network: {
-      allowOut: ["example.com", "postman-echo.com"],
+      allowOut: ["allowed.test", "headers.test"],
       denyOut: ["0.0.0.0/0"],
       rules: {
-        "postman-echo.com": [
+        "headers.test": [
           { transform: { headers: { "x-token": "Bearer ${e2b.secrets.api-token}" } } },
         ],
       },
     },
   });
   try {
-    assert.equal(await status(ruled, "https://example.com"), "200 200");
-    assert.equal(await status(ruled, "http://example.com"), "200 000");
-    assert.equal(await status(ruled, "https://example.org"), "000 403");
+    assert.equal(await status(ruled, "https://allowed.test"), "200 200");
+    assert.equal(await status(ruled, `http://allowed.test:${target.http}`), "200 000");
+    assert.equal(await status(ruled, "https://blocked.test"), "000 403");
     // A private address stays shut.
     assert.equal(await status(ruled, "http://10.0.0.1/"), "403 000");
-    const echo = await ruled.commands.run("curl -s -m 20 http://postman-echo.com/headers");
+    const echo = await ruled.commands.run("curl -s -m 20 http://headers.test/headers");
     assert.equal(JSON.parse(echo.stdout).headers["x-token"], "Bearer made-up-v2");
-    assert.deepEqual((await ruled.getInfo()).network.allowOut, ["example.com", "postman-echo.com"]);
+    assert.deepEqual((await ruled.getInfo()).network.allowOut, ["allowed.test", "headers.test"]);
     await ruled.updateNetwork({});
-    assert.equal(await status(ruled, "https://example.org"), "200 200");
+    assert.equal(await status(ruled, "https://blocked.test"), "200 200");
     await ruled.updateNetwork({ denyOut: ["0.0.0.0/0"] });
     // As vibemon: a change that does not say leaves nothing said.
     assert.equal((await ruled.getInfo()).allowInternetAccess, undefined);
-    assert.equal(await status(ruled, "https://example.com"), "000 403");
+    assert.equal(await status(ruled, "https://allowed.test"), "000 403");
   } finally {
     await ruled.kill();
   }
   // One made without rules has the internet, not this computer's networks, and
   // takes rules later.
-  assert.equal(await status(box, "https://example.com"), "200 200");
+  assert.equal(await status(box, "https://allowed.test"), "200 200");
   for (const inside of [
     "http://127.0.0.1:4999/health",
     "http://192.168.0.1/",
@@ -573,25 +581,25 @@ await step("network rules, a change of them, and a secret added on the way out",
   // A program that ignores the proxy goes out by the routes, under the same
   // rules. Its names are looked up on the way.
   const direct = (url) => status(box, `--noproxy '*' ${url}`);
-  assert.equal(await direct("https://example.com"), "200 000");
-  assert.match(await direct("https://1.1.1.1"), /^(200|301) 000$/);
+  assert.equal(await direct("https://allowed.test"), "200 000");
+  assert.match(await direct(`https://${insideAddress}`), /^(200|301) 000$/);
   assert.equal(await direct("http://192.168.0.1/"), "000 000");
   assert.equal(await direct("http://10.0.0.1/"), "000 000");
   // A name of this computer is not found.
   const local = await box.commands.run("getent ahostsv4 localhost.localdomain.test || echo none");
   assert.equal(local.stdout, "none\n");
   const direct_dns = await box.commands.run(
-    "python3 -c \"import socket; print(socket.gethostbyname('example.com'))\"; grep nameserver /etc/resolv.conf",
+    "python3 -c \"import socket; print(socket.gethostbyname('allowed.test'))\"; grep nameserver /etc/resolv.conf",
   );
   assert.match(direct_dns.stdout, /^\d+\.\d+\.\d+\.\d+\nnameserver 198\.18\.0\.2\n$/);
   await box.updateNetwork({ denyOut: ["0.0.0.0/0"] });
-  assert.equal(await status(box, "https://example.com"), "000 403");
-  assert.equal(await direct("https://example.com"), "000 000");
-  assert.equal(await direct("https://1.1.1.1"), "000 000");
+  assert.equal(await status(box, "https://allowed.test"), "000 403");
+  assert.equal(await direct("https://allowed.test"), "000 000");
+  assert.equal(await direct(`https://${insideAddress}`), "000 000");
   // All shut but a name: that one is looked up and reached, and no other.
-  await box.updateNetwork({ denyOut: ["0.0.0.0/0"], allowOut: ["example.com"] });
-  assert.equal(await direct("https://example.com"), "200 000");
-  assert.equal(await direct("https://example.org"), "000 000");
+  await box.updateNetwork({ denyOut: ["0.0.0.0/0"], allowOut: ["allowed.test"] });
+  assert.equal(await direct("https://allowed.test"), "200 000");
+  assert.equal(await direct("https://blocked.test"), "000 000");
   await box.updateNetwork({});
   assert.ok(await Secret.destroy("api-token"));
 });
@@ -656,6 +664,7 @@ except TimeoutError:
     echo.close();
   }
 });
+await target.close();
 await step("header rules go with every request, and bodies stream both ways", async () => {
   let connections = 0;
   let held;
@@ -715,6 +724,7 @@ await step("header rules go with every request, and bodies stream both ways", as
     server.close();
   }
 });
+const socksTarget = await origin(insideAddress, certificate);
 await step("an egress proxy that speaks SOCKS5", async () => {
   const went = [];
   const asked = (from) => {
@@ -741,7 +751,7 @@ await step("an egress proxy that speaks SOCKS5", async () => {
     network: { egressProxy: { address: "127.0.0.1:1080" } },
   });
   try {
-    assert.equal(await status(via, "https://example.com"), "200 200");
+    assert.equal(await status(via, "https://allowed.test"), "200 200");
     assert.deepEqual(went, [443]);
     assert.equal((await via.getInfo()).network.egressProxy.address, "127.0.0.1:1080");
   } finally {
@@ -768,10 +778,10 @@ await step("an egress proxy that speaks SOCKS5", async () => {
   const wrong = await through("other.test");
   try {
     went.length = 0;
-    assert.equal(await status(right, "https://example.com"), "200 200");
+    assert.equal(await status(right, "https://allowed.test"), "200 200");
     assert.deepEqual(went, [443]);
     // A proxy whose certificate has another name is told nothing.
-    assert.notEqual(await status(wrong, "https://example.com"), "200 200");
+    assert.notEqual(await status(wrong, "https://allowed.test"), "200 200");
     assert.deepEqual(went, [443]);
   } finally {
     await Promise.all([right.kill(), wrong.kill()]);
@@ -816,11 +826,11 @@ await step("an egress proxy that wants a name and password is given them", async
   const right = await behind(user, password);
   const wrong = await behind(user, "not-the-password");
   try {
-    assert.equal(await status(right, "https://example.com"), "200 200");
+    assert.equal(await status(right, "https://allowed.test"), "200 200");
     assert.deepEqual(logins, [[user, password]]);
     // The password is not told back.
     assert.equal((await right.getInfo()).network.egressProxy.password ?? "", "");
-    assert.notEqual(await status(wrong, "https://example.com"), "200 200");
+    assert.notEqual(await status(wrong, "https://allowed.test"), "200 200");
     assert.equal(logins.at(-1)[1], "not-the-password");
     assert.equal(reached, 1, "only the right login is let through");
     // What does not fit the protocol's length byte is refused, not cut short.
@@ -835,6 +845,7 @@ await step("an egress proxy that wants a name and password is given them", async
     socks.close();
   }
 });
+await socksTarget.close();
 await step("put files together, freeze and thaw, and what is gone", async () => {
   await box.files.write("/tmp/a", "one ");
   await box.files.write("/tmp/b", "two");

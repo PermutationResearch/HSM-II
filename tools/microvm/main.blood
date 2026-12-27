@@ -25,6 +25,25 @@ priv struct Cli { priv command: Command }
 
 @derive(cli.Command)
 priv enum Command {
+    /// Boot an x86-64 guest in the foreground via QEMU. No network by default.
+    X86 {
+        @cli.Command(help: "kvm, whpx or explicit software emulation with tcg", default: "kvm")
+        accel: str,
+        @cli.Command(help: "Bootable raw disk image; guest writes are discarded")
+        disk: Option<str>,
+        @cli.Command(help: "Linux x86 bzImage")
+        kernel: Option<str>,
+        initrd: Option<str>,
+        cmdline: Option<str>,
+        @cli.Command(default: "1")
+        cpus: u32,
+        @cli.Command(default: "512")
+        memory: u64,
+        @cli.Command(help: "Existing TAP interface to attach on Linux")
+        tap: Option<str>,
+        @cli.Command(help: "Already VFIO-bound PCI device, e.g. 0000:02:00.0 (KVM only)")
+        vfio: Vec<str>,
+    },
     /// Boot one diskless Company OS guest on a private console socket (Apple Silicon only).
     Vmm {
         kernel: str,
@@ -102,6 +121,8 @@ priv enum Command {
     },
     /// Run a command in a new machine, which is thrown away afterwards.
     Run {
+        @cli.Command(help: "Do not mount the current folder at /work")
+        bare: bool,
         @cli.Command(help: "The folder it sees, as /work; by default this one, or that of the snapshot")
         dir: Option<str>,
         @cli.Command(help: "Let it change that folder")
@@ -145,6 +166,8 @@ priv enum Command {
     Start {
         @cli.Command(positional: true)
         name: str,
+        @cli.Command(help: "Do not mount the current folder at /work")
+        bare: bool,
         @cli.Command(help: "The folder it sees, as /work; by default this one, or that of the snapshot")
         dir: Option<str>,
         @cli.Command(help: "Let it change that folder")
@@ -540,23 +563,26 @@ priv fn start_service(machine: str, start: str, ready: str, place: str, me: str)
 priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refused, std.sys.IoError } {
     let me = std.os.self_path() ?? "microvm"
     match command {
+        .X86 { accel, disk, kernel, initrd, cmdline, cpus, memory, tap, vfio } => {
+            return boot_x86(X86Boot { accel: accel.clone(), disk: (disk ?? "").clone(), kernel: (kernel ?? "").clone(), initrd: (initrd ?? "").clone(), cmdline: (cmdline ?? "").clone(), cpus, memory, tap: (tap ?? "").clone(), vfio: vfio.clone() })?
+        },
         .Vmm { kernel, initrd, cmdline, cpus, mem, timeout_secs, rng, console_agent, agent_sock } => {
             if !rng || !console_agent { fail Refused { why: "vmm requires --rng and --console-agent" } }
             agent_vm(kernel, initrd, cmdline, cpus, mem, timeout_secs, agent_sock)?
         },
-        .Run { dir, rw, share, disk, image, own_disk, net, cpus, memory, from, env, folder, user, root, input, terminal, volume, seconds, words } => {
+        .Run { bare, dir, rw, share, disk, image, own_disk, net, cpus, memory, from, env, folder, user, root, input, terminal, volume, seconds, words } => {
             let o = order_of(words, env, folder, if root { "root" } else { user ?? "" }, terminal)?
-            let k = kind_of(Wish { dir: dir.clone(), rw, share: share.clone(), disk: disk.clone(), image: image.clone(), own_disk, net, cpus, memory, from: from.clone(), volume: volume.clone() }, me)?
+            let k = kind_of(Wish { bare, dir: dir.clone(), rw, share: share.clone(), disk: disk.clone(), image: image.clone(), own_disk, net, cpus, memory, from: from.clone(), volume: volume.clone() }, me)?
             k.once = true
             say_what(mut o, k)?
             let name = "run-${std.sys.Clock.wall().ns}"
             begin(name, k, me)?
             return exec(name, o, input, if terminal { 0u32 } else { seconds }, me)?
         },
-        .Start { name, dir, rw, share, disk, image, own_disk, net, cpus, memory, from, idle, minutes, seconds, at_end, tag, count, volume, bucket, mem_target, boot_mode } => {
+        .Start { name, bare, dir, rw, share, disk, image, own_disk, net, cpus, memory, from, idle, minutes, seconds, at_end, tag, count, volume, bucket, mem_target, boot_mode } => {
             let life = life_of(minutes, seconds, at_end, tag, volume, from ?? image ?? "")?
             let _ = transport_ok(env_of("TRANSPORT") ?? "pci")?
-            start_some(numbered(name, count), Wish { dir: dir.clone(), rw, share: share.clone(), disk: disk.clone(), image: image.clone(), own_disk, net, cpus, memory, from: from.clone(), volume: volume.clone(), bucket: bucket.clone(), mem_target, uefi: uefi_mode(boot_mode)? }, life, idle, me)?
+            start_some(numbered(name, count), Wish { bare, dir: dir.clone(), rw, share: share.clone(), disk: disk.clone(), image: image.clone(), own_disk, net, cpus, memory, from: from.clone(), volume: volume.clone(), bucket: bucket.clone(), mem_target, uefi: uefi_mode(boot_mode)? }, life, idle, me)?
         },
         .Exec { name, env, folder, user, root, input, terminal, detach, seconds, words } => {
             let o = order_of(words, env, folder, if root { "root" } else { user ?? "" }, terminal)?

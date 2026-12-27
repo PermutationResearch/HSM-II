@@ -260,8 +260,9 @@ size_t mv_vfio_list(uint8_t *out, size_t cap) {
   closedir(d);
   if (n == 0) {
     const char *none = "none";
-    memcpy(out, none, 4);
-    return 4;
+    size_t m = cap < 4 ? cap : 4;
+    memcpy(out, none, m);
+    return m;
   }
   return n;
 }
@@ -279,24 +280,56 @@ int mv_kvm_probe(void) {
   return api == 12 ? 0 : -EINVAL;
 }
 
+#ifdef __x86_64__
+// Execute real-mode arithmetic followed by HLT. Creating a vCPU alone does
+// not establish that the host can enter the guest and return a register.
+static int run_kvm_probe(int kvm, int vcpu) {
+  struct kvm_sregs seg;
+  if (ioctl(vcpu, KVM_GET_SREGS, &seg) < 0) return -errno;
+  seg.cs.base = seg.cs.selector = 0;
+  struct kvm_regs regs = {.rip = 0x1000, .rflags = 2};
+  if (ioctl(vcpu, KVM_SET_SREGS, &seg) < 0 || ioctl(vcpu, KVM_SET_REGS, &regs) < 0)
+    return -errno;
+  int size = ioctl(kvm, KVM_GET_VCPU_MMAP_SIZE, 0);
+  if (size < 0) return -errno;
+  if ((size_t)size < sizeof(struct kvm_run)) return -EINVAL;
+  struct kvm_run *run = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, vcpu, 0);
+  if (run == MAP_FAILED) return -errno;
+  int result = 0;
+  if (ioctl(vcpu, KVM_RUN, 0) < 0) result = -errno;
+  else if (run->exit_reason != KVM_EXIT_HLT) result = -EIO;
+  else if (ioctl(vcpu, KVM_GET_REGS, &regs) < 0) result = -errno;
+  else if (regs.rax != 0x1235) result = -EIO;
+  munmap(run, size);
+  return result;
+}
+#endif
+
 int mv_kvm_vm_smoke(void) {
-  int kvm = open("/dev/kvm", O_RDWR);
+#ifndef __x86_64__
+  return -ENOTSUP;
+#else
+  int kvm = open("/dev/kvm", O_RDWR | O_CLOEXEC);
   if (kvm < 0) return -errno;
   int vm = ioctl(kvm, KVM_CREATE_VM, 0);
   if (vm < 0) { int e = -errno; close(kvm); return e; }
   size_t len = 4096 * 4;
-  void *mem = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-  if (mem == MAP_FAILED) { close(vm); close(kvm); return -errno; }
+  uint8_t *mem = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (mem == MAP_FAILED) { int e = -errno; close(vm); close(kvm); return e; }
+  const uint8_t program[] = {0xb8, 0x34, 0x12, 0x05, 0x01, 0x00, 0xf4};
+  memcpy(mem + 0x1000, program, sizeof program);
   struct kvm_userspace_memory_region region = {
       .slot = 0, .guest_phys_addr = 0, .memory_size = len, .userspace_addr = (uintptr_t)mem,
   };
   int err = ioctl(vm, KVM_SET_USER_MEMORY_REGION, &region);
   int vcpu = err ? -1 : ioctl(vm, KVM_CREATE_VCPU, 0);
+  int result = vcpu < 0 ? -errno : run_kvm_probe(kvm, vcpu);
   if (vcpu >= 0) close(vcpu);
   munmap(mem, len);
   close(vm);
   close(kvm);
-  return err ? -errno : (vcpu < 0 ? -errno : 0);
+  return result;
+#endif
 }
 
 #ifndef LANDLOCK_ACCESS_FS_REFER
