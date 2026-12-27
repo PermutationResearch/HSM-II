@@ -28,6 +28,33 @@ public final class Logic {
         return url.startsWith(origin);
     }
 
+    /** Retain unanswered prompts until they clear or their grace period expires. */
+    public static final class Alerts {
+        private final Map<String, String> revisions = new HashMap<>();
+        private final Map<String, Long> waitingSince = new HashMap<>();
+
+        public boolean due(String name, String state, String prompt, long now, boolean near,
+                           boolean focused, int delay, boolean attention, boolean finished) {
+            String version = state + ":" + prompt;
+            String old = revisions.put(name, version);
+            if (!version.equals(old)) {
+                waitingSince.remove(name);
+                if ("blocked".equals(state)) waitingSince.put(name, now);
+                else return old != null && finished && !near && !focused
+                        && ("done".equals(state) || "error".equals(state));
+            }
+            Long since = waitingSince.get(name);
+            if (since == null || !attention || near || (focused && now - since < delay)) return false;
+            waitingSince.remove(name);
+            return true;
+        }
+
+        public void retain(java.util.Set<String> active) {
+            revisions.keySet().retainAll(active);
+            waitingSince.keySet().retainAll(active);
+        }
+    }
+
     private static String said(String state) {
         switch (state) {
             case "blocked": return "needs you";

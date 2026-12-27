@@ -23,7 +23,11 @@ import java.util.Map;
 
 /** The sessions of a computer, in the page `keep serve` answers with. */
 public final class Main extends Activity {
-    private final Map<String, String> seen = new HashMap<>();
+    static volatile boolean visible;
+    private Logic.Alerts alerts = new Logic.Alerts();
+
+    @Override protected void onResume() { super.onResume(); visible = true; }
+    @Override protected void onPause() { visible = false; super.onPause(); }
     private WebView web;
     private String paired;
     private String waiting = "";
@@ -62,7 +66,7 @@ public final class Main extends Activity {
     private void pair(String address) {
         stopService(new Intent(this, Monitor.class));
         paired = address;
-        seen.clear();
+        alerts = new Logic.Alerts();
         getPreferences(MODE_PRIVATE).edit().putString("address", address).apply();
     }
 
@@ -104,7 +108,13 @@ public final class Main extends Activity {
                 watch.setText("Stop background alerts");
             }
         });
-        column.addView(watch);
+        LinearLayout controls = new LinearLayout(this);
+        controls.addView(watch, new LinearLayout.LayoutParams(0, -2, 1));
+        Button settingsButton = new Button(this);
+        settingsButton.setText("Alerts");
+        settingsButton.setOnClickListener(v -> new AlertPrefs(this).show(this));
+        controls.addView(settingsButton);
+        column.addView(controls);
         column.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(column);
     }
@@ -165,8 +175,27 @@ public final class Main extends Activity {
             runOnUiThread(() -> {
                 NotificationManager notes = getSystemService(NotificationManager.class);
                 PendingIntent open = PendingIntent.getActivity(Main.this, 0, new Intent(Main.this, Main.class), PendingIntent.FLAG_IMMUTABLE);
-                for (String line : Logic.news(seen, lines)) {
-                    if (Monitor.active) continue;
+                if (Monitor.active || web == null) return;
+                AlertPrefs prefs = new AlertPrefs(Main.this);
+                long now = android.os.SystemClock.elapsedRealtime() / 1000;
+                Map<String, String[]> current = new HashMap<>();
+                boolean near = false;
+                for (String line : lines.split("\n")) {
+                    String[] fields = line.split("\t", -1);
+                    if (fields.length < 2) continue;
+                    current.put(fields[0], fields);
+                    if (fields.length > 3) {
+                        try {
+                            long idle = Long.parseLong(fields[3]);
+                            if (idle >= 0 && idle < prefs.away * 1000L) near = true;
+                        } catch (NumberFormatException ignored) {}
+                    }
+                }
+                alerts.retain(current.keySet());
+                for (String[] fields : current.values()) {
+                    if (!alerts.due(fields[0], fields[1], fields.length > 2 ? fields[2] : "", now, near,
+                            visible, prefs.delay, prefs.attention, prefs.finished)) continue;
+                    String line = fields[0] + " · " + fields[1];
                     notes.notify(line.hashCode(), new Notification.Builder(Main.this, "agents")
                             .setSmallIcon(android.R.drawable.ic_dialog_info)
                             .setContentTitle(line)

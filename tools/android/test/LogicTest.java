@@ -32,6 +32,19 @@ public final class LogicTest {
         is(Logic.news(seen, "a\tdone\nb\tworking\nc\terror"), List.of("a is done"));
         is(Logic.news(seen, "a\tdone\nb\tblocked\nc\terror"), List.of("b needs you"));
 
+        Logic.Alerts alerts = new Logic.Alerts();
+        is(alerts.due("a", "blocked", "1", 0, false, true, 30, true, false), false);
+        is(alerts.due("a", "blocked", "1", 29, false, true, 30, true, false), false);
+        is(alerts.due("a", "blocked", "1", 30, false, true, 30, true, false), true);
+        is(alerts.due("a", "blocked", "1", 31, false, false, 30, true, false), false);
+        is(alerts.due("a", "blocked", "2", 32, true, false, 30, true, false), false);
+        is(alerts.due("a", "blocked", "2", 80, false, false, 30, true, false), true);
+        is(alerts.due("a", "done", "", 90, false, false, 30, true, false), false);
+        is(alerts.due("a", "blocked", "3", 91, false, false, 30, false, true), false);
+        is(alerts.due("a", "done", "", 92, false, false, 30, false, true), true);
+        alerts.retain(java.util.Set.of());
+        is(alerts.due("a", "done", "", 100, false, false, 30, false, true), false);
+
         is(Logic.typed("rm -rf x\nyes\r\u001b[A"), "rm -rf x yes [A");
         is(Logic.typed(null), "");
         System.out.println("ok " + checked + " checks");

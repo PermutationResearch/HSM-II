@@ -21,6 +21,8 @@ public final class Monitor extends Service {
     static volatile boolean active;
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
     private final Map<String, String> seen = new HashMap<>();
+    private final Logic.Alerts alerts = new Logic.Alerts();
+    private long lastBusy = -1;
     private NotificationManager notes;
     private Keep client;
     private String status = "";
@@ -44,7 +46,9 @@ public final class Monitor extends Service {
                         .appendPath(name).appendPath(prompt).build());
         PendingIntent action = PendingIntent.getService(this, 0, request,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT);
-        return new Notification.Action.Builder(null, label, action).build();
+        Notification.Action.Builder builder = new Notification.Action.Builder(null, label, action);
+        if (android.os.Build.VERSION.SDK_INT >= 31 && !"Stop".equals(label)) builder.setAuthenticationRequired(true);
+        return builder.build();
     }
 
     private Notification ongoing(String text) {
@@ -87,6 +91,14 @@ public final class Monitor extends Service {
         try {
             JSONArray sessions = new JSONArray(client.call("sessions", "", ""));
             Map<String, String> current = new HashMap<>();
+            AlertPrefs prefs = new AlertPrefs(this);
+            long now = android.os.SystemClock.elapsedRealtime() / 1000;
+            boolean near = false;
+            for (int i = 0; i < sessions.length(); i++) {
+                JSONObject session = sessions.getJSONObject(i);
+                long idle = session.optLong("desktop_idle_ms", -1);
+                if (session.optBoolean("attached") && idle >= 0 && idle < prefs.away * 1000L) near = true;
+            }
             int blocked = 0;
             for (int i = 0; i < sessions.length(); i++) {
                 JSONObject session = sessions.getJSONObject(i);
@@ -96,18 +108,24 @@ public final class Monitor extends Service {
                 String revision = state + ":" + prompt;
                 current.put(name, revision);
                 if ("blocked".equals(state)) blocked++;
-                if (revision.equals(seen.get(name))) continue;
-                notes.cancel(name, 2);
+                if ("working".equals(state) || "blocked".equals(state)) lastBusy = now;
+                boolean focused = Main.visible || (session.optBoolean("attached") && session.optLong("desktop_idle_ms", -1) < 0);
+                if (!revision.equals(seen.get(name)) || near || ("blocked".equals(state) && !prefs.attention))
+                    notes.cancel(name, 2);
+                if (!alerts.due(name, state, prompt, now, near, focused, prefs.delay, prefs.attention, prefs.finished)) continue;
                 Notification.Builder alert = note("agents", name + " · " + state).setAutoCancel(true);
                 if ("blocked".equals(state)) {
                     if (!prompt.isEmpty()) alert.addAction(action("Allow", name, prompt)).addAction(action("Deny", name, prompt));
-                } else if (!seen.containsKey(name) || !("done".equals(state) || "error".equals(state))) continue;
+                }
                 if (active) notes.notify(name, 2, alert.build());
             }
             for (String name : seen.keySet()) if (!current.containsKey(name)) notes.cancel(name, 2);
+            alerts.retain(current.keySet());
             seen.clear();
             seen.putAll(current);
-            next = sessions.length() + " sessions · " + blocked + " waiting";
+            boolean show = prefs.live && (prefs.attention || prefs.finished) && !near && !Main.visible
+                    && lastBusy >= 0 && (now == lastBusy || now - lastBusy < prefs.linger);
+            next = show ? sessions.length() + " sessions · " + blocked + " waiting" : "Monitoring Keep";
         } catch (Exception error) {
             next = "Keep disconnected · retrying";
         }
