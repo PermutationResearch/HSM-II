@@ -1,7 +1,8 @@
 // `agent skill` against a registry of one's own: a folder, a Git repository and
 // a web address that serves the same files.
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
@@ -189,4 +190,193 @@ test("explicit Skillshare operations preserve argv, prompts and the client's sta
   ]);
   w.env.CODE = "7";
   await assert.rejects(runOmp("publish", ".", "--dry-run"), { code: 7 });
+});
+
+test("Skillshare reads search and info from the configured API without a client", async (t) => {
+  const w = world(t);
+  const hit = {
+    scope: "alice",
+    name: "pdf-tools",
+    version: "2.0.1",
+    publisher: { username: "rob" },
+    weeklyDownloads: 14,
+    keywords: ["pdf", "docs"],
+    description: "Read documents",
+  };
+  const seen = [];
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, "http://localhost");
+    seen.push([
+      url.pathname,
+      url.searchParams.get("q"),
+      url.searchParams.get("sort"),
+      req.headers.authorization,
+    ]);
+    res.setHeader("Content-Type", "application/json");
+    if (url.pathname === "/mirror/api/v1/search")
+      return res.end(JSON.stringify({ total: 1, page: 1, perPage: 20, hits: [hit] }));
+    if (url.pathname === "/mirror/api/v1/skills/@alice/pdf-tools")
+      return res.end(
+        JSON.stringify({
+          ...hit,
+          distTags: { latest: "2.0.1", old: "1.3.0" },
+          versions: {
+            "1.3.0": { deprecated: "Use version 2" },
+            "1.4.0": { yanked: true },
+            "2.0.1": { license: "BSD" },
+          },
+          owners: [{ username: "alice" }],
+          downloads: { weekly: 14, total: 50 },
+        }),
+      );
+    if (url.pathname === "/mirror/api/v1/skills/@alice/pdf-tools/versions/1.3.0")
+      return res.end(JSON.stringify({ version: "1.3.0", deprecated: "Use version 2" }));
+    res.writeHead(404).end();
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  mkdirSync(w.env.AGENT_CONFIG, { recursive: true });
+  writeFileSync(
+    join(w.env.AGENT_CONFIG, "config.json"),
+    JSON.stringify({
+      skills: { registryUrl: "http://127.0.0.1:" + server.address().port + "/mirror/" },
+    }),
+  );
+  w.env.OMP_BIN = join(w.root, "unavailable");
+  const results = JSON.parse(
+    await w.agent("search", "read & write", "--sort", "downloads", "--json"),
+  );
+  assert.deepEqual(results.hits, [hit]);
+  assert.match(
+    await w.agent("search", "read", "docs"),
+    /@alice\/pdf-tools 2\.0\.1\n  Read documents\n  14 weekly downloads · by rob · pdf, docs/,
+  );
+  const info = await w.agent("info", "@alice/pdf-tools");
+  assert.match(info, /@alice\/pdf-tools@2\.0\.1 · BSD\nRead documents/);
+  assert.match(info, /owners: alice\ndownloads: 14 weekly, 50 total/);
+  for (const wanted of ["old", "^1.0.0", "1.3.0"]) {
+    assert.deepEqual(JSON.parse(await w.agent("info", "@alice/pdf-tools@" + wanted, "--json")), {
+      version: "1.3.0",
+      deprecated: "Use version 2",
+    });
+  }
+  await assert.rejects(
+    w.agent("search", "read", "--sort", "random"),
+    /relevance, downloads or recent/,
+  );
+  await assert.rejects(w.agent("info", "@alice/../no"), /expects @scope/);
+  assert.deepEqual(seen, [
+    ["/mirror/api/v1/search", "read & write", "downloads", undefined],
+    ["/mirror/api/v1/search", "read docs", "relevance", undefined],
+    ["/mirror/api/v1/skills/@alice/pdf-tools", null, null, undefined],
+    ...[1, 2, 3].flatMap(() => [
+      ["/mirror/api/v1/skills/@alice/pdf-tools", null, null, undefined],
+      ["/mirror/api/v1/skills/@alice/pdf-tools/versions/1.3.0", null, null, undefined],
+    ]),
+  ]);
+});
+
+test("Skillshare installs verified tarballs, holds to the lock and refuses unsafe archives", async (t) => {
+  const w = world(t);
+  const archive = (extra = "") =>
+    execFileSync("python3", [
+      "-I",
+      "-c",
+      `
+import io,sys,tarfile
+with tarfile.open(mode="w:gz",fileobj=sys.stdout.buffer,format=tarfile.USTAR_FORMAT) as archive:
+    for name,content in [("SKILL.md", b"---\\nname: pdf-tools\\ndescription: Local package\\n---\\nFixture\\n"), (sys.argv[1],b"fixture")]:
+        if not name:continue
+        item=tarfile.TarInfo(name)
+        item.size=len(content)
+        archive.addfile(item,io.BytesIO(content))
+`,
+      extra,
+    ]);
+  const integrity = (bytes) => "sha512-" + createHash("sha512").update(bytes).digest("base64");
+  const packageName = "@alice/pdf-tools";
+  const good = archive();
+  let bytes = good;
+  let expected = integrity(good);
+  let latest = "1.0.0";
+  const route = "/api/v1/skills/" + packageName;
+  const notes = [];
+  const server = createServer((req, res) => {
+    notes.push([req.method, req.url, req.headers.authorization]);
+    if (req.url === route)
+      return res.end(
+        JSON.stringify({
+          distTags: { latest },
+          versions: {
+            "1.0.0": { integrity: expected },
+            ...(latest === "1.1.0" ? { "1.1.0": { integrity: expected } } : {}),
+          },
+        }),
+      );
+    if (req.url === route + "/versions/" + latest + "/tarball") return res.end(bytes);
+    res.writeHead(404).end();
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  mkdirSync(w.env.AGENT_CONFIG, { recursive: true });
+  const configure = (flags = {}) =>
+    writeFileSync(
+      join(w.env.AGENT_CONFIG, "config.json"),
+      JSON.stringify({
+        skills: { registryUrl: "http://127.0.0.1:" + server.address().port, ...flags },
+      }),
+    );
+  configure();
+  const install = () => w.agent("install", packageName);
+  const lock = () => JSON.parse(w.read(".omp", "skills.lock.json"));
+  const selected = async () =>
+    JSON.parse(await w.agent("list", "--json"))
+      .filter((s) => s.name === "pdf-tools")
+      .map((s) => s.own);
+  bytes = Buffer.from("bad archive");
+  await assert.rejects(install(), /integrity mismatch/);
+  bytes = archive("../outside");
+  expected = integrity(bytes);
+  await assert.rejects(install(), /unsafe Skillshare/);
+  assert.ok(!existsSync(join(w.project, ".omp", "skills.lock.json")));
+  bytes = good;
+  expected = integrity(good);
+  await install();
+  assert.deepEqual(lock(), {
+    version: 1,
+    skills: {
+      [packageName]: {
+        version: "1.0.0",
+        integrity: expected,
+        resolved: route + "/versions/1.0.0/tarball",
+      },
+    },
+  });
+  assert.deepEqual(JSON.parse(w.read(".omp", "skills.json")), {
+    skills: { [packageName]: "^1.0.0" },
+  });
+  assert.deepEqual(await selected(), [false]);
+  configure({ enablePiProject: false });
+  assert.deepEqual(await selected(), []);
+  await w.agent("install", packageName, "--global");
+  assert.deepEqual(await selected(), [true]);
+  configure({ enablePiProject: false, enablePiUser: false });
+  assert.deepEqual(await selected(), []);
+  configure({ enablePiUser: false });
+  assert.deepEqual(await selected(), [false]);
+  configure();
+  assert.deepEqual(await selected(), [false]);
+  await w.agent("uninstall", packageName, "--global");
+  assert.deepEqual(await selected(), [false]);
+  bytes = archive("scripts/test.py");
+  expected = integrity(bytes);
+  await assert.rejects(w.agent("install"), /integrity differs from the lock/);
+  latest = "1.1.0";
+  await assert.rejects(w.agent("update"), /ships scripts/);
+  assert.equal(lock().skills[packageName].version, "1.0.0");
+  await w.agent("update", "--yes");
+  assert.equal(lock().skills[packageName].version, "1.1.0");
+  await w.agent("uninstall", packageName);
+  assert.deepEqual(await selected(), []);
+  assert.ok(notes.every(([method, , auth]) => method === "GET" && auth === undefined));
 });

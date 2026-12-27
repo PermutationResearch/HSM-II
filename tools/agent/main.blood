@@ -290,7 +290,7 @@ priv enum Command {
         @cli.Command(short: "y", help: "Take skills that ship scripts")
         yes: bool = false,
         json: bool = false,
-        @cli.Command(help: "name or updated")
+        @cli.Command(help: "Local index: name or updated. Skillshare: relevance, downloads or recent")
         sort: str = "",
         @cli.Command(help: "Who publishes; your user name if not said")
         scope: str = "",

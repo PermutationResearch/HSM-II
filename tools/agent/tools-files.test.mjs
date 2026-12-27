@@ -18,7 +18,7 @@ import { connect } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 import { lab } from "./chat-bench.mjs";
-import { answers, config, offered, file, put, run } from "./tools-bench.mjs";
+import { answers, config, offered, file, judge, put, run } from "./tools-bench.mjs";
 
 // A language server that finds `bad` wrong and answers anything else.
 const SERVER = `#!/usr/bin/env node

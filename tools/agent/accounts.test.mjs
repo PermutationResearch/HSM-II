@@ -211,3 +211,96 @@ setInterval(() => {}, 1000);
     new RegExp(`^agent-chat/127\\.0\\.0\\.1:${server.address().port}\\tor-signed-in$`, "m"),
   );
 });
+
+test(
+  "provider OAuth uses PKCE, refreshes the subscription, and signs out",
+  { timeout: 30000 },
+  async (t) => {
+    const g = await held(t, []);
+    const grants = [];
+    const requests = [];
+    let redirected = false;
+    const server = createServer(async (req, res) => {
+      const json = (body) =>
+        res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(body));
+      if (req.url === "/.well-known/oauth-protected-resource/v1")
+        return json({ authorization_servers: [base], scopes_supported: ["inference"] });
+      if (req.url === "/.well-known/oauth-authorization-server")
+        return json({
+          authorization_endpoint: base + "/authorize",
+          token_endpoint: base + "/token",
+          registration_endpoint: base + "/register",
+        });
+      if (req.url === "/register") return json({ client_id: "fixture" });
+      if (req.url === "/token") {
+        grants.push(
+          Object.fromEntries(
+            new URLSearchParams((await req.setEncoding("utf8").toArray()).join("")),
+          ),
+        );
+        if (grants.length === 4)
+          return res.writeHead(307, { location: base + "/unexpected" }).end("renew-3");
+        return json({
+          access_token: "session-" + grants.length,
+          refresh_token: "renew-" + grants.length,
+          expires_in: grants.length === 1 ? 1 : 3600,
+        });
+      }
+      if (req.url === "/unexpected") redirected = true;
+      if (req.url === "/v1/models") {
+        requests.push(req.headers.authorization);
+        return json({ data: [{ id: "fixture" }] });
+      }
+      res.writeHead(404).end();
+    }).listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    const base = "http://127.0.0.1:" + server.address().port;
+    const grant = { url: base + "/v1", oauth: true };
+    writeFileSync(
+      join(g.env.AGENT_CONFIG, "config.json"),
+      JSON.stringify({ providers: { plan: grant, other: grant } }),
+    );
+    const page = join(g.root, "page");
+    g.env.AGENT_SIGNIN_PORT = "0";
+    g.env.BROWSER = join(g.root, "browser");
+    writeFileSync(
+      g.env.BROWSER,
+      `#!${process.execPath}
+const url=new URL(process.argv[2]);
+require("node:fs").writeFileSync(${JSON.stringify(page)},url.href);
+const callback=new URL(url.searchParams.get("redirect_uri"));
+callback.searchParams.set("code","fixture-code");
+callback.searchParams.set("state",url.searchParams.get("state"));
+fetch(callback);
+`,
+      { mode: 0o755 },
+    );
+    assert.match(await g.agent("login", "plan"), /signed in to plan/);
+    const url = new URL(readFileSync(page, "utf8"));
+    assert.equal(url.searchParams.get("scope"), "inference");
+    assert.equal(url.searchParams.get("code_challenge_method"), "S256");
+    assert.equal(
+      createHash("sha256").update(grants[0].code_verifier).digest("base64url"),
+      url.searchParams.get("code_challenge"),
+    );
+    assert.equal(grants[0].code, "fixture-code");
+    assert.equal(grants[0].resource, grant.url);
+    assert.equal(await g.agent("token", "plan"), "session-2\n");
+    assert.equal(grants[1].refresh_token, "renew-1");
+    await g.agent("models", "plan");
+    assert.deepEqual(requests, ["Bearer session-2"]);
+    assert.equal(await g.agent("token", "plan", "--force-refresh"), "session-3\n");
+    assert.equal(grants[2].refresh_token, "renew-2");
+    await assert.rejects(g.agent("token", "plan", "--force-refresh"), (error) => {
+      assert.match(error.stderr, /no sign-in/);
+      assert.doesNotMatch(error.stderr, /renew-3/);
+      return true;
+    });
+    assert.equal(redirected, false);
+    assert.equal(await g.agent("token", "plan"), "session-3\n");
+    await assert.rejects(g.agent("token", "other"), /sign in first/);
+    assert.match(await g.agent("logout", "plan"), /signed out/);
+    await assert.rejects(g.agent("token", "plan"), /sign in first/);
+  },
+);

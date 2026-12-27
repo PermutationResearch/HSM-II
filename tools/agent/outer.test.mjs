@@ -68,6 +68,7 @@ function lab(t, settings = {}) {
   const env = {
     PATH: process.env.PATH,
     HOME: homedir(),
+    CHECKOUT_BIN: process.env.CHECKOUT_BIN ?? join(import.meta.dirname, "../checkout/checkout"),
     AGENT_KEYCHAIN: process.env.AGENT_KEYCHAIN,
     AGENT_CONFIG: join(root, "config"),
     AGENT_STATE: join(root, "state"),

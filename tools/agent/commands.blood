@@ -24,8 +24,8 @@ pub fn token_cli(provider: str, account: u64, list: bool, force_refresh: bool = 
     }
     let place = choose("$provider/x", "")?.place
     // A sign-in that a broker keeps is renewed there; a plain key has no end.
-    if force_refresh { let _ = lent_token(place.url, true)? }
-    let keys = place.keys()?
+    if force_refresh && !place.oauth { let _ = lent_token(place.url, true)? }
+    let keys: Vec<str> = if force_refresh && place.oauth { [place.subscription(true)?] } else { place.keys()? }
     if list {
         // Only the ends of a key are shown in a list.
         for k in 0..keys.len() { let key = keys[k].clone(); std.sys.Stdio.write_out("${k + 1}  ${start_account(place, keys.len(), k)}  ${if key.len() > 8 { "…${key[key.len() - 4..key.len()]}" } else { "set" }}\n")? }

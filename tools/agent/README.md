@@ -125,14 +125,35 @@ the same files (read only). The `--registry` flag takes precedence over
 against its published sum, and wants `-y` for one that ships scripts. `publish`
 refuses files that hold what looks like a key.
 
-For Skillshare, explicitly pass `--registry https://skills.omp.sh`. The installed
-`omp` client (`OMP_BIN` to choose it) handles the whole operation, including
-authentication, prompts, project detection, install paths and lock files.
-Its account actions `owner`, `token` and `import` are available this way.
+For Skillshare, pass `--registry https://skills.omp.sh` or set that URL in
+your registry settings. Agent reads public `search` and `info` results directly.
+An HTTP(S) `skills.registryUrl` selects a Skillshare API mirror for reads
+and installs. Use `skills.registry_url` for a web folder serving `index.json`.
+The mirror receives no publish token. Use HTTPS except for a local fixture.
 Local registry errors never trigger a fallback to Skillshare.
 
+Agent installs Skillshare releases from their gzip tarballs using Python 3.
+It verifies SHA-512 against the release and any existing lock for the same
+version before unpacking. Scripts require `--yes`. The project manifest and
+lock live in `.omp/skills.json` and `.omp/skills.lock.json`. With `--global`
+they live under `~/.omp/agent`. An uninstall removes the selection and keeps
+the shared files in `~/.omp/skillshare`. When `AGENT_CONFIG` is set, it
+replaces `~/.omp` for both global selections and the shared store.
+
+On the official registry, publishing, tags and account actions (`owner`,
+`token`, `import`) run through the installed `omp` client. An explicit
+`OMP_BIN` selects that client for official reads and installs as well.
+Skillshare packages put their version in the `metadata.version` field of
+`SKILL.md`. Check the package with `--dry-run` before publishing.
+
     agent skill search "pdf" --sort downloads --json --registry https://skills.omp.sh
+    agent skill info @alice/pdf-tools@^1.2.0 --json --registry https://skills.omp.sh
     agent skill install @alice/pdf-tools --registry https://skills.omp.sh
+
+Skillshare search defaults to relevance and also accepts `--sort downloads`
+and `--sort recent`. Select a release by exact version, distribution tag or
+numeric caret range. With a release selector, `info --json` returns the
+version record. Without one it returns the package metadata.
 
 ### Settings
 
@@ -669,6 +690,18 @@ They were tried against stand-ins that check the signature, not the real clouds.
     agent wm-bench MODEL...          how much each keeps in mind
     agent size-bench MODEL...        what each knows by heart, beside a 1.5B model
     agent count FILE --model M       tokens, as the model's server counts them
+
+For a provider that supports OAuth discovery, dynamic client registration and
+PKCE, enable browser sign-in in your own `config.json`.
+
+    {"providers":{"plan":{"url":"https://llm.example/v1","oauth":true}}}
+
+Run `agent login plan`, authorize the connection in the browser and try
+`agent models plan`. Agent keeps the session under the provider name and
+URL, renews the access token before it expires and sends a bearer token on
+model requests. `agent logout plan` removes that local session. Providers
+with proprietary subscription flows can still use their own CLI or
+`agent login omp:PROVIDER` and `--engine omp`.
 
 A key comes from the provider's own variable (`$ANTHROPIC_API_KEY`), its
 `key_command`, or the keychain. `$AGENT_API_KEY` goes only to a server given by
@@ -2128,6 +2161,13 @@ for accessibility tests. `at-spi2-core` provides the `org.a11y.Bus`
 service. Include `x11-utils`, `pulseaudio-utils` and `python3-gi-cairo` when
 installing without recommended packages. A test of `dsm.test.mjs` uses
 radare2 where it is installed.
+
+For licensed clients, set `AGENT_TEST_IDA_PYTHON` or
+`AGENT_TEST_BINJA_PYTHON` to the absolute path of a Python interpreter
+configured for that client. Run `node --test licensed-adapters.mjs` from
+`tools/agent`. The test compiles a two-function C fixture, checks the functions
+reported by each selected adapter and verifies that the original file did
+not change. It does not install clients or request licenses.
 
 ## Small commands
 

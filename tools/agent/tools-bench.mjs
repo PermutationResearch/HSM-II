@@ -24,3 +24,16 @@ export async function run(t, calls, settings, prepare) {
   await l.pipe("go\n");
   return { l, said: answers(l) };
 }
+
+// The requests of a stage come at once, so the judge answers by what it is asked.
+export const judge = (names, sketches, passages) => (body) => {
+  const asked = body.messages.at(-1).content;
+  if (!asked.startsWith("For each numbered")) return { say: "done" };
+  const items = asked.split("\n=== ").slice(1);
+  const by = asked.startsWith("For each numbered file name")
+    ? names
+    : asked.startsWith("For each numbered sketch")
+      ? sketches
+      : passages;
+  return { say: JSON.stringify(Object.fromEntries(items.map((x, k) => [k + 1, by(x)]))) };
+};

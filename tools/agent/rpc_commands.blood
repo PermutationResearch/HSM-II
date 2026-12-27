@@ -243,7 +243,7 @@ priv fn rpc_ill_typed(kind: str, v: std.json.Value) -> Option<str> {
 }
 
 fn Rpc.login(mut r: Rpc, id: str, provider: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
-    if !one_of(["claude", "codex", "openrouter", "vertex", "bedrock"], provider) { r.wrong(id, "login", "$provider takes a key, which is typed in a terminal: agent key add $provider")?; return }
+    if !login_names().contains(provider) { r.wrong(id, "login", "$provider takes a key, which is typed in a terminal: agent key add $provider")?; return }
     let cmd = std.sys.command(r.me)
     for w in ["login", provider.clone()] { std.sys.arg(mut cmd, w) }
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: false, reset_sigpipe: true })?
@@ -267,7 +267,7 @@ fn Rpc.login(mut r: Rpc, id: str, provider: str) needs { Machine, std.sys.Stdio 
 
 fn Rpc.logout_accounts(mut r: Rpc, id: str, command: str, v: std.json.Value) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
     let provider = text_at(v, "providerId")
-    let signer = one_of(["claude", "codex", "vertex", "bedrock"], provider)
+    let signer = one_of(["claude", "codex", "vertex", "bedrock"], provider) || [p.name.clone() for p in places() ?? [] if p.oauth].contains(provider)
     if command == "get_logout_accounts" {
         let kind = if signer { "oauth" } else { "api_key" }
         r.done(id, command, "{\"accounts\":[{\"credentialId\":1,\"provider\":${quote(provider)},\"label\":${quote(provider)},\"detail\":\"\",\"type\":\"$kind\",\"active\":true}]}")?
@@ -649,7 +649,7 @@ fn Rpc.command(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } f
             }
         },
         "get_login_providers" => {
-            let all = ["{\"id\":\"$p\",\"name\":\"$p\",\"available\":true}" for p in ["claude", "codex", "openrouter", "vertex", "bedrock"]]
+            let all = ["{\"id\":${quote(p)},\"name\":${quote(p)},\"available\":true}" for p in login_names()]
             r.done(id, kind, "{\"providers\":${json_list(all)}}")?
         },
         "login" => r.login(id, text_at(v, "providerId"))?,

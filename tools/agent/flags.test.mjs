@@ -76,6 +76,7 @@ async function lab(t) {
   );
   const env = {
     PATH: process.env.PATH,
+    CODE_INDEX_BIN: process.env.CODE_INDEX_BIN,
     HOME: homedir(),
     AGENT_KEYCHAIN: process.env.AGENT_KEYCHAIN,
     AGENT_CONFIG: join(root, "config"),

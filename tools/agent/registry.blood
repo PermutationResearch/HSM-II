@@ -35,12 +35,19 @@ priv fn web_bytes(url: str, to: str) needs { Machine } fails { Failed, std.sys.I
     if ran.code != 0 { fail Failed { why: "cannot get $url: ${clip(std.text.trim(ran.note), 300)}" } }
 }
 
+// The native setting names the index.json format. omp's registryUrl can
+// also point to a Skillshare HTTP API.
+priv fn SkillWords.registry_address(w: SkillWords) -> (str, bool) needs { Machine } fails { Failed } {
+    if !w.registry.is_empty() { return (w.registry.clone(), false) }
+    let own = own_part("skills")?
+    let native = text_at(own, "registry_url")
+    if !native.is_empty() { return (native, false) }
+    let url = text_at(own, "registryUrl")
+    (url.clone(), url.starts_with("http://") || url.starts_with("https://"))
+}
+
 priv fn SkillWords.open(w: SkillWords) -> Registry needs { Machine } fails { Failed, std.sys.IoError } {
-    let address = if w.registry.is_empty() {
-        let own = own_part("skills")?
-        let native = text_at(own, "registry_url")
-        if native.is_empty() { text_at(own, "registryUrl") } else { native }
-    } else { w.registry.clone() }
+    let address = w.registry_address()?.0
     if address.is_empty() { fail Failed { why: "say which registry: --registry, or skills.registry_url; a folder or a Git address" } }
     let r = Registry { address: address.clone() }
     let remote = address.starts_with("git@") || address.starts_with("ssh://") || address.starts_with("file://") || address.ends_with(".git") && address.starts_with("https://")
@@ -198,6 +205,22 @@ priv fn Package.pick(p: Package, range: str) -> (str, Release) fails { Failed } 
         if fits && n >= most { most = n; best = .Some((v.0.clone(), v.1.clone())) }
     }
     best ?? fail Failed { why: "${p.name} has no version $range" }
+}
+
+// An exact version or tag may also name a prerelease. Numeric caret ranges
+// follow the same selection rules as the local registry.
+priv fn skillshare_version(reply: std.json.Value, name: str, wanted: str) -> str fails { Failed } {
+    let versions = dig(reply, ["versions"])
+    let tag = text_at(dig(reply, ["distTags"]), if wanted.is_empty() { "latest" } else { wanted })
+    if !tag.is_empty() { return tag }
+    if wanted.is_empty() { return text_at(reply, "latestVersion") }
+    if names_in(versions).contains(wanted) { return wanted.clone() }
+    let package = Package { name: name.clone() }
+    for version in names_in(versions) {
+        let yanked = dig(versions, [version.clone(), "yanked"]).as_bool() ?? false
+        package.versions.push((version.clone(), Release { yanked }))
+    }
+    package.pick(wanted)?.0
 }
 
 /// Where installed skills and their two lists are.
@@ -455,8 +478,7 @@ priv fn SkillWords.look(w: SkillWords, sort: str) -> u8 needs { Machine, std.sys
 }
 
 // Keep Skillshare's account protocol and credentials in its own client.
-// This path is selected only by an explicit --registry, never by a failed
-// local lookup. A target after -- cannot turn into an extra client flag.
+// A target after -- cannot turn into an extra client flag.
 priv fn SkillWords.skillshare(w: SkillWords, sort: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     match w.what {
         "install" | "update" | "uninstall" | "publish" | "version" | "tag" | "yank" | "deprecate" | "search" | "info" | "list" | "owner" | "token" | "import" => {},
@@ -481,7 +503,13 @@ priv fn SkillWords.skillshare(w: SkillWords, sort: str) -> u8 needs { Machine, s
 
 /// `agent skill`, all of it.
 pub fn skill_cli(w: SkillWords, sort: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
-    if w.registry == "https://skills.omp.sh" || w.registry == "https://skills.omp.sh/" { return w.skillshare(sort)? }
+    let (address, mirror) = w.registry_address()?
+    let official = address == "https://skills.omp.sh" || address == "https://skills.omp.sh/"
+    if (official || mirror) && (!official || (std.sys.Env.var("OMP_BIN") ?? "").is_empty()) {
+        if one_of(["search", "info"], w.what) { return w.skillshare_read(address, sort)? }
+        if one_of(["install", "update", "uninstall"], w.what) { return w.share_install(address)? }
+    }
+    if official && !one_of(["add", "remove", "list"], w.what) { return w.skillshare(sort)? }
     if !w.packages.is_empty() || !w.expires.is_empty() { fail Failed { why: "--package and --expires require --registry https://skills.omp.sh" } }
     match w.what {
         "list" | "add" | "remove" => {

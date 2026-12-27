@@ -270,6 +270,7 @@ pub fn Knows.skills(k: Knows) -> Vec<Skill> needs { std.sys.Fs, std.sys.Env } {
             if folder == ".claude/skills" && !claude || folder == ".agents/skills" && !agents || folder == ".omp/skills" && !omp { continue }
             k.skills_in(std.path.join(k.root, folder), folder, false, mut out)
         }
+        if omp { share_skills(k.root, false, mut out) }
         let own: Vec<str> = [std.path.join(k.ours, "skills")]
         for p in packs(k.root) { own.push(std.path.join(p, "skills")) }
         for h in HOLDERS {
@@ -277,6 +278,7 @@ pub fn Knows.skills(k: Knows) -> Vec<Skill> needs { std.sys.Fs, std.sys.Env } {
             own.push(std.path.join(k.home, "$h/skills"))
         }
         for o in own { k.skills_in(o, "", true, mut out) }
+        if run_allows(k.root, "skills", "enablePiUser") { share_skills(k.root, true, mut out) }
     }
     for folder in run_words(k.root, "skills", "customDirectories") { k.skills_in(folder, "", true, mut out) }
     let only = run_words(k.root, "skills", "includeSkills")

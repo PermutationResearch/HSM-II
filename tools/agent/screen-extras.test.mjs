@@ -37,7 +37,9 @@ test("titleSpinner turns in the title while the model works", async (t) => {
 test("shimmer brightens a stretch of the working line", async (t) => {
   const out = await chat(t, { display: { shimmer: "kitt" } });
   assert.match(out, /\x1b\[22m\x1b\[1m.{1,12}\x1b\[22m\x1b\[2m/);
-  assert.doesNotMatch(await chat(t, {}), /\x1b\[22m\x1b\[1m/);
+  // The default is classic. Exercise the explicit opt-out separately.
+  assert.match(await chat(t, {}), /\x1b\[22m\x1b\[1m.{1,12}\x1b\[22m\x1b\[2m/);
+  assert.doesNotMatch(await chat(t, { display: { shimmer: "disabled" } }), /\x1b\[22m\x1b\[1m/);
 });
 
 test("contextLine fills the gap, transparent false puts a background behind", async (t) => {

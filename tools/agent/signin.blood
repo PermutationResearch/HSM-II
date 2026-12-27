@@ -47,7 +47,11 @@ priv fn renewed_alone(url: str, within: i64) -> str needs { Machine } fails { Fa
 /// Asks with curl, keeping what is sent out of the list of programs.
 priv fn ask_web(url: str, how: str) -> str needs { Machine } fails { Failed } {
     let cmd = std.sys.command("/usr/bin/curl")
-    for a in ["-sS", "-L", "--max-time", "30", "-K", "-", "--", url.clone()] { std.sys.arg(mut cmd, a) }
+    // Never replay authorization codes or refresh tokens at a redirect target.
+    // Discovery is a GET with no credentials and may redirect.
+    std.sys.arg(mut cmd, "-q")
+    if how.is_empty() { std.sys.arg(mut cmd, "-L") }
+    for a in ["-sS", "--proto", "=http,https", "--max-time", "30", "-K", "-", "--", url.clone()] { std.sys.arg(mut cmd, a) }
     let ran = try { talk(cmd, how)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run curl: ${kind.message()}" } }
     if ran.code != 0 { fail Failed { why: "$url: ${std.text.trim(ran.note)}" } }
     ran.text
@@ -56,7 +60,14 @@ priv fn ask_web(url: str, how: str) -> str needs { Machine } fails { Failed } {
 priv fn tokens(url: str, form: str) -> std.json.Value needs { Machine } fails { Failed } {
     let said = ask_web(url, "data = \"$form\"\n")?
     let v = std.json.Value.parse(said) ?? std.json.Value.Null
-    if text_at(v, "access_token").is_empty() { fail Failed { why: "no sign-in: ${clip(if text_at(v, "error_description").is_empty() { said } else { "${text_at(v, "error")}: ${text_at(v, "error_description")}" }, 400)}" } }
+    if text_at(v, "access_token").is_empty() {
+        // The server may echo submitted credentials in the body or description.
+        let cause = match text_at(v, "error") {
+            "invalid_request" | "invalid_client" | "invalid_grant" | "unauthorized_client" | "unsupported_grant_type" | "invalid_scope" => text_at(v, "error"),
+            _ => "the token endpoint returned no access token",
+        }
+        fail Failed { why: "no sign-in: $cause" }
+    }
     v
 }
 
@@ -82,7 +93,8 @@ pub fn sign_in(url: str) needs { Machine, std.sys.Stdio, std.sys.Random, std.sys
     if lend_sign(url, secret_get(VAULT, url))? { let _gone: Option<()> = try secret_drop(VAULT, url) }
 }
 
-pub fn sign_in_here(url: str) needs { Machine, std.sys.Stdio, std.sys.Random, std.sys.Net } fails { Failed } {
+pub fn sign_in_here(url: str, account: str = "") needs { Machine, std.sys.Stdio, std.sys.Random, std.sys.Net } fails { Failed } {
+    if !url.starts_with("https://") && !on_this_mac(url) { fail Failed { why: "sign-in requires HTTPS or a loopback URL" } }
     let origin = origin_of(url)
     let path = url[origin.len()..url.len()].clone()
     let about: std.json.Value = .Null
@@ -92,6 +104,7 @@ pub fn sign_in_here(url: str) needs { Machine, std.sys.Stdio, std.sys.Random, st
     }
     let server = dig(about, ["authorization_servers"]).at(0) ?? std.json.Value.Null
     let issuer = std.text.trim_matches(server.as_str() ?? origin, "/")
+    if !issuer.starts_with("https://") && !on_this_mac(issuer) { fail Failed { why: "sign-in requires an HTTPS or loopback issuer" } }
     let base = origin_of(issuer)
     let tail = issuer[base.len()..issuer.len()].clone()
     let doors: std.json.Value = .Null
@@ -101,22 +114,22 @@ pub fn sign_in_here(url: str) needs { Machine, std.sys.Stdio, std.sys.Random, st
     }
     let start = text_at(doors, "authorization_endpoint")
     let give = text_at(doors, "token_endpoint")
-    for x in [start.clone(), give.clone()] { if !x.starts_with("https://") && !x.starts_with("http://127.0.0.1") && !x.starts_with("http://localhost") { fail Failed { why: "$url does not say where to sign in" } } }
+    for x in [start.clone(), give.clone()] { if !x.starts_with("https://") && !on_this_mac(x) { fail Failed { why: "$url does not say where to sign in" } } }
 
     let here = std.sys.Ipv4Addr.parse("127.0.0.1") ?? fail Failed { why: "no address" }
     let door = try { std.sys.Net.listen(std.sys.SocketAddr.v4(here, (std.num.parse_u64(std.sys.Env.var("AGENT_SIGNIN_PORT") ?? "") ?? 0).to_u16()), std.sys.ListenOptions {})? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot wait for the browser: ${kind.message()}" } }
     let port = std.sys.Net.local_port(door) ?? 0u16
-    let went = try sign_in_at(url, door, port, about, issuer, doors)
+    let went = try sign_in_at(url, door, port, about, issuer, doors, account)
     std.sys.Net.close_quiet(move door)
     went?
 }
 
-priv fn sign_in_at(url: str, door: std.os.Fd, port: u16, about: std.json.Value, issuer: str, doors: std.json.Value) needs { Machine, std.sys.Stdio, std.sys.Random, std.sys.Net } fails { Failed } {
+priv fn sign_in_at(url: str, door: std.os.Fd, port: u16, about: std.json.Value, issuer: str, doors: std.json.Value, account: str) needs { Machine, std.sys.Stdio, std.sys.Random, std.sys.Net } fails { Failed } {
     let start = text_at(doors, "authorization_endpoint")
     let give = text_at(doors, "token_endpoint")
     let back = "http://127.0.0.1:$port/callback"
     let register = text_at(doors, "registration_endpoint")
-    if register.is_empty() { fail Failed { why: "$issuer lets no new program sign in by itself; put a token in the headers of the server instead" } }
+    if !register.starts_with("https://") && !on_this_mac(register) { fail Failed { why: "$issuer lets no new program sign in by itself; put a token in the headers of the server instead" } }
     let me = std.json.Value.parse(ask_web(register, "header = \"Content-Type: application/json\"\ndata = \"{\\\"client_name\\\":\\\"Blood agent\\\",\\\"redirect_uris\\\":[\\\"$back\\\"],\\\"grant_types\\\":[\\\"authorization_code\\\",\\\"refresh_token\\\"],\\\"response_types\\\":[\\\"code\\\"],\\\"token_endpoint_auth_method\\\":\\\"none\\\"}\"\n")?) ?? std.json.Value.Null
     let id = text_at(me, "client_id")
     if id.is_empty() { fail Failed { why: "$issuer did not take us as a program" } }
@@ -136,8 +149,8 @@ priv fn sign_in_at(url: str, door: std.os.Fd, port: u16, about: std.json.Value, 
     let more = if text_at(me, "client_secret").is_empty() { "" } else { "&client_secret=${web_quoted(text_at(me, "client_secret"))}" }
     let got = tokens(give, "grant_type=authorization_code&code=${web_quoted(code)}&redirect_uri=${web_quoted(back)}&client_id=${web_quoted(id)}&code_verifier=$proof&resource=${web_quoted(url)}$more")?
     let now = std.sys.Clock.wall().ns / 1_000_000_000
-    secret_put(VAULT, url, std.json.encode(Signed { access_token: text_at(got, "access_token"), refresh_token: text_at(got, "refresh_token"), expires_at: if dig(got, ["expires_in"]).as_i64() is .Some(n) { now + n } else { 0 }, client_id: id, client_secret: text_at(me, "client_secret"), token_endpoint: give, resource: url.clone(), minted: now }))?
-    know_signin(url)?
+    secret_put(VAULT, if account.is_empty() { url.clone() } else { account.clone() }, std.json.encode(Signed { access_token: text_at(got, "access_token"), refresh_token: text_at(got, "refresh_token"), expires_at: if dig(got, ["expires_in"]).as_i64() is .Some(n) { now + n } else { 0 }, client_id: id, client_secret: text_at(me, "client_secret"), token_endpoint: give, resource: url.clone(), minted: now }))?
+    if account.is_empty() { know_signin(url)? }
 }
 
 /// `login openrouter`: OpenRouter lets any program ask a person for a key of
@@ -146,7 +159,7 @@ priv fn sign_in_at(url: str, door: std.os.Fd, port: u16, about: std.json.Value, 
 pub fn openrouter_sign_in(account: str) needs { Machine, std.sys.Stdio, std.sys.Random, std.sys.Net } fails { Failed } {
     let url: str = ""
     for p in places()? { if p.name == "openrouter" { url = std.text.trim_matches(p.url, "/").clone() } }
-    if !url.starts_with("https://") && !url.starts_with("http://127.0.0.1") { fail Failed { why: "the `openrouter` provider has no https address" } }
+    if !url.starts_with("https://") && !on_this_mac(url) { fail Failed { why: "the `openrouter` provider has no https address" } }
     let here = std.sys.Ipv4Addr.parse("127.0.0.1") ?? fail Failed { why: "no address" }
     let wanted = (std.num.parse_u64(std.sys.Env.var("AGENT_SIGNIN_PORT") ?? "") ?? 54_549).to_u16()
     // The port may be taken; any other does as well.
@@ -174,7 +187,7 @@ priv fn openrouter_key(url: str, door: std.os.Fd, port: u16) -> str needs { Mach
     let said = ask_web("$url/auth/keys", "header = \"Content-Type: application/json\"\ndata = $asked\n")?
     let v = std.json.Value.parse(said) ?? std.json.Value.Null
     let key = text_at(v, "key")
-    if key.is_empty() { fail Failed { why: "no sign-in: ${clip(said, 400)}" } }
+    if key.is_empty() { fail Failed { why: "no sign-in: OpenRouter returned no key" } }
     key
 }
 

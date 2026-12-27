@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { BIN, lab } from "./chat-bench.mjs";
 
-import { answers, config, offered, file, put, run } from "./tools-bench.mjs";
+import { answers, config, offered, file, judge, put, run } from "./tools-bench.mjs";
 
 test("bash.patterns deny in every mode, and allow only what they can see", async (t) => {
   const bash = (command) => ["bash", { command }];
@@ -294,19 +294,6 @@ test("each tool switch refuses its tool", async (t) => {
   for (const [i, one] of said.entries())
     assert.match(one, /switched off|launch\.enabled/, calls[i][0]);
 });
-
-// The requests of a stage come at once, so the judge answers by what it is asked.
-const judge = (names, sketches, passages) => (body) => {
-  const asked = body.messages.at(-1).content;
-  if (!asked.startsWith("For each numbered")) return { say: "done" };
-  const items = asked.split("\n=== ").slice(1);
-  const by = asked.startsWith("For each numbered file name")
-    ? names
-    : asked.startsWith("For each numbered sketch")
-      ? sketches
-      : passages;
-  return { say: JSON.stringify(Object.fromEntries(items.map((x, k) => [k + 1, by(x)]))) };
-};
 
 test("a question rings the terminal and may go unanswered after ask.timeout", async (t) => {
   const ask = { calls: [["ask", { question: "Which one?" }]] };

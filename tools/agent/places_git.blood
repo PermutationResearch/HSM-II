@@ -34,7 +34,10 @@ pub fn git_home_note(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
 /// are Windows's, so they copy as `auto` does.
 pub fn wt_backend() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     let word = knob_word("", "isolation", "backend", "auto")
-    if word == "overlayfs" { [] } else if one_of(["apfs", "reflink", "btrfs", "zfs", "rcopy"], word) { ["--copy", "--backend", word] } else { ["--copy"] }
+    if word == "overlayfs" { return [] }
+    if one_of(["auto", "projfs", "block-clone"], word) { return ["--copy"] }
+    // Checkout validates explicit copy backends and reports unsupported ones.
+    ["--copy", "--backend", word]
 }
 
 /// `worktree.base` as a full path, or nothing if none is set.

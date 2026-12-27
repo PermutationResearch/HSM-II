@@ -485,8 +485,12 @@ pub fn View.call(mut v: View, name: str, input: str) needs { Machine, std.sys.St
     v.marking = name == "read" && v.read_marked && (file.ends_with(".md") || file.ends_with(".markdown")) || v.mcp_marked && name.contains("__")
     if name == "bash" && v.shell_drawn {
         v.commands.push(e.command.clone())
-        v.say("$BLUE●$OFF bash\n")?
-        if how != "concise" && how != "compact" { for l in first_lines(e.command, 12) { v.say("  $GREEN$$$OFF ${plain(clip(l, 600))}\n")? } }
+        if how == "concise" || how == "compact" {
+            v.say("$BLUE●$OFF bash $DIM${plain(one_line(e.command, 600))}$OFF\n")?
+        } else {
+            v.say("$BLUE●$OFF bash\n")?
+            for l in first_lines(e.command, 12) { v.say("  $GREEN$$$OFF ${plain(clip(l, 600))}\n")? }
+        }
         return
     }
     let about = plain(clip("${e.command}${e.path}${e.query}${e.pattern}${e.summary}", 600))

@@ -11,6 +11,8 @@ pub struct Provider {
     url: str
     tongue: Tongue = .Chat
     cloud: Cloud = .Nobody
+    /// Sign in with OAuth discovery and PKCE instead of a static API key.
+    oauth: bool = false
     /// The environment variable with its key.
     env: str = ""
     /// A command that prints its key.
@@ -114,6 +116,8 @@ pub fn places() -> Vec<Provider> needs { Machine } fails { Failed } {
         if !text_at(v, "key_command").is_empty() { base.command = text_at(v, "key_command") }
         let local = one_of(["ollama", "lmstudio", "llamacpp", "vllm"], maker_named(name)) && text_at(v, "key_env").is_empty()
         base.common = (base.env.is_empty() || local) && base.command.is_empty()
+        base.oauth = dig(v, ["oauth"]).as_bool() ?? false
+        if base.oauth { base.keyed = "Authorization: Bearer " }
         base.accounts = words_in(dig(v, ["accounts"]))
         let heads = dig(v, ["headers"])
         for h in names_in(heads) { base.headers.push("$h: ${text_at(heads, h)}") }
@@ -302,6 +306,7 @@ pub fn Provider.keys(p: Provider, stored: Option<Vec<str>> = .None) -> Vec<str> 
         out.push(sound_key(k)?)
         return out
     }
+    if p.oauth { return [p.subscription(false)?] }
     let names: Vec<str> = [p.env.clone()]
     for n in p.also { names.push(n.clone()) }
     names.push(if p.common { "AGENT_API_KEY" } else { "" })
