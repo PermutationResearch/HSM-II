@@ -30,7 +30,7 @@ const referenceTokens = [
 ];
 data.status = { ...data.status, reference_tape_available: true, snapshot_ts: now, datasets: { analytics: 'snapshot', tape: 'snapshot', chain_head: 'unavailable' } };
 
-const browser = await chromium.launch(launchOptions({ headless: true, executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' }));
+const browser = await chromium.launch(launchOptions({ headless: true }));
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const errors = [];

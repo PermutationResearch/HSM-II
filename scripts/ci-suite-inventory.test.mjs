@@ -136,6 +136,51 @@ test("package execution preserves its exit status and working directory", (t) =>
   assert.equal(result.status, 23, result.stdout + result.stderr);
 });
 
+test("only the release digest shard restores every tracked input before testing", (t) => {
+  const { root } = fixture(t, {
+    "scripts/a.test.mjs": pass,
+    "scripts/company-os-release-spine-contract.test.mjs": `
+      import test from "node:test";
+      import assert from "node:assert/strict";
+      import { readFileSync } from "node:fs";
+      test("release inputs", () => {
+        assert.equal(readFileSync("CompanyConsoleAd.mp4", "utf8"), "video");
+        assert.equal(readFileSync("web/remotion-company-console-ad/public/v3/sound.wav", "utf8"), "audio");
+        assert.equal(readFileSync("archive/result.json", "utf8"), "{}");
+      });`,
+    "CompanyConsoleAd.mp4": "video",
+    "web/remotion-company-console-ad/public/v3/sound.wav": "audio",
+    "archive/result.json": "{}",
+  });
+  const git = (...args) => execFileSync("git", args, { cwd: root, env });
+  git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.org",
+    "commit",
+    "-qm",
+    "initial",
+  );
+  git("sparse-checkout", "set", "--no-cone", "/scripts/");
+  for (const shard of ["1/2", "2/2"]) {
+    const result = spawnSync(
+      process.execPath,
+      [cli, "run", "--suite", "node:scripts", "--root", root],
+      {
+        env: { ...env, GITHUB_ACTIONS: "true", CI_SCRIPT_SHARD: shard },
+        encoding: "utf8",
+      },
+    );
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const video = git("ls-files", "-t", "CompanyConsoleAd.mp4").toString();
+    assert.equal(
+      video.trim(),
+      shard === "1/2" ? "S CompanyConsoleAd.mp4" : "H CompanyConsoleAd.mp4",
+    );
+  }
+});
+
 test("a tracked Bun lock selects frozen Bun installation without a packageManager field", (t) => {
   const repo = fixture(t, {
     "services/durable/package.json": JSON.stringify({

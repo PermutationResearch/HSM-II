@@ -629,13 +629,13 @@ function main(argv) {
     } else if (process.env.CI_SCRIPT_SHARD) {
       if (suite.id === "node:scripts") {
         args = scriptShardArgs(suite, process.env.CI_SCRIPT_SHARD);
-        // The release digest hashes every tracked byte, including the audio
-        // excluded from the initial matrix checkout. Only its owner needs it.
+        // The release digest reads every tracked file from disk. Restore the
+        // whole tree on its owning shard, regardless of the initial filters.
         if (
           process.env.GITHUB_ACTIONS === "true" &&
           args.includes("scripts/company-os-release-spine-contract.test.mjs")
         ) {
-          git(root, ["sparse-checkout", "add", "/web/remotion-company-console-ad/public/**/*.wav"]);
+          git(root, ["sparse-checkout", "disable"]);
         }
       } else if (suite.id === "node:skills/anatomy/scripts") {
         args.splice(args.indexOf("--test") + 1, 0, "--test-shard=" + process.env.CI_SCRIPT_SHARD);
