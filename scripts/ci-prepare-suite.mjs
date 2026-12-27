@@ -36,6 +36,7 @@ function preparation(root, selected) {
   const requiredArtifacts = [];
   const add = (label, runner, args, cwd = ".", phase = "setup") =>
     commands.push({ phase, label, runner, args, cwd });
+  let browserProbeDirectory;
   const installPackage = (directory) => {
     const manifest = posix.join(directory, "package.json");
     if (!tracked.has(manifest))
@@ -66,8 +67,9 @@ function preparation(root, selected) {
       process.env.CI_CHROMIUM_CACHED !== "true" &&
       process.env.PLAYWRIGHT_BROWSERS_PATH?.startsWith("/")
     ) {
+      browserProbeDirectory = directory;
       add(
-        "npm ci and locked Chromium prefetch",
+        "npm ci and locked Chromium launches",
         "node",
         [join(scriptDirectory, "ci-npm-with-chromium.mjs")],
         directory,
@@ -136,12 +138,13 @@ function preparation(root, selected) {
     }
     const { browserPackage } = suite;
     if (browserPackage) {
-      add(
-        "verify or install Chromium for browser tests",
-        "node",
-        [join(scriptDirectory, "ci-ensure-chromium.mjs")],
-        browserPackage,
-      );
+      if (browserPackage !== browserProbeDirectory)
+        add(
+          "verify or install Chromium for browser tests",
+          "node",
+          [join(scriptDirectory, "ci-ensure-chromium.mjs")],
+          browserPackage,
+        );
       add(
         "publish installed Chromium executable",
         "node",
@@ -221,7 +224,7 @@ console.log("verified Chromium executable: " + executable);
 }
 
 // The Market Desk install has no lifecycle dependency on the sibling JSON
-// renderer. Start both within the setup clock, then join before browser probes.
+// renderer. Join both before publishing the verified executable.
 async function installMarketDependencies(root, commands) {
   const results = await Promise.all(
     commands.map(

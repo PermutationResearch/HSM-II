@@ -640,6 +640,11 @@ test("cold Market Desk setup overlaps only the locked browser and still requires
     "web/market-desk/package.json": packageWithDependencies,
     "web/market-desk/package-lock.json": JSON.stringify({
       packages: {
+        "node_modules/playwright": {
+          version: "1.2.3",
+          integrity: "sha512-" + "A".repeat(86) + "==",
+          dependencies: { "playwright-core": "1.2.3" },
+        },
         "node_modules/playwright-core": {
           version: "1.2.3",
           integrity: "sha512-" + "A".repeat(86) + "==",
@@ -683,6 +688,75 @@ echo 'if(process.argv.slice(2).join(" ")!=="install chromium")process.exit(76);r
   });
   assert.notEqual(missing.status, 0);
   assert.match(missing.stderr, /json-runtime\/node_modules/);
+});
+
+test("both Market Desk browser launches overlap npm ci and must match the installed release", (t) => {
+  const locked = { version: "1.2.3", integrity: "sha512-" + "A".repeat(86) + "==" };
+  const root = fixture(t, {
+    "web/research/core/json-runtime/package.json": packageWithDependencies,
+    "web/research/core/json-runtime/package-lock.json": "{}\n",
+    "web/market-desk/package.json": packageWithDependencies,
+    "web/market-desk/package-lock.json": JSON.stringify({
+      packages: {
+        "node_modules/playwright-core": locked,
+        "node_modules/playwright": {
+          ...locked,
+          dependencies: { "playwright-core": locked.version },
+        },
+      },
+    }),
+  });
+  const stub = installer(root, 99);
+  writeFileSync(
+    join(root, "stubs/npm"),
+    `#!/usr/bin/env bash
+set -eu
+test "$*" = ci
+if [[ "$PWD" == */json-runtime ]]; then exit 0; fi
+mkdir -p node_modules/{playwright,playwright-core}
+echo 'if(process.argv.slice(2).join(" ")!=="install chromium")process.exit(76)' > node_modules/playwright-core/cli.js
+cat >node_modules/playwright/index.js <<'JS'
+const {writeFileSync} = require("node:fs");
+exports.chromium = {
+  executablePath: () => process.execPath,
+  launch: async options => {
+    const kind = options.executablePath ? "full" : "shell";
+    writeFileSync(process.env.PROBE + "." + kind, "started");
+    if (process.env.FAULT === kind) throw Error("failed " + kind);
+    return {close: async () => {}};
+  }
+};
+JS
+if [[ "$PWD" == */web/market-desk ]]; then
+  if [[ "$FAULT" == drift ]]; then echo '/* different */' >>node_modules/playwright-core/cli.js; fi
+  for i in {1..100}; do
+    if [[ -f "$PROBE.full" && -f "$PROBE.shell" ]]; then exit 0; fi
+    sleep 0.02
+  done
+  exit 87
+fi
+`,
+  );
+  for (const fault of ["none", "full", "shell", "drift"]) {
+    const probe = join(root, fault);
+    const result = invoke(root, ["--suite", "package:web/market-desk", "--phase", "setup"], {
+      ...stub.environment,
+      PROBE: probe,
+      FAULT: fault,
+      GITHUB_ENV: probe + ".env",
+      PLAYWRIGHT_BROWSERS_PATH: join(root, "browsers"),
+      CI_CHROMIUM_CACHED: "false",
+    });
+    if (fault === "none") {
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(readFileSync(probe + ".env", "utf8"), /HSM_CHROME_EXECUTABLE=/);
+    } else {
+      assert.notEqual(result.status, 0);
+      assert.equal(existsSync(probe + ".env"), false);
+      if (fault !== "drift") assert.match(result.stderr, new RegExp("failed " + fault));
+      else assert.match(result.stderr, /playwright-core/);
+    }
+  }
 });
 
 test("script settlement tests require a built MCP client even on a dependency cache hit", (t) => {
