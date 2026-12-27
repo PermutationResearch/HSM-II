@@ -736,6 +736,18 @@ two files, though they remain one on disk.
 
 ## Windows drive from WSL
 
+To launch from PowerShell, build the pair on x86-64 Linux with Go, Blood
+0.0.23 and `file`. Run
+`bash tools/checkout/build-windows.sh --wsl /tmp/checkout-win` from the
+repository root. Copy both files together to a folder visible to WSL.
+Run `.\checkout.exe --help` from that folder. Set `CHECKOUT_WSL_DISTRO` to
+select a distribution with Bash and `wslpath`, or use the WSL default.
+
+The Windows launcher runs the adjacent `checkout-linux` engine. It translates
+absolute Windows paths, preserves drive letters for mounts and passes through
+standard input, output and the engine's exit status. Use Linux paths inside
+shell command strings. The launcher needs WSL even for commands without a mount.
+
 Install [WinFsp and rclone for Windows](https://rclone.org/commands/rclone_mount/#windows),
 use a WSL setup with Windows interop and localhost forwarding, and make sure
 `rclone.exe` is on the WSL path. From the Linux checkout build run
@@ -753,7 +765,7 @@ is available separately for clients and tests.
 - A loaded guest module `ovnfs.ko`: `share --kernel` speaks that protocol, and
   `kfs.test.mjs` is a userspace guest. A real guest still needs the module and a
   VMM doorbell.
-- A verified native `checkout.exe`. `bash tools/checkout/build-windows.sh`
+- A standalone Windows engine without WSL. `bash tools/checkout/build-windows.sh`
   requests a Windows target from Blood 0.0.23 and checks the PE file type.
   Mounting from WSL uses the Linux build and still needs a live Windows test.
 - No releases are published: `update` takes them from where you put them.
