@@ -152,7 +152,9 @@ function transcriptUpdates(wire) {
   const events = [];
   const updates = [];
   let pending = "";
-  for (const [, chunk, more, body] of wire.matchAll(/\x1b_tsp;f;(?:c=([^;]+);(m=1;)?)?([^\x1b]+)\x1b\\/g)) {
+  for (const [, chunk, more, body] of wire.matchAll(
+    /\x1b_tsp;f;(?:c=([^;]+);(m=1;)?)?([^\x1b]+)\x1b\\/g,
+  )) {
     assert.ok(Buffer.byteLength(body) <= 65536);
     if (chunk) pending += body;
     if (more) continue;

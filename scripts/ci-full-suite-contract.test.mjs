@@ -570,6 +570,35 @@ test("cache restore consumes the suite digest and never uploads an empty depende
   assert.equal(evaluate(save.if, { github, steps }), false);
 });
 
+test("Rust checkout keeps the workspace and inventory without historical captures", (t) => {
+  const root = fixture(t);
+  const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+  const paths = template(checkout["sparse-checkout"], {
+    matrix: { suite: { id: "rust:workspace" } },
+    env: suites.env,
+  });
+  const result = shell(
+    `
+    git init -q
+    mkdir -p src dogfood-output/screenshots tasks/session-integration-recovery-01a134ae/human-inventory
+    touch src/lib.rs Cargo.toml dogfood-output/screenshots/view.png
+    touch tasks/session-integration-recovery-01a134ae/human-inventory/{copy.rs,check.test.mjs,package.json}
+    git add -- Cargo.toml src dogfood-output tasks
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qm initial
+    printf '%s' "$PATTERNS" | git sparse-checkout set --no-cone --stdin
+    test -f Cargo.toml && test -f src/lib.rs || exit 1
+    test ! -f dogfood-output/screenshots/view.png
+    cd tasks/session-integration-recovery-01a134ae/human-inventory
+    test ! -f copy.rs
+    test -f check.test.mjs
+    test -f package.json
+  `,
+    root,
+    { PATTERNS: paths },
+  );
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test("matrix checkout avoids ad audio while retaining tracked tests and all history", (t) => {
   const root = fixture(t);
   const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
@@ -1226,6 +1255,10 @@ test("script runners verify Beads before executing or publishing it", (t) => {
   assert.ok(step && suiteSteps.indexOf(step) < prepareIndex);
   assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:scripts" } } }), true);
   assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:console-orphans" } } }), false);
+  assert.equal(
+    evaluate(step.if, { matrix: { suite: { id: "package:web/company-console" } } }),
+    true,
+  );
   assert.match(step.env.BR_SHA256, /^[a-f0-9]{64}$/);
   const root = fixture(t);
   const output = join(root, "path");
