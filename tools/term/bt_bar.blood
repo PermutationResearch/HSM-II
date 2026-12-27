@@ -34,7 +34,7 @@ priv fn bt_bar_read(text: str) -> BtBar {
             "provider" => bar.provider = said,
             "model" => bar.model = said,
             "effort" => effort = said,
-            "omp_chat" => {},
+            "omp_chat" | "omp_label" | "omp_context" => {},
             _ => bar.chips.push(said),
         }
     }

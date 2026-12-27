@@ -15,6 +15,7 @@ pub struct Line {
     pub clear_picker: str = ""
     pub home_menu: Vec<str> = []
     pub home_index: u64 = 0
+    pub dismissed: str = ""
     /// `tui.mouse` outside the fullscreen window: the terminal reports clicks,
     /// `cursor_row` is the screen row it says the cursor is on, and `clicks`
     /// the rows under it that a click opens.
@@ -261,7 +262,13 @@ pub fn Line.settle(mut l: Line) {
     l.rest = []
     if !l.secret.is_empty() { l.choose_secret("\u{1b}"); return }
     if !l.offered.is_empty() { let _ = l.choose_paste("\u{1b}"); return }
-    if l.home { l.home = false; l.home_menu = []; return }
+    if l.home && !l.home_menu.is_empty() {
+        l.dismissed = l.text.clone()
+        l.home_menu = []
+        l.home_index = 0
+        return
+    }
+    if l.home { l.home = false; return }
     if l.takes_escape() { l.leave() } else { l.escapes += 1 }
 }
 
@@ -337,7 +344,7 @@ pub struct Rows { pub rows: Vec<str>, pub row: u64, pub col: u64 }
 
 /// Breaks the text into rows of at most `cols` columns, two of which go to the
 /// mark in front.
-pub fn Line.rows(l: Line, cols: u64) -> Rows {
+pub fn Line.rows(l: Line, cols: u64, words: bool = false) -> Rows {
     let room = std.num.max(cols, 8) - 3
     let bad = l.wrong_places()
     let marked_now = false
@@ -348,6 +355,18 @@ pub fn Line.rows(l: Line, cols: u64) -> Rows {
     let wide: u64 = 0
     let k: u64 = 0
     while true {
+        // omp's editor keeps a word together if it fits on a fresh row.
+        // Only break inside a token when it exceeds the whole line.
+        if words && wide > 0 && k > 0 && k < l.text.len() && l.text.byte(k - 1) <= 32 && l.text.byte(k) > 32 {
+            let end = k
+            while end < l.text.len() && l.text.byte(end) > 32 { end += 1 }
+            let width = std.text.str_width(l.text[k..end])
+            if width <= room && wide + width > room {
+                out.rows.push(row.clone())
+                row = ""
+                wide = 0
+            }
+        }
         if k == l.at { out.row = out.rows.len(); out.col = wide + 2 }
         let in_bad = false
         for b in bad { if k >= b.0 && k < b.1 { in_bad = true } }

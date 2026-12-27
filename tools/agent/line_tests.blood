@@ -195,5 +195,7 @@ test "native first prompt uses the same completion list for arrows, clicks and E
     assert typed(home, "x").home_menu.is_empty()
     let back = typed(home, "\u{1b}")
     back.settle()
-    assert !back.home && back.text == "/"
+    assert back.home && back.text == "/" && back.dismissed == "/" && back.home_menu.is_empty()
+    let file = Line { home: true, home_menu: ["@src/main.txt "], text: "read @sr", at: 8 }
+    assert file.take([13]) == .Nothing && file.text == "read @src/main.txt "
 }

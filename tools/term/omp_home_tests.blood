@@ -27,5 +27,50 @@ test "omp menu carries the current choice and uses the same bounds as the card" 
     let idle = BtOmp { model: "sonnet" }
     let .Some(closed) = bt_omp_layout(idle, 1000.0, 600.0) else { assert false; return }
     assert bt_omp_press(idle, closed, 160.0, 340.0) == "\x1bp"
-    assert bt_omp_layout(BtOmp { before: std.text.repeat("a", 130u64) }, 1000.0, 600.0) is .None
+    let long = std.text.repeat("a", 130u64)
+    assert bt_omp_layout(BtOmp { before: long.clone() }, 1000.0, 600.0) is .Some(_)
+    assert bt_draft_tail(long, 736.0).starts_with("…")
+}
+
+test "omp suggestions are separate from typed text and never replace the native surface" {
+    let t = vt.Terminal.new(24u64, 96u64)
+    t.feed_str("╭─ omp · Blood + ───╮\r\n› rename the harbour\r\n╰──╯\x1b[A\r\x1b[6C")
+    let .Some(home) = bt_omp_prompt(t, "model\tlocal") else { assert false; return }
+    assert home.before == "rena" && home.after.is_empty() && home.ghost == "me the harbour"
+    t.feed_str("\x1b[H\x1b[J╭─ omp · Blood ───╮\r\n› @gre\r\n╰──╯\r\n  ↳ greet.txt\x1b[2A\r\x1b[6C")
+    let .Some(file) = bt_omp_prompt(t, "model\tlocal") else { assert false; return }
+    assert file.before == "@gre" && file.hints.len() == 1 && file.hints[0] == "greet.txt"
+}
+
+test "omp multi-line chat tracks the caret without turning the draft into conversation" {
+    let t = vt.Terminal.new(24u64, 96u64)
+    t.feed_str("› Hi\r\nHello\r\n╭─ omp · Chat ───╮\r\n› first\r\n  café猫!\r\n  third\r\n╰──╯\x1b[2A\r\x1b[8C")
+    let bar = "model\tlocal\npath\tproject\ngit\tmain\nomp_chat\tactive"
+    let .Some(chat) = bt_omp_chat(t, bar, 1000.0, 600.0) else { assert false; return }
+    assert chat.rows.len() == 2 && chat.editor.lines.len() == 3
+    assert chat.editor.caret == 1 && chat.editor.before == "café猫" && chat.editor.after == "!"
+    assert chat.box.rise == 40.0
+    assert bt_omp_chat_press(chat, 160.0, 550.0, 1000.0, 600.0) == "\x1bp"
+    assert bt_omp_chat_press(chat, 840.0, 550.0, 1000.0, 600.0) == "\r"
+    t.feed_str("\x1b[B\r\x1b[7C")
+    assert bt_omp_chat(t, bar, 1000.0, 600.0) is .Some(next) && next.editor.before == "third" && next.rows.len() == 2
+}
+
+test "native file picker keeps full paths and displays imported labels without changing model routing" {
+    let t = vt.Terminal.new(24u64, 96u64)
+    t.feed_str("╭─ omp · Blood ───╮\r\n› read @sr\r\n╰──╯\r\n  @src/main.txt\r\n› @src/two words.txt\x1b[3A\r\x1b[10C")
+    let bar = "model\tstudio/version-1\nomp_label\tStudio One\nomp_context\t128k"
+    let .Some(home) = bt_omp_prompt(t, bar) else { assert false; return }
+    assert home.model == "studio/version-1" && home.label == "Studio One" && home.context == "128k"
+    assert bt_bar_read(bar).chips.is_empty()
+    assert home.items.len() == 2 && home.selected == 1 && home.items[1].summary == "src/two words.txt"
+    let .Some(box) = bt_omp_layout(home, 1000.0, 600.0) else { assert false; return }
+    assert bt_omp_press(home, box, 178.0, box.top + 92.0) == "\x1b[99;1~"
+}
+
+test "omp measures the model title and formats million-token windows compactly" {
+    let home = BtOmp { model: "studio/large" }
+    bt_omp_metadata(mut home, "omp_label\tStudio Version 4\nomp_context\t1048k")
+    let .Some(box) = bt_omp_layout(home, 1000.0, 660.0) else { assert false; return }
+    assert home.context == "1M" && box.pill >= 180.0
 }

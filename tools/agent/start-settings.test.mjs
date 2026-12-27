@@ -744,3 +744,32 @@ test("BloodTerminal opens Git and moves the same draft only after Move here", as
   ui.type("\x15/quit\r");
   assert.equal(l.asked.length, 0);
 });
+
+test("BloodTerminal keeps predictions and wrapped drafts in the native composer", async (t) => {
+  const l = await lab(t, []);
+  await l.pipe("rename the harbour module\n");
+  l.env.TERM_PROGRAM = "BloodTerminal";
+  l.env.BTERM_OMP_HOME = "1";
+  const ui = await typing(t, l, "chat");
+  await ui.see(/Ask a question/);
+  const sent = l.asked.length;
+  ui.type("@gre");
+  await ui.see(/@.*greet\.txt/);
+  assert.match(ui.all(), /╭─ omp · Blood/);
+  ui.type("\x1b[99;0~");
+  await ui.see(/@greet\.txt /);
+  assert.match(ui.all(), /╭─ omp · Blood/);
+  ui.type("\x15");
+  await ui.see(/Ask a question/);
+  ui.type("rena");
+  await ui.see(/me the harbour/);
+  assert.match(ui.all(), /╭─ omp · Blood/);
+  ui.type("x");
+  await ui.see(/renax/);
+  assert.match(ui.all(), /╭─ omp · Blood/);
+  ui.type(" ab".repeat(540) + " tail");
+  await ui.see(/tail/);
+  assert.match(ui.all(), /╭─ omp · Blood/);
+  ui.type("\x15/quit\r");
+  assert.equal(l.asked.length, sent);
+});

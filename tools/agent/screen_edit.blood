@@ -102,10 +102,11 @@ priv fn Line.home_key(mut l: Line, key: str) -> bool {
         if index >= count { return true }
         let command = l.home_menu[index].clone()
         l.keep(l.text, l.at)
+        let file = command.starts_with("@")
         l.swap_word(command)
         l.home_menu = []
         l.home_index = 0
-        return key != "\r"
+        return file || key != "\r"
     }
     l.home_menu = []
     l.home_index = 0

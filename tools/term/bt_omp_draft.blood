@@ -1,0 +1,39 @@
+namespace bterm
+
+/// Follow the caret when the terminal is narrower than the editor's
+/// wrapped rows. Split by cells so a UTF-8 character is never cut in half.
+priv fn bt_draft_tail(before: str, width: f32) -> str {
+    let cells = std.text.str_width(before)
+    let room = ((width - 58.0) / 9.0).to_u64()
+    if cells <= room { return before.clone() }
+    let (_, tail) = bt_omp_split(before, cells - room)
+    "…$tail"
+}
+
+priv fn bt_omp_draft_view(mut v: ui.View<BtMsg>, home: BtOmp, box: BtOmpLayout, fg: ui.Color, muted: ui.Color, empty: bool) {
+    let input = ch_text_style(mut v, fg, 14.0, ui.FACE_REGULAR)
+    let dim = ch_text_style(mut v, muted, 14.0, ui.FACE_REGULAR)
+    let slots = 1u64 + (box.rise / 20.0).to_u64()
+    let count = if home.hints.is_empty() { slots } else { slots - 1 }
+    let start = home.caret.saturating_sub(count - 1)
+    let end = std.num.min(std.num.max(home.lines.len(), 1u64), start + count)
+    v.col("input", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 + box.rise }, pad: ui.Insets.xy(9.0, 7.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        for i in start..end {
+            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center }) { mut v =>
+                if i != home.caret {
+                    v.text_box("line", home.lines[i].clone(), .Fill, .Hug, input)
+                } else if empty && home.ghost.is_empty() {
+                    v.text("hint", "What are we cooking?", dim)
+                } else {
+                    if !home.before.is_empty() { v.text("before", bt_draft_tail(home.before, box.width), input) }
+                    v.rect("cursor", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fixed { pt: 17.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.srgb(25u8, 159u8, 220u8, 1.0)) }) })
+                    if !home.after.is_empty() { v.text_box("after", home.after.clone(), .Fill, .Hug, input) }
+                    if !home.ghost.is_empty() { v.text_box("prediction", home.ghost.clone(), .Fill, .Hug, dim) }
+                }
+            }
+        }
+        if !home.hints.is_empty() {
+            v.text_box("completions", std.text.join(home.hints, "     "), .Fill, .Fixed { pt: 20.0 }, dim)
+        }
+    }
+}

@@ -82,6 +82,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
     let soft = line.soft
     defer { if soft { let _ = try std.sys.Stdio.write_out("\u{1b}[?25h") } }
     std.sys.Stdio.write_out("\u{1b}[?2004h")?
+    let draft_top: u64 = 0
     let up: u64 = 0
     let drawn: str = ""
     let early: Vec<u8> = []
@@ -173,12 +174,13 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         // The native omp view supplies the band. A second PTY band hides
         // the editor markers Blood Terminal needs after closing the picker.
         if line.home && shape == "band" { shape = "" }
-        let text = line.rows(cols - std.num.min(shape_takes(shape), cols))
-        let ghost = plain(line.ghost())
-        // Keep the ordinary PTY editor underneath the landing surface. Never
-        // cover paste confirmations, extension widgets or a multi-row draft.
+        // Keep confirmations and extension widgets in the full editor. A
+        // suggestion or line wrap is still ordinary editing in the same view.
         if line.vim || !shape.is_empty() || help.ime_safe || line.soft || Addons.noted("ascii") == "on" { line.home = false }
-        let home = line.home && asked is .Nothing && text.rows.len() == 1 && line.note.is_empty() && spoken.note.is_empty() && voiced.is_empty() && ghost.is_empty() && !line.text.starts_with("@") && !line.text.starts_with(":") && high >= 16 && cols >= 48
+        let home = line.home && asked is .Nothing && line.note.is_empty() && spoken.note.is_empty() && voiced.is_empty() && high >= 16 && cols >= 48
+        let text = if home { omp_draft(line, cols, high, mut draft_top) } else { line.rows(cols - std.num.min(shape_takes(shape), cols)) }
+        let ghost = plain(line.ghost())
+        let suggesting = home && !ghost.is_empty()
         if asked is .Nothing && shape.is_empty() && line.text.is_empty() && ghost.is_empty() && !line.normal && !line.soft && cols >= 48 && !line.full.on && !help.ime_safe {
             ghost = "Ask a question   ·   / commands   @ files"
         }
@@ -195,6 +197,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let r = around.rows.clone()
         if asked is .Nothing && shape.is_empty() && !line.full.on && high >= 16 && cols >= 48 && !help.ime_safe && !line.vim && !ascii {
             let title = if !home { "Agent" } else if line.conversation { "omp · Chat" } else { "omp · Blood" }
+            if suggesting { title.push(" +") }
             let frame: Vec<str> = ["${BLUE}╭─ $title $OFF${DIM}${std.text.repeat("─", cols - std.text.str_width(title) - 5)}╮$OFF"]
             for row in r.rows { frame.push(row.clone()) }
             frame.push("${DIM}╰${std.text.repeat("─", cols - 3)}╯$OFF")
@@ -216,7 +219,10 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         line.home_menu = []
         if asked is .Nothing {
             let word = line.word_before()
-            if offers.is_empty() && word.starts_with("/") && word.len() == line.at {
+            if line.dismissed != line.text { line.dismissed = "" }
+            let show = !home || line.dismissed.is_empty()
+            let hint = if home { "  ↳ " } else { "  " }
+            if show && offers.is_empty() && word.starts_with("/") && word.len() == line.at {
                 let room = most - (last - first)
                 let count = std.num.min(line.ways.shown, if room > 2 { room - 2 } else { 0 })
                 let near = command_choices(word, commands, count)
@@ -226,11 +232,19 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
                     if line.home_index >= near.len() { line.home_index = 0 }
                 }
                 for k in 0..near.len() { extra.push(menu_row(near[k], cols, help, !line.home_menu.is_empty() && k == line.home_index)) }
-            } else if offers.is_empty() && word.len() > 1 && word.starts_with("@") {
+            } else if show && offers.is_empty() && word.len() > 1 && word.starts_with("@") {
                 if files is .None { files = .Some(names_here(root)) }
-                for n in like_most(line.ways.shown, files ?? [], word[1..word.len()].clone()) { extra.push("  $DIM${plain(first_columns(n, std.num.max(cols, 3) - 3))}$OFF") }
+                let near = like_most(line.ways.shown, files ?? [], word[1..word.len()].clone())
+                if home && line.at == line.text.len() {
+                    line.home_menu = ["@$n " for n in near]
+                    if line.home_index >= near.len() { line.home_index = 0 }
+                }
+                for k in 0..near.len() {
+                    let lead = if line.home_menu.is_empty() { "  " } else if k == line.home_index { "› @" } else { "  @" }
+                    extra.push("$lead$DIM${plain(first_columns(near[k], std.num.max(cols, 5) - 5))}$OFF")
+                }
             }
-            if help.emoji && offers.is_empty() && word.len() > 2 && word.starts_with(":") { for e in emoji_starting(word, 6) { if extra.len() < 6 { extra.push("  $DIM$e$OFF") } } }
+            if help.emoji && offers.is_empty() && word.len() > 2 && word.starts_with(":") { for e in emoji_starting(word, 6) { if extra.len() < 6 { extra.push("$hint$DIM$e$OFF") } } }
             for k in 0..offers.len() {
                 if offers[k].starts_with("/") { extra.push(menu_row(offers[k], cols, help, k + 1 == turn)); continue }
                 let label = plain(first_columns(offers[k], std.num.max(cols, 3) - 3))
@@ -470,4 +484,22 @@ pub fn shared_start(names: [str], start: str) -> str {
         best = .Some(b[0..k].clone())
     }
     best ?? ""
+}
+
+/// Match omp 19.8.14's computeEditorMaxHeight. The visible range moves
+/// only when the caret exits it. Submission still uses the complete Line.
+priv fn omp_draft(line: Line, cols: u64, high: u64, mut top: u64) -> Rows {
+    let r = line.rows(std.num.min(cols, 76u64), true)
+    let limit = std.num.max(6u64, std.num.min(18u64, high.saturating_sub(12u64)))
+    if r.rows.len() <= limit { top = 0; return r }
+    top = std.num.min(top, r.rows.len() - limit)
+    if r.row < top { top = r.row }
+    if r.row >= top + limit { top = r.row + 1 - limit }
+    let rows: Vec<str> = []
+    for i in top..top + limit {
+        let row = r.rows[i].clone()
+        if i == top && top > 0 { row = "› ${row[2..row.len()]}" }
+        rows.push(row)
+    }
+    Rows { rows, row: r.row - top, col: r.col }
 }

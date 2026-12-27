@@ -60,18 +60,15 @@ priv fn bt_omp_chat(term: vt.Terminal, bar: str, w: f32, h: f32) -> Option<BtOmp
     let busy = false
     let model = bt_bar_read(bar).model
     let editor = BtOmp { model }
-    for part in std.text.lines(bar) {
-        if part == "omp_chat\tstreaming" { busy = true }
-        if part.starts_with("git\t") { editor.branch = part[4..part.len()].clone() }
-        if part.starts_with("path\t") { editor.path = part[5..part.len()].clone() }
-    }
+    for part in std.text.lines(bar) { if part == "omp_chat\tstreaming" { busy = true } }
     if editor.model.is_empty() { return .None }
-    if !busy { editor = bt_omp_editor(term, bar, "Chat") ?? return .None }
+    if busy { bt_omp_metadata(mut editor, bar) }
+    else { editor = bt_omp_editor(term, bar, "Chat") ?? return .None }
     let box = bt_omp_layout(editor, w, h) ?? return .None
-    box.top = h - 110.0
+    box.top = h - 110.0 - box.rise
     let chat = BtOmpChat { editor, box, busy }
     let cols = ((bt_omp_chat_width(w) - 40.0) / 8.5).to_u64()
-    let end = if busy { term.cursor().row + 1 } else { term.cursor().row.saturating_sub(1u64) }
+    let end = if busy { term.cursor().row + 1 } else { term.cursor().row.saturating_sub(1u64 + chat.editor.caret) }
     let start = end
     for i in 0u64..end {
         let line = term.row_text(i)
@@ -105,7 +102,7 @@ priv fn bt_omp_chat(term: vt.Terminal, bar: str, w: f32, h: f32) -> Option<BtOmp
     }
     // Without VT history the wheel cannot reveal clipped lines. Retain
     // the original PTY layout in that case, and for an oversized bubble.
-    if chat.start == chat.rows.len() || chat.start > 0 && term.scrollback_len() == 0 { return .None }
+    if busy && (chat.start == chat.rows.len() || chat.start > 0 && term.scrollback_len() == 0) { return .None }
     .Some(chat)
 }
 
@@ -114,7 +111,7 @@ priv fn bt_omp_chat(term: vt.Terminal, bar: str, w: f32, h: f32) -> Option<BtOmp
 priv fn bt_draw_picker_overlay(mut v: ui.View<BtMsg>, pal: ChPalette, panel: BtOmpPicker, term: vt.Terminal, bar: str, w: f32, h: f32) {
     let primary = term.clone()
     primary.modes.screen = .Primary
-    let back = ch_tone(pal, 0x15181F, 0xF8F8F8)
+    let back = ch_tone(pal, 0x111118, 0xF8F8F8)
     v.stack("model_overlay", ui.Box { w: .Fill, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(back), clip_children: true }) }) { mut v =>
         if bt_omp_chat(primary, bar, w, h) is .Some(chat) {
             bt_draw_omp_chat(mut v, pal, chat, w, h)
@@ -123,7 +120,7 @@ priv fn bt_draw_picker_overlay(mut v: ui.View<BtMsg>, pal: ChPalette, panel: BtO
         } else {
             let editor = bt_omp_prompt(primary, bar) ?? BtOmp { model: bt_bar_read(bar).model }
             if bt_omp_layout(editor, w, h) is .Some(box) {
-                box.top = h - 110.0
+                box.top = h - 110.0 - box.rise
                 bt_draw_omp_chat(mut v, pal, BtOmpChat { editor, box, busy: false }, w, h)
             }
         }
@@ -138,9 +135,9 @@ priv fn bt_omp_chat_press(chat: BtOmpChat, x: f32, y: f32, w: f32, h: f32) -> st
     if box.count > 0 && y < box.top {
         let top = box.top - box.count.to_f32() * 32.0 - 12.0
         if y < top || y >= box.top - 12.0 { return "" }
-        return bt_omp_press(chat.editor, box, x, box.top + 48.0 + y - top)
+        return bt_omp_press(chat.editor, box, x, box.top + 48.0 + std.f32.max(0.0, box.rise - 40.0) + y - top)
     }
-    if y < box.top + 46.0 || y >= box.top + 78.0 { return "" }
+    if y < box.top + box.rise + 46.0 || y >= box.top + box.rise + 78.0 { return "" }
     if x >= box.left + box.width - 44.0 && x < box.left + box.width - 12.0 {
         return if chat.busy { "\x03" } else { "\r" }
     }
@@ -160,7 +157,7 @@ priv fn bt_omp_chat_row(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at
     let mono = row.role is .Tool || row.role is .Success || row.role is .Error || row.text.starts_with("    ")
     v.row_ix(at, ui.Box { w: .Fill, h: .Fixed { pt: row.height }, align: .Center, justify: if user { .End } else { .Start } }) { mut v =>
         if user {
-            let bubble = v.style(ui.Style { bg: .Some(ch_tone(pal, 0x2A2F3A, 0xE5E5E5)), radius: 17.0, clip_children: true })
+            let bubble = v.style(ui.Style { bg: .Some(ch_tone(pal, 0x292933, 0xE5E5E5)), radius: 17.0, clip_children: true })
             v.col("bubble", ui.Box { w: .Hug, h: .Fixed { pt: row.height - 18.0 }, pad: ui.Insets.xy(16.0, 9.5), style: bubble }) { mut v =>
                 for i in 0u64..row.lines.len() {
                     v.row_ix(i, ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, align: .Center }) { mut v =>
@@ -180,7 +177,7 @@ priv fn bt_omp_chat_row(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at
 
 priv fn bt_draw_omp_chat(mut v: ui.View<BtMsg>, pal: ChPalette, chat: BtOmpChat, w: f32, h: f32) {
     let box = chat.box
-    let back = ch_tone(pal, 0x15181F, 0xF8F8F8)
+    let back = ch_tone(pal, 0x111118, 0xF8F8F8)
     let muted = ch_tone(pal, 0xA1ABBB, 0x656565)
     let side = (w - bt_omp_chat_width(w)) * 0.5
     let room = box.top - 48.0
@@ -202,6 +199,9 @@ priv fn bt_draw_omp_chat(mut v: ui.View<BtMsg>, pal: ChPalette, chat: BtOmpChat,
                 if chat.busy {
                     bt_omp_icon(mut v, "waveform", "⋮", muted)
                     v.text_box("progress", if chat.progress.is_empty() { "Working…" } else { chat.progress.clone() }, .Fill, .Hug, ch_text_style(mut v, muted, 13.0, ui.FACE_REGULAR))
+                } else { v.spacer("space", .Fill, .Fill) }
+                if !chat.editor.context.is_empty() {
+                    v.text("window", std.text.upper(chat.editor.context), ch_text_style(mut v, muted, 11.0, ui.FACE_REGULAR))
                 }
             }
             bt_omp_card_at(mut v, pal, chat.editor, box, 90.0)

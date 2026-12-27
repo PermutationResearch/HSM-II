@@ -46,6 +46,18 @@ pub fn Talk.tell_bar(t: Talk, surface: str = "") needs { Machine, std.sys.Stdio 
     let ours = (std.sys.Env.var("TERM_PROGRAM") ?? "") == "BloodTerminal"
     if status == "off" || !ours && status != "on" || !std.sys.Stdio.is_tty(2) { return }
     let lines = t.bar_lines(t.branch_line())
+    // Display metadata for the native model chip. Keep the actual model
+    // identifier in the normal report for routing and older terminals.
+    if ours && native_omp() && t.kept.engine is .Omp && !t.needs_login && t.set.value("ompImport", "models") is .Some(models) {
+        for m in parts_of(models) {
+            if text_at(m, "id") != t.kept.model { continue }
+            let title = omp_field(text_at(m, "name"))
+            if !title.is_empty() { lines.push("omp_label\t$title") }
+            let (size, _) = omp_info(m)
+            if !size.is_empty() { lines.push("omp_context\t$size") }
+            break
+        }
+    }
     if ours && !surface.is_empty() { lines.push("omp_chat\t$surface") }
     let report = "\u{1b}]7501;state=idle:id=composer:bar=${std.enc.base64_str(std.text.join(lines, "\n"), .Standard)}\u{1b}\\"
     if Addons.noted("bar_sent") == report { return }
