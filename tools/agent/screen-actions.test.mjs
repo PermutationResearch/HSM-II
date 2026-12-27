@@ -82,6 +82,8 @@ test("copying the line or the draft, pasting text, and drawing anew", async (t) 
 
 test("a follow-up waits for the answer, and can be taken back", async (t) => {
   const l = await lab(t, [{ say: "started ", later: ["done"], wait: 2000 }]);
+  // Keep the PTY trigger contiguous while the answer is still in flight.
+  config(l, "config.json", JSON.stringify({ display: { shimmer: "disabled" } }));
   const r = await l.type([
     [PROMPT, "go\r"],
     ["Ctrl-C stops", "queued" + CTRL_ENTER + "held" + ctrl(17) + ESC + "[1;3A"],

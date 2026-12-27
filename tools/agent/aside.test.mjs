@@ -59,6 +59,8 @@ test("with btw.inject off a side answer is asked for no steer", async (t) => {
 
 test("Alt-Up takes back the last follow-up that waits, whatever was typed since", async (t) => {
   const l = await lab(t, [{ say: "started ", later: ["done"], wait: 2500 }]);
+  // Keep the PTY trigger contiguous while the answer is still in flight.
+  config(l, { display: { shimmer: "disabled" } });
   const r = await l.type([
     [PROMPT, "go\r"],
     ["Ctrl-C stops", "first" + CTRL_ENTER + "second" + CTRL_ENTER],
