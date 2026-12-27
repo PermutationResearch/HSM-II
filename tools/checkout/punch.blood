@@ -12,15 +12,19 @@ pub const PUNCH_MS: i64 = 1500
 
 /// A TCP socket on `port` (0: any free one) that other sockets may share it with.
 priv fn shared(port: u16) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
-    let raw = std.os.socket_stream()?
-    for name in [std.os.SO_REUSEADDR, std.os.SO_REUSEPORT] {
-        let set = try std.os.Libc.setsockopt(raw, std.os.SOL_SOCKET, name, std.os.SockOpt { value: 1 }, 4)
-        if set is .Err(e) {
-            std.os.close_quiet(std.os.from_raw(raw))
-            fail e
+    // Windows has no SO_REUSEPORT equivalent. Use the established relay
+    // connection there instead of trying to share a local port.
+    if std.os.target() is .Windows && port != 0 { fail std.os.Errno { code: std.os.ENOPROTOOPT } }
+    let fd = std.os.from_raw(std.os.socket_stream()?)
+    if !(std.os.target() is .Windows) {
+        for name in [std.os.SO_REUSEADDR, std.os.SO_REUSEPORT] {
+            let set = try std.os.set_option(fd, std.os.SOL_SOCKET, name, 1)
+            if set is .Err(e) {
+                std.os.close_quiet(move fd)
+                fail e
+            }
         }
     }
-    let fd = std.os.from_raw(raw)
     let bound = try std.os.bind(fd, std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0), port))
     if bound is .Err(e) {
         std.os.close_quiet(move fd)
@@ -42,9 +46,24 @@ pub fn dial_shared(relay: std.sys.SocketAddr) -> std.os.Fd needs { std.os.Libc }
 
 /// Whether `fd` can be read from, or with `writing` written to, within `ms`.
 priv fn ready(raw: i32, writing: bool, ms: i64) -> bool needs { std.os.Libc } {
+    if std.os.target() is .Windows {
+        // Windows sockets are registered in the runtime handle table. They
+        // must go through the WSAPoll backend, never the POSIX poll ABI.
+        return provide { std.sys.Poll.Live } { socket_ready(raw, writing, ms) ?? false }
+    }
     let batch = std.os.poll_batch(raw, if writing { std.os.POLLOUT } else { std.os.POLLIN })
     let n = try std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1), ms.to_i32())
     match n { .Ok(found) => found > 0, .Err(_) => false }
+}
+
+priv fn socket_ready(raw: i32, writing: bool, ms: i64) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poll) }
+    let interest = if writing { std.sys.Interest.of(.Writable) } else { std.sys.Interest.of(.Readable) }
+    std.sys.Poll.register(mut poll, raw, std.sys.Token { raw: 1 }, interest)?
+    let events: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    let _ = std.sys.Poll.wait(mut poll, mut events, .Some(ms.to_u64() * 1_000_000))?
+    !events.is_empty()
 }
 
 /// One try from `port` to `to`.
@@ -72,6 +91,7 @@ priv fn connect_once(port: u16, to: std.sys.SocketAddr, ms: i64) -> std.os.Fd ne
 
 /// Tries until it connects or the time is up.
 pub fn punch(port: u16, to: std.sys.SocketAddr) -> Option<std.os.Fd> needs { Disk, std.os.Libc } {
+    if std.os.target() is .Windows { return .None }
     let until = std.sys.Clock.wall().ns + PUNCH_MS * 1_000_000
     while std.sys.Clock.wall().ns < until {
         let got = try connect_once(port, to, 300)
@@ -94,6 +114,9 @@ pub fn punch_from(raw: i32, at: str) -> Option<std.os.Fd> needs { Disk, std.os.L
 
 /// Where the other end of a connection is, as `ADDRESS:PORT`.
 pub fn seen_at(raw: i32) -> str needs { std.os.Libc } fails { std.os.Errno } {
+    // Blood 0.0.23 exposes the Winsock peer IP but not its remote port.
+    // Decline the optional direct route so join_sides relays both streams.
+    if std.os.target() is .Windows { fail std.os.Errno { code: std.os.ENOPROTOOPT } }
     let addr = std.os.sockaddr_in(0, 0)
     let len = std.os.SockLen { len: 16 }
     let _ = std.os.Libc.getpeername(raw, mut addr, mut len)?

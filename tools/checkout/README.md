@@ -801,8 +801,10 @@ separately for clients and tests.
   VMM doorbell.
 - A standalone Windows engine without WSL. `bash tools/checkout/build-windows.sh`
   requests `x86_64-pc-windows-msvc` and checks the PE file type. Blood 0.0.23
-  rejects Checkout's POSIX `poll` call in `ready` even when emitting Windows
-  LLVM IR. Both drive mappings use the Linux engine and still need a live
+  now reaches the native link step. The Linux E2B image lacks the Windows
+  SDK and MSVC libraries. The Windows target uses socket polling through
+  Blood and falls back to the relay for connections that would need port
+  sharing. Both drive mappings use the Linux engine and still need a live
   Windows test.
 - No releases are published: `update` takes them from where you put them.
 
