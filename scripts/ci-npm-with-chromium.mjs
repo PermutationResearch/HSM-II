@@ -4,14 +4,17 @@ import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 
-const core = JSON.parse(readFileSync("package-lock.json", "utf8")).packages[
-  "node_modules/playwright-core"
-];
+const { packages } = JSON.parse(readFileSync("package-lock.json", "utf8"));
+const core = packages["node_modules/playwright-core"];
+const browser = packages["node_modules/playwright"];
 if (
   !/^\d+\.\d+\.\d+$/.test(core?.version) ||
   !/^sha512-[A-Za-z0-9+/]{86}==$/.test(core.integrity) ||
-  core.dependencies
+  core.dependencies ||
+  browser?.dependencies?.["playwright-core"] !== core.version ||
+  packages["node_modules/playwright/node_modules/playwright-core"]
 )
   throw Error("Missing standalone locked Playwright core");
 
@@ -41,10 +44,17 @@ async function prefetch() {
     );
     const result = await run(cwd, "npm", ["ci"]);
     if (result !== 0) return result;
-    return await run(cwd, process.execPath, [
+    const installed = await run(cwd, process.execPath, [
       "node_modules/playwright-core/cli.js",
       "install",
       "chromium",
+    ]);
+    if (installed !== 0) return installed;
+    // Use the same locked core and browser directory while npm is still
+    // extracting wallet dependencies. Both browser launches must succeed.
+    return await run(cwd, process.execPath, [
+      fileURLToPath(new URL("./ci-ensure-chromium.mjs", import.meta.url)),
+      "--locked-core",
     ]);
   } finally {
     rmSync(cwd, { recursive: true, force: true });

@@ -36,6 +36,7 @@ function preparation(root, selected) {
   const requiredArtifacts = [];
   const add = (label, runner, args, cwd = ".", phase = "setup") =>
     commands.push({ phase, label, runner, args, cwd });
+  let parallelBrowserProbe;
   const installPackage = (directory) => {
     const manifest = posix.join(directory, "package.json");
     if (!tracked.has(manifest))
@@ -66,6 +67,7 @@ function preparation(root, selected) {
       process.env.CI_CHROMIUM_CACHED !== "true" &&
       process.env.PLAYWRIGHT_BROWSERS_PATH?.startsWith("/")
     ) {
+      parallelBrowserProbe = directory;
       add(
         "npm ci and locked Chromium prefetch",
         "node",
@@ -136,12 +138,14 @@ function preparation(root, selected) {
     }
     const { browserPackage } = suite;
     if (browserPackage) {
-      add(
-        "verify or install Chromium for browser tests",
-        "node",
-        [join(scriptDirectory, "ci-ensure-chromium.mjs")],
-        browserPackage,
-      );
+      if (browserPackage !== parallelBrowserProbe) {
+        add(
+          "verify or install Chromium for browser tests",
+          "node",
+          [join(scriptDirectory, "ci-ensure-chromium.mjs")],
+          browserPackage,
+        );
+      }
       add(
         "publish installed Chromium executable",
         "node",

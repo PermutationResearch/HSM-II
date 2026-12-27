@@ -1408,6 +1408,20 @@ test("the Console requires a verified current-revision backend before starting t
   );
 });
 
+test("the macOS suite launcher stays nonempty under Bash 3 nounset", (t) => {
+  const root = fixture(t);
+  const run = template(suiteSteps[runIndex].run, {
+    matrix: { suite: { id: "node:console-keychain" } },
+    github: { event_name: "pull_request" },
+  });
+  assert.doesNotMatch(run, /launcher=\(\)/);
+  writeFileSync(join(root, "node"), '#!/bin/bash\nset -eu\ntest "$1" = scripts/ci-budget.mjs\nexit 42\n', {
+    mode: 0o755,
+  });
+  const result = shell(run, root, { PATH: root + ":" + process.env.PATH });
+  assert.equal(result.status, 42, result.stderr);
+});
+
 test("the console serves its built renderer to browser fixtures and preserves a red suite", (t) => {
   const root = fixture(t);
   const run = template(suiteSteps[runIndex].run, {

@@ -640,6 +640,7 @@ test("cold Market Desk setup overlaps only the locked browser and still requires
     "web/market-desk/package.json": packageWithDependencies,
     "web/market-desk/package-lock.json": JSON.stringify({
       packages: {
+        "node_modules/playwright": { dependencies: { "playwright-core": "1.2.3" } },
         "node_modules/playwright-core": {
           version: "1.2.3",
           integrity: "sha512-" + "A".repeat(86) + "==",
@@ -672,6 +673,29 @@ echo 'if(process.argv.slice(2).join(" ")!=="install chromium")process.exit(76);r
     PLAYWRIGHT_BROWSERS_PATH: join(root, "browsers"),
   });
   assert.equal(cold.status, 83, cold.stderr);
+  // A second run has working npm installs. A failing standalone launch must
+  // still stop setup before publishing the executable from the main tree.
+  writeFileSync(
+    join(root, "stubs/npm"),
+    `#!/usr/bin/env bash
+set -eu
+test "$1" = ci
+case "$PWD" in
+  */web/market-desk|*/web/research/core/json-runtime) exit 0 ;;
+esac
+mkdir -p node_modules/playwright-core
+echo 'process.exit(0)' > node_modules/playwright-core/cli.js
+echo 'exports.chromium = { executablePath: () => "fixture", launch: async () => { throw Error("locked browser launch failed") } }' > node_modules/playwright-core/index.js
+`,
+  );
+  const broken = invoke(root, args, {
+    ...stub.environment,
+    CI_CHROMIUM_CACHED: "false",
+    PLAYWRIGHT_BROWSERS_PATH: join(root, "browsers"),
+  });
+  assert.notEqual(broken.status, 0);
+  assert.match(broken.stderr, /locked browser launch failed/);
+  assert.doesNotMatch(broken.stderr, /publish installed Chromium executable/);
   const warm = plan(root, "package:web/market-desk", { CI_CHROMIUM_CACHED: "true" });
   assert.deepEqual(warm.commands[0].args, ["ci"]);
   const render = warm.phases.setup.find((step) => step.cwd === "web/research/core/json-runtime");

@@ -3,7 +3,8 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 const require = createRequire(resolve("package.json"));
-const { chromium } = require("playwright");
+const standalone = process.argv[2] === "--locked-core";
+const { chromium } = require(standalone ? "playwright-core" : "playwright");
 
 async function probe() {
   // The full browser and headless shell use independent temporary profiles.
@@ -18,7 +19,10 @@ async function probe() {
 }
 
 function install(...args) {
-  const child = spawnSync("npx", ["--no-install", "playwright", ...args, "chromium"], {
+  const [command, ...prefix] = standalone
+    ? [process.execPath, "node_modules/playwright-core/cli.js"]
+    : ["npx", "--no-install", "playwright"];
+  const child = spawnSync(command, [...prefix, ...args, "chromium"], {
     stdio: "inherit",
   });
   if (child.error) throw child.error;

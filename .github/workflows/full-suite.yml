@@ -624,7 +624,8 @@ jobs:
           NODE_OPTIONS: --test-reporter=${{ github.workspace }}/scripts/ci-no-skips-reporter.mjs --test-randomize
         run: |
           set -euo pipefail
-          launcher=()
+          # macOS Bash 3.2 treats an empty array as unset under nounset.
+          launcher=(env)
           if [[ '${{ matrix.suite.id }}' == node:console-orphans ]]; then
             launcher=(bash scripts/check-committed-tree-starts.sh HEAD --console-admission)
           fi
