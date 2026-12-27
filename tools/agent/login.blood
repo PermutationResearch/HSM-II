@@ -40,7 +40,12 @@ priv fn sign_words(name: str, what: str) -> Option<Vec<str>> needs { Machine } f
 }
 
 // Keep provider sessions separate from MCP sessions, including on the same URL.
-priv fn Provider.subscription_id(p: Provider) -> str { "provider:${p.name}:${p.url}" }
+priv fn Provider.subscription_id(p: Provider) -> str {
+    let base = "provider:${p.name}:${p.url}"
+    if p.oauth_client.client_id.is_empty() { return base }
+    // A different issuer, client or scope needs its own consent.
+    "$base:${id_of("public-client", p.url, std.json.encode(p.oauth_client))}"
+}
 
 pub fn Provider.subscription(p: Provider, force: bool) -> str needs { Machine } fails { Failed } {
     let key = renewed(p.subscription_id(), if force { std.i64.MAX } else { 60 })?
@@ -88,7 +93,7 @@ pub fn vendor_sign(what: str, name: str) -> u8 needs { Machine, std.sys.Stdio, s
             secret_drop(VAULT, p.subscription_id())?
             std.sys.Stdio.write_out("signed out of $name\n")?
         } else {
-            sign_in_here(p.url, p.subscription_id())?
+            sign_in_here(p.url, p.subscription_id(), p.oauth_client)?
             std.sys.Stdio.write_out("signed in to $name\n")?
         }
         return 0

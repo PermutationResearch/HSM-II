@@ -1,0 +1,84 @@
+namespace agent
+
+// Use the same Python standard library as the installer. No local timestamps,
+// owners, repository metadata or absolute paths belong in a release.
+priv const SHARE_PACK: str = r#"import base64, gzip, hashlib, json, pathlib, sys, tarfile
+root = pathlib.Path(sys.argv[1]).resolve(strict=True)
+archive = pathlib.Path(sys.argv[2])
+with archive.open('xb') as raw, gzip.GzipFile(filename='', fileobj=raw, mode='wb', mtime=0) as gz, tarfile.open(fileobj=gz, mode='w|') as tar:
+    for name in json.load(sys.stdin):
+        path = root / name
+        if path.resolve(strict=True) != path or not path.is_file() or not name.isprintable():
+            sys.exit('not a regular skill file')
+        with path.open('rb') as src:
+            info = tarfile.TarInfo(name)
+            info.size = path.stat().st_size
+            info.mode = 0o755 if path.stat().st_mode & 0o111 else 0o644
+            tar.addfile(info, src)
+print('sha512-' + base64.b64encode(hashlib.sha512(archive.read_bytes()).digest()).decode())
+"#
+
+priv fn share_metadata_version(head: str) -> str {
+    let metadata = false
+    let lines = std.text.lines(head)
+    for i in 1..lines.len() {
+        let line = lines[i].clone()
+        if line == "---" { break }
+        if !line.starts_with(" ") && !line.is_empty() { metadata = std.text.trim(line) == "metadata:" }
+        let field = std.text.trim(line)
+        if metadata && field.starts_with("version:") { return std.text.trim_matches(head_value("---\n$field\n---", "version"), "'") }
+    }
+    ""
+}
+
+pub fn SkillWords.share_publish(w: SkillWords, base: str, official: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if w.words.len() > 1 || w.scope.is_empty() { fail Failed { why: "use skill publish [folder] --scope USER" } }
+    let folder = std.sys.Fs.resolve(if w.words.is_empty() { "." } else { w.words[0].clone() })?
+    let head = file_text(std.path.join(folder, "SKILL.md")) ?? fail Failed { why: "no SKILL.md in the package" }
+    let name = "@${w.scope}/${head_value(head, "name")}"
+    let version = share_metadata_version(head)
+    if !skillshare_name(name) || head_value(head, "description").is_empty() || !share_version_ok(version) {
+        fail Failed { why: "expected a valid scope, name, description and metadata.version in SKILL.md" }
+    }
+    if !w.tag.is_empty() && !skill_name(w.tag) { fail Failed { why: "invalid publish tag" } }
+    let paths: Vec<str> = []
+    for file in files_of(folder)? {
+        if !inside(file) { fail Failed { why: "invalid path in skill" } }
+        if file.starts_with(".") || file.contains("/.") || file.starts_with("node_modules/") || file.contains("/node_modules/") { continue }
+        let text = file_text(std.path.join(folder, file)) ?? ""
+        if !w.allow_secrets && hidden(text) != text { fail Failed { why: "${plain(file)} holds what looks like a key" } }
+        paths.push(std.json.encode(file))
+    }
+    if !paths.contains("\"SKILL.md\"") { fail Failed { why: "SKILL.md must be a regular file" } }
+    std.sys.Fs.make_dir_all(settings_folder())?
+    let temp = std.path.join(settings_folder(), ".publish-${std.sys.Clock.wall().ns}")
+    std.sys.Fs.create_dir_mode(temp, 448)?
+    defer { let _ = try std.sys.Fs.remove_tree(temp) }
+    let archive = std.path.join(temp, "skill.tar.gz")
+    let pack = std.sys.command("/usr/bin/env")
+    for a in ["python3", "-I", "-c", SHARE_PACK.clone(), folder.clone(), archive.clone()] { std.sys.arg(mut pack, a) }
+    let packed = talk(pack, "[${std.text.join(paths, ",")}]")?
+    if packed.code != 0 { fail Failed { why: "cannot pack skill: ${plain(clip(packed.note, 300))}" } }
+    let integrity = std.text.trim(packed.text)
+    std.sys.Stdio.write_out("$name@$version (${paths.len()} files) $integrity\n")?
+    if w.dry { return 0 }
+    if !base.starts_with("https://") && !on_this_mac(base) { fail Failed { why: "publishing requires HTTPS or loopback" } }
+    // Only use the official token for the built-in origin. Keep it off argv.
+    let key = if official { "SKILLS_TOKEN" } else { "AGENT_SKILLS_MIRROR_TOKEN" }
+    let token = std.sys.Env.var(key) ?? ""
+    if token.is_empty() || token.contains("\n") || token.contains("\r") { fail Failed { why: "a valid $key is required" } }
+    let cmd = std.sys.command("/usr/bin/curl")
+    for a in ["-q", "-fsS", "--max-time", "90", "-H", "@-", "-H", "Content-Type: application/gzip", "-H", "X-Skill-Integrity: $integrity", "--upload-file", archive.clone(), "-w", "\n%{http_code}"] { std.sys.arg(mut cmd, a) }
+    if !w.tag.is_empty() { std.sys.arg(mut cmd, "-H"); std.sys.arg(mut cmd, "X-Skill-Tag: ${w.tag}") }
+    std.sys.arg(mut cmd, "--")
+    std.sys.arg(mut cmd, "${std.text.trim_matches(base, "/")}/api/v1/skills/$name/versions/$version")
+    let ran = talk(cmd, "Authorization: Bearer $token\n")?
+    let at = std.text.rfind(ran.text, "\n") ?? 0
+    if ran.code != 0 || at == 0 || !ran.text[at..ran.text.len()].starts_with("\n2") { fail Failed { why: "Skillshare publish failed or redirected" } }
+    let result = std.json.Value.parse(ran.text[0..at]) ?? fail Failed { why: "invalid Skillshare publish response" }
+    if "@${text_at(result, "scope")}/${text_at(result, "name")}" != name || text_at(result, "version") != version {
+        fail Failed { why: "Skillshare did not confirm the requested release" }
+    }
+    std.sys.Stdio.write_out("published $name@$version\n")?
+    0
+}

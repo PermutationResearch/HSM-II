@@ -129,7 +129,7 @@ For Skillshare, pass `--registry https://skills.omp.sh` or set that URL in
 your registry settings. Agent reads public `search` and `info` results directly.
 An HTTP(S) `skills.registryUrl` selects a Skillshare API mirror for reads
 and installs. Use `skills.registry_url` for a web folder serving `index.json`.
-The mirror receives no publish token. Use HTTPS except for a local fixture.
+Mirrors never receive the official registry token. Use HTTPS except for a local fixture.
 Local registry errors never trigger a fallback to Skillshare.
 
 Agent installs Skillshare releases from their gzip tarballs using Python 3.
@@ -140,11 +140,20 @@ they live under `~/.omp/agent`. An uninstall removes the selection and keeps
 the shared files in `~/.omp/skillshare`. When `AGENT_CONFIG` is set, it
 replaces `~/.omp` for both global selections and the shared store.
 
-On the official registry, publishing, tags and account actions (`owner`,
-`token`, `import`) run through the installed `omp` client. An explicit
-`OMP_BIN` selects that client for official reads and installs as well.
-Skillshare packages put their version in the `metadata.version` field of
-`SKILL.md`. Check the package with `--dry-run` before publishing.
+Run a preview with an explicit publishing scope. Agent takes the version
+from the indented `metadata.version` field in `SKILL.md` and creates a
+deterministic gzip tarball with a SHA-512 integrity header. Hidden files,
+links and `node_modules` are excluded. Only publish from a dedicated
+directory whose contents you have reviewed.
+
+    agent skill publish ./pdf-tools --scope alice --dry-run --registry https://skills.omp.sh
+
+For an actual upload, remove `--dry-run` and set `SKILLS_TOKEN` for the
+official origin. A mirror configured in your own `skills.registryUrl`
+uses the separate `AGENT_SKILLS_MIRROR_TOKEN`. Uploads refuse redirects.
+The account client handles official publishing without a token, tag changes
+and account administration. Setting `OMP_BIN` requests that client for
+official reads, installs and uploads.
 
     agent skill search "pdf" --sort downloads --json --registry https://skills.omp.sh
     agent skill info @alice/pdf-tools@^1.2.0 --json --registry https://skills.omp.sh
@@ -695,6 +704,14 @@ For a provider that supports OAuth discovery, dynamic client registration and
 PKCE, enable browser sign-in in your own `config.json`.
 
     {"providers":{"plan":{"url":"https://llm.example/v1","oauth":true}}}
+
+For a registered public native client, use an OAuth object instead of
+`true`. Its issuer must match the signed-in provider's discovery metadata.
+Supply the public identifier assigned by the issuer and the requested
+scopes. The client must allow a loopback callback at `/callback`. Set
+`AGENT_SIGNIN_PORT` if the provider requires a fixed port.
+
+    {"providers":{"plan":{"url":"https://llm.example/v1","oauth":{"issuer":"https://login.example","client_id":"your-public-id","scope":"inference offline_access"}}}}
 
 Run `agent login plan`, authorize the connection in the browser and try
 `agent models plan`. Agent keeps the session under the provider name and

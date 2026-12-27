@@ -1,5 +1,14 @@
 namespace agent
 
+/// A pre-registered native app uses its own public client identifier and
+/// issuer metadata (RFC 8252, RFC 8414). Never embed a vendor client secret.
+@derive(std.Json)
+pub struct OAuthClient { client_id: str = "", issuer: str = "", scope: str = "" }
+
+priv fn resource_field(url: str) -> str {
+    if url.is_empty() { "" } else { "&resource=${web_quoted(url)}" }
+}
+
 /// Tokens of servers that want a sign-in, where secrets are kept.
 priv const VAULT: str = "agent-signin"
 
@@ -34,7 +43,7 @@ priv fn renewed_alone(url: str, within: i64) -> str needs { Machine } fails { Fa
     let last = within == std.i64.MAX
     if s.refresh_token.is_empty() || !last && (s.expires_at == 0 || s.expires_at > now + within) { return s.access_token.clone() }
     let more = if s.client_secret.is_empty() { "" } else { "&client_secret=${web_quoted(s.client_secret)}" }
-    let new = tokens(s.token_endpoint, "grant_type=refresh_token&refresh_token=${web_quoted(s.refresh_token)}&client_id=${web_quoted(s.client_id)}$more&resource=${web_quoted(s.resource)}")?
+    let new = tokens(s.token_endpoint, "grant_type=refresh_token&refresh_token=${web_quoted(s.refresh_token)}&client_id=${web_quoted(s.client_id)}$more${resource_field(s.resource)}")?
     // Not every server gives a new one with it.
     if !text_at(new, "refresh_token").is_empty() { s.refresh_token = text_at(new, "refresh_token") }
     s.access_token = text_at(new, "access_token")
@@ -93,24 +102,32 @@ pub fn sign_in(url: str) needs { Machine, std.sys.Stdio, std.sys.Random, std.sys
     if lend_sign(url, secret_get(VAULT, url))? { let _gone: Option<()> = try secret_drop(VAULT, url) }
 }
 
-pub fn sign_in_here(url: str, account: str = "") needs { Machine, std.sys.Stdio, std.sys.Random, std.sys.Net } fails { Failed } {
+pub fn sign_in_here(url: str, account: str = "", client: OAuthClient = OAuthClient {}) needs { Machine, std.sys.Stdio, std.sys.Random, std.sys.Net } fails { Failed } {
     if !url.starts_with("https://") && !on_this_mac(url) { fail Failed { why: "sign-in requires HTTPS or a loopback URL" } }
-    let origin = origin_of(url)
-    let path = url[origin.len()..url.len()].clone()
     let about: std.json.Value = .Null
-    for at in ["$origin/.well-known/oauth-protected-resource$path", "$origin/.well-known/oauth-protected-resource"] {
-        about = std.json.Value.parse(ask_web(at, "") ?? "") ?? continue
-        if about.get_view("authorization_servers") is .Some(_) { break }
+    let issuer = client.issuer.clone()
+    if client.client_id.is_empty() {
+        let origin = origin_of(url)
+        let path = url[origin.len()..url.len()].clone()
+        for at in ["$origin/.well-known/oauth-protected-resource$path", "$origin/.well-known/oauth-protected-resource"] {
+            about = std.json.Value.parse(ask_web(at, "") ?? "") ?? continue
+            if about.get_view("authorization_servers") is .Some(_) { break }
+        }
+        let server = dig(about, ["authorization_servers"]).at(0) ?? std.json.Value.Null
+        issuer = std.text.trim_matches(server.as_str() ?? origin, "/").clone()
     }
-    let server = dig(about, ["authorization_servers"]).at(0) ?? std.json.Value.Null
-    let issuer = std.text.trim_matches(server.as_str() ?? origin, "/")
     if !issuer.starts_with("https://") && !on_this_mac(issuer) { fail Failed { why: "sign-in requires an HTTPS or loopback issuer" } }
+    if issuer.contains("?") || issuer.contains("#") || issuer.contains("@") { fail Failed { why: "invalid OAuth issuer URL" } }
     let base = origin_of(issuer)
-    let tail = issuer[base.len()..issuer.len()].clone()
+    let root = std.text.trim_matches(issuer, "/").clone()
+    let tail = root[base.len()..root.len()].clone()
     let doors: std.json.Value = .Null
-    for at in ["$base/.well-known/oauth-authorization-server$tail", "$issuer/.well-known/openid-configuration"] {
+    for at in ["$base/.well-known/oauth-authorization-server$tail", "$root/.well-known/openid-configuration"] {
         doors = std.json.Value.parse(ask_web(at, "") ?? "") ?? continue
         if !text_at(doors, "authorization_endpoint").is_empty() { break }
+    }
+    if !client.client_id.is_empty() && text_at(doors, "issuer") != issuer {
+        fail Failed { why: "OAuth metadata does not match the configured issuer" }
     }
     let start = text_at(doors, "authorization_endpoint")
     let give = text_at(doors, "token_endpoint")
@@ -119,20 +136,26 @@ pub fn sign_in_here(url: str, account: str = "") needs { Machine, std.sys.Stdio,
     let here = std.sys.Ipv4Addr.parse("127.0.0.1") ?? fail Failed { why: "no address" }
     let door = try { std.sys.Net.listen(std.sys.SocketAddr.v4(here, (std.num.parse_u64(std.sys.Env.var("AGENT_SIGNIN_PORT") ?? "") ?? 0).to_u16()), std.sys.ListenOptions {})? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot wait for the browser: ${kind.message()}" } }
     let port = std.sys.Net.local_port(door) ?? 0u16
-    let went = try sign_in_at(url, door, port, about, issuer, doors, account)
+    let went = try sign_in_at(url, door, port, about, issuer, doors, account, client)
     std.sys.Net.close_quiet(move door)
     went?
 }
 
-priv fn sign_in_at(url: str, door: std.os.Fd, port: u16, about: std.json.Value, issuer: str, doors: std.json.Value, account: str) needs { Machine, std.sys.Stdio, std.sys.Random, std.sys.Net } fails { Failed } {
+priv fn sign_in_at(url: str, door: std.os.Fd, port: u16, about: std.json.Value, issuer: str, doors: std.json.Value, account: str, client: OAuthClient) needs { Machine, std.sys.Stdio, std.sys.Random, std.sys.Net } fails { Failed } {
     let start = text_at(doors, "authorization_endpoint")
     let give = text_at(doors, "token_endpoint")
     let back = "http://127.0.0.1:$port/callback"
-    let register = text_at(doors, "registration_endpoint")
-    if !register.starts_with("https://") && !on_this_mac(register) { fail Failed { why: "$issuer lets no new program sign in by itself; put a token in the headers of the server instead" } }
-    let me = std.json.Value.parse(ask_web(register, "header = \"Content-Type: application/json\"\ndata = \"{\\\"client_name\\\":\\\"Blood agent\\\",\\\"redirect_uris\\\":[\\\"$back\\\"],\\\"grant_types\\\":[\\\"authorization_code\\\",\\\"refresh_token\\\"],\\\"response_types\\\":[\\\"code\\\"],\\\"token_endpoint_auth_method\\\":\\\"none\\\"}\"\n")?) ?? std.json.Value.Null
-    let id = text_at(me, "client_id")
-    if id.is_empty() { fail Failed { why: "$issuer did not take us as a program" } }
+    let me: std.json.Value = .Null
+    let id = client.client_id.clone()
+    // Resource indicators come from the protected-resource discovery flow.
+    let resource = if id.is_empty() { url.clone() } else { "" }
+    if id.is_empty() {
+        let register = text_at(doors, "registration_endpoint")
+        if !register.starts_with("https://") && !on_this_mac(register) { fail Failed { why: "$issuer lets no new program sign in by itself; put a token in the headers of the server instead" } }
+        me = std.json.Value.parse(ask_web(register, "header = \"Content-Type: application/json\"\ndata = \"{\\\"client_name\\\":\\\"Blood agent\\\",\\\"redirect_uris\\\":[\\\"$back\\\"],\\\"grant_types\\\":[\\\"authorization_code\\\",\\\"refresh_token\\\"],\\\"response_types\\\":[\\\"code\\\"],\\\"token_endpoint_auth_method\\\":\\\"none\\\"}\"\n")?) ?? std.json.Value.Null
+        id = text_at(me, "client_id")
+        if id.is_empty() { fail Failed { why: "$issuer did not take us as a program" } }
+    }
 
     let proof = chance(64)?
     let state = chance(32)?
@@ -141,15 +164,16 @@ priv fn sign_in_at(url: str, door: std.os.Fd, port: u16, about: std.json.Value, 
     let scopes = dig(about, ["scopes_supported"])
     let scope: Vec<str> = []
     for x in parts_of(scopes) { if x.as_str() is .Some(w) { scope.push(w.clone()) } }
-    let wanted = if scope.is_empty() { "" } else { "&scope=${web_quoted(std.text.join(scope, " "))}" }
-    let page = "$start${if start.contains("?") { "&" } else { "?" }}response_type=code&client_id=${web_quoted(id)}&redirect_uri=${web_quoted(back)}&state=$state&code_challenge=$challenge&code_challenge_method=S256&resource=${web_quoted(url)}$wanted"
+    let ask_scope = if client.client_id.is_empty() { std.text.join(scope, " ") } else { client.scope.clone() }
+    let wanted = if ask_scope.is_empty() { "" } else { "&scope=${web_quoted(ask_scope)}" }
+    let page = "$start${if start.contains("?") { "&" } else { "?" }}response_type=code&client_id=${web_quoted(id)}&redirect_uri=${web_quoted(back)}&state=$state&code_challenge=$challenge&code_challenge_method=S256${resource_field(resource)}$wanted"
     std.sys.Stdio.eprintln("Sign in in the browser. If none opens, go to:\n$page")
     open_page(page)
     let code = await_code(door, state)?
     let more = if text_at(me, "client_secret").is_empty() { "" } else { "&client_secret=${web_quoted(text_at(me, "client_secret"))}" }
-    let got = tokens(give, "grant_type=authorization_code&code=${web_quoted(code)}&redirect_uri=${web_quoted(back)}&client_id=${web_quoted(id)}&code_verifier=$proof&resource=${web_quoted(url)}$more")?
+    let got = tokens(give, "grant_type=authorization_code&code=${web_quoted(code)}&redirect_uri=${web_quoted(back)}&client_id=${web_quoted(id)}&code_verifier=$proof${resource_field(resource)}$more")?
     let now = std.sys.Clock.wall().ns / 1_000_000_000
-    secret_put(VAULT, if account.is_empty() { url.clone() } else { account.clone() }, std.json.encode(Signed { access_token: text_at(got, "access_token"), refresh_token: text_at(got, "refresh_token"), expires_at: if dig(got, ["expires_in"]).as_i64() is .Some(n) { now + n } else { 0 }, client_id: id, client_secret: text_at(me, "client_secret"), token_endpoint: give, resource: url.clone(), minted: now }))?
+    secret_put(VAULT, if account.is_empty() { url.clone() } else { account.clone() }, std.json.encode(Signed { access_token: text_at(got, "access_token"), refresh_token: text_at(got, "refresh_token"), expires_at: if dig(got, ["expires_in"]).as_i64() is .Some(n) { now + n } else { 0 }, client_id: id, client_secret: text_at(me, "client_secret"), token_endpoint: give, resource, minted: now }))?
     if account.is_empty() { know_signin(url)? }
 }
 

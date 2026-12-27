@@ -380,3 +380,48 @@ with tarfile.open(mode="w:gz",fileobj=sys.stdout.buffer,format=tarfile.USTAR_FOR
   assert.deepEqual(await selected(), []);
   assert.ok(notes.every(([method, , auth]) => method === "GET" && auth === undefined));
 });
+
+test("Skillshare publishes a deterministic release without sending official credentials to a mirror", async (t) => {
+  const w = world(t);
+  const at = w.skill("example", "1.2.3", { ".env": "private", "readme.txt": "docs" });
+  const manifest = join(at, "SKILL.md");
+  writeFileSync(manifest, readFileSync(manifest, "utf8").replace("version: 1.2.3", 'metadata:\n  version: "1.2.3"'));
+  const received = [];
+  const server = createServer(async (req, res) => {
+    const parts = [];
+    for await (const block of req) parts.push(block);
+    received.push({ headers: req.headers, method: req.method, path: req.url, body: Buffer.concat(parts) });
+    if (received.length === 2) res.writeHead(307, { Location: "/elsewhere" });
+    res.end(JSON.stringify({ scope: "sample", name: "example", version: "1.2.3", tags: ["preview"] }));
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  mkdirSync(w.env.AGENT_CONFIG, { recursive: true });
+  writeFileSync(join(w.env.AGENT_CONFIG, "config.json"), JSON.stringify({
+    skills: { registryUrl: "http://127.0.0.1:" + server.address().port },
+  }));
+  w.env.OMP_BIN = join(w.root, "missing-client");
+  w.env.SKILLS_TOKEN = "official-fixture";
+  delete w.env.AGENT_SKILLS_MIRROR_TOKEN;
+  const publish = (...args) => w.agent("publish", at, "--scope", "sample", "--tag", "preview", ...args);
+  const preview = await publish("--dry-run");
+  await assert.rejects(publish(), /AGENT_SKILLS_MIRROR_TOKEN/);
+  assert.equal(received.length, 0);
+  w.env.AGENT_SKILLS_MIRROR_TOKEN = "scoped-fixture";
+  assert.match(await publish(), /published @sample\/example@1\.2\.3/);
+  const { headers, method, path, body } = received[0];
+  assert.equal(method, "PUT");
+  assert.equal(path, "/api/v1/skills/@sample/example/versions/1.2.3");
+  assert.equal(headers.authorization, "Bearer scoped-fixture");
+  assert.equal(headers["content-type"], "application/gzip");
+  assert.equal(headers["x-skill-tag"], "preview");
+  const integrity = "sha512-" + createHash("sha512").update(body).digest("base64");
+  assert.equal(headers["x-skill-integrity"], integrity);
+  assert.ok(preview.includes(integrity));
+  const files = execFileSync("tar", ["tzf", "-"], { input: body, encoding: "utf8" });
+  assert.deepEqual(files.trim().split("\n").sort(), ["SKILL.md", "readme.txt"]);
+  await assert.rejects(publish(), /redirected/);
+  writeFileSync(join(at, "readme.txt"), w.env.SKILLS_TOKEN);
+  await assert.rejects(publish(), /looks like a key/);
+  assert.equal(received.length, 2);
+});

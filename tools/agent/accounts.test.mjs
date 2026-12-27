@@ -212,26 +212,33 @@ setInterval(() => {}, 1000);
   );
 });
 
-test(
-  "provider OAuth uses PKCE, refreshes the subscription, and signs out",
-  { timeout: 30000 },
-  async (t) => {
+for (const registered of [false, true]) {
+  const title = registered
+    ? "public-client OAuth uses the configured issuer and scopes without dynamic registration"
+    : "provider OAuth uses PKCE, refreshes the subscription, and signs out";
+  test(title, { timeout: 30000 }, async (t) => {
     const g = await held(t, []);
     const grants = [];
     const requests = [];
     let redirected = false;
+    let registrations = 0;
+    let mismatch = false;
     const server = createServer(async (req, res) => {
       const json = (body) =>
         res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(body));
       if (req.url === "/.well-known/oauth-protected-resource/v1")
         return json({ authorization_servers: [base], scopes_supported: ["inference"] });
-      if (req.url === "/.well-known/oauth-authorization-server")
+      if (req.url === "/.well-known/oauth-authorization-server" + (registered ? "/tenant" : ""))
         return json({
+          issuer: mismatch ? base + "/another" : issuer,
           authorization_endpoint: base + "/authorize",
           token_endpoint: base + "/token",
           registration_endpoint: base + "/register",
         });
-      if (req.url === "/register") return json({ client_id: "fixture" });
+      if (req.url === "/register") {
+        registrations++;
+        return json({ client_id: "fixture" });
+      }
       if (req.url === "/token") {
         grants.push(
           Object.fromEntries(
@@ -256,7 +263,9 @@ test(
     await once(server, "listening");
     t.after(() => server.close());
     const base = "http://127.0.0.1:" + server.address().port;
-    const grant = { url: base + "/v1", oauth: true };
+    const issuer = base + (registered ? "/tenant" : "");
+    const client = { issuer, client_id: "fixture-native", scope: "inference offline_access" };
+    const grant = { url: base + "/v1", oauth: registered ? client : true };
     writeFileSync(
       join(g.env.AGENT_CONFIG, "config.json"),
       JSON.stringify({ providers: { plan: grant, other: grant } }),
@@ -278,16 +287,24 @@ fetch(callback);
     );
     assert.match(await g.agent("login", "plan"), /signed in to plan/);
     const url = new URL(readFileSync(page, "utf8"));
-    assert.equal(url.searchParams.get("scope"), "inference");
+    assert.equal(registrations, registered ? 0 : 1);
+    assert.equal(url.searchParams.get("client_id"), registered ? client.client_id : "fixture");
+    assert.equal(url.searchParams.get("scope"), registered ? client.scope : "inference");
+    assert.equal(url.searchParams.get("resource"), registered ? null : grant.url);
     assert.equal(url.searchParams.get("code_challenge_method"), "S256");
     assert.equal(
       createHash("sha256").update(grants[0].code_verifier).digest("base64url"),
       url.searchParams.get("code_challenge"),
     );
     assert.equal(grants[0].code, "fixture-code");
-    assert.equal(grants[0].resource, grant.url);
+    assert.equal(grants[0].resource, registered ? undefined : grant.url);
     assert.equal(await g.agent("token", "plan"), "session-2\n");
     assert.equal(grants[1].refresh_token, "renew-1");
+    for (const form of grants) {
+      assert.equal(form.client_id, registered ? client.client_id : "fixture");
+      assert.equal(form.client_secret, undefined);
+      assert.equal(form.resource, registered ? undefined : grant.url);
+    }
     await g.agent("models", "plan");
     assert.deepEqual(requests, ["Bearer session-2"]);
     assert.equal(await g.agent("token", "plan", "--force-refresh"), "session-3\n");
@@ -300,7 +317,25 @@ fetch(callback);
     assert.equal(redirected, false);
     assert.equal(await g.agent("token", "plan"), "session-3\n");
     await assert.rejects(g.agent("token", "other"), /sign in first/);
+    if (registered) {
+      const configure = (oauth) =>
+        writeFileSync(
+          join(g.env.AGENT_CONFIG, "config.json"),
+          JSON.stringify({ providers: { plan: { ...grant, oauth } } }),
+        );
+      for (const change of [{ client_id: "different" }, { scope: "another" }, { issuer: base }]) {
+        configure({ ...client, ...change });
+        await assert.rejects(g.agent("token", "plan"), /sign in first/);
+      }
+      configure({ ...client, client_secret: "fixture-only" });
+      await assert.rejects(g.agent("login", "plan"), /without a client secret/);
+      configure(client);
+      mismatch = true;
+      await assert.rejects(g.agent("login", "plan"), /does not match the configured issuer/);
+      assert.equal(await g.agent("token", "plan"), "session-3\n");
+      assert.equal(grants.length, 4);
+    }
     assert.match(await g.agent("logout", "plan"), /signed out/);
     await assert.rejects(g.agent("token", "plan"), /sign in first/);
-  },
-);
+  });
+}

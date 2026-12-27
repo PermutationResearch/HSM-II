@@ -13,6 +13,8 @@ pub struct Provider {
     cloud: Cloud = .Nobody
     /// Sign in with OAuth discovery and PKCE instead of a static API key.
     oauth: bool = false
+    /// Optional public native client registered with this provider.
+    oauth_client: OAuthClient = OAuthClient {}
     /// The environment variable with its key.
     env: str = ""
     /// A command that prints its key.
@@ -116,7 +118,17 @@ pub fn places() -> Vec<Provider> needs { Machine } fails { Failed } {
         if !text_at(v, "key_command").is_empty() { base.command = text_at(v, "key_command") }
         let local = one_of(["ollama", "lmstudio", "llamacpp", "vllm"], maker_named(name)) && text_at(v, "key_env").is_empty()
         base.common = (base.env.is_empty() || local) && base.command.is_empty()
-        base.oauth = dig(v, ["oauth"]).as_bool() ?? false
+        let oauth = dig(v, ["oauth"])
+        base.oauth = oauth.as_bool() ?? false
+        if oauth is .Object { .. } {
+            if !(dig(oauth, ["client_secret"]) is .Null) { fail Failed { why: "$name needs a public OAuth client without a client secret" } }
+            let client = OAuthClient { issuer: text_at(oauth, "issuer"), client_id: text_at(oauth, "client_id"), scope: text_at(oauth, "scope") }
+            if client.issuer.is_empty() || client.client_id.is_empty() {
+                fail Failed { why: "$name needs oauth.issuer and oauth.client_id, or oauth: true for dynamic registration" }
+            }
+            base.oauth_client = client
+            base.oauth = true
+        }
         if base.oauth { base.keyed = "Authorization: Bearer " }
         base.accounts = words_in(dig(v, ["accounts"]))
         let heads = dig(v, ["headers"])

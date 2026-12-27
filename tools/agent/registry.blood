@@ -506,6 +506,9 @@ pub fn skill_cli(w: SkillWords, sort: str) -> u8 needs { Machine, std.sys.Stdio 
     let (address, mirror) = w.registry_address()?
     let official = address == "https://skills.omp.sh" || address == "https://skills.omp.sh/"
     if (official || mirror) && (!official || (std.sys.Env.var("OMP_BIN") ?? "").is_empty()) {
+        if w.what == "publish" && (!official || w.dry || !(std.sys.Env.var("SKILLS_TOKEN") ?? "").is_empty()) {
+            return w.share_publish(address, official)?
+        }
         if one_of(["search", "info"], w.what) { return w.skillshare_read(address, sort)? }
         if one_of(["install", "update", "uninstall"], w.what) { return w.share_install(address)? }
     }
