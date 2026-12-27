@@ -210,9 +210,10 @@ sys.stdout.buffer.write(seen);sys.stdout.flush();sys.exit(os.waitstatus_to_exitc
 `;
 
 const TYPED = `import fcntl,os,pty,select,struct,sys,termios
+cols=int(os.environ.pop("BLOOD_TEST_COLUMNS","100"))
 pid,fd=pty.fork()
 if pid==0: os.execv(sys.argv[1],sys.argv[1:])
-fcntl.ioctl(fd,termios.TIOCSWINSZ,struct.pack("HHHH",40,100,0,0))
+fcntl.ioctl(fd,termios.TIOCSWINSZ,struct.pack("HHHH",40,cols,0,0))
 while True:
     r,_,_=select.select([fd,0],[],[])
     if 0 in r:

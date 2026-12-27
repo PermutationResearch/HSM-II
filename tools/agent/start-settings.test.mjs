@@ -800,3 +800,20 @@ test("BloodTerminal keeps one TSP editor for text, suggestions and caret updates
   ui.type("\x05\x15/quit\r");
   await ui.see(/_tsp;x;/);
 });
+
+test("BloodTerminal keeps its native dock in a narrow pane below the ANSI cutoff", async (t) => {
+  const l = await lab(t, []);
+  Object.assign(l.env, {
+    TERM_PROGRAM: "BloodTerminal",
+    BTERM_OMP_HOME: "1",
+    BTERM_OMP_TSP: "1",
+    BLOOD_TEST_COLUMNS: "40",
+  });
+  const ui = await typing(t, l, "chat");
+  await ui.see(/"k":"editor"/);
+  ui.type("keep my draft");
+  await ui.see(/"text":"keep my draft"/);
+  assert.doesNotMatch(ui.all(), /_tsp;x;|╭─ omp · Blood/);
+  ui.type("\x15/quit\r");
+  await ui.see(/_tsp;x;/);
+});

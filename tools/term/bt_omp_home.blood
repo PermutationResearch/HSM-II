@@ -153,7 +153,12 @@ priv fn bt_omp_layout(home: BtOmp, w: f32, h: f32) -> Option<BtOmpLayout> {
     let rise = std.num.min(extra, ((h - 240.0) / 20.0).to_u64()).to_f32() * 20.0
     let top = h * 0.5 - 70.0 - std.f32.max(0.0, rise - 40.0) * 0.5
     let label = if home.label.is_empty() { home.model.clone() } else { home.label.clone() }
-    let pill = std.f32.min(width * 0.55, if home.model == "No model connected" { 114.0 } else { std.text.str_width(label).to_f32() * 7.8 + 60.0 })
+    // Reserve space for two short names before letting a long model
+    // consume the row. At minimum width, retain both icon targets.
+    let limit = if !home.path.is_empty() && !home.branch.is_empty() {
+        std.f32.min(width * 0.55, std.f32.max(156.0, width - 230.0))
+    } else { width * 0.55 }
+    let pill = std.f32.min(limit, if home.model == "No model connected" { 114.0 } else { std.text.str_width(label).to_f32() * 7.8 + 60.0 })
     let count = std.num.min(home.items.len(), ((h - top - rise - 58.0) / 32.0).to_u64())
     let start = home.selected.saturating_sub(count.saturating_sub(1u64))
     .Some(BtOmpLayout { left: (w - width) / 2.0, top, width, pill, rise, count, start })
@@ -176,9 +181,18 @@ priv fn bt_omp_chips(home: BtOmp, box: BtOmpLayout) -> (f32, f32) {
     let room = box.width - box.pill - 78.0
     let folder = if home.path.is_empty() { 0.0 } else { bt_bar_text_w(home.path) + 32.0 }
     let git = if home.branch.is_empty() { 0.0 } else { bt_bar_text_w(home.branch) + 32.0 }
-    let gap = if folder > 0.0 && git > 0.0 { 6.0 } else { 0.0 }
+    let gap: f32 = if folder > 0.0 && git > 0.0 { 6.0 } else { 0.0 }
+    if gap > 0.0 && room - gap < 124.0 {
+        let branch = std.f32.min(git, room - gap - 30.0)
+        return (30.0, if branch < 60.0 { 30.0 } else { branch })
+    }
     let right = std.f32.min(git, room - gap - std.f32.min(folder, room * 0.46))
     (std.f32.min(folder, room - gap - right), right)
+}
+
+priv fn bt_omp_chip_caption(text: str, width: f32) -> str {
+    if width < 56.0 { return "" }
+    ch_truncate_utf8(text, ((width - 31.0) / 7.0).to_u64())
 }
 
 priv fn bt_omp_control_press(home: BtOmp, box: BtOmpLayout, dx: f32) -> str {
@@ -335,7 +349,8 @@ priv fn bt_omp_card_at(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: 
                         v.on_click(.Noop)
                         v.describe(ch_selection(false), "Browse files · ${home.path}")
                         bt_omp_icon(mut v, "folder", "▱", muted)
-                        v.text_box("dir", home.path.clone(), .Fill, .Hug, ch_text_style(mut v, muted, 12.0, ui.FACE_REGULAR))
+                        let label = bt_omp_chip_caption(home.path, folder)
+                        if !label.is_empty() { v.text_box("dir", label, .Fill, .Hug, ch_text_style(mut v, muted, 12.0, ui.FACE_REGULAR)) }
                     }
                 }
                 if git > 0.0 {
@@ -344,8 +359,9 @@ priv fn bt_omp_card_at(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: 
                         v.describe(ch_selection(false), "Review changes · ${home.branch}")
                         bt_omp_icon(mut v, "arrow.triangle.branch", "⑂", muted)
                         let parts = std.text.split(home.branch, " ")
-                        v.text_box("branch", parts[0].clone(), .Fill, .Hug, ch_text_style(mut v, muted, 12.0, ui.FACE_REGULAR))
-                        if git >= 80.0 {
+                        let label = bt_omp_chip_caption(parts[0], git)
+                        if !label.is_empty() { v.text_box("branch", label, .Fill, .Hug, ch_text_style(mut v, muted, 12.0, ui.FACE_REGULAR)) }
+                        if git >= bt_bar_text_w(home.branch) + 32.0 {
                             for part in parts {
                                 if part.starts_with("*") { v.text("modified", part.clone(), ch_text_style(mut v, ch_tone(pal, 0xF4B562, 0x865110), 12.0, ui.FACE_MEDIUM)) }
                                 if part.starts_with("?") { v.text("untracked", part.clone(), ch_text_style(mut v, ch_tone(pal, 0x5ACD9E, 0x166A4D), 12.0, ui.FACE_MEDIUM)) }
