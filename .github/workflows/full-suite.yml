@@ -106,11 +106,13 @@ jobs:
           POSTGRES_DB: hsm_ci
         ports:
           - 5432:5432
+        # Init starts a socket-only server. Probe the final TCP listener twice
+        # per second so the runner sees it on its first poll after two seconds.
         options: >-
-          --health-cmd "pg_isready -U hsm -d hsm_ci"
-          --health-interval 1s
+          --health-cmd "pg_isready -h 127.0.0.1 -U hsm -d hsm_ci"
+          --health-interval 500ms
           --health-timeout 1s
-          --health-retries 10
+          --health-retries 20
     env:
       # Inventory uses the full Git index plus test sources and dependency manifests.
       INVENTORY_CHECKOUT: |-

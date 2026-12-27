@@ -540,30 +540,43 @@ function inventory(root) {
   };
 }
 
-// Seconds each slow script test took alone on a Mac (2026-12-24). Every other file counts as one.
-// The shards differ only in speed if this is out of date: each file still runs exactly once.
+// Approximate file seconds from the six hosted Linux script jobs in run 52127667326.
+// Count the long generator wait once, regardless of which randomized case awaited it.
+// Each file still runs exactly once. Unlisted tests have a weight of one.
 const slowScriptTests = {
+  "br-bv-tldraw-generator": 33,
+  "mutation-auth-gate": 31,
+  "mutation-auth-human-locks": 24,
+  "company-os-mutation-receipt-coverage": 21,
+  "mutation-auth-issuers": 18,
+  "mutation-auth-classes": 18,
   "company-os-mutation-auth-inventory": 17,
-  "mutation-auth-human-locks": 14,
-  "company-os-mutation-receipt-coverage": 12,
-  "company-os-state-home": 12,
-  "mutation-auth-classes": 12,
-  "mutation-auth-gate": 12,
-  "mutation-auth-issuers": 12,
-  "br-bv-tldraw-generator": 11,
-  "mutation-auth-human": 11,
-  "mutation-auth-proofs": 9,
-  "agent-red-squigglies": 8,
-  "ci-smoke-contract": 8,
-  "company-os-integrate": 8,
-  "company-os-world-repair-worker": 7,
-  "br-governed": 6,
-  "runtime-inventory-contract": 6,
+  "mutation-auth-proofs": 17,
+  "mutation-auth-human": 14,
+  "agent-red-squigglies": 12,
+  "decision-curation-admission-contract": 11,
+  "company-os-state-home": 10,
+  "hsm-agent-minimal-measure": 10,
+  "company-os-integrate": 10,
+  "company-os-world-repair-worker": 9,
+  "ci-committed-console": 8,
+  "governed-analytics-admission-contract": 7,
+  "br-governed": 7,
+  "world-repair-bead": 7,
+  "auto-harness-compose": 6,
+  "ci-prepare-suite": 6,
+  "ci-verification-dependencies": 6,
   "beads-verification-gates": 5,
-  "ci-prepare-suite": 5,
   "company-os-provider-readiness": 5,
-  "decision-curation-admission-contract": 5,
-  "governed-analytics-admission-contract": 5,
+  "company-os-credential-install": 4,
+  "ci-suite-inventory": 4,
+  "service-tests": 4,
+  "company-os-beads-outbox-worker": 4,
+  "runtime-inventory-contract": 4,
+  "ci-budget": 4,
+  "ci-select-tests": 3,
+  "ci-full-suite-contract": 3,
+  "ci-smoke-contract": 3,
 };
 
 // Node's own --test-shard deals files out by name, so one new file can put the slowest together.

@@ -516,6 +516,22 @@ test("Node suites report skips as failures and randomize order; each Rust matrix
   assert.equal(postgres.env.POSTGRES_DB, new URL(suites.env.DATABASE_URL).pathname.slice(1));
 });
 
+test("workspace readiness probes the TCP server before the runner's second poll", () => {
+  const { options, env } = suites.services.postgres;
+  const { hostname, pathname } = new URL(suites.env.DATABASE_URL);
+  assert.ok(
+    options.includes(
+      `--health-cmd "pg_isready -h ${hostname} -U ${env.POSTGRES_USER} -d ${pathname.slice(1)}"`,
+    ),
+    "the temporary socket-only init server must not satisfy readiness",
+  );
+  assert.match(options, /--health-timeout 1s\b/);
+  const interval = Number(options.match(/--health-interval (\d+)ms\b/)?.[1]);
+  const retries = Number(options.match(/--health-retries (\d+)\b/)?.[1]);
+  assert.ok(interval > 0 && interval <= 500);
+  assert.equal(interval * retries, 10_000, "keep the ten-second health check window");
+});
+
 test("dependency-free Node jobs avoid Bun setup while the executor still gets Bun", () => {
   const bun = suiteSteps.find((step) => step.uses?.startsWith("oven-sh/setup-bun@"));
   for (const [id, cacheDependencies] of [
@@ -1125,13 +1141,14 @@ test("scripts shards keep the slowest files apart wherever their names sort", (t
     "quick",
   ].map((name) => `scripts/${name}.test.mjs`);
   mkdirSync(join(root, "scripts"));
-  for (const file of files)
+  const writeFixture = (file) =>
     writeFileSync(
       join(root, file),
       `import test from "node:test";
       import { appendFileSync } from "node:fs";
       test("fixture", () => appendFileSync(process.env.SEEN, "${file}\\n"));`,
     );
+  for (const file of files) writeFixture(file);
   assert.equal(shell("git init -q && git add scripts", root).status, 0);
   const run = (shard) => {
     const seen = join(root, `seen-${shard.replace("/", "-")}`);
@@ -1148,14 +1165,36 @@ test("scripts shards keep the slowest files apart wherever their names sort", (t
   const [first, second] = [run("1/2"), run("2/2")];
   assert.equal(first.status, 0, first.stderr);
   assert.equal(second.status, 0, second.stderr);
-  assert.ok(first.files().includes(files[0]) && !first.files().includes(files[2]));
-  assert.ok(second.files().includes(files[2]) && !second.files().includes(files[0]));
+  assert.ok(first.files().includes(files[2]) && !first.files().includes(files[0]));
+  assert.ok(second.files().includes(files[0]) && !second.files().includes(files[2]));
   assert.deepEqual([...first.files(), ...second.files()].sort(), files);
   for (const shard of ["0/2", "3/2", "1", "5/5"]) {
     const refused = run(shard);
     assert.equal(refused.status, 2, shard);
     assert.match(refused.stderr, /(invalid|empty) scripts shard/);
   }
+
+  // The six longest hosted files need separate workers even alongside other slow files.
+  const longest = [
+    "br-bv-tldraw-generator",
+    "mutation-auth-gate",
+    "mutation-auth-human-locks",
+    "company-os-mutation-receipt-coverage",
+    "mutation-auth-issuers",
+    "mutation-auth-classes",
+  ].map((name) => `scripts/${name}.test.mjs`);
+  const expanded = [...new Set([...files, ...longest, "scripts/company-os-state-home.test.mjs"])];
+  for (const file of expanded) writeFixture(file);
+  assert.equal(shell("git add scripts", root).status, 0);
+  const seen = [];
+  for (let i = 1; i <= 6; i++) {
+    const result = run(`${i}/6`);
+    assert.equal(result.status, 0, result.stderr);
+    const selected = result.files();
+    assert.equal(selected.filter((file) => longest.includes(file)).length, 1, selected.join(", "));
+    seen.push(...selected);
+  }
+  assert.deepEqual(seen.sort(), expanded.sort());
 });
 
 test("focused setup checkouts retain inventory, runtime dependencies and cross-package fixtures", (t) => {
