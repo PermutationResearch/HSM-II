@@ -12,13 +12,25 @@ public final class Logic {
     private Logic() {}
 
     /** The address `bterm ctl share` prints: the machine, then the key after `#`. */
-    private static final Pattern ADDRESS = Pattern.compile("(https?://[^\\s/#?]+)/?#([0-9a-f]{64})(?![0-9a-zA-Z])");
+    private static final Pattern ADDRESS = Pattern.compile("(https?://[^\\s/#?]+)/?#((?:pair-)?[0-9a-f]{64})(?![0-9a-zA-Z~])");
 
     /** The address in a text that was pasted or shared, or null. */
     public static String address(String text) {
         if (text == null) return null;
         Matcher found = ADDRESS.matcher(text);
         return found.find() ? found.group(1) + "/#" + found.group(2) : null;
+    }
+
+    public static boolean invitation(String address) {
+        return address != null && address.contains("/#pair-");
+    }
+
+    /** The origin comes from the invitation, never from a server response. */
+    public static String issued(String address, String credential) {
+        if (!invitation(address) || !credential.matches("[0-9a-f]{64}~[0-9a-f]{16}")) {
+            throw new IllegalArgumentException("Invalid device link");
+        }
+        return address.substring(0, address.indexOf('#') + 1) + credential;
     }
 
     /** Whether a page at `url` is the paired machine's: only it may reach the app. */

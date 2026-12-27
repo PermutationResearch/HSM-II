@@ -137,6 +137,9 @@ struct TerminalView: View {
     ) {
       NavigationStack {
         Form {
+          if let id = client.pairing.deviceID {
+            LabeledContent("Device ID", value: id).textSelection(.enabled)
+          }
           Button(alerts ? "Mute session alerts" : "Enable session alerts") {
             Task { await toggleAlerts() }
           }

@@ -4,8 +4,11 @@ The sessions of your computer on a phone: a WebView of the page `keep serve`
 answers with (`bterm ctl share --listen ADDRESS:PORT`), with three things a
 browser tab lacks.
 
-- Pairing: scan the code with the camera and share the link to the app, or paste
-  it. The address holds the key; it stays in the app's private settings.
+- Run `keep serve --pair --listen ADDRESS:PORT`. Scan the code with the camera
+  and share the link to the app, or paste it. Confirm the host. The code expires
+  in ten minutes and works once. The issued credential stays in private settings.
+  Find the device ID under **Alerts** for `keep mobile revoke ID`. Old shared
+  links remain compatible.
 - Notifications for blocked, stopped and completed sessions. Grant notification
   permission and tap **Monitor while away** to keep a native foreground service
   polling the paired machine every four seconds, including when the WebView

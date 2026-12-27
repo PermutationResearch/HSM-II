@@ -8,7 +8,7 @@ Usage:
   keep end NAME                         end a program
   keep lines N                          write the last N lines of each program to disk, for
                                         when its keeper dies; 0: none, and remove them
-  keep serve [--listen ADDRESS:PORT]    show and type into them from a web browser; prints
+  keep serve [--pair] [--listen ADDRESS:PORT]    show and type into them from a web browser; prints
                                         the address and its code for a phone
   keep qr TEXT                          TEXT as a code a camera reads
 
@@ -21,6 +21,7 @@ After a restart of the computer:
   keep snapshot [save|show|plan]        screens and folders of every kept program
   keep protocol                         the wire protocol this keep speaks
   keep relay [status|pack TOKEN PAYLOAD|serve [IPv4:PORT]] UDP relay packets for a remote host
+  keep mobile devices|revoke ID         list or revoke individual paired devices
   keep mobile ...                       phone registration, alerts and allow/deny
   keep boot-unit                        write a system unit that resumes at boot
   keep record NAME on|off               keep what it shows; `serve` plays it
@@ -64,8 +65,10 @@ priv fn run(all: [str], me: str) -> u8 needs { Keep, pty.PtySys, std.sys.Stdio, 
         return 0u8
     }
     if first == "serve" {
-        if all.len() != 1 && !(all.len() == 3 && all[1] == "--listen") { std.sys.Stdio.write_out(HELP)?; return 2u8 }
-        web_serve(if all.len() == 3 { all[2].clone() } else { "127.0.0.1:8477" })?
+        let pair = all.len() > 1 && all[1] == "--pair"
+        let at = if pair { 2u64 } else { 1u64 }
+        if all.len() != at && !(all.len() == at + 2u64 && all[at] == "--listen") { std.sys.Stdio.write_out(HELP)?; return 2u8 }
+        serve_http(if all.len() == at + 2u64 { all[at + 1u64].clone() } else { "127.0.0.1:8477" }, pair)?
         return 0u8
     }
     if first == "qr" && all.len() == 2 {

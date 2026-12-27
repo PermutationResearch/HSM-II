@@ -22,10 +22,14 @@ final class Keep {
 
     Keep(String link) throws Exception {
         String[] parts = link.split("#");
-        endpoint = new URL(parts[0] + "call");
+        boolean invitation = Logic.invitation(link);
+        String[] fields = parts[1].split("~");
+        String path = invitation ? "pair" : "call" + (fields.length == 2 ? "/" + fields[1] : "");
+        endpoint = new URL(parts[0] + path);
+        String hex = invitation ? fields[0].substring(5) : fields[0];
         byte[] bytes = new byte[32];
         for (int i = 0; i < bytes.length; i++) {
-            bytes[i] = (byte) Integer.parseInt(parts[1].substring(i * 2, i * 2 + 2), 16);
+            bytes[i] = (byte) Integer.parseInt(hex.substring(i * 2, i * 2 + 2), 16);
         }
         key = new SecretKeySpec(bytes, "AES");
     }

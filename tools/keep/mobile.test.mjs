@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { createServer } from "node:http2";
 import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
-import { webCall } from "./webcall.mjs";
+import { webCall, sealed, readAnswer } from "./webcall.mjs";
 import { notifications, deliver } from "./push.mjs";
 
 test("defer pending waits while typing, discard resolved waits and honor notification settings", () => {
@@ -139,5 +139,80 @@ test(
       await sleep(40);
     }
     assert.fail("missing terminal replies");
+  },
+);
+
+test(
+  "single-use invitation, independent credentials, persistence and revocation",
+  { timeout: 15000 },
+  async (t) => {
+    const bin = process.env.KEEP_BIN || "keep";
+    const home = mkdtempSync(join(tmpdir(), "kp-"));
+    const env = { ...process.env, HSM_KEEP_DIR: home };
+    const servers = [];
+    t.after(() => {
+      for (const server of servers) server.kill();
+      rmSync(home, { recursive: true, force: true });
+    });
+    async function start(...flags) {
+      const server = spawn(bin, ["serve", ...flags, "--listen", "127.0.0.1:0"], { env });
+      servers.push(server);
+      const [line] = await once(server.stdout, "data");
+      return new URL(line.toString().trim());
+    }
+    const run = (...args) => execFileSync(bin, ["mobile", ...args], { env, encoding: "utf8" });
+    const legacy = await start();
+    const master = Buffer.from(legacy.hash.slice(1), "hex");
+    async function redeem() {
+      const { origin, hash } = await start("--pair");
+      assert.ok(hash.startsWith("#pair-"));
+      const invitation = Buffer.from(hash.slice(6), "hex");
+      assert.ok(!invitation.equals(master));
+      const pair = (body) => fetch(origin + "/pair", { method: "POST", body });
+      assert.equal((await pair(sealed(invitation, "sessions"))).status, 401);
+      await assert.rejects(webCall(origin, invitation, "sessions"), /401/);
+      const body = sealed(invitation, "pair");
+      const answer = await pair(body);
+      assert.equal(answer.status, 200);
+      const issued = readAnswer(invitation, body, await answer.text());
+      assert.ok(issued.ok);
+      const [key, id] = issued.text.split("~");
+      assert.match(id, /^[0-9a-f]{16}$/);
+      assert.equal(statSync(join(home, "device-" + id + ".key")).mode & 0o777, 0o600);
+      assert.equal((await pair(body)).status, 401);
+      assert.equal((await pair(sealed(invitation, "pair"))).status, 401);
+      const secret = Buffer.from(key, "hex");
+      assert.ok(!secret.equals(master) && !secret.equals(invitation));
+      return { secret, id };
+    }
+    const a = await redeem(),
+      b = await redeem();
+    assert.ok(!a.secret.equals(b.secret));
+    const sessions = async ({ id, secret }) => {
+      const body = sealed(secret, "sessions");
+      const r = await fetch(legacy.origin + "/call/" + id, { method: "POST", body });
+      if (r.ok) assert.ok(readAnswer(secret, body, await r.text()).ok);
+      return r.status;
+    };
+    assert.equal((await webCall(legacy.origin, master, "sessions")).ok, true);
+    assert.equal(await sessions(a), 200);
+    assert.equal(await sessions({ id: b.id, secret: a.secret }), 401);
+    assert.deepEqual(run("devices").trim().split("\n").sort(), [a.id, b.id].sort());
+    const register = async ({ id, secret }) => {
+      const body = sealed(secret, "mobile-register", id, "ios:abcd");
+      const response = await fetch(legacy.origin + "/call/" + id, { method: "POST", body });
+      assert.ok(readAnswer(secret, body, await response.text()).ok);
+    };
+    await register(a);
+    await register(b);
+    assert.equal(JSON.parse(run("list")).length, 2);
+    run("revoke", a.id);
+    assert.deepEqual(
+      JSON.parse(run("list")).map((d) => d.id),
+      [b.id],
+    );
+    assert.equal(await sessions(a), 401);
+    assert.equal(await sessions(b), 200);
+    assert.equal(run("devices").trim(), b.id);
   },
 );

@@ -32,6 +32,6 @@ mkdir "$HSM_KEEP_DIR/clips"
 printf '%s\n' '{"version":2}' '[0,"o","Clip fixture"]' > "$HSM_KEEP_DIR/clips/demo.cast"
 "$KEEP_BIN" start ios -- /bin/sh -c 'printf "\033]7501;state=blocked\007"; read reply; echo decided-$reply; IFS= read -r line; printf "confirmed %s\n" "$line"; cat'
 mkfifo "$HSM_KEEP_DIR/link"
-"$KEEP_BIN" serve --listen 127.0.0.1:0 > "$HSM_KEEP_DIR/link" &
+"$KEEP_BIN" serve --pair --listen 127.0.0.1:0 > "$HSM_KEEP_DIR/link" &
 server=$!
 fixture --live < "$HSM_KEEP_DIR/link"

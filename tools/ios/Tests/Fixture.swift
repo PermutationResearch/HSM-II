@@ -9,6 +9,11 @@ struct Fixture {
     precondition(pairing?.endpoint.absoluteString == "\(local)/call")
     precondition(pairing?.key == Data(repeating: 0xab, count: 32))
     precondition(pairing?.clip == "example.cast")
+    precondition(Pairing("\(local)/#pair-\(key)")?.endpoint.path == "/pair")
+    precondition(Pairing("\(local)/#pair-\(key):clip.cast") == nil)
+    precondition(
+      Pairing("\(local)/#\(key)~0123456789abcdef")?.endpoint.path == "/call/0123456789abcdef")
+    precondition(Pairing("\(local)/#\(key)~../other") == nil)
     precondition(Pairing("http://studio.local/#\(key)") != nil)
     precondition(Pairing("https://terminal.example/#\(key)") != nil)
     for bad in [
@@ -55,7 +60,11 @@ struct Fixture {
     if CommandLine.arguments.contains("--live") {
       guard let raw = readLine(), let link = Pairing(raw), link.endpoint.host == "127.0.0.1"
       else { throw KeepError.invalidReply }
-      let client = Keep(link)
+      let address = try await link.redeem()
+      guard let device = Pairing(address), device.deviceID != nil else {
+        throw KeepError.invalidReply
+      }
+      let client = Keep(device)
       defer { client.close() }
       let sessions = try await client.sessions()
       guard let prompt = sessions.first(where: { $0.name == "ios" })?.prompt,

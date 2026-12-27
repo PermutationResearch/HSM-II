@@ -20,6 +20,16 @@ public final class LogicTest {
         is(Logic.address("http://10.0.0.5:8477/#" + key + "a"), null);
         is(Logic.address("file:///x#" + key), null);
         is(Logic.address(null), null);
+        String invite = "http://10.0.0.5:8477/#pair-" + key;
+        is(Logic.address(invite), invite);
+        is(Logic.invitation(invite), true);
+        is(Logic.invitation(address), false);
+        is(Logic.address(address + "~notvalid"), null);
+        is(Logic.issued(invite, key + "~0123456789abcdef"), address + "~0123456789abcdef");
+        try {
+            Logic.issued(invite, key + "~../another");
+            throw new AssertionError("accepted invalid device");
+        } catch (IllegalArgumentException expected) { checked++; }
 
         is(Logic.ofMachine("http://10.0.0.5:8477/#x", address), true);
         is(Logic.ofMachine("http://10.0.0.5:84770/", address), false);

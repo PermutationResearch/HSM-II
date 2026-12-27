@@ -51,12 +51,19 @@ final class AlertPrefs {
         return field;
     }
 
-    void show(Activity activity) {
+    void show(Activity activity, String paired) {
         ScrollView scroll = new ScrollView(activity);
         LinearLayout form = new LinearLayout(activity);
         form.setOrientation(LinearLayout.VERTICAL);
         form.setPadding(48, 12, 48, 12);
         scroll.addView(form);
+        int marker = paired.lastIndexOf('~');
+        if (marker > paired.indexOf('#')) {
+            TextView device = new TextView(activity);
+            device.setText("Device ID · " + paired.substring(marker + 1));
+            device.setTextIsSelectable(true);
+            form.addView(device);
+        }
         CheckBox waits = toggle(form, "Needs attention", attention);
         CheckBox turns = toggle(form, "Turn finished", finished);
         CheckBox details = toggle(form, "Live session counts", live);

@@ -69,6 +69,22 @@ for a phone. Only this machine reaches it unless `--listen` says otherwise. What
 is shown and typed is sealed with that key (AES-256-GCM); the page itself is not,
 so someone who can change the traffic, not only read it, could change the page. `keep again` and `keep at-login on` bring it back after a restart.
 
+## Pair one phone
+
+Run `keep serve --pair --listen ADDRESS:PORT` on a trusted network. Scan
+the code in the phone app or paste the full link. The invitation works once
+for ten minutes. The listener keeps it in memory and accepts only the
+sealed pairing operation with this credential. It returns a new device
+credential in the sealed response. The host share key stays on the host.
+Restart with `--pair` for another invitation. Existing paired devices
+continue working after restart at the same address.
+
+Use `keep mobile devices` to list device IDs. Compare with the ID shown
+under Alerts on Android or the bell on iOS. Run `keep mobile revoke ID`
+to invalidate one device key and remove its push registrations. Revoke
+before unpairing a lost or retired phone. Older links printed by ordinary
+`keep serve` still grant shared access and are independent of device keys.
+
 ## Phone alerts
 
 The [iOS client](../ios/README.md) and [Android client](../android/README.md)

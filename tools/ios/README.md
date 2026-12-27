@@ -6,8 +6,10 @@ computer runs the programs. Closing the app leaves them running.
 
 ## Pair a computer
 
-1. On a trusted network, run `bterm ctl share --listen 0.0.0.0:8477` or
-   `keep serve --listen 0.0.0.0:8477`. Binding a specific LAN address also
+1. On a trusted network, run `keep serve --pair --listen 0.0.0.0:8477`.
+   The code works once for ten minutes. The bell shows the issued device ID
+   for `keep mobile revoke ID`. Ordinary `keep serve` and `bterm ctl share`
+   links still work as shared credentials. Binding a specific LAN address also
    works. The default loopback listener is reachable only from the computer.
 2. In the app, scan the QR code on supported devices or paste the entire link.
    Check the displayed computer and tap **Connect**. Allow local network access.
@@ -25,8 +27,7 @@ computer runs the programs. Closing the app leaves them running.
    dismisses it on return. Remote updates and timed dismissal while away
    require the APNs sender. Without it, the last status expires after two
    minutes. The app cannot start an activity for work begun after it closed.
-   Allow or Deny answers a
-   waiting terminal with `y` or `n` and Return. A Live Activity link opens
+   Allow or Deny answers a waiting terminal with `y` or `n` and Return. A Live Activity link opens
    a confirmation and checks that the same prompt is still waiting. Read
    the terminal before answering. A blocked report can also mean a question.
    The app updates while open. For background alerts and Live Activity

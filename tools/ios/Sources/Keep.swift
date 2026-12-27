@@ -11,6 +11,8 @@ import Foundation
 struct Pairing: Equatable, Sendable {
   let endpoint: URL
   let key: Data
+  let invitation: Bool
+  let deviceID: String?
   let clip: String?
 
   var machine: String {
@@ -30,7 +32,20 @@ struct Pairing: Equatable, Sendable {
       let fragment = parts.percentEncodedFragment
     else { return nil }
     let fields = fragment.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-    let hex = fields[0]
+    let credential = fields[0].split(separator: "~", omittingEmptySubsequences: false)
+    guard credential.count <= 2 else { return nil }
+    invitation = credential[0].hasPrefix("pair-")
+    if invitation && (fields.count != 1 || credential.count != 1) { return nil }
+    if credential.count == 2 {
+      let id = credential[1]
+      guard id.utf8.count == 16,
+        id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+      else { return nil }
+      deviceID = String(id)
+    } else {
+      deviceID = nil
+    }
+    let hex = invitation ? credential[0].dropFirst(5) : credential[0]
     guard hex.utf8.count == 64,
       hex.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
     else { return nil }
@@ -54,10 +69,27 @@ struct Pairing: Equatable, Sendable {
     target.scheme = scheme
     target.host = host
     target.port = parts.port
-    target.path = "/call"
+    target.path = invitation ? "/pair" : "/call" + (deviceID.map { "/" + $0 } ?? "")
     guard let url = target.url else { return nil }
     endpoint = url
     key = bytes
+  }
+
+  /// Only the issued address may be stored. Invitations expire after the first use.
+  func redeem() async throws -> String {
+    guard invitation else { throw KeepError.invalidReply }
+    let client = Keep(self)
+    defer { client.close() }
+    let issued = try await client.call("pair")
+    guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else {
+      throw KeepError.invalidReply
+    }
+    components.path = "/"
+    components.fragment = issued
+    guard let link = components.string, let pair = Pairing(link),
+      pair.deviceID != nil, pair.clip == nil
+    else { throw KeepError.invalidReply }
+    return link
   }
 
   private static func isLocal(_ host: String) -> Bool {

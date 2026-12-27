@@ -79,7 +79,7 @@ private struct PairView: View {
         Image(systemName: "terminal.fill").font(.system(size: 54)).foregroundStyle(.mint)
         Text("Pair a computer").font(.largeTitle.bold())
         Text("Run this on your computer, then scan the code or paste the full link.")
-        Text("bterm ctl share --listen 0.0.0.0:8477")
+        Text("keep serve --pair --listen 0.0.0.0:8477")
           .font(.system(.callout, design: .monospaced))
           .textSelection(.enabled).padding().frame(maxWidth: .infinity, alignment: .leading)
           .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
@@ -111,7 +111,7 @@ private struct PairView: View {
         }
         .buttonStyle(.borderedProminent).controlSize(.large).disabled(link.isEmpty || busy)
         Text(
-          "Choose a trusted network. Anyone with this link can control your sessions. It stays in Keychain on this device."
+          "Use a trusted network. A pairing code works once for ten minutes. The device key stays in Keychain."
         )
         .font(.footnote).foregroundStyle(.secondary)
       }
@@ -149,16 +149,27 @@ private struct PairView: View {
   private func connect() async {
     guard let target = Pairing(link) else {
       problem =
-        "Use the full Keep link, including # and its 64-character key. Public hosts need HTTPS."
+        "Use the full Keep link, including the code after #. Public hosts need HTTPS."
       return
     }
     busy = true
     typing = false
     defer { busy = false }
-    let client = Keep(target)
+    let address: String
+    do {
+      address = target.invitation ? try await target.redeem() : link
+    } catch {
+      problem = "Could not redeem the code. Check the connection and request a new code."
+      return
+    }
+    guard let connected = Pairing(address), !connected.invitation else {
+      problem = "Invalid device link."
+      return
+    }
+    let client = Keep(connected)
     do {
       _ = try await client.sessions()
-      try PairStore.save(link)
+      try PairStore.save(address)
       link = ""
       paired(client)
       return

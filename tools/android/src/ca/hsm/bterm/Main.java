@@ -31,6 +31,7 @@ public final class Main extends Activity {
     private WebView web;
     private String paired;
     private String waiting = "";
+    private boolean connecting;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -55,7 +56,11 @@ public final class Main extends Activity {
         String text = intent.getStringExtra(Intent.EXTRA_TEXT);
         String address = Logic.address(text);
         if (address != null) {
-            pair(address);
+            new android.app.AlertDialog.Builder(this)
+                    .setTitle("Pair this computer?")
+                    .setMessage(address.substring(0, address.indexOf("/#")))
+                    .setPositiveButton("Pair", (dialog, which) -> connect(address))
+                    .setNegativeButton("Cancel", null).show();
             return true;
         }
         waiting = Logic.typed(text);
@@ -63,11 +68,43 @@ public final class Main extends Activity {
         return false;
     }
 
+    private void connect(String address) {
+        if (connecting) return;
+        if (!Logic.invitation(address)) {
+            pair(address);
+            return;
+        }
+        connecting = true;
+        // Redeem natively so an HTTP page never receives the one-use invitation.
+        new Thread(() -> {
+            try {
+                String issued = new Keep(address).call("pair", "", "");
+                String link = Logic.issued(address, issued);
+                new Keep(link).call("sessions", "", "");
+                runOnUiThread(() -> {
+                    connecting = false;
+                    if (!isDestroyed() && !isFinishing()) pair(link);
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    connecting = false;
+                    android.widget.Toast.makeText(this, "Check your connection and request a new pairing code.",
+                            android.widget.Toast.LENGTH_LONG).show();
+                });
+            }
+        }, "keep-pair").start();
+    }
+
     private void pair(String address) {
+        if (web != null) {
+            web.destroy();
+            web = null;
+        }
         stopService(new Intent(this, Monitor.class));
         paired = address;
         alerts = new Logic.Alerts();
         getPreferences(MODE_PRIVATE).edit().putString("address", address).apply();
+        show();
     }
 
     private void show() {
@@ -112,7 +149,7 @@ public final class Main extends Activity {
         controls.addView(watch, new LinearLayout.LayoutParams(0, -2, 1));
         Button settingsButton = new Button(this);
         settingsButton.setText("Alerts");
-        settingsButton.setOnClickListener(v -> new AlertPrefs(this).show(this));
+        settingsButton.setOnClickListener(v -> new AlertPrefs(this).show(this, paired));
         controls.addView(settingsButton);
         column.addView(controls);
         column.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -125,9 +162,10 @@ public final class Main extends Activity {
         column.setGravity(Gravity.CENTER);
         column.setPadding(48, 48, 48, 48);
         TextView how = new TextView(this);
-        how.setText("Run `bterm ctl share --listen ADDRESS:PORT` on your computer, then scan its code with the camera and share the link here, or paste it.");
+        how.setText("Run `keep serve --pair --listen ADDRESS:PORT` on your computer, then scan its code with the camera and share the link here, or paste it.");
         EditText field = new EditText(this);
         field.setSingleLine();
+        field.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         Button go = new Button(this);
         go.setText("Pair");
         go.setOnClickListener(v -> {
@@ -136,8 +174,7 @@ public final class Main extends Activity {
                 field.setError("Not an address of a shared terminal");
                 return;
             }
-            pair(address);
-            show();
+            connect(address);
         });
         column.addView(how);
         column.addView(field);

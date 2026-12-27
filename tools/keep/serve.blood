@@ -76,14 +76,16 @@ const bytes = (text) => new TextEncoder().encode(text);
 const b64 = (data) => btoa(Array.from(data, (x) => String.fromCharCode(x)).join(""));
 const unb64 = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
 // A link may name a clip after the key: #KEY:NAME.cast
-const [hex, linked] = location.hash.slice(1).split(":");
+const [credential, linked] = location.hash.slice(1).split(":");
+const [hex, device] = credential.split("~");
+const callPath = /^[0-9a-f]{16}$/.test(device) ? "/call/" + device : "/call";
 const key = /^[0-9a-f]{64}$/.test(hex) ? expand(Uint8Array.from(hex.match(/../g), (x) => parseInt(x, 16))) : null;
 async function ask(op, name = "", data = "") {
   if (!key) return null;
   const iv = crypto.getRandomValues(new Uint8Array(12)), plain = bytes(JSON.stringify({ op, name, data, at: Date.now() }));
   const sealed = crypt(key, iv, plain);
   const body = new Uint8Array([...iv, ...sealed, ...tag(key, iv, bytes("keep-ask"), sealed)]);
-  const r = await fetch("/call", { method: "POST", body: b64(body) });
+  const r = await fetch(callPath, { method: "POST", body: b64(body) });
   if (!r.ok) return null;
   const got = unb64(await r.text()), at = got.slice(0, 12), ct = got.slice(12, -16), aad = bytes("keep-answer " + b64(iv));
   if (tag(key, at, aad, ct).join() !== got.slice(-16).join()) return null;
@@ -240,12 +242,12 @@ priv struct Question { op: str, name: str, data: str, at: u64 }
 @derive(std.Json)
 priv struct Reply { ok: bool, text: str }
 
-priv fn done_of(q: Question) -> Result<str, Failed> needs { Visit } {
+priv fn done_of(q: Question, transport: str) -> Result<str, Failed> needs { Visit } {
     let done: Result<str, Failed> = try {
     match q.op {
         "sessions" => std.json.encode(all()),
         "decide" => { let _ = ask_one(q.name, DECIDE, std.bytes.of_str(q.data).view_of(), HEARD)?; "" },
-        "mobile-register" => { register_phone(q.name, q.data)?; "" },
+        "mobile-register" => { register_phone(q.name, q.data, transport)?; "" },
         "clips" => std.json.encode(clips()),
         "clip" => clip_text(q.name) ?? fail Failed { why: "there is no clip ${q.name}" },
         "screen" => {
@@ -268,6 +270,10 @@ priv fn done_of(q: Question) -> Result<str, Failed> needs { Visit } {
 /// The sealed answer to a sealed question, or nothing: another key, too late,
 /// or asked before.
 priv fn sealed_answer(body: str, key: [u8], mut asked: Vec<(u64, str)>) -> Option<str> needs { Visit, std.sys.Random } {
+    sealed_call(body, key, mut asked, false, "")
+}
+
+priv fn sealed_call(body: str, key: [u8], mut asked: Vec<(u64, str)>, pairing: bool, transport: str) -> Option<str> needs { Visit, std.sys.Random } {
     let got = try std.enc.base64_decode_vec(std.bytes.of_str(body).view_of(), .Standard)
     let .Ok(sealed) = got else { return .None }
     if sealed.len() < 28u64 { return .None }
@@ -282,7 +288,10 @@ priv fn sealed_answer(body: str, key: [u8], mut asked: Vec<(u64, str)>) -> Optio
     for i in 0u64..asked.len() { if asked[i].1 == id { return .None } }
     while !asked.is_empty() && asked[0u64].0 + LATE_MS * 2u64 < now { let _ = asked.try_remove(0u64) }
     asked.push((now, id.clone()))
-    let reply = match done_of(q) { .Ok(text) => Reply { ok: true, text: text.clone() }, .Err(e) => Reply { ok: false, text: e.why.clone() } }
+    let reply = if pairing {
+        if q.op != "pair" { return .None }
+        Reply { ok: true, text: issue_device() ?? return .None }
+    } else { match done_of(q, transport) { .Ok(text) => Reply { ok: true, text: text.clone() }, .Err(e) => Reply { ok: false, text: e.why.clone() } } }
     let made = try std.sys.Random.bytes(12)
     let .Ok(iv) = made else { return .None }
     let out = std.bytes.Bytes.new()
@@ -295,10 +304,22 @@ priv fn sealed_answer(body: str, key: [u8], mut asked: Vec<(u64, str)>) -> Optio
 }
 
 /// The status, type and body that answer `r`.
-priv fn answer(r: view Request, key: [u8], mut asked: Vec<(u64, str)>) -> (str, str, str) needs { Visit, std.sys.Random } {
+priv fn answer(r: view Request, key: [u8], mut invite: Invitation, mut asked: Vec<(u64, str)>) -> (str, str, str) needs { Visit, std.sys.Random } {
     if r.method == "GET" && r.path == "/" { return ("200 OK", "text/html; charset=utf-8", "$PAGE$PAINT$CONTROLS") }
     if r.method == "POST" && r.path == "/call" {
         if sealed_answer(r.body, key, mut asked) is .Some(sealed) { return ("200 OK", "text/plain", sealed) }
+    }
+    if r.method == "POST" && r.path.starts_with("/call/") {
+        let id = r.path[6u64..r.path.len()].clone()
+        if device_key(id) is .Some(personal) {
+            if sealed_call(r.body, personal.view_of(), mut asked, false, id) is .Some(sealed) { return ("200 OK", "text/plain", sealed) }
+        }
+    }
+    if r.method == "POST" && r.path == "/pair" && valid_invitation(invite, std.sys.Clock.now()) {
+        if sealed_call(r.body, invite.key.view_of(), mut asked, true, "") is .Some(sealed) {
+            invite.key = []
+            return ("200 OK", "text/plain", sealed)
+        }
     }
     ("401 Unauthorized", "text/plain", "no key")
 }
@@ -309,7 +330,7 @@ priv fn wait_on(line: i32, on: bool) needs { std.sys.Net } {
     let _ = std.os.into_raw(move fd)
 }
 
-priv fn serve_one(line: i32, key: [u8], mut answered: Vec<(u64, str)>) needs { Visit, std.sys.Random } {
+priv fn serve_one(line: i32, key: [u8], mut invite: Invitation, mut answered: Vec<(u64, str)>) needs { Visit, std.sys.Random } {
     wait_on(line, false)
     let got = std.bytes.Bytes.with_capacity(MOST_REQUEST)
     let until = std.sys.Clock.wall().ns + 3_000_000_000
@@ -325,7 +346,7 @@ priv fn serve_one(line: i32, key: [u8], mut answered: Vec<(u64, str)>) needs { V
         asked = request(std.text.from_utf8_lossy(got.view_of()))
     }
     let .Some(r) = asked else { return }
-    let (status, kind, body) = answer(r, key, mut answered)
+    let (status, kind, body) = answer(r, key, mut invite, mut answered)
     let reply = "HTTP/1.1 $status\r\ncontent-type: $kind\r\ncontent-length: ${body.len()}\r\ncache-control: no-store\r\nreferrer-policy: no-referrer\r\nconnection: close\r\n\r\n$body"
     wait_on(line, true)
     let fd: std.os.Fd = std.os.from_raw(line)
@@ -361,6 +382,12 @@ priv fn address(listen: str) -> Option<std.sys.SocketAddr> {
 /// `keep serve [--listen ADDRESS:PORT]`: answers until it is ended. Without
 /// `--listen` only this machine reaches it.
 pub fn web_serve(listen: str) needs { Visit, std.sys.Stdio, std.sys.Random } fails { Failed, std.sys.IoError } {
+    serve_http(listen, false)?
+}
+
+priv fn serve_http(listen: str, pair: bool) needs { Visit, std.sys.Stdio, std.sys.Random } fails { Failed, std.sys.IoError } {
+    let invite = Invitation {}
+    if pair { invite.key = std.sys.Random.bytes(32) ?? fail Failed { why: "no random numbers" } }
     let addr = address(listen) ?? fail Failed { why: "--listen ADDRESS:PORT, such as 0.0.0.0:8477" }
     let key = serve_key()?
     let door = std.sys.Net.listen(addr, std.sys.ListenOptions {})?
@@ -374,7 +401,9 @@ pub fn web_serve(listen: str) needs { Visit, std.sys.Stdio, std.sys.Random } fai
         if mine is .Ok(all) { for a in all { let t = "$a"; if !t.starts_with("127.") { out = t.clone(); break } } }
         out.clone()
     } else { listen[0..place_of(listen, ":") ?? listen.len()].clone() }
-    let url = "http://$host:$port/#${std.enc.hex_str(key.view_of())}"
+    invite.issued = std.sys.Clock.now()
+    let credential = if pair { "pair-${std.enc.hex_str(invite.key.view_of())}" } else { std.enc.hex_str(key.view_of()) }
+    let url = "http://$host:$port/#$credential"
     let _ = try std.sys.Stdio.write_out("$url\n")
     if std.sys.Stdio.is_tty(1) && qr_text(url) is .Some(code) { let _ = try std.sys.Stdio.write_out(code) }
     if !listen.starts_with("127.") { let _ = try std.sys.Stdio.write_out("What is shown and typed is sealed with the key above; the page itself is not, so use it on a network you trust.\n") }
@@ -384,7 +413,7 @@ pub fn web_serve(listen: str) needs { Visit, std.sys.Stdio, std.sys.Random } fai
         match move came {
             .Ok(line) => {
                 let raw = std.os.into_raw(move line)
-                serve_one(raw, key.view_of(), mut asked)
+                serve_one(raw, key.view_of(), mut invite, mut asked)
                 let _ = try std.sys.Net.close(std.os.from_raw(raw))
             },
             .Err(_) => std.sys.Clock.sleep(std.time.millis(100)),

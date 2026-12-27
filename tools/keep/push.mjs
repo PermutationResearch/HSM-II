@@ -3,7 +3,7 @@
 import { connect } from "node:http2";
 import { sign } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -137,6 +137,12 @@ async function run(config) {
     const next = new Map();
     for (const device of registered) {
       if (!["ios", "ios-live"].includes(device.platform)) continue;
+      if (
+        device.transport &&
+        (!/^[0-9a-f]{16}$/.test(device.transport) ||
+          !existsSync(join(home, "device-" + device.transport + ".key")))
+      )
+        continue;
       const before = devices.get(device.token) || { sessions: new Map(), at: 0 };
       const { current, messages, live, lastBusy } = notifications(
         before.sessions,
