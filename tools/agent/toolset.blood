@@ -12,15 +12,21 @@ pub fn Shop.speaks(s: Shop, short: str) -> bool needs { std.sys.Fs, std.sys.Env 
     knob_on(s.root, "eval", short, true)
 }
 
+priv fn Settings.tool_on(set: Settings, group: str, key: str, usual: bool) -> bool {
+    (set.part(group, key) ?? std.json.Value.Null).as_bool() ?? usual
+}
+
 /// Tools the settings switch off.
 pub fn Shop.switched_off(s: Shop) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    // Share one read across the switches, never across tool calls.
+    let set = settings(s.root, "") ?? Settings { own: .Null, profile: .Null, project: .Null }
     let out: Vec<str> = []
     // As in omp, the forges and `ast_grep` are asked for.
-    for pair in TOOL_SWITCHES { if !knob_on(s.root, pair.0, "enabled", pair.0 != "github" && pair.0 != "gitlab") { out.push(pair.1.clone()) } }
+    for pair in TOOL_SWITCHES { if !set.tool_on(pair.0, "enabled", pair.0 != "github" && pair.0 != "gitlab") { out.push(pair.1.clone()) } }
     // With no `edit` tool the shell is how files are changed, so it stays.
     if s.edit_mode() == "none" { out = [x.clone() for x in out if x != "bash"] }
-    if !knob_on(s.root, "astGrep", "enabled", false) { out.push("ast_grep") }
-    if !knob_on(s.root, "astEdit", "enabled", true) { for name in ["ast_edit", "resolve", "reject"] { out.push(name.clone()) } }
+    if !set.tool_on("astGrep", "enabled", false) { out.push("ast_grep") }
+    if !set.tool_on("astEdit", "enabled", true) { for name in ["ast_edit", "resolve", "reject"] { out.push(name.clone()) } }
     if !s.speaks("py") && !s.speaks("js") { out.push("eval") }
     out
 }
@@ -38,6 +44,7 @@ pub fn Shop.unoffered(s: Shop) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
 /// Fails for a use of a tool that a setting forbids.
 pub fn Shop.tool_allows(s: Shop, name: str, input: str) needs { std.sys.Fs, std.sys.Env } fails { Failed } {
     if s.switched_off().contains(name) { fail Failed { why: "there is no tool $name: it is switched off in the settings" } }
+    if name != "bash" && name != "eval" { return }
     let v = std.json.Value.parse(input) ?? std.json.Value.Null
     if name == "bash" && (dig(v, ["background"]).as_bool() ?? false) && !knob_on(s.root, "launch", "enabled", true) { fail Failed { why: "named and background jobs are off (launch.enabled is false); run it in the foreground" } }
     if name == "eval" && !s.speaks(if one_of(["js", "javascript"], text_at(v, "language")) { "js" } else { "py" }) { fail Failed { why: "${text_at(v, "language")} cells are switched off in the settings" } }

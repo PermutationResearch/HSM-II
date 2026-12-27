@@ -29,6 +29,15 @@ async function set(t, config, steps) {
 const read = (path) => ["read", { path }];
 const content = (body) => body.messages.map((m) => String(m.content)).join("\n");
 
+test("a pause after the first word does not time out or repeat the request", async (t) => {
+  const l = await set(t, { retry: { first_event_seconds: 1, base_delay_ms: 1 } }, [
+    { say: "one", later: [" two"], wait: 1400 },
+  ]);
+  const r = await l.pipe("hello\n");
+  assert.equal(l.asked.length, 1, r.out);
+  assert.match(r.out, /one two/);
+});
+
 test("a failing server is asked again, as often and as long as retry says", async (t) => {
   const l = await set(t, { retry: { baseDelayMs: 1 } }, [
     { status: 500 },

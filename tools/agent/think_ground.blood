@@ -46,8 +46,9 @@ priv fn text_of_message(message: str) -> str { text_at(std.json.Value.parse(mess
 /// Before a question: the message that says how the instructions changed, if
 /// they did and the ones of the beginning must stay.
 pub fn Mind.changed_orders(m: Mind, messages: [str]) -> Option<str> needs { std.sys.Fs } {
+    if !signed(messages) { return .None }
     let g = m.ground()
-    if !signed(messages) || g.told.is_empty() || g.told == messages[0] { return .None }
+    if g.told.is_empty() || g.told == messages[0] { return .None }
     g.told = messages[0].clone()
     m.keep_ground(g)
     .Some("{\"role\":\"user\",\"content\":${std.json.encode("[Your instructions have changed since this talk began. From here on they are these:]\n\n${text_of_message(messages[0])}")}}")
@@ -61,13 +62,13 @@ priv fn tool_names(tools: str) -> Vec<str> { [text_at(dig(t, ["function"]), "nam
 pub fn Mind.as_begun(m: Mind, mut messages: Vec<str>, tools: str) -> (Vec<str>, str) needs { std.sys.Fs } {
     let g = m.ground()
     let held = signed(messages) && !g.system.is_empty()
-    if held {
+    if held && g.tools != tools {
         let had = tool_names(g.tools)
         let new = false
         for n in tool_names(tools) { if !had.contains(n) { new = true } }
         if new { unsign(mut messages, 1); held = false }
     }
-    if !held {
+    if !held && (g.system != messages[0] || g.told != messages[0] || g.tools != tools) {
         g = Ground { system: messages[0].clone(), told: messages[0].clone(), tools: tools.clone() }
         m.keep_ground(g)
     }

@@ -10,14 +10,21 @@ priv const LONGEST_ROUND: u64 = 500
 /// Whether the end of `text` is one piece said at least five times over.
 pub fn going_round(text: str) -> bool {
     let n = text.len()
-    for size in 4..LONGEST_ROUND {
-        if size * 5 > n { break }
+    if n < AGAIN { return false }
+    // Skip periods made entirely of punctuation (table rules, dividers).
+    let trailing: u64 = 0
+    while trailing < LONGEST_ROUND {
+        let b = text.byte(n - 1 - trailing)
+        if b >= 65 && b <= 90 || b >= 97 && b <= 122 || b >= 128 { break }
+        trailing += 1
+    }
+    if trailing >= LONGEST_ROUND { return false }
+    for size in std.num.max(4, trailing + 1)..LONGEST_ROUND {
+        let needed = std.num.max(AGAIN, size * 5)
+        if needed > n { break }
         let k = n
-        while k > size && text.byte(k - 1) == text.byte(k - 1 - size) { k -= 1 }
-        let same = n - k + size
-        if same / size < 5 || same < AGAIN { continue }
-        // Rules of a table or a row of dashes repeat without being stuck.
-        for i in n - size..n { let b = text.byte(i); if b >= 65 && b <= 90 || b >= 97 && b <= 122 || b >= 128 { return true } }
+        while k > n - needed + size && text.byte(k - 1) == text.byte(k - 1 - size) { k -= 1 }
+        if k == n - needed + size { return true }
     }
     false
 }

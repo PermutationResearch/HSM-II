@@ -361,19 +361,18 @@ pub fn result_picture(name: str, text: str) -> Option<str> {
 
 /// `snapcompact.system_prompt`: the project's rules (`agents-md`) or all the
 /// system's words (`all`) go as pictures with the first message.
-pub fn Mind.drawn_prompt(m: Mind, root: str, mut messages: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+pub fn Mind.drawn_prompt(m: Mind, root: str, mut messages: Vec<str>) needs { std.sys.Fs, std.sys.Env } {
     let which = m.how.room.pictured_prompt.clone()
-    if !m.sees || which != "all" && which != "agents-md" || messages.len() < 2 { return [x.clone() for x in messages] }
+    if !m.sees || which != "all" && which != "agents-md" || messages.len() < 2 { return }
     let system = words_of(dig(std.json.Value.parse(messages[0]) ?? std.json.Value.Null, ["content"]))
     let drawn = if which == "all" { system.clone() } else { knows_of(root).guides() }
-    if drawn.is_empty() || !system.contains(drawn) { return [x.clone() for x in messages] }
-    let plain_text = printable(drawn, []) ?? return [x.clone() for x in messages]
-    let k = std.Vec.find_index(messages) { x => role_of(x) == "user" } ?? return [x.clone() for x in messages]
-    let said = dig(std.json.Value.parse(messages[k]) ?? std.json.Value.Null, ["content"]).as_str() ?? return [x.clone() for x in messages]
+    if drawn.is_empty() || !system.contains(drawn) { return }
+    let plain_text = printable(drawn, []) ?? return
+    let k = std.Vec.find_index(messages) { x => role_of(x) == "user" } ?? return
+    let said = dig(std.json.Value.parse(messages[k]) ?? std.json.Value.Null, ["content"]).as_str() ?? return
     let note = "[${if which == "all" { "Your instructions" } else { "The rules of this project" }} are in the pictures of the first message: follow them as if they stood here.]"
     let pieces: Vec<InkPiece> = [InkPiece { text: plain_text }]
     let first = "{\"role\":\"user\",\"content\":[${std.text.join(pictures_drawn(pieces, cell_grid_of(m.how.room.shape), []), ",")},{\"type\":\"text\",\"text\":${std.json.encode(said)}}]}"
     messages[0] = "{\"role\":\"system\",\"content\":${std.json.encode(std.text.replace(system, drawn, note))}}"
     messages[k] = first
-    [x.clone() for x in messages]
 }

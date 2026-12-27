@@ -66,7 +66,10 @@ priv const HEAD_COLOURS: [str; 6] = ["\u{1b}[35m", "\u{1b}[36m", "\u{1b}[33m", "
 pub const CODE: str = "\u{1b}[36m"
 
 pub fn Paint.feed(mut p: Paint, text: str) -> str {
-    p.rest.push(plain(text))
+    let piece = plain(text)
+    // A fenced line cannot be rendered until its newline arrives.
+    p.rest.push(piece)
+    if p.fence && !piece.contains("\n") { return "" }
     let out: str = ""
     let from: u64 = 0
     while true {
@@ -112,7 +115,7 @@ pub fn Paint.feed(mut p: Paint, text: str) -> str {
         p.word(word, mut out)
         if ends { p.close(mut out) } else { p.spaces += 1 }
     }
-    p.rest = p.rest[from..p.rest.len()].clone()
+    if from > 0 { p.rest = p.rest[from..p.rest.len()].clone() }
     out
 }
 

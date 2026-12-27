@@ -174,7 +174,7 @@ pub fn Outside.names(o: Outside) -> Vec<str> { [r.name.clone() for r in o.reach]
 /// All tools it may use, as JSON.
 pub fn Shop.offers(s: Shop, o: Outside) -> str needs { std.sys.Fs, std.sys.Env } {
     let got = s.tool_offered(o)
-    "[${std.text.join(s.tool_commands_offered(got.0, got.1), ",")}]"
+    std.json.encode(s.tool_commands_offered(got.0, got.1))
 }
 
 /// The tools themselves, before any is made a command, and the names of those
@@ -217,7 +217,8 @@ pub fn Shop.tool_offered(s: Shop, o: Outside) -> (Vec<std.json.Value>, Vec<str>)
 /// The same for an OpenAI-style server.
 pub fn Shop.functions(s: Shop, o: Outside) -> str needs { std.sys.Fs, std.sys.Env } {
     let tools: Vec<str> = []
-    for t in parts_of(std.json.Value.parse(s.offers(o)) ?? std.json.Value.Null) {
+    let got = s.tool_offered(o)
+    for t in s.tool_commands_offered(got.0, got.1) {
         tools.push("{\"type\":\"function\",\"function\":{\"name\":${std.json.encode(text_at(t, "name"))},\"description\":${std.json.encode(text_at(t, "description"))},\"parameters\":${dig(t, ["inputSchema"]).encode()}}}")
     }
     std.text.join(tools, ",")

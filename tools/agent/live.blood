@@ -123,9 +123,9 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         me.probe(mut probe, messages)
         if knob_on(s.root, "context", "apply_tool_changes_immediately", false) { tools = intent_offered(tracing, "${s.functions(far)}${context_offer(s)}${if pad { SCRATCHPAD } else { "" }}") }
         let _ = ext_emit(m.desk, "turn_start", "{}")?
-        let (begun, whole) = me.as_begun(mut messages, tools)
-        let (as_said, offered) = me.inlined(mut begun, whole)
-        let going = me.drawn_prompt(s.root, mut as_said)
+        let (going, whole) = me.as_begun(mut messages, tools)
+        let offered = me.inlined(mut going, whole)
+        me.drawn_prompt(s.root, mut going)
         let asked_at = std.sys.Clock.wall().ns
         let got = if ext_hears(m.desk, "context") {
             let all: Vec<str> = [std.json.encode(x) for x in going]
@@ -610,7 +610,6 @@ priv fn Mind.hear_answer(m: Mind, dialect: str, look: Option<Shop>, mut child: s
             continue
         }
         let piece = std.text.trim(line[5..line.len()])
-        if a.first == 0 && !(a.said.is_empty() && a.thought.is_empty() && a.calls.is_empty()) { a.first = std.sys.Clock.wall().ns }
         m.start_take(mut a, mut e, piece, heard, dialect, look.clone(), mut v)?
     }
     other
@@ -627,6 +626,8 @@ pub fn Mind.start_take(m: Mind, mut a: Answer, mut e: Ear, piece: str, heard: bo
             if x.0 { a.said.push(x.1); if dialect.is_empty() { v.speak(x.1)? } } else { a.thought.push(x.1); v.think(x.1)? }
         }
     }
+    // Both HTTP and WebSockets reach here. Do not wait for a second event.
+    if a.first == 0 && !(a.said.is_empty() && a.thought.is_empty() && a.calls.is_empty()) { a.first = std.sys.Clock.wall().ns }
     // It made up a result: nothing after that is its own.
     if m.how.inband.fabricated && inband_made_up(dialect, a.said) is .Some(_) { a.whole = true }
     if heard && a.said.len() > a.start_told {

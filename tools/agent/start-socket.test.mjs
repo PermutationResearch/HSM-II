@@ -136,6 +136,15 @@ test("openaiResponsesWebsockets asks over a socket, and only when set", async (t
   }
 });
 
+test("usage records the first answer over a WebSocket", async (t) => {
+  const seen = await stand(t, (m, send) => answer("Ready.", "r1", send));
+  const { l, run } = await chat(t, seen, { openaiResponsesWebsockets: true });
+  assert.match(await run(), /Ready\./);
+  assert.equal(seen.http.length, 0);
+  const usage = readFileSync(join(l.env.AGENT_STATE, "usage.jsonl"), "utf8");
+  assert.ok(JSON.parse(usage.trim().split("\n").at(-1)).first > 0, usage);
+});
+
 test("a server that takes no socket is asked over HTTP", async (t) => {
   const seen = await stand(t, null);
   const { run } = await chat(t, seen, { openaiResponsesWebsockets: true });

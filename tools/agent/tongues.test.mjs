@@ -53,7 +53,8 @@ async function place(t, api, steps, provider = {}) {
       err = "";
     child.stdout.on("data", (x) => (out += x));
     child.stderr.on("data", (x) => (err += x));
-    child.stdin.end(input);
+    // Fast commands like stats can exit before a zero-byte write reaches the pipe.
+    child.stdin.end(input || undefined);
     const [code] = await once(child, "close");
     return { code, out, err };
   };

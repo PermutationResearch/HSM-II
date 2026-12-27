@@ -109,6 +109,14 @@ async function brain(t, think) {
 
 const last = (body) => body.messages.at(-1).content;
 
+test("first word timing excludes the wait for the usage event", async (t) => {
+  const b = await brain(t, () => ({ say: "ready", slow: 300 }));
+  const r = await b.run(["bench", "m", "--runs", "1", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  const [shot] = JSON.parse(r.out);
+  assert.ok(shot.first > 0 && shot.seconds - shot.first > 0.2, r.out);
+});
+
 test("speed: several workloads, at once, with what failed", async (t) => {
   const b = await brain(t, async (body, n) => {
     await new Promise((r) => setTimeout(r, 150));

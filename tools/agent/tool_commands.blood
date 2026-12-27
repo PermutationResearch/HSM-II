@@ -90,8 +90,9 @@ priv fn tool_help(t: std.json.Value) -> str {
 
 /// Takes the mounted tools out of the list and says in `bash` what they are.
 /// `dynamic` names those of MCP servers and extensions.
-pub fn Shop.tool_commands_offered(s: Shop, list: Vec<std.json.Value>, dynamic: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+pub fn Shop.tool_commands_offered(s: Shop, list: Vec<std.json.Value>, dynamic: Vec<str>) -> Vec<std.json.Value> needs { std.sys.Fs, std.sys.Env } {
     let mounted = s.tool_mounted(list)
+    if mounted.is_empty() { return [t.clone() for t in list] }
     let names: Vec<str> = []
     for t in mounted { names.push(text_at(t, "name").clone()) }
     // `tools.commandDocs`: whose help is in the prompt; `catalog` (usual) none.
@@ -105,13 +106,13 @@ pub fn Shop.tool_commands_offered(s: Shop, list: Vec<std.json.Value>, dynamic: V
         let inline = docs == "inline" || docs == "builtins" && (!dynamic.contains(name) || asked)
         lines.push(if inline { tool_help(t) } else { "- $name: ${tool_first_sentence(text_at(t, "description"))}" })
     }
-    let out: Vec<str> = []
+    let out: Vec<std.json.Value> = []
     for t in list {
         let name = text_at(t, "name")
         if names.contains(tool_command_name(name)) { continue }
-        if name != "bash" || mounted.is_empty() { out.push(t.encode()); continue }
+        if name != "bash" { out.push(t.clone()); continue }
         let about = "${text_at(t, "description")}\n\nThese tools are commands of this shell, not functions. `NAME --help` says their arguments; call one with `NAME '{JSON}'` or `NAME --key value`.\n${std.text.join(lines, "\n")}"
-        out.push(with_more(t.encode(), std.json.Value.parse("{\"description\":${std.json.encode(about)}}") ?? std.json.Value.Null))
+        out.push(std.json.Value.parse(changed(t, "description", .Some(std.json.encode(about)))) ?? t.clone())
     }
     out
 }

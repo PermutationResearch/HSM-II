@@ -16,7 +16,8 @@ priv const CHECKPOINT_TOOLS: str = r#",{"type":"function","function":{"name":"ch
 pub struct Turning { pub mark: u64 = 0, pub marking: bool = false, pub to: u64 = 0, pub fresh: bool = false, pub text: str = "", pub goal: str = "" }
 
 pub fn context_offer(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
-    let out = if s.may_use("context") && !s.switched_off().contains("context") { CONTEXT_TOOL.clone() } else { "" }
+    let enabled = knob_on(s.root, "checkpoint", "enabled", true)
+    let out = if s.may_use("context") && enabled { CONTEXT_TOOL.clone() } else { "" }
     // `--tools` may name them, as omp does, without `context`.
     if knob_on(s.root, "checkpoint", "enabled", false) && (s.may_use("context") || s.may_use("checkpoint")) { out.push(CHECKPOINT_TOOLS) }
     out.push(s.goal_offer())

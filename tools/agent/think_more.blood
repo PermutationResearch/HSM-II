@@ -52,21 +52,21 @@ pub fn tool_told(name: str, about: str, schema: std.json.Value) -> str {
 
 /// `inlineToolDescriptors`: the descriptions go into the system prompt, once,
 /// and the offered schemas go without them. auto does so for Gemini.
-pub fn Mind.inlined(m: Mind, mut messages: Vec<str>, tools: str) -> (Vec<str>, str) needs { Machine } {
-    let out: Vec<str> = [x.clone() for x in messages]
-    if !descriptors_inlined(m.model) || tools.is_empty() { return (out, tools.clone()) }
-    let head = std.json.Value.parse(out[0]) ?? return (out, tools.clone())
+pub fn Mind.inlined(m: Mind, mut messages: Vec<str>, tools: str) -> str needs { Machine } {
+    if !descriptors_inlined(m.model) || tools.is_empty() { return tools.clone() }
+    let head = std.json.Value.parse(messages[0]) ?? return tools.clone()
     let said = text_at(head, "content")
     let told: str = ""
+    let bare: Vec<str> = []
     for t in parts_of(std.json.Value.parse("[$tools]") ?? std.json.Value.Null) {
+        bare.push(undescribed(t))
         let f = dig(t, ["function"])
         let one = tool_told(text_at(f, "name"), text_at(f, "description"), dig(f, ["parameters"]))
         // A system prompt template may have told it already (`toolInventory`).
         if !said.contains(std.text.trim(one)) { told.push(one) }
     }
-    if !told.is_empty() { out[0] = "{\"role\":\"system\",\"content\":${std.json.encode("$said\n\nWhat the tools do:$told")}}" }
-    let bare: Vec<str> = [undescribed(t) for t in parts_of(std.json.Value.parse("[$tools]") ?? std.json.Value.Null)]
-    (out, std.text.join(bare, ","))
+    if !told.is_empty() { messages[0] = "{\"role\":\"system\",\"content\":${std.json.encode("$said\n\nWhat the tools do:$told")}}" }
+    std.text.join(bare, ",")
 }
 
 /// `ttsr.builtinRules`: rules that come with the program.
