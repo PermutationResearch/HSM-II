@@ -78,6 +78,11 @@ const nextConfig = {
   },
   reactStrictMode: true,
   output: "standalone",
+  // The production CI build has no persistent webpack cache. Collect server
+  // traces alongside the client bundle instead of serializing both passes.
+  ...(process.env.HSM_WEBPACK_CACHE === "0" && {
+    experimental: { webpackBuildWorker: true, parallelServerBuildTraces: true },
+  }),
   outputFileTracingIncludes: {
     "/api/operator-dictation": [
       "./scripts/parakeet-redux-stt.py",

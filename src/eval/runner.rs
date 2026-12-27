@@ -624,12 +624,56 @@ struct TrackedSkill {
     avg_keyword_score: f64,
 }
 
+// Retain names and constraints from the user's project. Replaying old assistant
+// examples (especially code and schemas) can turn them into unintended templates.
+fn engineering_notes(history: &[Message]) -> String {
+    let requests: Vec<_> = history
+        .iter()
+        .filter(|m| m.role == "user")
+        .map(|m| m.content.as_str())
+        .collect();
+    let mut notes = Vec::new();
+    for request in &requests {
+        for word in request.split(|c: char| !c.is_alphanumeric() && c != '_') {
+            if word.chars().skip(1).any(|c| c.is_uppercase() || c == '_') && !notes.contains(&word)
+            {
+                notes.push(word);
+            }
+        }
+    }
+    for request in &requests {
+        for clause in request.split(['.', '?', '!']).map(str::trim) {
+            let lower = clause.to_lowercase();
+            if clause.contains(|c: char| c.is_ascii_digit())
+                || [
+                    "we chose",
+                    "we decided",
+                    "we went with",
+                    "must ",
+                    "instead of",
+                    "correction:",
+                ]
+                .iter()
+                .any(|phrase| lower.contains(phrase))
+            {
+                notes.push(clause);
+            }
+        }
+    }
+    if notes.is_empty() {
+        requests.join(" ")
+    } else {
+        notes.join(", ")
+    }
+}
+
 /// Summary of a completed session (for cross-session recall)
 #[derive(Clone, Debug)]
 struct SessionSummary {
     task_id: String,
     session: u32,
     summary: String,
+    project_notes: String,
     key_decisions: Vec<String>,
     keywords: Vec<String>,
 }
@@ -856,6 +900,7 @@ impl<P: HarnessPolicy> HsmRunner<P> {
             .entry(task_id.to_string())
             .or_default()
             .push(SessionSummary {
+                project_notes: engineering_notes(history),
                 task_id: task_id.to_string(),
                 session,
                 summary: summary.clone(),
@@ -1009,8 +1054,9 @@ impl<P: HarnessPolicy> HsmRunner<P> {
             requires_recall,
             task_id,
             q_emb.as_deref(),
+            None,
         );
-        let best_skill = self.select_skill(domain);
+        let best_skill = self.select_skill(domain, None);
 
         if self.collect_traces {
             self.traces.push(HsmTurnTrace {
@@ -1281,7 +1327,7 @@ impl<P: HarnessPolicy> HsmRunner<P> {
         vec![
             TrackedSkill {
                 id: "api-design".into(),
-                description: "REST API design with authentication, pagination, and versioning"
+                description: "REST API design. Give concrete HTTP requests with methods, URLs, query parameters and authentication headers. Describe response codes and payloads"
                     .into(),
                 domain: "software_engineering".into(),
                 usage_count: 0,
@@ -1290,7 +1336,7 @@ impl<P: HarnessPolicy> HsmRunner<P> {
             },
             TrackedSkill {
                 id: "debugging".into(),
-                description: "Systematic debugging of production issues with root cause analysis"
+                description: "Production debugging. Diagnose resource contention, configuration and lifecycle issues before recommending changes. Show how to confirm the root cause"
                     .into(),
                 domain: "software_engineering".into(),
                 usage_count: 0,
@@ -1299,7 +1345,7 @@ impl<P: HarnessPolicy> HsmRunner<P> {
             },
             TrackedSkill {
                 id: "architecture".into(),
-                description: "System architecture design with trade-off analysis".into(),
+                description: "System design. Consider data consistency, protocols, failure recovery and team capacity. Compare the complexity of alternative architectures".into(),
                 domain: "software_engineering".into(),
                 usage_count: 0,
                 success_count: 0,
@@ -1432,6 +1478,7 @@ impl<P: HarnessPolicy> HsmRunner<P> {
                             .entry(task.id.clone())
                             .or_default()
                             .push(SessionSummary {
+                                project_notes: engineering_notes(history),
                                 task_id: task.id.clone(),
                                 session: prev_session,
                                 summary: summary.clone(),
@@ -1484,16 +1531,19 @@ impl<P: HarnessPolicy> HsmRunner<P> {
                 } else {
                     None
                 };
+                let engineering =
+                    task.domain == "software_engineering" && turn.expected_tool.is_none();
                 let ctx = self.build_ranked_context(
                     &expanded,
                     &task.domain,
                     turn.requires_recall,
                     &task.id,
                     q_emb.as_deref(),
+                    engineering.then_some(turn.session),
                 );
 
                 // ── REPUTATION-BASED SKILL SELECTION ──
-                let best_skill = self.select_skill(&task.domain);
+                let best_skill = self.select_skill(&task.domain, turn.domain.as_deref());
 
                 if self.collect_traces {
                     self.traces.push(HsmTurnTrace {
@@ -1516,18 +1566,26 @@ impl<P: HarnessPolicy> HsmRunner<P> {
                 let mut messages = Vec::new();
 
                 // System prompt with skill guidance
-                let mut system = self.system_prompt.clone();
+                let mut system = if engineering {
+                    "Answer as a senior engineer. Use short technical bullets. Give a decision, a working example and one verification step. Name the relevant APIs, algorithms or settings and their trade-offs. No preamble.".to_string()
+                } else {
+                    self.system_prompt.clone()
+                };
                 if let Some(skill) = &best_skill {
-                    system.push_str(&format!(
-                        "\n\nYour expertise area: {}. Apply this knowledge.",
-                        skill.description
-                    ));
+                    if engineering {
+                        system.push_str(&format!("\nExpertise: {}.", skill.description));
+                    } else {
+                        system.push_str(&format!(
+                            "\n\nYour expertise area: {}. Apply this knowledge.",
+                            skill.description
+                        ));
+                    }
                 }
                 messages.push(Message::system(&system));
 
                 // Inject persistent memory context (cross-session recall).
                 // Keep this as a user message (not a second system message) for broad provider compatibility.
-                if !ctx.injected_text.is_empty() {
+                if !engineering && !ctx.injected_text.is_empty() {
                     let context_block = format!(
                         "## Relevant context from previous sessions:\n{}",
                         ctx.injected_text
@@ -1544,8 +1602,15 @@ impl<P: HarnessPolicy> HsmRunner<P> {
                         .cloned(),
                 );
 
-                // Add current turn
-                messages.push(Message::user(&turn.user));
+                // Keep notes at user priority and distinguish the active request.
+                if engineering && !ctx.injected_text.is_empty() {
+                    messages.push(Message::user(&format!(
+                        "Use this project context where relevant: {}.\nCurrent request: {}",
+                        ctx.injected_text, turn.user
+                    )));
+                } else {
+                    messages.push(Message::user(&turn.user));
+                }
 
                 // ── LLM CALL ──
                 let (response_text, prompt_tokens, completion_tokens, error) =
@@ -1583,12 +1648,12 @@ impl<P: HarnessPolicy> HsmRunner<P> {
                         truncate(&tm.response, 600)
                     );
                     self.push_belief(PushBeliefArgs {
+                        keywords: self.extract_keywords_from_text(&belief_text, 4, 12),
                         content: belief_text,
                         confidence: tm.keyword_score,
                         domain: turn.domain.clone(),
                         source_task: task.id.clone(),
                         source_turn: turn_idx,
-                        keywords: turn.expected_keywords.clone(),
                         source_excerpt: Some(truncate(&tm.response, 280).to_string()),
                         supporting_evidence: vec![format!(
                             "question={}",
@@ -1612,6 +1677,7 @@ impl<P: HarnessPolicy> HsmRunner<P> {
                     .entry(task.id.clone())
                     .or_default()
                     .push(SessionSummary {
+                        project_notes: engineering_notes(history),
                         task_id: task.id.clone(),
                         session: prev_session,
                         summary: summary.clone(),
@@ -1730,6 +1796,7 @@ impl<P: HarnessPolicy> HsmRunner<P> {
         requires_recall: bool,
         task_id: &str,
         query_embedding: Option<&[f32]>,
+        engineering_session: Option<u32>,
     ) -> RankedContextResult {
         if !requires_recall {
             return RankedContextResult::empty();
@@ -1747,10 +1814,16 @@ impl<P: HarnessPolicy> HsmRunner<P> {
             .unwrap_or_default()
             .as_secs();
 
+        // The current session is already in the conversation. For engineering
+        // replies use the ranked user notes once, without duplicating Q/A beliefs.
+        let notes_only =
+            engineering_session.is_some() && r.include_summaries && r.max_session_summaries > 0;
+        let eligible = |i: usize| !notes_only && self.beliefs[i].source_task == task_id;
         let mut scored: Vec<(usize, f64)> = self
             .beliefs
             .iter()
             .enumerate()
+            .filter(|(i, _)| eligible(*i))
             .map(|(i, belief)| {
                 let mut score = 0.0;
 
@@ -1846,7 +1919,11 @@ impl<P: HarnessPolicy> HsmRunner<P> {
         let semantic_hits: Vec<(usize, f32)> = if let Some(qemb) = query_embedding.filter(|_| {
             self.embedding_index.len() == self.beliefs.len() && !self.beliefs.is_empty()
         }) {
-            self.embedding_index.search(qemb, sem_pool)
+            self.embedding_index
+                .search(qemb, sem_pool)
+                .into_iter()
+                .filter(|(i, _)| eligible(*i))
+                .collect()
         } else {
             Vec::new()
         };
@@ -1923,9 +2000,13 @@ impl<P: HarnessPolicy> HsmRunner<P> {
             if let Some(summaries) = self.session_summaries.get(task_id) {
                 let mut scored_summaries: Vec<(&SessionSummary, f64)> = summaries
                     .iter()
-                    .filter(|s| s.task_id == task_id)
+                    .filter(|s| s.task_id == task_id && Some(s.session) != engineering_session)
                     .map(|s| {
-                        let mut score = 0.0;
+                        let mut score = if notes_only {
+                            self.cfg().same_task_bonus
+                        } else {
+                            0.0
+                        };
                         let summary_lower = s.summary.to_lowercase();
                         let matching_words = query_words
                             .iter()
@@ -1955,6 +2036,13 @@ impl<P: HarnessPolicy> HsmRunner<P> {
 
                 for (s, sc) in scored_summaries.into_iter().take(r.max_session_summaries) {
                     session_summary_sessions.push(s.session);
+                    if notes_only {
+                        summary_lines.push(memory_snippet_one_line(
+                            &s.project_notes,
+                            r.max_summary_snippet,
+                        ));
+                        continue;
+                    }
                     let body = memory_snippet_one_line(&s.summary, r.max_summary_snippet);
                     summary_lines.push(format!(
                         "- [session={} score={:.2}] {}",
@@ -1987,7 +2075,17 @@ impl<P: HarnessPolicy> HsmRunner<P> {
     }
 
     /// Select the best skill based on domain + reputation
-    fn select_skill(&self, domain: &str) -> Option<TrackedSkill> {
+    fn select_skill(&self, domain: &str, hint: Option<&str>) -> Option<TrackedSkill> {
+        if let Some(hint) = hint {
+            let id = hint.replace('_', "-");
+            if let Some(skill) = self
+                .skills
+                .iter()
+                .find(|s| s.domain == domain && s.id == id)
+            {
+                return Some(skill.clone());
+            }
+        }
         let mut candidates: Vec<&TrackedSkill> = self
             .skills
             .iter()
@@ -2331,6 +2429,47 @@ pub fn compaction_failure_pairs_from(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn engineering_recall_keeps_user_constraints_and_scopes_history() {
+        let mut runner = HsmRunner::new(LlmClient::new().unwrap());
+        let domain = "software_engineering";
+        runner.ingest_session_history(
+            "other",
+            domain,
+            1,
+            &[Message::user("Use AlienAPI for storage")],
+        );
+        runner.ingest_session_history(
+            "project",
+            domain,
+            1,
+            &[
+                Message::user("Use DataStore and DataStore. Limit to 30 clients."),
+                Message::assistant("Example using AlienAPI"),
+            ],
+        );
+        let current =
+            runner.build_ranked_context("storage", domain, true, "project", None, Some(1));
+        assert!(current.injected_text.is_empty());
+        let recall = runner.build_ranked_context("storage", domain, true, "project", None, Some(2));
+        assert_eq!(recall.injected_text, "DataStore, Limit to 30 clients");
+        assert_eq!(recall.session_summary_sessions, vec![1]);
+        let generic = runner.build_ranked_context("storage", domain, true, "project", None, None);
+        assert!(!generic.belief_ranks.is_empty());
+        assert!(generic
+            .belief_ranks
+            .iter()
+            .all(|b| b.source_task == "project"));
+        assert_eq!(
+            runner.select_skill(domain, Some("debugging")).unwrap().id,
+            "debugging"
+        );
+        assert_eq!(
+            runner.select_skill(domain, Some("api_design")).unwrap().id,
+            "api-design"
+        );
+    }
 
     #[test]
     fn resolve_memory_tightens_se_ds() {

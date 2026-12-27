@@ -115,3 +115,97 @@ test("an in-progress newest run counts for liveness while health reads the last 
   });
   assert.equal(code, 0);
 });
+
+test("invalid timestamps and missing completed runs fail closed", () => {
+  for (const change of [{ run_started_at: "bad" }, { status: "queued", conclusion: null }]) {
+    assert.equal(
+      run({
+        "ci-cognitive-infra.yml": { workflow_runs: [{ ...healthyRun(2), ...change }] },
+        "meta-harness.yml": { workflow_runs: [healthyRun(3)] },
+      }).code,
+      1,
+    );
+  }
+});
+
+test("only a verified same-head PR repair can address a fresh failed cognitive schedule", async (t) => {
+  const head = "a".repeat(40);
+  let sha = head;
+  let result = "success";
+  let broken = "lib-tests";
+  const server = createServer((req, res) => {
+    const { pathname, searchParams } = new URL(req.url, "http://localhost");
+    if (pathname.endsWith("/1/jobs")) {
+      res.end(
+        JSON.stringify({
+          jobs: [broken, "provider-credentials (openai)"].map((name) => ({
+            name,
+            conclusion: "failure",
+          })),
+        }),
+      );
+    } else if (pathname.endsWith("/2/jobs")) {
+      const jobs = [
+        "provider-plan",
+        "Cognitive runtime gate",
+        "Live provider evaluations",
+        "Offline correctness",
+        "lib-tests",
+      ].map((name) => ({
+        name,
+        status: "completed",
+        conclusion: name === "lib-tests" ? result : "success",
+      }));
+      res.end(JSON.stringify({ jobs }));
+    } else if (searchParams.get("event") === "pull_request") {
+      res.end(
+        JSON.stringify({
+          workflow_runs: [
+            {
+              id: 2,
+              head_sha: sha,
+              status: "completed",
+              event: "pull_request",
+              head_repository: { full_name: "test/repo" },
+            },
+          ],
+        }),
+      );
+    } else {
+      const conclusion = pathname.includes("ci-cognitive") ? "failure" : "success";
+      res.end(
+        JSON.stringify({
+          workflow_runs: [
+            {
+              ...healthyRun(1, conclusion),
+              run_started_at: new Date(Date.now() - 3600000).toISOString(),
+            },
+          ],
+        }),
+      );
+    }
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const check = (event = "pull_request", repair = head) =>
+    promisify(execFile)(process.execPath, [script], {
+      env: {
+        GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`,
+        GITHUB_TOKEN: "fixture",
+        GITHUB_REPOSITORY: "test/repo",
+        GITHUB_EVENT_NAME: event,
+        COGNITIVE_REPAIR_HEAD: repair,
+      },
+    });
+  assert.match((await check()).stdout, /Main still needs a successful schedule/);
+  await assert.rejects(check("schedule"), /concluded 'failure'/);
+  await assert.rejects(check("pull_request", ""), /concluded 'failure'/);
+  sha = "b".repeat(40);
+  await assert.rejects(check(), /concluded 'failure'/);
+  sha = head;
+  for (result of ["failure", "skipped", "cancelled"])
+    await assert.rejects(check(), /concluded 'failure'/);
+  result = "success";
+  broken = "nightly-lbug";
+  await assert.rejects(check(), /concluded 'failure'/);
+});

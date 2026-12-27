@@ -55,25 +55,14 @@ function materializeTree(source, destination) {
       symlinkSync(readlinkSync(from), to);
     } else if (metadata.isFile()) {
       try {
-        // Prefer a real copy-on-write clone, preserving artifact independence
-        // without duplicating data blocks where the filesystem supports it.
-        copyFileSync(from, to, constants.COPYFILE_FICLONE_FORCE);
+        // Let Node fall back to a regular copy on filesystems without
+        // reflinks. Throwing and retrying for every asset slows CI packaging.
+        copyFileSync(from, to, constants.COPYFILE_FICLONE);
       } catch (error) {
-        const code = error instanceof Error && "code" in error ? error.code : undefined;
-        if (!["ENOTSUP", "EINVAL", "ENOSYS", "EXDEV", "ENOSPC"].includes(code)) throw error;
-        try {
-          copyFileSync(from, to);
-        } catch (copyError) {
-          const copyCode = copyError instanceof Error && "code" in copyError
-            ? copyError.code
-            : undefined;
-          if (copyCode !== "ENOSPC") throw copyError;
-          // Last-resort local materialization for disk-constrained builders.
-          // It remains a complete directory entry: deleting either tree keeps
-          // the other alive, and the manifest detects any later shared-inode
-          // mutation before distribution.
-          linkSync(from, to);
-        }
+        if (error?.code !== "ENOSPC") throw error;
+        // Last resort for disk-constrained local builders. The manifest
+        // still detects shared-inode mutations before distribution.
+        linkSync(from, to);
       }
     }
   }
