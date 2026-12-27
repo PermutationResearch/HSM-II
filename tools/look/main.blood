@@ -5,6 +5,7 @@ priv const HELP: str = "Files and Git changes in a terminal pane.
 Usage:
   look [FOLDER]           what is in a folder
   look FILE               read a file
+  look carly ctl VERB [ARGS] | remember TOPIC FACT | recall TOPIC | dictate
   look assistant          the assistant's scheduled tasks and memory
   look changes [FOLDER]   what has changed in its Git repository: read, stage, commit
   look find [FOLDER]      open a file by its name
@@ -19,9 +20,9 @@ Usage:
   look remote NAME [FOLDER]
                           the files of a machine `bterm ctl remote add` knows; g fetches one
                           to Downloads, p puts one there
-  look screen [--view-only] [HOST]
-                          watch a local or SSH display, Ctrl-G toggles input
-  look workplane [AGENT]  pan and zoom a board of independent agent chats
+  look screen [--list-displays | --view-only] [HOST]
+                          watch a local or SSH display, Ctrl-G input, Ctrl-Z zoom, Ctrl-P pointer grab
+  look workplane [AGENT]  agent chats, P picture-in-picture, S subagent sheets
   look chat [AGENT] [--load ID]
                           chat with an agent over the Agent Client Protocol: code (ours),
                           claude, codex, copilot, agy, vibe or one of your own
@@ -683,6 +684,7 @@ priv fn start(all: [str]) -> u8 needs { All } fails { Failed, std.sys.IoError } 
     if all.len() > 0 && (all[0] == "--help" || all[0] == "-h") { std.sys.Stdio.write_out(HELP)?; return 0u8 }
     // A picture, PDF, video or sound is shown, not read.
     if all.len() == 1 && !media_kind(all[0]).is_empty() && !is_folder(all[0]) { return preview(all[0])? }
+    if all.len() > 0 && all[0] == "carly" { return carly_command(all[1..all.len()])? }
     if all.len() > 0 && all[0] == "workplane" {
         if all.len() > 2 { fail Failed { why: "usage: look workplane [AGENT]" } }
         return workplane(if all.len() > 1 { all[1].clone() } else { "code" })?
@@ -750,6 +752,9 @@ priv fn start(all: [str]) -> u8 needs { All } fails { Failed, std.sys.IoError } 
         return 0u8
     }
     if all.len() > 0 && all[0] == "screen" {
+        if all.len() > 1 && all[1] == "--list-displays" && all.len() <= 3 {
+            return list_displays(if all.len() == 3 { all[2].clone() } else { "" })?
+        }
         let watch = all.len() > 1 && all[1] == "--view-only"
         let pos: u64 = if watch { 2 } else { 1 }
         if all.len() > pos + 1 { std.sys.Stdio.write_out(HELP)?; return 2u8 }

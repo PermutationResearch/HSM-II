@@ -74,7 +74,7 @@ priv fn assistant_rows() -> Vec<Row> needs { Disk } {
     for s in sides() { if s.paused { out.push(schedule_row(s.name, s.every, s.at, s.say, true)); had += 1 } }
     if had == 0 { out.push(Row { text: "  none", tone: .Quiet }) }
     out.push(Row { text: "Memory", tone: .Strong })
-    let folder = std.path.join(agent_home(), "memory")
+    let folder = carly_memory_dir()
     let files: Vec<str> = []
     for f in std.sys.Fs.list(folder) ?? [] { if f.name.ends_with(".md") { files.push(f.name.clone()) } }
     files.sort_by { a, b => std.Ord.cmp(a, b) }

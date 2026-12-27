@@ -18,7 +18,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
 import vm from "node:vm";
-import { sealed, webCall } from "../keep/webcall.mjs";
+import { createSocket } from "node:dgram";
+import { once } from "node:events";
+import { readAnswer, sealed, webCall } from "../keep/webcall.mjs";
 
 const here = import.meta.dirname;
 const LOOK = process.env.LOOK_BIN ?? path.join(here, "look");
@@ -1580,6 +1582,18 @@ test("Workplane pans, zooms and arranges independent live ACP sheets", () => {
   w.see("5,2  40x12");
   w.type("\x1b[<0;45;15M\x1b[<32;47;16M\x1b[<0;47;16m");
   w.see("5,2  42x13");
+  w.type("p");
+  w.see("PiP 1 ne");
+  for (const corner of ["se", "sw", "nw"]) {
+    w.type("p");
+    w.see("PiP 1 " + corner);
+  }
+  w.type("p");
+  until(() => !w.screen().includes("PiP"));
+  w.type("s");
+  w.see("Subagents");
+  w.type("s");
+  until(() => !w.screen().includes("Subagents"));
   w.press("right");
   w.see("pan 6,0");
   w.press("left");
@@ -1603,6 +1617,10 @@ test("Workplane pans, zooms and arranges independent live ACP sheets", () => {
   w.press("esc");
   w.see("idle");
   w.see("2 tools");
+  w.type("s");
+  w.see("first sheet / crew scout");
+  w.type("s");
+  until(() => !w.screen().includes("Subagents"));
   w.see("needs you");
   assert.equal(keep("wait", "plane", "--state", "blocked", "--timeout", "5").status, 0);
   const events = d
@@ -1615,6 +1633,9 @@ test("Workplane pans, zooms and arranges independent live ACP sheets", () => {
     ["first sheet", "second sheet"],
   );
   assert.equal(events.filter((m) => m.id === "p1").length, 1);
+  // Drop the first title over the center of the second sheet, exchanging bounds.
+  w.type("\x1b[<0;8;4M\x1b[<32;68;10M\x1b[<0;68;10m");
+  w.see("49,2  40x12");
   w.type("x");
   w.see("Stop this agent");
   w.type("y");
@@ -1865,6 +1886,15 @@ test("shows a screen and passes clicks and keys to it", () => {
   assert.match(done, /^\s*type hi$/m);
   assert.match(done, /key 36/);
   assert.match(done, /click 105 75/);
+  w.type("\x1a");
+  w.see("150%");
+  w.type("\x10");
+  w.see("150% grab");
+  w.type("\x1b[<35;13;5M");
+  until(() => /move 177 103/.test(readFileSync(did, "utf8")));
+  w.type("\x07");
+  w.see("VIEW ONLY");
+  assert.doesNotMatch(w.screen(), /150% grab/);
   w.type("\u001d");
 });
 
@@ -2751,3 +2781,65 @@ test("searches and replaces in paths with a colon and reports empty results", ()
   w.see("a:b.txt:1  élan: court");
   w.type("q");
 });
+
+test("Carly controls, memory, dictation and display enumeration use operator adapters", () => {
+  const opts = {
+    env: {
+      ...env,
+      AGENT_CONFIG: path.join(base, "carly-home"),
+      BTERM: standIn("control-fixture", 'echo "$@"'),
+      LOOK_VOICE_RECORD: 'echo memo > "$1"',
+      LOOK_VOICE_TRANSCRIBE: 'cat "$1"',
+      LOOK_DISPLAYS: standIn("displays", 'printf "  HDMI-1\\n\\nDP-2\\n"'),
+    },
+    encoding: "utf8",
+  };
+  const carly = (...args) => execFileSync(LOOK, ["carly", ...args], opts);
+  assert.equal(carly("ctl", "focus", "2.1").trim(), "ctl focus 2.1");
+  assert.notEqual(spawnSync(LOOK, ["carly", "ctl", "quit"], opts).status, 0);
+  assert.notEqual(spawnSync(LOOK, ["carly", "remember", "../escape", "bad"], opts).status, 0);
+  carly("remember", "build", "use", "Blood");
+  carly("remember", "build", "run tests");
+  assert.equal(carly("recall", "build"), "- use Blood\n- run tests\n");
+  assert.equal(carly("dictate"), "memo\n");
+  assert.equal(execFileSync(LOOK, ["screen", "--list-displays"], opts), "HDMI-1\nDP-2\n");
+});
+
+test(
+  "Keep UDP accepts sealed calls, drops invalid packets and deduplicates requests",
+  { timeout: 12000 },
+  async (t) => {
+    const dir = path.join(base, "relay");
+    const proc = spawn(KEEP, ["relay", "serve", "127.0.0.1:0"], {
+      env: { ...env, HSM_KEEP_DIR: dir },
+    });
+    t.after(() => proc.kill());
+    const line = await Promise.race([
+      once(proc.stdout, "data").then(([b]) => b.toString().trim()),
+      once(proc, "exit").then(([status]) => {
+        throw new Error("relay exited with " + status);
+      }),
+    ]);
+    assert.match(line, /^udp [1-9]\d*$/);
+    const port = Number(line.split(" ")[1]);
+    const key = Buffer.from(readFileSync(path.join(dir, "serve.key"), "utf8"), "base64");
+    const socket = createSocket("udp4");
+    t.after(() => socket.close());
+    socket.connect(port, "127.0.0.1");
+    await once(socket, "connect");
+    const send = (tag, body) => socket.send(["keep1", tag, body.length, body].join(" "));
+    for (const tag of ["first", "next"]) {
+      const reply = once(socket, "message");
+      send("ignored", sealed(randomBytes(32), "sessions"));
+      const body = sealed(key, "sessions");
+      send(tag, body);
+      const [packet] = await reply;
+      const [version, id, length, answer] = packet.toString().split(" ");
+      assert.deepEqual([version, id, Number(length)], ["keep1", tag, answer.length]);
+      const result = readAnswer(key, body, answer);
+      assert.equal(result.ok, true);
+      assert.deepEqual(JSON.parse(result.text), []);
+      send("duplicate", body);
+    }
+  },
+);

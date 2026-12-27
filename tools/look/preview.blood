@@ -79,13 +79,17 @@ priv fn fitted(w: u64, h: u64, cols: u64, rows: u64) -> (u64, u64) {
 priv fn placed(png: [u8], cols: u64, rows: u64) -> str {
     let (w, h) = (std.num.max(big_end(png, 16), 1), std.num.max(big_end(png, 20), 1))
     let (c, r) = fitted(w, h, cols, rows)
+    placed_region(png, c, r, "")
+}
+
+priv fn placed_region(png: [u8], c: u64, r: u64, crop: str) -> str {
     let data = std.enc.base64_str(png, .Standard)
     let out: str = ""
     let at: u64 = 0
     while at < data.len() {
         let end = std.num.min(at + 4096, data.len())
         let more: u64 = if end < data.len() { 1 } else { 0 }
-        let head = if at == 0 { "a=T,f=100,q=2,C=1,i=1,c=$c,r=$r," } else { "" }
+        let head = if at == 0 { "a=T,f=100,q=2,C=1,i=1,c=$c,r=$r,$crop" } else { "" }
         out.push("\u{1b}_G${head}m=$more;${data[at..end]}\u{1b}\\")
         at = end
     }

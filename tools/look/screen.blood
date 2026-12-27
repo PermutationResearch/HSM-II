@@ -43,6 +43,7 @@ priv fn on_screen(host: str, mac: bool, what: [str]) -> bool needs { Disk } {
     }
     if mac {
         let does = match what[0] {
+            "move" => "do shell script \"cliclick m:${what[1]},${what[2]}\"",
             "middle" | "right" | "up" | "down" => return false,
             "click" => "tell application \"System Events\" to click at {${what[1]}, ${what[2]}}",
             "type" => "tell application \"System Events\" to keystroke ${std.json.encode(what[1].clone())}",
@@ -55,6 +56,7 @@ priv fn on_screen(host: str, mac: bool, what: [str]) -> bool needs { Disk } {
                 let button = match what[0] { "middle" => "2", "right" => "3", "up" => "4", "down" => "5", _ => "1" }
                 ["xdotool", "mousemove", what[1].clone(), what[2].clone(), "click", button]
             },
+            "move" => ["xdotool", "mousemove", what[1].clone(), what[2].clone()],
             "type" => ["xdotool", "type", "--", what[1].clone()],
             _ => ["xdotool", "key", what[1].clone()],
         }
@@ -112,18 +114,22 @@ priv fn key_named(got: str, mac: bool) -> str {
 
 /// Only a press inside the picture goes to the machine. Releases and clicks
 /// on the toolbar or in a letterbox margin are local to the viewer.
-priv fn screen_pointer(got: str, cells: (u64, u64), pixels: (u64, u64), points: u64) -> Option<(str, u64, u64)> {
+priv fn screen_pointer(view: ScreenView, got: str, cells: (u64, u64), pixels: (u64, u64), points: u64) -> Option<(str, u64, u64)> {
     if !got.starts_with("\u{1b}[<") || !got.ends_with("M") { return .None }
     let parts = std.text.split(got[3..got.len() - 1].clone(), ";")
     if parts.len() != 3 { return .None }
     let button = match parts[0] {
+        "35" => if view.grab { "move" } else { return .None },
         "0" => "click", "1" => "middle", "2" => "right", "64" => "up", "65" => "down", _ => return .None,
     }
     let col = std.num.parse_u64(parts[1]) ?? 0
     let row = std.num.parse_u64(parts[2]) ?? 0
     if col < 1 || row < 1 || col > cells.0 || row > cells.1 { return .None }
-    let x = (col * 2 - 1) * points / (cells.0 * 2)
-    let y = (row * 2 - 1) * (points * pixels.1 / pixels.0) / (cells.1 * 2)
+    let height = points * pixels.1 / pixels.0
+    let centered = view
+    centered.x = ((points - points * 100 / view.zoom.to_u64()) / 2).to_i64()
+    centered.y = ((height - height * 100 / view.zoom.to_u64()) / 2).to_i64()
+    let (x, y) = screen_map(centered, col, row, cells, (points, height))
     .Some((button, x, y))
 }
 
@@ -165,11 +171,12 @@ pub fn screen(host: str, view_only: bool) -> u8 needs { All } fails { Failed, st
     if !take_screen(host, shot) { fail Failed { why: "No picture of the screen could be taken (a Mac asks for Screen Recording permission)" } }
     let mac = false
     let watch = view_only
+    let view = ScreenView {}
     let tty: std.os.Fd = std.os.from_raw(0i32)
     defer { let _ = std.os.into_raw(move tty) }
     let before = std.sys.Tty.raw_mode(tty)?
     defer {
-        let _ = try std.sys.Stdio.write_out("\u{1b}_Ga=d,q=2\u{1b}\\\u{1b}[?1006l\u{1b}[?1000l\u{1b}[?25h\u{1b}[?1049l")
+        let _ = try std.sys.Stdio.write_out("\u{1b}_Ga=d,q=2\u{1b}\\\u{1b}[?1003l\u{1b}[?1006l\u{1b}[?1000l\u{1b}[?25h\u{1b}[?1049l")
         let _ = try std.sys.Tty.restore(tty, before)
     }
     std.sys.Stdio.write_out("\u{1b}[?1049h\u{1b}[?25l\u{1b}[?1000h\u{1b}[?1006h")?
@@ -205,15 +212,28 @@ pub fn screen(host: str, view_only: bool) -> u8 needs { All } fails { Failed, st
         let machine = if host.is_empty() { "this machine" } else { plain(host) }
         let mode = if watch { "VIEW ONLY Ctrl-G control" } else { "Ctrl-G view only" }
         let audio = if host.is_empty() { "" } else if sound_requested { "  Ctrl-S sound off (on)" } else { "  Ctrl-S sound" }
-        let status = cut("$machine  picture $shown  Ctrl-] leaves  $mode$audio  $said", cols)
-        std.sys.Stdio.write_out("\u{1b}_Ga=d,q=2\u{1b}\\\u{1b}[2J\u{1b}[H${placed(bytes.view_of(), cols, room)}\u{1b}[$rows;1H\u{1b}[2m$status\u{1b}[0m")?
+        let grab = if view.grab { " grab" } else { "" }
+        let status = cut("$machine  picture $shown  Ctrl-] leaves  $mode$audio  ${view.zoom}%$grab  $said", cols)
+        std.sys.Stdio.write_out("\u{1b}_Ga=d,q=2\u{1b}\\\u{1b}[2J\u{1b}[H${placed_region(bytes.view_of(), cells.0, cells.1, screen_region(view, pixels))}\u{1b}[$rows;1H\u{1b}[2m$status\u{1b}[0m")?
         if !typed(1000i32) { continue }
         let into = std.bytes.Bytes.new()
         if std.sys.read_fd_within(0i32, "the terminal", mut into, 0, true)? == 0 { break }
         let leaving = false
         for got in screen_events(into.view_of()) {
             if got == "\u{1d}" { leaving = true; break }
-            if got == "\u{7}" { watch = !watch; said = ""; continue }
+            if got == "\u{1a}" {
+                view = screen_zoom(view, if view.zoom == 400 { -300 } else { 50 })
+                continue
+            }
+            if got == "\u{7}" || (got == "\u{10}" && !watch) {
+                if got == "\u{7}" { watch = !watch }
+                if got == "\u{10}" || view.grab {
+                    view = screen_grab_key(view)
+                    std.sys.Stdio.write_out(if view.grab { "\u{1b}[?1003h" } else { "\u{1b}[?1003l\u{1b}[?1000h" })?
+                }
+                said = ""
+                continue
+            }
             if got == "\u{13}" && !host.is_empty() {
                 if std.sys.Fs.exists(sound) ?? false { let _ = try std.sys.Fs.remove(sound); sound_requested = false; said = "" }
                 else {
@@ -225,7 +245,7 @@ pub fn screen(host: str, view_only: bool) -> u8 needs { All } fails { Failed, st
             }
             if watch { continue }
             if got.starts_with("\u{1b}[<") {
-                if screen_pointer(got, cells, pixels, points) is .Some(action) {
+                if screen_pointer(view, got, cells, pixels, points) is .Some(action) {
                     let (button, x, y) = action
                     said = if on_screen(host, mac, [button.clone(), "$x", "$y"]) { "clicked $x, $y" } else { "pointer refused" }
                 }

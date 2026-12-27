@@ -229,6 +229,11 @@ in `~/.config/look/agents`. The standalone omp CLI requires `look chat omp`.
   agent in the current directory. Esc discards the draft.
 - Pan with the arrow keys, scroll wheel, or a drag on empty space. Zoom with
   `+` and `-` or Ctrl-scroll. Press `0` to fit the sheets or `1` for 100%.
+- Drop a title in the middle of a second sheet to exchange their positions and sizes.
+  Drop near an edge to place the dragged sheet alongside it.
+- Press P to pin the selected sheet while working on another. Each press moves
+  the preview to the next corner and the fifth hides it. S toggles read-only
+  sheets for the selected chat's subagents.
 - Drag a title to move a sheet. Drag its right edge, bottom edge or lower
   right corner to resize. Double-click a title to center it.
 - Tab cycles sheets. Each one shows the current turn's elapsed time, recent
@@ -293,11 +298,23 @@ On macOS, Screen Recording and Accessibility permissions allow capture,
 left clicks and keys. X11 uses ImageMagick `import` and `xdotool` and also
 supports middle and right clicks and vertical scrolling. Keyboard translation
 follows the displayed machine, including Home, End and Ctrl+Left/Right.
+Ctrl-Z cycles through centered zoom levels from 100% to 400%. Ctrl-P toggles
+pointer motion while controlling the screen. On macOS motion needs cliclick.
+Switching to view-only releases the pointer. List displays with
+`look screen --list-displays [HOST]`. The optional `LOOK_DISPLAYS` program
+receives the host as its only argument.
 Ctrl-S toggles remote sound, initially off. It uses `parec` on the remote host
 and `aplay` or `ffplay` locally.
 
 `look remote NAME [FOLDER]` lists the files of a machine `bterm ctl remote add`
 knows: `g` fetches one to Downloads, `p` puts one there.
+
+`look carly ctl VERB [ARGS]` sends supported window actions to `bterm`.
+`look carly remember TOPIC FACT` appends a line to the assistant's memory.
+Use `look carly recall TOPIC` to print that file. For voice input,
+`look carly dictate` runs the operator's `LOOK_VOICE_RECORD` and
+`LOOK_VOICE_TRANSCRIBE` shell commands in order. Both receive the same
+temporary WAV path in `$1`. The transcript goes to standard output.
 
 `look assistant` lists what the coding agent asks on a timer, with who made each
 entry, and what it remembers: `r` runs a schedule now, `p` pauses or resumes it,

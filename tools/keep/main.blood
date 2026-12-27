@@ -20,7 +20,7 @@ After a restart of the computer:
   keep at-boot                          the commands that run it at boot
   keep snapshot [save|show|plan]        screens and folders of every kept program
   keep protocol                         the wire protocol this keep speaks
-  keep relay [status|pack TOKEN PAYLOAD] UDP relay packets for a remote host
+  keep relay [status|pack TOKEN PAYLOAD|serve [IPv4:PORT]] UDP relay packets for a remote host
   keep mobile ...                       phone registration, alerts and allow/deny
   keep boot-unit                        write a system unit that resumes at boot
   keep record NAME on|off               keep what it shows; `serve` plays it

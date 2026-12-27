@@ -12,6 +12,7 @@ priv struct Workplane {
     name: str, width: i64 = 80, height: i64 = 24,
     x: i64 = 0, y: i64 = 0, zoom: i64 = 100,
     selected: u64 = 0, inside: bool = false,
+    pip: str = "", pinned: u64 = 0, split_agents: bool = false,
     mode: str = "", prompt: str = "", info: str = "",
     place: SheetBox = SheetBox { x: 2, y: 1 },
     drag: str = "", start_x: i64 = 0, start_y: i64 = 0,
@@ -99,8 +100,7 @@ priv fn plane_row(mut out: str, p: Workplane, r: SheetBox, y: i64, style: str, t
     out.push("\u{1b}[$y;${x}H\u{1b}[${style}m$shown${std.text.repeat(" ", (end - used).to_u64())}\u{1b}[0m")
 }
 
-priv fn paint_sheet(mut out: str, p: Workplane, s: Sheet, active: bool, now: i64) {
-    let r = p.project(s.rect)
+priv fn paint_sheet(mut out: str, p: Workplane, s: Sheet, r: SheetBox, active: bool, now: i64) {
     if r.y >= p.height || r.y + r.h <= 2 || r.x > p.width || r.x + r.w <= 1 { return }
     let status = if s.talk.gone { "ended" } else if !s.talk.asked.is_empty() { "needs you" } else if s.talk.session.is_empty() { "starting" } else if s.talk.turn != 0 { "working" } else { "idle" }
     let elapsed = seconds(s.started, if s.stopped == 0 { now } else { s.stopped })
@@ -123,6 +123,34 @@ priv fn paint_sheet(mut out: str, p: Workplane, s: Sheet, active: bool, now: i64
     plane_row(mut out, p, r, r.y + r.h - 1, if !s.talk.asked.is_empty() { "30;43" } else { "36;48;5;234" }, " $status  ·  $tools tools")
 }
 
+/// Draw live read-only views of each child beside its parent's chat.
+priv fn paint_subagents(mut out: str, p: Workplane, s: Sheet) {
+    let blocks: Vec<(str, str)> = []
+    for b in s.talk.blocks { blocks.push((b.kind.clone(), b.title.clone())) }
+    let children = plane_split_subagents(blocks.view_of())
+    let x = s.rect.x + s.rect.w + 1
+    let y = s.rect.y
+    let i: u64 = 0
+    for b in s.talk.blocks {
+        if b.kind != "subagent" { continue }
+        let r = p.project(SheetBox { x, y, w: s.rect.w, h: 7 })
+        let title = plane_subagent_title(s.title, children[i].1)
+        i += 1
+        y += 8
+        if r.y + r.h <= 2 || r.y >= p.height { continue }
+        plane_row(mut out, p, r, r.y, "1;37;45", " $title")
+        let rows: Vec<(u64, str)> = []
+        wrapped(b.text, (r.w - 2).to_u64(), mut rows, 0)
+        let count = (r.h - 2).to_u64()
+        let top = rows.len() - std.num.min(count, rows.len())
+        for j in 0..count {
+            let body = if top + j < rows.len() { formed(rows[top + j].1).0 } else { "" }
+            plane_row(mut out, p, r, r.y + 1 + j.to_i64(), "37;48;5;235", " $body")
+        }
+        plane_row(mut out, p, r, r.y + r.h - 1, "36;48;5;234", " ${b.status}")
+    }
+}
+
 priv fn Workplane.frame(p: Workplane, sheets: [Sheet], now: i64) -> str {
     if p.inside {
         let body = sheets[p.selected].talk.picture(p.width.to_u64(), p.height.to_u64())
@@ -134,17 +162,24 @@ priv fn Workplane.frame(p: Workplane, sheets: [Sheet], now: i64) -> str {
     if sheets.is_empty() {
         line(mut out, p.width.to_u64(), (p.height / 2).to_u64(), "\u{1b}[36m", "  Press N or double-click to start an agent")
     } else {
-        for i in 0..sheets.len() { if i != p.selected { paint_sheet(mut out, p, sheets[i], false, now) } }
-        paint_sheet(mut out, p, sheets[p.selected], true, now)
+        for i in 0..sheets.len() { if i != p.selected { paint_sheet(mut out, p, sheets[i], p.project(sheets[i].rect), false, now) } }
+        paint_sheet(mut out, p, sheets[p.selected], p.project(sheets[p.selected].rect), true, now)
+        if p.split_agents { paint_subagents(mut out, p, sheets[p.selected]) }
+        if !p.pip.is_empty() {
+            let box = plane_pip_place(p.pip, p.width, p.height)
+            paint_sheet(mut out, p, sheets[p.pinned], SheetBox { x: box.x, y: box.y, w: box.w, h: box.h }, false, now)
+        }
         let r = sheets[p.selected].rect.clone()
         location = "  ·  ${p.selected + 1}/${sheets.len()}  ${r.x},${r.y}  ${r.w}x${r.h}"
     }
+    if !p.pip.is_empty() { location.push("  PiP ${p.pinned + 1} ${p.pip}") }
+    if p.split_agents { location.push("  Subagents") }
     line(mut out, p.width.to_u64(), 1, "\u{1b}[1;36m", " Workplane  ${p.zoom}%  ·  ${plain(p.name)}  ·  pan ${p.x},${p.y}$location")
     let help = match p.mode {
         "new" => " Start ${plain(p.name)} › ${plain(p.prompt)}▏",
         "close" => " Stop this agent and close its sheet?  y / n",
         "quit" => " Stop all agents and leave the Workplane?  y / n",
-        _ => if p.info.is_empty() { " N new  Tab select  Enter open  ←↑↓→ pan  +/- zoom  0 fit  1 reset  X close  Q quit" } else { p.info.clone() },
+        _ => if p.info.is_empty() { " N new  Tab select  Enter open  P pin  S split  +/- zoom  0 fit  X close  Q quit" } else { p.info.clone() },
     }
     line(mut out, p.width.to_u64(), p.height.to_u64(), "\u{1b}[1m", help)
     out.push("\u{1b}[?2026l")
@@ -159,7 +194,33 @@ priv fn Workplane.pointer(mut p: Workplane, mut sheets: Vec<Sheet>, button: u64,
         return
     }
     if !p.mode.is_empty() { return }
-    if up { p.drag = ""; return }
+    if up {
+        if p.drag == "head" && (x != p.start_x || y != p.start_y) {
+            for k in 0..sheets.len() {
+                let i = sheets.len() - k - 1
+                if i == p.selected { continue }
+                let target = sheets[i].rect.clone()
+                let r = p.project(target)
+                let side = plane_drop_target(x - r.x, y - r.y, r.w, r.h)
+                if side.is_empty() { continue }
+                let moved = p.initial.clone()
+                moved.x = target.x
+                moved.y = target.y
+                match side {
+                    "swap" => { sheets[i].rect = p.initial.clone(); moved = target.clone() },
+                    "left" => moved.x -= moved.w + 1,
+                    "right" => moved.x += target.w + 1,
+                    "up" => moved.y -= moved.h + 1,
+                    "down" => moved.y += target.h + 1,
+                    _ => {},
+                }
+                sheets[p.selected].rect = moved
+                break
+            }
+        }
+        p.drag = ""
+        return
+    }
     if button == 64 || button == 65 { p.y += if button == 64 { -3 } else { 3 }; return }
     if button == 80 || button == 81 {
         let step = if button == 80 { 25i64 } else { -25i64 }
@@ -246,6 +307,8 @@ priv fn Workplane.key(mut p: Workplane, mut sheets: Vec<Sheet>, key: Press) -> b
         p.mode = ""
         if key is .Text(c) && c == "y" {
             if quit { return false }
+            if p.pinned == p.selected { p.pip = "" }
+            else if p.pinned > p.selected { p.pinned -= 1 }
             let removed = sheets.try_remove(p.selected)
             if move removed is .Some(s) { stop_sheet(move s) }
             if p.selected > 0 && p.selected == sheets.len() { p.selected -= 1 }
@@ -273,6 +336,11 @@ priv fn Workplane.key(mut p: Workplane, mut sheets: Vec<Sheet>, key: Press) -> b
                 return true
             }
             match text {
+                "p" | "P" => if !sheets.is_empty() {
+                    if p.pip.is_empty() { p.pinned = p.selected }
+                    p.pip = match p.pip { "" => "ne", "ne" => "se", "se" => "sw", "sw" => "nw", _ => "" }
+                },
+                "s" | "S" => p.split_agents = !p.split_agents,
                 "q" | "Q" => { if sheets.is_empty() { return false }; p.mode = "quit" },
                 "x" | "X" => if !sheets.is_empty() { p.mode = "close" },
                 "0" => p.fit(sheets.view_of()),

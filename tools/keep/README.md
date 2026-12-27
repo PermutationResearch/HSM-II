@@ -69,6 +69,16 @@ for a phone. Only this machine reaches it unless `--listen` says otherwise. What
 is shown and typed is sealed with that key (AES-256-GCM); the page itself is not,
 so someone who can change the traffic, not only read it, could change the page. `keep again` and `keep at-login on` bring it back after a restart.
 
+## UDP calls
+
+Run `keep relay serve` to listen at `127.0.0.1:8376` or supply an IPv4 address
+and port. Port zero selects a free port. Each datagram carries a single
+`keep1 TAG LENGTH BODY` packet. Use a short tag without spaces to associate
+the reply with its request. LENGTH counts the bytes of the base64 BODY.
+The server uses the same sealed calls, local key file and replay checks as
+`keep serve`. It drops invalid packets and replies over 65,507 bytes. Use the
+HTTP transport for larger responses. The tag is public and grants no access.
+
 ## Share one recording
 
 Run `keep record NAME on`, then `keep record NAME off`. The latter prints

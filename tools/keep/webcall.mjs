@@ -15,7 +15,11 @@ export async function webCall(origin, key, op, name, data) {
   const body = sealed(key, op, name, data);
   const r = await fetch(`${origin}/call`, { method: "POST", body });
   if (!r.ok) throw new Error(`refused: ${r.status}`);
-  const got = Buffer.from(await r.text(), "base64");
+  return readAnswer(key, body, await r.text());
+}
+
+export function readAnswer(key, body, answer) {
+  const got = Buffer.from(answer, "base64");
   const iv = Buffer.from(body, "base64").subarray(0, 12).toString("base64");
   const cipher = createDecipheriv("aes-256-gcm", key, got.subarray(0, 12))
     .setAAD(Buffer.from(`keep-answer ${iv}`))
