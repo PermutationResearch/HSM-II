@@ -674,3 +674,40 @@ test("cacheWarmingStrategy: a long tool call is bridged by summing up while the 
     assert.equal(last.includes("the first question"), !bridged, last);
   }
 });
+
+test("BloodTerminal stays in omp after a model pick with an imported band composer", async (t) => {
+  const l = await lab(t, []);
+  l.env.TERM_PROGRAM = "BloodTerminal";
+  l.env.BTERM_OMP_HOME = "1";
+  const ids = ["studio/small", "studio/team/large"];
+  mkdirSync(l.env.AGENT_CONFIG, { recursive: true });
+  writeFileSync(
+    join(l.env.AGENT_CONFIG, "config.json"),
+    JSON.stringify({
+      chat: { engine: "omp", symbolPreset: "nerd" },
+      modelRoles: { default: ids[0] },
+      composer: { shape: "band" },
+      ompImport: {
+        providers: [{ id: "studio", accounts: 2 }],
+        models: ids.map((id) => ({ id })),
+        recent: ids,
+      },
+    }),
+  );
+  const ui = await typing(t, l, "chat");
+  await ui.see(/(?:Ask a question|╰─)/);
+  ui.type("/model\r");
+  await ui.see(/> studio\/small \| Current/);
+  ui.type("\x1b[B\r");
+  await ui.see(/╭─ omp · Blood/);
+  await ui.see(/Ask a question/);
+  ui.type("unfinished draft");
+  await ui.see(/unfinished draft/);
+  ui.type("\x1bp");
+  await ui.see(/> studio\/team\/large \| Current/);
+  ui.type("\x1b[98;1~");
+  await ui.see(/╭─ omp · Blood/);
+  await ui.see(/unfinished draft/);
+  ui.type("\x15/quit\r");
+  assert.equal(l.asked.length, 0);
+});
