@@ -9,7 +9,7 @@ extension Data {
 @MainActor
 final class Alerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
   private static let settings = UserDefaults.standard
-  private static var tokenWatcher: Task<Void, Never>?
+  private static var tokenWatcher: Task<Void, Error>?
   private static var installation: String {
     if let id = settings.string(forKey: "installation") { return id }
     let id = UUID().uuidString
@@ -44,8 +44,16 @@ final class Alerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDel
     let id = Self.installation
     Task {
       defer { client.close() }
-      try await client.call("mobile-register", id, "ios:" + token.hex)
+      let data = try AlertSettings.saved.registration(platform: "ios", token: token.hex)
+      try await client.call("mobile-register", id, data)
     }
+  }
+
+  nonisolated func userNotificationCenter(
+    _ center: UNUserNotificationCenter, willPresent notification: UNNotification
+  ) async -> UNNotificationPresentationOptions {
+    // Foreground waits are timed locally. Suppress the immediate APNs copy.
+    notification.request.trigger is UNPushNotificationTrigger ? [] : [.banner, .sound]
   }
 
   nonisolated func userNotificationCenter(
@@ -77,46 +85,43 @@ final class Alerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDel
     }
   }
 
-  static func update(_ sessions: [Session], client: Keep) async {
+  static func endLive(_ client: Keep) async {
+    tokenWatcher?.cancel()
+    tokenWatcher = nil
+    for activity in Activity<KeepActivity>.activities {
+      await activity.end(nil, dismissalPolicy: .immediate)
+      _ = try? await client.call("mobile-register", installation + "-live", "ios-live:-")
+    }
+  }
+
+  static func startLive(_ sessions: [Session], client: Keep) {
+    let settings = AlertSettings.saved
+    guard settings.live, settings.attention || settings.finished, !settings.near(sessions),
+      sessions.contains(where: { $0.state == "working" || $0.state == "blocked" })
+    else { return }
     guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-    let waiting = sessions.first { $0.state == "blocked" && $0.prompt?.isEmpty == false }
+    let waiting = sessions.first {
+      settings.attention && $0.state == "blocked" && $0.prompt?.isEmpty == false
+    }
     let value = KeepActivity.ContentState(
       total: sessions.count, blocked: sessions.filter { $0.state == "blocked" }.count,
       name: waiting?.name, prompt: waiting?.prompt)
     let content = ActivityContent(state: value, staleDate: Date().addingTimeInterval(120))
     let activity: Activity<KeepActivity>
-    if let existing = Activity<KeepActivity>.activities.first {
-      if sessions.isEmpty {
-        await existing.end(nil, dismissalPolicy: .immediate)
-        tokenWatcher?.cancel()
-        tokenWatcher = nil
-        _ = try? await client.call("mobile-register", installation + "-live", "ios-live:-")
-        return
-      }
-      activity = existing
-      if existing.content.state != value
-        || (existing.content.staleDate?.timeIntervalSinceNow ?? 0) < 60
-      {
-        await existing.update(content)
-      }
-    } else {
-      guard !sessions.isEmpty else { return }
-      do {
-        activity = try Activity.request(
-          attributes: KeepActivity(), content: content, pushType: .token)
-      } catch {
-        _ = try? Activity.request(attributes: KeepActivity(), content: content, pushType: nil)
-        return
-      }
-      tokenWatcher?.cancel()
-      tokenWatcher = nil
+    guard Activity<KeepActivity>.activities.isEmpty else { return }
+    do {
+      activity = try Activity.request(
+        attributes: KeepActivity(), content: content, pushType: .token)
+    } catch {
+      _ = try? Activity.request(attributes: KeepActivity(), content: content, pushType: nil)
+      return
     }
-    guard tokenWatcher == nil else { return }
     let id = installation + "-live"
     tokenWatcher = Task {
       for await token in activity.pushTokenUpdates {
         guard !Task.isCancelled else { return }
-        _ = try? await client.call("mobile-register", id, "ios-live:" + token.hex)
+        let data = try settings.registration(platform: "ios-live", token: token.hex)
+        try await client.call("mobile-register", id, data)
       }
     }
   }
@@ -124,11 +129,7 @@ final class Alerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDel
   static func stop(_ client: Keep) async {
     settings.set(false, forKey: "sessionAlerts")
     UIApplication.shared.unregisterForRemoteNotifications()
-    tokenWatcher?.cancel()
-    tokenWatcher = nil
-    for activity in Activity<KeepActivity>.activities {
-      await activity.end(nil, dismissalPolicy: .immediate)
-    }
+    await endLive(client)
     UNUserNotificationCenter.current().removeAllDeliveredNotifications()
     let id = installation
     settings.removeObject(forKey: "installation")

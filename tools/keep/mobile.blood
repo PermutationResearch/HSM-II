@@ -4,7 +4,13 @@
 namespace keep
 
 @derive(std.Json)
-priv struct MobileDevice { id: str = "", platform: str = "", token: str = "" }
+priv struct MobileSettings {
+    attention: bool = true, finished: bool = false, live: bool = true
+    delay: u64 = 30, away: u64 = 60, linger: u64 = 180
+}
+
+@derive(std.Json)
+priv struct MobileDevice { id: str = "", platform: str = "", token: str = "", settings: MobileSettings = MobileSettings {} }
 
 @derive(std.Json)
 priv struct MobileAlert { name: str = "", state: str = "", said: str = "", action: str = "" }
@@ -20,12 +26,13 @@ priv fn mobile_save(all: Vec<MobileDevice>) needs { std.sys.Env, std.sys.Fs } fa
     write_private(mobile_file(), std.bytes.of_str("${std.json.encode(all)}\n"))?
 }
 
-priv fn mobile_register(id: str, platform: str, token: str) needs { std.sys.Env, std.sys.Fs } fails { Failed, std.sys.IoError } {
+priv fn mobile_register(id: str, platform: str, token: str, settings: MobileSettings) needs { std.sys.Env, std.sys.Fs } fails { Failed, std.sys.IoError } {
     if id.is_empty() || token.is_empty() { fail Failed { why: "mobile register ID PLATFORM TOKEN" } }
     if platform != "ios" && platform != "ios-live" && platform != "android" { fail Failed { why: "platform is ios, ios-live or android" } }
+    if settings.delay > 300 || settings.away > 300 || settings.linger > 600 { fail Failed { why: "invalid notification timing" } }
     let out: Vec<MobileDevice> = []
     for d in mobile_devices() { if d.id != id { out.push(d.clone()) } }
-    if token != "-" { out.push(MobileDevice { id: id.clone(), platform: platform.clone(), token: token.clone() }) }
+    if token != "-" { out.push(MobileDevice { id: id.clone(), platform: platform.clone(), token: token.clone(), settings: settings.clone() }) }
     mobile_save(out)?
 }
 
@@ -43,8 +50,13 @@ priv fn mobile_decide(prompt: str, choice: str) -> Option<str> {
 }
 
 priv fn register_phone(id: str, data: str) needs { Visit } fails { Failed } {
-    let pair = std.text.split_once(data, ":") ?? fail Failed { why: "expected platform:token" }
-    try { mobile_register(id, pair.before, pair.after)? } catch {
+    let phone: MobileDevice = if data.starts_with("{") {
+        std.json.decode<MobileDevice>(data) ?? fail Failed { why: "invalid device settings" }
+    } else {
+        let pair = std.text.split_once(data, ":") ?? fail Failed { why: "expected platform:token" }
+        MobileDevice { platform: pair.before.clone(), token: pair.after.clone() }
+    }
+    try { mobile_register(id, phone.platform, phone.token, phone.settings)? } catch {
         std.sys.IoError { .. } => fail Failed { why: "cannot save device" },
         Failed { why } => fail Failed { why },
     }
@@ -58,7 +70,7 @@ pub fn mobile_command(words: [str]) -> u8 needs { Keep, std.sys.Stdio } fails { 
         return 0u8
     }
     if words[0] == "register" && words.len() == 4u64 {
-        mobile_register(words[1], words[2], words[3])?
+        mobile_register(words[1], words[2], words[3], MobileSettings {})?
         std.sys.Stdio.write_out("registered\n")?
         return 0u8
     }

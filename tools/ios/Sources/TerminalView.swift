@@ -22,6 +22,8 @@ struct TerminalView: View {
   @State private var sessions: [Session] = []
   @State private var clips: [String] = []
   @State private var changes = Changes()
+  @State private var alertSettings = AlertSettings.saved
+  @State private var preferences = false
   @State private var target: Target?
   @State private var display = AttributedString()
   @State private var input = ""
@@ -100,10 +102,7 @@ struct TerminalView: View {
         Button("Disconnect", systemImage: "xmark.circle") { confirming = true }
       }
       ToolbarItemGroup(placement: .topBarTrailing) {
-        Button(
-          alerts ? "Mute session alerts" : "Enable session alerts",
-          systemImage: alerts ? "bell.fill" : "bell"
-        ) { Task { await toggleAlerts() } }
+        Button("Session alerts", systemImage: alerts ? "bell.fill" : "bell") { preferences = true }
         ShareLink(item: String(display.characters)).disabled(display.characters.isEmpty)
       }
     }
@@ -128,8 +127,53 @@ struct TerminalView: View {
         },
         secondaryButton: .cancel())
     }
+    .sheet(
+      isPresented: $preferences,
+      onDismiss: {
+        AlertSettings.saved = alertSettings
+        changes = Changes()
+        if alerts { UIApplication.shared.registerForRemoteNotifications() }
+      }
+    ) {
+      NavigationStack {
+        Form {
+          Button(alerts ? "Mute session alerts" : "Enable session alerts") {
+            Task { await toggleAlerts() }
+          }
+          Section {
+            Toggle("Needs attention", isOn: $alertSettings.attention)
+            Toggle("Turn finished", isOn: $alertSettings.finished)
+            Toggle("Live Activity", isOn: $alertSettings.live)
+          }.disabled(!alerts)
+          Section("Timing") {
+            seconds("Wait while viewing", $alertSettings.delay)
+            seconds("Quiet after computer input", $alertSettings.away)
+            seconds("Keep activity after work", $alertSettings.linger)
+          }.disabled(!alerts)
+        }
+        .navigationTitle("Session alerts")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { Button("Done") { preferences = false } }
+      }
+    }
+    .onReceive(
+      NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
+    ) { _ in
+      if alerts { Alerts.startLive(sessions, client: client) }
+    }
     .task(id: revision) { await poll() }
-    .onChange(of: phase) { revision += 1 }
+    .onChange(of: phase) {
+      revision += 1
+      if phase == .active { Task { await Alerts.endLive(client) } }
+    }
+  }
+
+  private func seconds(_ title: String, _ value: Binding<Int>) -> some View {
+    Picker(title, selection: value) {
+      ForEach([0, 15, 30, 60, 120, 180, 300], id: \.self) { seconds in
+        Text(seconds == 0 ? "Immediately" : "\(seconds) seconds").tag(seconds)
+      }
+    }
   }
 
   private func confirm(_ item: PromptReview) async {
@@ -222,9 +266,8 @@ struct TerminalView: View {
         clips = recordings
         loading = false
         problem = ""
-        let messages = changes.notices(for: list)
+        let messages = changes.notices(for: list, settings: alertSettings)
         await announce(messages)
-        if alerts { await Alerts.update(list, client: client) }
         try Task.checkCancellation()
         if !linked {
           linked = true

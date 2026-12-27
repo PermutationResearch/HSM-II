@@ -25,12 +25,24 @@ struct Fixture {
     precondition(review?.matches([Session(name: "task", state: "blocked", prompt: "124")]) == false)
     precondition(PromptReview(URL(string: "bloodterminal://prompt/task/123/type")!) == nil)
     var changes = Changes()
+    let immediate = AlertSettings(finished: true, delay: 0)
     let blocked = Session(name: "build", state: "blocked")
     let done = Session(name: "build", state: "done")
-    precondition(changes.notices(for: [done]).isEmpty)
-    precondition(changes.notices(for: [blocked]) == ["build needs you"])
-    precondition(changes.notices(for: [blocked]).isEmpty)
-    precondition(changes.notices(for: [done]) == ["build finished"])
+    precondition(changes.notices(for: [done], settings: immediate).isEmpty)
+    precondition(changes.notices(for: [blocked], settings: immediate) == ["build needs you"])
+    precondition(changes.notices(for: [blocked], settings: immediate).isEmpty)
+    precondition(changes.notices(for: [done], settings: immediate) == ["build finished"])
+    let start = Date()
+    let settings = AlertSettings()
+    var timed = Changes()
+    var near = blocked
+    near.attached = true
+    near.desktop_idle_ms = 10
+    precondition(timed.notices(for: [blocked], settings: settings, now: start).isEmpty)
+    precondition(timed.notices(for: [near], settings: settings, now: start + 40).isEmpty)
+    precondition(
+      timed.notices(for: [blocked], settings: settings, now: start + 65) == ["build needs you"])
+    precondition(timed.notices(for: [done], settings: settings, now: start + 70).isEmpty)
     var frame = Screen()
     frame.write("\u{1b}[2J\u{1b}[H$ \u{1b}[31mred\u{1b}[m\u{1b}[2;3Hgo")
     precondition(frame.runs.map(\.text).joined() == "$ red\n  go")
@@ -49,7 +61,8 @@ struct Fixture {
       guard let prompt = sessions.first(where: { $0.name == "ios" })?.prompt,
         !prompt.isEmpty
       else { throw KeepError.invalidReply }
-      try await client.call("mobile-register", "fixture", "ios:abcd")
+      try await client.call(
+        "mobile-register", "fixture", settings.registration(platform: "ios", token: "abcd"))
       try await client.call("mobile-register", "fixture", "ios:-")
       try await client.call("decide", "ios", "allow:" + prompt)
       let clips = try await client.clips()

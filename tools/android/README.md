@@ -13,6 +13,11 @@ browser tab lacks.
   A waiting prompt can receive Allow or Deny from its notification or the
   session page. These send `y` or `n` and Return. Read the terminal first.
   Stop monitoring from the notification or the app. Back unpairs.
+  Tap **Alerts** to choose needs-attention and turn-finished notifications,
+  live session counts, and the three timing intervals. The default delays
+  are 30 seconds when viewing, 60 seconds after computer terminal input,
+  and 180 seconds of live counts after work stops. When counts are hidden
+  Android still requires an indicator while the monitor runs.
   Monitoring requires reachability and stops if Android kills the service.
   It uses no FCM credentials.
 - The share sheet: text shared to the app is typed at the prompt, without Enter;

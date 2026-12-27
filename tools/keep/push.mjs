@@ -8,17 +8,39 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 
-export function notifications(previous, sessions, now) {
+export function notifications(previous, sessions, now, settings = {}, lastBusy = now) {
+  const {
+    attention = true,
+    finished = false,
+    live: showLive = true,
+    delay = 30,
+    away = 60,
+    linger = 180,
+  } = settings;
+  const near = sessions.some(
+    (s) => s.attached && s.desktop_idle_ms >= 0 && s.desktop_idle_ms < away * 1000,
+  );
   const current = new Map();
   const messages = [];
   let blocked = 0;
-  for (const { name, state, prompt = "" } of sessions) {
+  for (const { name, state, prompt = "", attached, desktop_idle_ms = -1 } of sessions) {
     const version = state + ":" + prompt;
-    current.set(name, version);
+    const prior = previous.get(name);
+    const status = prior?.version === version ? { ...prior } : { version, since: now, sent: false };
+    current.set(name, status);
     if (state === "blocked") blocked++;
-    if (previous.get(name) === version) continue;
-    if (state !== "blocked" && (!previous.has(name) || !["done", "error"].includes(state)))
-      continue;
+    if (state === "working" || state === "blocked") lastBusy = now;
+    if (status.sent) continue;
+    if (state === "blocked") {
+      // Waits are reconsidered when the person steps away. A terminal with
+      // no measured local input gets the shorter focus grace period.
+      if (!attention || near || (attached && desktop_idle_ms < 0 && now - status.since < delay))
+        continue;
+    } else {
+      status.sent = true;
+      if (!finished || near || !prior || !["done", "error"].includes(state)) continue;
+    }
+    status.sent = true;
     const aps = {
       alert: { title: "Blood Terminal", body: name + " · " + state },
       sound: "default",
@@ -26,13 +48,20 @@ export function notifications(previous, sessions, now) {
     if (state === "blocked" && prompt) aps.category = "KEEP_PROMPT";
     messages.push({ aps, name, prompt });
   }
-  const waiting = sessions.find((session) => session.state === "blocked" && session.prompt);
+  const waiting = attention && sessions.find((s) => s.state === "blocked" && s.prompt);
   const summary = { total: sessions.length, blocked };
   if (waiting) Object.assign(summary, { name: waiting.name, prompt: waiting.prompt });
+  const end =
+    !showLive || (!attention && !finished) || (lastBusy !== now && now - lastBusy >= linger);
   const live = {
-    aps: { timestamp: now, event: "update", "content-state": summary, "stale-date": now + 120 },
+    aps: {
+      timestamp: now,
+      event: end ? "end" : "update",
+      "content-state": summary,
+      ...(end ? { "dismissal-date": now } : { "stale-date": now + 120 }),
+    },
   };
-  return { current, messages, live };
+  return { current, messages, live, lastBusy };
 }
 
 function providerToken(config, now) {
@@ -109,19 +138,34 @@ async function run(config) {
     for (const device of registered) {
       if (!["ios", "ios-live"].includes(device.platform)) continue;
       const before = devices.get(device.token) || { sessions: new Map(), at: 0 };
-      const { current, messages, live } = notifications(before.sessions, sessions, now);
+      const { current, messages, live, lastBusy } = notifications(
+        before.sessions,
+        sessions,
+        now,
+        device.settings,
+        before.lastBusy,
+      );
       const summary = JSON.stringify(live.aps["content-state"]);
       try {
         if (device.platform === "ios-live") {
-          if (summary === before.summary && now - before.at < 60) {
-            next.set(device.token, before);
+          if (
+            before.ended ||
+            (live.aps.event !== "end" && summary === before.summary && now - before.at < 60)
+          ) {
+            next.set(device.token, { ...before, lastBusy });
             continue;
           }
           await deliver(device, live, config, token);
         } else {
           for (const message of messages) await deliver(device, message, config, token);
         }
-        next.set(device.token, { sessions: current, summary, at: now });
+        next.set(device.token, {
+          sessions: current,
+          summary,
+          at: now,
+          lastBusy,
+          ended: live.aps.event === "end",
+        });
       } catch (error) {
         console.error("Delivery failed:", error.message);
         next.set(device.token, before);

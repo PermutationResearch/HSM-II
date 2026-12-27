@@ -69,6 +69,48 @@ for a phone. Only this machine reaches it unless `--listen` says otherwise. What
 is shown and typed is sealed with that key (AES-256-GCM); the page itself is not,
 so someone who can change the traffic, not only read it, could change the page. `keep again` and `keep at-login on` bring it back after a restart.
 
+## Phone alerts
+
+The [iOS client](../ios/README.md) and [Android client](../android/README.md)
+use the share address above. A single blocked status report with no pending
+input exposes a prompt identifier. The sealed `decide` call checks it at the
+PTY before sending `y` or `n` followed by Return. Manual typing or another
+decision consumes that prompt. For a local decision use
+`keep mobile decide NAME allow` or `keep mobile decide NAME deny`.
+Check what the terminal asks first. A blocked report does not guarantee
+that the program expects a yes/no answer.
+
+After enabling alerts, open the bell on iOS or **Alerts** on Android.
+By default, a wait needs attention, turn completion is silent and live
+status is enabled. While viewing a session the phone waits 30 seconds
+before alerting. A still-attached computer terminal that received input
+in the last minute holds alerts back until that minute expires. A wait
+that resolves in the meantime stays quiet. Keep measures input on its
+own attached terminals only. It cannot see activity in unrelated apps.
+An attached terminal with no observed input gets the shorter grace
+period. Choose different delays in either app.
+
+Android offers an opt-in foreground monitor. For background iOS delivery
+run `node push.mjs` alongside the paired Keep server. Set `KEEP_BIN` to the
+Keep executable and use the same `HSM_KEEP_DIR`. Configure `APNS_TEAM_ID`,
+`APNS_KEY_ID`, and `APNS_KEY_FILE` (a private Apple .p8 signing key kept
+outside the repository). The default bundle ID is `ca.hsm.bterm.ios`.
+Set `APNS_BUNDLE_ID` if the app was signed with another identifier.
+The APNs sandbox is the default. For production builds set
+`APNS_PRODUCTION=1`. No Apple credentials are required for local monitoring
+or loopback tests.
+
+The sender shares session names, status, counts and prompt identifiers
+with APNs. Terminal text and pairing keys stay out of notifications.
+Enabling the bell registers device and activity tokens in the owner's
+private `mobile.json`. Use `keep mobile list` to see IDs without tokens.
+Muting requests removal. If the computer was unreachable, remove each
+listed registration with `keep mobile register ID PLATFORM -`.
+
+Run `KEEP_BIN=/absolute/path/to/keep node --test mobile.test.mjs` to
+exercise a disposable shell, authenticated calls and APNs payloads over
+a local HTTP/2 listener. No Apple service is contacted.
+
 ## UDP calls
 
 Run `keep relay serve` to listen at `127.0.0.1:8376` or supply an IPv4 address

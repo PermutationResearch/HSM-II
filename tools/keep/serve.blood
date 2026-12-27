@@ -169,7 +169,7 @@ async function draw() {
   const all = JSON.parse(r.text);
   if (!all.some((s) => s.name === on)) on = all[0] && all[0].name;
   // The phone app is told how each stands, to notify of it.
-  if (globalThis.HsmApp) HsmApp.sessions(all.map((s) => s.name + "\t" + (s.state || "")).join("\n"));
+  if (globalThis.HsmApp) HsmApp.sessions(all.map((s) => [s.name, s.state || "", s.prompt || "", s.desktop_idle_ms ?? -1].join("\t")).join("\n"));
   list.replaceChildren(...all.map((s) => { const b = document.createElement("button"); b.textContent = s.name + (s.state ? " · " + s.state : ""); b.className = s.name === on ? "on" : ""; b.onclick = () => { on = s.name; playing = null; draw(); }; return b; }));
   const waiting = all.find((s) => s.name === on && s.state === "blocked" && s.prompt);
   if (waiting && !playing) {

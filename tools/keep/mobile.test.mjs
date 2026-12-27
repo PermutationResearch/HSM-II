@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spawn, execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http2";
@@ -9,6 +9,29 @@ import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import { webCall } from "./webcall.mjs";
 import { notifications, deliver } from "./push.mjs";
+
+test("defer pending waits while typing, discard resolved waits and honor notification settings", () => {
+  const waiting = { name: "job", state: "blocked", prompt: "one", attached: true };
+  const fresh = notifications(new Map(), [{ ...waiting, desktop_idle_ms: 1000 }], 5);
+  assert.equal(fresh.messages.length, 0);
+  const away = notifications(fresh.current, [{ ...waiting, desktop_idle_ms: 60000 }], 64);
+  assert.equal(away.messages.length, 1);
+  assert.equal(notifications(away.current, [waiting], 99).messages.length, 0);
+  const done = [{ name: "job", state: "done" }];
+  assert.equal(notifications(fresh.current, done, 10).messages.length, 0);
+  assert.equal(notifications(fresh.current, done, 10, { finished: true }).messages.length, 1);
+  const delay = notifications(new Map(), [waiting], 5);
+  assert.equal(notifications(delay.current, [waiting], 34).messages.length, 0);
+  assert.equal(notifications(delay.current, [waiting], 35).messages.length, 1);
+  assert.equal(notifications(delay.current, [waiting], 15, { delay: 10 }).messages.length, 1);
+  assert.equal(
+    notifications(delay.current, [waiting], 55, { attention: false }).messages.length,
+    0,
+  );
+  assert.equal(notifications(fresh.current, done, 184, {}, 5).live.aps.event, "update");
+  assert.equal(notifications(fresh.current, done, 185, {}, 5).live.aps.event, "end");
+  assert.equal(notifications(fresh.current, [waiting], 185, { live: false }).live.aps.event, "end");
+});
 
 test("APNs alert and Live Activity payloads over a local HTTP/2 connection", async (t) => {
   const server = createServer();
@@ -72,6 +95,21 @@ test(
     assert.equal((await ask("mobile-register", "phone", "ios:abcd")).ok, true);
     assert.equal(statSync(join(home, "mobile.json")).mode & 0o777, 0o600);
     assert.ok(!run("mobile", "list").includes("abcd"));
+    const register = (delay) =>
+      ask(
+        "mobile-register",
+        "phone",
+        JSON.stringify({
+          platform: "ios",
+          token: "abcd",
+          settings: { delay, finished: true },
+        }),
+      );
+    assert.equal((await register(20)).ok, true);
+    assert.equal((await register(999)).ok, false);
+    const [device] = JSON.parse(readFileSync(join(home, "mobile.json")));
+    assert.equal(device.settings.delay, 20);
+    assert.equal(device.settings.finished, true);
     assert.equal((await ask("mobile-register", "phone", "ios:-")).ok, true);
     assert.deepEqual(JSON.parse(run("mobile", "list")), []);
     run(

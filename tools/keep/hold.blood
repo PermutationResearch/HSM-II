@@ -14,6 +14,8 @@ pub struct About {
     pub name: str, pub attached: bool, pub started: i64, pub cwd: str, pub words: Vec<str>
     /// What the program says of itself: idle, working, done, error, blocked, or nothing.
     pub prompt: str = ""
+    /// Milliseconds since input from an attached terminal, or -1 when unknown.
+    pub desktop_idle_ms: i64 = -1
     pub state: str = "", pub said: str = "", pub title: str = ""
     /// For how long it has printed nothing.
     pub quiet_ms: i64 = 0
@@ -114,6 +116,7 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) -> bool needs { Keep, pt
     }
     // When the lines on disk last matched, while they do not.
     let unwritten: Option<i64> = .None
+    let last_input: i64 = 0
     let answered: u64 = 0u64
     let typed: Vec<u8> = []
     let clip = Clip {}
@@ -157,7 +160,11 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) -> bool needs { Keep, pt
         }
         while !over && next_frame(mut box) is .Some(f) {
             match f.kind {
-                INPUT => { answered = seen.reports.revision; typed.push_bytes(f.body.view_of()) },
+                INPUT => {
+                    last_input = std.sys.Clock.wall().ns
+                    answered = seen.reports.revision
+                    typed.push_bytes(f.body.view_of())
+                },
                 SIZE => resize(p, mut screen, size_of(f.body.view_of())),
                 _ => {},
             }
@@ -191,6 +198,9 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) -> bool needs { Keep, pt
                 },
                 .Some(f) if f.kind == ASK => {
                     let about = About { prompt: prompt.clone(), name: name.clone(), attached: guest >= 0i32, started, cwd: seen.cwd.clone(), words: seen_words(words), title: seen.title.clone(), quiet_ms: (std.sys.Clock.wall().ns - printed) / 1_000_000, pid: p.process_id().raw().to_u64(), protocol: protocol_version() }
+                    if guest >= 0i32 && last_input > 0 {
+                        about.desktop_idle_ms = (std.sys.Clock.wall().ns - last_input) / 1_000_000
+                    }
                     if most_urgent(seen.reports) is .Some(r) { about.state = mood_word(r.mood); about.said = r.said.clone() }
                     let _ = send(who, ABOUT, std.bytes.of_str(std.json.encode(about)).view_of())
                     leave(who)

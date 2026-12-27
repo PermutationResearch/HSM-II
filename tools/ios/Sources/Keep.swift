@@ -1,10 +1,11 @@
+import Foundation
+
 #if canImport(CryptoKit)
   import CryptoKit
 #else
   import Crypto
   import FoundationNetworking
 #endif
-import Foundation
 
 /// A Keep share link contains a secret. Only the endpoint can become a request URL.
 struct Pairing: Equatable, Sendable {
@@ -75,6 +76,8 @@ struct Session: Codable, Identifiable, Equatable {
   let state: String
   var prompt: String?
   var said: String?
+  var attached: Bool?
+  var desktop_idle_ms: Int?
   var id: String { name }
 }
 
@@ -100,21 +103,76 @@ struct PromptReview: Identifiable {
   }
 }
 
-struct Changes {
-  private var previous: [String: String] = [:]
+struct AlertSettings: Codable, Equatable {
+  var attention = true
+  var finished = false
+  var live = true
+  var delay = 30
+  var away = 60
+  var linger = 180
 
-  mutating func notices(for sessions: [Session]) -> [String] {
+  static var saved: Self {
+    get {
+      guard let data = UserDefaults.standard.data(forKey: "alertSettings"),
+        let value = try? JSONDecoder().decode(Self.self, from: data)
+      else { return Self() }
+      return value
+    }
+    set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: "alertSettings") }
+  }
+
+  func near(_ sessions: [Session]) -> Bool {
+    sessions.contains { session in
+      guard session.attached == true, let age = session.desktop_idle_ms else { return false }
+      return age >= 0 && age < away * 1000
+    }
+  }
+
+  func registration(platform: String, token: String) throws -> String {
+    struct Registration: Encodable {
+      let platform: String
+      let token: String
+      let settings: AlertSettings
+    }
+    let device = Registration(platform: platform, token: token, settings: self)
+    return String(decoding: try JSONEncoder().encode(device), as: UTF8.self)
+  }
+}
+
+struct Changes {
+  private struct Status {
+    let revision: String
+    let since: Date
+    var notified: Bool = false
+  }
+
+  private var previous: [String: Status] = [:]
+
+  mutating func notices(for sessions: [Session], settings: AlertSettings, now: Date = Date())
+    -> [String]
+  {
     var result: [String] = []
-    var next: [String: String] = [:]
+    var next: [String: Status] = [:]
+    let near = settings.near(sessions)
     for session in sessions {
-      next[session.name] = session.state
-      guard previous[session.name] != session.state else { continue }
-      switch session.state {
-      case "blocked": result.append("\(session.name) needs you")
-      case "done" where !previous.isEmpty: result.append("\(session.name) finished")
-      case "error" where !previous.isEmpty: result.append("\(session.name) stopped")
-      default: break
+      let revision = session.state + ":" + (session.prompt ?? "")
+      var status = Status(revision: revision, since: now)
+      if let old = previous[session.name], old.revision == revision { status = old }
+      if !status.notified && session.state == "blocked" {
+        if settings.attention && !near
+          && now.timeIntervalSince(status.since) >= Double(settings.delay)
+        {
+          result.append("\(session.name) needs you")
+          status.notified = true
+        }
+      } else if !status.notified {
+        if settings.finished && !near && previous[session.name] != nil {
+          if session.state == "done" { result.append("\(session.name) finished") }
+          if session.state == "error" { result.append("\(session.name) stopped") }
+        }
+        status.notified = true
       }
+      next[session.name] = status
     }
     previous = next
     return result

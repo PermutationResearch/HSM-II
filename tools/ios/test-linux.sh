@@ -9,18 +9,27 @@ if [[ ${1:-} == --prepare ]]; then
     cd "$root"
     release=swift-6.0.3-RELEASE-debian12.tar.gz
     base=https://download.swift.org/swift-6.0.3-release/debian12/swift-6.0.3-RELEASE
-    curl -fLsS --retry 3 -o keys.asc https://www.swift.org/keys/all-keys.asc
+    if [[ -n ${SWIFT_RELEASE_KEYS:-} ]]; then
+        cp "$SWIFT_RELEASE_KEYS" keys.asc
+    else
+        curl -fLsS --retry 3 -o keys.asc https://www.swift.org/keys/all-keys.asc
+    fi
     curl -fLsS --retry 3 -o swift.sig "$base/$release.sig"
     curl -fLsS --retry 3 -o crypto.tar.gz https://codeload.github.com/apple/swift-crypto/tar.gz/refs/tags/3.3.0
     sha256sum -c <<'CHECKSUMS'
-67abcc2cff49a9dd4536b12bc4a7c2b82c434ddaa42b90516c9734f4dd5481af  keys.asc
 f141e89f93e371cdcd33551b66aa26081f68f6d3602e1cc3d58608c767b02de2  swift.sig
 0c81a5397e9ae88684adfc99eb50dbf4734e0dbb1f17cb62a1da434cf5f282b2  crypto.tar.gz
 CHECKSUMS
     curl -fLsS --retry 3 -o "$release" "$base/$release"
     mkdir -p swift-crypto toolchain
-    gpg --batch --yes --dearmor -o keys.gpg keys.asc
-    gpgv --keyring "$root/keys.gpg" swift.sig "$release"
+    # Apple's bundle changes when keys are renewed. Trust only Swift 6.x's
+    # release signer and require the full fingerprint from the valid signature.
+    signer=52BB7E3DE28A71BE22EC05FFEF80A866B47A981F
+    keyhome=$(mktemp -d)
+    trap 'rm -rf "$keyhome"' EXIT
+    gpg --homedir "$keyhome" --batch --no-autostart --import keys.asc
+    gpg --homedir "$keyhome" --batch --no-autostart --status-fd 1 --verify swift.sig "$release" > signature.status
+    grep -Fq "[GNUPG:] VALIDSIG $signer " signature.status
     tar -xzf "$release" --strip-components=1 -C toolchain
     tar -xzf crypto.tar.gz --strip-components=1 -C swift-crypto
     rm "$release" crypto.tar.gz
