@@ -4,10 +4,9 @@ namespace agent
 
 /// The first provider of `modelProviderOrder` whose `models` list the model: a
 /// name without a provider goes there, unless an address was given for it.
-pub fn start_first_provider(model: str, url: str) -> Option<str> needs { Machine } fails { Failed } {
+pub fn start_first_provider(model: str, url: str, providers: std.json.Value, order: std.json.Value) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
     if model.contains("/") || !url.is_empty() && url != "https://api.deepseek.com" { return .None }
-    let providers = own_part("providers")?
-    for name in scoped_list(own_part("modelProviderOrder")?) {
+    for name in scoped_list(order) {
         for x in parts_of(dig(providers, [name.clone(), "models"])) {
             if (x.as_str() ?? text_at(x, "id")) == model { return .Some(name.clone()) }
         }

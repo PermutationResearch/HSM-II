@@ -29,6 +29,43 @@ async function set(t, config, steps) {
 const read = (path) => ["read", { path }];
 const content = (body) => body.messages.map((m) => String(m.content)).join("\n");
 
+test("model overrides merge nested options, drop fields and respect a changed alias", async (t) => {
+  const l = await set(
+    t,
+    {
+      models: {
+        m: {
+          model: "backend",
+          request: {
+            stream_options: { extra: true },
+            metadata: { route: "small" },
+            temperature: 0.25,
+            tools: null,
+          },
+        },
+      },
+    },
+    [{ say: "one" }, { say: "two" }],
+  );
+  await l.pipe("first\n");
+  put(l.root, {
+    "config/config.json": JSON.stringify({
+      models: { m: { model: "next", request: { temperature: 0.7 } } },
+    }),
+  });
+  await l.pipe("second\n");
+  const [first, second] = l.asked.map((x) => x.body);
+  assert.equal(first.model, "backend");
+  assert.deepEqual(first.stream_options, { include_usage: true, extra: true });
+  assert.equal(first.temperature, 0.25);
+  assert.equal(first.metadata.route, "small");
+  assert.equal(first.tools, undefined);
+  assert.equal(second.model, "next");
+  assert.equal(second.temperature, 0.7);
+  assert.equal(second.metadata, undefined);
+  assert.ok(second.tools.length > 0);
+});
+
 test("a pause after the first word does not time out or repeat the request", async (t) => {
   const l = await set(t, { retry: { first_event_seconds: 1, base_delay_ms: 1 } }, [
     { say: "one", later: [" two"], wait: 1400 },

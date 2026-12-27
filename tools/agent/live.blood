@@ -19,6 +19,8 @@ pub struct Answer {
     thought: str = ""
     calls: Vec<ToolCall> = []
     usage: Usage = Usage {}
+    /// Price from the provider actually used, before settings can change.
+    price: Option<f64> = .None
     /// The server said it was finished.
     whole: bool = false
     halted: bool = false
@@ -172,10 +174,9 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             messages.push(x.clone())
         }
         m.note_used(a.usage.prompt_tokens + a.usage.completion_tokens)
-        me.pay(a.usage)
+        me.pay_price(a.price)
         v.mark_cache(m.desk, a.usage)?
-        let priced: Option<f64> = match (try me.choice()) { .Ok(c) => cost_of(c, a.usage), .Err(_) => .None }
-        v.request_row(a.usage, asked_at, a.first, priced)?
+        v.request_row(a.usage, asked_at, a.first, a.price)?
         me.count_tokens(a.usage, asked_at, a.first)
         total = Usage { prompt_tokens: total.prompt_tokens + a.usage.prompt_tokens, completion_tokens: total.completion_tokens + a.usage.completion_tokens, prompt_cache_hit_tokens: total.prompt_cache_hit_tokens + a.usage.prompt_cache_hit_tokens }
         // DeepSeek refuses a conversation with tools that lacks its thoughts;
@@ -475,7 +476,11 @@ priv fn Mind.stream_seeing(m: Mind, messages: [str], tools: str, walk: bool, loo
     let c = m.choice()?
     let held = start_enter(c.place.name)?
     defer start_leave(held)
-    if c.place.stream { return ext_stream(m.desk, c.place.name, c.model, messages, tools, mut v)? }
+    if c.place.stream {
+        let a = ext_stream(m.desk, c.place.name, c.model, messages, tools, mut v)?
+        a.price = cost_of(c, a.usage)
+        return a
+    }
     let (sent, linked) = m.outgoing(c, messages)
     let body: str = m.body_for(c, sent, tools, true)
     if ext_hears(m.desk, "before_provider_request") {
@@ -512,6 +517,7 @@ priv fn Mind.stream_seeing(m: Mind, messages: [str], tools: str, walk: bool, loo
                 // In a dialect nothing was shown while it wrote: only the words, not the calls.
                 if !inband_dialect(m.how.inband.format, c.model, c.bare).is_empty() && !a.said.is_empty() { v.speak(a.said)?; v.rest()? }
                 if tries > 0 { ext_tell(m.desk, "auto_retry_end", "{\"success\":true,\"attempt\":$tries}")? }
+                a.price = cost_of(c, a.usage)
                 note_usage(c, a.usage, std.sys.Clock.wall().ns - from, if a.first > from { a.first - from } else { 0 })
                 if Addons.noted("warm") == "on" || Addons.noted("warm") == "claude" && c.place.tongue is .Claude { warm_keep(m.desk, body, a.usage.prompt_tokens) }
                 return a
