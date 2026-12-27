@@ -52,13 +52,13 @@ if hashlib.sha256(canonical).hexdigest() != "ae56c9f432a7b3d01cd9f82f652a4e2f5e4
 PY
 # The smoke runs 19 turns on each side on CPU. The Ollama client sends
 # temperature and top_p but no num_predict. Bound only this disposable tag.
-printf 'FROM llama3.2:1b\nPARAMETER num_predict 24\n' >Modelfile
+printf 'FROM llama3.2:1b\nPARAMETER num_predict 16\n' >Modelfile
 timeout 10 ./bin/ollama create hsm-smoke:1b -f Modelfile >create.log 2>&1 || { tail -c 300 create.log >&2; exit 1; }
 curl -fsS --max-time 20 "$OLLAMA_URL/api/chat" \
   -d '{"model":"hsm-smoke:1b","messages":[{"role":"user","content":"Say hello."}],"stream":false}' |
   python3 -c 'import json,sys
 reply=json.load(sys.stdin)
-if reply.get("model") != "hsm-smoke:1b" or not 0 < reply.get("eval_count", 0) <= 24:
+if reply.get("model") != "hsm-smoke:1b" or not 0 < reply.get("eval_count", 0) <= 16:
     sys.exit("Unexpected Ollama model or output length")
 if not reply.get("done") or not reply["message"]["content"].strip():
     sys.exit("Ollama returned no completed reply")

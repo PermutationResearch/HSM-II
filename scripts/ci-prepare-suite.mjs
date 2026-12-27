@@ -230,7 +230,13 @@ async function installMarketDependencies(root, commands) {
           console.error(`ci-prepare-suite: ${command.label}`);
           const child = spawn(command.runner, command.args, {
             cwd: join(root, command.cwd),
-            env: { ...env, UV_THREADPOOL_SIZE: env.UV_THREADPOOL_SIZE ?? "12" },
+            // Market Desk has hundreds of wallet packages to unpack while
+            // the renderer and both Chromium distributions install in parallel.
+            env: {
+              ...env,
+              UV_THREADPOOL_SIZE: env.UV_THREADPOOL_SIZE ?? "24",
+              npm_config_maxsockets: "64",
+            },
             stdio: "inherit",
           });
           child.once("error", (error) => {

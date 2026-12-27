@@ -755,6 +755,43 @@ for (const [app, suite] of [
   });
 }
 
+test("workspace overlaps stable Rust with checkout and propagates installer failure before cache", (t) => {
+  const start = suiteSteps.findIndex((step) => step.name?.startsWith("Start stable Rust"));
+  const checkout = suiteSteps.findIndex((step) => step.uses?.startsWith("actions/checkout@"));
+  const finish = suiteSteps.findIndex((step) => step.name?.startsWith("Require completed stable"));
+  const cache = suiteSteps.findIndex((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+  assert.ok(0 < start && start < checkout && checkout < finish && finish < cache);
+  for (const step of [suiteSteps[start], suiteSteps[finish]]) {
+    assert.equal(evaluate(step.if, { matrix: { suite: { id: "rust:workspace" } } }), true);
+    assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:scripts" } } }), false);
+  }
+  for (const code of [0, 42]) {
+    const root = fixture(t);
+    const file = join(root, "env");
+    const env = { GITHUB_ENV: file, RUNNER_TEMP: root, PATH: root + ":" + process.env.PATH };
+    const installer = join(root, "rustup");
+    writeFileSync(
+      installer,
+      `#!/bin/bash
+if [[ "$1" == default ]]; then touch selected; exit 0; fi
+[[ "$*" == "toolchain install stable --profile minimal --no-self-update" ]] || exit 99
+exit ${code}
+`,
+    );
+    chmodSync(installer, 0o755);
+    writeFileSync(join(root, "rustc"), "#!/bin/sh\ntest -f selected\n");
+    chmodSync(join(root, "rustc"), 0o755);
+    const launched = shell(suiteSteps[start].run, root, env);
+    assert.equal(launched.status, 0, launched.stderr);
+    const dir = readFileSync(file, "utf8")
+      .trim()
+      .replace(/^RUST_SETUP_DIR=/, "");
+    const done = shell(suiteSteps[finish].run, root, { ...env, RUST_SETUP_DIR: dir });
+    assert.equal(done.status === 0, code === 0, done.stderr);
+    assert.equal(readFileSync(join(dir, "result"), "utf8").trim(), String(code));
+  }
+});
+
 test("only workspace PRs borrow the read-only cognitive dependency cache", (t) => {
   const index = suiteSteps.findIndex((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
   assert.ok(index > 0 && index < prepareIndex);
