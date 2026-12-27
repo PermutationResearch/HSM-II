@@ -315,7 +315,6 @@ research-tools = []
 
 [dev-dependencies]
 axum = { version = "0.7", features = ["json"] }
-tokio-test = "0.4"
 tower = { version = "0.4", features = ["util"] }
 wat = "1"
 
