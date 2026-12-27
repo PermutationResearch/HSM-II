@@ -21,17 +21,23 @@ in the "In Blood" column. Platform validation is tracked in each checklist.
 | Checklist             |    Rows |     yes | partly |    no |
 | --------------------- | ------: | ------: | -----: | ----: |
 | [omp](omp.md)         |     187 |     184 |      3 |     0 |
-| [Tern](tern.md)       |     206 |     198 |      8 |     0 |
+| [Tern](tern.md)       |     206 |     200 |      6 |     0 |
 | [vibemon](vibemon.md) |     246 |     246 |      0 |     0 |
 | [roboomp](roboomp.md) |      89 |      89 |      0 |     0 |
 | [ovnfs](ovnfs.md)     |      45 |      44 |      1 |     0 |
-| **All five**          | **773** | **761** | **12** | **0** |
+| **All five**          | **773** | **763** | **10** | **0** |
 
 The 31 terminal helpers and 14 Look helpers identified in the earlier review
-now have production callers. Eight Tern rows moved back to partial coverage
-after checking what those callers actually support. See [Tern](tern.md)
-for the limits on folding, TSP, mobile clients and notifications, Windows
-registration, plugins and scripting.
+now have production callers. Output folding now survives reflow and handles
+Kitty images. Desktop integration includes Explorer actions through WSL.
+The Windows tests verify the registration commands with a stand-in.
+
+Ten entries still have limitations. [Tern](tern.md) covers six of them across
+surface rendering, plugins, headless scripting, the two mobile clients and
+mobile alerts. [Agent](omp.md) records the remaining dependencies on licensed
+tools, subscription providers and authenticated publishing. The [Checkout
+launcher](ovnfs.md) requires WSL. Hardware and account checks are separate
+from the source count.
 
 The [Linux VM test](vibemon.md#vm-verification) booted Debian using the
 production QEMU backend with software emulation. SDK compatibility tests ran
