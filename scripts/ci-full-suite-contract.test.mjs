@@ -1140,7 +1140,7 @@ test("focused setup checkouts retain inventory, runtime dependencies and cross-p
     [
       "package:web/market-desk",
       "web/market-desk/server.mjs web/research/core/desk-extensions.mjs docs/company-os/schema.json " +
-        "web/research/core/json-runtime/package-lock.json web/market-desk/package-lock.json " +
+        "web/research/core/json-runtime/package-lock.json web/market-desk/package-lock.json web/market-desk/bun.lock " +
         "docs/company-os/optchat.v1.conformance.json scripts/ci-npm-with-chromium.mjs scripts/ci-no-skips-reporter.mjs",
       "docs/company-os/evidence/backup.gz scripts/unrelated.sh config/unrelated.json schemas/unrelated.json",
     ],
@@ -1379,15 +1379,67 @@ test("console evidence requires a verified cm executable before setup ends", (t)
   assert.equal(readFileSync(output, "utf8"), "");
 });
 
-test("the Console browser suite builds native documents from the pinned desktop checkout", () => {
+test("the Console browser suite joins native documents from the pinned checkout and its production build", (t) => {
   const checkout = suiteSteps.findIndex((step) => step.uses === "./.github/actions/desktop-source");
-  const docs = suiteSteps.findIndex((step) => step.run === "bash scripts/ci-openui-documents.sh");
+  const docs = suiteSteps.findIndex((step) =>
+    step.run?.includes("bash scripts/ci-openui-documents.sh"),
+  );
   assert.ok(checkout >= 0 && checkout < docs && docs < runIndex);
+  const build = suiteSteps[docs];
+  assert.equal(build["working-directory"], "web/company-console");
+  assert.equal(build.env.HSM_WEBPACK_CACHE, "0");
+  assert.match(
+    build.run,
+    /node \.\.\/\.\.\/scripts\/ci-budget\.mjs --seconds 150 --label console-build -- bun run build$/m,
+  );
   for (const id of ["node:console-orphans", "node:console-keychain", "node:scripts"]) {
     assert.equal(
       evaluate(suiteSteps[docs].if, { matrix: { suite: { id } } }),
       id === "node:console-orphans",
     );
+  }
+  for (const [buildCode, docsCode] of [
+    [0, 0],
+    [0, 42],
+    [43, 0],
+    [43, 42],
+  ]) {
+    const root = fixture(t);
+    mkdirSync(join(root, "scripts"));
+    const cwd = join(root, "web/company-console");
+    mkdirSync(cwd, { recursive: true });
+    writeFileSync(
+      join(root, "scripts/ci-openui-documents.sh"),
+      `
+      set -eu
+      touch generating
+      for i in {1..100}; do
+        if test -f started; then
+          echo ready > joined
+          exit ${docsCode}
+        fi
+        sleep .01
+      done
+      exit 99
+    `,
+    );
+    writeFileSync(
+      join(root, "node"),
+      `#!/bin/bash
+      set -eu
+      test "$*" = "../../scripts/ci-budget.mjs --seconds 150 --label console-build -- bun run build"
+      touch ../../started
+      for i in {1..100}; do
+        if test -f ../../generating; then exit ${buildCode}; fi
+        sleep .01
+      done
+      exit 98
+    `,
+      { mode: 0o755 },
+    );
+    const result = shell(build.run, cwd, { PATH: root + ":" + env.PATH });
+    assert.equal(result.status, buildCode || docsCode, result.stderr);
+    assert.equal(readFileSync(join(root, "joined"), "utf8"), "ready\n");
   }
 });
 

@@ -26,5 +26,14 @@
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "viem": "2.56.0"
-  }
+  },
+  "packageManager": "bun@1.4.4",
+  "trustedDependencies": [
+    "@reown/appkit",
+    "bufferutil",
+    "esbuild",
+    "fsevents",
+    "keccak",
+    "utf-8-validate"
+  ]
 }

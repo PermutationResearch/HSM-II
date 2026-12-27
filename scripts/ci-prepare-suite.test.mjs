@@ -633,6 +633,29 @@ test("Research core prepares its own imports, the JSON runtime and the composer 
   assert.match(noUI.stderr, /ui\/node_modules/);
 });
 
+test("Market Desk uses its frozen Bun lock and keeps the renderer on npm", (t) => {
+  const root = fixture(t, {
+    "web/market-desk/package.json": JSON.stringify({
+      ...JSON.parse(packageWithDependencies),
+      packageManager: "bun@1.4.4",
+    }),
+    "web/market-desk/bun.lock": "locked",
+    "web/market-desk/package-lock.json": "{}",
+    "web/research/core/json-runtime/package.json": packageWithDependencies,
+    "web/research/core/json-runtime/package-lock.json": "{}",
+  });
+  const suite = plan(root, "package:web/market-desk", {
+    PLAYWRIGHT_BROWSERS_PATH: join(root, "browsers"),
+    CI_CHROMIUM_CACHED: "false",
+  });
+  const [market, renderer, probe, publish] = suite.phases.setup;
+  assert.deepEqual([market.runner, ...market.args], ["bun", "install", "--frozen-lockfile"]);
+  assert.deepEqual([renderer.runner, ...renderer.args], ["npm", "ci"]);
+  assert.equal(probe.cwd, market.cwd);
+  assert.match(probe.args[0], /ci-ensure-chromium\.mjs$/);
+  assert.equal(publish.label, "publish installed Chromium executable");
+});
+
 test("cold Market Desk setup overlaps only the locked browser and still requires npm ci", (t) => {
   const root = fixture(t, {
     "web/research/core/json-runtime/package.json": packageWithDependencies,

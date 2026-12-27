@@ -459,7 +459,7 @@ jobs:
         env:
           npm_config_prefer_offline: "true"
           npm_config_maxsockets: "32"
-          # npm unpacks the locked wallet tree while Playwright fetches Chromium.
+          # Market Desk uses frozen Bun packages and an npm renderer.
           UV_THREADPOOL_SIZE: ${{ matrix.suite.id == 'package:web/market-desk' && '16' || '4' }}
           CI_CHROMIUM_CACHED: ${{ steps.chromium.outputs.cache-hit }}
           CI_DEPENDENCIES_CACHED: ${{ steps.dependencies.outputs.cache-hit }}
@@ -586,13 +586,27 @@ jobs:
           command -v psql || { sudo apt-get update && sudo apt-get install -y postgresql-client; }
           echo "HSM_VERIFIED_CONSOLE=$PWD/hsm_console" >> "$GITHUB_ENV"
           echo "HSM_CONSOLE_BUILD_ATTEMPT=$ATTEMPT" >> "$GITHUB_ENV"
-      - name: Generate native OpenUI browser documents
-        if: matrix.suite.id == 'node:console-orphans'
-        run: bash scripts/ci-openui-documents.sh
       - name: Company Console production build
         if: matrix.suite.id == 'node:console-orphans'
         working-directory: web/company-console
-        run: node ../../scripts/ci-budget.mjs --seconds 150 --label console-build -- bun run build
+        env:
+          # The runner builds once and never restores or publishes .next/cache.
+          HSM_WEBPACK_CACHE: "0"
+        run: |
+          set -euo pipefail
+          # Only the browser tests consume these native documents. Wait for
+          # both builds in this step, including when the production build fails.
+          (cd ../.. && bash scripts/ci-openui-documents.sh) &
+          documents=$!
+          join_documents() {
+            build_status=$?
+            docs_status=0
+            wait "$documents" || docs_status=$?
+            if (( build_status )); then exit "$build_status"; fi
+            exit "$docs_status"
+          }
+          trap join_documents EXIT
+          node ../../scripts/ci-budget.mjs --seconds 150 --label console-build -- bun run build
       - name: Verify actual build prerequisites
         run: node scripts/ci-prepare-suite.mjs --suite '${{ matrix.suite.id }}' --phase verify
       - name: Company Console OSS package
@@ -660,6 +674,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24.22.1"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         id: dependencies
         with:
