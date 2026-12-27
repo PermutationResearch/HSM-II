@@ -1,4 +1,4 @@
-"""Prepare the pinned Linux renderer inside a generated terminal workspace."""
+"""Prepare the pinned Linux renderer inside a generated terminal or standalone Desk workspace."""
 
 from pathlib import Path
 import re
@@ -21,11 +21,16 @@ change(header, "#if defined(__ELF__) && (defined(__clang__) || defined(__GNUC__)
 # ui.* is reserved by the distribution. Rename only the local host and
 # keep the independent desktop, tokens and layout dependencies external.
 change(Path("workspace.blood"), 'members: ["desk"', 'members: ["ui", "desk"')
-for root in (ui, Path("term"), Path("desk"), Path("widget")):
+standalone = Path("app").is_dir() and not Path("term").exists()
+roots = ("desk",) if standalone else ("term", "desk", "widget")
+source_dirs = ("ui", "desk", "app") if standalone else ("ui", *roots)
+for root in map(Path, source_dirs):
     for source in root.rglob("*.blood"):
         if source.name == "package.blood":
             continue
         text = source.read_text()
+        if standalone:
+            text = re.sub(r"\bui\.app\b", "bapp", text)
         text = re.sub(r"(?m)^namespace ui$", "namespace bui", text)
         # Raw strings include the Luau plugin host. Its local ui.span and
         # other ui functions are independent of Blood's host namespace.
@@ -35,17 +40,29 @@ for root in (ui, Path("term"), Path("desk"), Path("widget")):
             lambda match: match[0] if match["hashes"] else "bui.", text,
         ))
 
-for directory in ("term", "desk", "widget"):
+for directory in roots:
     change(Path(directory) / "package.blood",
            'name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"]',
            'name: "bui", allow_ffi: true')
 
-# The standalone Desk executable imports ui.app and its own copy of the
-# host. bterm embeds the panel only. Leave the standalone project intact.
-Path("desk/main.blood").unlink()
 desk = Path("desk/package.blood")
-change(desk, '    entry: "desk.main"\n', "")
-change(desk, '        Dep { name: "ui.app", source: .Blood, allow_ffi: true }\n', "")
+if standalone:
+    # Desk needs a runner linked to this same copy of the UI host.
+    change(desk, 'name: "ui.app", source: .Blood', 'name: "bapp"')
+    app = Path("app/package.blood")
+    change(app, 'name: "ui.app"', 'name: "bapp"')
+    change(app, 'name: "ui"', 'name: "bui"')
+    change(app, 'name: "ui.tokens"', 'name: "ui.tokens", source: .Blood')
+    app.write_text(app.read_text().split("    batches:")[0] + """    batches: [
+        Batch { name: "bapp", include: ["app/*.blood"] }
+    ]
+}
+""")
+else:
+    # bterm embeds only the panel.
+    Path("desk/main.blood").unlink()
+    change(desk, '    entry: "desk.main"\n', "")
+    change(desk, '        Dep { name: "ui.app", source: .Blood, allow_ffi: true }\n', "")
 
 manifest = ui / "package.blood"
 text = manifest.read_text().split("    batches:")[0] + """    batches: [
@@ -56,7 +73,9 @@ text = manifest.read_text().split("    batches:")[0] + """    batches: [
 text = text.replace('name: "ui"', 'name: "bui"')
 text = re.sub(r"    test_deps: .*\n", "", text)
 text = re.sub(r'(Dep \{ name: "[^"]+") \}', r'\1, source: .Blood }', text)
-libraries = ["wayland-client", "xkbcommon", "xcb", "wgpu_native", "harfbuzz", "fontconfig", "freetype"]
+libraries = ["wayland-client", "xkbcommon", "xcb", "harfbuzz", "fontconfig", "freetype"]
+if Path("/usr/local/include/webgpu/wgpu.h").exists():
+    libraries.append("wgpu_native")
 if Path("/usr/include/xcb/randr.h").exists():
     libraries.append("xcb-randr")
 if Path("/usr/include/dbus/dbus.h").exists():
