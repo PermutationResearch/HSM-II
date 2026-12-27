@@ -7,6 +7,7 @@ const OMP_CLOSE_EDITOR: str = "\x1b_tsp;x;{\"id\":\"omp.editor\",\"keep\":false}
 @derive(std.Json)
 struct OmpDock {
     text: str, cursor: u64, ghost: str, chat: bool,
+    busy: bool = false, bar: str = "",
     choices: Vec<str>, selected: u64, hints: Vec<str>
 }
 
@@ -34,4 +35,19 @@ fn omp_editor_frame(dock: OmpDock, seq: u64) -> str {
         "[[\"add\",\"dock\",\"omp.editor\",null,{\"id\":\"dock\",\"k\":\"col\",\"c\":[{\"id\":\"input\",\"k\":\"editor\",\"p\":$props}]}],[\"focus\",\"input\"]]"
     } else { "[[\"set\",\"input\",$props]]" }
     "$open\x1b_tsp;f;{\"sf\":\"omp.editor\",\"s\":$seq,\"ops\":$ops}\x1b\\"
+}
+
+/// A turn owns the same dock as the edit that started it. In particular
+/// there is no close between a submit, a tool call and the next prompt.
+fn Line.show_dock(mut l: Line, props: OmpDock) needs { Addons, std.sys.Stdio } fails { std.sys.IoError } {
+    let next = props.clone()
+    next.bar = Addons.noted("omp_bar")
+    l.dock_seq += 1
+    std.sys.Stdio.write_out(omp_editor_frame(next, l.dock_seq))?
+}
+
+fn Line.close_dock(mut l: Line) needs { std.sys.Stdio } {
+    if l.dock_seq == 0 { return }
+    let _ = try std.sys.Stdio.write_out(OMP_CLOSE_EDITOR)
+    l.dock_seq = 0
 }

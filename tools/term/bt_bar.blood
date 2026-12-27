@@ -161,7 +161,7 @@ priv fn bt_bar_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f32
         if key.is_empty() {
             key = match surface {
                 .Home { home: home, layout: layout } => bt_draft_click(app.wins[wi].sh, home, layout, dx, dy),
-                .Chat(chat) => bt_draft_click(app.wins[wi].sh, chat.editor, chat.box, dx, dy),
+                .Chat(chat) => if chat.busy { "" } else { bt_draft_click(app.wins[wi].sh, chat.editor, chat.box, dx, dy) },
                 _ => "",
             }
         }

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { lab } from "./chat-bench.mjs";
+import { lab, typing } from "./chat-bench.mjs";
 
 const CODEX = `#!/usr/bin/env python3
 import json,os,sys
@@ -145,4 +145,22 @@ test("no engine is sent `off` or `persistent` as a word it refuses", async (t) =
       }
     }
   }
+});
+
+test("BloodTerminal keeps a single TSP dock through omp tool output and streaming", async (t) => {
+  const l = await with_engine(t, "omp", OMP);
+  Object.assign(l.env, { TERM_PROGRAM: "BloodTerminal", BTERM_OMP_HOME: "1", BTERM_OMP_TSP: "1" });
+  const ui = await typing(t, l, "chat", "--engine", "omp", "--model", "studio/small");
+  await ui.see(/"k":"editor"/);
+  for (const message of ["write code", "continue"]) {
+    ui.type(message + "\r");
+    await ui.see(/"busy":true[^]*greet\.txt[^]*One two\.[^]*"busy":false/);
+    assert.doesNotMatch(ui.all(), /_tsp;[ox];|╭─ omp ·/);
+    assert.match(ui.all(), /"chat":true,"busy":true,"bar":"[^"]*studio\/small/);
+  }
+  ui.type("next draft");
+  await ui.see(/"text":"next draft"/);
+  assert.doesNotMatch(ui.all(), /_tsp;[ox];/);
+  ui.type("\x15/quit\r");
+  await ui.see(/_tsp;x;/);
 });

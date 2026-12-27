@@ -83,8 +83,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
     defer { if soft { let _ = try std.sys.Stdio.write_out("\u{1b}[?25h") } }
     std.sys.Stdio.write_out("\u{1b}[?2004h")?
     let structured = line.home && Addons.noted("program_status") != "off" && std.sys.Stdio.is_tty(2) && std.sys.Env.var("BTERM_OMP_TSP") == .Some("1")
-    let seq: u64 = 0
-    defer { if seq > 0 { let _ = try std.sys.Stdio.write_out(OMP_CLOSE_EDITOR) } }
+    if !structured { line.close_dock() }
     let draft_top: u64 = 0
     let up: u64 = 0
     let drawn: str = ""
@@ -180,7 +179,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         // Keep confirmations and extension widgets in the full editor. A
         // suggestion or line wrap is still ordinary editing in the same view.
         if line.vim || !shape.is_empty() || help.ime_safe || line.soft || Addons.noted("ascii") == "on" { line.home = false }
-        let home = line.home && asked is .Nothing && line.note.is_empty() && spoken.note.is_empty() && voiced.is_empty() && high >= 16 && cols >= 48
+        let home = line.home && asked is .Nothing && (structured || line.note.is_empty() && spoken.note.is_empty() && voiced.is_empty()) && high >= 16 && cols >= 48
         let text = if home { omp_draft(line, cols, high, mut draft_top) } else { line.rows(cols - std.num.min(shape_takes(shape), cols)) }
         let ghost = plain(line.ghost())
         let suggesting = home && !ghost.is_empty()
@@ -287,13 +286,16 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         // What is left of the prompt once it is done with.
         let done: str = if !line.full.on { "$out\r\n" } else if asked is .Nothing || asked is .Complete || asked is .Drop || asked is .Quit { "" } else { line.full.note_down("$BLUE${if ascii { ">" } else { "›" }} $OFF${line.text}\n"); line.full.follow(cols, high) }
         if home && structured { up = 0 }
-        if seq > 0 && asked is .Nothing && !home {
-            std.sys.Stdio.write_out(OMP_CLOSE_EDITOR)?
-            seq = 0
+        if line.dock_seq > 0 && asked is .Nothing && !home {
+            line.close_dock()
             drawn = ""
         }
         match asked {
-            .Send => { std.sys.Stdio.write_out(if line.home && omp_returns_to_editor(line.text) { "\r$back\x1b[J" } else { done })?; let text = line.text.clone(); line.next(); if !nexts.is_empty() && !text.is_empty() { note_prediction(nexts, text) }; return .Text { text } },
+            .Send => {
+                if line.text.starts_with("!") || line.text.starts_with("/") && !omp_returns_to_editor(line.text) { line.close_dock() }
+                std.sys.Stdio.write_out(if line.home && omp_returns_to_editor(line.text) { "\r$back\x1b[J" } else { done })?; let text = line.text.clone(); line.next(); if !nexts.is_empty() && !text.is_empty() { note_prediction(nexts, text) }
+                return .Text { text }
+            },
             .Quit => { if line.may_quit(std.sys.Clock.wall().ns) { std.sys.Stdio.write_out(done)?; return .End }; asked = .Nothing; continue },
             .Drop => { if line.may_clear(std.sys.Clock.wall().ns) { line.clear() }; asked = .Nothing; continue },
             .Complete => {
@@ -324,7 +326,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
                 turn = turn % offers.len() + 1
                 continue
             },
-            .Find => { std.sys.Stdio.write_out(done)?; return .Find },
+            .Find => { line.close_dock(); std.sys.Stdio.write_out(done)?; return .Find },
             .Order => {
                 if line.order == "/settings" && !line.full.on && side_folded(up, cols, high) is .Some(over) {
                     std.sys.Stdio.write_out(over)?
@@ -336,13 +338,12 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
                 // Keep a model click's draft on the primary screen. Repainting it
                 // as submitted text would add an unsent turn to the transcript.
                 if line.home && (line.order == "/model pick" || line.order == "omp-git" || line.order == "omp-folder") {
-                    line.clear_picker = if seq > 0 { OMP_CLOSE_EDITOR.clone() } else { "\r$back\x1b[J" }
-                    seq = 0
-                } else { std.sys.Stdio.write_out(done)? }
+                    if line.dock_seq == 0 { line.clear_picker = "\r$back\x1b[J" }
+                } else { line.close_dock(); std.sys.Stdio.write_out(done)? }
                 return .Order { text: line.order.clone() }
             },
-            .Picture => { std.sys.Stdio.write_out(done)?; return .Picture },
-            .Editor => { std.sys.Stdio.write_out(done)?; return .Editor },
+            .Picture => { line.close_dock(); std.sys.Stdio.write_out(done)?; return .Picture },
+            .Editor => { line.close_dock(); std.sys.Stdio.write_out(done)?; return .Editor },
             // Untouched, it is not drawn again, which would end a selection.
             .Nothing => if out != drawn {
                 if dock is .Some(editor) {
@@ -353,8 +354,10 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
                         next.choices.push(if name.starts_with("@") { std.text.trim_end(name) } else { no_escapes(menu_row(name, cols, help, false)) })
                     }
                     for x in extra { if x.starts_with("  ↳ ") { next.hints.push(no_escapes(x["  ↳ ".len()..x.len()])) } }
-                    seq += 1
-                    std.sys.Stdio.write_out(omp_editor_frame(next, seq))?
+                    for note in [line.note.clone(), spoken.note.clone(), voiced.clone()] {
+                        if !note.is_empty() { next.hints.push(plain(note)) }
+                    }
+                    line.show_dock(next)?
                 } else { std.sys.Stdio.write_out(out)? }
                 drawn = out.clone()
             },

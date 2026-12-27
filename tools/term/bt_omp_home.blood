@@ -5,7 +5,7 @@ namespace bterm
 /// never goes into a status report or the terminal's stored session metadata.
 priv struct BtOmpItem { name: str, summary: str, state: str, selected: bool }
 priv struct BtOmp {
-    dock: bool = false, expanded: bool = false,
+    dock: bool = false, streaming: bool = false, expanded: bool = false,
     model: str = "", label: str = "", context: str = "", path: str = "", branch: str = "", before: str = "", after: str = "",
     lines: Vec<str> = [], caret: u64 = 0, ghost: str = "", hints: Vec<str> = [],
     items: Vec<BtOmpItem> = [], selected: u64 = 0
@@ -57,9 +57,9 @@ priv fn bt_omp_prompt(term: vt.Terminal, bar: str) -> Option<BtOmp> {
 }
 
 priv fn bt_omp_editor(term: vt.Terminal, bar: str, title: str) -> Option<BtOmp> {
-    if bar.is_empty() || term.viewport_offset() != 0 || term.selection() is .Some(_) { return .None }
     if term.is_alt_screen() { return .None }
     if term.sink.tsp_editor("omp.editor", "input") is .Some(_) { return bt_dock_editor(term, bar, title == "Chat") }
+    if bar.is_empty() || term.viewport_offset() != 0 || term.selection() is .Some(_) { return .None }
     let cursor = term.cursor()
     let row = cursor.row
     let rows = term.size().rows

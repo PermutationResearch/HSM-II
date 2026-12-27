@@ -40,9 +40,13 @@ priv fn bt_omp_draft_view(mut v: ui.View<BtMsg>, home: BtOmp, box: BtOmpLayout, 
 priv fn bt_dock_editor(term: vt.Terminal, bar: str, chat: bool) -> Option<BtOmp> {
     let (text, cursor, props) = term.sink.tsp_editor("omp.editor", "input") ?? return .None
     if (props.get("chat") ?? return .None).as_bool() != .Some(chat) { return .None }
-    let home = BtOmp { model: bt_bar_read(bar).model, dock: true }
+    // A tool can clear the status report while the dock remains live.
+    let meta = bar.clone()
+    if (try props.get("bar")) is .Ok(raw) && raw.as_str() is .Some(saved) && !saved.is_empty() { meta = saved.clone() }
+    let home = BtOmp { model: bt_bar_read(meta).model, dock: true }
+    if (try props.get("busy")) is .Ok(busy) { home.streaming = busy.as_bool() ?? false }
     if home.model.is_empty() { return .None }
-    bt_omp_metadata(mut home, bar)
+    bt_omp_metadata(mut home, meta)
     home.lines = std.text.split(text, "\n")
     let left = std.text.split(text[0..cursor].clone(), "\n")
     if left.is_empty() { return .None }

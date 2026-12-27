@@ -13,6 +13,7 @@ pub struct Line {
     pub home: bool = false
     pub conversation: bool = false
     pub clear_picker: str = ""
+    pub dock_seq: u64 = 0
     pub home_menu: Vec<str> = []
     pub home_index: u64 = 0
     pub home_starts: Vec<u64> = []
@@ -269,7 +270,7 @@ pub fn Line.settle(mut l: Line) {
         l.home_index = 0
         return
     }
-    if l.home { l.home = false; return }
+    if l.home { if l.dock_seq == 0 { l.home = false }; return }
     if l.takes_escape() { l.leave() } else { l.escapes += 1 }
 }
 
