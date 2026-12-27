@@ -33,3 +33,25 @@ priv fn bt_omp_clock_step(mut m: BtWinModel, now: u64) {
         } else { m.panes[i].omp_clock_ns = 0 }
     }
 }
+
+/// Rows share a single pass along the full tool, even when its top scrolls
+/// offscreen. A reduced or still spinner also holds the activity dot still.
+priv fn bt_tool_progress(time: ui.Time, pace: u64, span: f32) -> f32 {
+    if pace == 0 || pace >= 250 { return span * 0.5 }
+    4.0 + std.f32.max(0.0, span - 8.0) * ui.Time.cycle_ms(time, pace * 16u64)
+}
+
+priv fn bt_tool_rail(mut v: ui.View<BtMsg>, row: BtOmpRow, rail: ui.Color, pace: u64) {
+    let height = row.height
+    let top = row.rail_top
+    let span = row.rail_span
+    v.canvas("rail", ui.Size { w: 8.0, h: height }, |mut c, time| {
+        ui.canvas.Ctx.line(mut c, bt_mark_pt(4.0, 0.0), bt_mark_pt(4.0, height), bt_mark_pen(rail, 1.4))
+        if span > 0.0 {
+            let y = bt_tool_progress(time, pace, span) - top
+            if y > -4.0 && y < height + 4.0 {
+                ui.canvas.Ctx.line(mut c, bt_mark_pt(4.0, y), bt_mark_pt(4.0, y + 0.1), bt_mark_pen(rail, 7.0))
+            }
+        }
+    })
+}

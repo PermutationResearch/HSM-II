@@ -10,7 +10,7 @@ priv struct BtOmpPicture {
 priv fn bt_media_rows(mut rows: Vec<BtOmpRow>, event: BtOmpEvent, cols: u64) {
     if event.image_cols == 0 || event.image_rows == 0 { return }
     let max_width = std.num.min(cols, event.image_cols).to_f32() * 8.5
-    let height = std.num.min(event.image_rows, 14u64).to_f32() * 20.0 + 10.0
+    let height = std.num.min(event.image_rows, 9u64).to_f32() * 20.0 + 10.0
     let remaining = 4_194_304u64
     for i in 0u64..std.num.min(event.images.len(), 8u64) {
         let data = event.images[i]
@@ -45,10 +45,8 @@ priv fn bt_media_bind(mut chat: BtOmpChat, media: Vec<BtOmpPicture>) {
     if media.is_empty() { return }
     for i in chat.start..chat.end {
         let pic = chat.rows[i].picture ?? continue
-        let at = bt_media_find(media, pic.data) ?? continue
-        let shown = media[at].clone()
-        shown.max_width = pic.max_width
-        chat.rows[i].picture = .Some(shown)
+        let shown = pic.clone()
+        if bt_media_reuse(mut shown, media) { chat.rows[i].picture = .Some(shown) }
     }
 }
 
@@ -69,30 +67,46 @@ priv fn bt_media_visible(m: BtWinModel) -> Vec<BtOmpPicture> {
     needed
 }
 
-/// Cache unsuccessful decodes as well. A malformed frame must not ask the
-/// image codec to do the same work on every redraw.
+/// Only a real surface can allocate image handles. The hostless runner
+/// opens a fresh offscreen window for each capture in bt_picture.
 priv fn bt_media_tick(mut app: BtApp) needs { ui.WindowHost } {
+    if app.extra.hostless { return }
     for wi in 0u64..app.wins.len() {
         let refresh = app.wins[wi].model.dirty || app.wins[wi].first_frame || app.wins[wi].input_dirty
         for pane in app.wins[wi].model.panes {
             if pane.state.dirty || pane.state.has_pending_snapshot() { refresh = true; break }
         }
-        if !refresh { continue }
-        let next = bt_media_visible(app.wins[wi].model)
-        for old in app.wins[wi].model.omp_media {
-            if !old.image.is_none() && bt_media_find(next, old.data) is .None {
-                app.wins[wi].sh.release_image(old.image)
-            }
-        }
-        for i in 0u64..next.len() {
-            if bt_media_find(app.wins[wi].model.omp_media, next[i].data) is .Some(_) { continue }
-            let img = bt_media_decode(next[i].data) ?? continue
-            next[i].image = app.wins[wi].sh.replace_image(ui.ImageId.none(), img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
-            next[i].w = img.w
-            next[i].h = img.h
-        }
-        app.wins[wi].model.omp_media = move next
+        if refresh { bt_media_sync(mut app.wins[wi]) }
     }
+}
+
+/// Reuse the upload, retaining the layout width of this occurrence.
+/// A failed decode is cached too so malformed data is not decoded per frame.
+priv fn bt_media_reuse(mut pic: BtOmpPicture, cache: Vec<BtOmpPicture>) -> bool {
+    let at = bt_media_find(cache, pic.data) ?? return false
+    pic.image = cache[at].image
+    pic.w = cache[at].w
+    pic.h = cache[at].h
+    true
+}
+
+priv fn bt_media_sync(mut win: BtWin) needs { ui.WindowHost } {
+    if win.sh.host_handle() == 0u64 { return }
+    let next = bt_media_visible(win.model)
+    for old in win.model.omp_media {
+        if !old.image.is_none() && bt_media_find(next, old.data) is .None {
+            win.sh.release_image(old.image)
+        }
+    }
+    for i in 0u64..next.len() {
+        // bt_omp_surface has already bound this surface's cached handles.
+        if bt_media_find(win.model.omp_media, next[i].data) is .Some(_) { continue }
+        let img = bt_media_decode(next[i].data) ?? continue
+        next[i].image = win.sh.replace_image(ui.ImageId.none(), img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+        next[i].w = img.w
+        next[i].h = img.h
+    }
+    win.model.omp_media = move next
 }
 
 priv fn bt_media_size(pic: BtOmpPicture, height: f32) -> ui.Size {
@@ -106,8 +120,10 @@ priv fn bt_media_view(mut v: ui.View<BtMsg>, pal: ChPalette, pic: BtOmpPicture, 
         v.text("missing", "Image preview unavailable", ch_text_style(mut v, ch_ink(pal), 12.5, ui.FACE_REGULAR))
         return
     }
-    v.row("preview", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+    let size = bt_media_size(pic, height)
+    let frame = v.style(ui.Style { radius: 10.0, clip_children: true, bg: .Some(ch_tone(pal, 0x1B1B23, 0xECECEC)) })
+    v.row("preview", ui.Box { w: .Fixed { pt: size.w + 22.0 }, h: .Fill, style: frame, align: .Center, justify: .Center }) { mut v =>
         v.describe(ch_selection(false), "Tool image, ${pic.w} by ${pic.h} pixels")
-        v.image("image", bt_media_size(pic, height), pic.image)
+        v.image("image", size, pic.image)
     }
 }

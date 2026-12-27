@@ -31,11 +31,11 @@ priv fn bt_nav_resolve(chat: BtOmpChat, position: Option<BtOmpAnchor>) -> Option
 priv fn bt_nav_prompts(mut chat: BtOmpChat) {
     let slots = std.f32.max(1.0, (chat.box.top - 95.0) / 22.0).to_u64()
     let large = false
-    for row in chat.rows { if row.lines.len() > slots { large = true; break } }
+    for row in chat.rows { if row.role is .User && row.lines.len() > slots { large = true; break } }
     if !large { return }
     let rows: Vec<BtOmpRow> = []
     for row in chat.rows {
-        if row.lines.len() <= slots { rows.push(row.clone()); continue }
+        if !(row.role is .User) || row.lines.len() <= slots { rows.push(row.clone()); continue }
         let i = 0u64
         while i < row.lines.len() {
             let lines: Vec<str> = []

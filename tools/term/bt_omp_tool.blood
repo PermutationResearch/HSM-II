@@ -130,8 +130,7 @@ priv fn bt_tool_block(mut rows: Vec<BtOmpRow>, event: BtOmpEvent, cols: u64, fol
             if !gutter.is_empty() { rows[j].gutter = if j == at { gutter.clone() } else { " " } }
         }
     }
-    bt_media_rows(mut rows, event, cols)
-    if rows.len() == first { return }
+    if rows.len() == first { bt_media_rows(mut rows, event, cols); return }
     rows[first].first = true
     rows[first].height += 5.0
     if hidden > 0 {
@@ -145,6 +144,23 @@ priv fn bt_tool_block(mut rows: Vec<BtOmpRow>, event: BtOmpEvent, cols: u64, fol
         rows[last].last = true
         rows[last].height += 5.0
     }
+    if running {
+        let span = 0.0f32
+        for i in first..rows.len() {
+            rows[i].rail_top = span
+            span += rows[i].height
+        }
+        for i in first..rows.len() {
+            rows[i].rail_span = span
+            if rows[i].event is .Some(e) {
+                let ticking = e.clone()
+                ticking.pace = event.pace
+                rows[i].event = .Some(ticking)
+            }
+        }
+    }
+    // A tool image is a result, outside the expandable source excerpt.
+    bt_media_rows(mut rows, event, cols)
 }
 
 priv fn bt_tool_symbol(title: str) -> (str, str) {
@@ -240,6 +256,12 @@ priv fn bt_eval_line(mut v: ui.View<BtMsg>, pal: ChPalette, text: str, ink: ui.C
 /// square even when a block fills more than one screen.
 priv fn bt_tool_row(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at: u64, detail: BtOmpEvent) {
     if detail.kind == "tool" { bt_tool_header(mut v, pal, row, at, detail); return }
+    if row.picture is .Some(pic) {
+        v.row_ix(at, ui.Box { w: .Fill, h: .Fixed { pt: row.height }, align: .Center }) { mut v =>
+            bt_media_view(mut v, pal, pic, row.height)
+        }
+        return
+    }
     let footer = detail.kind == "tool-footer"
     let failed = detail.state == "error"
     let rail = if detail.state == "running" { ch_tone(pal, 0xDD916C, 0xA54C23) } else if failed { ch_tone(pal, 0xE36771, 0xB94349) } else { ch_tone(pal, 0x39A69A, 0x147C74) }
@@ -251,15 +273,13 @@ priv fn bt_tool_row(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at: u6
         clip_children: true, bg: .Some(bg),
         hover_bg: if footer { .Some(ch_tone(pal, 0x20212A, 0xE3E4EA)) } else { .None },
     })
-    v.row_ix(at, ui.Box { style, w: .Fill, h: .Fixed { pt: row.height }, gap: 10.0, align: .Center }) { mut v =>
+    v.row_ix(at, ui.Box { style, w: .Fill, h: .Fixed { pt: row.height }, gap: 4.0, align: .Center }) { mut v =>
         if footer {
             bt_omp_button(mut v, .Fold)
             v.describe(ch_selection(false), if row.eval_code { "Expand · ${row.text}" } else { "${row.text} · Show all · Control O" })
         }
-        v.rect("rail", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(rail) }) })
-        if row.picture is .Some(pic) {
-            bt_media_view(mut v, pal, pic, row.height)
-        } else if footer {
+        bt_tool_rail(mut v, row, rail, detail.pace)
+        if footer {
             let muted = ch_tone(pal, 0xA7A7B8, 0x5F5E70)
             let ink = if v.hover_within(v.scope_id()) { ch_ink(pal) } else { ch_tone(pal, 0xD5D5E2, 0x333443) }
             if row.eval_code {

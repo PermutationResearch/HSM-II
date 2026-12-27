@@ -3766,7 +3766,7 @@ index dc0518cc5..7154febdc 100644
      match msg {
          .Noop => {}
 -        .SelectTab(idx) => bt_exec_action(mut app, win_id, BtAction.SelectTab(idx), mux, now_ns),
-+        .OmpPress(id, layer) => bt_omp_activate(mut app, win_id, id, layer, mux),
++        .OmpPress(id, layer) => bt_omp_activate(mut app, win_id, id, layer, mux, now_ns),
 +        .MarkdownLink(uri) => dm_open_link(.Url(uri.clone()), false),
 +        .SideSession(line) => {
 +            if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
@@ -4072,7 +4072,7 @@ index dc0518cc5..7154febdc 100644
 -            let shifted: ui.engine.HostEvent = bt_shift_ev_xy(ev, pr.rect.x, pr.rect.y)
 -            bt_forward_ev_to_pane(mut app, win_id, pr.pane, shifted, px - pr.rect.x, py - pr.rect.y, ime_text, mux, now_ns)
 +            if bt_tmux_press(mut app, win_id, pr, px, py) { return true }
-+            if bt_bar_press(mut app, win_id, pr, px, py, mux) { return true }
++            if bt_bar_press(mut app, win_id, pr, px, py, mux, now_ns) { return true }
 +            if bt_block_press(mut app, win_id, pr, px, py, now_ns, mux) { return true }
 +            if bt_lens_press(mut app, win_id, pr, px, py) { return true }
 +            let body: LyRect = bt_body(app.wins[wi].model, pr)

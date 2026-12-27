@@ -153,3 +153,20 @@ priv fn bt_omp_effort(mut v: ui.View<BtMsg>, pal: ChPalette, w: f32, fraction: f
         }
     }
 }
+
+priv fn bt_md_check(mut v: ui.View<BtMsg>, pal: ChPalette, checked: bool) {
+    let teal = ch_tone(pal, 0x68D8CA, 0x007677)
+    let pen = bt_mark_pen(ch_tone(pal, 0x0B2021, 0xFFFFFF), 1.7)
+    let style = v.style(ui.Style {
+        radius: 5.0, bg: if checked { .Some(teal) } else { .None },
+        border: if checked { .None } else { .Some(ch_tone(pal, 0x92919D, 0x7A7A80)) }, border_w: 1.0,
+    })
+    v.row("task", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style }) { mut v =>
+        if checked {
+            v.canvas("tick", ui.Size { w: 16.0, h: 16.0 }, |mut c, _| {
+                ui.canvas.Ctx.line(mut c, bt_mark_pt(4.0, 8.0), bt_mark_pt(7.0, 11.0), pen)
+                ui.canvas.Ctx.line(mut c, bt_mark_pt(7.0, 11.0), bt_mark_pt(12.0, 5.0), pen)
+            })
+        }
+    }
+}

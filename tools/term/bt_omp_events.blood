@@ -65,7 +65,7 @@ priv fn bt_fold_set(mut folds: BtOmpFolds, id: str, open: bool) {
 }
 
 priv fn bt_event_mono(kind: str) -> bool {
-    kind == "table-head" || kind == "table-body" || kind == "code" || kind == "output" || kind == "language" || kind == "command" || kind == "added" || kind == "removed"
+    kind == "code" || kind == "output" || kind == "command" || kind == "added" || kind == "removed"
 }
 
 priv fn bt_event_block(mut rows: Vec<BtOmpRow>, event: BtOmpEvent, cols: u64, folds: BtOmpFolds) {
@@ -123,15 +123,19 @@ priv fn bt_event_row(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at: u
         bt_tool_row(mut v, pal, row, at, detail)
         return
     }
+    if kind == "language" {
+        bt_code_header(mut v, pal, row, detail, at)
+        return
+    }
     let mono = bt_event_mono(kind)
     let tint = if kind == "error" || detail.state == "error" { ch_tone(pal, 0xFFA196, 0xAC312B) }
-        else if kind == "language" || kind == "table-head" { ch_tone(pal, 0xB7A6F9, 0x6145A6) }
         else { ch_ink(pal) }
     let style = v.style(ui.Style { clip_children: true,
-        bg: if mono { .Some(ch_tone(pal, 0x1C1C25, 0xEEEFF4)) } else { .None },
+        radii: if kind == "code" && row.last { .Some(ui.CornerRadii { bl: 10.0, br: 10.0 }) } else { .None },
+        bg: if kind == "code" { .Some(ch_tone(pal, 0x14141C, 0xF3F3F5)) } else if mono { .Some(ch_tone(pal, 0x1C1C25, 0xEEEFF4)) } else { .None },
     })
     let inset = if mono { 12.0 } else { 0.0 }
-    v.row_ix(at, ui.Box { style, w: .Fill, h: .Fixed { pt: row.height }, pad: ui.Insets { left: inset, top: 0.0, right: 0.0, bottom: 0.0 }, align: .Center }) { mut v =>
+    v.row_ix(at, ui.Box { style, w: .Fill, h: .Fixed { pt: row.height }, pad: ui.Insets { left: inset, top: if row.first { 10.0 } else { 0.0 }, right: 0.0, bottom: if row.last { 10.0 } else { 0.0 } }, align: .Center }) { mut v =>
         let face = if mono { ui.FACE_MONO } else if kind == "heading" { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
         if kind == "code" { bt_eval_line(mut v, pal, row.text, tint) }
         else { v.text("body", row.text.clone(), ch_text_style(mut v, tint, if mono { 12.5 } else if kind == "heading" { 16.0 } else { 14.0 }, face)) }

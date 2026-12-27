@@ -475,10 +475,12 @@ priv fn bt_picture(mut app: BtApp, wi: u64, full: str, now_ns: u64) -> bool need
         if !drawn.is_open() { return false }
         bt_thought_fonts(mut drawn)
         kept = .Some(std.mem.replace(mut app.wins[wi].sh, drawn))
-        // A new surface has no images yet.
+        // IDs from the hostless window cannot be used on this surface.
+        app.wins[wi].model.omp_media.clear()
         app.extra.backdrop.shown = []
         bt_backdrop_put(mut app, wi)
     }
+    bt_media_sync(mut app.wins[wi])
     let rounds: u64 = 0u64
     while rounds < 16u64 && bt_sync_win_media_once(mut app.wins[wi]) { rounds += 1u64 }
     for k in 0u64..2u64 {
@@ -495,6 +497,7 @@ priv fn bt_picture(mut app: BtApp, wi: u64, full: str, now_ns: u64) -> bool need
             drawn.close()
         }
         // Its images went with it.
+        app.wins[wi].model.omp_media.clear()
         app.extra.backdrop.shown = []
         app.wins[wi].model.backdrop = ui.ImageId.none()
         app.wins[wi].model.dirty = true

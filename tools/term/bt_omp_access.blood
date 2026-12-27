@@ -18,7 +18,7 @@ priv fn bt_omp_layer_active(layer: BtOmpLayer, picker: bool, review: bool) -> bo
     layer is .Content || layer is .Fold
 }
 
-priv fn bt_omp_activate(mut app: BtApp, win_id: u64, id: ui.Id, layer: BtOmpLayer, mux: view BtMux) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.Log, look.Disk } {
+priv fn bt_omp_activate(mut app: BtApp, win_id: u64, id: ui.Id, layer: BtOmpLayer, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.Log, look.Disk } {
     let wi = bt_find_win_idx(app.wins.view_of(), win_id) ?? return
     if !(app.wins[wi].model.overlay is .None) { return }
     let hit = app.wins[wi].scene.rect_of(id) ?? return
@@ -41,7 +41,7 @@ priv fn bt_omp_activate(mut app: BtApp, win_id: u64, id: ui.Id, layer: BtOmpLaye
         bt_send_pty_bytes(mut app, app.wins[wi].model.panes[pi].mux_id, move bytes, mux)
         return
     }
-    let _ = bt_bar_press(mut app, win_id, at, x, y, mux)
+    let _ = bt_bar_press(mut app, win_id, at, x, y, mux, now_ns)
 }
 
 priv fn bt_omp_model_key(chord: BtChord) -> bool {

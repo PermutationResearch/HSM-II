@@ -124,7 +124,7 @@ test "a nested code sample does not close the outer streamed fence" {
     ]
     bt_event_rows(mut rows, events, 64u64, BtOmpFolds {})
     assert rows.len() == 5 && rows[0].text == "Example" && rows[1].text == "md"
-    assert rows[2].text == "~~~" && rows[3].text == "- code" && rows[4].text == "•  prose"
+    assert rows[2].text == "~~~" && rows[3].text == "- code" && rows[4].text == "prose" && rows[4].gutter == "•"
 }
 
 test "file links only open project paths in tool headers" {
@@ -160,4 +160,31 @@ test "thinking opens live, folds on completion and respects local toggles" {
     thought.state = "done"
     bt_event_block(mut rows, thought, 48, folds)
     assert rows.len() == 1
+}
+
+test "Copy preserves unwrapped UTF-8 code, tabs and blank lines while streaming" {
+    let home = BtOmp { model: "test" }
+    let .Some(box) = bt_omp_layout(home, 900.0, 520.0) else { assert false; return }
+    box.top = 338.0
+    let chat = BtOmpChat { editor: home, box, busy: true }
+    let source = "猫\txxxxxxx\n\n  indented"
+    for suffix in ["", "\n~~~\nMore prose"] {
+        chat.rows.clear()
+        bt_markdown_rows(mut chat.rows, BtOmpEvent { kind: "reply", text: "~~~\n$source$suffix" }, 6u64)
+        chat.end = chat.rows.len()
+        assert chat.end > 4
+        assert bt_code_at(chat, 850.0, 26.0, 900.0) == .Some(source.clone())
+        assert bt_code_at(chat, 565.0, 26.0, 900.0) is .None
+        assert bt_code_at(chat, 850.0, 50.0, 900.0) is .None
+    }
+}
+
+test "a short pane does not paginate Markdown cells as user messages" {
+    let home = BtOmp { model: "test" }
+    let .Some(box) = bt_omp_layout(home, 900.0, 520.0) else { assert false; return }
+    box.top = 112.0
+    let chat = BtOmpChat { editor: home, box, busy: false }
+    bt_markdown_rows(mut chat.rows, BtOmpEvent { kind: "reply", text: "|A|B|C|\n|---|---|---|\n|1|2|3|" }, 40u64)
+    bt_nav_prompts(mut chat)
+    assert chat.rows.len() == 2 && chat.rows[1].role is .Event && chat.rows[1].lines.len() == 3
 }

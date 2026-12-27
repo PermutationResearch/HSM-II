@@ -28,3 +28,16 @@ test "silent omp tools tick locally and stop on completion" {
     let after = t.sink.tsp_editor_events("omp.editor", "input")
     assert after.len() == 1 && after[0].ms == 1295
 }
+
+test "the activity dot spans the tool, stops for reduced motion and excludes media" {
+    let rows: Vec<BtOmpRow> = []
+    let tool = BtOmpEvent { kind: "tool", id: "x", title: "Eval", text: "a\nb", state: "running", images: ["image"] }
+    bt_tool_block(mut rows, tool, 60u64, BtOmpFolds {})
+    assert rows.len() == 4 && rows[1].rail_top == 0.0
+    assert rows[2].rail_top == rows[1].height && rows[2].rail_span == rows[1].height + rows[2].height
+    assert rows[3].rail_span == 0.0 && rows[3].height == 190.0
+    let begin = ui.Time.from_ns(0u64)
+    let mid = ui.Time.from_ns(640_000_000u64)
+    assert bt_tool_progress(begin, 80, 100.0) == 4.0 && bt_tool_progress(mid, 80, 100.0) == 50.0
+    assert bt_tool_progress(begin, 0, 100.0) == 50.0 && bt_tool_progress(begin, 250, 100.0) == 50.0
+}
