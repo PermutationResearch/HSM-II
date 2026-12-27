@@ -1,6 +1,8 @@
 // All database writes occur on a cluster this process initialized and started.
 import { createHash, randomBytes, randomInt } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 
@@ -30,7 +32,6 @@ export async function verifyPostgres({ checkout, out, manifest, checks, gate, as
   const logs = join(out, `logs-${Date.now()}-${randomBytes(4).toString("hex")}`);
   mkdirSync(logs, { mode: 0o700 });
   mkdirSync(sockets, { mode: 0o700 });
-  const port = randomInt(50000, 65000);
   const apiPort = randomInt(20000, 30000);
   const consolePort = randomInt(30000, 40000);
   const passwords = Object.fromEntries(
@@ -52,11 +53,8 @@ export async function verifyPostgres({ checkout, out, manifest, checks, gate, as
   if (!env.LC_ALL && !env.LANG) env.LC_ALL = "C";
   env.PATH = `${pg}:${env.PATH ?? ""}`;
   env.PGHOST = sockets;
-  env.PGPORT = String(port);
   env.PGUSER = "integration_admin";
   env.PGCONNECT_TIMEOUT = "5";
-  const url = (login, password, database) =>
-    `postgresql://${login}:${password}@127.0.0.1:${port}/${database}`;
   let started = false;
   let sequence = 0;
   function execute(name, argv, options = {}) {
@@ -135,6 +133,17 @@ export async function verifyPostgres({ checkout, out, manifest, checks, gate, as
       "-c",
       "dynamic_shared_memory_type=posix",
     ]);
+    // Ask the kernel for a free loopback port immediately before pg_ctl.
+    // Picking a random number before initdb can select an existing listener.
+    const probe = createServer();
+    probe.listen(0, "127.0.0.1");
+    await once(probe, "listening");
+    const { port } = probe.address();
+    probe.close();
+    await once(probe, "close");
+    env.PGPORT = String(port);
+    const url = (login, password, database) =>
+      `postgresql://${login}:${password}@127.0.0.1:${port}/${database}`;
     execute("start temporary cluster", [
       join(pg, "pg_ctl"),
       "-D",

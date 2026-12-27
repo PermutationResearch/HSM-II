@@ -97,7 +97,10 @@ test("normal local bootstrap persists a private bearer and reuses it on restart"
   assert.equal(statSync(bearerFile).mode & 0o777, 0o600);
   assert.equal(first.stdout, "allow=0 principal_required=1 delegation_required=1 token_set=yes\n");
   assert.doesNotMatch(`${first.stdout}${first.stderr}`, new RegExp(firstBearer));
-  assert.deepEqual(readFileSync(argvLog, "utf8").trim().split("\n"), ["rand -hex 32", "rand -base64 32"]);
+  assert.deepEqual(readFileSync(argvLog, "utf8").trim().split("\n"), [
+    "rand -hex 32",
+    "rand -base64 32",
+  ]);
   assert.doesNotMatch(readFileSync(argvLog, "utf8"), new RegExp(firstBearer));
 
   writeFileSync(fakeOpenSsl, "#!/usr/bin/env bash\nexit 91\n", { mode: 0o700 });
@@ -116,9 +119,15 @@ test("local bootstrap persists a private credential-encryption key and reuses it
   assert.equal(first.status, 0, first.stderr || first.stdout);
   const keyFile = resolve(fixture, "company-credentials.key");
   const firstKey = readFileSync(keyFile, "utf8").trim();
-  assert.match(firstKey, /^base64:[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$|^base64:[A-Za-z0-9+/]{43}=$/);
+  assert.match(
+    firstKey,
+    /^base64:[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$|^base64:[A-Za-z0-9+/]{43}=$/,
+  );
   assert.equal(statSync(keyFile).mode & 0o777, 0o600);
-  assert.doesNotMatch(`${first.stdout}${first.stderr}`, new RegExp(firstKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.doesNotMatch(
+    `${first.stdout}${first.stderr}`,
+    new RegExp(firstKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+  );
 
   const second = runBootstrap(fixture);
   assert.equal(second.status, 0, second.stderr || second.stdout);
@@ -141,13 +150,15 @@ test("local bootstrap creates a separate asymmetric run-capability keypair", () 
   assert.notEqual(privateValue, publicValue);
   assert.equal(statSync(privateFile).mode & 0o777, 0o600);
   assert.equal(statSync(publicFile).mode & 0o777, 0o600);
-  assert.doesNotMatch(`${first.stdout}${first.stderr}`, new RegExp(privateValue));
+  // Base64 can contain '+' or '++'. Check literal bytes without printing the key on failure.
+  assert.equal(`${first.stdout}${first.stderr}`.includes(privateValue), false);
 
   const second = runBootstrap(fixture, {
     HSM_RUN_CAPABILITY_SIGNING_KEY_FILE: privateFile,
     HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE: publicFile,
   });
   assert.equal(second.status, 0, second.stderr || second.stdout);
+  assert.equal(`${second.stdout}${second.stderr}`.includes(privateValue), false);
   assert.equal(readFileSync(privateFile, "utf8").trim(), privateValue);
   assert.equal(readFileSync(publicFile, "utf8").trim(), publicValue);
 });
@@ -162,7 +173,10 @@ test("explicit credential-encryption key is not copied into the local key file",
   });
   assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.throws(() => readFileSync(keyFile, "utf8"), /ENOENT/);
-  assert.doesNotMatch(`${result.stdout}${result.stderr}`, new RegExp(explicitKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.doesNotMatch(
+    `${result.stdout}${result.stderr}`,
+    new RegExp(explicitKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+  );
 });
 
 test("no-auth remains available only through the explicit test opt-in", () => {
@@ -202,21 +216,25 @@ test("platform authority is explicit, private, and separate from the tenant tran
     '[[ "$HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN" != "$HSM_COMPANY_API_BEARER_TOKEN" ]]',
     'printf "principal=%s platform_set=yes\n" "$HSM_COMPANY_OS_PLATFORM_PRINCIPAL"',
   ].join("; ");
-  const result = spawnSync("bash", ["-c", probe, "company-os-platform-auth-probe", fixture, helper], {
-    cwd: repoRoot,
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      HSM_COMPANY_OS_AUTH_HOME: fixture,
-      HSM_COMPANY_API_BEARER_FILE: resolve(fixture, "company-api.bearer"),
-      HSM_COMPANY_API_BEARER_TOKEN: "transport-token",
-      HSM_COMPANY_API_TOKEN: "",
-      HSM_COMPANY_OS_PLATFORM_PRINCIPAL: "local-platform-operator",
-      HSM_COMPANY_OS_PLATFORM_PRINCIPAL_FILE: platformFile,
-      HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN: platformToken,
-      HSM_COMPANY_CREDENTIALS_KEY: generatedCredentialsKey,
+  const result = spawnSync(
+    "bash",
+    ["-c", probe, "company-os-platform-auth-probe", fixture, helper],
+    {
+      cwd: repoRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        HSM_COMPANY_OS_AUTH_HOME: fixture,
+        HSM_COMPANY_API_BEARER_FILE: resolve(fixture, "company-api.bearer"),
+        HSM_COMPANY_API_BEARER_TOKEN: "transport-token",
+        HSM_COMPANY_API_TOKEN: "",
+        HSM_COMPANY_OS_PLATFORM_PRINCIPAL: "local-platform-operator",
+        HSM_COMPANY_OS_PLATFORM_PRINCIPAL_FILE: platformFile,
+        HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN: platformToken,
+        HSM_COMPANY_CREDENTIALS_KEY: generatedCredentialsKey,
+      },
     },
-  });
+  );
 
   assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.equal(result.stdout, "principal=local-platform-operator platform_set=yes\n");
@@ -333,7 +351,10 @@ test("launcher health checks send the bearer over curl config stdin, never argv"
   const bearer = 'transport-"secret\\value"';
   const result = spawnSync(
     "bash",
-    ["-c", `${functionSource}\ncompany_api_curl -sfS -m 2 http://127.0.0.1:3847/api/company/health`],
+    [
+      "-c",
+      `${functionSource}\ncompany_api_curl -sfS -m 2 http://127.0.0.1:3847/api/company/health`,
+    ],
     {
       cwd: repoRoot,
       encoding: "utf8",
@@ -350,7 +371,10 @@ test("launcher health checks send the bearer over curl config stdin, never argv"
 
   assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.equal(result.stdout, "healthy\n");
-  assert.equal(readFileSync(argvLog, "utf8").trim(), "--config - -sfS -m 2 http://127.0.0.1:3847/api/company/health");
+  assert.equal(
+    readFileSync(argvLog, "utf8").trim(),
+    "--config - -sfS -m 2 http://127.0.0.1:3847/api/company/health",
+  );
   assert.doesNotMatch(readFileSync(argvLog, "utf8"), /transport-/);
   assert.equal(
     readFileSync(stdinLog, "utf8"),
