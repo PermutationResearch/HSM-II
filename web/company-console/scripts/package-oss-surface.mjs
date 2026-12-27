@@ -70,19 +70,17 @@ function materializeTree(source, destination) {
 
 function checkedOutputPath(outputDir) {
   const absolute = resolve(outputDir);
-  if (absolute === "/" || repositoryRoot === absolute || repositoryRoot.startsWith(`${absolute}${sep}`)) {
+  if (
+    absolute === "/" ||
+    repositoryRoot === absolute ||
+    repositoryRoot.startsWith(`${absolute}${sep}`)
+  ) {
     throw new Error(`refusing unsafe OSS package output path: ${absolute}`);
   }
   return absolute;
 }
 
-export function packageOssSurface({
-  standaloneDir,
-  outputDir,
-  licensePath,
-  version,
-  sourceUrl,
-}) {
+export function packageOssSurface({ standaloneDir, outputDir, licensePath, version, sourceUrl }) {
   const source = resolve(standaloneDir);
   const output = checkedOutputPath(outputDir);
   if (source === output || source.startsWith(`${output}${sep}`)) {
@@ -173,7 +171,9 @@ function runCli() {
     version: metadata.version ?? "0.0.0",
     sourceUrl: "https://github.com/PermutationResearch/HSM-II",
   });
-  console.log(`Company OS OSS browser surface packaged at ${outputDir} (${manifest.files.length} files)`);
+  console.log(
+    `Company OS OSS browser surface packaged at ${outputDir} (${manifest.files.length} files)`,
+  );
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
