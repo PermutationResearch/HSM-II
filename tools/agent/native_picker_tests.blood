@@ -88,5 +88,8 @@ test "omp model controls cycle providers and effort and reject out of range clic
     assert omp_scope_key(mut scope, "\x1b[96;4~") && scope.effort == "high"
     assert !omp_scope_key(mut scope, "\x1b[96;6~") && scope.effort == "high"
     assert omp_scope_key(mut scope, "\x14") && scope.effort == "xhigh"
+    assert omp_scope_key(mut scope, "\x1b[C") && scope.effort == "xhigh"
+    assert omp_scope_key(mut scope, "\x1b[D") && scope.effort == "high"
+    assert omp_scope_key(mut scope, "\x1b[C") && scope.effort == "xhigh"
     assert omp_scope_key(mut scope, "\x14") && scope.effort == "default"
 }

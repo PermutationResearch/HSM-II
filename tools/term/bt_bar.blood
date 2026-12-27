@@ -120,6 +120,32 @@ priv fn bt_omp_wheel(mut app: BtApp, win_id: u64, at: LyPaneRect, dy: i32, mux: 
     false
 }
 
+priv fn bt_omp_point(m: BtWinModel, x: f32, y: f32) -> bool {
+    let bounds = bt_ws_bounds(m)
+    let res = ly_compute_rects(m.ws, bounds, bt_gap(m.cfg))
+    let pr = bt_hit_pane(res.panes.view_of(), x, y) ?? return false
+    let pi = bt_find_pane_idx(m.panes.view_of(), pr.pane) ?? return false
+    bt_omp_surface(m, pi, pr.rect.w, pr.rect.h) is .Some(_)
+}
+
+priv fn bt_effort_move(mut app: BtApp, wi: u64, x: f32, mux: view BtMux) -> bool needs { pty.PtySys, std.os.Libc, std.Log } {
+    let (pane, prior) = app.wins[wi].effort_drag ?? return false
+    let pi = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane) ?? return false
+    let rect = bt_pane_rect_for(app.wins[wi].model, pane)
+    let .Some(.Picker(panel)) = bt_omp_surface(app.wins[wi].model, pi, rect.w, rect.h) else { return false }
+    if panel.mode != "model" { return false }
+    let box = bt_picker_box(panel, rect.w, rect.h)
+    let span = rect.w - box.side - box.right - bt_picker_rail(panel, rect.w) - BT_MODELS_RAIL - 12.0
+    let index = bt_effort_index(x - rect.x - box.side - BT_MODELS_RAIL, span)
+    if index != prior {
+        app.wins[wi].effort_drag = .Some((pane, index))
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str("\x1b[96;$index~")
+        bt_send_pty_bytes(mut app, app.wins[wi].model.panes[pi].mux_id, move bytes, mux)
+    }
+    true
+}
+
 /// A press on the bar is not the program's: Send types Enter into the pane.
 priv fn bt_bar_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f32, mux: view BtMux) -> bool needs { pty.PtySys, std.os.Libc, std.Log } {
     let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return false }
@@ -131,6 +157,10 @@ priv fn bt_bar_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f32
             .Picker(panel) => bt_omp_picker_press(panel, dx, dy, at.rect.w, at.rect.h),
             .Home { home: home, layout: layout } => bt_omp_press(home, layout, dx, dy),
             .Chat(chat) => bt_omp_chat_press(chat, dx, dy, at.rect.w, at.rect.h),
+        }
+        if key.starts_with("\x1b[96;") {
+            let index = std.num.parse_u64(key[5..key.len() - 1].clone()) ?? 0
+            app.wins[wi].effort_drag = .Some((at.pane, index))
         }
         if !key.is_empty() {
             let bytes = std.bytes.Bytes.new()

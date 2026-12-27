@@ -217,7 +217,7 @@ new file mode 100644
 index 000000000..293090fc9
 --- /dev/null
 +++ b/tsp.blood
-@@ -0,0 +1,980 @@
+@@ -0,0 +1,997 @@
 +/// Tern Surface Protocol. A document lives in a screen buffer. Overlays
 +/// leave both the underlying document and the terminal grid intact.
 +namespace vt
@@ -225,6 +225,7 @@ index 000000000..293090fc9
 +priv struct TspItem {
 +    id: str, kind: str, depth: u64, click: str = "", rows: Vec<TableRow> = [],
 +    value: str = "", top: u64 = 0u64, cap: u64 = 0u64, pinned_top: bool = false, follow: bool = true,
++    editor_props: Option<std.json.Value> = .None,
 +    editable: bool = false, cursor: u64 = 0u64, anchor: u64 = 0u64,
 +}
 +
@@ -658,6 +659,21 @@ index 000000000..293090fc9
 +    0u64
 +}
 +
++/// A dock editor is identified by its surface and field, independently
++/// of VT rows. Only expose a committed frame and a validated UTF-8 offset.
++pub fn TermSink.tsp_editor(sink: TermSink, surface: str, field: str) -> Option<(str, u64, std.json.Value)> {
++    for doc in sink.tsp.docs {
++        if doc.id != surface || doc.closed || doc.mode != "inline" || doc.focus != field { continue }
++        let idx = tsp_index(doc.items.view_of(), field) ?? return .None
++        let item = doc.items[idx]
++        if item.kind != "editor" || doc.dock.is_empty() { return .None }
++        let offset = tsp_byte_offset(item.value, item.cursor) ?? return .None
++        let props = item.editor_props ?? return .None
++        return .Some((item.value.clone(), offset, props.clone()))
++    }
++    .None
++}
++
 +priv fn tsp_field_props(mut item: TspItem, props: std.json.Value) -> bool {
 +    if (try props.get("text")) is .Ok(raw) {
 +        let value = raw.as_str() ?? return false
@@ -680,6 +696,7 @@ index 000000000..293090fc9
 +    let text = item.value
 +    if tsp_byte_offset(text, item.cursor) is .None || tsp_byte_offset(text, item.anchor) is .None { return false }
 +    if item.kind == "editor" {
++        if (try props.get("chat")) is .Ok(_) { item.editor_props = .Some(props.clone()) }
 +        if (try props.get("maxLines")) is .Ok(cap) { item.cap = cap.as_u64() ?? return false }
 +        if (try props.get("followCursor")) is .Ok(follow) { item.follow = follow.as_bool() ?? return false }
 +        if (try props.get("topline")) is .Ok(line) {

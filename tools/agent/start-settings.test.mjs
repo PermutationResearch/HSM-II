@@ -773,3 +773,24 @@ test("BloodTerminal keeps predictions and wrapped drafts in the native composer"
   ui.type("\x15/quit\r");
   assert.equal(l.asked.length, sent);
 });
+
+test("BloodTerminal keeps one TSP editor for text, suggestions and caret updates", async (t) => {
+  const l = await lab(t, []);
+  await l.pipe("rename the harbour module\n");
+  Object.assign(l.env, { TERM_PROGRAM: "BloodTerminal", BTERM_OMP_HOME: "1", BTERM_OMP_TSP: "1" });
+  const ui = await typing(t, l, "chat");
+  await ui.see(/"k":"editor"/);
+  ui.type("rena");
+  await ui.see(/"ghost":"me the harbour/);
+  assert.doesNotMatch(ui.all(), /_tsp;o;|╭─ omp · Blood/);
+  ui.type("\x15@gre");
+  await ui.see(/"choices":\[.*greet\.txt/);
+  ui.type("\x1b[99;0~");
+  await ui.see(/"text":"@greet\.txt /);
+  ui.type("\x15a🌱");
+  await ui.see(/"text":"a🌱","cursor":3/);
+  ui.type("\x1b[D");
+  await ui.see(/"text":"a🌱","cursor":1/);
+  ui.type("\x15\x05\x15/quit\r");
+  await ui.see(/_tsp;x;/);
+});

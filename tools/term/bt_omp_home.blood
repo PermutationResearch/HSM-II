@@ -5,6 +5,7 @@ namespace bterm
 /// never goes into a status report or the terminal's stored session metadata.
 priv struct BtOmpItem { name: str, summary: str, state: str, selected: bool }
 priv struct BtOmp {
+    dock: bool = false, expanded: bool = false,
     model: str = "", label: str = "", context: str = "", path: str = "", branch: str = "", before: str = "", after: str = "",
     lines: Vec<str> = [], caret: u64 = 0, ghost: str = "", hints: Vec<str> = [],
     items: Vec<BtOmpItem> = [], selected: u64 = 0
@@ -57,6 +58,8 @@ priv fn bt_omp_prompt(term: vt.Terminal, bar: str) -> Option<BtOmp> {
 
 priv fn bt_omp_editor(term: vt.Terminal, bar: str, title: str) -> Option<BtOmp> {
     if bar.is_empty() || term.viewport_offset() != 0 || term.selection() is .Some(_) { return .None }
+    if term.is_alt_screen() { return .None }
+    if term.sink.tsp_editor("omp.editor", "input") is .Some(_) { return bt_dock_editor(term, bar, title == "Chat") }
     let cursor = term.cursor()
     let row = cursor.row
     let rows = term.size().rows
@@ -250,20 +253,29 @@ priv fn bt_omp_card_at(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: 
         bt_omp_draft_view(mut v, home, box, fg, muted, empty)
         v.spacer("room", .Fill, .Fill)
         v.row("controls", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0 }) { mut v =>
-            let pill = v.style(ui.Style { border: .Some(ch_tone(pal, 0x3A3947, 0xD5D5D8)), border_w: 1.0, radius: 14.0, hover_bg: .Some(ch_tone(pal, 0x363640, 0xDADADD)), clip_children: true })
+            let pill = v.style(ui.Style { border: .Some(ch_tone(pal, 0x3A3947, 0xD5D5D8)), border_w: 1.0, radius: 14.0, hover_border: .Some(ch_tone(pal, 0x626177, 0xB2B2BD)), transition: .Curve(ui.motion.LEAD.enter), hover_bg: .Some(ch_tone(pal, 0x363640, 0xDADADD)), clip_children: true })
             v.row("model", ui.Box { style: pill, w: .Fixed { pt: box.pill }, h: .Fixed { pt: 28.0 }, align: .Center, gap: 4.0, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+                v.on_click(.Noop)
                 v.describe(ch_selection(false), home.model.clone())
                 if home.model.contains("/") { bt_omp_provider_mark(mut v, pal, home.model) }
                 else { bt_omp_icon(mut v, "sparkle", "✧", muted) }
                 let model = if home.label.is_empty() { home.model.clone() } else { home.label.clone() }
                 v.text_box("label", model, .Fill, .Hug, ch_text_style(mut v, fg, 13.0, ui.FACE_MEDIUM))
-                v.text("more", "⌄", ch_text_style(mut v, muted, 12.0, ui.FACE_MEDIUM))
+                let hot = v.hover_within(v.scope_id())
+                let arrow = v.spring("direction", if home.expanded { -1.0 } else if hot { 1.25 } else { 1.0 }, ui.motion.SWIFT)
+                v.canvas("chevron", ui.Size { w: 11.0, h: 14.0 }, |mut c, _| {
+                    let pen = bt_mark_pen(if hot { ch_ink(pal) } else { muted }, 1.35)
+                    let tip = bt_mark_pt(5.5, 7.0 + 1.55 * arrow)
+                    ui.canvas.Ctx.line(mut c, bt_mark_pt(2.6, 7.0 - 1.55 * arrow), tip, pen)
+                    ui.canvas.Ctx.line(mut c, tip, bt_mark_pt(8.4, 7.0 - 1.55 * arrow), pen)
+                })
             }
             let (folder, git) = bt_omp_chips(home, box)
-            let chip = v.style(ui.Style { radius: 7.0, hover_bg: .Some(ch_tone(pal, 0x363640, 0xDADADD)), clip_children: true })
+            let chip = v.style(ui.Style { radius: 7.0, transition: .Curve(ui.motion.LEAD.enter), hover_bg: .Some(ch_tone(pal, 0x363640, 0xDADADD)), clip_children: true })
             v.row("location", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 6.0 }) { mut v =>
                 if folder > 0.0 {
                     v.row("path", ui.Box { style: chip, w: .Fixed { pt: folder }, h: .Fill, align: .Center, gap: 3.0, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
+                        v.on_click(.Noop)
                         v.describe(ch_selection(false), "Move agent · ${home.path}")
                         bt_omp_icon(mut v, "folder", "▱", muted)
                         v.text_box("dir", home.path.clone(), .Fill, .Hug, ch_text_style(mut v, muted, 12.0, ui.FACE_REGULAR))
@@ -271,6 +283,7 @@ priv fn bt_omp_card_at(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: 
                 }
                 if git > 0.0 {
                     v.row("git", ui.Box { style: chip, w: .Fixed { pt: git }, h: .Fill, align: .Center, gap: 3.0, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
+                        v.on_click(.Noop)
                         v.describe(ch_selection(false), "Review changes · ${home.branch}")
                         bt_omp_icon(mut v, "arrow.triangle.branch", "⑂", muted)
                         let parts = std.text.split(home.branch, " ")
@@ -284,8 +297,9 @@ priv fn bt_omp_card_at(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: 
                     }
                 }
             }
-            let button = v.style(ui.Style { bg: .Some(if empty || !home.items.is_empty() { ch_tone(pal, 0x34343F, 0xE1E1E2) } else { ch_tone(pal, 0x454454, 0xD8D8DC) }), corners: .Circle, hover_bg: .Some(ch_tone(pal, 0x326F92, 0xADDDFB)) })
+            let button = v.style(ui.Style { bg: .Some(if empty || !home.items.is_empty() { ch_tone(pal, 0x34343F, 0xE1E1E2) } else { ch_tone(pal, 0x454454, 0xD8D8DC) }), corners: .Circle, transition: .Curve(ui.motion.LEAD.enter), hover_bg: .Some(ch_tone(pal, 0x326F92, 0xADDDFB)) })
             v.row("send", ui.Box { style: button, w: .Fixed { pt: 32.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.on_click(.Noop)
                 bt_omp_icon(mut v, "return", "↵", fg)
             }
         }
@@ -294,14 +308,14 @@ priv fn bt_omp_card_at(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: 
 
 priv fn bt_omp_menu(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: BtOmpLayout) {
     let bg = if pal.is_dark { ui.Color.srgb(25u8, 25u8, 33u8, 1.0) } else { ch_panel(pal) }
-    let sheet = v.style(ui.Style { bg: .Some(bg), radius: 16.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.42, border: .Some(ch_tone(pal, 0x363640, 0xDADADD)), border_w: 1.0, clip_children: true })
+    let sheet = v.style(ui.Style { fade_enter: true, fade_exit: true, transition: .Curve(ui.motion.SWIFT.enter), enter_dy: 6.0, bg: .Some(bg), radius: 16.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.42, border: .Some(ch_tone(pal, 0x363640, 0xDADADD)), border_w: 1.0, clip_children: true })
     let ink = ch_ink(pal)
     let muted = ch_tone(pal, 0xB1B0C1, 0x5F6069)
     v.col("menu", ui.Box { style: sheet, w: .Fixed { pt: box.width - 54.0 }, h: .Hug, pad: ui.Insets.all(6.0) }) { mut v =>
         for i in box.start..box.start + box.count {
             let item = home.items[i].clone()
             let color = if i == home.selected { ch_tone(pal, 0x30303C, 0xDDDDDF) } else { ui.Color.clear() }
-            let style = v.style(ui.Style { bg: .Some(color), hover_bg: .Some(ch_tone(pal, 0x272733, 0xE6E6EA)), radius: 10.0, clip_children: true })
+            let style = v.style(ui.Style { bg: .Some(color), transition: .Curve(ui.motion.LEAD.enter), hover_bg: .Some(ch_tone(pal, 0x272733, 0xE6E6EA)), radius: 10.0, clip_children: true })
             v.row_ix(i, ui.Box { style, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
                 let (symbol, glyph) = match item.name {
                     "@" => ("doc.text", "▤"),
@@ -312,6 +326,7 @@ priv fn bt_omp_menu(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: BtO
                     _ => ("command", "/"),
                 }
                 bt_omp_icon(mut v, symbol, glyph, muted)
+                v.on_click(.Noop)
                 v.describe(ch_selection(i == home.selected), if item.name == "@" { item.summary.clone() } else { item.name.clone() })
                 if item.name != "@" { v.text("name", item.name.clone(), ch_text_style(mut v, ink, 13.0, ui.FACE_MEDIUM)) }
                 v.text_box("summary", item.summary.clone(), .Fill, .Hug, ch_text_style(mut v, if item.name == "@" { ink } else { muted }, 13.0, ui.FACE_REGULAR))

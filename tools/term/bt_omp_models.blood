@@ -37,6 +37,11 @@ priv fn bt_models_providers(p: BtOmpPicker, box: BtPickerBox) -> (u64, u64) {
     (first, std.num.min(first + slots, p.providers.len()))
 }
 
+priv fn bt_effort_index(x: f32, w: f32) -> u64 {
+    let span = std.f32.max(1.0, w - 22.0)
+    std.f32.min(5.0, std.f32.max(0.0, (x - 11.0) * 5.0 / span + 0.5)).to_u64()
+}
+
 priv fn bt_models_press(p: BtOmpPicker, box: BtPickerBox, x: f32, y: f32, right: f32, w: f32) -> str {
     if x < box.side || x >= w - box.right || y < box.top || y >= box.bottom { return "\x1b" }
     if x >= right { return "" }
@@ -45,7 +50,7 @@ priv fn bt_models_press(p: BtOmpPicker, box: BtPickerBox, x: f32, y: f32, right:
         if dx < BT_MODELS_RAIL { return "\x14" }
         let span = right - box.side - BT_MODELS_RAIL - 12.0
         if dx < BT_MODELS_RAIL + span {
-            let index = ((dx - BT_MODELS_RAIL) * 6.0 / span).to_u64()
+            let index = bt_effort_index(dx - BT_MODELS_RAIL, span)
             return "\x1b[96;$index~"
         }
         return ""
@@ -124,8 +129,9 @@ priv fn bt_models_item(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpChoice, 
     let score = bt_omp_intelligence(row.label)
     let hover = if selected { ch_tone(pal, 0x383846, 0xD6D6DE) } else { ch_tone(pal, 0x24242F, 0xE6E6EA) }
     let bg = if selected { ch_tone(pal, 0x30303C, 0xDDDDDF) } else { ui.Color.clear() }
-    let style = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(hover), radius: 8.0, clip_children: true })
+    let style = v.style(ui.Style { bg: .Some(bg), transition: .Curve(ui.motion.LEAD.enter), hover_bg: .Some(hover), radius: 8.0, clip_children: true })
     v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: BT_MODELS_ROW }, style, pad: ui.Insets.xy(10.0, 0.0), align: .Center, gap: 8.0 }) { mut v =>
+        v.on_click(.Noop)
         v.describe(ch_selection(selected), if title == row.label { title.clone() } else { "$title · ${row.label}" })
         bt_omp_provider_mark(mut v, pal, row.label)
         let text = ch_text_style(mut v, ink, 13.0, ui.FACE_REGULAR)
@@ -167,8 +173,9 @@ priv fn bt_models_options(mut v: ui.View<BtMsg>, pal: ChPalette, p: BtOmpPicker,
     v.row("body", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
         v.col("sources", ui.Box { w: .Fixed { pt: BT_MODELS_RAIL }, h: .Fill, pad: ui.Insets.xy(6.0, 4.0), style: clip }) { mut v =>
             for k in start..stop {
-                let st = v.style(ui.Style { radius: 7.0, bg: .Some(if k + 1 == p.provider { ch_tone(pal, 0x31313E, 0xDEDEE4) } else { ui.Color.clear() }), hover_bg: .Some(ch_tone(pal, 0x252533, 0xE7E7ED)) })
+                let st = v.style(ui.Style { radius: 7.0, bg: .Some(if k + 1 == p.provider { ch_tone(pal, 0x31313E, 0xDEDEE4) } else { ui.Color.clear() }), transition: .Curve(ui.motion.LEAD.enter), hover_bg: .Some(ch_tone(pal, 0x252533, 0xE7E7ED)) })
                 v.row_ix(k, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, style: st, align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(.Noop)
                     v.describe(ch_selection(k + 1 == p.provider), p.providers[k].clone())
                     bt_omp_provider_mark(mut v, pal, p.providers[k])
                 }
@@ -200,11 +207,11 @@ priv fn bt_models_options(mut v: ui.View<BtMsg>, pal: ChPalette, p: BtOmpPicker,
 priv fn bt_draw_models(mut v: ui.View<BtMsg>, pal: ChPalette, p: BtOmpPicker, box: BtPickerBox, w: f32, h: f32) {
     let dim = bt_models_dim(pal)
     let rail = bt_picker_rail(p, w)
-    let tool = v.style(ui.Style { hover_bg: .Some(ch_tone(pal, 0x252533, 0xE7E7ED)), radius: 8.0 })
+    let tool = v.style(ui.Style { transition: .Curve(ui.motion.LEAD.enter), hover_bg: .Some(ch_tone(pal, 0x252533, 0xE7E7ED)), radius: 8.0 })
     let width = w - box.side - box.right - rail
     let height = box.bottom - box.top
-    let fog = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, if pal.is_dark { 0.26 } else { 0.055 })), clip_children: true })
-    let sheet = v.style(ui.Style {
+    let fog = v.style(ui.Style { fade_enter: true, fade_exit: true, transition: .Curve(ui.motion.SWIFT.enter), bg: .Some(ui.Color.from_rgb(0x000000, if pal.is_dark { 0.26 } else { 0.055 })), clip_children: true })
+    let sheet = v.style(ui.Style { fade_enter: true, fade_exit: true, transition: .Curve(ui.motion.SWIFT.enter), enter_dy: 6.0,
         bg: .Some(ch_tone(pal, 0x101016, 0xEEEEF0)), clip_children: true, radius: 17.0,
         border: .Some(ch_tone(pal, 0x22222C, 0xD4D4D8)), border_w: 1.0,
         shadow_alpha: if pal.is_dark { 0.44 } else { 0.14 }, shadow_blur: 14.0, shadow_dy: 7.0,
@@ -214,6 +221,7 @@ priv fn bt_draw_models(mut v: ui.View<BtMsg>, pal: ChPalette, p: BtOmpPicker, bo
         v.col("list", ui.Box { style: sheet, w: .Fixed { pt: width }, h: .Fixed { pt: height } }) { mut v =>
             v.row("header", ui.Box { w: .Fill, h: .Fixed { pt: BT_MODELS_HEAD - 1.0 }, align: .Center }) { mut v =>
                 v.row("all", ui.Box { style: tool, w: .Fixed { pt: BT_MODELS_RAIL }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(.Noop)
                     v.describe(ch_selection(p.provider == 0), "All providers")
                     bt_omp_icon(mut v, "person.2", "◎", dim)
                 }
@@ -229,13 +237,14 @@ priv fn bt_draw_models(mut v: ui.View<BtMsg>, pal: ChPalette, p: BtOmpPicker, bo
             v.rect("base", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: edge })
             v.row("thinking", ui.Box { w: .Fill, h: .Fixed { pt: BT_MODELS_FOOT - 1.0 }, align: .Center }) { mut v =>
                 v.row("brain", ui.Box { style: tool, w: .Fixed { pt: BT_MODELS_RAIL }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(.Noop)
                     v.describe(ch_selection(false), "Cycle reasoning effort · Ctrl-T")
                     bt_omp_brain(mut v, pal)
                 }
                 let level: u64 = 0
                 for i in 0u64..BT_EFFORT_LABELS.len() { if BT_EFFORT_LABELS[i] == p.effort { level = i } }
                 let model = if p.rows.is_empty() { "" } else { p.rows[p.selected].label.clone() }
-                bt_omp_effort(mut v, pal, width - BT_MODELS_RAIL - 12.0, level.to_f32() / 6.0, p.effort, model)
+                bt_omp_effort(mut v, pal, width - BT_MODELS_RAIL - 12.0, level.to_f32() / 5.0, p.effort, model)
             }
         }
         if rail > 0.0 {

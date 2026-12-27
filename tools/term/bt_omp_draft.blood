@@ -37,3 +37,40 @@ priv fn bt_omp_draft_view(mut v: ui.View<BtMsg>, home: BtOmp, box: BtOmpLayout, 
         }
     }
 }
+
+/// The live TSP editor already supplies a validated cursor offset. Preserve
+/// trailing spaces and empty lines, which the ANSI projection cannot do.
+priv fn bt_dock_editor(term: vt.Terminal, bar: str, chat: bool) -> Option<BtOmp> {
+    let (text, cursor, props) = term.sink.tsp_editor("omp.editor", "input") ?? return .None
+    if (props.get("chat") ?? return .None).as_bool() != .Some(chat) { return .None }
+    let home = BtOmp { model: bt_bar_read(bar).model, dock: true }
+    if home.model.is_empty() { return .None }
+    bt_omp_metadata(mut home, bar)
+    home.lines = std.text.split(text, "\n")
+    let left = std.text.split(text[0..cursor].clone(), "\n")
+    if left.is_empty() { return .None }
+    home.caret = left.len() - 1
+    home.before = left[home.caret].clone()
+    let right = std.text.splitn(text[cursor..text.len()].clone(), "\n", 2u64)
+    if !right.is_empty() { home.after = right[0].clone() }
+    if (try props.get("ghost")) is .Ok(g) { home.ghost = g.as_str() ?? "" }
+    if (try props.get("selected")) is .Ok(i) { home.selected = i.as_u64() ?? 0 }
+    if (try props.get("choices")) is .Ok(items) && items.is_array() {
+        for i in 0u64..std.num.min(items.len(), 64u64) {
+            let raw = items.at(i) ?? continue
+            let row = raw.as_str() ?? continue
+            let label = if row.starts_with("@") { "  $row" } else { row.clone() }
+            let item = bt_omp_item(label, home.model) ?? break
+            item.selected = i == home.selected
+            home.items.push(item)
+        }
+    }
+    if home.selected >= home.items.len() { home.selected = 0 }
+    if (try props.get("hints")) is .Ok(hints) && hints.is_array() {
+        for i in 0u64..std.num.min(hints.len(), 8u64) {
+            let raw = hints.at(i) ?? continue
+            home.hints.push(raw.as_str() ?? continue)
+        }
+    }
+    .Some(home)
+}

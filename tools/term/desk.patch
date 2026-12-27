@@ -2716,10 +2716,11 @@ index dc0518cc5..7154febdc 100644
          .None => dm_open_transport(parsed.mode, move auth_header, initial_size, mut pane, now0, mut actions),
      }
      let .Some(transport) = move open_tr else {
-@@ -1865,6 +1865,8 @@ priv struct BtWin {
+@@ -1865,6 +1865,9 @@ priv struct BtWin {
      drag_container_span: f32 = 0.0,
      bar_press_active: bool = false,
      pane_drag_active: bool = false,
++    effort_drag: Option<(PaneId, u64)> = .None,
 +    /// The pane being dragged to another place.
 +    moving: Option<PaneId> = .None,
      last_ptr_in_bar: bool = false,
@@ -4065,11 +4066,12 @@ index dc0518cc5..7154febdc 100644
          }
          return true
      }
-@@ -5387,15 +5967,16 @@ priv fn bt_handle_host_event(
+@@ -5387,15 +5967,17 @@ priv fn bt_handle_host_event(
          app.wins[wi].has_ptr = true
          app.wins[wi].pointer_x = px
          app.wins[wi].pointer_y = py
 +        bt_block_point(mut app, wi, px, py)
++        if bt_effort_move(mut app, wi, px, mux) { return true }
          if app.wins[wi].pane_drag_active {
              if ly_active_pane(app.wins[wi].model.ws) is .Some(pid) {
 -                let rect: LyRect = bt_pane_rect_for(app.wins[wi].model, pid)
@@ -4080,7 +4082,7 @@ index dc0518cc5..7154febdc 100644
              return true
          }
 -        let in_bar: bool = bar_h > 0.0 && py < bar_h
-+        let in_bar: bool = (bar_h > 0.0 && py < bar_h) || bt_over_desk(app.wins[wi].model, px, py) || px < bt_side_w(app.wins[wi].model)
++        let in_bar: bool = (bar_h > 0.0 && py < bar_h) || bt_over_desk(app.wins[wi].model, px, py) || px < bt_side_w(app.wins[wi].model) || bt_omp_point(app.wins[wi].model, px, py)
          let bar_pressed: bool = app.wins[wi].bar_press_active
          if in_bar || bar_pressed || app.wins[wi].last_ptr_in_bar {
              app.wins[wi].last_ptr_in_bar = in_bar
@@ -4128,7 +4130,8 @@ index dc0518cc5..7154febdc 100644
          if app.wins[wi].bar_press_active {
              app.wins[wi].bar_press_active = false
              let _ = bt_scene_input(mut app.wins[wi], ev, px, py)
-@@ -5433,7 +6037,7 @@ priv fn bt_handle_host_event(
+@@ -5433,7 +6037,8 @@ priv fn bt_handle_host_event(
++        app.wins[wi].effort_drag = .None
          if app.wins[wi].pane_drag_active {
              app.wins[wi].pane_drag_active = false
              if ly_active_pane(app.wins[wi].model.ws) is .Some(pid) {
@@ -4192,6 +4195,11 @@ index dc0518cc5..7154febdc 100644
          if ly_active_pane(win.model.ws) is .Some(pid) {
              if bt_find_pane_idx(win.model.panes.view_of(), pid) is .Some(pi) {
                  let rect: LyRect = bt_pane_rect_for(win.model, pid)
+@@ -5589,3 +6204,3 @@ priv fn bt_step_present_window(
+     let submit_pending: bool = win.sh.has_pending_submit()
+-    let chrome_dirty: bool = win.model.dirty || win.input_dirty || win.first_frame || win.pending_show || force_draw
++    let chrome_dirty: bool = win.model.dirty || win.input_dirty || win.first_frame || win.pending_show || force_draw || win.scene.wants_frame()
+     let need_draw: bool = chrome_dirty || any_pane_dirty || (offscreen && !win.has_presented)
 @@ -5735,12 +6352,41 @@ priv fn bt_poll_inline_locals(
      }
  }
@@ -4614,7 +4622,7 @@ index 1eebe1757..8f35a4ae0 100644
  /// plus an optional replacement Bash rcfile path. Always sets `TERM_PROGRAM` and
  /// `TERM_PROGRAM_VERSION`.
  priv fn bt_prepare_shell_env(
-@@ -465,15 +465,28 @@ priv fn bt_prepare_shell_env(
+@@ -465,15 +465,29 @@ priv fn bt_prepare_shell_env(
      command: str,
      enable_integration: bool,
      login_shell: bool,
@@ -4628,6 +4636,7 @@ index 1eebe1757..8f35a4ae0 100644
 +    // Where this terminal's own program is, for what a shell or an agent asks of it.
 +    env.push(("HSM_BTERM", bt_myself()))
 +    env.push(("BTERM_OMP_HOME", "1"))
++    env.push(("BTERM_OMP_TSP", "1"))
 +    env.push(("TERN_EXE", bt_myself()))
 +    env.push(("TERN_PANE_SOCKET", bt_ctl_socket()))
 +    if !enable_integration || command.len() > 0u64 {

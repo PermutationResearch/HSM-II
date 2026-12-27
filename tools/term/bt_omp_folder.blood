@@ -28,7 +28,7 @@ priv fn bt_draw_folder(mut v: ui.View<BtMsg>, pal: ChPalette, p: BtOmpPicker, w:
     let muted = ch_tone(pal, 0xB6BBC6, 0x595D65)
     let dim = ch_text_style(mut v, muted, 12.0, ui.FACE_REGULAR)
     let edge = ch_tone(pal, 0x363944, 0xD7D8DD)
-    let sheet = v.style(ui.Style { bg: .Some(ch_tone(pal, 0x20222A, 0xF2F2F4)), border: .Some(edge), border_w: 1.0, radius: 18.0, shadow_alpha: 0.30, shadow_blur: 18.0, shadow_dy: 5.0, clip_children: true })
+    let sheet = v.style(ui.Style { fade_enter: true, fade_exit: true, transition: .Curve(ui.motion.SWIFT.enter), enter_dy: 6.0, bg: .Some(ch_tone(pal, 0x20222A, 0xF2F2F4)), border: .Some(edge), border_w: 1.0, radius: 18.0, shadow_alpha: 0.30, shadow_blur: 18.0, shadow_dy: 5.0, clip_children: true })
     v.col("shade", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: box.left, top: box.top, right: box.left, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.10)) }) }) { mut v =>
         v.col("folder", ui.Box { w: .Fill, h: .Fixed { pt: box.height }, style: sheet }) { mut v =>
             v.row("search", ui.Box { w: .Fill, h: .Fixed { pt: 52.0 }, align: .Center, gap: 14.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
@@ -47,8 +47,9 @@ priv fn bt_draw_folder(mut v: ui.View<BtMsg>, pal: ChPalette, p: BtOmpPicker, w:
                     let row = p.rows[i].clone()
                     let selected = i == p.selected
                     let bg = if selected { ch_tone(pal, 0x393C47, 0xDFDFE3) } else { ui.Color.clear() }
-                    let style = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(ch_tone(pal, 0x303340, 0xE6E6EA)), radius: 8.0, clip_children: true })
+                    let style = v.style(ui.Style { bg: .Some(bg), transition: .Curve(ui.motion.LEAD.enter), hover_bg: .Some(ch_tone(pal, 0x303340, 0xE6E6EA)), radius: 8.0, clip_children: true })
                     v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, style, pad: ui.Insets.xy(15.0, 0.0), gap: 12.0, align: .Center }) { mut v =>
+                        v.on_click(.Noop)
                         v.describe(ch_selection(selected), row.label.clone())
                         let (icon, mark) = match row.label { "Move here" => ("checkmark", "✓"), ".." => ("chevron.left", "‹"), _ => ("folder", "▱") }
                         bt_omp_icon(mut v, icon, mark, muted)

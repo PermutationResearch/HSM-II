@@ -82,6 +82,9 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
     let soft = line.soft
     defer { if soft { let _ = try std.sys.Stdio.write_out("\u{1b}[?25h") } }
     std.sys.Stdio.write_out("\u{1b}[?2004h")?
+    let structured = line.home && std.sys.Env.var("BTERM_OMP_TSP") == .Some("1")
+    let seq: u64 = 0
+    defer { if seq > 0 { let _ = try std.sys.Stdio.write_out(OMP_CLOSE_EDITOR) } }
     let draft_top: u64 = 0
     let up: u64 = 0
     let drawn: str = ""
@@ -181,6 +184,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let text = if home { omp_draft(line, cols, high, mut draft_top) } else { line.rows(cols - std.num.min(shape_takes(shape), cols)) }
         let ghost = plain(line.ghost())
         let suggesting = home && !ghost.is_empty()
+        let dock: Option<OmpDock> = if structured && home { .Some(omp_editor_props(line, text, ghost)) } else { .None }
         if asked is .Nothing && shape.is_empty() && line.text.is_empty() && ghost.is_empty() && !line.normal && !line.soft && cols >= 48 && !line.full.on && !help.ime_safe {
             ghost = "Ask a question   ·   / commands   @ files"
         }
@@ -282,6 +286,12 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         Addons.note("dialog_vim", if !line.vim { "" } else if help.starts_normal { "normal" } else { "insert" })
         // What is left of the prompt once it is done with.
         let done: str = if !line.full.on { "$out\r\n" } else if asked is .Nothing || asked is .Complete || asked is .Drop || asked is .Quit { "" } else { line.full.note_down("$BLUE${if ascii { ">" } else { "›" }} $OFF${line.text}\n"); line.full.follow(cols, high) }
+        if home && structured { up = 0 }
+        if seq > 0 && asked is .Nothing && !home {
+            std.sys.Stdio.write_out(OMP_CLOSE_EDITOR)?
+            seq = 0
+            drawn = ""
+        }
         match asked {
             .Send => { std.sys.Stdio.write_out(if line.home && omp_returns_to_editor(line.text) { "\r$back\x1b[J" } else { done })?; let text = line.text.clone(); line.next(); if !nexts.is_empty() && !text.is_empty() { note_prediction(nexts, text) }; return .Text { text } },
             .Quit => { if line.may_quit(std.sys.Clock.wall().ns) { std.sys.Stdio.write_out(done)?; return .End }; asked = .Nothing; continue },
@@ -326,14 +336,27 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
                 // Keep a model click's draft on the primary screen. Repainting it
                 // as submitted text would add an unsent turn to the transcript.
                 if line.home && (line.order == "/model pick" || line.order == "omp-git" || line.order == "omp-folder") {
-                    line.clear_picker = "\r$back\x1b[J"
+                    line.clear_picker = if seq > 0 { OMP_CLOSE_EDITOR.clone() } else { "\r$back\x1b[J" }
+                    seq = 0
                 } else { std.sys.Stdio.write_out(done)? }
                 return .Order { text: line.order.clone() }
             },
             .Picture => { std.sys.Stdio.write_out(done)?; return .Picture },
             .Editor => { std.sys.Stdio.write_out(done)?; return .Editor },
             // Untouched, it is not drawn again, which would end a selection.
-            .Nothing => if out != drawn { std.sys.Stdio.write_out(out)?; drawn = out.clone() },
+            .Nothing => if out != drawn {
+                if dock is .Some(editor) {
+                    let next = editor.clone()
+                    next.selected = line.home_index
+                    for name in line.home_menu {
+                        next.choices.push(if name.starts_with("@") { std.text.trim_end(name) } else { no_escapes(menu_row(name, cols, help, false)) })
+                    }
+                    for x in extra { if x.starts_with("  ↳ ") { next.hints.push(no_escapes(x["  ↳ ".len()..x.len()])) } }
+                    seq += 1
+                    std.sys.Stdio.write_out(omp_editor_frame(next, seq))?
+                } else { std.sys.Stdio.write_out(out)? }
+                drawn = out.clone()
+            },
         }
         if help.on && line.text != told && !line.normal && !line.text.starts_with("/") && !line.text.starts_with("!") {
             told = line.text.clone()

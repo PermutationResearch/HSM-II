@@ -1,0 +1,37 @@
+namespace agent
+
+/// Blood's native editor is an output-only TSP dock. Keystrokes still
+/// belong to Line. Drafts never enter the composer status report.
+const OMP_CLOSE_EDITOR: str = "\x1b_tsp;x;{\"id\":\"omp.editor\",\"keep\":false}\x1b\\"
+
+@derive(std.Json)
+struct OmpDock {
+    text: str, cursor: u64, ghost: str, chat: bool,
+    choices: Vec<str>, selected: u64, hints: Vec<str>
+}
+
+/// TSP offsets count UTF-16 code units, not cells or UTF-8 bytes.
+fn omp_editor_props(line: Line, r: Rows, ghost: str) -> OmpDock {
+    let lines: Vec<str> = []
+    let cursor: u64 = 0
+    for i in 0u64..r.rows.len() {
+        let start = if i == 0 { "› ".len() } else { 2u64 }
+        let text = std.text.replace(plain(no_escapes(r.rows[i][start..r.rows[i].len()])), "\t", " ")
+        if i <= r.row {
+            let prefix = if i == r.row { first_columns(text, r.col.saturating_sub(2u64)) } else { text.clone() }
+            for c: u32 in std.text.chars(prefix) { cursor += if c > 65535u32 { 2u64 } else { 1u64 } }
+            if i < r.row { cursor += 1 }
+        }
+        lines.push(text)
+    }
+    OmpDock { text: std.text.join(lines, "\n"), cursor, ghost: first_columns(ghost, 120u64), chat: line.conversation, choices: [], selected: 0, hints: [] }
+}
+
+fn omp_editor_frame(dock: OmpDock, seq: u64) -> str {
+    let props = std.json.encode(dock)
+    let open = if seq == 1 { "\x1b_tsp;o;{\"id\":\"omp.editor\",\"mode\":\"inline\",\"listen\":false}\x1b\\" } else { "" }
+    let ops = if seq == 1 {
+        "[[\"add\",\"dock\",\"omp.editor\",null,{\"id\":\"dock\",\"k\":\"col\",\"c\":[{\"id\":\"input\",\"k\":\"editor\",\"p\":$props}]}],[\"focus\",\"input\"]]"
+    } else { "[[\"set\",\"input\",$props]]" }
+    "$open\x1b_tsp;f;{\"sf\":\"omp.editor\",\"s\":$seq,\"ops\":$ops}\x1b\\"
+}

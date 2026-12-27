@@ -124,6 +124,14 @@ fn omp_scope_key(mut scope: OmpScope, key: str) -> bool {
     if key == "\x1b[Z" { scope.active = (scope.active + size - 1) % size; return true }
     if omp_picker_index(key, "97", size) is .Some(i) { scope.active = i; return true }
     if omp_picker_index(key, "96", OMP_EFFORTS.len()) is .Some(i) { scope.effort = OMP_EFFORTS[i].clone(); return true }
+    if key == "\x1b[D" || key == "\x1b[C" || key == "\x1bOD" || key == "\x1bOC" {
+        for i in 0u64..OMP_EFFORTS.len() {
+            if OMP_EFFORTS[i] != scope.effort { continue }
+            let index = if key.ends_with("D") { i.saturating_sub(1u64) } else { std.num.min(i + 1, OMP_EFFORTS.len() - 1) }
+            scope.effort = OMP_EFFORTS[index].clone()
+            return true
+        }
+    }
     if key == "\x14" {
         let next: u64 = 0
         for i in 0..OMP_EFFORTS.len() { if OMP_EFFORTS[i] == scope.effort { next = (i + 1) % OMP_EFFORTS.len() } }

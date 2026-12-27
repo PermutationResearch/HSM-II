@@ -68,7 +68,7 @@ priv fn bt_omp_chat(term: vt.Terminal, bar: str, w: f32, h: f32) -> Option<BtOmp
     box.top = h - 110.0 - box.rise
     let chat = BtOmpChat { editor, box, busy }
     let cols = ((bt_omp_chat_width(w) - 40.0) / 8.5).to_u64()
-    let end = if busy { term.cursor().row + 1 } else { term.cursor().row.saturating_sub(1u64 + chat.editor.caret) }
+    let end = if busy { term.cursor().row + 1 } else if chat.editor.dock { term.cursor().row } else { term.cursor().row.saturating_sub(1u64 + chat.editor.caret) }
     let start = end
     for i in 0u64..end {
         let line = term.row_text(i)
@@ -92,7 +92,7 @@ priv fn bt_omp_chat(term: vt.Terminal, bar: str, w: f32, h: f32) -> Option<BtOmp
         }
         bt_omp_append(mut chat.rows, line, cols)
     }
-    if chat.rows.is_empty() { return .None }
+    if chat.rows.is_empty() && !chat.editor.dock { return .None }
     chat.start = chat.rows.len()
     let room = chat.box.top - 58.0
     while chat.start > 0 {
@@ -114,8 +114,10 @@ priv fn bt_draw_picker_overlay(mut v: ui.View<BtMsg>, pal: ChPalette, panel: BtO
     let back = ch_tone(pal, 0x111118, 0xF8F8F8)
     v.stack("model_overlay", ui.Box { w: .Fill, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(back), clip_children: true }) }) { mut v =>
         if bt_omp_chat(primary, bar, w, h) is .Some(chat) {
+            chat.editor.expanded = panel.mode == "model"
             bt_draw_omp_chat(mut v, pal, chat, w, h)
-        } else if panel.mode == "folder" && bt_omp_prompt(primary, bar) is .Some(home) && bt_omp_layout(home, w, h) is .Some(layout) {
+        } else if bt_omp_prompt(primary, bar) is .Some(home) && bt_omp_layout(home, w, h) is .Some(layout) {
+            home.expanded = panel.mode == "model"
             bt_draw_omp(mut v, pal, home, layout, w, h)
         } else {
             let editor = bt_omp_prompt(primary, bar) ?? BtOmp { model: bt_bar_read(bar).model }
