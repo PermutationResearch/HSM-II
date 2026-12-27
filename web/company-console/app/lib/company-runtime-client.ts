@@ -1,6 +1,6 @@
 import type { HsmTaskRow } from "@/app/lib/hsm-api-types";
 import { asArray, asObject, type AgentRunRecord } from "@/app/lib/runtime-contract";
-import { isJsonValue, isStringValue } from "@/app/lib/json-value";
+import { isJsonValue, isStringValue, isNumberValue } from "@/app/lib/json-value";
 import type { JsonValue } from "@/app/lib/json-value";
 
 type ApiErrorContract = { error?: string };
@@ -86,11 +86,14 @@ export async function postRunFeedback<T extends object>(
   runId: string,
   payload: T,
 ): Promise<{ eventId?: string }> {
-  const res = await fetch(`${apiBase}/api/company/companies/${companyId}/agent-runs/${runId}/feedback`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
+  const res = await fetch(
+    `${apiBase}/api/company/companies/${companyId}/agent-runs/${runId}/feedback`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
   const json = await readJson(res);
   if (!res.ok) {
     throw new Error(errorFromJson(json, res.statusText));
@@ -161,14 +164,58 @@ export async function postTaskStigmergicNote<T extends object>(
   return { context_notes: o?.context_notes };
 }
 
+/** Reconcile an ambiguous create using the persisted intent label, never the task title. */
+export async function findTaskByIntent(
+  apiBase: string,
+  companyId: string,
+  label: string,
+  signal: AbortSignal,
+) {
+  let offset = 0;
+  for (;;) {
+    const response = await fetch(
+      `${apiBase}/api/company/companies/${companyId}/tasks?limit=500&offset=${offset}`,
+      {
+        cache: "no-store",
+        credentials: "include",
+        signal,
+      },
+    );
+    const page = asObject(await readJson(response));
+    if (!response.ok || !Array.isArray(page?.tasks)) {
+      throw new Error("Could not check whether the task was created. Retry to check again.");
+    }
+    for (const row of page.tasks) {
+      const task = asObject(row);
+      const refs = task?.capability_refs;
+      if (
+        task?.company_id === companyId &&
+        isStringValue(task.id) &&
+        Array.isArray(refs) &&
+        refs.some((ref) => asObject(ref)?.kind === "label" && asObject(ref)?.ref === label)
+      )
+        return task.id;
+    }
+    const next = page.next_offset;
+    if (next === null) return null;
+    if (!isNumberValue(next) || !Number.isInteger(next) || next <= offset) {
+      throw new Error("Task lookup returned an incomplete page.");
+    }
+    offset = next;
+  }
+}
+
 export async function createCompanyTask<T extends object>(
   apiBase: string,
   companyId: string,
   payload: T,
+  idempotencyKey?: string,
 ): Promise<{ taskId?: string }> {
+  const headers = new Headers({ "Content-Type": "application/json" });
+  if (idempotencyKey) headers.set("Idempotency-Key", idempotencyKey);
   const res = await fetch(`${apiBase}/api/company/companies/${companyId}/tasks`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify(payload),
   });
   const json = await readJson(res);
@@ -185,7 +232,12 @@ export async function callResumeRun(payload: {
   runId: string;
   taskId: string;
   persona: string;
-}): Promise<{ run_id?: string; status?: string; execution_mode?: string; execution_verified?: boolean }> {
+}): Promise<{
+  run_id?: string;
+  status?: string;
+  execution_mode?: string;
+  execution_verified?: boolean;
+}> {
   const res = await fetch("/api/agent-runs/resume", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -237,6 +289,8 @@ export async function callResolveRunInteraction(payload: {
   return {
     ok: o?.ok === true,
     loop_state: isStringValue(o?.loop_state) ? o.loop_state : undefined,
-    pending_interactions: Array.isArray(o?.pending_interactions) ? o.pending_interactions : undefined,
+    pending_interactions: Array.isArray(o?.pending_interactions)
+      ? o.pending_interactions
+      : undefined,
   };
 }

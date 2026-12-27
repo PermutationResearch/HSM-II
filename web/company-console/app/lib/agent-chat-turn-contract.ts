@@ -2,6 +2,9 @@ import type { HostModelBinding } from "@/app/lib/host-model-binding";
 import type { JsonValue } from "@/app/lib/json-value";
 import type { PowerModeState } from "@/app/lib/power-mode";
 
+/** A missing receipt after this window cannot establish that the turn was never admitted. */
+export const EXPLICIT_TTL_MS = 10 * 60_000;
+
 export type AgentChatNote = {
   at: string;
   actor: string;
