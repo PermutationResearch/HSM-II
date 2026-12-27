@@ -1123,10 +1123,11 @@ test("scripts shards keep the slowest files apart wherever their names sort", (t
 
 test("focused setup checkouts retain inventory, runtime dependencies and cross-package fixtures", (t) => {
   const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
-  for (const [id, files] of [
+  for (const [id, files, excluded = ""] of [
     [
       "node:skills/anatomy/scripts",
-      "skills/anatomy/scripts/drive.mjs web/company-console/bun.lock",
+      "skills/anatomy/scripts/drive.mjs skills/anatomy/kit/react/draw.tsx web/company-console/package.json web/company-console/bun.lock",
+      "web/company-console/app/layout.tsx web/company-console/public/brand.png",
     ],
     [
       "package:integrations/company-os-chatgpt",
@@ -1138,7 +1139,10 @@ test("focused setup checkouts retain inventory, runtime dependencies and cross-p
     ],
     [
       "package:web/market-desk",
-      "web/market-desk/server.mjs web/research/core/desk-extensions.mjs docs/company-os/schema.json",
+      "web/market-desk/server.mjs web/research/core/desk-extensions.mjs docs/company-os/schema.json " +
+        "web/research/core/json-runtime/package-lock.json web/market-desk/package-lock.json " +
+        "docs/company-os/optchat.v1.conformance.json scripts/ci-npm-with-chromium.mjs scripts/ci-no-skips-reporter.mjs",
+      "docs/company-os/evidence/backup.gz scripts/unrelated.sh config/unrelated.json schemas/unrelated.json",
     ],
     [
       "node:console-orphans",
@@ -1156,16 +1160,18 @@ test("focused setup checkouts retain inventory, runtime dependencies and cross-p
     const result = shell(
       `
       git init -q
-      for file in $FILES dogfood-output/video.mp4; do mkdir -p "$(dirname "$file")"; touch "$file"; done
+      for file in $FILES $EXCLUDED dogfood-output/video.mp4; do mkdir -p "$(dirname "$file")"; touch "$file"; done
       git add -f .
       git -c user.name=Fixture -c user.email=fixture@example.org commit -qm initial
       printf '%s' "$PATTERNS" | git sparse-checkout set --no-cone --stdin
       test ! -f dogfood-output/video.mp4
       for file in $FILES; do test -f "$file" || { echo "missing $file"; exit 1; }; done
+      for file in $EXCLUDED; do test ! -f "$file" || { echo "unnecessary $file"; exit 1; }; done
     `,
       fixture(t),
       {
         PATTERNS: paths,
+        EXCLUDED: excluded,
         FILES: files + " scripts/ci-suite-inventory.mjs other/sample.test.mjs other/package.json",
       },
     );

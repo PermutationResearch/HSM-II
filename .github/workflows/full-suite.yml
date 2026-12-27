@@ -174,20 +174,18 @@ jobs:
         bun.lock*
         .npmrc
         bunfig.toml
+      # Inventory includes the Console manifest and lock for Anatomy's React tooling.
       ANATOMY_CHECKOUT: |-
         /skills/anatomy/
-        /web/company-console/
       DURABLE_CHECKOUT: |-
         /services/companyos-pi-durable/
         /docs/company-os/optchat.v1*.json
+      # Inventory includes scripts/ci-*. Research reads the OptChat JSON contracts.
       MARKET_CHECKOUT: |-
         /web/market-desk/
         /web/research/
-        /docs/company-os/
+        /docs/company-os/*.json
         /integrations/company-os-chatgpt/
-        /scripts/
-        /config/
-        /schemas/
       CONSOLE_CHECKOUT: |-
         /*
         !/dogfood-output/

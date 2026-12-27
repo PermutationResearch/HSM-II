@@ -2,7 +2,7 @@
 // Prepares declared suite dependencies. Plans are reviewable; execution never
 // falls back to an unfrozen install, suppresses install scripts, or retries.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statfsSync, statSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -224,9 +224,35 @@ console.log("verified Chromium executable: " + executable);
   };
 }
 
+// Keep npm's tarballs and Playwright's compressed downloads off the disk
+// unpacking node_modules and Chromium. Both installed trees stay in place for
+// the normal cache/save steps. Small containers and warm npm caches opt out.
+function marketScratch() {
+  if (env.npm_config_cache || env.NPM_CONFIG_CACHE) return;
+  if (env.CI_MARKET_SCRATCH_ROOT)
+    return mkdtempSync(join(resolve(env.CI_MARKET_SCRATCH_ROOT), "market-"));
+  if (env.GITHUB_ACTIONS !== "true" || process.platform !== "linux") return;
+  try {
+    const { bsize, bavail } = statfsSync("/dev/shm");
+    if (bsize * bavail >= 1024 ** 3) return mkdtempSync("/dev/shm/market-");
+  } catch (error) {
+    console.error(`ci-prepare-suite: shared memory unavailable (${error.code})`);
+  }
+}
+
+async function installMarketDependencies(root, commands) {
+  const scratch = marketScratch();
+  try {
+    if (scratch) console.error("ci-prepare-suite: using temporary Market Desk download cache");
+    return await runMarketInstalls(root, commands, scratch);
+  } finally {
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
 // The Market Desk install has no lifecycle dependency on the sibling JSON
 // renderer. Start both within the setup clock, then join before browser probes.
-async function installMarketDependencies(root, commands) {
+async function runMarketInstalls(root, commands, scratch) {
   const results = await Promise.all(
     commands.map(
       (command) =>
@@ -238,6 +264,16 @@ async function installMarketDependencies(root, commands) {
             // the renderer and both Chromium distributions install in parallel.
             env: {
               ...env,
+              ...(scratch && {
+                npm_config_cache: scratch,
+                CI_MARKET_DOWNLOAD_DIR: scratch,
+                // Reduce collection churn while npm resolves the wallet tree.
+                NODE_OPTIONS: env.NODE_OPTIONS || "--max-semi-space-size=64",
+              }),
+              // Use the same locked linked layout when Chromium is cached
+              // and the Market Desk npm install runs directly.
+              ...(command.cwd === "web/market-desk" &&
+                command.runner === "npm" && { npm_config_install_strategy: "linked" }),
               UV_THREADPOOL_SIZE: env.UV_THREADPOOL_SIZE ?? "24",
               npm_config_maxsockets: "64",
             },

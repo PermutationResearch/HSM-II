@@ -654,25 +654,36 @@ test("cold Market Desk setup overlaps only the locked browser and still requires
     `#!/usr/bin/env bash
 set -eu
 test "$1" = ci
+test -d "$npm_config_cache" || exit 79
+echo "$npm_config_cache" >> "$INSTALLER_CALLS"
 if [[ "$PWD" == */web/market-desk ]]; then
+  test "$npm_config_install_strategy" = linked || exit 78
   for i in {1..100}; do
     if [[ -e "$INSTALLER_CALLS.browser" ]];then exit 83;fi
     sleep 0.02
   done
   exit 81
 fi
+if [[ "$PWD" == */web/research/core/json-runtime ]]; then exit 0; fi
 node -e 'const core=require("./package-lock.json").packages["node_modules/playwright-core"]; if(core.version!=="1.2.3"||core.integrity!=="sha512-"+"A".repeat(86)+"==") process.exit(77)'
 mkdir -p node_modules/playwright-core
-echo 'if(process.argv.slice(2).join(" ")!=="install chromium")process.exit(76);require("node:fs").writeFileSync(process.env.INSTALLER_CALLS+".browser","done")' >node_modules/playwright-core/cli.js
+echo 'if(process.argv.slice(2).join(" ")!=="install chromium")process.exit(76);require("node:fs").writeFileSync(process.env.INSTALLER_CALLS+".browser",require("node:os").tmpdir())' >node_modules/playwright-core/cli.js
 `,
   );
   const args = ["--suite", "package:web/market-desk", "--phase", "setup"];
   const cold = invoke(root, args, {
     ...stub.environment,
     CI_CHROMIUM_CACHED: "false",
+    CI_MARKET_SCRATCH_ROOT: root,
+    npm_config_cache: "",
+    NPM_CONFIG_CACHE: "",
     PLAYWRIGHT_BROWSERS_PATH: join(root, "browsers"),
   });
   assert.equal(cold.status, 83, cold.stderr);
+  const scratch = readFileSync(stub.calls + ".browser", "utf8");
+  assert.equal(dirname(scratch), root);
+  assert.deepEqual(readFileSync(stub.calls, "utf8").trim().split("\n"), Array(3).fill(scratch));
+  assert.equal(existsSync(scratch), false, "clean up temporary downloads even on failure");
   // A second run has working npm installs. A failing standalone launch must
   // still stop setup before publishing the executable from the main tree.
   writeFileSync(
@@ -756,8 +767,9 @@ test("Market Desk joins both frozen installs before probing Chromium and propaga
     `#!/usr/bin/env bash
 set -eu
 test "$#" = 1 && test "$1" = ci || exit 91
+test "$npm_config_cache" = "$INSTALLER_CALLS.cache" || exit 94
 case "$PWD" in
-  */web/market-desk) mine=desk; other=renderer; status=0 ;;
+  */web/market-desk) test "$npm_config_install_strategy" = linked || exit 95; mine=desk; other=renderer; status=0 ;;
   */web/research/core/json-runtime) mine=renderer; other=desk; status=73 ;;
   *) exit 92 ;;
 esac
@@ -772,6 +784,8 @@ exit 93
   const result = invoke(root, ["--suite", "package:web/market-desk", "--phase", "setup"], {
     ...stub.environment,
     CI_CHROMIUM_CACHED: "true",
+    CI_MARKET_SCRATCH_ROOT: root,
+    npm_config_cache: stub.calls + ".cache",
   });
   assert.equal(result.status, 73, result.stderr);
   assert.deepEqual(readFileSync(stub.calls, "utf8").trim().split("\n").sort(), [
