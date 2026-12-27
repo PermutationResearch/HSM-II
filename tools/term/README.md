@@ -7,9 +7,15 @@ Blood Terminal puts the Company OS cockpit beside its panes. It builds on
 The first tab exposes the same controls as a second tab. Wide windows
 include Split Right, Split Down and Find alongside the command palette.
 Open the palette with Cmd+Shift+P on macOS or Ctrl+Shift+P on Linux.
-Search by pane title, folder, session or command. Use the arrow keys to
-select, Enter to open and Esc to close. In Find, Enter steps forward,
-Shift+Enter steps back, Alt+C toggles case and Esc returns to the shell.
+Search by pane title, folder, session or command. Click a category or use
+Tab and Shift+Tab to switch categories without losing the query. On narrow
+windows the category button cycles through the same choices. Use the arrow
+keys to select, Enter to open and Esc to close.
+
+Find starts at the most recent match. Use Enter or Down to go forward,
+Shift+Enter or Up to go back, Alt+C to toggle case, Ctrl+U to clear the
+query and Esc to return to the shell. The matching controls appear beside
+the search field as space permits.
 
     tools/term/build.sh             # Linux binaries or a macOS app in tools/term/build
     tools/term/build.sh --test      # run Blood tests before building

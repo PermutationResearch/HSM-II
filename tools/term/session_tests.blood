@@ -243,3 +243,28 @@ test "smooth wheel scroll steps by rows and reverses without drifting" {
         assert saved.config.scrollbar == mode && saved.config.smooth_scroll
     }
 }
+
+priv fn st_find_click(mut pane: ui.terminal.PaneState, x: f32, mut actions: Vec<ui.terminal.PaneAction>) {
+    pane.handle_input(.PointerDown { button: .Left, col: 0, row: 0, x_pt: x, y_pt: 24.0, clicks: .Single, mods: vt.KeyMods.none() }, 3u64, mut actions)
+    pane.handle_input(.PointerUp { button: .Left, col: 0, row: 0, x_pt: x, y_pt: 24.0, mods: vt.KeyMods.none() }, 4u64, mut actions)
+}
+
+test "Find starts at the latest match and consumes clicks before VT mouse forwarding" {
+    let pane = ui.terminal.PaneState.with_scrollback(24, 100, .Dark, 80, .Other)
+    let actions = Vec.new<ui.terminal.PaneAction>()
+    pane.feed(std.bytes.of_str("\x1b[?1000hHello\r\nhello"), 1u64, mut actions)
+    pane.handle_input(.Resize { width_pt: 1000.0, height_pt: 600.0 }, 2u64, mut actions)
+    pane.set_find_query("Hello")
+    assert pane.overlay is .Find(f) && f.matches.len() == 2 && f.active == 1
+    st_find_click(mut pane, 922.0, mut actions)
+    assert pane.overlay is .Find(f) && f.active == 0
+    st_find_click(mut pane, 948.0, mut actions)
+    assert pane.overlay is .Find(f) && f.active == 1
+    st_find_click(mut pane, 794.0, mut actions)
+    assert pane.overlay is .Find(f) && f.case_sensitive && f.matches.len() == 1
+    st_find_click(mut pane, 820.0, mut actions)
+    assert pane.overlay is .Find(f) && f.query.is_empty()
+    st_find_click(mut pane, 974.0, mut actions)
+    assert pane.overlay is .None
+    for a in actions { assert !(a is .SendBytes(_)) }
+}
