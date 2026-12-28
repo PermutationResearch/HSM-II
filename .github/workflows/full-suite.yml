@@ -23,6 +23,7 @@ jobs:
     outputs:
       suites: ${{ steps.inventory.outputs.suites }}
       rust: ${{ steps.inventory.outputs.rust }}
+      console: ${{ steps.inventory.outputs.console }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -44,7 +45,9 @@ jobs:
           const full = inventory.suites.filter(s => s.profile === 'full');
           const rust = full.filter(s => s.id === 'rust:workspace');
           if (rust.length !== 1 || rust[0].kind !== 'rust') throw new Error('Expected exactly one full Rust workspace');
-          const suites = full.filter(s => s.id !== 'rust:workspace').flatMap(suite => {
+          const live = full.filter(s => s.id === 'package:web/company-console');
+          if (live.length !== 1 || live[0].kind !== 'package') throw new Error('Expected exactly one full live Console package');
+          const suites = full.filter(s => s !== rust[0] && s !== live[0]).flatMap(suite => {
             const anatomy = suite.id === 'node:skills/anatomy/scripts';
             const recovery = /^node:tasks\/session-integration-recovery-01a134ae\/human-inventory\/(fixture|recognition-red)\/scripts$/.test(suite.id);
             const tern = suite.id === 'python:integrations/tern-spotifast:unittest';
@@ -63,7 +66,8 @@ jobs:
           if (!suites.length) throw new Error('Full suite selected zero entrypoints');
           appendFileSync(process.env.GITHUB_OUTPUT, 'suites=' + JSON.stringify(suites) + '\n');
           appendFileSync(process.env.GITHUB_OUTPUT, 'rust=' + JSON.stringify(rust) + '\n');
-          console.log('Full entrypoints:', suites.length + rust.length);
+          appendFileSync(process.env.GITHUB_OUTPUT, 'console=' + JSON.stringify(live) + '\n');
+          console.log('Full entrypoints:', suites.length + rust.length + live.length);
           console.log('Separate deployment scenarios:', inventory.profiles.scenario);
           console.log('Inventory limitations:', inventory.gaps);
           JS
@@ -141,8 +145,6 @@ jobs:
     outputs:
       modules: ${{ steps.cold_market.outputs.modules }}
       browser: ${{ steps.cold_market.outputs.browser }}
-      console_modules: ${{ steps.cold_console.outputs.modules }}
-      console_browser: ${{ steps.cold_console.outputs.browser }}
     # The locked Playwright release has Chromium dependencies for 24.04.
     runs-on: ${{ matrix.suite && (matrix.suite.id == 'node:services/executor/seatbelt' || matrix.suite.id == 'node:tools/term/web' || matrix.suite.id == 'node:console-keychain' || matrix.suite.id == 'python:scripts/macos-workspace-pilot:unittest' || matrix.suite.id == 'python:integrations/tern-spotifast:unittest') && (vars.CI_RUNNER_MACOS_ARM64 || 'macos-15') || vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-24.04' }}
     timeout-minutes: 4
@@ -152,7 +154,7 @@ jobs:
         suite: ${{ fromJSON(needs.inventory.outputs.suites) }}
     services: &suite_services
       postgres:
-        image: ${{ (matrix.suite.kind == 'rust' || matrix.suite.id == 'node:scripts:handbook' || matrix.suite.id == 'node:console-orphans' || matrix.suite.id == 'package:web/company-console') && 'pgvector/pgvector:pg16' || '' }}
+        image: ${{ ((matrix.suite.kind == 'rust' && matrix.suite.id != 'rust:workspace') || matrix.suite.id == 'node:scripts:handbook' || matrix.suite.id == 'node:console-orphans' || matrix.suite.id == 'package:web/company-console') && 'pgvector/pgvector:pg16' || '' }}
         env:
           POSTGRES_USER: hsm
           POSTGRES_PASSWORD: hsm
@@ -290,6 +292,24 @@ jobs:
             ? `CARGO_BUILD_JOBS=${availableParallelism()}` : 'RUST_MIN_STACK=8388608';
           appendFileSync(process.env.GITHUB_ENV, setting + '\n');
           JS
+      # Job services start before checkout. Start the same isolated pgvector
+      # container concurrently and require its health before any preparation.
+      - name: Start workspace PostgreSQL during checkout
+        if: matrix.suite.id == 'rust:workspace'
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/pg-workspace.XXXXXXXX")
+          echo "CI_PG_DIR=$work" >> "$GITHUB_ENV"
+          (
+            cd "$work"
+            trap 'echo "$?" > result.tmp; mv result.tmp result' EXIT
+            docker run --detach --rm --cidfile container \
+              -p 127.0.0.1:5432:5432 \
+              -e POSTGRES_USER=hsm -e POSTGRES_PASSWORD=hsm -e POSTGRES_DB=hsm_ci \
+              --health-cmd "pg_isready -U hsm -d hsm_ci" \
+              --health-interval 1s --health-timeout 1s --health-retries 10 \
+              pgvector/pgvector:pg16
+          ) </dev/null >"$work/start.log" 2>&1 &
       # The stable install and the full-history checkout are independent.
       # Keep both inside the setup clock and join before rust-cache keys rustc.
       - name: Start stable Rust install during workspace checkout
@@ -412,6 +432,42 @@ jobs:
         if: (matrix.suite.kind == 'rust' && matrix.suite.id != 'rust:workspace') || matrix.suite.id == 'package:crates/hsm-agent-bindings' || matrix.suite.id == 'node:scripts:desktop-binding'
         with:
           toolchain: ${{ matrix.suite.id == 'node:scripts:desktop-binding' && '1.97.0' || 'stable' }}
+      - name: Require healthy workspace PostgreSQL
+        if: matrix.suite.id == 'rust:workspace'
+        run: |
+          set -euo pipefail
+          cd "$CI_PG_DIR"
+          for ((i=0; i<300; i++)); do test -f result && break; sleep .1; done
+          cat start.log
+          test "$(cat result)" = 0
+          test -s container
+          for ((i=0; i<60; i++)); do
+            health=$(docker inspect --format '{{.State.Health.Status}}' "$(cat container)")
+            case "$health" in
+              healthy)
+                echo "CI_WORKSPACE_PG=$(cat container)" >> "$GITHUB_ENV"
+                exit 0 ;;
+              starting) sleep .25 ;;
+              *) exit 1 ;;
+            esac
+          done
+          echo "::error::Workspace PostgreSQL failed to become healthy"
+          exit 1
+      - name: Start native tools and SQLx fixtures during Rust cache restore
+        if: matrix.suite.id == 'rust:workspace'
+        env:
+          POSTGRES_CONTAINER: ${{ env.CI_WORKSPACE_PG }}
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/workspace-setup.XXXXXXXX")
+          echo "CI_WORKSPACE_SETUP=$work" >> "$GITHUB_ENV"
+          (
+            status=0
+            GITHUB_ENV="$work/env" GITHUB_PATH="$work/path" \
+              bash scripts/ci-rust-workspace-prereqs.sh || status=$?
+            echo "$status" > "$work/result.tmp"
+            mv "$work/result.tmp" "$work/result"
+          ) </dev/null >"$work/install.log" 2>&1 &
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         if: matrix.suite.kind == 'rust' || matrix.suite.id == 'package:crates/hsm-agent-bindings' || matrix.suite.id == 'node:scripts:desktop-binding'
         with:
@@ -563,20 +619,26 @@ jobs:
           "$compiler" --version | grep -F 'blood 0.0.23 '
           "$compiler" pkg fetch
           echo "KEEP_COMPILER=$compiler" >> "$GITHUB_ENV"
-      - name: Provision native tools and SQLx fixtures for the complete Rust workspace
+      - name: Require native tools and SQLx fixtures before setup ends
         if: matrix.suite.id == 'rust:workspace'
-        env:
-          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: bash scripts/ci-rust-workspace-prereqs.sh
+        run: |
+          set -euo pipefail
+          cd "$CI_WORKSPACE_SETUP"
+          while [[ ! -f result ]] && (( $(date +%s) - CI_SETUP_STARTED < 60 )); do sleep .1; done
+          cat install.log
+          test "$(cat result)" = 0
+          test -s env && test -s path || exit 1
+          cat env >> "$GITHUB_ENV"
+          cat path >> "$GITHUB_PATH"
       - name: Enforce complete setup budget
         run: &setup_budget |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
           echo "Complete setup: ${elapsed}s / 60s"
-          [[ "${GITHUB_JOB:-}" == rust-workspace ]] || test "$elapsed" -lt 60
+          test "$elapsed" -lt 60
       - name: Start running clock
         run: &start_running echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - name: Build native suite prerequisites
-        run: node scripts/ci-budget.mjs --seconds ${{ matrix.suite.id == 'rust:workspace' && '18000' || '150' }} --label build -- node scripts/ci-prepare-suite.mjs --suite '${{ matrix.suite.id }}' --phase build
+        run: node scripts/ci-budget.mjs --seconds 150 --label build -- node scripts/ci-prepare-suite.mjs --suite '${{ matrix.suite.id }}' --phase build
       - name: Build handbook test databases from pre-handbook migrations
         if: matrix.suite.id == 'node:scripts:handbook'
         run: bash scripts/ci-handbook-baseline.sh
@@ -718,7 +780,7 @@ jobs:
           elif [[ '${{ matrix.suite.id }}' == node:console-orphans ]]; then
             launcher=(bash scripts/check-committed-tree-starts.sh HEAD --console-admission)
           fi
-          "${launcher[@]}" node scripts/ci-budget.mjs --seconds ${{ matrix.suite.id == 'rust:workspace' && '18000' || github.event_name == 'pull_request' && '60' || '150' }} --label '${{ matrix.suite.id }}' -- node scripts/ci-suite-inventory.mjs run --suite '${{ matrix.suite.id }}'
+          "${launcher[@]}" node scripts/ci-budget.mjs --seconds ${{ github.event_name == 'pull_request' && '60' || '150' }} --label '${{ matrix.suite.id }}' -- node scripts/ci-suite-inventory.mjs run --suite '${{ matrix.suite.id }}'
       - name: Stop agent chat model
         if: always() && steps.agent-chat-model.outputs.pid != ''
         env:
@@ -732,9 +794,11 @@ jobs:
         run: &running_budget |
           elapsed=$(( $(date +%s) - CI_RUNNING_STARTED ))
           echo "Complete running: ${elapsed}s / 150s"
-          [[ "${GITHUB_JOB:-}" == rust-workspace ]] || test "$elapsed" -lt 150
-      - name: Report Rust workspace performance separately from correctness
-        if: always() && matrix.suite.id == 'rust:workspace'
+          test "$elapsed" -lt 150
+      - name: Report dedicated suite timing and enforced limits
+        if: always() && (matrix.suite.id == 'rust:workspace' || matrix.suite.id == 'package:web/company-console')
+        env:
+          CI_TIMING_SUITE: ${{ matrix.suite.id }}
         run: |
           node --input-type=module <<'JS'
           import { appendFileSync, existsSync, readFileSync } from 'node:fs';
@@ -746,25 +810,34 @@ jobs:
               phases.set(record.label, record);
             }
           }
-          const build = phases.get('build'), tests = phases.get('rust:workspace');
+          const suite = process.env.CI_TIMING_SUITE ?? 'rust:workspace';
+          const live = suite === 'package:web/company-console';
+          const build = phases.get('build'), tests = phases.get(suite);
           const rows = [
             ['Setup', CI_RUNNING_STARTED - CI_SETUP_STARTED, 60],
             ['Build', build?.elapsed, 150, build?.exit],
             ['Tests', tests?.elapsed, GITHUB_EVENT_NAME === 'pull_request' ? 60 : 150, tests?.exit],
             ['Total running', Date.now() / 1000 - CI_RUNNING_STARTED, 150],
           ];
-          const lines = ['## Rust workspace performance', '', 'Reference times are diagnostic. The required job has a 300-minute deadline.', '',
-            '| Phase | Seconds | Reference (s) | Exit |', '|---|---:|---:|---:|'];
+          const lines = [live ? '## Live Console performance' : '## Rust workspace performance', '',
+            'The setup, build, test and running limits apply within a four-minute deadline.', '',
+            '| Phase | Seconds | Limit (s) | Exit |', '|---|---:|---:|---:|'];
           for (const [name, elapsed, reference, exit] of rows) {
             const display = Number.isFinite(elapsed) ? elapsed.toFixed(2) : 'unavailable';
             lines.push(`| ${name} | ${display} | ${reference} | ${exit ?? '—'} |`);
           }
           appendFileSync(GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');
           JS
+      - name: Stop workspace PostgreSQL
+        if: always() && matrix.suite.id == 'rust:workspace'
+        run: |
+          if [[ -n "${CI_PG_DIR:-}" && -s "$CI_PG_DIR/container" ]]; then
+            docker stop "$(cat "$CI_PG_DIR/container")"
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: ${{ matrix.suite.id == 'rust:workspace' && 'timings-rust-workspace' || format('timings-{0}', strategy.job-index) }}
+          name: ${{ matrix.suite.id == 'rust:workspace' && 'timings-rust-workspace' || matrix.suite.id == 'package:web/company-console' && 'timings-live-console' || format('timings-{0}', strategy.job-index) }}
           path: timings.jsonl
           if-no-files-found: warn
 
@@ -774,11 +847,27 @@ jobs:
     name: full / ${{ matrix.suite.id }}${{ matrix.suite.suffix }}
     needs: inventory
     runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-24.04' }}
-    timeout-minutes: 300
+    timeout-minutes: 4
     strategy:
       fail-fast: false
       matrix:
         suite: ${{ fromJSON(needs.inventory.outputs.rust) }}
+    services: *suite_services
+    env: *suite_environment
+    steps: *suite_steps
+
+  live-console:
+    name: full / ${{ matrix.suite.id }}${{ matrix.suite.suffix }}
+    needs: [inventory, admission-console, console-renderer]
+    outputs:
+      console_modules: ${{ steps.cold_console.outputs.modules }}
+      console_browser: ${{ steps.cold_console.outputs.browser }}
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-24.04' }}
+    timeout-minutes: 4
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.inventory.outputs.console) }}
     services: *suite_services
     env: *suite_environment
     steps: *suite_steps
@@ -912,8 +1001,8 @@ jobs:
         run: node scripts/ci-prepare-suite.mjs --suite package:web/market-desk --phase setup
 
   seed-console:
-    needs: suites
-    if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.suites.outputs.console_modules != '' && needs.suites.outputs.console_browser != ''
+    needs: live-console
+    if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs['live-console'].outputs.console_modules != '' && needs['live-console'].outputs.console_browser != ''
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
@@ -935,13 +1024,13 @@ jobs:
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         id: dependencies
         with:
-          key: ${{ needs.suites.outputs.console_modules }}
+          key: ${{ needs['live-console'].outputs.console_modules }}
           path: |
             **/node_modules
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         id: chromium
         with:
-          key: ${{ needs.suites.outputs.console_browser }}
+          key: ${{ needs['live-console'].outputs.console_browser }}
           path: .ci/playwright
       - name: Seed only after frozen install and both Chromium launches succeed
         env:
@@ -952,20 +1041,21 @@ jobs:
   gate:
     name: Full suite gate
     if: always()
-    needs: [inventory, suites, rust-workspace]
+    needs: [inventory, suites, rust-workspace, live-console]
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 1
     env:
       INVENTORY_RESULT: ${{ needs.inventory.result }}
       SUITES_RESULT: ${{ needs.suites.result }}
       RUST_RESULT: ${{ needs.rust-workspace.result }}
+      CONSOLE_RESULT: ${{ needs.live-console.result }}
     steps:
       - name: Refuse failed, cancelled, skipped or empty validation
-        run: test "$INVENTORY_RESULT" = success && test "$SUITES_RESULT" = success && test "$RUST_RESULT" = success
+        run: test "$INVENTORY_RESULT" = success && test "$SUITES_RESULT" = success && test "$RUST_RESULT" = success && test "$CONSOLE_RESULT" = success
 
   repair-evidence:
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'PermutationResearch/HSM-II' && needs.inventory.result == 'success'
-    needs: [inventory, suites, rust-workspace]
+    needs: [inventory, suites, rust-workspace, live-console]
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:

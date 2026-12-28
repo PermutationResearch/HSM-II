@@ -28,6 +28,7 @@ assert.equal(parsed.status, 0, parsed.stderr);
 const workflow = JSON.parse(parsed.stdout);
 const { inventory, suites, gate } = workflow.jobs;
 const rustWorkspace = workflow.jobs["rust-workspace"];
+const liveConsole = workflow.jobs["live-console"];
 const suiteSteps = suites.steps;
 const renderer = workflow.jobs["console-renderer"];
 const inventoryStep = inventory.steps.find((step) => step.id === "inventory");
@@ -83,6 +84,7 @@ function discover(t, payload) {
 }
 
 const workspace = { id: "rust:workspace", kind: "rust", profile: "full" };
+const consoleSuite = { id: "package:web/company-console", kind: "package", profile: "full" };
 const payload = (entries, unassignedJavaScriptTests = []) => ({
   suites: entries,
   unassignedJavaScriptTests,
@@ -90,7 +92,7 @@ const payload = (entries, unassignedJavaScriptTests = []) => ({
   gaps: [],
 });
 
-const matrixPayload = (entries) => payload([...entries, workspace]);
+const matrixPayload = (entries) => payload([...entries, workspace, consoleSuite]);
 
 test("script tests get verified ripgrep before setup finishes", (t) => {
   const index = suiteSteps.findIndex((step) => step.id === "scripts_ripgrep");
@@ -173,6 +175,7 @@ test("main, merge queue and PR events reach the complete inventory without path 
   assert.equal(inventory.if, undefined, "inventory must run on every workflow event");
   assert.equal(suites.if, undefined, "every inventory matrix entry must run");
   assert.equal(rustWorkspace.if, undefined, "workspace must run on every workflow event");
+  assert.equal(liveConsole.if, undefined, "live Console must run on every workflow event");
   for (const job of Object.values(workflow.jobs)) {
     assert.ok(job["continue-on-error"] === undefined || job["continue-on-error"] === false);
     for (const step of job.steps ?? []) {
@@ -211,8 +214,11 @@ test("the actual inventory shell includes every full profile entry and drives th
     });
   assert.deepEqual(matrixFor(suites), full);
   assert.deepEqual(matrixFor(rustWorkspace), [workspace]);
+  assert.deepEqual(JSON.parse(outputs.console), [consoleSuite]);
+  assert.deepEqual(matrixFor(liveConsole), [consoleSuite]);
   assert.equal(rustWorkspace.needs, "inventory");
   assert.deepEqual(suites.needs, ["inventory", "admission-console", "console-renderer"]);
+  assert.deepEqual(liveConsole.needs, suites.needs);
   const producer = workflow.jobs["admission-console"];
   assert.equal(producer.if, undefined);
   assert.ok(
@@ -227,16 +233,21 @@ test("the actual inventory shell includes every full profile entry and drives th
   );
 });
 
-test("inventory rejects missing, duplicated or scenario-only workspace and invalid suites", (t) => {
+test("inventory rejects missing, duplicated or scenario-only dedicated jobs and invalid suites", (t) => {
   const standard = { id: "node:a", profile: "full" };
   for (const input of [
     payload([]),
     payload([standard]),
-    payload([standard, { ...workspace, profile: "scenario" }]),
-    payload([standard, workspace, workspace]),
-    payload([standard, { ...workspace, kind: "node" }]),
-    payload([{ id: "scenario:a", profile: "scenario" }, workspace]),
-    payload([standard, workspace], ["web/lost.test.mjs"]),
+    payload([standard, consoleSuite]),
+    payload([standard, consoleSuite, { ...workspace, profile: "scenario" }]),
+    payload([standard, consoleSuite, workspace, workspace]),
+    payload([standard, consoleSuite, { ...workspace, kind: "node" }]),
+    payload([standard, workspace]),
+    payload([standard, workspace, { ...consoleSuite, profile: "scenario" }]),
+    payload([standard, workspace, consoleSuite, consoleSuite]),
+    payload([standard, workspace, { ...consoleSuite, kind: "node" }]),
+    matrixPayload([{ id: "scenario:a", profile: "scenario" }]),
+    payload([standard, workspace, consoleSuite], ["web/lost.test.mjs"]),
   ]) {
     const child = discover(t, input);
     assert.notEqual(child.status, 0, child.stdout + child.stderr);
@@ -244,8 +255,10 @@ test("inventory rejects missing, duplicated or scenario-only workspace and inval
   }
 });
 
-test("the final gate requires successful inventory, ordinary suites and Rust workspace", (t) => {
-  assert.deepEqual([...gate.needs].sort(), ["inventory", "rust-workspace", "suites"]);
+test("the final gate and repair evidence wait for both dedicated jobs and the ordinary suites", (t) => {
+  const required = ["inventory", "live-console", "rust-workspace", "suites"];
+  assert.deepEqual([...gate.needs].sort(), required);
+  assert.deepEqual([...workflow.jobs["repair-evidence"].needs].sort(), required);
   for (const status of ["success", "failure", "cancelled"]) {
     assert.equal(
       evaluate(gate.if, {
@@ -260,30 +273,33 @@ test("the final gate requires successful inventory, ordinary suites and Rust wor
   }
   const root = fixture(t);
   const statuses = ["success", "failure", "cancelled", "skipped", ""];
-  function checkGate(first, second, rust) {
+  function checkGate(first, second, rust, live) {
     const needs = {
       inventory: { result: first },
       suites: { result: second },
       "rust-workspace": { result: rust },
+      "live-console": { result: live },
     };
     const values = Object.fromEntries(
       Object.entries(gate.env).map(([key, value]) => [key, evaluate(value, { needs })]),
     );
+    assert.equal(values.CONSOLE_RESULT, live);
     const child = shell(gate.steps.map((step) => step.run).join("\n"), root, values);
     assert.equal(
       child.status === 0,
-      [first, second, rust].every((status) => status === "success"),
-      `${first}/${second}/${rust}`,
+      [first, second, rust, live].every((status) => status === "success"),
+      `${first}/${second}/${rust}/${live}`,
     );
   }
   for (const first of statuses) {
-    for (const second of statuses) checkGate(first, second, "success");
-    checkGate("success", "success", first);
+    for (const second of statuses) checkGate(first, second, "success", "success");
+    checkGate("success", "success", first, "success");
+    checkGate("success", "success", "success", first);
   }
 });
 
 test("the dedicated workspace reports timing and propagates build and test failures", (t) => {
-  assert.equal(rustWorkspace["timeout-minutes"], 300);
+  assert.equal(rustWorkspace["timeout-minutes"], 4);
   assert.deepEqual(rustWorkspace.steps, suiteSteps);
   assert.deepEqual(rustWorkspace.services, suites.services);
   const context = {
@@ -327,7 +343,7 @@ test("the dedicated workspace reports timing and propagates build and test failu
       GITHUB_JOB: "rust-workspace",
     });
     assert.equal(child.status, 42, child.stderr);
-    const seconds = rustWorkspace["timeout-minutes"] * 60;
+    const seconds = index === build ? 150 : 60;
     assert.ok(
       child.stdout.startsWith(`scripts/ci-budget.mjs --seconds ${seconds} --label `),
       child.stdout,
@@ -337,6 +353,55 @@ test("the dedicated workspace reports timing and propagates build and test failu
   const timing = suiteSteps.find((step) => step.with?.path === "timings.jsonl");
   assert.equal(template(timing.with.name, context), "timings-rust-workspace");
   assert.equal(evaluate(timing.if, { always: () => true }), true);
+});
+
+test("the live Console keeps admission, reports timing and propagates build and test failures", (t) => {
+  assert.equal(liveConsole["timeout-minutes"], 4);
+  assert.deepEqual(liveConsole.steps, suiteSteps);
+  assert.deepEqual(liveConsole.services, suites.services);
+  assert.deepEqual(liveConsole.env, suites.env);
+  const root = fixture(t);
+  mkdirSync(join(root, "scripts"));
+  writeFileSync(
+    join(root, "scripts/check-committed-tree-starts.sh"),
+    'set -eu\ntest "$HSM_ADMISSION_CHAT_ONLY" = 1\ntest "$1 $2" = "HEAD --console-admission"\nshift 2\nexec "$@"\n',
+  );
+  writeFileSync(join(root, "node"), '#!/bin/bash\necho "$*"\nexit 42\n', { mode: 0o755 });
+  const build = suiteSteps.findIndex((step) => step.run?.includes("--phase build"));
+  const timing = suiteSteps.find((step) => step.with?.path === "timings.jsonl");
+  assert.ok(build >= 0 && build < runIndex);
+  assert.equal(evaluate(timing.if, { always: () => true }), true);
+  for (const event_name of ["pull_request", "push", "merge_group"]) {
+    const context = {
+      github: { event_name, job: "live-console" },
+      matrix: { suite: { ...consoleSuite, suffix: "" } },
+      strategy: { "job-index": 0 },
+    };
+    const name = template(liveConsole.name, context);
+    assert.equal(name, "full / package:web/company-console");
+    assert.equal(template(suiteSteps[0].env.CI_JOB_NAME, context), name);
+    assert.equal(template(timing.with.name, context), "timings-live-console");
+    for (const [index, seconds, args] of [
+      [build, 150, `ci-prepare-suite.mjs --suite ${consoleSuite.id} --phase build`],
+      [
+        runIndex,
+        event_name === "pull_request" ? 60 : 150,
+        `ci-suite-inventory.mjs run --suite ${consoleSuite.id}`,
+      ],
+    ]) {
+      assert.equal(suiteSteps[index].if, undefined);
+      const child = shell(template(suiteSteps[index].run, context), root, {
+        PATH: root + ":" + env.PATH,
+        GITHUB_JOB: "live-console",
+      });
+      assert.equal(child.status, 42, child.stderr);
+      const label = index === build ? "build" : consoleSuite.id;
+      assert.equal(
+        child.stdout.trim(),
+        `scripts/ci-budget.mjs --seconds ${seconds} --label ${label} -- node scripts/${args}`,
+      );
+    }
+  }
 });
 
 test("complete setup is under 60 seconds, tests have PR/full budgets and the job stays at four minutes", (t) => {
@@ -498,13 +563,19 @@ globalThis.fetch = async (url, options) => {
     [runningEnd, "CI_RUNNING_STARTED", 150],
   ]) {
     for (const elapsed of [limit - 1, limit, limit + 1]) {
-      const child = shell(suiteSteps[index].run, root, {
-        ...clockEnv,
-        GITHUB_JOB: "rust-workspace",
-        [clock]: String(1000 - elapsed),
-      });
-      assert.equal(child.status, 0, `Rust reports ${clock} elapsed=${elapsed}`);
-      assert.ok(child.stdout.includes(`${elapsed}s / ${limit}s`), child.stdout);
+      for (const job of ["rust-workspace", "live-console"]) {
+        const child = shell(suiteSteps[index].run, root, {
+          ...clockEnv,
+          GITHUB_JOB: job,
+          [clock]: String(1000 - elapsed),
+        });
+        assert.equal(
+          child.status === 0,
+          elapsed < limit,
+          `${job} reports ${clock} elapsed=${elapsed}`,
+        );
+        assert.ok(child.stdout.includes(`${elapsed}s / ${limit}s`), child.stdout);
+      }
       const ordinary = shell(suiteSteps[index].run, root, {
         ...clockEnv,
         GITHUB_JOB: "suites",
@@ -515,20 +586,24 @@ globalThis.fetch = async (url, options) => {
   }
 });
 
-test("Rust timing summary retains failed exits and reports missing phases without fabricating passes", (t) => {
+test("dedicated timing summaries retain failed exits and report missing phases without fabricating passes", (t) => {
   const root = fixture(t);
-  const report = suiteSteps.find((step) => step.run?.includes("Rust workspace performance"));
+  const report = suiteSteps.find(
+    (step) => step.name === "Report dedicated suite timing and enforced limits",
+  );
   const enabled = (suite) => evaluate(report.if, { always: () => true, matrix: { suite } });
   assert.equal(enabled(workspace), true);
+  assert.equal(enabled(consoleSuite), true);
   assert.equal(enabled({ id: "node:scripts" }), false);
   const summary = join(root, "summary");
   const timings = join(root, "timings.jsonl");
-  const run = (event) => {
+  const run = (event, suite) => {
     writeFileSync(summary, "");
     const child = shell(report.run, root, {
       GITHUB_EVENT_NAME: event,
       GITHUB_STEP_SUMMARY: summary,
       CI_TIMING_FILE: timings,
+      CI_TIMING_SUITE: suite && evaluate(report.env.CI_TIMING_SUITE, { matrix: { suite } }),
       CI_SETUP_STARTED: "720",
       CI_RUNNING_STARTED: "800",
     });
@@ -536,17 +611,30 @@ test("Rust timing summary retains failed exits and reports missing phases withou
     return readFileSync(summary, "utf8");
   };
   assert.match(run("push"), /Tests \| unavailable \| 150/);
+  assert.match(run("push", consoleSuite), /Tests \| unavailable \| 150/);
   writeFileSync(
     timings,
     [
       JSON.stringify({ label: "build", elapsed: 450, exit: 0 }),
       JSON.stringify({ label: "rust:workspace", elapsed: 6300, exit: 42 }),
+      JSON.stringify({ label: consoleSuite.id, elapsed: 92, exit: 17 }),
     ].join("\n"),
   );
-  const result = run("pull_request");
+  const result = run("pull_request", workspace);
+  assert.match(
+    run("pull_request"),
+    /Tests \| 6300\.00 \| 60 \| 42/,
+    "Rust is the default diagnostic suite",
+  );
+  assert.match(result, /Rust workspace performance/);
+  assert.match(result, /four-minute deadline/);
   assert.match(result, /Setup \| 80\.00 \| 60/);
   assert.match(result, /Build \| 450\.00 \| 150 \| 0/);
   assert.match(result, /Tests \| 6300\.00 \| 60 \| 42/);
+  const live = run("pull_request", consoleSuite);
+  assert.match(live, /Live Console performance/);
+  assert.match(live, /four-minute deadline/);
+  assert.match(live, /Tests \| 92\.00 \| 60 \| 17/);
 });
 
 test("dependency caches save complete prepared modules before tests and PRs only restore", () => {
@@ -898,14 +986,17 @@ for (const [app, suite] of [
     const seed = workflow.jobs[`seed-${app}`];
     ctx.steps.cold_market = ctx.steps.cold_console = { outputs: { modules: "", browser: "" } };
     ctx.steps[`cold_${app}`] = { outputs };
-    const needs = { suites: { outputs: values(suites.outputs) } };
+    const owner = app === "console" ? "live-console" : "suites";
+    assert.equal(seed.needs, owner);
+    const outputsForJob = workflow.jobs[owner].outputs;
+    const needs = { [owner]: { outputs: values(outputsForJob) } };
     assert.equal(evaluate(seed.if, { ...ctx, needs }), true);
     assert.equal(
       evaluate(seed.if, {
         ...ctx,
         needs: {
-          suites: {
-            outputs: Object.fromEntries(Object.keys(suites.outputs).map((key) => [key, ""])),
+          [owner]: {
+            outputs: Object.fromEntries(Object.keys(outputsForJob).map((key) => [key, ""])),
           },
         },
       }),
@@ -1985,5 +2076,109 @@ test("Tern distributes its native unittest cases over three macOS jobs", (t) => 
     assert.equal(suite.id, id);
     assert.equal(template(suiteSteps[runIndex].env.CI_SCRIPT_SHARD, { matrix }), suite.shard);
     assert.equal(evaluate(suites["runs-on"], { matrix, vars: {} }), "macos-15");
+  }
+});
+
+test("Rust setup joins fixture preparation before enforcing the original clock", (t) => {
+  const launch = suiteSteps.findIndex((s) => s.run?.includes("ci-rust-workspace-prereqs.sh"));
+  const cache = suiteSteps.findIndex((s) => s.uses?.startsWith("Swatinem/rust-cache@"));
+  const joinSetup = suiteSteps.findIndex((s) => s.name?.startsWith("Require native tools"));
+  const end = suiteSteps.findIndex((s) => s.name === "Enforce complete setup budget");
+  assert.ok(0 < launch && launch < cache && cache < joinSetup && joinSetup < end);
+  assert.equal(suiteSteps[launch].if, suiteSteps[joinSetup].if);
+  for (const code of [0, 42]) {
+    const dir = fixture(t);
+    const vars = {
+      RUNNER_TEMP: dir,
+      GITHUB_ENV: join(dir, "environment"),
+      GITHUB_PATH: join(dir, "paths"),
+      CI_SETUP_STARTED: String(Math.floor(Date.now() / 1000)),
+    };
+    mkdirSync(join(dir, "scripts"));
+    writeFileSync(
+      join(dir, "scripts/ci-rust-workspace-prereqs.sh"),
+      `
+      echo "FIXTURE=ready" >> "$GITHUB_ENV"
+      echo "/fixture/bin" >> "$GITHUB_PATH"
+      exit ${code}
+    `,
+    );
+    const started = shell(suiteSteps[launch].run, dir, vars);
+    assert.equal(started.status, 0, started.stderr);
+    const work = readFileSync(vars.GITHUB_ENV, "utf8")
+      .trim()
+      .replace(/^CI_WORKSPACE_SETUP=/, "");
+    const done = shell(suiteSteps[joinSetup].run, dir, { ...vars, CI_WORKSPACE_SETUP: work });
+    assert.equal(done.status === 0, code === 0, done.stderr);
+    assert.equal(readFileSync(vars.GITHUB_ENV, "utf8").includes("FIXTURE=ready"), code === 0);
+    if (code === 0) assert.equal(readFileSync(vars.GITHUB_PATH, "utf8").trim(), "/fixture/bin");
+  }
+});
+
+test("workspace requires the same healthy database inside its setup clock", (t) => {
+  const start = suiteSteps.findIndex((s) => s.name?.startsWith("Start workspace PostgreSQL"));
+  const checkout = suiteSteps.findIndex((s) => s.uses?.startsWith("actions/checkout@"));
+  const finish = suiteSteps.findIndex((s) => s.name?.startsWith("Require healthy workspace"));
+  const stop = suiteSteps.findIndex((s) => s.name?.startsWith("Stop workspace PostgreSQL"));
+  assert.ok(0 < start && start < checkout && checkout < finish && finish < prepareIndex);
+  const provision = suiteSteps.findIndex((s) => s.run?.includes("ci-rust-workspace-prereqs.sh"));
+  assert.ok(finish < provision && provision < prepareIndex);
+  assert.equal(suiteSteps[provision].env.POSTGRES_CONTAINER, "${{ env.CI_WORKSPACE_PG }}");
+  assert.ok(stop > runIndex);
+  const postgres = suites.services.postgres;
+  for (const [kind, id, workspace, service] of [
+    ["rust", "rust:workspace", true, false],
+    ["rust", "rust:other", false, true],
+    ["node", "node:console-orphans", false, true],
+    ["package", "package:web/company-console", false, true],
+    ["node", "node:scripts", false, false],
+  ]) {
+    const context = { matrix: { suite: { kind, id } }, always: () => true };
+    assert.equal(Boolean(evaluate(postgres.image, context)), service);
+    for (const i of [start, finish, stop])
+      assert.equal(evaluate(suiteSteps[i].if, context), workspace);
+  }
+  assert.match(suiteSteps[stop].if, /always\(\)/);
+  const image = evaluate(postgres.image, { matrix: { suite: { kind: "rust" } } });
+  for (const fault of ["launch", "unhealthy", "inspect", "missing", "none"]) {
+    const root = fixture(t);
+    const file = join(root, "env");
+    const env = { GITHUB_ENV: file, RUNNER_TEMP: root, PATH: root + ":" + process.env.PATH, fault };
+    writeFileSync(
+      join(root, "docker"),
+      `#!/bin/bash
+case "$1" in
+  run)
+    echo "$*" > args
+    test "$fault" != launch || exit 42
+    if test "$fault" != missing; then echo test-container > container; fi ;;
+  inspect)
+    test "$4" = test-container || exit 45
+    if test "$fault" = inspect; then echo healthy; exit 1; fi
+    if test "$fault" = unhealthy; then echo unhealthy; else echo healthy; fi ;;
+  stop) test "$2" = test-container ;;
+  *) exit 43 ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    const launched = shell(suiteSteps[start].run, root, env);
+    assert.equal(launched.status, 0, launched.stderr);
+    const dir = readFileSync(file, "utf8")
+      .trim()
+      .replace(/^CI_PG_DIR=/, "");
+    const local = { ...env, CI_PG_DIR: dir };
+    const done = shell(suiteSteps[finish].run, root, local);
+    assert.equal(done.status === 0, fault === "none", done.stderr);
+    assert.equal(
+      readFileSync(file, "utf8").includes("CI_WORKSPACE_PG=test-container"),
+      fault === "none",
+    );
+    const args = readFileSync(join(dir, "args"), "utf8");
+    assert.ok(args.trim().endsWith(image));
+    assert.ok(args.includes("127.0.0.1:5432:5432"));
+    for (const [k, v] of Object.entries(postgres.env)) assert.ok(args.includes(k + "=" + v));
+    assert.ok(args.includes(postgres.options.replaceAll('"', "")));
+    assert.equal(shell(suiteSteps[stop].run, root, local).status, 0);
   }
 });
