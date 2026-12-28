@@ -2182,3 +2182,33 @@ esac
     assert.equal(shell(suiteSteps[stop].run, root, local).status, 0);
   }
 });
+
+test("every concurrent workspace prerequisite must succeed before publishing tools", (t) => {
+  const script = readFileSync(new URL("./ci-rust-workspace-prereqs.sh", import.meta.url), "utf8");
+  const tasks = [
+    "install_packages",
+    "install_executor",
+    "install_components",
+    "install_jj",
+    "prepare_database",
+  ];
+  const start = script.indexOf("tasks=(");
+  const finish = script.indexOf('echo "$tools" >> "$GITHUB_PATH"', start);
+  assert.ok(start > 0 && finish > start);
+  const commands = tasks.map(
+    (task) => `${task}() { echo ${task}; test "$FAIL" != ${task}; echo ready; }`,
+  );
+  for (const FAIL of ["none", ...tasks]) {
+    const result = shell(
+      [...commands, script.slice(start, finish), "echo published"].join("\n"),
+      fixture(t),
+      { FAIL },
+    );
+    assert.equal(result.status, FAIL === "none" ? 0 : 1, result.stderr);
+    const lines = result.stdout.trim().split("\n");
+    assert.deepEqual(lines.filter((line) => tasks.includes(line)).sort(), [...tasks].sort());
+    assert.equal(lines.filter((line) => line === "ready").length, tasks.length - result.status);
+    assert.equal(lines.includes("published"), FAIL === "none");
+    if (result.status) assert.ok(result.stderr.includes(FAIL));
+  }
+});
