@@ -519,9 +519,9 @@ jobs:
         id: prepare
         env:
           npm_config_prefer_offline: "true"
-          # With both tarballs and modules in memory, keep the default four
-          # workers. Disk-backed installs still overlap more filesystem calls.
-          UV_THREADPOOL_SIZE: ${{ steps.market_storage.outcome != 'success' && (matrix.suite.id == 'package:web/market-desk' || matrix.suite.id == 'package:services/companyos-pi-durable') && '16' || '4' }}
+          # With tarballs and modules in memory two workers suffice. Keep
+          # extra I/O concurrency for disk-backed installs.
+          UV_THREADPOOL_SIZE: ${{ steps.market_storage.outcome == 'success' && '2' || (matrix.suite.id == 'package:web/market-desk' || matrix.suite.id == 'package:services/companyos-pi-durable') && '16' || '4' }}
           npm_config_maxsockets: ${{ (matrix.suite.id == 'package:web/market-desk' || matrix.suite.id == 'package:services/companyos-pi-durable') && '64' || '32' }}
           CI_CHROMIUM_CACHED: ${{ steps.chromium.outputs.cache-hit }}
           CI_DEPENDENCIES_CACHED: ${{ steps.dependencies.outputs.cache-hit }}

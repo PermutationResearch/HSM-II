@@ -237,7 +237,13 @@ async function installMarketDependencies(root, commands) {
               // Share identical copies of large wallet dependencies. The JSON
               // renderer is a separate project and keeps its own npm settings.
               ...(command.cwd === "web/market-desk"
-                ? { npm_config_install_strategy: "linked" }
+                ? {
+                    npm_config_install_strategy: "linked",
+                    // Unpacking the wallet tree allocates many short-lived tar entries.
+                    NODE_OPTIONS: [env.NODE_OPTIONS, "--max-semi-space-size=64"]
+                      .filter(Boolean)
+                      .join(" "),
+                  }
                 : {}),
             },
             stdio: probe ? ["inherit", "inherit", "inherit", "ipc"] : "inherit",

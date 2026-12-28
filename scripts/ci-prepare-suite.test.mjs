@@ -719,6 +719,7 @@ if [[ "$PWD" == */json-runtime ]]; then
 fi
 if [[ "$PWD" == */web/market-desk ]]; then
   test "$npm_config_install_strategy" = linked
+  [[ "$NODE_OPTIONS" == *"--max-semi-space-size=64"* ]]
 else
   test "$npm_config_install_strategy" = hoisted
 fi

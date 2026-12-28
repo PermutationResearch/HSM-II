@@ -1841,6 +1841,15 @@ test("only cold hosted Linux Market Desk installs unpack into fresh memory-backe
   assert.equal(active(desk, "", "self-hosted"), false);
   assert.equal(active(desk, "", "github-hosted", "macOS"), false);
   assert.equal(active("package:web/company-console", ""), false);
+  const workers = (id, outcome) =>
+    evaluate(suiteSteps[prepareIndex].env.UV_THREADPOOL_SIZE, {
+      matrix: { suite: { id } },
+      steps: { market_storage: { outcome } },
+    });
+  assert.equal(workers(desk, "success"), "2");
+  assert.equal(workers(desk, "skipped"), "16");
+  assert.equal(workers("package:web/company-console", "skipped"), "4");
+  assert.equal(workers("package:services/companyos-pi-durable", "skipped"), "16");
   const root = realpathSync(fixture(t));
   const target = join(root, "web/market-desk/node_modules");
   mkdirSync(dirname(target), { recursive: true });
