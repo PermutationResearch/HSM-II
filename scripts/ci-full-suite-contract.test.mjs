@@ -283,7 +283,7 @@ test("the final gate requires successful inventory, ordinary suites and Rust wor
 });
 
 test("the dedicated workspace reports timing and propagates build and test failures", (t) => {
-  assert.equal(rustWorkspace["timeout-minutes"], 300);
+  assert.equal(rustWorkspace["timeout-minutes"], 4);
   assert.deepEqual(rustWorkspace.steps, suiteSteps);
   assert.deepEqual(rustWorkspace.services, suites.services);
   const context = {
@@ -327,7 +327,11 @@ test("the dedicated workspace reports timing and propagates build and test failu
       GITHUB_JOB: "rust-workspace",
     });
     assert.equal(child.status, 42, child.stderr);
-    assert.match(child.stdout, /^scripts\/ci-budget\.mjs --seconds 18000 --label /);
+    const seconds = index === build ? 150 : 60;
+    assert.ok(
+      child.stdout.startsWith(`scripts/ci-budget.mjs --seconds ${seconds} --label `),
+      child.stdout,
+    );
     assert.ok(child.stdout.trim().endsWith("-- node scripts/" + args), child.stdout);
   }
   const timing = suiteSteps.find((step) => step.with?.path === "timings.jsonl");
@@ -489,15 +493,18 @@ globalThis.fetch = async (url, options) => {
     assert.equal(child.status === 0, elapsed < 150, `total running elapsed=${elapsed}`);
   }
 
-  const rustClock = {
-    ...clockEnv,
-    GITHUB_JOB: "rust-workspace",
-    CI_SETUP_STARTED: "720",
-    CI_RUNNING_STARTED: "800",
-  };
-  for (const index of [complete, runningEnd]) {
-    const child = shell(suiteSteps[index].run, root, rustClock);
-    assert.equal(child.status, 0, child.stderr);
+  for (const [index, clock, limit] of [
+    [complete, "CI_SETUP_STARTED", 60],
+    [runningEnd, "CI_RUNNING_STARTED", 150],
+  ]) {
+    for (const elapsed of [limit - 1, limit, limit + 1]) {
+      const child = shell(suiteSteps[index].run, root, {
+        ...clockEnv,
+        GITHUB_JOB: "rust-workspace",
+        [clock]: String(1000 - elapsed),
+      });
+      assert.equal(child.status === 0, elapsed < limit, `Rust ${clock} elapsed=${elapsed}`);
+    }
   }
 });
 
