@@ -193,7 +193,9 @@ test("the actual inventory shell includes every full profile entry and drives th
   const producer = workflow.jobs["admission-console"];
   assert.equal(producer.if, undefined);
   assert.ok(
-    producer.steps.some((step) => step.run?.includes("cargo build --locked --bin hsm_console")),
+    producer.steps.some((step) =>
+      step.run?.includes("cargo build --locked --bin hsm_console --features ollama-provider"),
+    ),
   );
   const output = evaluate(inventory.outputs.suites, {
     steps: { inventory: { outputs: { suites: JSON.stringify(emitted) } } },

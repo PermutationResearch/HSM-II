@@ -46,9 +46,14 @@ SCRATCH_DB="hsm_startup_gate_$$_${RANDOM}"
 SUFFIX="$$_${RANDOM}"
 CAPABILITIES=(migration_owner runtime executor reconciler readonly)
 CONSOLE_PID=""
+BROWSER_PID=""
 
 cleanup() {
   [[ -n "$CONSOLE_PID" ]] && kill "$CONSOLE_PID" 2>/dev/null && wait "$CONSOLE_PID" 2>/dev/null || true
+  if [[ -n "$BROWSER_PID" ]]; then
+    kill "$BROWSER_PID" 2>/dev/null || true
+    wait "$BROWSER_PID" 2>/dev/null || true
+  fi
   # Terminate stragglers before DROP, or it fails 55006 "is being accessed by
   # other users" and leaves the scratch database behind on every run.
   psql "$PG_BASE/postgres" -qAt -c \
@@ -202,8 +207,48 @@ for _ in $(seq 1 40); do
 done
 [[ -n "$PORT" ]] || { echo "FAIL: no free port found"; exit 2; }
 
+# Each worker lease includes a browser, even for a file-listing turn.
+# Give only the disposable chat gate a real loopback Chromium service.
+if [[ "${2:-}" == --console-admission && "${HSM_ADMISSION_CHAT_ONLY:-}" == 1 ]]; then
+  [[ "${OLLAMA_URL:-}" == http://127.0.0.1:11434 && "${HSM_LLM_PROVIDER_ORDER:-}" == ollama &&
+     "${HSM_AGENT_CHAT_PROVIDER:-}" == ollama && -n "${OLLAMA_MODEL:-}" ]] || exit 2
+  browser_secret="$(gate_token)"
+  (
+    export BROWSERBASE_API_KEY="$browser_secret"
+    unset NODE_OPTIONS HSM_COMPANY_API_BEARER_TOKEN HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN
+    unset HSM_COMPANY_OS_DATABASE_URL HSM_COMPANY_OS_MIGRATION_DATABASE_URL
+    unset HSM_COMPANY_OS_EXECUTOR_DATABASE_URL HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL
+    unset HSM_COMPANY_OS_READ_ONLY_DATABASE_URL
+    exec node "$ROOT/web/company-console/scripts/ci-browser-lease.mjs"
+  ) >"$WORK/browser.url" &
+  BROWSER_PID=$!
+  for _ in $(seq 1 100); do
+    kill -0 "$BROWSER_PID" 2>/dev/null || exit 1
+    [[ -s "$WORK/browser.url" ]] && break
+    sleep .1
+  done
+  read -r browser_url < "$WORK/browser.url"
+  [[ "$browser_url" =~ ^http://127[.]0[.]0[.]1:[0-9]+/v1$ ]] || exit 1
+fi
+
 echo "==> booting hsm_console on 127.0.0.1:$PORT"
-GIT_DIR="$SOURCE_GIT_DIR" GIT_WORK_TREE="$WORK" "$CONSOLE" --port "$PORT" >"$WORK/console.log" 2>&1 &
+(
+  if [[ -n "$BROWSER_PID" ]]; then
+    # Match offline certification. Only this local model has no token fee.
+    export HSM_BROWSER_PROVIDER=browserbase HSM_BROWSERBASE_API_BASE="$browser_url"
+    export BROWSERBASE_API_KEY="$browser_secret"
+    export OLLAMA_HOST="$OLLAMA_URL" HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD=0
+    export HSM_AGENT_CHAT_MODEL="$OLLAMA_MODEL" HSM_WORKER_LLM_MODEL="$OLLAMA_MODEL"
+    export DEFAULT_LLM_MODEL="$OLLAMA_MODEL"
+    # Keep the journal and run keys out of Next, Chromium and the tests.
+    HSM_COMPANY_CREDENTIALS_KEY="base64:$(head -c 32 /dev/urandom | base64)"
+    HSM_RUN_CAPABILITY_SIGNING_KEY="base64:$(head -c 32 /dev/urandom | base64)"
+    export HSM_COMPANY_CREDENTIALS_KEY HSM_COMPANY_CREDENTIALS_KEY_ID=admission-chat
+    export HSM_RUN_CAPABILITY_SIGNING_KEY
+  fi
+  export GIT_DIR="$SOURCE_GIT_DIR" GIT_WORK_TREE="$WORK"
+  exec "$CONSOLE" --port "$PORT"
+) >"$WORK/console.log" 2>&1 &
 CONSOLE_PID=$!
 
 READY=0

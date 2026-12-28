@@ -27,7 +27,7 @@ trap cleanup EXIT
 curl -fsS -m 15 -H "Authorization: Bearer $HSM_COMPANY_API_BEARER_TOKEN" \
   -H "x-hsm-principal-token: $HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN" \
   -H 'Content-Type: application/json' \
-  --data '{"slug":"admission-ci","display_name":"Admission CI"}' \
+  --data '{"slug":"admission-ci","display_name":"Admission CI","lifecycle":"fixture"}' \
   "$HSM_ADMISSION_API/api/company/companies" > "$auth/company.json"
 if [[ "${HSM_ADMISSION_CHAT_ONLY:-}" == 1 ]]; then
   # The memory API quarantines unreviewed agent claims. Provision the same
@@ -87,6 +87,10 @@ fi
   cd web/company-console
   export HSM_COMPANY_OS_AUTH_HOME="$auth" HOME="$auth" OPERATOR_SECRET="$operator"
   export HSM_CONSOLE_URL="$HSM_ADMISSION_API" HSM_DEVICE_IDENTITY_BACKEND=file
+  # The chat gate provisions the native worker, without a separate REPL server.
+  if [[ "${HSM_ADMISSION_CHAT_ONLY:-}" == 1 ]]; then
+    export HSM_CONSOLE_CODE_AGENT=hsm_native_worker
+  fi
   export NODE_ENV=development NEXT_TELEMETRY_DISABLED=1
   exec node node_modules/next/dist/bin/next dev --hostname 127.0.0.1 --port 3051
 ) &

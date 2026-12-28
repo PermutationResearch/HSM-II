@@ -118,7 +118,7 @@ jobs:
           source_dir=$(bash scripts/ci-committed-source.sh)
           trap 'rm -rf "$source_dir"' EXIT
           git archive HEAD | tar -x -C "$source_dir"
-          (cd "$source_dir" && cargo build --locked --bin hsm_console)
+          (cd "$source_dir" && cargo build --locked --bin hsm_console --features ollama-provider)
           digest=$(sha256sum "$CARGO_TARGET_DIR/debug/hsm_console")
           echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
           echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"

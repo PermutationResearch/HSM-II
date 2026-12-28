@@ -765,15 +765,18 @@ async function consoleFetch(url, options = {}) {
   assert.equal(new URL(url).origin, "http://127.0.0.1:3051");
   const headers = new Headers(options.headers);
   headers.set("origin", UPSTREAM);
-  // The heartbeat is a global operator read. Memory writes require the
-  // bootstrap owner's scoped company_os:memory delegation. All task calls
-  // continue through the signed device and its task execution credential.
+  // Only the bootstrap owner performs model adoption, delegation and memory
+  // writes. Task calls continue through the signed device credential.
   const path = new URL(url).pathname;
+  const ownerWrite =
+    options.method === "POST" &&
+    ["/memory", "/work-packages/delegations", "/models/adopt"].some((suffix) =>
+      path.endsWith(suffix),
+    );
   const session =
     path === "/api/company/runtime/activity"
       ? operatorCookies
-      : (path.endsWith("/memory") || path.endsWith("/work-packages/delegations")) &&
-          options.method === "POST"
+      : ownerWrite
         ? ownerCookies
         : cookies;
   headers.set("cookie", [...session].map(([k, v]) => k + "=" + v).join("; "));
@@ -794,7 +797,69 @@ async function consoleFetch(url, options = {}) {
   return response;
 }
 
-async function startAdmissionTask() {
+// The chat worker executes under the Company's adopted binding. A desktop
+// picker attestation cannot authorize a worker-dispatch-chat run.
+async function adoptAdmissionModel(company, model, post, read) {
+  assert.equal(company.slug, "admission-ci", "Expected the disposable admission tenant");
+  const route = "company/companies/" + company.id + "/models";
+  // The new scratch tenant has no prior evaluations. Its owner records the
+  // initial local model using the same audited route as offline certification.
+  const adoption = await post(route + "/adopt", {
+    model_id: model,
+    adopted_by: "owner",
+    force: true,
+  });
+  assert.ok(adoption.ok && adoption.company_id === company.id && adoption.active_model === model);
+  const active = await read("/api/" + route + "/active");
+  assert.ok(active.ok, "Read adopted model returned HTTP " + active.status);
+  assert.equal(active.json.active_model, model);
+  const binding = active.json.host_model_binding;
+  assert.equal(binding?.source, "company_adopted_fallback");
+  assert.equal(binding.provider, "ollama");
+  assert.equal(binding.effective_model, model);
+  assert.deepEqual(binding, adoption.host_model_binding);
+  return binding;
+}
+
+test("admission adopts only the scratch tenant's verified local model", async () => {
+  const company = { id: "scratch", slug: "admission-ci" };
+  const model = "local-fixture";
+  const binding = {
+    source: "company_adopted_fallback",
+    provider: "ollama",
+    effective_model: model,
+  };
+  const result = { active_model: model, host_model_binding: binding };
+  const calls = [];
+  const post = async (path, body) => {
+    calls.push(path);
+    assert.deepEqual(body, { model_id: model, adopted_by: "owner", force: true });
+    return { ok: true, company_id: company.id, ...result };
+  };
+  const read = async (path) => {
+    calls.push(path);
+    return { ok: true, json: result };
+  };
+  await assert.rejects(
+    adoptAdmissionModel({ ...company, slug: "other" }, model, post, read),
+    /disposable admission tenant/,
+  );
+  assert.deepEqual(calls, []);
+  assert.equal(await adoptAdmissionModel(company, model, post, read), binding);
+  assert.deepEqual(calls, [
+    "company/companies/scratch/models/adopt",
+    "/api/company/companies/scratch/models/active",
+  ]);
+  await assert.rejects(
+    adoptAdmissionModel(company, model, post, async () => ({
+      ok: true,
+      json: { ...result, host_model_binding: { ...binding, provider: "other" } },
+    })),
+    /ollama/,
+  );
+});
+
+async function startAdmissionTask(model) {
   assert.equal(UPSTREAM, "http://127.0.0.1:3051");
   const directory = process.env.HSM_ADMISSION_AUTH_DIR;
   assert.ok(directory, "Missing private admission directory");
@@ -817,6 +882,8 @@ async function startAdmissionTask() {
   assert.ok((await post("human-session", { displayName: "Agent Chat CI" })).authenticated);
   const active = await post("company-session", { companyId });
   assert.ok(active.active && active.company_id === companyId);
+  assert.equal(process.env.HSM_ADMISSION_CHAT_ONLY, "1");
+  const binding = await adoptAdmissionModel(company, model, post, get);
   const { taskId, worker } = await provisionSignedTask(companyId, api, get);
   const grant = await post("company/companies/" + companyId + "/work-packages/delegations", {
     grantor: "owner",
@@ -830,7 +897,7 @@ async function startAdmissionTask() {
   // Discovery and schema tests may run before the explicit seed test.
   const seeded = await post("company/companies/" + companyId + "/tools/seed-builtin", {});
   assert.ok(seeded.ok && seeded.seeded > 50);
-  return { companyId, taskId, persona: worker.name };
+  return { companyId, taskId, persona: worker.name, binding };
 }
 
 // A roster read uses the human credential. The signed broker issues the
@@ -838,24 +905,24 @@ async function startAdmissionTask() {
 // event to select that exact worker, even when other devices are present.
 async function provisionSignedTask(companyId, mutate, read) {
   const company = "/api/company/companies/" + companyId;
-  const created = await mutate(company + "/tasks", {
-    title: "Agent chat integration",
-    specification: "Exercise the operator chat and workspace tools in the scratch tenant.",
-    priority: 10,
-  });
-  assert.ok(created.ok, "Signed task creation returned HTTP " + created.status);
-  const taskId = created.json.task?.id;
-  assert.ok(taskId && created.json.task.company_id === companyId, "Missing scratch tenant task");
-  const events = await read(company + "/tasks/" + taskId + "/events");
-  assert.ok(events.ok, "Task events returned HTTP " + events.status);
-  assert.equal(events.json.company_id, companyId);
-  assert.equal(events.json.task_id, taskId);
-  const actor = events.json.events?.find((event) => event.event_type === "created")?.actor;
-  assert.match(
-    actor ?? "",
-    /^zeron-desktop-[0-9a-f]{20}$/,
-    "Task was not created by a signed desktop worker",
-  );
+  async function create(body) {
+    const created = await mutate(company + "/tasks", body);
+    assert.ok(created.ok, "Signed task creation returned HTTP " + created.status);
+    const task = created.json.task;
+    assert.ok(task?.id && task.company_id === companyId, "Missing scratch tenant task");
+    const events = await read(company + "/tasks/" + task.id + "/events");
+    assert.ok(events.ok, "Task events returned HTTP " + events.status);
+    assert.equal(events.json.company_id, companyId);
+    assert.equal(events.json.task_id, task.id);
+    const actor = events.json.events?.find((event) => event.event_type === "created")?.actor;
+    assert.match(
+      actor ?? "",
+      /^zeron-desktop-[0-9a-f]{20}$/,
+      "Task was not created by a signed desktop worker",
+    );
+    return { task, actor };
+  }
+  const { task: bootstrap, actor } = await create({ title: "Identify the signed chat worker" });
   const roster = await read(company + "/agents");
   assert.ok(roster.ok, "Agent roster returned HTTP " + roster.status);
   const worker = roster.json.agents?.find((agent) => agent.name === actor);
@@ -866,21 +933,22 @@ async function provisionSignedTask(companyId, mutate, read) {
       worker.status === "active",
     "Task creator must be this company's active desktop worker",
   );
-  const assigned = await mutate(
-    "/api/company/tasks/" + taskId + "/context",
-    { owner_persona: worker.name },
-    "PATCH",
-  );
-  assert.ok(assigned.ok, "Signed task assignment returned HTTP " + assigned.status);
-  assert.equal(assigned.json.task?.id, taskId);
-  assert.equal(assigned.json.task.company_id, companyId);
-  assert.equal(assigned.json.task.owner_persona, worker.name);
-  return { taskId, worker };
+  // Assign the actual chat task in its creation transaction. Its owner and
+  // signed creator must agree before any tool delegation is granted.
+  const assigned = await create({
+    title: "Agent chat integration",
+    specification: "Exercise the operator chat and workspace tools in the scratch tenant.",
+    priority: 10,
+    owner_persona: worker.name,
+  });
+  assert.notEqual(assigned.task.id, bootstrap.id);
+  assert.equal(assigned.actor, worker.name);
+  assert.equal(assigned.task.owner_persona, worker.name);
+  return { taskId: assigned.task.id, worker };
 }
 
 test("signed task creation precedes the roster read and binds only its recorded worker", async () => {
   const company = "/api/company/companies/scratch";
-  const task = { id: "task", company_id: "scratch" };
   const worker = {
     name: "zeron-desktop-0123456789abcdef0123",
     company_id: "scratch",
@@ -892,28 +960,38 @@ test("signed task creation precedes the roster read and binds only its recorded 
   const calls = [];
   const mutate = async (path, body, method = "POST") => {
     calls.push([method, path, body.owner_persona]);
-    return { ok: true, json: { task: { ...task, ...body } } };
+    const id = body.owner_persona ? "assigned" : "bootstrap";
+    return { ok: true, json: { task: { id, company_id: "scratch", ...body } } };
   };
-  const read = (agents) => async (path) => {
-    calls.push(["GET", path]);
-    const json =
-      path === company + "/agents"
-        ? { agents }
-        : {
-            company_id: task.company_id,
-            task_id: task.id,
-            events: [{ event_type: "created", actor: worker.name }],
-          };
-    return { ok: true, json };
-  };
+  const read =
+    (agents, secondActor = worker.name) =>
+    async (path) => {
+      calls.push(["GET", path]);
+      if (path === company + "/agents") return { ok: true, json: { agents } };
+      const taskId = path.split("/").at(-2);
+      const actor = taskId === "bootstrap" ? worker.name : secondActor;
+      return {
+        ok: true,
+        json: {
+          company_id: "scratch",
+          task_id: taskId,
+          events: [{ event_type: "created", actor }],
+        },
+      };
+    };
   const result = await provisionSignedTask("scratch", mutate, read([other, worker]));
   assert.equal(result.worker.name, worker.name);
+  assert.equal(result.taskId, "assigned");
   assert.deepEqual(calls, [
     ["POST", company + "/tasks", undefined],
-    ["GET", company + "/tasks/task/events"],
+    ["GET", company + "/tasks/bootstrap/events"],
     ["GET", company + "/agents"],
-    ["PATCH", "/api/company/tasks/task/context", worker.name],
+    ["POST", company + "/tasks", worker.name],
+    ["GET", company + "/tasks/assigned/events"],
   ]);
+  await assert.rejects(provisionSignedTask("scratch", mutate, read([worker, other], other.name)), {
+    code: "ERR_ASSERTION",
+  });
   for (const agents of [
     [other],
     [{ ...worker, status: "disabled" }],
@@ -924,7 +1002,7 @@ test("signed task creation precedes the roster read and binds only its recorded 
       provisionSignedTask("scratch", mutate, read(agents)),
       /active desktop worker/,
     );
-    assert.ok(!calls.some(([method]) => method === "PATCH"));
+    assert.equal(calls.filter(([method]) => method === "POST").length, 1);
   }
 });
 
@@ -940,16 +1018,12 @@ if (admission) {
     const model = process.env.OLLAMA_MODEL;
     assert.equal(process.env.OLLAMA_URL, "http://127.0.0.1:11434");
     assert.ok(model && !/:cloud|-cloud|:free/i.test(model), "Expected local Ollama model");
-    ({ companyId: COMPANY_ID, taskId: TASK_ID, persona: PERSONA } = await startAdmissionTask());
-    hostModelBinding = {
-      schema: "hsm.company_os.host_model_binding.v1",
-      source: "zeron_selected",
-      attestation: { authority: "zeron", reference: "agent-chat-ci:" + TASK_ID },
-      provider: "ollama",
-      model,
-      effective_model: model,
-      fallback_policy: "deny",
-    };
+    ({
+      companyId: COMPANY_ID,
+      taskId: TASK_ID,
+      persona: PERSONA,
+      binding: hostModelBinding,
+    } = await startAdmissionTask(model));
   });
 }
 
