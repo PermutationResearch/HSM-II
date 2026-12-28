@@ -712,13 +712,23 @@ test("both Market Desk browser launches overlap npm ci and must match the instal
     `#!/usr/bin/env bash
 set -eu
 test "$*" = ci
-if [[ "$PWD" == */json-runtime ]]; then exit 0; fi
+if [[ "$PWD" == */json-runtime ]]; then
+  if [[ "$FAULT" == renderer ]]; then exit 73; fi
+  exit 0
+fi
 mkdir -p node_modules/{playwright,playwright-core}
 echo 'if(process.argv.slice(2).join(" ")!=="install chromium")process.exit(76)' > node_modules/playwright-core/cli.js
 cat >node_modules/playwright/index.js <<'JS'
-const {writeFileSync} = require("node:fs");
+const {writeFileSync, appendFileSync} = require("node:fs");
+const workspace = __dirname.includes("/web/market-desk/");
+if (workspace) appendFileSync(process.env.PROBE + ".loads", "loaded");
+
 exports.chromium = {
-  executablePath: () => process.execPath,
+  executablePath: () => {
+    if (workspace && process.env.FAULT === "path") return "/wrong/browser";
+    if (process.env.FAULT === "absent") return process.env.PROBE + ".missing";
+    return process.execPath;
+  },
   launch: async options => {
     const kind = options.executablePath ? "full" : "shell";
     writeFileSync(process.env.PROBE + "." + kind, "started");
@@ -737,7 +747,7 @@ if [[ "$PWD" == */web/market-desk ]]; then
 fi
 `,
   );
-  for (const fault of ["none", "full", "shell", "drift"]) {
+  for (const fault of ["none", "full", "shell", "drift", "path", "absent", "renderer"]) {
     const probe = join(root, fault);
     const result = invoke(root, ["--suite", "package:web/market-desk", "--phase", "setup"], {
       ...stub.environment,
@@ -749,12 +759,19 @@ fi
     });
     if (fault === "none") {
       assert.equal(result.status, 0, result.stderr);
-      assert.match(readFileSync(probe + ".env", "utf8"), /HSM_CHROME_EXECUTABLE=/);
+      assert.equal(
+        readFileSync(probe + ".env", "utf8"),
+        `HSM_CHROME_EXECUTABLE=${process.execPath}\nCHROME_PATH=${process.execPath}\n`,
+      );
+      assert.equal(readFileSync(probe + ".loads", "utf8"), "loaded");
     } else {
       assert.notEqual(result.status, 0);
       assert.equal(existsSync(probe + ".env"), false);
-      if (fault !== "drift") assert.match(result.stderr, new RegExp("failed " + fault));
-      else assert.match(result.stderr, /playwright-core/);
+      if (fault === "renderer") assert.equal(result.status, 73);
+      else if (fault === "path") assert.match(result.stderr, /executable changed/);
+      else if (fault === "absent") assert.match(result.stderr, /ENOENT/);
+      else if (fault === "drift") assert.match(result.stderr, /playwright-core/);
+      else assert.match(result.stderr, new RegExp("failed " + fault));
     }
   }
 });

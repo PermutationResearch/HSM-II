@@ -66,10 +66,19 @@ async function prepareBrowser(cwd) {
   ]);
 }
 
+const executable = (cwd) =>
+  createRequire(join(cwd, "package.json"))("playwright").chromium.executablePath();
+
 async function setup(scratch) {
+  // Resolve the probe while npm is still unpacking the workspace. Keep the
+  // workspace lookup after both frozen installs and both byte comparisons.
+  let probed;
   const results = await Promise.allSettled([
     run(process.cwd(), "npm", ["ci"]),
-    prepareBrowser(scratch),
+    prepareBrowser(scratch).then((status) => {
+      if (status === 0) probed = executable(scratch);
+      return status;
+    }),
   ]);
   for (const result of results) {
     if (result.status === "rejected") throw result.reason;
@@ -80,10 +89,9 @@ async function setup(scratch) {
     if ((await run(process.cwd(), "diff", ["-qr", dir, join(scratch, dir)])) !== 0)
       throw Error(`Installed ${name} differs from the browser probe`);
   }
-  const executable = (cwd) =>
-    createRequire(join(cwd, "package.json"))("playwright").chromium.executablePath();
-  if (executable(process.cwd()) !== executable(scratch))
-    throw Error("Chromium executable changed after verification");
+  const installed = executable(process.cwd());
+  if (installed !== probed) throw Error("Chromium executable changed after verification");
+  process.send?.(installed);
   return 0;
 }
 

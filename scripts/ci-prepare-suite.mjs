@@ -7,6 +7,8 @@ import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
+const browserInstaller = join(scriptDirectory, "ci-npm-with-chromium.mjs");
+const publishBrowser = "publish installed Chromium executable";
 const env = Object.fromEntries(
   Object.entries(process.env).filter(
     ([name]) => !name.startsWith("GIT_") && name !== "NODE_TEST_CONTEXT",
@@ -68,12 +70,7 @@ function preparation(root, selected) {
       process.env.PLAYWRIGHT_BROWSERS_PATH?.startsWith("/")
     ) {
       browserProbeDirectory = directory;
-      add(
-        "npm ci and locked Chromium launches",
-        "node",
-        [join(scriptDirectory, "ci-npm-with-chromium.mjs")],
-        directory,
-      );
+      add("npm ci and locked Chromium launches", "node", [browserInstaller], directory);
       return;
     }
     add(
@@ -146,14 +143,13 @@ function preparation(root, selected) {
           browserPackage,
         );
       add(
-        "publish installed Chromium executable",
+        publishBrowser,
         "node",
         [
           "-e",
           `
-const { chromium } = require("playwright");
 const { accessSync, appendFileSync, constants } = require("node:fs");
-const executable = chromium.executablePath();
+const executable = process.argv[1] ?? require("playwright").chromium.executablePath();
 accessSync(executable, constants.X_OK);
 if (process.env.GITHUB_ENV) appendFileSync(process.env.GITHUB_ENV,
   "HSM_CHROME_EXECUTABLE=" + executable + "\\nCHROME_PATH=" + executable + "\\n");
@@ -226,16 +222,22 @@ console.log("verified Chromium executable: " + executable);
 // The Market Desk install has no lifecycle dependency on the sibling JSON
 // renderer. Join both before publishing the verified executable.
 async function installMarketDependencies(root, commands) {
+  let verifiedBrowser;
   const results = await Promise.all(
     commands.map(
       (command) =>
         new Promise((resolve) => {
           console.error(`ci-prepare-suite: ${command.label}`);
+          const probe = command.args[0] === browserInstaller;
           const child = spawn(command.runner, command.args, {
             cwd: join(root, command.cwd),
             env: { ...env, UV_THREADPOOL_SIZE: env.UV_THREADPOOL_SIZE ?? "12" },
-            stdio: "inherit",
+            stdio: probe ? ["inherit", "inherit", "inherit", "ipc"] : "inherit",
           });
+          if (probe)
+            child.once("message", (path) => {
+              verifiedBrowser = path;
+            });
           child.once("error", (error) => {
             console.error(`ci-prepare-suite: ${command.label} could not start (${error.code})`);
             resolve(error.code === "ENOENT" ? 127 : 126);
@@ -244,7 +246,7 @@ async function installMarketDependencies(root, commands) {
         }),
     ),
   );
-  return results.find((status) => status !== 0) ?? 0;
+  return { status: results.find((status) => status !== 0) ?? 0, verifiedBrowser };
 }
 
 async function main(argv) {
@@ -269,6 +271,7 @@ async function main(argv) {
     console.log(JSON.stringify({ ...result, phase, commands }, null, 2));
     return 0;
   }
+  let verifiedBrowser;
   if (
     selected === "package:web/market-desk" &&
     commands[0]?.phase === "setup" &&
@@ -276,8 +279,9 @@ async function main(argv) {
     commands[1]?.phase === "setup" &&
     commands[1].cwd === "web/research/core/json-runtime"
   ) {
-    const status = await installMarketDependencies(root, commands.splice(0, 2));
-    if (status) return status;
+    const install = await installMarketDependencies(root, commands.splice(0, 2));
+    if (install.status) return install.status;
+    verifiedBrowser = install.verifiedBrowser;
   }
   for (const command of commands) {
     console.error(`ci-prepare-suite: ${command.label}`);
@@ -299,7 +303,13 @@ async function main(argv) {
         );
       continue;
     }
-    const child = spawnSync(command.runner, command.args, {
+    // Reuse the matched path only after both installs succeed. The publisher
+    // still checks execute access, including when no probe was necessary.
+    const args =
+      command.label === publishBrowser && verifiedBrowser
+        ? [...command.args, verifiedBrowser]
+        : command.args;
+    const child = spawnSync(command.runner, args, {
       cwd: join(root, command.cwd),
       env,
       stdio: "inherit",
