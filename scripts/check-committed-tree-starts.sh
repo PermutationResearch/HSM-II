@@ -298,7 +298,14 @@ echo "    authenticated read served (200)"
 if [[ "${2:-}" == --console-admission ]]; then
   shift 2
   (( $# > 0 )) || { echo "Missing admission suite command" >&2; exit 2; }
-  HSM_ADMISSION_API="http://127.0.0.1:$PORT" bash "$ROOT/scripts/ci-console-live-admission.sh" "$@"
+  HSM_ADMISSION_API="http://127.0.0.1:$PORT" bash "$ROOT/scripts/ci-console-live-admission.sh" "$@" || {
+    status=$?
+    # Only the fixed refusal stage can leave the private console log.
+    sed -E $'s/\033\\[[0-9;]*m//g' "$WORK/console.log" |
+      grep -F 'native worker admission refused before execution_start' |
+      grep -oE 'admission_stage="?[a-z_]+"?' | sort -u || true
+    exit "$status"
+  }
 fi
 
 echo

@@ -765,14 +765,17 @@ async function consoleFetch(url, options = {}) {
   assert.equal(new URL(url).origin, "http://127.0.0.1:3051");
   const headers = new Headers(options.headers);
   headers.set("origin", UPSTREAM);
-  // Only the bootstrap owner performs model adoption, delegation and memory
+  // Only the bootstrap owner performs policy confirmation, model adoption, delegation and memory
   // writes. Task calls continue through the signed device credential.
   const path = new URL(url).pathname;
   const ownerWrite =
     options.method === "POST" &&
-    ["/memory", "/work-packages/delegations", "/models/adopt"].some((suffix) =>
-      path.endsWith(suffix),
-    );
+    [
+      "/memory",
+      "/work-packages/delegations",
+      "/models/adopt",
+      "/admission-control/policy/confirm",
+    ].some((suffix) => path.endsWith(suffix));
   const session =
     path === "/api/company/runtime/activity"
       ? operatorCookies
@@ -859,6 +862,82 @@ test("admission adopts only the scratch tenant's verified local model", async ()
   );
 });
 
+// A fresh company has no execution capacity until its owner confirms a policy.
+// Use the audited API for this disposable tenant and its local zero-price model.
+async function confirmWorkerPolicy(company, worker, post) {
+  assert.equal(company.slug, "admission-ci");
+  assert.equal(worker.company_id, company.id);
+  assert.equal(worker.status, "active");
+  const result = await post(
+    "company/companies/" + company.id + "/admission-control/policy/confirm",
+    {
+      actor: "owner",
+      agent_ref: worker.name,
+      autonomy_enabled: true,
+      kill_switch: false,
+      max_concurrent_runs: 1,
+      daily_budget_cents: 1,
+      agent_monthly_budget_cents: 1,
+    },
+  );
+  assert.equal(result.schema, "company_os.admission_policy_receipt.v1");
+  assert.ok(result.receiptId, "Missing owner policy receipt");
+  const { policy } = result;
+  assert.equal(policy.agentRef, worker.name);
+  assert.equal(policy.agentExists, true);
+  assert.equal(policy.configured, true);
+  assert.equal(policy.autonomyEnabled, true);
+  assert.equal(policy.killSwitch, false);
+  assert.equal(policy.maxConcurrentRuns, 1);
+  assert.equal(policy.dailyBudgetCents, 1);
+  assert.equal(policy.agentMonthlyBudgetCents, 1);
+}
+
+test("only the scratch tenant's signed worker gets the confirmed local execution budget", async () => {
+  const company = { id: "scratch", slug: "admission-ci" };
+  const worker = { name: "desktop", company_id: company.id, status: "active" };
+  const response = {
+    schema: "company_os.admission_policy_receipt.v1",
+    receiptId: "receipt",
+    policy: {
+      agentRef: worker.name,
+      agentExists: true,
+      configured: true,
+      autonomyEnabled: true,
+      killSwitch: false,
+      maxConcurrentRuns: 1,
+      dailyBudgetCents: 1,
+      agentMonthlyBudgetCents: 1,
+    },
+  };
+  let calls = 0;
+  async function post(route, body) {
+    calls++;
+    assert.equal(route, "company/companies/scratch/admission-control/policy/confirm");
+    assert.equal(body.actor, "owner");
+    assert.equal(body.agent_ref, worker.name);
+    assert.equal(body.max_concurrent_runs, 1);
+    assert.equal(body.daily_budget_cents, 1);
+    assert.equal(body.agent_monthly_budget_cents, 1);
+    return response;
+  }
+  await assert.rejects(confirmWorkerPolicy({ ...company, slug: "other" }, worker, post));
+  await assert.rejects(confirmWorkerPolicy(company, { ...worker, company_id: "other" }, post));
+  assert.equal(calls, 0);
+  await confirmWorkerPolicy(company, worker, post);
+  assert.equal(calls, 1);
+  await assert.rejects(
+    confirmWorkerPolicy(company, worker, async () => ({ ...response, receiptId: null })),
+    /policy receipt/,
+  );
+  await assert.rejects(
+    confirmWorkerPolicy(company, worker, async () => ({
+      ...response,
+      policy: { ...response.policy, agentRef: "other" },
+    })),
+  );
+});
+
 async function startAdmissionTask(model) {
   assert.equal(UPSTREAM, "http://127.0.0.1:3051");
   const directory = process.env.HSM_ADMISSION_AUTH_DIR;
@@ -884,7 +963,8 @@ async function startAdmissionTask(model) {
   assert.ok(active.active && active.company_id === companyId);
   assert.equal(process.env.HSM_ADMISSION_CHAT_ONLY, "1");
   const binding = await adoptAdmissionModel(company, model, post, get);
-  const { taskId, worker } = await provisionSignedTask(companyId, api, get);
+  const { taskId, worker, createTurnTask } = await provisionSignedTask(companyId, api, get);
+  await confirmWorkerPolicy(company, worker, post);
   const grant = await post("company/companies/" + companyId + "/work-packages/delegations", {
     grantor: "owner",
     grantee: worker.name,
@@ -897,7 +977,7 @@ async function startAdmissionTask(model) {
   // Discovery and schema tests may run before the explicit seed test.
   const seeded = await post("company/companies/" + companyId + "/tools/seed-builtin", {});
   assert.ok(seeded.ok && seeded.seeded > 50);
-  return { companyId, taskId, persona: worker.name, binding };
+  return { companyId, taskId, persona: worker.name, binding, createTurnTask };
 }
 
 // A roster read uses the human credential. The signed broker issues the
@@ -946,16 +1026,22 @@ async function provisionSignedTask(companyId, mutate, read) {
   assert.equal(updated.json.task.owner_persona, worker.name);
   // Assign the actual chat task in its creation transaction. Its owner and
   // signed creator must agree before any tool delegation is granted.
-  const assigned = await create({
-    title: "Agent chat integration",
-    specification: "Exercise the operator chat and workspace tools in the scratch tenant.",
-    priority: 10,
-    owner_persona: worker.name,
-  });
-  assert.notEqual(assigned.task.id, bootstrap.id);
-  assert.equal(assigned.actor, worker.name);
-  assert.equal(assigned.task.owner_persona, worker.name);
-  return { taskId: assigned.task.id, worker };
+  // Randomized tests cannot reuse a task that another turn has already closed.
+  const ids = new Set([bootstrap.id]);
+  async function createTurnTask(title) {
+    const assigned = await create({
+      title,
+      specification: "Exercise the operator chat and workspace tools in the scratch tenant.",
+      priority: 10,
+      owner_persona: worker.name,
+    });
+    assert.ok(!ids.has(assigned.task.id), "Expected a fresh worker task");
+    assert.equal(assigned.actor, worker.name);
+    assert.equal(assigned.task.owner_persona, worker.name);
+    ids.add(assigned.task.id);
+    return assigned.task.id;
+  }
+  return { taskId: await createTurnTask("Agent chat integration"), worker, createTurnTask };
 }
 
 test("signed task creation precedes the roster read and binds only its recorded worker", async () => {
@@ -1001,6 +1087,7 @@ test("signed task creation precedes the roster read and binds only its recorded 
     ["POST", company + "/tasks", worker.name],
     ["GET", company + "/tasks/assigned/events"],
   ]);
+  await assert.rejects(result.createTurnTask("Another turn"), /fresh worker task/);
   const denied = (path, body, method) =>
     method === "PATCH" ? { ok: false, status: 500 } : mutate(path, body, method);
   await assert.rejects(
@@ -1028,6 +1115,7 @@ let COMPANY_ID = process.env.HSM_COMPANY_ID;
 let TASK_ID = process.env.HSM_TASK_ID;
 let PERSONA = process.env.HSM_PERSONA ?? "ceo";
 let hostModelBinding;
+let createTurnTask = async () => TASK_ID;
 const LIVE = admission || !!(UPSTREAM && COMPANY_ID && TASK_ID);
 
 if (admission) {
@@ -1041,6 +1129,7 @@ if (admission) {
       taskId: TASK_ID,
       persona: PERSONA,
       binding: hostModelBinding,
+      createTurnTask,
     } = await startAdmissionTask(model));
   });
 }
@@ -1155,7 +1244,7 @@ test(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         hostModelBinding,
-        taskId: TASK_ID,
+        taskId: await createTurnTask("Workspace file listing"),
         persona: PERSONA,
         companyId: COMPANY_ID,
         notes: [{ at: new Date().toISOString(), actor: "operator", text: query }],
@@ -1221,7 +1310,7 @@ test(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         hostModelBinding,
-        taskId: TASK_ID,
+        taskId: await createTurnTask("Coding route"),
         persona: PERSONA,
         companyId: COMPANY_ID,
         notes: [{ at: new Date().toISOString(), actor: "operator", text: query }],
@@ -1276,7 +1365,7 @@ test(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         hostModelBinding,
-        taskId: TASK_ID,
+        taskId: await createTurnTask("Task action"),
         persona: PERSONA,
         companyId: COMPANY_ID,
         notes: [{ at: new Date().toISOString(), actor: "operator", text: `create task: ${title}` }],
