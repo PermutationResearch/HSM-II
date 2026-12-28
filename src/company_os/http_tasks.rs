@@ -3287,16 +3287,15 @@ async fn patch_task_context(
         "owner_persona",
     )
     .await?;
-    // `task_company_id_tx` holds the task row before the authority lock and
-    // this event-row lock, matching the database trigger's predecessor check
-    // and preventing a stale expected_version from slipping into UPDATE.
+    // task_company_id_tx holds the task FOR UPDATE until commit, serializing
+    // metadata writers before this version check. The runtime can only read
+    // the append-only ledger. Its trigger locks the predecessor on update.
     let current_version: i64 = sqlx::query_scalar(
         r#"SELECT aggregate_version
              FROM company_task_metadata_events
             WHERE company_id=$1 AND task_id=$2
             ORDER BY aggregate_version DESC
-            LIMIT 1
-            FOR UPDATE"#,
+            LIMIT 1"#,
     )
     .bind(company_id)
     .bind(task_id)

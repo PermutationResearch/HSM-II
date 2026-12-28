@@ -933,6 +933,17 @@ async function provisionSignedTask(companyId, mutate, read) {
       worker.status === "active",
     "Task creator must be this company's active desktop worker",
   );
+  // Also exercise the signed context update under the restricted runtime
+  // role. Assigning only at creation would miss a ledger privilege regression.
+  const updated = await mutate(
+    "/api/company/tasks/" + bootstrap.id + "/context",
+    { owner_persona: worker.name },
+    "PATCH",
+  );
+  assert.ok(updated.ok, "Signed task assignment returned HTTP " + updated.status);
+  assert.equal(updated.json.task?.id, bootstrap.id);
+  assert.equal(updated.json.task.company_id, companyId);
+  assert.equal(updated.json.task.owner_persona, worker.name);
   // Assign the actual chat task in its creation transaction. Its owner and
   // signed creator must agree before any tool delegation is granted.
   const assigned = await create({
@@ -960,7 +971,7 @@ test("signed task creation precedes the roster read and binds only its recorded 
   const calls = [];
   const mutate = async (path, body, method = "POST") => {
     calls.push([method, path, body.owner_persona]);
-    const id = body.owner_persona ? "assigned" : "bootstrap";
+    const id = method === "POST" && body.owner_persona ? "assigned" : "bootstrap";
     return { ok: true, json: { task: { id, company_id: "scratch", ...body } } };
   };
   const read =
@@ -986,9 +997,16 @@ test("signed task creation precedes the roster read and binds only its recorded 
     ["POST", company + "/tasks", undefined],
     ["GET", company + "/tasks/bootstrap/events"],
     ["GET", company + "/agents"],
+    ["PATCH", "/api/company/tasks/bootstrap/context", worker.name],
     ["POST", company + "/tasks", worker.name],
     ["GET", company + "/tasks/assigned/events"],
   ]);
+  const denied = (path, body, method) =>
+    method === "PATCH" ? { ok: false, status: 500 } : mutate(path, body, method);
+  await assert.rejects(
+    provisionSignedTask("scratch", denied, read([worker])),
+    /Signed task assignment returned HTTP 500/,
+  );
   await assert.rejects(provisionSignedTask("scratch", mutate, read([worker, other], other.name)), {
     code: "ERR_ASSERTION",
   });
