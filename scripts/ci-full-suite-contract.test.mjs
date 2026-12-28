@@ -1855,4 +1855,21 @@ test("only cold hosted Linux Market Desk installs unpack into fresh memory-backe
   writeFileSync(join(target, "preserve"), "existing");
   assert.equal(run().status, 1, "never cover existing modules");
   assert.equal(readFileSync(join(target, "preserve"), "utf8"), "existing");
+
+  const fresh = realpathSync(fixture(t));
+  mkdirSync(join(fresh, "web/market-desk"), { recursive: true });
+  writeFileSync(join(fresh, "sudo"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(
+    join(fresh, "mktemp"),
+    '#!/bin/sh\n[ "$*" = "-d /dev/shm/hsm-npm.XXXXXXXX" ] || exit 72\necho /dev/shm/hsm-npm.testcase\n',
+    { mode: 0o755 },
+  );
+  const output = join(fresh, "env");
+  const result = shell(step.run, fresh, {
+    GITHUB_WORKSPACE: fresh,
+    GITHUB_ENV: output,
+    PATH: fresh + ":" + env.PATH,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(output, "utf8"), "npm_config_cache=/dev/shm/hsm-npm.testcase\n");
 });

@@ -4,7 +4,13 @@ import { join } from "node:path";
 
 // Only a private Unix socket. Never inherit an operator's database or service.
 export function ledger(t) {
-  const home = mkdtempSync("/tmp/hsm-feedback-");
+  // The three CI fixtures each own a short-lived cluster. Keep their data
+  // and socket off the hosted runner's busy installation disk.
+  const root =
+    process.platform === "linux" && process.env.RUNNER_ENVIRONMENT === "github-hosted"
+      ? "/dev/shm"
+      : "/tmp";
+  const home = mkdtempSync(join(root, "hsm-feedback-"));
   const bin =
     process.env.HSM_TEST_PG_BIN ??
     (existsSync("/opt/homebrew/opt/postgresql@16/bin/initdb")

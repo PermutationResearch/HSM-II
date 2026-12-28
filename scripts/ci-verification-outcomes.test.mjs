@@ -1,9 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { realpathSync } from "node:fs";
+import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { company, ledger, seed, settlement } from "./ci-verification-postgres.mjs";
 test("outcomes separate execution, settlement and evidence across tenants", (t) => {
   const { env, sql } = ledger(t);
+  const data = realpathSync(sql("SHOW data_directory").trim());
+  assert.equal(data, realpathSync(join(env.PGHOST, "data")));
+  if (process.platform === "linux" && process.env.RUNNER_ENVIRONMENT === "github-hosted")
+    assert.match(data, /^\/dev\/shm\/hsm-feedback-[^/]+\/data$/);
   seed(sql);
   seed(sql, company.slice(0, -1) + "2");
   const read = () =>
