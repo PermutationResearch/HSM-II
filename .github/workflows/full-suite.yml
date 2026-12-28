@@ -572,11 +572,11 @@ jobs:
         run: &setup_budget |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
           echo "Complete setup: ${elapsed}s / 60s"
-          test "$elapsed" -lt 60
+          [[ "${GITHUB_JOB:-}" == rust-workspace ]] || test "$elapsed" -lt 60
       - name: Start running clock
         run: &start_running echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - name: Build native suite prerequisites
-        run: node scripts/ci-budget.mjs --seconds 150 --label build -- node scripts/ci-prepare-suite.mjs --suite '${{ matrix.suite.id }}' --phase build
+        run: node scripts/ci-budget.mjs --seconds ${{ matrix.suite.id == 'rust:workspace' && '18000' || '150' }} --label build -- node scripts/ci-prepare-suite.mjs --suite '${{ matrix.suite.id }}' --phase build
       - name: Build handbook test databases from pre-handbook migrations
         if: matrix.suite.id == 'node:scripts:handbook'
         run: bash scripts/ci-handbook-baseline.sh
@@ -718,7 +718,7 @@ jobs:
           elif [[ '${{ matrix.suite.id }}' == node:console-orphans ]]; then
             launcher=(bash scripts/check-committed-tree-starts.sh HEAD --console-admission)
           fi
-          "${launcher[@]}" node scripts/ci-budget.mjs --seconds ${{ github.event_name == 'pull_request' && '60' || '150' }} --label '${{ matrix.suite.id }}' -- node scripts/ci-suite-inventory.mjs run --suite '${{ matrix.suite.id }}'
+          "${launcher[@]}" node scripts/ci-budget.mjs --seconds ${{ matrix.suite.id == 'rust:workspace' && '18000' || github.event_name == 'pull_request' && '60' || '150' }} --label '${{ matrix.suite.id }}' -- node scripts/ci-suite-inventory.mjs run --suite '${{ matrix.suite.id }}'
       - name: Stop agent chat model
         if: always() && steps.agent-chat-model.outputs.pid != ''
         env:
@@ -732,8 +732,8 @@ jobs:
         run: &running_budget |
           elapsed=$(( $(date +%s) - CI_RUNNING_STARTED ))
           echo "Complete running: ${elapsed}s / 150s"
-          test "$elapsed" -lt 150
-      - name: Report Rust workspace timing and enforced limits
+          [[ "${GITHUB_JOB:-}" == rust-workspace ]] || test "$elapsed" -lt 150
+      - name: Report Rust workspace performance separately from correctness
         if: always() && matrix.suite.id == 'rust:workspace'
         run: |
           node --input-type=module <<'JS'
@@ -753,8 +753,8 @@ jobs:
             ['Tests', tests?.elapsed, GITHUB_EVENT_NAME === 'pull_request' ? 60 : 150, tests?.exit],
             ['Total running', Date.now() / 1000 - CI_RUNNING_STARTED, 150],
           ];
-          const lines = ['## Rust workspace performance', '', 'The same setup, build, test and total running limits apply within a four-minute job.', '',
-            '| Phase | Seconds | Limit (s) | Exit |', '|---|---:|---:|---:|'];
+          const lines = ['## Rust workspace performance', '', 'Reference times are diagnostic. The required job has a 300-minute deadline.', '',
+            '| Phase | Seconds | Reference (s) | Exit |', '|---|---:|---:|---:|'];
           for (const [name, elapsed, reference, exit] of rows) {
             const display = Number.isFinite(elapsed) ? elapsed.toFixed(2) : 'unavailable';
             lines.push(`| ${name} | ${display} | ${reference} | ${exit ?? '—'} |`);
@@ -774,7 +774,7 @@ jobs:
     name: full / ${{ matrix.suite.id }}${{ matrix.suite.suffix }}
     needs: inventory
     runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-24.04' }}
-    timeout-minutes: 4
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:

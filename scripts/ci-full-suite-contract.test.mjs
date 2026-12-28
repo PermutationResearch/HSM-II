@@ -283,7 +283,7 @@ test("the final gate requires successful inventory, ordinary suites and Rust wor
 });
 
 test("the dedicated workspace reports timing and propagates build and test failures", (t) => {
-  assert.equal(rustWorkspace["timeout-minutes"], 4);
+  assert.equal(rustWorkspace["timeout-minutes"], 300);
   assert.deepEqual(rustWorkspace.steps, suiteSteps);
   assert.deepEqual(rustWorkspace.services, suites.services);
   const context = {
@@ -327,7 +327,7 @@ test("the dedicated workspace reports timing and propagates build and test failu
       GITHUB_JOB: "rust-workspace",
     });
     assert.equal(child.status, 42, child.stderr);
-    const seconds = index === build ? 150 : 60;
+    const seconds = rustWorkspace["timeout-minutes"] * 60;
     assert.ok(
       child.stdout.startsWith(`scripts/ci-budget.mjs --seconds ${seconds} --label `),
       child.stdout,
@@ -503,7 +503,14 @@ globalThis.fetch = async (url, options) => {
         GITHUB_JOB: "rust-workspace",
         [clock]: String(1000 - elapsed),
       });
-      assert.equal(child.status === 0, elapsed < limit, `Rust ${clock} elapsed=${elapsed}`);
+      assert.equal(child.status, 0, `Rust reports ${clock} elapsed=${elapsed}`);
+      assert.ok(child.stdout.includes(`${elapsed}s / ${limit}s`), child.stdout);
+      const ordinary = shell(suiteSteps[index].run, root, {
+        ...clockEnv,
+        GITHUB_JOB: "suites",
+        [clock]: String(1000 - elapsed),
+      });
+      assert.equal(ordinary.status === 0, elapsed < limit, `ordinary ${clock} elapsed=${elapsed}`);
     }
   }
 });

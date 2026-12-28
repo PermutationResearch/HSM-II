@@ -46,17 +46,17 @@ invoice or a monthly cost baseline.
 - Tests run once. Missing selected credentials, failed installs/builds, skipped
   or empty supported test runs, and missing prerequisites fail validation.
   The final gate rejects failed, cancelled, skipped or absent dependencies.
-- All suites have 30 seconds to prepare dependencies and 60 seconds
+- Ordinary suites have 30 seconds to prepare dependencies and 60 seconds
   for all setup, including service initialization. The job start timestamp
   comes from GitHub. Missing timing metadata fails the job. Test commands
   have 60 seconds on PRs and 150 seconds on main and the merge queue. Total
   running time must stay below 150 seconds within a four-minute job.
-- The required Rust workspace job has the same limits. It compiles the
+- The required Rust workspace job has a 300-minute deadline. It compiles the
   locked workspace with `--no-run`, then invokes
   `bash scripts/cargo-reliable.sh test --workspace --locked -- --include-ignored`.
-  The build command has a 150-second limit within the total running budget.
-  The job summary reports each phase and the `timings-rust-workspace` artifact
-  retains command timings.
+  Setup, build, test and total running times are compared with the ordinary
+  targets in the job summary. The `timings-rust-workspace` artifact retains
+  command timings. Only the Rust job uses these targets for reporting.
   A timeout or any failed build, fixture or test still fails the full gate.
 - Linux runs the PostgreSQL, executor and local Ollama proofs. The analytics
   binary runs on fresh and replayed migrations with private PostgreSQL roles.
