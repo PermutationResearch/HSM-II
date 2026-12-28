@@ -18,7 +18,7 @@ export const MEASURED: Record<string, { count: number; loc: number }> = {
   'beads': { count: 9, loc: 8056 },
   'coding-worker': { count: 40, loc: 44756 },
   'company-roster': { count: 30, loc: 24929 },
-  'console-server': { count: 265, loc: 54275 },
+  'console-server': { count: 265, loc: 54281 },
   'console-ui': { count: 334, loc: 92234 },
   'decision-engine': { count: 5, loc: 2101 },
   'durable-state': { count: 588, loc: 131276 },
@@ -37,7 +37,7 @@ export const MEASURED: Record<string, { count: number; loc: number }> = {
   'run-lifecycle': { count: 75, loc: 74158 },
   'runtime-substrate': { count: 17, loc: 10405 },
   'sidecars': { count: 21, loc: 6029 },
-  'vcs-broker': { count: 31, loc: 42344 },
+  'vcs-broker': { count: 31, loc: 42345 },
 }
 
 export const UNCLAIMED: string[] = []

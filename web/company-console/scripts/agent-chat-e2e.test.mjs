@@ -977,7 +977,7 @@ async function startAdmissionTask(model) {
   // Discovery and schema tests may run before the explicit seed test.
   const seeded = await post("company/companies/" + companyId + "/tools/seed-builtin", {});
   assert.ok(seeded.ok && seeded.seeded > 50);
-  return { companyId, taskId, persona: worker.name, binding, createTurnTask };
+  return { companyId, taskId, persona: worker.name, binding, createTurnTask, seeded };
 }
 
 // A roster read uses the human credential. The signed broker issues the
@@ -1115,6 +1115,7 @@ let COMPANY_ID = process.env.HSM_COMPANY_ID;
 let TASK_ID = process.env.HSM_TASK_ID;
 let PERSONA = process.env.HSM_PERSONA ?? "ceo";
 let hostModelBinding;
+let admissionSeedReceipt;
 let createTurnTask = async () => TASK_ID;
 const LIVE = admission || !!(UPSTREAM && COMPANY_ID && TASK_ID);
 
@@ -1129,6 +1130,7 @@ if (admission) {
       taskId: TASK_ID,
       persona: PERSONA,
       binding: hostModelBinding,
+      seeded: admissionSeedReceipt,
       createTurnTask,
     } = await startAdmissionTask(model));
   });
@@ -1540,10 +1542,15 @@ test(
   { skip: !LIVE },
   async (t) => {
     skipIfNotLive(t);
-    const seedUrl = `${UPSTREAM}/api/company/companies/${COMPANY_ID}/tools/seed-builtin`;
-    const r = await consoleFetch(seedUrl, { method: "POST" });
-    assert.ok(r.ok, `seed-builtin returned ${r.status}`);
-    const body = await r.json();
+    // Admission seeds the live catalog before randomized discovery and
+    // description tests. Check that same response instead of seeding twice.
+    let body = admissionSeedReceipt;
+    if (!admission) {
+      const seedUrl = `${UPSTREAM}/api/company/companies/${COMPANY_ID}/tools/seed-builtin`;
+      const response = await consoleFetch(seedUrl, { method: "POST" });
+      assert.ok(response.ok, `seed-builtin returned ${response.status}`);
+      body = await response.json();
+    }
     assert.ok(body.ok === true, `seed-builtin body.ok not true: ${JSON.stringify(body)}`);
     assert.ok(
       Number.isFinite(body.seeded) && body.seeded > 50,

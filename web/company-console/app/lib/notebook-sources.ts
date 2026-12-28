@@ -64,7 +64,9 @@ const EXTRACTION_STATUSES: ReadonlySet<string> = new Set([
   "dead_letter",
 ]);
 
-function isExtractionStatus(value: JsonValue | undefined): value is HsmMemoryArtifact["extraction_status"] {
+function isExtractionStatus(
+  value: JsonValue | undefined,
+): value is HsmMemoryArtifact["extraction_status"] {
   return isStringValue(value) && EXTRACTION_STATUSES.has(value);
 }
 
@@ -151,11 +153,12 @@ export async function fetchNotebookSourcesForQuery(
   companyId: string,
   query: string,
   limit = 8,
+  fetchImpl: (url: string) => Promise<Response> = fetch,
 ): Promise<NotebookRetrievalResponse> {
   const q = query.trim();
   if (!q) return { query: q, sources: [] };
   const qs = new URLSearchParams({ q, limit: String(limit) });
-  const r = await fetch(
+  const r = await fetchImpl(
     companyOsUrl(
       apiBase,
       `/api/company/companies/${companyId}/memory/retrieval-debug?${qs.toString()}`,
@@ -173,12 +176,11 @@ export async function fetchNotebookSourcesForQuery(
     const chunks = Array.isArray(row.supporting_chunks) ? row.supporting_chunks : [];
     const first = isRecordValue(chunks[0]) ? chunks[0] : null;
     const text = isStringValue(first?.text) ? first.text : "";
-    const label =
-      isStringValue(first?.source_label)
-        ? first.source_label
-        : isStringValue(first?.modality)
-          ? first.modality
-          : null;
+    const label = isStringValue(first?.source_label)
+      ? first.source_label
+      : isStringValue(first?.modality)
+        ? first.modality
+        : null;
     const matchedVia = Array.isArray(row.matched_via)
       ? row.matched_via.filter(isStringValue)
       : undefined;

@@ -56,7 +56,9 @@ GRANT hsm_company_runtime TO dialogue_runtime WITH INHERIT FALSE, SET TRUE;
 SQL
 {
   echo "HSM_TEST_PG_BIN=/usr/lib/postgresql/16/bin"
-  echo "RUST_MIN_STACK=8388608"
+  # Avoid overlapping the main library and its full test harness during
+  # code generation. This controls Cargo builds only, not libtest threads.
+  echo "HSM_CARGO_TEST_JOBS=1"
   echo "CARGO_TARGET_${arch^^}_UNKNOWN_LINUX_GNU_RUNNER=bash $PWD/scripts/ci-rust-runner.sh"
   echo "HSM_DIALOGUE_TEST_DATABASE_URL=${DATABASE_URL%/*}/hsm_dialogue_receipts_e2e"
   echo "HSM_DIALOGUE_TEST_RUNTIME_URL=postgres://dialogue_runtime:$password@127.0.0.1:5432/hsm_dialogue_receipts_e2e"

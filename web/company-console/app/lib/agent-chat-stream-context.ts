@@ -1,4 +1,5 @@
 import { readJsonCapped, UPSTREAM } from "@/app/lib/agent-chat-server";
+import { companyOsServerFetch } from "@/app/lib/company-os-server-auth";
 import {
   fetchNotebookSourcesForQuery,
   formatNotebookSourcesPromptBlock,
@@ -36,14 +37,23 @@ export async function emitNotebookContextForTurn(
 ): Promise<{ sources: NotebookSource[]; block: string }> {
   if (!companyId || !query.trim()) return { sources: [], block: "" };
   try {
-    const retrieval = await fetchNotebookSourcesForQuery(UPSTREAM, companyId, query, 8);
+    const retrieval = await fetchNotebookSourcesForQuery(
+      UPSTREAM,
+      companyId,
+      query,
+      8,
+      companyOsServerFetch,
+    );
     const sources = retrieval.sources;
     if (sources.length === 0) return { sources: [], block: "" };
     const block = formatNotebookSourcesPromptBlock(sources);
     await write({ type: "notebook_sources", query: query.slice(0, 500), sources });
     return { sources, block };
   } catch (error) {
-    logBestEffortFailure("notebook source retrieval", error instanceof Error ? error : String(error));
+    logBestEffortFailure(
+      "notebook source retrieval",
+      error instanceof Error ? error : String(error),
+    );
     return { sources: [], block: "" };
   }
 }
@@ -67,11 +77,7 @@ function referenceAtlasEnabled(): boolean {
 }
 
 function referenceAtlasBaseUrl(): string | null {
-  const raw = (
-    process.env.HSM_REFERENCE_ATLAS_URL ??
-    process.env.REFERENCE_ATLAS_URL ??
-    ""
-  ).trim();
+  const raw = (process.env.HSM_REFERENCE_ATLAS_URL ?? process.env.REFERENCE_ATLAS_URL ?? "").trim();
   if (!raw) return null;
   try {
     const url = new URL(raw);
@@ -117,7 +123,10 @@ function compactText(text: string, max = 520): string {
   return `${clean.slice(0, max - 3)}...`;
 }
 
-function normalizeReferenceAtlasItem(raw: JsonValue, index: number): ReferenceAtlasContextItem | null {
+function normalizeReferenceAtlasItem(
+  raw: JsonValue,
+  index: number,
+): ReferenceAtlasContextItem | null {
   if (!isRecordValue(raw)) {
     if (isStringValue(raw) && raw.trim()) {
       return { title: `Reference ${index + 1}`, excerpt: compactText(raw) };
@@ -127,10 +136,15 @@ function normalizeReferenceAtlasItem(raw: JsonValue, index: number): ReferenceAt
   const obj = raw;
   const path = pickString(obj, ["path", "file", "file_path", "uri", "source_uri"]);
   const title =
-    pickString(obj, ["title", "name", "label", "symbol", "id"]) ??
-    path ??
-    `Reference ${index + 1}`;
-  const excerpt = pickString(obj, ["excerpt", "summary", "text", "content", "description", "snippet"]);
+    pickString(obj, ["title", "name", "label", "symbol", "id"]) ?? path ?? `Reference ${index + 1}`;
+  const excerpt = pickString(obj, [
+    "excerpt",
+    "summary",
+    "text",
+    "content",
+    "description",
+    "snippet",
+  ]);
   return {
     title: compactText(title, 160),
     kind: pickString(obj, ["kind", "type", "node_type", "category"]),
@@ -146,7 +160,16 @@ function collectReferenceAtlasItems(payload: JsonValue | null): ReferenceAtlasCo
   if (Array.isArray(payload)) arrays.push(payload);
   if (isRecordValue(payload)) {
     const obj = payload;
-    for (const key of ["items", "results", "matches", "files", "nodes", "edges", "references", "context"]) {
+    for (const key of [
+      "items",
+      "results",
+      "matches",
+      "files",
+      "nodes",
+      "edges",
+      "references",
+      "context",
+    ]) {
       const val = obj[key];
       if (Array.isArray(val)) arrays.push(val);
       if (isStringValue(val) && val.trim()) arrays.push([val]);
@@ -208,7 +231,10 @@ export async function emitReferenceAtlasContextForTurn(
       });
       return { items, block };
     } catch (error) {
-      logBestEffortFailure(`ReferenceAtlas ${endpoint}`, error instanceof Error ? error : String(error));
+      logBestEffortFailure(
+        `ReferenceAtlas ${endpoint}`,
+        error instanceof Error ? error : String(error),
+      );
     }
   }
   return { items: [], block: "" };
@@ -219,10 +245,13 @@ export async function postStigmergicNoteWithRetry(params: {
   actor: string;
   text: string;
 }): Promise<JsonObject | null> {
-  const res = await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(params.taskId)}/stigmergic-note`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ actor: params.actor, text: params.text }),
-  });
+  const res = await fetch(
+    `${UPSTREAM}/api/company/tasks/${encodeURIComponent(params.taskId)}/stigmergic-note`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ actor: params.actor, text: params.text }),
+    },
+  );
   return await readJsonCapped<JsonObject>(res).catch(() => null);
 }

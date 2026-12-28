@@ -240,6 +240,10 @@ echo "==> booting hsm_console on 127.0.0.1:$PORT"
     export OLLAMA_HOST="$OLLAMA_URL" HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD=0
     export HSM_AGENT_CHAT_MODEL="$OLLAMA_MODEL" HSM_WORKER_LLM_MODEL="$OLLAMA_MODEL"
     export DEFAULT_LLM_MODEL="$OLLAMA_MODEL"
+    # Use the short native worker profile for the local CPU model. Keep the
+    # mandatory operator rules, workspace tools and finalization evidence.
+    export HSM_COMPANY_WORKER_RETRIEVAL_PLAYBOOK=0 HSM_COMPANY_WORKER_SUPERVISOR_PLAYBOOK=0
+    export HSM_TOOL_PROMPT_CAP=11 HSM_OLLAMA_MAX_TOKENS=256 HSM_HERMES_MAX_TURNS=2
     # Keep the journal and run keys out of Next, Chromium and the tests.
     HSM_COMPANY_CREDENTIALS_KEY="base64:$(head -c 32 /dev/urandom | base64)"
     HSM_RUN_CAPABILITY_SIGNING_KEY="base64:$(head -c 32 /dev/urandom | base64)"

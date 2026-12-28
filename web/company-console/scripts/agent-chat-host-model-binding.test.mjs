@@ -5,9 +5,57 @@ import {
   executeAgentChatTurnImplementation,
   resolveAgentChatHostModelBinding,
 } from "../app/lib/agent-chat-stream-server.ts";
+import { emitNotebookContextForTurn } from "../app/lib/agent-chat-stream-context.ts";
+import { withCompanyOsPrincipal } from "../app/lib/company-os-server-auth.ts";
+import { fetchNotebookSourcesAt } from "../app/lib/notebook-sources.ts";
 
 const companyId = "44444444-4444-4444-8444-444444444444";
 const adoptedModel = "openrouter/fixture/model:free";
+
+test("notebook retrieval forwards the turn principal only to its company", async (t) => {
+  const prior = process.env.HSM_COMPANY_API_BEARER_TOKEN;
+  t.after(() => {
+    if (prior === undefined) delete process.env.HSM_COMPANY_API_BEARER_TOKEN;
+    else process.env.HSM_COMPANY_API_BEARER_TOKEN = prior;
+  });
+  process.env.HSM_COMPANY_API_BEARER_TOKEN = "mock-bearer";
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (input, init) => {
+    const headers = new Headers(init?.headers);
+    requests.push({ url: String(input), headers });
+    return Response.json({
+      matches: [{ id: "note", supporting_chunks: [{ text: "Workspace evidence" }] }],
+    });
+  });
+
+  const events = [];
+  const write = async (event) => {
+    events.push(event);
+  };
+  await withCompanyOsPrincipal(
+    "mock-principal",
+    async () => {
+      const { block } = await emitNotebookContextForTurn(write, companyId, "project files");
+      assert.match(block, /Workspace evidence/);
+      await emitNotebookContextForTurn(write, "55555555-5555-4555-8555-555555555555", "other");
+      await fetchNotebookSourcesAt("", companyId, "browser");
+    },
+    companyId,
+  );
+  assert.equal(events[0].type, "notebook_sources");
+  assert.equal(events[0].sources[0].id, "note");
+  const [bound, other, browser] = requests;
+  assert.equal(
+    new URL(bound.url).pathname,
+    `/api/company/companies/${companyId}/memory/retrieval-debug`,
+  );
+  assert.equal(bound.headers.get("authorization"), "Bearer mock-bearer");
+  assert.equal(bound.headers.get("x-hsm-principal-token"), "mock-principal");
+  assert.equal(other.headers.has("x-hsm-principal-token"), false);
+  assert.ok(browser.url.startsWith("/api/company/"));
+  assert.equal(browser.headers.has("authorization"), false);
+  assert.equal(browser.headers.has("x-hsm-principal-token"), false);
+});
 
 function companyAdoptedBinding(model = adoptedModel) {
   return {
