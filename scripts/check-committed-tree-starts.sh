@@ -245,6 +245,11 @@ echo "==> booting hsm_console on 127.0.0.1:$PORT"
     HSM_RUN_CAPABILITY_SIGNING_KEY="base64:$(head -c 32 /dev/urandom | base64)"
     export HSM_COMPANY_CREDENTIALS_KEY HSM_COMPANY_CREDENTIALS_KEY_ID=admission-chat
     export HSM_RUN_CAPABILITY_SIGNING_KEY
+    # Mutating tools need separate checkpoint and receipt destinations.
+    # Both are private to this console and removed with the admission tree.
+    export HSM_HARNESS_CHECKPOINT_DIR="$HSMII_HOME/checkpoints"
+    export HSM_HARNESS_TOOL_CHECKPOINT_DIR="$HSMII_HOME/tool-receipts"
+    mkdir -p -m 700 "$HSM_HARNESS_CHECKPOINT_DIR" "$HSM_HARNESS_TOOL_CHECKPOINT_DIR"
   fi
   export GIT_DIR="$SOURCE_GIT_DIR" GIT_WORK_TREE="$WORK"
   exec "$CONSOLE" --port "$PORT"
