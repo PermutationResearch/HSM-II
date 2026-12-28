@@ -713,8 +713,14 @@ test("both Market Desk browser launches overlap npm ci and must match the instal
 set -eu
 test "$*" = ci
 if [[ "$PWD" == */json-runtime ]]; then
+  test "$npm_config_install_strategy" != linked
   if [[ "$FAULT" == renderer ]]; then exit 73; fi
   exit 0
+fi
+if [[ "$PWD" == */web/market-desk ]]; then
+  test "$npm_config_install_strategy" = linked
+else
+  test "$npm_config_install_strategy" = hoisted
 fi
 mkdir -p node_modules/{playwright,playwright-core}
 echo 'if(process.argv.slice(2).join(" ")!=="install chromium")process.exit(76)' > node_modules/playwright-core/cli.js
@@ -738,7 +744,14 @@ exports.chromium = {
 };
 JS
 if [[ "$PWD" == */web/market-desk ]]; then
-  if [[ "$FAULT" == drift ]]; then echo '/* different */' >>node_modules/playwright-core/cli.js; fi
+  if [[ "$FAULT" == drift || "$FAULT" == linked-drift ]]; then echo '/* different */' >>node_modules/playwright-core/cli.js; fi
+  if [[ "$FAULT" == linked* ]]; then
+    mkdir -p node_modules/.store/{pw,core}/node_modules
+    mv node_modules/playwright node_modules/.store/pw/node_modules/
+    mv node_modules/playwright-core node_modules/.store/core/node_modules/
+    ln -s .store/pw/node_modules/playwright node_modules/playwright
+    ln -s ../../core/node_modules/playwright-core node_modules/.store/pw/node_modules/playwright-core
+  fi
   for i in {1..100}; do
     if [[ -f "$PROBE.full" && -f "$PROBE.shell" ]]; then exit 0; fi
     sleep 0.02
@@ -747,17 +760,30 @@ if [[ "$PWD" == */web/market-desk ]]; then
 fi
 `,
   );
-  for (const fault of ["none", "full", "shell", "drift", "path", "absent", "renderer"]) {
+  for (const fault of [
+    "none",
+    "linked",
+    "full",
+    "shell",
+    "drift",
+    "linked-drift",
+    "path",
+    "absent",
+    "renderer",
+  ]) {
+    // Model npm ci starting each case with an empty install tree.
+    rmSync(join(root, "web/market-desk/node_modules"), { recursive: true, force: true });
     const probe = join(root, fault);
     const result = invoke(root, ["--suite", "package:web/market-desk", "--phase", "setup"], {
       ...stub.environment,
+      npm_config_install_strategy: "hoisted",
       PROBE: probe,
       FAULT: fault,
       GITHUB_ENV: probe + ".env",
       PLAYWRIGHT_BROWSERS_PATH: join(root, "browsers"),
       CI_CHROMIUM_CACHED: "false",
     });
-    if (fault === "none") {
+    if (fault === "none" || fault === "linked") {
       assert.equal(result.status, 0, result.stderr);
       assert.equal(
         readFileSync(probe + ".env", "utf8"),
@@ -765,12 +791,13 @@ fi
       );
       assert.equal(readFileSync(probe + ".loads", "utf8"), "loaded");
     } else {
-      assert.notEqual(result.status, 0);
+      assert.notEqual(result.status, 0, fault);
       assert.equal(existsSync(probe + ".env"), false);
       if (fault === "renderer") assert.equal(result.status, 73);
       else if (fault === "path") assert.match(result.stderr, /executable changed/);
       else if (fault === "absent") assert.match(result.stderr, /ENOENT/);
-      else if (fault === "drift") assert.match(result.stderr, /playwright-core/);
+      else if (fault === "drift" || fault === "linked-drift")
+        assert.match(result.stderr, /playwright-core/);
       else assert.match(result.stderr, new RegExp("failed " + fault));
     }
   }

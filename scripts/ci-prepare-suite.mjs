@@ -231,7 +231,15 @@ async function installMarketDependencies(root, commands) {
           const probe = command.args[0] === browserInstaller;
           const child = spawn(command.runner, command.args, {
             cwd: join(root, command.cwd),
-            env: { ...env, UV_THREADPOOL_SIZE: env.UV_THREADPOOL_SIZE ?? "12" },
+            env: {
+              ...env,
+              UV_THREADPOOL_SIZE: env.UV_THREADPOOL_SIZE ?? "12",
+              // Share identical copies of large wallet dependencies. The JSON
+              // renderer is a separate project and keeps its own npm settings.
+              ...(command.cwd === "web/market-desk"
+                ? { npm_config_install_strategy: "linked" }
+                : {}),
+            },
             stdio: probe ? ["inherit", "inherit", "inherit", "ipc"] : "inherit",
           });
           if (probe)
