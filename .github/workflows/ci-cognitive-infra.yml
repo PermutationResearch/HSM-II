@@ -22,6 +22,15 @@ permissions:
   actions: read
 
 env:
+  # These two live lanes execute the sealed binaries from the producer.
+  # Keep full commit history for the identity check and only materialize their scripts.
+  COGNITIVE_LIVE_CHECKOUT: |-
+    /.gitignore
+    /scripts/ci-budget.mjs
+    /scripts/ci-cognitive-artifact.mjs
+    /scripts/ci-local-ollama.sh
+    /scripts/smoke_e2e.sh
+    /scripts/context_benchmark.sh
   # Both producers keep all workspace manifests, build inputs and migrations.
   # Frozen authorization tests replay on dedicated runners in the full suite.
   COGNITIVE_BUILD_CHECKOUT: |
@@ -733,6 +742,8 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
+          sparse-checkout: ${{ env.COGNITIVE_LIVE_CHECKOUT }}
+          sparse-checkout-cone-mode: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24.22.1"
@@ -852,6 +863,8 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
+          sparse-checkout: ${{ env.COGNITIVE_LIVE_CHECKOUT }}
+          sparse-checkout-cone-mode: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24.22.1"

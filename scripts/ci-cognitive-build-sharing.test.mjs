@@ -678,3 +678,32 @@ test("Rust producers retain workspace and fixture inputs while excluding unrelat
       assert.throws(() => readFileSync(join(directory, file)), { code: "ENOENT" });
   }
 });
+
+test("live jobs check out the verified binary consumers without the workspace build inputs", (t) => {
+  const root = temporary(t);
+  const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+  const files = [
+    ".gitignore",
+    "scripts/ci-budget.mjs",
+    "scripts/ci-cognitive-artifact.mjs",
+    "scripts/ci-local-ollama.sh",
+    "scripts/smoke_e2e.sh",
+    "scripts/context_benchmark.sh",
+  ];
+  git("init", "-q");
+  mkdirSync(join(root, "scripts"));
+  for (const name of [...files, "Cargo.lock", "scripts/unrelated.mjs"]) {
+    writeFileSync(join(root, name), name === ".gitignore" ? "target/\n" : name);
+  }
+  git("add", "--", ...files, "Cargo.lock", "scripts/unrelated.mjs");
+  for (const id of ["smoke-provider-matrix", "context-benchmark"]) {
+    const checkout = jobs[id].steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+    assert.equal(checkout.with["sparse-checkout"], "${{ env.COGNITIVE_LIVE_CHECKOUT }}");
+    assert.equal(checkout.with["sparse-checkout-cone-mode"], false);
+    git("sparse-checkout", "set", "--no-cone", ...workflow.env.COGNITIVE_LIVE_CHECKOUT.split("\n"));
+    for (const name of files) assert.ok(readFileSync(join(root, name)).length);
+    for (const name of ["Cargo.lock", "scripts/unrelated.mjs"]) {
+      assert.throws(() => readFileSync(join(root, name)), { code: "ENOENT" });
+    }
+  }
+});
