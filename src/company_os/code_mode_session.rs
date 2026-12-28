@@ -434,6 +434,7 @@ mod tests {
                 .build()
                 .expect("registry"),
         );
+        let env_lock = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
         let mut session = super::super::model_gateway::with_company_llm_scope(
             gateway,
             GovernedCodeModeSession::start_with_pilot(
@@ -449,6 +450,7 @@ mod tests {
         )
         .await
         .expect("pilot session over the live executor");
+        drop(env_lock);
 
         // The Phase 6 win, asserted at the composition level: however many
         // tools the registry and configured MCP servers carry, the model's

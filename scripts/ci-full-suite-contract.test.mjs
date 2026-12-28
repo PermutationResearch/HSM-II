@@ -27,6 +27,7 @@ assert.ifError(parsed.error);
 assert.equal(parsed.status, 0, parsed.stderr);
 const workflow = JSON.parse(parsed.stdout);
 const { inventory, suites, gate } = workflow.jobs;
+const rustWorkspace = workflow.jobs["rust-workspace"];
 const suiteSteps = suites.steps;
 const renderer = workflow.jobs["console-renderer"];
 const inventoryStep = inventory.steps.find((step) => step.id === "inventory");
@@ -81,12 +82,15 @@ function discover(t, payload) {
   return { ...child, output: readFileSync(output, "utf8") };
 }
 
+const workspace = { id: "rust:workspace", kind: "rust", profile: "full" };
 const payload = (entries, unassignedJavaScriptTests = []) => ({
   suites: entries,
   unassignedJavaScriptTests,
   profiles: { scenario: [] },
   gaps: [],
 });
+
+const matrixPayload = (entries) => payload([...entries, workspace]);
 
 test("script tests get verified ripgrep before setup finishes", (t) => {
   const index = suiteSteps.findIndex((step) => step.id === "scripts_ripgrep");
@@ -168,6 +172,7 @@ test("main, merge queue and PR events reach the complete inventory without path 
   }
   assert.equal(inventory.if, undefined, "inventory must run on every workflow event");
   assert.equal(suites.if, undefined, "every inventory matrix entry must run");
+  assert.equal(rustWorkspace.if, undefined, "workspace must run on every workflow event");
   for (const job of Object.values(workflow.jobs)) {
     assert.ok(job["continue-on-error"] === undefined || job["continue-on-error"] === false);
     for (const step of job.steps ?? []) {
@@ -185,10 +190,28 @@ test("the actual inventory shell includes every full profile entry and drives th
     { id: "node:a", profile: "full" },
     { id: "rust:b", profile: "full" },
   ];
-  const discovered = discover(t, payload([...full, { id: "scenario:c", profile: "scenario" }]));
+  const discovered = discover(
+    t,
+    matrixPayload([...full, { id: "scenario:c", profile: "scenario" }]),
+  );
   assert.equal(discovered.status, 0, discovered.stderr);
-  const emitted = JSON.parse(discovered.output.match(/^suites=(.+)$/m)?.[1] ?? "null");
-  assert.deepEqual(emitted, full);
+  const emitted = Object.fromEntries(
+    [...discovered.output.matchAll(/^(\w+)=(.*)$/gm)].map(([, name, value]) => [name, value]),
+  );
+  const outputs = Object.fromEntries(
+    Object.entries(inventory.outputs).map(([name, expression]) => [
+      name,
+      evaluate(expression, { steps: { inventory: { outputs: emitted } } }),
+    ]),
+  );
+  const matrixFor = (job) =>
+    evaluate(job.strategy.matrix.suite, {
+      needs: { inventory: { outputs } },
+      fromJSON: JSON.parse,
+    });
+  assert.deepEqual(matrixFor(suites), full);
+  assert.deepEqual(matrixFor(rustWorkspace), [workspace]);
+  assert.equal(rustWorkspace.needs, "inventory");
   assert.deepEqual(suites.needs, ["inventory", "admission-console", "console-renderer"]);
   const producer = workflow.jobs["admission-console"];
   assert.equal(producer.if, undefined);
@@ -197,16 +220,6 @@ test("the actual inventory shell includes every full profile entry and drives th
       step.run?.includes("cargo build --locked --bin hsm_console --features ollama-provider"),
     ),
   );
-  const output = evaluate(inventory.outputs.suites, {
-    steps: { inventory: { outputs: { suites: JSON.stringify(emitted) } } },
-  });
-  assert.deepEqual(
-    evaluate(suites.strategy.matrix.suite, {
-      needs: { inventory: { outputs: { suites: output } } },
-      fromJSON: JSON.parse,
-    }),
-    full,
-  );
   assert.equal(
     suites.strategy["fail-fast"],
     false,
@@ -214,11 +227,16 @@ test("the actual inventory shell includes every full profile entry and drives th
   );
 });
 
-test("the actual inventory shell rejects empty full profiles and unassigned authored tests", (t) => {
+test("inventory rejects missing, duplicated or scenario-only workspace and invalid suites", (t) => {
+  const standard = { id: "node:a", profile: "full" };
   for (const input of [
     payload([]),
-    payload([{ id: "scenario:a", profile: "scenario" }]),
-    payload([{ id: "node:a", profile: "full" }], ["web/lost.test.mjs"]),
+    payload([standard]),
+    payload([standard, { ...workspace, profile: "scenario" }]),
+    payload([standard, workspace, workspace]),
+    payload([standard, { ...workspace, kind: "node" }]),
+    payload([{ id: "scenario:a", profile: "scenario" }, workspace]),
+    payload([standard, workspace], ["web/lost.test.mjs"]),
   ]) {
     const child = discover(t, input);
     assert.notEqual(child.status, 0, child.stdout + child.stderr);
@@ -226,8 +244,8 @@ test("the actual inventory shell rejects empty full profiles and unassigned auth
   }
 });
 
-test("the actual final gate shell accepts only successful inventory and suites", (t) => {
-  assert.deepEqual([...gate.needs].sort(), ["inventory", "suites"]);
+test("the final gate requires successful inventory, ordinary suites and Rust workspace", (t) => {
+  assert.deepEqual([...gate.needs].sort(), ["inventory", "rust-workspace", "suites"]);
   for (const status of ["success", "failure", "cancelled"]) {
     assert.equal(
       evaluate(gate.if, {
@@ -241,20 +259,80 @@ test("the actual final gate shell accepts only successful inventory and suites",
     );
   }
   const root = fixture(t);
-  for (const first of ["success", "failure", "cancelled", "skipped", ""]) {
-    for (const second of ["success", "failure", "cancelled", "skipped", ""]) {
-      const context = { needs: { inventory: { result: first }, suites: { result: second } } };
-      const values = Object.fromEntries(
-        Object.entries(gate.env).map(([key, value]) => [key, evaluate(value, context)]),
-      );
-      const child = shell(gate.steps.map((step) => step.run).join("\n"), root, values);
-      assert.equal(
-        child.status === 0,
-        first === "success" && second === "success",
-        `${first}/${second}`,
-      );
-    }
+  const statuses = ["success", "failure", "cancelled", "skipped", ""];
+  function checkGate(first, second, rust) {
+    const needs = {
+      inventory: { result: first },
+      suites: { result: second },
+      "rust-workspace": { result: rust },
+    };
+    const values = Object.fromEntries(
+      Object.entries(gate.env).map(([key, value]) => [key, evaluate(value, { needs })]),
+    );
+    const child = shell(gate.steps.map((step) => step.run).join("\n"), root, values);
+    assert.equal(
+      child.status === 0,
+      [first, second, rust].every((status) => status === "success"),
+      `${first}/${second}/${rust}`,
+    );
   }
+  for (const first of statuses) {
+    for (const second of statuses) checkGate(first, second, "success");
+    checkGate("success", "success", first);
+  }
+});
+
+test("the dedicated workspace reports timing and propagates build and test failures", (t) => {
+  assert.equal(rustWorkspace["timeout-minutes"], 300);
+  assert.deepEqual(rustWorkspace.steps, suiteSteps);
+  assert.deepEqual(rustWorkspace.services, suites.services);
+  const context = {
+    github: { event_name: "pull_request", job: "rust-workspace" },
+    matrix: { suite: { ...workspace, suffix: "" } },
+    strategy: { "job-index": 0 },
+  };
+  const name = template(rustWorkspace.name, context);
+  assert.equal(name, "full / rust:workspace");
+  assert.equal(template(suiteSteps[0].env.CI_JOB_NAME, context), name);
+  const prereqs = suiteSteps.findIndex((step) =>
+    step.run?.includes("ci-rust-workspace-prereqs.sh"),
+  );
+  const build = suiteSteps.findIndex((step) => step.run?.includes("--phase build"));
+  assert.ok(prereqs >= 0 && prereqs < build && build < runIndex);
+  assert.equal(evaluate(suiteSteps[prereqs].if, context), true);
+  assert.equal(
+    evaluate(suiteSteps[prereqs].if, { matrix: { suite: { id: "node:scripts" } } }),
+    false,
+  );
+  const bunStep = suiteSteps.find((step) => step.uses?.startsWith("oven-sh/setup-bun@"));
+  assert.equal(evaluate(bunStep.if, context), true);
+  const modelStep = suiteSteps.find((step) => step.id === "agent-chat-model");
+  assert.equal(evaluate(modelStep.if, context), true);
+  assert.match(modelStep.run, /HSM_APPLICATION_CHAT_OLLAMA_MODEL=qwen2.5:0.5b/);
+  assert.match(
+    suiteSteps[runIndex].run,
+    /launcher=\(bash scripts\/ci-rust-workspace-executor\.sh\)/,
+  );
+  const root = fixture(t);
+  mkdirSync(join(root, "scripts"));
+  writeFileSync(join(root, "scripts/ci-rust-workspace-executor.sh"), 'exec "$@"\n');
+  writeFileSync(join(root, "node"), '#!/bin/bash\necho "$*"\nexit 42\n', { mode: 0o755 });
+  for (const [index, args] of [
+    [build, "ci-prepare-suite.mjs --suite rust:workspace --phase build"],
+    [runIndex, "ci-suite-inventory.mjs run --suite rust:workspace"],
+  ]) {
+    assert.equal(suiteSteps[index].if, undefined);
+    const child = shell(template(suiteSteps[index].run, context), root, {
+      PATH: root + ":" + env.PATH,
+      GITHUB_JOB: "rust-workspace",
+    });
+    assert.equal(child.status, 42, child.stderr);
+    assert.match(child.stdout, /^scripts\/ci-budget\.mjs --seconds 18000 --label /);
+    assert.ok(child.stdout.trim().endsWith("-- node scripts/" + args), child.stdout);
+  }
+  const timing = suiteSteps.find((step) => step.with?.path === "timings.jsonl");
+  assert.equal(template(timing.with.name, context), "timings-rust-workspace");
+  assert.equal(evaluate(timing.if, { always: () => true }), true);
 });
 
 test("complete setup is under 60 seconds, tests have PR/full budgets and the job stays at four minutes", (t) => {
@@ -271,7 +349,12 @@ test("complete setup is under 60 seconds, tests have PR/full budgets and the job
     ["merge_group", 150],
   ]) {
     assert.equal(
-      Number(evaluate(seconds.replace(/^(["'])(.*)\1$/, "$2"), { github: { event_name } })),
+      Number(
+        evaluate(seconds.replace(/^(["'])(.*)\1$/, "$2"), {
+          matrix: { suite: { id: "node:scripts" } },
+          github: { event_name },
+        }),
+      ),
       expected,
       `${event_name}: wrong test execution budget`,
     );
@@ -344,6 +427,7 @@ globalThis.fetch = async (url, options) => {
     GITHUB_REPOSITORY: "fixture/repo",
     GITHUB_RUN_ID: "4294967301",
     GITHUB_RUN_ATTEMPT: "1",
+    GITHUB_JOB: "suites",
     CI_JOB_NAME: "full / node:console-orphans",
     CI_CLOCK_CALL_FILE: join(root, "clock-calls"),
   };
@@ -404,6 +488,51 @@ globalThis.fetch = async (url, options) => {
     });
     assert.equal(child.status === 0, elapsed < 150, `total running elapsed=${elapsed}`);
   }
+
+  const rustClock = {
+    ...clockEnv,
+    GITHUB_JOB: "rust-workspace",
+    CI_SETUP_STARTED: "720",
+    CI_RUNNING_STARTED: "800",
+  };
+  for (const index of [complete, runningEnd]) {
+    const child = shell(suiteSteps[index].run, root, rustClock);
+    assert.equal(child.status, 0, child.stderr);
+  }
+});
+
+test("Rust timing summary retains failed exits and reports missing phases without fabricating passes", (t) => {
+  const root = fixture(t);
+  const report = suiteSteps.find((step) => step.run?.includes("Rust workspace performance"));
+  const enabled = (suite) => evaluate(report.if, { always: () => true, matrix: { suite } });
+  assert.equal(enabled(workspace), true);
+  assert.equal(enabled({ id: "node:scripts" }), false);
+  const summary = join(root, "summary");
+  const timings = join(root, "timings.jsonl");
+  const run = (event) => {
+    writeFileSync(summary, "");
+    const child = shell(report.run, root, {
+      GITHUB_EVENT_NAME: event,
+      GITHUB_STEP_SUMMARY: summary,
+      CI_TIMING_FILE: timings,
+      CI_SETUP_STARTED: "720",
+      CI_RUNNING_STARTED: "800",
+    });
+    assert.equal(child.status, 0, child.stderr);
+    return readFileSync(summary, "utf8");
+  };
+  assert.match(run("push"), /Tests \| unavailable \| 150/);
+  writeFileSync(
+    timings,
+    [
+      JSON.stringify({ label: "build", elapsed: 450, exit: 0 }),
+      JSON.stringify({ label: "rust:workspace", elapsed: 6300, exit: 42 }),
+    ].join("\n"),
+  );
+  const result = run("pull_request");
+  assert.match(result, /Setup \| 80\.00 \| 60/);
+  assert.match(result, /Build \| 450\.00 \| 150 \| 0/);
+  assert.match(result, /Tests \| 6300\.00 \| 60 \| 42/);
 });
 
 test("dependency caches save complete prepared modules before tests and PRs only restore", () => {
@@ -1133,7 +1262,7 @@ for (const directory of ["scripts", "skills/anatomy/scripts"]) {
     assert.equal(shell("git init -q && git add .", root).status, 0);
     const discovered = discover(
       t,
-      payload([{ id: `node:${directory}`, profile: "full", inputs: files }]),
+      matrixPayload([{ id: `node:${directory}`, profile: "full", inputs: files }]),
     );
     assert.equal(discovered.status, 0, discovered.stderr);
     const jobs = JSON.parse(discovered.output.match(/^suites=(.+)$/m)[1]);
@@ -1814,7 +1943,7 @@ test("both historical validators have distinct clocks for every named-case parti
     profile: "full",
     inputs: ["inventory.test.mjs"],
   }));
-  const result = discover(t, payload(snapshots));
+  const result = discover(t, matrixPayload(snapshots));
   assert.equal(result.status, 0, result.stderr);
   const jobs = JSON.parse(result.output.match(/^suites=(.+)$/m)[1]);
   assert.equal(jobs.length, 32);
@@ -1830,7 +1959,7 @@ test("both historical validators have distinct clocks for every named-case parti
 
 test("Tern distributes its native unittest cases over three macOS jobs", (t) => {
   const id = "python:integrations/tern-spotifast:unittest";
-  const result = discover(t, payload([{ id, profile: "full", inputs: ["test_player.py"] }]));
+  const result = discover(t, matrixPayload([{ id, profile: "full", inputs: ["test_player.py"] }]));
   assert.equal(result.status, 0, result.stderr);
   const jobs = JSON.parse(result.output.match(/^suites=(.+)$/m)[1]);
   assert.deepEqual(

@@ -22,6 +22,7 @@ jobs:
     timeout-minutes: 1
     outputs:
       suites: ${{ steps.inventory.outputs.suites }}
+      rust: ${{ steps.inventory.outputs.rust }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -40,7 +41,10 @@ jobs:
           if (inventory.unassignedJavaScriptTests.length) throw new Error('Unassigned authored tests: ' + inventory.unassignedJavaScriptTests.join(', '));
           // Preserve the original suite ID for dependencies and preparation.
           // Each shard runs a disjoint set of files or named test cases.
-          const suites = inventory.suites.filter(s => s.profile === 'full').flatMap(suite => {
+          const full = inventory.suites.filter(s => s.profile === 'full');
+          const rust = full.filter(s => s.id === 'rust:workspace');
+          if (rust.length !== 1 || rust[0].kind !== 'rust') throw new Error('Expected exactly one full Rust workspace');
+          const suites = full.filter(s => s.id !== 'rust:workspace').flatMap(suite => {
             const anatomy = suite.id === 'node:skills/anatomy/scripts';
             const recovery = /^node:tasks\/session-integration-recovery-01a134ae\/human-inventory\/(fixture|recognition-red)\/scripts$/.test(suite.id);
             const tern = suite.id === 'python:integrations/tern-spotifast:unittest';
@@ -58,7 +62,8 @@ jobs:
           });
           if (!suites.length) throw new Error('Full suite selected zero entrypoints');
           appendFileSync(process.env.GITHUB_OUTPUT, 'suites=' + JSON.stringify(suites) + '\n');
-          console.log('Full entrypoints:', suites.length);
+          appendFileSync(process.env.GITHUB_OUTPUT, 'rust=' + JSON.stringify(rust) + '\n');
+          console.log('Full entrypoints:', suites.length + rust.length);
           console.log('Separate deployment scenarios:', inventory.profiles.scenario);
           console.log('Inventory limitations:', inventory.gaps);
           JS
@@ -145,7 +150,7 @@ jobs:
       fail-fast: false
       matrix:
         suite: ${{ fromJSON(needs.inventory.outputs.suites) }}
-    services:
+    services: &suite_services
       postgres:
         image: ${{ (matrix.suite.kind == 'rust' || matrix.suite.id == 'node:scripts:handbook' || matrix.suite.id == 'node:console-orphans' || matrix.suite.id == 'package:web/company-console') && 'pgvector/pgvector:pg16' || '' }}
         env:
@@ -159,8 +164,8 @@ jobs:
           --health-interval 1s
           --health-timeout 1s
           --health-retries 10
-    env:
-      # Inventory uses the full Git index plus test sources and dependency manifests.
+    # Inventory uses the full Git index plus test sources and dependency manifests.
+    env: &suite_environment
       INVENTORY_CHECKOUT: |-
         /scripts/ci-*
         /scripts/console-orphan-tests.mjs
@@ -240,7 +245,7 @@ jobs:
       NODE_PATH: ${{ github.workspace }}/web/company-console/node_modules
       DATABASE_URL: postgres://hsm:hsm@127.0.0.1:5432/hsm_ci
       HSM_COMPANY_OS_DATABASE_URL: postgres://hsm:hsm@127.0.0.1:5432/hsm_ci
-    steps:
+    steps: &suite_steps
       - name: Start setup clock from the actual job start
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -339,7 +344,7 @@ jobs:
         with:
           node-version: "24.22.1"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        if: matrix.suite.kind != 'rust' && matrix.suite.kind != 'python' && matrix.suite.runner != 'npm' && (matrix.suite.kind != 'node' || matrix.suite.cacheDependencies)
+        if: matrix.suite.kind == 'rust' || (matrix.suite.kind != 'python' && matrix.suite.runner != 'npm' && (matrix.suite.kind != 'node' || matrix.suite.cacheDependencies))
         with:
           bun-version-file: .bun-version
       - name: Install ripgrep for research and drift checks
@@ -558,15 +563,20 @@ jobs:
           "$compiler" --version | grep -F 'blood 0.0.23 '
           "$compiler" pkg fetch
           echo "KEEP_COMPILER=$compiler" >> "$GITHUB_ENV"
+      - name: Provision native tools and SQLx fixtures for the complete Rust workspace
+        if: matrix.suite.id == 'rust:workspace'
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: bash scripts/ci-rust-workspace-prereqs.sh
       - name: Enforce complete setup budget
         run: &setup_budget |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
           echo "Complete setup: ${elapsed}s / 60s"
-          test "$elapsed" -lt 60
+          [[ "${GITHUB_JOB:-}" == rust-workspace ]] || test "$elapsed" -lt 60
       - name: Start running clock
         run: &start_running echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - name: Build native suite prerequisites
-        run: node scripts/ci-budget.mjs --seconds 150 --label build -- node scripts/ci-prepare-suite.mjs --suite '${{ matrix.suite.id }}' --phase build
+        run: node scripts/ci-budget.mjs --seconds ${{ matrix.suite.id == 'rust:workspace' && '18000' || '150' }} --label build -- node scripts/ci-prepare-suite.mjs --suite '${{ matrix.suite.id }}' --phase build
       - name: Build handbook test databases from pre-handbook migrations
         if: matrix.suite.id == 'node:scripts:handbook'
         run: bash scripts/ci-handbook-baseline.sh
@@ -673,12 +683,20 @@ jobs:
           path: ${{ runner.temp }}/company-os-console-oss.tar.zst
           if-no-files-found: error
       - name: Start verified local model for agent chat
-        if: matrix.suite.id == 'package:web/company-console'
+        if: matrix.suite.id == 'package:web/company-console' || matrix.suite.id == 'rust:workspace'
         id: agent-chat-model
         env:
           OLLAMA_URL: http://127.0.0.1:11434
         run: |
           set -euo pipefail
+          if [[ "$GITHUB_JOB" == rust-workspace ]]; then
+            # The application proof sets its provider inside the test. Keep
+            # default provider discovery unchanged for the rest of the workspace.
+            GITHUB_ENV="$RUNNER_TEMP/ollama-context.env" bash scripts/ci-local-ollama.sh context
+            echo "HSM_APPLICATION_CHAT_PROVIDER_TEST=1" >> "$GITHUB_ENV"
+            echo "HSM_APPLICATION_CHAT_OLLAMA_MODEL=qwen2.5:0.5b" >> "$GITHUB_ENV"
+            exit 0
+          fi
           bash scripts/ci-local-ollama.sh context
           # Use the verified base model for tools, without the benchmark's 64-token cap.
           echo "OLLAMA_MODEL=qwen2.5:0.5b" >> "$GITHUB_ENV"
@@ -695,10 +713,12 @@ jobs:
           launcher=(env)
           if [[ '${{ matrix.suite.id }}' == package:web/company-console ]]; then
             launcher=(env HSM_ADMISSION_CHAT_ONLY=1 bash scripts/check-committed-tree-starts.sh HEAD --console-admission)
+          elif [[ '${{ matrix.suite.id }}' == rust:workspace ]]; then
+            launcher=(bash scripts/ci-rust-workspace-executor.sh)
           elif [[ '${{ matrix.suite.id }}' == node:console-orphans ]]; then
             launcher=(bash scripts/check-committed-tree-starts.sh HEAD --console-admission)
           fi
-          "${launcher[@]}" node scripts/ci-budget.mjs --seconds ${{ github.event_name == 'pull_request' && '60' || '150' }} --label '${{ matrix.suite.id }}' -- node scripts/ci-suite-inventory.mjs run --suite '${{ matrix.suite.id }}'
+          "${launcher[@]}" node scripts/ci-budget.mjs --seconds ${{ matrix.suite.id == 'rust:workspace' && '18000' || github.event_name == 'pull_request' && '60' || '150' }} --label '${{ matrix.suite.id }}' -- node scripts/ci-suite-inventory.mjs run --suite '${{ matrix.suite.id }}'
       - name: Stop agent chat model
         if: always() && steps.agent-chat-model.outputs.pid != ''
         env:
@@ -712,13 +732,56 @@ jobs:
         run: &running_budget |
           elapsed=$(( $(date +%s) - CI_RUNNING_STARTED ))
           echo "Complete running: ${elapsed}s / 150s"
-          test "$elapsed" -lt 150
+          [[ "${GITHUB_JOB:-}" == rust-workspace ]] || test "$elapsed" -lt 150
+      - name: Report Rust workspace performance separately from correctness
+        if: always() && matrix.suite.id == 'rust:workspace'
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+          const { CI_TIMING_FILE, CI_SETUP_STARTED, CI_RUNNING_STARTED, GITHUB_STEP_SUMMARY, GITHUB_EVENT_NAME } = process.env;
+          const phases = new Map();
+          if (existsSync(CI_TIMING_FILE)) {
+            for (const line of readFileSync(CI_TIMING_FILE, 'utf8').trim().split('\n').filter(Boolean)) {
+              const record = JSON.parse(line);
+              phases.set(record.label, record);
+            }
+          }
+          const build = phases.get('build'), tests = phases.get('rust:workspace');
+          const rows = [
+            ['Setup', CI_RUNNING_STARTED - CI_SETUP_STARTED, 60],
+            ['Build', build?.elapsed, 150, build?.exit],
+            ['Tests', tests?.elapsed, GITHUB_EVENT_NAME === 'pull_request' ? 60 : 150, tests?.exit],
+            ['Total running', Date.now() / 1000 - CI_RUNNING_STARTED, 150],
+          ];
+          const lines = ['## Rust workspace performance', '', 'Reference times are diagnostic. The required job has a 300-minute deadline.', '',
+            '| Phase | Seconds | Reference (s) | Exit |', '|---|---:|---:|---:|'];
+          for (const [name, elapsed, reference, exit] of rows) {
+            const display = Number.isFinite(elapsed) ? elapsed.toFixed(2) : 'unavailable';
+            lines.push(`| ${name} | ${display} | ${reference} | ${exit ?? '—'} |`);
+          }
+          appendFileSync(GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');
+          JS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: timings-${{ strategy.job-index }}
+          name: ${{ matrix.suite.id == 'rust:workspace' && 'timings-rust-workspace' || format('timings-{0}', strategy.job-index) }}
           path: timings.jsonl
           if-no-files-found: warn
+
+  # Keep one required workspace entry. Reuse the same checkout, cache, build
+  # and inventory runner so the locked targets and harness arguments stay identical.
+  rust-workspace:
+    name: full / ${{ matrix.suite.id }}${{ matrix.suite.suffix }}
+    needs: inventory
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-24.04' }}
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.inventory.outputs.rust) }}
+    services: *suite_services
+    env: *suite_environment
+    steps: *suite_steps
 
   # Build once alongside the admission backend. Keep production compilation
   # and live browser tests on independently timed runners.
@@ -889,19 +952,20 @@ jobs:
   gate:
     name: Full suite gate
     if: always()
-    needs: [inventory, suites]
+    needs: [inventory, suites, rust-workspace]
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 1
     env:
       INVENTORY_RESULT: ${{ needs.inventory.result }}
       SUITES_RESULT: ${{ needs.suites.result }}
+      RUST_RESULT: ${{ needs.rust-workspace.result }}
     steps:
       - name: Refuse failed, cancelled, skipped or empty validation
-        run: test "$INVENTORY_RESULT" = success && test "$SUITES_RESULT" = success
+        run: test "$INVENTORY_RESULT" = success && test "$SUITES_RESULT" = success && test "$RUST_RESULT" = success
 
   repair-evidence:
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'PermutationResearch/HSM-II' && needs.inventory.result == 'success'
-    needs: [inventory, suites]
+    needs: [inventory, suites, rust-workspace]
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:

@@ -1,9 +1,8 @@
 # CI performance and verification
 
-The implementation is a stack of focused review commits and draft PRs. It has not been merged or measured
-on functioning hosted CI. GitHub currently rejects new hosted jobs for an account
-billing/spending restriction. A fast red billing result is not a successful CI
-result, and none of the latency targets below are established by local timings.
+Hosted jobs now run on PRs. The historical billing failures below do not
+measure the latency of successful runs. Use the current job summaries and
+timing artifacts for per-revision measurements.
 
 ## Historical baseline
 
@@ -47,11 +46,22 @@ invoice or a monthly cost baseline.
 - Tests run once. Missing selected credentials, failed installs/builds, skipped
   or empty supported test runs, and missing prerequisites fail validation.
   The final gate rejects failed, cancelled, skipped or absent dependencies.
-- Setup has a 30-second budget, derived from the actual GitHub job start so
-  service initialization is included. The metadata request runs once; failure
-  to establish the timestamp fails the check. Test commands have 60 seconds on
-  PRs and 150 on full main/queue runs. Total running work must finish under
-  150 seconds, and each suite job has a three-minute hard deadline.
+- Ordinary suites have 30 seconds to prepare dependencies and 60 seconds
+  for all setup, including service initialization. The job start timestamp
+  comes from GitHub. Missing timing metadata fails the job. Test commands
+  have 60 seconds on PRs and 150 seconds on main and the merge queue. Total
+  running time must stay below 150 seconds within a four-minute job.
+- The required Rust workspace job has a 300-minute deadline. It compiles the
+  locked workspace with `--no-run`, then invokes
+  `bash scripts/cargo-reliable.sh test --workspace --locked -- --include-ignored`.
+  Setup, build, test and total running times are compared with the ordinary
+  targets in the job summary. The `timings-rust-workspace` artifact retains
+  command timings. Only the Rust job uses these targets for reporting.
+  A timeout or any failed build, fixture or test still fails the full gate.
+- Linux runs the PostgreSQL, executor and local Ollama proofs. The analytics
+  binary runs on fresh and replayed migrations with private PostgreSQL roles.
+  The native VCS job runs the sandbox-exec cases on macOS and checks each
+  named test against the harness output.
 - Setup, native build and artifact verification are distinct phases. Console's
   one production build feeds both OSS packaging and the otherwise unreachable
   artifact-dependent tests. Independent test suites do not wait for that build.

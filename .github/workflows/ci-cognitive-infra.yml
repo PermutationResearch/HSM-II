@@ -264,7 +264,20 @@ jobs:
             printf '\nCOMMIT;\n'
           done | psql -X -q -v ON_ERROR_STOP=1 -d _sqlx_test_ci_bootstrap
           export DATABASE_URL="postgres://$(whoami)@localhost/postgres?host=$PGHOST"
-          cargo test --locked --lib -- company_os::vcs_backend:: company_os::vcs_broker::
+          cargo test --locked --lib -- company_os::vcs_backend:: company_os::vcs_broker:: | tee "$RUNNER_TEMP/native-vcs.log"
+          # Require positive execution evidence for the sandbox-exec tests.
+          python3 - "$RUNNER_TEMP/native-vcs.log" <<'PYTHON'
+          from pathlib import Path
+          import re, sys
+          results = Path(sys.argv[1]).read_text().splitlines()
+          for module, source, minimum in [('vcs_backend', 'vcs_backend.rs', 34), ('vcs_broker', 'vcs_broker/tests.rs', 10)]:
+              code = (Path("src/company_os") / source).read_text()
+              names = re.findall(r'#\[cfg\(target_os = "macos"\)\]\s*#\[(?:sqlx::|tokio::)?test[^\n]*\]\s*(?:async )?fn (\w+)', code)
+              passed = {name for name in names if f'test company_os::{module}::tests::{name} ... ok' in results}
+              if len(passed) < minimum or passed != set(names):
+                  raise SystemExit(f'{module} ran {len(passed)} native tests, missing {sorted(set(names) - passed)}')
+              print(f'{module} passed all {len(names)} native tests')
+          PYTHON
 
   minimal-native-agent:
     runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}

@@ -16,7 +16,7 @@ export const MEASURED: Record<string, { count: number; loc: number }> = {
   'arch-map': { count: 20, loc: 3999 },
   'attune': { count: 15, loc: 3225 },
   'beads': { count: 9, loc: 8056 },
-  'coding-worker': { count: 40, loc: 44721 },
+  'coding-worker': { count: 40, loc: 44756 },
   'company-roster': { count: 30, loc: 24929 },
   'console-server': { count: 265, loc: 54275 },
   'console-ui': { count: 334, loc: 92234 },

@@ -77,6 +77,18 @@ struct CreatedSession {
     evidence_boundary: String,
 }
 
+impl CreatedSession {
+    fn has_required_attestation(&self) -> bool {
+        self.sandbox.enforced
+            && matches!(
+                self.sandbox.mechanism.as_str(),
+                "seatbelt" | "landlock-seccomp"
+            )
+            && self.sandbox.profile == "code-mode"
+            && self.evidence_boundary == "per_cell"
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FinishedCodeModeEvidence {
@@ -207,11 +219,7 @@ impl HttpCodeModeTransport {
             .json()
             .await
             .map_err(|error| format!("executor code-mode session reply is invalid: {error}"))?;
-        if !created.sandbox.enforced
-            || !matches!(created.sandbox.mechanism.as_str(), "seatbelt" | "landlock")
-            || created.sandbox.profile != "code-mode"
-            || created.evidence_boundary != "per_cell"
-        {
+        if !created.has_required_attestation() {
             return Err(format!(
                 "executor code-mode session lacks required sandbox/evidence attestation: {:?}, boundary={}",
                 created.sandbox, created.evidence_boundary
@@ -370,9 +378,7 @@ impl CodeModeHostTransport for HttpCodeModeTransport {
             // instead of assuming `pending` (which panics in debug builds and
             // silently spins forever in release).
             if !frame.pending {
-                return Err(
-                    "code-mode frame is neither a line, eof, nor pending".to_owned()
-                );
+                return Err("code-mode frame is neither a line, eof, nor pending".to_owned());
             }
         }
     }
@@ -443,14 +449,29 @@ mod tests {
     }
 
     #[test]
-    fn created_session_decodes_the_camel_case_field() {
-        let created: CreatedSession = serde_json::from_str(
+    fn created_session_requires_the_executor_kernel_and_evidence_contract() {
+        let mut created: CreatedSession = serde_json::from_str(
             r#"{"sessionId":"abc","sandbox":{"mechanism":"seatbelt","profile":"code-mode","enforced":true},"evidenceBoundary":"per_cell"}"#,
         )
         .unwrap();
         assert_eq!(created.session_id, "abc");
         assert!(created.sandbox.enforced);
         assert_eq!(created.evidence_boundary, "per_cell");
+        assert!(created.has_required_attestation());
+        for mechanism in ["none", "landlock"] {
+            created.sandbox.mechanism = mechanism.into();
+            assert!(!created.has_required_attestation());
+        }
+        created.sandbox.mechanism = "landlock-seccomp".into();
+        assert!(created.has_required_attestation());
+        created.sandbox.enforced = false;
+        assert!(!created.has_required_attestation());
+        created.sandbox.enforced = true;
+        created.sandbox.profile = "workspace".into();
+        assert!(!created.has_required_attestation());
+        created.sandbox.profile = "code-mode".into();
+        created.evidence_boundary = "session".into();
+        assert!(!created.has_required_attestation());
     }
 
     #[test]
@@ -521,8 +542,8 @@ mod tests {
         }
     }
 
-    /// Real Rust driver -> control-authorized executor -> mandatory Seatbelt
-    /// host -> nested governed tool -> per-cell evidence boundary.
+    /// Real Rust driver -> control-authorized executor -> mandatory kernel
+    /// sandbox -> nested governed tool -> per-cell evidence boundary.
     #[tokio::test]
     #[ignore = "requires HSM_CODE_MODE_LIVE_E2E=1 and a running executor"]
     async fn live_executor_nested_tool_round_trip_is_sandboxed_and_evidenced() {
@@ -539,6 +560,7 @@ mod tests {
                 .build()
                 .expect("live tool registry"),
         );
+        let env_lock = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
         let transport = HttpCodeModeTransport::open(
             std::env::current_dir()
                 .expect("current directory")
@@ -547,8 +569,15 @@ mod tests {
         )
         .await
         .expect("open live executor session");
+        drop(env_lock);
         assert!(transport.sandbox_attestation().enforced);
-        assert_eq!(transport.sandbox_attestation().mechanism, "seatbelt");
+        let expected = match std::env::consts::OS {
+            "macos" => "seatbelt",
+            "linux" => "landlock-seccomp",
+            os => panic!("unsupported code-mode sandbox platform: {os}"),
+        };
+        assert_eq!(transport.sandbox_attestation().mechanism, expected);
+        assert_eq!(transport.sandbox_attestation().profile, "code-mode");
         assert_eq!(transport.evidence_boundary(), "per_cell");
 
         let session_id = transport.session_id().to_owned();

@@ -4135,7 +4135,7 @@ mod tests {
         assert!(!parent.path().join(workspace.slug()).exists());
     }
 
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+    #[cfg(target_os = "macos")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_git_creation_completes_exact_company_os_intent(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
@@ -4321,7 +4321,7 @@ mod tests {
         assert_eq!(state.1.as_deref(), Some(error_class));
     }
 
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+    #[cfg(target_os = "macos")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_git_post_mutation_inspection_failure_commits_reconciliation(
         pool: sqlx::PgPool,
@@ -4336,7 +4336,7 @@ mod tests {
         .await;
     }
 
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+    #[cfg(target_os = "macos")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_git_registry_write_failure_commits_reconciliation(pool: sqlx::PgPool) {
         assert_governed_git_reconciliation(
@@ -4349,7 +4349,7 @@ mod tests {
         .await;
     }
 
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+    #[cfg(target_os = "macos")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_git_completion_write_failure_commits_reconciliation(pool: sqlx::PgPool) {
         assert_governed_git_reconciliation(
@@ -4362,7 +4362,7 @@ mod tests {
         .await;
     }
 
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+    #[cfg(target_os = "macos")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_git_failed_commit_result_commits_reconciliation(pool: sqlx::PgPool) {
         assert_governed_git_reconciliation(
@@ -4375,7 +4375,7 @@ mod tests {
         .await;
     }
 
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+    #[cfg(target_os = "macos")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_git_verification_begin_failure_commits_reconciliation(pool: sqlx::PgPool) {
         assert_governed_git_reconciliation(
@@ -4388,7 +4388,7 @@ mod tests {
         .await;
     }
 
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+    #[cfg(target_os = "macos")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_git_verification_read_failure_commits_reconciliation(pool: sqlx::PgPool) {
         assert_governed_git_reconciliation(
@@ -4401,7 +4401,7 @@ mod tests {
         .await;
     }
 
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+    #[cfg(target_os = "macos")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_git_lost_successful_commit_result_verifies_completion(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
@@ -4606,7 +4606,7 @@ mod tests {
         );
     }
 
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn git_and_jj_backends_inspect_real_colocated_repository() {
         let (repository, workspace) = fixture_identity();
@@ -4669,7 +4669,7 @@ mod tests {
     /// Review finding C1: an agent-authored `.gitignore` used to suppress a
     /// written subtree from the changed set — and suppress itself — so a dirty
     /// workspace produced a proof byte-identical to the clean one.
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn ignored_subtree_cannot_forge_the_clean_workspace_proof() {
         let (repository, workspace) = fixture_identity();
@@ -4747,7 +4747,7 @@ mod tests {
     /// `[template-aliases]` could forge the very fields inspection consumes.
     /// The audit must refuse it before any jj command runs; benign user
     /// identity config must still pass.
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn jj_repo_config_forgery_is_refused_and_benign_config_admitted() {
         let (repository, workspace) = fixture_identity();
@@ -5084,7 +5084,7 @@ mod tests {
 
     /// Review finding C2: `git update-index --skip-worktree` masked a modified
     /// tracked file from `git diff`, forging a clean proof with one command.
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn skip_worktree_index_mask_is_rejected_rather_than_reported_clean() {
         let (repository, workspace) = fixture_identity();
@@ -5114,7 +5114,7 @@ mod tests {
         );
     }
 
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn git_linked_workspace_is_bound_to_authorized_common_directory() {
         let (repository, workspace) = fixture_identity();
@@ -5194,7 +5194,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn git_linked_workspace_never_executes_checkout_hooks() {
         use std::os::unix::fs::PermissionsExt;
@@ -5277,7 +5277,7 @@ mod tests {
         assert!(!workspace.path_under(parent.path()).exists());
     }
 
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn git_linked_workspace_sparse_checkout_is_scoped_and_injection_safe() {
         let (repository, workspace) = fixture_identity();
@@ -5366,7 +5366,7 @@ mod tests {
             .expect("safe sparse config should allow a successor workspace");
     }
 
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn jj_linked_workspace_is_bound_to_authorized_repo_store() {
         let (repository, workspace) = fixture_identity();
@@ -5549,7 +5549,7 @@ mod tests {
         assert!(JujutsuBackend.inspect_linked(&linked).await.is_err());
     }
 
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+    #[cfg(target_os = "macos")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_jj_workspace_creation_completes_exact_company_os_intent(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
@@ -5816,7 +5816,7 @@ mod tests {
         assert_eq!(events, 1);
     }
 
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+    #[cfg(target_os = "macos")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_jj_registry_inspection_failure_commits_reconciliation(pool: sqlx::PgPool) {
         assert_governed_jj_post_mutation_reconciliation(
@@ -5829,7 +5829,7 @@ mod tests {
         .await;
     }
 
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+    #[cfg(target_os = "macos")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_jj_missing_created_registry_commits_reconciliation(pool: sqlx::PgPool) {
         assert_governed_jj_post_mutation_reconciliation(
@@ -5842,7 +5842,7 @@ mod tests {
         .await;
     }
 
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+    #[cfg(target_os = "macos")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_jj_aborted_registry_write_commits_reconciliation(pool: sqlx::PgPool) {
         assert_governed_jj_post_mutation_reconciliation(
@@ -5855,7 +5855,7 @@ mod tests {
         .await;
     }
 
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+    #[cfg(target_os = "macos")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_jj_aborted_completion_write_commits_reconciliation(pool: sqlx::PgPool) {
         assert_governed_jj_post_mutation_reconciliation(
@@ -5868,7 +5868,7 @@ mod tests {
         .await;
     }
 
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+    #[cfg(target_os = "macos")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_jj_internal_post_child_failure_commits_reconciliation(pool: sqlx::PgPool) {
         assert_governed_jj_post_mutation_reconciliation(
@@ -5881,7 +5881,7 @@ mod tests {
         .await;
     }
 
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+    #[cfg(target_os = "macos")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_jj_failed_commit_result_commits_reconciliation(pool: sqlx::PgPool) {
         assert_governed_jj_post_mutation_reconciliation(
@@ -5894,7 +5894,7 @@ mod tests {
         .await;
     }
 
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+    #[cfg(target_os = "macos")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_jj_verification_begin_failure_commits_reconciliation(pool: sqlx::PgPool) {
         assert_governed_jj_post_mutation_reconciliation(
@@ -5907,7 +5907,7 @@ mod tests {
         .await;
     }
 
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+    #[cfg(target_os = "macos")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_jj_verification_read_failure_commits_reconciliation(pool: sqlx::PgPool) {
         assert_governed_jj_post_mutation_reconciliation(
@@ -5920,7 +5920,7 @@ mod tests {
         .await;
     }
 
-    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+    #[cfg(target_os = "macos")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_jj_lost_successful_commit_result_verifies_completion(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(

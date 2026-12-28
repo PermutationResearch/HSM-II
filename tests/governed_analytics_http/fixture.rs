@@ -171,7 +171,12 @@ impl Fixture {
         let kind = std::env::var("HSM_INTEGRATION_DATABASE_KIND").unwrap();
         let socket = std::env::var("HSM_INTEGRATION_FIXTURE_PG_SOCKET")
             .expect("owned integration fixture socket required");
-        assert!(socket.starts_with("/private/tmp/cos-integration-pg-"));
+        let fixture_id = socket
+            .strip_prefix("/tmp/cos-integration-pg-")
+            .or_else(|| socket.strip_prefix("/private/tmp/cos-integration-pg-"))
+            .and_then(|path| path.strip_suffix("/socket"))
+            .expect("owned integration fixture socket path required");
+        assert!(!fixture_id.is_empty() && fixture_id.bytes().all(|b| b.is_ascii_alphanumeric()));
         let admin = connect(
             PgConnectOptions::new()
                 .host(&socket)
@@ -237,7 +242,7 @@ impl Fixture {
             runtime: pools.runtime.clone(),
             read_only: pools.read_only.clone(),
             app: console_router(ConsoleState::with_database_pools(
-                PathBuf::from("/private/tmp/governed-analytics-http"),
+                PathBuf::from(&socket).with_file_name("governed-analytics-http"),
                 Some(pools),
             )),
             admin,

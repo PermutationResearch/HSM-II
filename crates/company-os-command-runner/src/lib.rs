@@ -2094,12 +2094,16 @@ mod tests {
         assert_eq!(workspace.cargo_runs(), 4, "missing dep-info rebuilds");
     }
 
-    // Run only inside the owned subprocess below, whose host output pipes
-    // remain intentionally undrained until after the execution deadline.
+    // Direct --include-ignored runs also need an owned host with undrained pipes.
     #[cfg(unix)]
     #[test]
     #[ignore = "fixture executed by streaming_deadline_survives_host_backpressure"]
     fn streaming_backpressure_child_fixture() {
+        if std::env::var_os("HSM_TEST_STREAM_BACKPRESSURE_CHANNEL").is_none()
+            && std::env::var_os("HSM_TEST_STREAM_BACKPRESSURE_MARKER").is_none()
+        {
+            return streaming_deadline_survives_host_backpressure();
+        }
         let channel = std::env::var("HSM_TEST_STREAM_BACKPRESSURE_CHANNEL").unwrap();
         let marker = std::env::var_os("HSM_TEST_STREAM_BACKPRESSURE_MARKER").unwrap();
         fs::write(&marker, b"entered").unwrap();
