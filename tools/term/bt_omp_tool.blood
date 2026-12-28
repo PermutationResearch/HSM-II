@@ -151,6 +151,7 @@ priv fn bt_tool_block(mut rows: Vec<BtOmpRow>, event: BtOmpEvent, cols: u64, fol
         if rows[tip].event is .Some(e) {
             let ticking = e.clone()
             ticking.pace = event.pace
+            ticking.ms = event.ms
             rows[tip].event = .Some(ticking)
         }
     }
@@ -273,7 +274,7 @@ priv fn bt_tool_row(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at: u6
             bt_omp_button(mut v, .Fold)
             v.describe(ch_selection(false), if row.eval_code { "Expand · ${row.text}" } else { "${row.text} · Show all · Control O" })
         }
-        bt_tool_rail(mut v, row, rail, ch_tone(pal, 0x36353D, 0xCCCBD0), detail.pace)
+        bt_tool_rail(mut v, row, rail, ch_tone(pal, 0x36353D, 0xCCCBD0), detail.pace, detail.ms)
         if footer {
             let muted = ch_tone(pal, 0xA7A7B8, 0x5F5E70)
             let ink = if v.hover_within(v.scope_id()) { ch_ink(pal) } else { ch_tone(pal, 0xD5D5E2, 0x333443) }

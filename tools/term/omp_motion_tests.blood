@@ -31,11 +31,11 @@ test "silent omp tools tick locally and stop on completion" {
 
 test "running tool marks its last preview line, never the footer or an image" {
     let rows: Vec<BtOmpRow> = []
-    let tool = BtOmpEvent { kind: "tool", id: "x", title: "Eval", text: "a\nb", state: "running", images: ["image"], pace: 0 }
+    let tool = BtOmpEvent { kind: "tool", id: "x", title: "Eval", text: "a\nb", state: "running", images: ["image"], pace: 0, ms: 1234 }
     bt_tool_block(mut rows, tool, 60u64, BtOmpFolds {})
     assert rows.len() == 4 && !rows[1].activity_tip && rows[2].activity_tip
     assert !rows[3].activity_tip && rows[3].height == 190.0
-    assert rows[2].event is .Some(e) && e.pace == 0
+    assert rows[2].event is .Some(e) && e.pace == 0 && e.ms == 1234
     rows.clear()
     tool.text = "a\nb\nc\nd\ne\nf"
     bt_tool_block(mut rows, tool, 60u64, BtOmpFolds {})
@@ -44,4 +44,17 @@ test "running tool marks its last preview line, never the footer or an image" {
     tool.state = "done"
     bt_tool_block(mut rows, tool, 60u64, BtOmpFolds {})
     for row in rows { assert !row.activity_tip }
+}
+
+test "the tool halo expands, fades and rests without moving the core" {
+    let (start, bright) = bt_rail_pulse(0u64, 80u64)
+    let (middle, dim) = bt_rail_pulse(775u64, 80u64)
+    let (_, quiet) = bt_rail_pulse(1700u64, 80u64)
+    let (again, alpha) = bt_rail_pulse(2400u64, 80u64)
+    assert start == 7.0 && middle == 17.5
+    assert bright > dim && dim > quiet && quiet == 0.0
+    assert again == start && alpha == bright
+    let (_, still) = bt_rail_pulse(250u64, 0u64)
+    let (_, reduced) = bt_rail_pulse(250u64, 250u64)
+    assert still == 0.0 && reduced == 0.0
 }

@@ -34,9 +34,20 @@ priv fn bt_omp_clock_step(mut m: BtWinModel, now: u64) {
     }
 }
 
+/// In Tern the 7 pt core stays solid. Two consecutive pulse intervals
+/// measured 2397 and 2387 ms. Approximate the expanding fade with a
+/// cubic curve followed by a quiet interval. Tool time survives reflow.
+priv fn bt_rail_pulse(ms: u64, pace: u64) -> (f32, f32) {
+    let phase = ms % 2400
+    if pace == 0 || pace >= 250 || phase >= 1550 { return (7.0, 0.0) }
+    let t = 1.0 - phase.to_f32() / 1550.0
+    let remaining = t * t * t
+    (19.0 - 12.0 * remaining, 0.54 * remaining)
+}
+
 /// Tern anchors the dot to the last preview line. New output moves it
 /// down, the pulse alone changes while the command is silent.
-priv fn bt_tool_rail(mut v: ui.View<BtMsg>, row: BtOmpRow, rail: ui.Color, tail: ui.Color, pace: u64) {
+priv fn bt_tool_rail(mut v: ui.View<BtMsg>, row: BtOmpRow, rail: ui.Color, tail: ui.Color, pace: u64, elapsed: u64) {
     let height = row.height
     let tip = row.activity_tip
     v.canvas("rail", ui.Size { w: 8.0, h: height }, |mut c, _| {
@@ -46,10 +57,10 @@ priv fn bt_tool_rail(mut v: ui.View<BtMsg>, row: BtOmpRow, rail: ui.Color, tail:
             ui.canvas.Ctx.line(mut c, bt_mark_pt(4.0, y), bt_mark_pt(4.0, height), bt_mark_pen(tail, 1.0))
             let point = bt_mark_pt(4.0, y)
             let end = bt_mark_pt(4.0, y + 0.1)
-            if pace > 0 && pace < 250 {
-                let halo = bt_mark_pen(rail, 13.0)
-                halo.drift = .Breathe { period_ns: 1_200_000_000u64, low: 0.04 }
-                c.set_alpha(0.20)
+            let (width, opacity) = bt_rail_pulse(elapsed, pace)
+            if opacity > 0.0 {
+                let halo = bt_mark_pen(rail, width)
+                c.set_alpha(opacity)
                 ui.canvas.Ctx.line(mut c, point, end, halo)
                 c.set_alpha(1.0)
             }
