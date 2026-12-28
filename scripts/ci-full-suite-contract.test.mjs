@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -1813,4 +1821,38 @@ test("both historical validators have distinct clocks for every named-case parti
     );
     assert.equal(new Set(selected.map(({ suffix }) => suffix)).size, 16);
   }
+});
+
+test("only cold hosted Linux Market Desk installs unpack into fresh memory-backed storage", (t) => {
+  const step = suiteSteps.find((s) => s.id === "market_storage");
+  const restore = suiteSteps.findIndex((s) => s.id === "dependencies");
+  const at = suiteSteps.indexOf(step);
+  assert.ok(restore >= 0 && restore < at && at < prepareIndex);
+  const active = (id, hit, environment = "github-hosted", os = "Linux") =>
+    evaluate(step.if, {
+      matrix: { suite: { id } },
+      runner: { environment, os },
+      steps: { dependencies: { outputs: { "cache-hit": hit } } },
+    });
+  const desk = "package:web/market-desk";
+  assert.equal(active(desk, ""), true);
+  assert.equal(active(desk, "false"), true);
+  assert.equal(active(desk, "true"), false);
+  assert.equal(active(desk, "", "self-hosted"), false);
+  assert.equal(active(desk, "", "github-hosted", "macOS"), false);
+  assert.equal(active("package:web/company-console", ""), false);
+  const root = realpathSync(fixture(t));
+  const target = join(root, "web/market-desk/node_modules");
+  mkdirSync(dirname(target), { recursive: true });
+  const shim = join(root, "sudo");
+  writeFileSync(shim, '#!/bin/sh\nprintf "%s\\n" "$@" > mount.args\nexit 73\n', { mode: 0o755 });
+  const run = () => shell(step.run, root, { GITHUB_WORKSPACE: root, PATH: root + ":" + env.PATH });
+  assert.equal(run().status, 73, "mount failure must fail setup");
+  const args = readFileSync(join(root, "mount.args"), "utf8").trim().split("\n");
+  assert.deepEqual(args.slice(0, 5), ["-n", "mount", "-t", "tmpfs", "-o"]);
+  assert.match(args[5], /size=2G,nr_inodes=500000,nosuid,nodev,uid=\d+,gid=\d+,mode=0755/);
+  assert.deepEqual(args.slice(6), ["tmpfs", target]);
+  writeFileSync(join(target, "preserve"), "existing");
+  assert.equal(run().status, 1, "never cover existing modules");
+  assert.equal(readFileSync(join(target, "preserve"), "utf8"), "existing");
 });

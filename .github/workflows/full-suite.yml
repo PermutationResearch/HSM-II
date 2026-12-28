@@ -502,6 +502,17 @@ jobs:
             test -x "$pg_bin/$tool" || { echo "::error::Missing $pg_bin/$tool"; exit 1; }
           done
           echo "HSM_TEST_PG_BIN=$pg_bin" >> "$GITHUB_ENV"
+      # This lockfile unpacks over 160,000 files. Use the disposable VM's
+      # memory for cold extraction. The frozen install and its clocks stay intact.
+      - name: Provide fast storage for cold Market Desk installs
+        id: market_storage
+        if: matrix.suite.id == 'package:web/market-desk' && runner.environment == 'github-hosted' && runner.os == 'Linux' && steps.dependencies.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          desk="$GITHUB_WORKSPACE/web/market-desk"
+          test "$(realpath "$desk")" = "$desk"
+          mkdir "$desk/node_modules"
+          sudo -n mount -t tmpfs -o "size=2G,nr_inodes=500000,nosuid,nodev,uid=$(id -u),gid=$(id -g),mode=0755" tmpfs "$desk/node_modules"
       - name: Prepare frozen dependencies and suite prerequisites
         id: prepare
         env:
