@@ -266,7 +266,9 @@ priv fn bt_tool_row(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at: u6
         else { ch_tone(pal, 0x101116, 0xEEEFF4) }
     let style = v.style(ui.Style {
         radii: .Some(ui.CornerRadii { tr: if row.first { 6.0 } else { 0.0 }, br: if row.last || footer { 6.0 } else { 0.0 } }),
-        clip_children: true, bg: .Some(bg),
+        // Let the active halo extend left of the rail. Its text still clips
+        // to the line, including wide glyphs at the right edge.
+        clip_children: !row.activity_tip, bg: .Some(bg),
         hover_bg: if footer { .Some(ch_tone(pal, 0x20212A, 0xE3E4EA)) } else { .None },
     })
     v.row_ix(at, ui.Box { style, w: .Fill, h: .Fixed { pt: row.height }, gap: 4.0, align: .Center }) { mut v =>
@@ -294,7 +296,7 @@ priv fn bt_tool_row(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at: u6
                 else if detail.kind == "removed" || failed { ch_tone(pal, 0xFF978E, 0xAC312B) }
                 else { ch_tone(pal, 0xBFBFCE, 0x454556) }
             let pad = ui.Insets { left: 0.0, right: 6.0, top: if row.first { 5.0 } else { 0.0 }, bottom: if row.last { 5.0 } else { 0.0 } }
-            let line_style = v.style(ui.Style { opacity: if row.fade { 0.46 } else { 1.0 } })
+            let line_style = v.style(ui.Style { clip_children: true, opacity: if row.fade { 0.46 } else { 1.0 } })
             v.row("line", ui.Box { w: .Fill, h: .Fill, align: .Center, pad, style: line_style }) { mut v =>
                 if !row.gutter.is_empty() {
                     let number = if detail.kind == "output" { ch_tone(pal, 0x878797, 0x656471) } else { tint }
