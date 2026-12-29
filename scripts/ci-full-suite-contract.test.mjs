@@ -1453,6 +1453,10 @@ test("focused setup checkouts retain inventory, runtime dependencies and cross-p
       "services/companyos-pi-durable/src/index.ts docs/company-os/optchat.v1.conformance.json",
     ],
     [
+      "package:services/vendor-cli-shim",
+      "services/vendor-cli-shim/bun.lock services/vendor-cli-shim/tsconfig.json services/vendor-cli-shim/src/index.ts services/vendor-cli-shim/src/providers/usage.ts",
+    ],
+    [
       "package:web/market-desk",
       "web/market-desk/server.mjs web/research/core/desk-extensions.mjs docs/company-os/schema.json",
     ],
