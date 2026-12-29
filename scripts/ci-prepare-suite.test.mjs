@@ -319,6 +319,31 @@ test("browser preparation publishes the verified installed executable through th
   assert.equal(verified.status, 0, verified.stderr);
 });
 
+test("workspace builds the locked test targets once with the selected Cargo runner", (t) => {
+  for (const wrapped of [true, false]) {
+    const root = fixture(t, {
+      "Cargo.toml": "[workspace]\nmembers = []\n",
+      ...(wrapped ? { "scripts/cargo-reliable.sh": 'exec cargo "$@"\n' } : {}),
+    });
+    const id = "rust:workspace";
+    const { phases } = plan(root, id, { CI_DEPENDENCIES_CACHED: "true" });
+    const args = ["test", "--workspace", "--locked", "--no-run"];
+    assert.deepEqual(phases.setup, []);
+    assert.deepEqual(phases.verify, []);
+    assert.equal(phases.build.length, 1);
+    assert.equal(phases.build[0].runner, wrapped ? "bash" : "cargo");
+    assert.deepEqual(phases.build[0].args, wrapped ? ["scripts/cargo-reliable.sh", ...args] : args);
+    const cargo = join(root, "cargo");
+    writeFileSync(cargo, '#!/bin/sh\nprintf "%s\\n" "$@" >> calls\nexit 101\n');
+    chmodSync(cargo, 0o755);
+    const result = invoke(root, ["--suite", id, "--phase", "build"], {
+      PATH: root + ":" + env.PATH,
+    });
+    assert.equal(result.status, 101, result.stderr);
+    assert.deepEqual(readFileSync(join(root, "calls"), "utf8").trim().split("\n"), args);
+  }
+});
+
 test("native binding preparation uses the gated repository Cargo wrapper", (t) => {
   const root = fixture(t, {
     "crates/hsm-agent-bindings/package.json": JSON.stringify({
@@ -571,14 +596,17 @@ test("ChatGPT build failure remains its original exit and is never retried", (t)
   );
 });
 
-test("the Research core package prepares both its own imports and the shared JSON runtime", (t) => {
+test("Research core prepares its own imports, the JSON runtime and the composer UI", (t) => {
   const pkg = "web/research/core";
   const runtime = pkg + "/json-runtime";
+  const ui = "web/research/ui";
   const root = fixture(t, {
     [pkg + "/package.json"]: packageWithDependencies,
     [pkg + "/package-lock.json"]: "{}",
     [runtime + "/package.json"]: JSON.stringify({ dependencies: { react: "fixture" } }),
     [runtime + "/package-lock.json"]: "{}",
+    [ui + "/package.json"]: JSON.stringify({ devDependencies: { esbuild: "fixture" } }),
+    [ui + "/package-lock.json"]: "{}",
   });
   const id = "package:" + pkg;
   assert.deepEqual(
@@ -586,17 +614,23 @@ test("the Research core package prepares both its own imports and the shared JSO
     [
       ["npm", ["ci"], pkg],
       ["npm", ["ci"], runtime],
+      ["npm", ["ci"], ui],
     ],
   );
   const cached = { CI_DEPENDENCIES_CACHED: "true" };
   assert.deepEqual(plan(root, id, cached).requiredDependencyRoots, [
     pkg + "/node_modules",
     runtime + "/node_modules",
+    ui + "/node_modules",
   ]);
   mkdirSync(join(root, pkg, "node_modules"));
   const missing = invoke(root, ["--suite", id, "--phase", "verify"], cached);
   assert.equal(missing.status, 2);
   assert.match(missing.stderr, /json-runtime\/node_modules/);
+  mkdirSync(join(root, runtime, "node_modules"));
+  const noUI = invoke(root, ["--suite", id, "--phase", "verify"], cached);
+  assert.equal(noUI.status, 2);
+  assert.match(noUI.stderr, /ui\/node_modules/);
 });
 
 test("cold Market Desk setup overlaps only the locked browser and still requires npm ci", (t) => {
@@ -606,6 +640,11 @@ test("cold Market Desk setup overlaps only the locked browser and still requires
     "web/market-desk/package.json": packageWithDependencies,
     "web/market-desk/package-lock.json": JSON.stringify({
       packages: {
+        "node_modules/playwright": {
+          version: "1.2.3",
+          integrity: "sha512-" + "A".repeat(86) + "==",
+          dependencies: { "playwright-core": "1.2.3" },
+        },
         "node_modules/playwright-core": {
           version: "1.2.3",
           integrity: "sha512-" + "A".repeat(86) + "==",
@@ -651,6 +690,120 @@ echo 'if(process.argv.slice(2).join(" ")!=="install chromium")process.exit(76);r
   assert.match(missing.stderr, /json-runtime\/node_modules/);
 });
 
+test("both Market Desk browser launches overlap npm ci and must match the installed release", (t) => {
+  const locked = { version: "1.2.3", integrity: "sha512-" + "A".repeat(86) + "==" };
+  const root = fixture(t, {
+    "web/research/core/json-runtime/package.json": packageWithDependencies,
+    "web/research/core/json-runtime/package-lock.json": "{}\n",
+    "web/market-desk/package.json": packageWithDependencies,
+    "web/market-desk/package-lock.json": JSON.stringify({
+      packages: {
+        "node_modules/playwright-core": locked,
+        "node_modules/playwright": {
+          ...locked,
+          dependencies: { "playwright-core": locked.version },
+        },
+      },
+    }),
+  });
+  const stub = installer(root, 99);
+  writeFileSync(
+    join(root, "stubs/npm"),
+    `#!/usr/bin/env bash
+set -eu
+test "$*" = ci
+if [[ "$PWD" == */json-runtime ]]; then
+  test "$npm_config_install_strategy" != linked
+  if [[ "$FAULT" == renderer ]]; then exit 73; fi
+  exit 0
+fi
+if [[ "$PWD" == */web/market-desk ]]; then
+  test "$npm_config_install_strategy" = linked
+  [[ "$NODE_OPTIONS" == *"--max-semi-space-size=64"* ]]
+else
+  test "$npm_config_install_strategy" = hoisted
+fi
+mkdir -p node_modules/{playwright,playwright-core}
+echo 'if(process.argv.slice(2).join(" ")!=="install chromium")process.exit(76)' > node_modules/playwright-core/cli.js
+cat >node_modules/playwright/index.js <<'JS'
+const {writeFileSync, appendFileSync} = require("node:fs");
+const workspace = __dirname.includes("/web/market-desk/");
+if (workspace) appendFileSync(process.env.PROBE + ".loads", "loaded");
+
+exports.chromium = {
+  executablePath: () => {
+    if (workspace && process.env.FAULT === "path") return "/wrong/browser";
+    if (process.env.FAULT === "absent") return process.env.PROBE + ".missing";
+    return process.execPath;
+  },
+  launch: async options => {
+    const kind = options.executablePath ? "full" : "shell";
+    writeFileSync(process.env.PROBE + "." + kind, "started");
+    if (process.env.FAULT === kind) throw Error("failed " + kind);
+    return {close: async () => {}};
+  }
+};
+JS
+if [[ "$PWD" == */web/market-desk ]]; then
+  if [[ "$FAULT" == drift || "$FAULT" == linked-drift ]]; then echo '/* different */' >>node_modules/playwright-core/cli.js; fi
+  if [[ "$FAULT" == linked* ]]; then
+    mkdir -p node_modules/.store/{pw,core}/node_modules
+    mv node_modules/playwright node_modules/.store/pw/node_modules/
+    mv node_modules/playwright-core node_modules/.store/core/node_modules/
+    ln -s .store/pw/node_modules/playwright node_modules/playwright
+    ln -s ../../core/node_modules/playwright-core node_modules/.store/pw/node_modules/playwright-core
+  fi
+  for i in {1..100}; do
+    if [[ -f "$PROBE.full" && -f "$PROBE.shell" ]]; then exit 0; fi
+    sleep 0.02
+  done
+  exit 87
+fi
+`,
+  );
+  for (const fault of [
+    "none",
+    "linked",
+    "full",
+    "shell",
+    "drift",
+    "linked-drift",
+    "path",
+    "absent",
+    "renderer",
+  ]) {
+    // Model npm ci starting each case with an empty install tree.
+    rmSync(join(root, "web/market-desk/node_modules"), { recursive: true, force: true });
+    const probe = join(root, fault);
+    const result = invoke(root, ["--suite", "package:web/market-desk", "--phase", "setup"], {
+      ...stub.environment,
+      npm_config_install_strategy: "hoisted",
+      PROBE: probe,
+      FAULT: fault,
+      GITHUB_ENV: probe + ".env",
+      PLAYWRIGHT_BROWSERS_PATH: join(root, "browsers"),
+      CI_CHROMIUM_CACHED: "false",
+    });
+    if (fault === "none" || fault === "linked") {
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(
+        readFileSync(probe + ".env", "utf8"),
+        `HSM_CHROME_EXECUTABLE=${process.execPath}\nCHROME_PATH=${process.execPath}\n`,
+      );
+      assert.equal(readFileSync(probe + ".loads", "utf8"), "loaded");
+    } else {
+      assert.notEqual(result.status, 0, fault);
+      assert.equal(existsSync(probe + ".env"), false);
+      if (fault === "renderer") assert.equal(result.status, 73);
+      else if (fault === "path") assert.match(result.stderr, /executable changed/);
+      else if (fault === "absent") assert.match(result.stderr, /ENOENT/);
+      else if (fault === "drift" || fault === "linked-drift")
+        assert.match(result.stderr, /playwright-core/);
+      else assert.match(result.stderr, new RegExp("failed " + fault));
+    }
+  }
+});
+
 test("script settlement tests require a built MCP client even on a dependency cache hit", (t) => {
   const service = "services/company-os-mcp-server";
   const root = fixture(t, {
@@ -683,4 +836,42 @@ test("script settlement tests require a built MCP client even on a dependency ca
   const missing = invoke(root, [...args, "--phase", "verify"], cached);
   assert.notEqual(missing.status, 0);
   assert.match(missing.stderr, /company-os-mcp-server\/dist\/client\.js/);
+});
+
+test("Market Desk joins both frozen installs before probing Chromium and propagates a renderer failure", (t) => {
+  const root = fixture(t, {
+    "web/research/core/json-runtime/package.json": packageWithDependencies,
+    "web/research/core/json-runtime/package-lock.json": "{}\n",
+    "web/market-desk/package.json": packageWithDependencies,
+    "web/market-desk/package-lock.json": "{}\n",
+  });
+  const stub = installer(root, 98);
+  writeFileSync(
+    join(root, "stubs/npm"),
+    `#!/usr/bin/env bash
+set -eu
+test "$#" = 1 && test "$1" = ci || exit 91
+case "$PWD" in
+  */web/market-desk) mine=desk; other=renderer; status=0 ;;
+  */web/research/core/json-runtime) mine=renderer; other=desk; status=73 ;;
+  *) exit 92 ;;
+esac
+echo "$mine" >> "$INSTALLER_CALLS"
+for i in {1..100}; do
+  if grep -qx "$other" "$INSTALLER_CALLS"; then exit "$status"; fi
+  sleep 0.02
+done
+exit 93
+`,
+  );
+  const result = invoke(root, ["--suite", "package:web/market-desk", "--phase", "setup"], {
+    ...stub.environment,
+    CI_CHROMIUM_CACHED: "true",
+  });
+  assert.equal(result.status, 73, result.stderr);
+  assert.deepEqual(readFileSync(stub.calls, "utf8").trim().split("\n").sort(), [
+    "desk",
+    "renderer",
+  ]);
+  assert.doesNotMatch(result.stderr, /verify or install Chromium/);
 });

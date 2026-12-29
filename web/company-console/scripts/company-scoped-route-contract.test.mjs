@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { relative, resolve } from "node:path";
 import test from "node:test";
 
 const ROOT = resolve(import.meta.dirname, "..");
@@ -75,21 +74,27 @@ test("generated detail links use the helper and preserve query state", () => {
   for (const source of sources) {
     assert.match(source, /companyScoped(?:Run|Agent|Workflow)Href/);
   }
-  assert.match(read("app/workspace/agents/[agentId]/page.tsx"), /new URLSearchParams\(searchParams\.toString\(\)\)/);
-  assert.match(read("app/components/console/CompanyScopedRoute.tsx"), /detailHref\(resource, company\.slug, resourceId, query\)/);
+  assert.match(
+    read("app/workspace/agents/[agentId]/page.tsx"),
+    /new URLSearchParams\(searchParams\.toString\(\)\)/,
+  );
+  assert.match(
+    read("app/components/console/CompanyScopedRoute.tsx"),
+    /detailHref\(resource, company\.slug, resourceId, query\)/,
+  );
 });
 
 test("production app has no interpolated unscoped object-detail hrefs", () => {
-  let output = "";
-  try {
-    output = execFileSync("rg", [
-      "-n",
-      "(/workspace/(runs|agents|workflows)/\\$|/workspace/(runs|agents|workflows)/\\{)",
-      "app",
-    ], { cwd: ROOT, encoding: "utf8" });
-  } catch (error) {
-    if (error?.status !== 1) throw error;
-    output = error.stdout?.toString() ?? "";
+  const violations = [];
+  const detailHref = /\/workspace\/(?:runs|agents|workflows)\/[${]/;
+  for (const entry of readdirSync(resolve(ROOT, "app"), { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const path = relative(ROOT, resolve(entry.parentPath, entry.name));
+    const source = read(path);
+    if (!detailHref.test(source)) continue;
+    source.split("\n").forEach((line, index) => {
+      if (detailHref.test(line)) violations.push(path + ":" + (index + 1) + ":" + line);
+    });
   }
-  assert.equal(output.trim(), "", `unscoped detail interpolation remains:\n${output}`);
+  assert.deepEqual(violations, [], "unscoped detail interpolation remains");
 });

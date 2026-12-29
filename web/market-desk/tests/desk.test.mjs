@@ -181,12 +181,13 @@ function world() {
   const child = spawn(fileURLToPath(new URL('../desk', import.meta.url)), ['ui', '--no-open', '--port', String(port)],
     { env: { ...process.env, MARKET_DESK_STORE: join(dir, 'harness.sqlite'), MARKET_DESK_SECRETS: 'file' } });
   try {
+    let deadline;
     const link = await new Promise((resolve, reject) => {
       let out = '';
       child.stdout.on('data', c => { out += c; const m = /Open: (\S+)/.exec(out); if (m) resolve(m[1]); });
       child.on('exit', code => reject(new Error(`ui exited ${code}`)));
-      setTimeout(() => reject(new Error(`no link printed: ${out}`)), 10_000);
-    });
+      deadline = setTimeout(() => reject(new Error(`no link printed: ${out}`)), 10_000);
+    }).finally(() => clearTimeout(deadline));
     assert.match(link, new RegExp(`^http://127\\.0\\.0\\.1:${port}/\\?t=[0-9a-f]{48}$`));
     const page = await fetch(link);
     assert.equal(page.status, 200);

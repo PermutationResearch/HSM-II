@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { HIDDEN_ROWS, parseRows, toReceipts } from "./company-os-receipts.mjs";
+import { HIDDEN_ROWS, parseRows, SQL, toReceipts } from "./company-os-receipts.mjs";
 import { sha256, verifyReceipts } from "./receipt-verify.mjs";
 
 const ROOT = resolve(import.meta.dirname, "..");
@@ -179,14 +179,17 @@ test("the command line runs one read-only psql call for the company and prints a
   const dir = mkdtempSync(join(tmpdir(), "company-os-receipts-"));
   try {
     const fakePsql = join(dir, "psql");
+    // Real psql reads -f - through EOF. An early exit races the exporter's pipe write.
     writeFileSync(
       fakePsql,
-      '#!/bin/sh\nprintf "%s\\n" "$PGOPTIONS" "$@" > "$FAKE_PSQL_LOG"\ncat "$FAKE_PSQL_OUTPUT"\n',
+      '#!/bin/sh\nset -e\ncat >> "$FAKE_PSQL_QUERY"\nprintf "%s\\n" "$PGOPTIONS" "$@" > "$FAKE_PSQL_LOG"\ncat "$FAKE_PSQL_OUTPUT"\n',
     );
     chmodSync(fakePsql, 0o755);
     const run = (output) => {
       writeFileSync(join(dir, "out.txt"), output);
-      return spawnSync(
+      const query = join(dir, "query.sql");
+      writeFileSync(query, "");
+      const result = spawnSync(
         process.execPath,
         [EXPORTER, "--company", COMPANY, "--database-url", "postgres://example.invalid/db"],
         {
@@ -194,11 +197,14 @@ test("the command line runs one read-only psql call for the company and prints a
           env: {
             ...process.env,
             HSM_PSQL: fakePsql,
+            FAKE_PSQL_QUERY: query,
             FAKE_PSQL_LOG: join(dir, "log.txt"),
             FAKE_PSQL_OUTPUT: join(dir, "out.txt"),
           },
         },
       );
+      assert.equal(readFileSync(query, "utf8"), SQL, "psql must receive the complete query once");
+      return result;
     };
 
     const good = run(
@@ -214,6 +220,7 @@ test("the command line runs one read-only psql call for the company and prints a
     assert.deepEqual(verifyReceipts(receipts).problems, []);
     const log = readFileSync(join(dir, "log.txt"), "utf8");
     assert.match(log, /default_transaction_read_only=on/);
+    assert.match(log, /\n-f\n-\n$/);
     assert.match(log, new RegExp(`company=${COMPANY}`));
 
     const hidden = run(`\n${HIDDEN_ROWS}\n`);

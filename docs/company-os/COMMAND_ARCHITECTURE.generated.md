@@ -9,21 +9,21 @@
 | --- | ---: |
 | Registered compatibility paths | 300 |
 | Typed execution operations | 15 |
-| Script-owned implementations | 112 |
-| Commands without receipt schemas | 288 |
-| Commands declaring risky side effects | 200 |
+| Script-owned implementations | 107 |
+| Commands without receipt schemas | 275 |
+| Commands declaring risky side effects | 201 |
 | Deprecated or frozen compatibility paths | 6 |
 
 ## Capability ownership and migration
 
 | Capability | Owner | Commands | Typed | Script-owned | Risky | Missing receipts | Inferred package dependencies |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| runtime-lifecycle | hsm-agent-runtime | 62 | 0 | 17 | 41 | 61 | crates/company-os-core, crates/company-os-db-cli, crates/hsm-agent-runtime, crates/hsm-agent-tools, services/com.companyos.daemon.plist, services/company-os-mcp-server, services/companyos-daemon.service, services/executor, services/vendor-cli-shim, web/company-console |
-| governance-admission | company-os-core | 52 | 1 | 17 | 27 | 51 | crates/company-os-api, crates/company-os-core, crates/company-os-credentials, crates/hsm-agent-core, crates/hsm-agent-runtime, crates/hsm-agent-transport, services/company-os-mcp-server, web/company-console |
+| runtime-lifecycle | hsm-agent-runtime | 62 | 0 | 17 | 41 | 59 | crates/company-os-core, crates/company-os-db-cli, crates/hsm-agent-runtime, crates/hsm-agent-tools, services/com.companyos.daemon.plist, services/company-os-mcp-server, services/companyos-daemon.service, services/executor, services/vendor-cli-shim, web/company-console |
+| governance-admission | company-os-core | 52 | 1 | 17 | 27 | 49 | crates/company-os-api, crates/company-os-core, crates/company-os-credentials, crates/hsm-agent-core, crates/hsm-agent-runtime, crates/hsm-agent-transport, services/company-os-mcp-server, web/company-console |
 | ledger-evidence-receipts | company-os-core | 49 | 3 | 16 | 34 | 45 | crates/company-os-core, crates/company-os-db-cli, crates/company-os-db-cli., crates/company-os-provider-evidence-cli, crates/company-os-run-diagnostics, crates/hsm-api-contract, services/company-os-mcp-server |
-| evaluation-meta-harness | hsm-eval | 54 | 0 | 35 | 46 | 52 | research/hsm-research, services/company-os-mcp-server, web/company-console |
-| integrations-adapters | hsm-agent-tools | 32 | 1 | 12 | 21 | 31 | crates/company-os-api, crates/company-os-provider-broker-cli, crates/hsm-agent-tools, services/company-os-mcp-server, web/company-console |
-| distribution-operations | company-os-core | 51 | 1 | 15 | 31 | 48 | crates/company-os-core, crates/company-os-pack-cli, crates/x, services/company-os-desktop-mcp-server, services/company-os-mcp-server, web/company-console |
+| evaluation-meta-harness | hsm-eval | 54 | 5 | 30 | 46 | 45 | research/hsm-research, services/company-os-mcp-server, web/company-console |
+| integrations-adapters | hsm-agent-tools | 32 | 1 | 12 | 22 | 30 | crates/company-os-api, crates/company-os-provider-broker-cli, crates/hsm-agent-tools, services/company-os-mcp-server, web/company-console |
+| distribution-operations | company-os-core | 51 | 1 | 15 | 31 | 47 | crates/company-os-core, crates/company-os-pack-cli, crates/x, services/company-os-desktop-mcp-server, services/company-os-mcp-server, web/company-console |
 
 ## Capability-owned verification commands
 
@@ -93,11 +93,11 @@ Ranked by external/database/network/git/filesystem/process effects, authority, a
 | scripts/company-os-beads-outbox-worker.mjs | company-os-core | ledger-evidence-receipts | filesystem, database | ledger-mutation | script-owned | none | crates/company-os-core |
 | scripts/company-os-dev-access.sh | company-os-core | governance-admission | filesystem, process, database | privileged-runtime | script-owned | none | crates/company-os-core |
 | scripts/company-os-device-identity-mirror.sh | company-os-core | governance-admission | filesystem, process, network, database | privileged-runtime | script-owned | none | crates/company-os-core |
+| scripts/company-os-dylan-pg-bench.py | hsm-eval | evaluation-meta-harness | filesystem, process, database | privileged-runtime | script-owned | none | research/hsm-research |
 | scripts/company-os-external-runner.mjs | hsm-agent-tools | integrations-adapters | network, database | ledger-mutation | script-owned | none | crates/hsm-agent-tools |
 | scripts/company-os-integration-human-authority.mjs | company-os-core | governance-admission | database | ledger-mutation | library | none | crates/company-os-core |
 | scripts/company-os-integration-one-shot.mjs | company-os-core | governance-admission | network, database | ledger-mutation | library | none | crates/company-os-core |
 | scripts/company-os-integration-papercut.mjs | company-os-core | ledger-evidence-receipts | network, database | ledger-mutation | library | none | crates/company-os-core |
 | scripts/company-os-integration-refusals.mjs | company-os-core | governance-admission | filesystem, network, database | ledger-mutation | library | none | crates/company-os-core |
 | scripts/company-os-offline-browser.mjs | hsm-agent-runtime | runtime-lifecycle | filesystem, process, network, database | ledger-mutation | library | none | crates/hsm-agent-runtime, web/company-console |
-| scripts/company-os-offline.sh | hsm-agent-runtime | runtime-lifecycle | filesystem, process, network, database | privileged-runtime | script-owned | none | crates/hsm-agent-runtime |
 

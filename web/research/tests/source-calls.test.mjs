@@ -10,7 +10,9 @@ import { createSourceCalls, hedge } from '../latency/source-calls.mjs';
 const wait = (ms, value) => new Promise(resolve => setTimeout(() => resolve(value), ms));
 const ok = (data = { kind: 'x' }) => ({ result: { structuredContent: data } });
 function fixture(t, options = {}) {
-  const home = mkdtempSync(join(tmpdir(), 'source-calls-')); t.after(() => rmSync(home, { recursive: true, force: true }));
+  // The timeout path persists a real task receipt before returning.
+  const root = process.platform === 'linux' && process.env.RUNNER_ENVIRONMENT === 'github-hosted' ? '/dev/shm' : tmpdir();
+  const home = mkdtempSync(join(root, 'source-calls-')); t.after(() => rmSync(home, { recursive: true, force: true }));
   let clock = 1_000_000;
   const calls = createSourceCalls({ home, tools: ['search_polymarket', 'get_trades'], now: () => clock, deadlineMs: 40, maxDeadlineMs: 400, breakerMs: 1_000, ...options });
   t.after(() => calls.close());
@@ -21,6 +23,7 @@ test('a source read past its deadline returns a partial error at once and keeps 
   const { calls } = fixture(t);let finished = false;
   const started = Date.now(), result = await calls.call('search_polymarket', { query: 'btc' }, () => wait(150).then(() => { finished = true; return ok(); }));
   assert.ok(Date.now() - started < 120, 'the turn is not held past the deadline');
+  assert.equal(finished, false, 'the partial response arrives before the underlying read completes');
   assert.equal(result.partial, true);
   assert.match(result.error.message, /search_polymarket timed out after 0.04 s \(the per-source deadline\)/);
   await wait(160);assert.equal(finished, true, 'the read itself is not cancelled');

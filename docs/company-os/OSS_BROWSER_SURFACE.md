@@ -14,7 +14,14 @@ Apache-2.0 license, browser startup instructions, and a deterministic
 `manifest.json` with a SHA-256 digest and byte length for every payload file.
 The verifier fails on a missing, changed, or truncated payload.
 
-Run the packaged browser surface with Node.js 20 or newer:
+The full suite publishes the same verified tree as a single
+`company-os-console-oss.tar.zst` file inside the GitHub Actions artifact.
+This preserves the hidden `.next` assets, relative symlinks and file modes.
+After unzipping the artifact into an empty directory, extract it there with
+`zstd -dc company-os-console-oss.tar.zst | tar -xf -`. The resulting
+`company-os-console-oss/` directory is the package root.
+
+Run a local build with Node.js 20 or newer:
 
 ```sh
 cd web/company-console/dist/company-os-console-oss

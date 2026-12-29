@@ -35,6 +35,7 @@ runs:
           /crates/engine/src/company_workflow_story.rs
           /crates/ui/src/workflow_story.rs
           /crates/ui/src/openui_visualization.rs
+          /crates/ui/assets/openui/renderer.js
           /apps/zeron/src/main.rs
           /scripts/fetch-rtk.sh
           /scripts/package-linux.sh
@@ -49,6 +50,7 @@ runs:
           /crates/update/src/lib.rs
           /edge/src/update-log.test.ts
           /scripts/e2e-smoke-contract.test.sh
+          /Cargo.lock
     - id: verify
       shell: bash
       working-directory: ${{ github.workspace }}
@@ -68,6 +70,7 @@ runs:
           crates/engine/src/company_workflow_story.rs \
           crates/ui/src/workflow_story.rs \
           crates/ui/src/openui_visualization.rs \
+          crates/ui/assets/openui/renderer.js \
           apps/zeron/src/main.rs \
           scripts/fetch-rtk.sh \
           scripts/package-linux.sh \
@@ -81,7 +84,8 @@ runs:
           crates/ui/src/company/first_run.rs \
           crates/update/src/lib.rs \
           edge/src/update-log.test.ts \
-          scripts/e2e-smoke-contract.test.sh
+          scripts/e2e-smoke-contract.test.sh \
+          Cargo.lock
         do
           if [[ ! -f "$source/$file" ]]; then
             echo "::error::Pinned desktop source is missing required file: $file"

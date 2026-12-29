@@ -32,14 +32,28 @@ function sha256(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-function filesBelow(root, directory = root) {
+// Several dependencies can point at the same package through directory
+// symlinks. Keep every logical name in the manifest, but hash its underlying
+// file only once while building it. Verification rereads every path.
+function manifestFiles(root) {
   const files = [];
-  for (const name of readdirSync(directory).sort()) {
-    const path = join(directory, name);
-    const metadata = statSync(path);
-    if (metadata.isDirectory()) files.push(...filesBelow(root, path));
-    else if (metadata.isFile()) files.push(normalized(relative(root, path)));
+  const hashes = new Map();
+  function visit(directory) {
+    for (const name of readdirSync(directory).sort()) {
+      const file = join(directory, name);
+      const path = normalized(relative(root, file));
+      if (path === "manifest.json") continue;
+      const metadata = statSync(file, { bigint: true });
+      if (metadata.isDirectory()) {
+        visit(file);
+      } else if (metadata.isFile()) {
+        const id = `${metadata.dev}:${metadata.ino}`;
+        if (!hashes.has(id)) hashes.set(id, sha256(file));
+        files.push({ path, bytes: Number(metadata.size), sha256: hashes.get(id) });
+      }
+    }
   }
+  visit(root);
   return files;
 }
 
@@ -57,16 +71,15 @@ function materializeTree(source, destination) {
       try {
         // Prefer a real copy-on-write clone, preserving artifact independence
         // without duplicating data blocks where the filesystem supports it.
-        copyFileSync(from, to, constants.COPYFILE_FICLONE_FORCE);
+        copyFileSync(from, to, constants.COPYFILE_FICLONE);
       } catch (error) {
         const code = error instanceof Error && "code" in error ? error.code : undefined;
         if (!["ENOTSUP", "EINVAL", "ENOSYS", "EXDEV", "ENOSPC"].includes(code)) throw error;
         try {
           copyFileSync(from, to);
         } catch (copyError) {
-          const copyCode = copyError instanceof Error && "code" in copyError
-            ? copyError.code
-            : undefined;
+          const copyCode =
+            copyError instanceof Error && "code" in copyError ? copyError.code : undefined;
           if (copyCode !== "ENOSPC") throw copyError;
           // Last-resort local materialization for disk-constrained builders.
           // It remains a complete directory entry: deleting either tree keeps
@@ -81,19 +94,17 @@ function materializeTree(source, destination) {
 
 function checkedOutputPath(outputDir) {
   const absolute = resolve(outputDir);
-  if (absolute === "/" || repositoryRoot === absolute || repositoryRoot.startsWith(`${absolute}${sep}`)) {
+  if (
+    absolute === "/" ||
+    repositoryRoot === absolute ||
+    repositoryRoot.startsWith(`${absolute}${sep}`)
+  ) {
     throw new Error(`refusing unsafe OSS package output path: ${absolute}`);
   }
   return absolute;
 }
 
-export function packageOssSurface({
-  standaloneDir,
-  outputDir,
-  licensePath,
-  version,
-  sourceUrl,
-}) {
+export function packageOssSurface({ standaloneDir, outputDir, licensePath, version, sourceUrl }) {
   const source = resolve(standaloneDir);
   const output = checkedOutputPath(outputDir);
   if (source === output || source.startsWith(`${output}${sep}`)) {
@@ -123,13 +134,7 @@ export function packageOssSurface({
     "utf8",
   );
 
-  const files = filesBelow(output)
-    .filter((path) => path !== "manifest.json")
-    .map((path) => ({
-      path,
-      bytes: statSync(join(output, path)).size,
-      sha256: sha256(join(output, path)),
-    }));
+  const files = manifestFiles(output);
   const manifest = {
     schema: "hsm.company_os_oss_surface.v1",
     name: "Company OS Console",
@@ -184,7 +189,9 @@ function runCli() {
     version: metadata.version ?? "0.0.0",
     sourceUrl: "https://github.com/PermutationResearch/HSM-II",
   });
-  console.log(`Company OS OSS browser surface packaged at ${outputDir} (${manifest.files.length} files)`);
+  console.log(
+    `Company OS OSS browser surface packaged at ${outputDir} (${manifest.files.length} files)`,
+  );
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

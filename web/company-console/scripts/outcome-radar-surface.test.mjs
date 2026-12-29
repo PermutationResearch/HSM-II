@@ -34,10 +34,16 @@ test("outcome radar acceptance is one backend-owned governed transaction", () =>
   const desktop = read("external/company-os-desktop/crates/engine/src/company_surfaces.rs");
   const pulseStart = desktop.indexOf("async fn decide_pulse");
   const pulseEnd = desktop.indexOf("async fn home", pulseStart);
+  assert.ok(pulseStart >= 0 && pulseEnd > pulseStart, "desktop pulse decision must exist");
   const pulseDecision = desktop.slice(pulseStart, pulseEnd);
   const createTaskStart = tasks.indexOf("pub(crate) async fn create_task_tx(");
   const createTaskEnd = tasks.indexOf("\n}\n", createTaskStart);
+  assert.ok(createTaskStart >= 0 && createTaskEnd > createTaskStart, "task entrypoint must exist");
   const createTaskTx = tasks.slice(createTaskStart, createTaskEnd);
+  const insertStart = tasks.indexOf("async fn insert_task_tx(");
+  const insertEnd = tasks.indexOf("\n}\n", insertStart);
+  assert.ok(insertStart >= 0 && insertEnd > insertStart, "task insertion must exist");
+  const insertTaskTx = tasks.slice(insertStart, insertEnd);
 
   assert.doesNotMatch(page, /\/companies\/\$\{companyId\}\/tasks/);
   assert.doesNotMatch(page, /task_id:\s*taskId/);
@@ -47,9 +53,16 @@ test("outcome radar acceptance is one backend-owned governed transaction", () =>
   // transaction as the decision receipt, rather than re-implementing creation.
   assert.match(backend, /super::http_tasks::create_task_tx\(\s*&mut tx,/);
   assert.doesNotMatch(backend, /next_task_display_number_tx/);
-  // The canonical entrypoint is what guarantees display-number assignment.
-  assert.notEqual(createTaskStart, -1);
-  assert.match(createTaskTx, /next_task_display_number_tx\(tx, company_id\)/);
+  // Follow the actor-selected assignment path through the shared insert.
+  assert.match(
+    createTaskTx,
+    /insert_task_tx\(\s*tx,\s*company_id,\s*actor,\s*governance,\s*body,\s*Assignment::ChosenByActor,?\s*\)\s*\.await/,
+  );
+  assert.match(insertTaskTx, /let display_n = next_task_display_number_tx\(tx, company_id\)/);
+  assert.match(
+    insertTaskTx,
+    /INSERT INTO tasks [\s\S]*\.bind\(display_n\)[\s\S]*\.fetch_one\(&mut \*\*tx\)/,
+  );
   assert.match(backend, /record_governed_receipt_returning_id_tx/);
   assert.match(backend, /revalidate_mutation_admission_tx/);
 });

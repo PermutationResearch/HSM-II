@@ -15,7 +15,9 @@ const slowSearch = ms => tool('search_polymarket', ms, { kind: 'polymarket', sou
 const fastFunding = tool('get_funding', 5, { kind: 'perp_funding', venue: 'hyperliquid', symbol: 'BTC', rate: 0.0001 });
 const twoReads = { tool_calls: [{ id: 'a', function: { name: 'search_polymarket', arguments: { query: 'btc' } } }, { id: 'b', function: { name: 'get_funding', arguments: { coin: 'BTC' } } }] };
 function sources(t, options = {}) {
-  const home = mkdtempSync(join(tmpdir(), 'agent-latency-')); t.after(() => rmSync(home, { recursive: true, force: true }));
+  // Keep real SQLite initialization inside the latency budget, on private fixture storage.
+  const root = process.platform === 'linux' && process.env.RUNNER_ENVIRONMENT === 'github-hosted' ? '/dev/shm' : tmpdir();
+  const home = mkdtempSync(join(root, 'agent-latency-')); t.after(() => rmSync(home, { recursive: true, force: true }));
   const calls = createSourceCalls({ home, tools: ['search_polymarket', 'get_funding'], ...options }); t.after(() => calls.close());
   return calls;
 }
@@ -28,10 +30,16 @@ async function turn({ tools, replies, sourceCalls, question = 'Is BTC funding ri
 
 test('source reads in one step run together, land as each is ready, and reach the model in call order', async t => {
   const started = Date.now();
-  const { calls, events } = await turn({ tools: [slowSearch(120), fastFunding], sourceCalls: sources(t), replies: [twoReads, { content: 'Funding is calm.', tool_calls: [] }] });
+  let pending = 0, peak = 0;
+  const tools = [slowSearch(120), fastFunding].map(tool => ({ ...tool, async handler(...args) {
+    peak = Math.max(peak, ++pending);
+    try { return await tool.handler(...args); } finally { pending--; }
+  } }));
+  const { calls, events } = await turn({ tools, sourceCalls: sources(t), replies: [twoReads, { content: 'Funding is calm.', tool_calls: [] }] });
   const landed = events.filter(e => e.type === 'tool_timing').map(e => e.data.name);
   assert.deepEqual(landed, ['get_funding', 'search_polymarket'], 'the fast read shows first');
   assert.ok(Date.now() - started < 240, 'the two reads overlap instead of adding up');
+  assert.equal(peak, 2, 'both source handlers must be in flight at once');
   const read = calls[1].input.messages.filter(m => m.role === 'tool').map(m => m.tool_name);
   assert.deepEqual(read, ['search_polymarket', 'get_funding'], 'the model reads results in the order it asked');
 });
