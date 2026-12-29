@@ -229,10 +229,18 @@ export async function runAgentTurn({journal=null,sourceCalls=null,pendingNotes=n
   for(let turn=0;turn<=5;turn++) {
     signal?.throwIfAborted();for(const n of pendingNotes?.()??[])messages.push({role:'system',content:n});
     let raw='',lastAnswer='',hadPreview=false,matchedRule=null,streamController=new AbortController(),drafts=ranTools||turn>4||definitions.every(d=>/^(inspect_turn|present)_evidence/.test(d.function.name));
+    let checkedSentences=[];
     const preview=delta=>{if(streamController.signal.aborted)return;raw+=delta;if(raw.length>100000)return;const parsed=parsePrefix(raw);const prefix=parsed?.arguments_json&&typeof parsed.arguments_json==='object'?parsed.arguments_json:parsed;if(!prefix||typeof prefix!=='object')return;
       const match=typeof prefix.content==='string'?matchingStreamRule(compiledStreamRules,prefix.content):null;if(match){matchedRule=match;emit({type:'preview_clear'});streamController.abort(new Error('stream rule matched'));return;}
-      const d=typeof prefix.content==='string'?prefix.content.replace(/\{\{[^}]*(\}\}?|$)|\{$|(?<![A-Za-z]-?)\d([\d,.]*\d)?/g,'\uE000'):'',s=d.split(/(?<=[.!?]\s+)/),k=s.findIndex(x=>hasNumericClaim(x)),draft=k<0?d:s.slice(0,k).join('');
-      if(draft!==lastAnswer&&drafts){lastAnswer=draft;hadPreview=true;emit({type:'answer_preview',text:draft});}
+      if(!drafts)return;
+      const masked=typeof prefix.content==='string'?prefix.content.replace(/\{\{[^}]*(\}\}?|$)|\{$|(?<![A-Za-z]-?)\d([\d,.]*\d)?/g,'\uE000'):'';
+      const sentences=masked.split(/(?<=[.!?]\s+)/);
+      // A stream reset can rewrite earlier text. Reuse only exact matches from
+      // the previous checked prefix, never the unfinished tail or a blocked sentence.
+      const blocked=sentences.findIndex((text,i)=>checkedSentences[i]!==text&&hasNumericClaim(text));
+      checkedSentences=sentences.slice(0,blocked);
+      const draft=blocked<0?masked:checkedSentences.join('');
+      if(draft!==lastAnswer){lastAnswer=draft;hadPreview=true;emit({type:'answer_preview',text:draft});}
     };
     const finalTurn=turn===5;
     const modelStarted=Date.now();
