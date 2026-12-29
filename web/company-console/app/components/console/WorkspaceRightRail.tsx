@@ -87,6 +87,7 @@ import {
   type AgentChatClientStreamEffect,
   type AgentChatSkillSelectionNotice,
 } from "@/app/lib/agent-chat-client-stream";
+import { nextAgentReplyIndex } from "@/app/lib/agent-chat-typeout";
 import type { AgentChatSkillSelectionMode } from "@/app/lib/agent-chat-turn-contract";
 import {
   fetchCompanionTranscriptNotes,
@@ -1732,16 +1733,15 @@ export function WorkspaceRightRail() {
     if (!companyId) setRailTab("agents");
   }, [companyId]);
 
-  // Typeout animation — live-streams agent reply character by character
+  // Animate completed replies only. Live text is already incremental.
   useEffect(() => {
     if (!typeoutNote) return;
     setTypeoutIdx(0);
     typeoutTimerRef.current = setInterval(() => {
       setTypeoutIdx((i) => {
-        const next = i + 4;
+        const next = nextAgentReplyIndex(typeoutNote.text, i);
         if (next >= typeoutNote.text.length) {
           if (typeoutTimerRef.current) clearInterval(typeoutTimerRef.current);
-          return typeoutNote.text.length;
         }
         return next;
       });
