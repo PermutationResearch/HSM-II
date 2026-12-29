@@ -21,10 +21,18 @@ import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { Textarea } from "@/app/components/ui/textarea";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
-import { AGENT_SESSION_HANDOFF_EVENT, AGENT_SESSION_STORAGE_KEY } from "@/app/lib/agent-session-handoff";
+import {
+  AGENT_SESSION_HANDOFF_EVENT,
+  AGENT_SESSION_STORAGE_KEY,
+} from "@/app/lib/agent-session-handoff";
 import { surfaceForToolEvent } from "@/app/lib/tool-surface-links";
 import type { ContextWindowUsage, HsmTaskRow } from "@/app/lib/hsm-api-types";
-import { findBestTaskForPersona, isPersonaWorking, ownerDisplayName, type RosterAgentRef } from "@/app/lib/task-owner";
+import {
+  findBestTaskForPersona,
+  isPersonaWorking,
+  ownerDisplayName,
+  type RosterAgentRef,
+} from "@/app/lib/task-owner";
 import {
   callResumeRun,
   createCompanyTask,
@@ -79,6 +87,7 @@ import {
   type AgentChatClientStreamEffect,
   type AgentChatSkillSelectionNotice,
 } from "@/app/lib/agent-chat-client-stream";
+import { nextAgentReplyIndex } from "@/app/lib/agent-chat-typeout";
 import type { AgentChatSkillSelectionMode } from "@/app/lib/agent-chat-turn-contract";
 import {
   fetchCompanionTranscriptNotes,
@@ -133,12 +142,12 @@ function firstJsonObjectSlice(text: string): string | null {
         escaped = false;
       } else if (ch === "\\") {
         escaped = true;
-      } else if (ch === "\"") {
+      } else if (ch === '"') {
         inString = false;
       }
       continue;
     }
-    if (ch === "\"") {
+    if (ch === '"') {
       inString = true;
     } else if (ch === "{") {
       depth += 1;
@@ -211,12 +220,16 @@ function FrontmatterBox({ fm }: { fm: Record<string, string> }) {
   if (entries.length === 0) return null;
   return (
     <div className="mb-3 rounded border border-[#2a2a2a] bg-[#060606] px-3 py-2">
-      <p className="mb-1.5 font-mono text-[9px] uppercase tracking-widest text-[#555555]">Frontmatter</p>
+      <p className="mb-1.5 font-mono text-[9px] uppercase tracking-widest text-[#555555]">
+        Frontmatter
+      </p>
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
         {entries.map(([k, v]) => (
           <div key={k} className="contents">
             <dt className="font-mono text-[11px] text-[#666666] self-baseline">{k}</dt>
-            <dd className="font-mono text-[11px] text-[#a0a0a0] break-all self-baseline">{v || <span className="text-[#444444]">—</span>}</dd>
+            <dd className="font-mono text-[11px] text-[#a0a0a0] break-all self-baseline">
+              {v || <span className="text-[#444444]">—</span>}
+            </dd>
           </div>
         ))}
       </dl>
@@ -234,12 +247,14 @@ function parseTodoQueue(value: JsonValue | undefined): LiveRunTodoItem[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((item) => {
     if (!isRecordValue(item)) return [];
-    return [{
-      id: isStringValue(item.id) ? item.id : undefined,
-      content: isStringValue(item.content) ? item.content : undefined,
-      status: isStringValue(item.status) ? item.status : undefined,
-      updated_at: isStringValue(item.updated_at) ? item.updated_at : undefined,
-    }];
+    return [
+      {
+        id: isStringValue(item.id) ? item.id : undefined,
+        content: isStringValue(item.content) ? item.content : undefined,
+        status: isStringValue(item.status) ? item.status : undefined,
+        updated_at: isStringValue(item.updated_at) ? item.updated_at : undefined,
+      },
+    ];
   });
 }
 
@@ -247,14 +262,16 @@ function parseSubagentTasks(value: JsonValue | undefined): LiveRunSubagentTask[]
   if (!Array.isArray(value)) return [];
   return value.flatMap((item) => {
     if (!isRecordValue(item)) return [];
-    return [{
-      id: isStringValue(item.id) ? item.id : undefined,
-      description: isStringValue(item.description) ? item.description : undefined,
-      subagent_type: isStringValue(item.subagent_type) ? item.subagent_type : undefined,
-      model: isStringValue(item.model) ? item.model : undefined,
-      status: isStringValue(item.status) ? item.status : undefined,
-      updated_at: isStringValue(item.updated_at) ? item.updated_at : undefined,
-    }];
+    return [
+      {
+        id: isStringValue(item.id) ? item.id : undefined,
+        description: isStringValue(item.description) ? item.description : undefined,
+        subagent_type: isStringValue(item.subagent_type) ? item.subagent_type : undefined,
+        model: isStringValue(item.model) ? item.model : undefined,
+        status: isStringValue(item.status) ? item.status : undefined,
+        updated_at: isStringValue(item.updated_at) ? item.updated_at : undefined,
+      },
+    ];
   });
 }
 
@@ -262,27 +279,39 @@ function parsePendingInteractions(value: JsonValue | undefined): LiveRunPendingI
   if (!Array.isArray(value)) return [];
   return value.flatMap((item) => {
     if (!isRecordValue(item)) return [];
-    return [{
-      kind: item.kind === "approval" || item.kind === "elicitation" ? item.kind : undefined,
-      resume_token: isStringValue(item.resume_token) ? item.resume_token : undefined,
-      tool_name: isStringValue(item.tool_name) ? item.tool_name : undefined,
-      call_id: isStringValue(item.call_id) || item.call_id === null ? item.call_id : undefined,
-      message: isStringValue(item.message) ? item.message : undefined,
-      ts_ms: isNumberValue(item.ts_ms) ? item.ts_ms : undefined,
-    }];
+    return [
+      {
+        kind: item.kind === "approval" || item.kind === "elicitation" ? item.kind : undefined,
+        resume_token: isStringValue(item.resume_token) ? item.resume_token : undefined,
+        tool_name: isStringValue(item.tool_name) ? item.tool_name : undefined,
+        call_id: isStringValue(item.call_id) || item.call_id === null ? item.call_id : undefined,
+        message: isStringValue(item.message) ? item.message : undefined,
+        ts_ms: isNumberValue(item.ts_ms) ? item.ts_ms : undefined,
+      },
+    ];
   });
 }
 
-function parseBridgeProxy(value: JsonValue | undefined): NonNullable<LiveRun["bridgeProxy"]> | null {
+function parseBridgeProxy(
+  value: JsonValue | undefined,
+): NonNullable<LiveRun["bridgeProxy"]> | null {
   if (!isRecordValue(value)) return null;
   return {
     mode: isStringValue(value.mode) ? value.mode : undefined,
     status: isStringValue(value.status) ? value.status : undefined,
-    last_tool: isStringValue(value.last_tool) || value.last_tool === null ? value.last_tool : undefined,
-    last_mcp_server: isStringValue(value.last_mcp_server) || value.last_mcp_server === null ? value.last_mcp_server : undefined,
-    last_mcp_tool: isStringValue(value.last_mcp_tool) || value.last_mcp_tool === null ? value.last_mcp_tool : undefined,
+    last_tool:
+      isStringValue(value.last_tool) || value.last_tool === null ? value.last_tool : undefined,
+    last_mcp_server:
+      isStringValue(value.last_mcp_server) || value.last_mcp_server === null
+        ? value.last_mcp_server
+        : undefined,
+    last_mcp_tool:
+      isStringValue(value.last_mcp_tool) || value.last_mcp_tool === null
+        ? value.last_mcp_tool
+        : undefined,
     call_count: isNumberValue(value.call_count) ? value.call_count : undefined,
-    last_error: isStringValue(value.last_error) || value.last_error === null ? value.last_error : undefined,
+    last_error:
+      isStringValue(value.last_error) || value.last_error === null ? value.last_error : undefined,
   };
 }
 
@@ -306,16 +335,36 @@ function applyAgentChatClientStreamEffect(
   handlers: AgentChatClientStreamHandlers,
 ): void {
   switch (effect.kind) {
-    case "notebook_sources": handlers.notebookSources(effect.sources); break;
-    case "runtime_payload": handlers.runtimePayload(effect.payload); break;
-    case "runtime_badge": handlers.runtimeBadge(effect); break;
-    case "thin_harness": handlers.thinHarness(effect.model); break;
-    case "execution_lane": handlers.executionLane(effect); break;
-    case "stream_event": handlers.streamEvent(effect); break;
-    case "usage": handlers.usage(effect.contextWindowUsage); break;
-    case "compaction": handlers.compaction(effect); break;
-    case "slash_command": handlers.slashCommand(effect); break;
-    case "skill_selection": handlers.skillSelection(effect.selection); break;
+    case "notebook_sources":
+      handlers.notebookSources(effect.sources);
+      break;
+    case "runtime_payload":
+      handlers.runtimePayload(effect.payload);
+      break;
+    case "runtime_badge":
+      handlers.runtimeBadge(effect);
+      break;
+    case "thin_harness":
+      handlers.thinHarness(effect.model);
+      break;
+    case "execution_lane":
+      handlers.executionLane(effect);
+      break;
+    case "stream_event":
+      handlers.streamEvent(effect);
+      break;
+    case "usage":
+      handlers.usage(effect.contextWindowUsage);
+      break;
+    case "compaction":
+      handlers.compaction(effect);
+      break;
+    case "slash_command":
+      handlers.slashCommand(effect);
+      break;
+    case "skill_selection":
+      handlers.skillSelection(effect.selection);
+      break;
   }
 }
 
@@ -340,14 +389,14 @@ function extractRunOperationalMeta(
     subagentTasks: parseSubagentTasks(m.subagent_tasks),
     bridgeProxy: parseBridgeProxy(m.bridge_proxy),
     executionLane: isStringValue(m.execution_lane) ? m.execution_lane : undefined,
-    executionProfileLabel:
-      isStringValue(m.execution_profile_label) ? m.execution_profile_label : undefined,
-    executionProfileBlocked:
-      isStringValue(m.execution_profile_blocked)
-        ? m.execution_profile_blocked
-        : m.execution_profile_blocked === null
-          ? null
-          : undefined,
+    executionProfileLabel: isStringValue(m.execution_profile_label)
+      ? m.execution_profile_label
+      : undefined,
+    executionProfileBlocked: isStringValue(m.execution_profile_blocked)
+      ? m.execution_profile_blocked
+      : m.execution_profile_blocked === null
+        ? null
+        : undefined,
   };
 }
 
@@ -364,7 +413,12 @@ function applyOperationalEventToLiveRun(prev: LiveRun, event: RuntimeToolEvent):
       description: isStringValue(input?.prompt) ? input.prompt : "Subagent task",
       subagent_type: isStringValue(input?.subagent_type) ? input.subagent_type : undefined,
       model: isStringValue(input?.model) ? input.model : undefined,
-      status: event.event_type === "tool_error" ? "failed" : event.event_type === "tool_complete" ? "completed" : "running",
+      status:
+        event.event_type === "tool_error"
+          ? "failed"
+          : event.event_type === "tool_complete"
+            ? "completed"
+            : "running",
       updated_at: new Date().toISOString(),
     };
     const curr = Array.isArray(next.subagentTasks) ? [...next.subagentTasks] : [];
@@ -376,16 +430,20 @@ function applyOperationalEventToLiveRun(prev: LiveRun, event: RuntimeToolEvent):
   if (tool === "callmcptool" || tool === "webfetch") {
     next.bridgeProxy = {
       ...next.bridgeProxy,
-      mode: tool === "callmcptool" ? "proxy" : next.bridgeProxy?.mode ?? "local",
+      mode: tool === "callmcptool" ? "proxy" : (next.bridgeProxy?.mode ?? "local"),
       status: event.event_type === "tool_error" ? "error" : "active",
       last_tool: event.tool_name ?? null,
-      last_mcp_server: isStringValue(input?.server) ? input.server : next.bridgeProxy?.last_mcp_server ?? null,
-      last_mcp_tool: isStringValue(input?.toolName) ? input.toolName : next.bridgeProxy?.last_mcp_tool ?? null,
+      last_mcp_server: isStringValue(input?.server)
+        ? input.server
+        : (next.bridgeProxy?.last_mcp_server ?? null),
+      last_mcp_tool: isStringValue(input?.toolName)
+        ? input.toolName
+        : (next.bridgeProxy?.last_mcp_tool ?? null),
       call_count: (next.bridgeProxy?.call_count ?? 0) + 1,
       last_error:
         event.event_type === "tool_error"
-          ? event.message ?? null
-          : next.bridgeProxy?.last_error ?? null,
+          ? (event.message ?? null)
+          : (next.bridgeProxy?.last_error ?? null),
     };
   }
   return next;
@@ -433,7 +491,10 @@ function runFailureHint(summary: string | null | undefined): string | null {
 }
 
 /** One tool row — shared by legacy transcript merge and Claude Code–style harness card. */
-function OperatorTranscriptToolRow({ event, selectedCompanyId }: {
+function OperatorTranscriptToolRow({
+  event,
+  selectedCompanyId,
+}: {
   event: RuntimeToolEvent;
   selectedCompanyId: string | null;
 }) {
@@ -443,23 +504,36 @@ function OperatorTranscriptToolRow({ event, selectedCompanyId }: {
   );
   const delegatedChildReceipt = useMemo(
     () => parseDelegatedChildReceiptFromToolEvent(event),
-    [event.data, event.message, event.output, event.result, event.structuredContent, event.structured_data, event.structured_content],
+    [
+      event.data,
+      event.message,
+      event.output,
+      event.result,
+      event.structuredContent,
+      event.structured_data,
+      event.structured_content,
+    ],
   );
   const surfaceLink = surfaceForToolEvent(event.tool_name, event.message);
-  const memoryCitations = toolName === "company_memory_search"
-    ? parseMemorySearchCitations(event.message)
-    : [];
+  const memoryCitations =
+    toolName === "company_memory_search" ? parseMemorySearchCitations(event.message) : [];
   return (
     <div>
       {delegatedChildReceipt ? (
         <p className="ml-7 font-sans text-[10px] uppercase tracking-wide text-[#858585]">
-          Delegated run complete · {delegatedChildReceipt.workflowRole ?? delegatedChildReceipt.role}
+          {"Delegated run complete · "}
+          {delegatedChildReceipt.workflowRole ?? delegatedChildReceipt.role}
         </p>
       ) : structuredResult ? (
-        <CompanyOsResultCard result={structuredResult} className="my-1 w-full max-w-[min(100%,560px)]" />
+        <CompanyOsResultCard
+          result={structuredResult}
+          className="my-1 w-full max-w-[min(100%,560px)]"
+        />
       ) : (
         <div className="flex items-start gap-1">
-          <div className="min-w-0 flex-1"><CommandActivityRow event={event} /></div>
+          <div className="min-w-0 flex-1">
+            <CommandActivityRow event={event} />
+          </div>
           {surfaceLink ? (
             <Link
               href={surfaceLink.href}
@@ -474,7 +548,10 @@ function OperatorTranscriptToolRow({ event, selectedCompanyId }: {
         <MemorySourceCitations citations={memoryCitations} className="ml-7 mt-1" />
       ) : null}
       {delegatedChildReceipt ? (
-        <DelegatedChildLogDisclosure receipt={delegatedChildReceipt} selectedCompanyId={selectedCompanyId} />
+        <DelegatedChildLogDisclosure
+          receipt={delegatedChildReceipt}
+          selectedCompanyId={selectedCompanyId}
+        />
       ) : null}
     </div>
   );
@@ -503,19 +580,33 @@ function OperatorHarnessTurnCard({
       {items.length === 0 && thinking ? (
         <div className="flex items-center gap-2 px-1">
           <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-[#555555]" aria-hidden />
-          <p className="font-sans text-[13px] text-[#666666]">{thinkingLabel || `${chatPersona} is thinking…`}</p>
+          <p className="font-sans text-[13px] text-[#666666]">
+            {thinkingLabel || `${chatPersona} is thinking…`}
+          </p>
         </div>
       ) : null}
       {items.map((it, idx) => {
         if (it.kind === "tool") {
           if (shouldSuppressAgentChatToolEvent(it.event)) return null;
-          return <OperatorTranscriptToolRow key={`h-tool-${it.seq}`} event={it.event} selectedCompanyId={selectedCompanyId} />;
+          return (
+            <OperatorTranscriptToolRow
+              key={`h-tool-${it.seq}`}
+              event={it.event}
+              selectedCompanyId={selectedCompanyId}
+            />
+          );
         }
         const isLast = idx === items.length - 1;
         const streamCaret = thinking && isLast;
         const structuredResult = parseCompanyOsResult(renderText(it.text));
         if (structuredResult) {
-          return <CompanyOsResultCard key={`h-result-${it.seq}`} result={structuredResult} className="w-full max-w-[min(100%,560px)]" />;
+          return (
+            <CompanyOsResultCard
+              key={`h-result-${it.seq}`}
+              result={structuredResult}
+              className="w-full max-w-[min(100%,560px)]"
+            />
+          );
         }
         return (
           <div key={`h-txt-${it.seq}`} className="chat-bubble chat-bubble--agent">
@@ -529,7 +620,10 @@ function OperatorHarnessTurnCard({
                 />
               </div>
               {streamCaret ? (
-                <span className="nd-stream-assistant__caret nd-stream-assistant__caret--pulse" aria-hidden />
+                <span
+                  className="nd-stream-assistant__caret nd-stream-assistant__caret--pulse"
+                  aria-hidden
+                />
               ) : null}
             </div>
           </div>
@@ -544,7 +638,6 @@ const CHANNEL_STORAGE_KEY = AGENT_SESSION_STORAGE_KEY;
 /** Workforce roster agent id — used to resolve `propertiesSelection.id` → canonical persona name for channel keys. */
 const AGENT_REGISTRY_UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
 
 type ChannelPersist = { taskId: string; notes: StigNote[]; toolEvents?: RuntimeToolEvent[] };
 type ChannelStore = Map<string, Record<string, ChannelPersist>>;
@@ -571,7 +664,10 @@ function saveChannel(companyId: string, persona: string, data: ChannelPersist) {
     const company = all.get(companyId) ?? {};
     company[persona] = data;
     all.set(companyId, company);
-    browserWindow.sessionStorage.setItem(CHANNEL_STORAGE_KEY, JSON.stringify(Object.fromEntries(all)));
+    browserWindow.sessionStorage.setItem(
+      CHANNEL_STORAGE_KEY,
+      JSON.stringify(Object.fromEntries(all)),
+    );
   } catch {
     /* ignore */
   }
@@ -606,14 +702,21 @@ function parseRuntimeToolEvent(value: JsonValue): RuntimeToolEvent | null {
     checkpoint_ref: isStringValue(value.checkpoint_ref) ? value.checkpoint_ref : undefined,
     interaction: asObject(value.interaction),
     task_key: isStringValue(value.task_key) || value.task_key === null ? value.task_key : undefined,
-    tool_name: isStringValue(value.tool_name) || value.tool_name === null ? value.tool_name : undefined,
+    tool_name:
+      isStringValue(value.tool_name) || value.tool_name === null ? value.tool_name : undefined,
     call_id: isStringValue(value.call_id) || value.call_id === null ? value.call_id : undefined,
     success: isBooleanValue(value.success) ? value.success : undefined,
     message: isStringValue(value.message) ? value.message : undefined,
     input: Object.prototype.hasOwnProperty.call(value, "input") ? value.input : undefined,
-    structured_data: Object.prototype.hasOwnProperty.call(value, "structured_data") ? value.structured_data : undefined,
-    structuredContent: Object.prototype.hasOwnProperty.call(value, "structuredContent") ? value.structuredContent : undefined,
-    structured_content: Object.prototype.hasOwnProperty.call(value, "structured_content") ? value.structured_content : undefined,
+    structured_data: Object.prototype.hasOwnProperty.call(value, "structured_data")
+      ? value.structured_data
+      : undefined,
+    structuredContent: Object.prototype.hasOwnProperty.call(value, "structuredContent")
+      ? value.structuredContent
+      : undefined,
+    structured_content: Object.prototype.hasOwnProperty.call(value, "structured_content")
+      ? value.structured_content
+      : undefined,
     data: Object.prototype.hasOwnProperty.call(value, "data") ? value.data : undefined,
     result: Object.prototype.hasOwnProperty.call(value, "result") ? value.result : undefined,
     output: Object.prototype.hasOwnProperty.call(value, "output") ? value.output : undefined,
@@ -654,12 +757,15 @@ function parseWorkspaceEntries(value: JsonValue | undefined): WorkspaceListEntry
   return value.flatMap((item) => {
     if (!isRecordValue(item) || !isStringValue(item.name) || !isStringValue(item.path)) return [];
     if (item.kind !== "dir" && item.kind !== "file") return [];
-    return [{
-      name: item.name,
-      path: item.path,
-      kind: item.kind,
-      size_bytes: isNumberValue(item.size_bytes) || item.size_bytes === null ? item.size_bytes : undefined,
-    }];
+    return [
+      {
+        name: item.name,
+        path: item.path,
+        kind: item.kind,
+        size_bytes:
+          isNumberValue(item.size_bytes) || item.size_bytes === null ? item.size_bytes : undefined,
+      },
+    ];
   });
 }
 
@@ -686,7 +792,9 @@ function buildAgentChatSessionSelection(params: {
 }): AgentChatSessionSelection {
   const persona = (params.focusedPersona || params.fallbackPersona).trim();
   const taskId = persona
-    ? params.channels[persona]?.taskId ?? findBestTaskForPersona(params.tasks, persona, params.agents) ?? null
+    ? (params.channels[persona]?.taskId ??
+      findBestTaskForPersona(params.tasks, persona, params.agents) ??
+      null)
     : null;
   return {
     apiBase: params.apiBase,
@@ -716,7 +824,6 @@ function liveRunExecutionFromMeta(
   };
 }
 
-
 function rowSubtitle(row: AgentRow): string {
   const t = row.title?.trim();
   const r = row.role?.trim();
@@ -736,7 +843,10 @@ function toolEventDedupeKey(e: RuntimeToolEvent): string {
 }
 
 /** Persisted tail + live stream: live wins on key collision (same turn updates). */
-function mergeToolEventLists(persisted: RuntimeToolEvent[], live: RuntimeToolEvent[]): RuntimeToolEvent[] {
+function mergeToolEventLists(
+  persisted: RuntimeToolEvent[],
+  live: RuntimeToolEvent[],
+): RuntimeToolEvent[] {
   const map = new Map<string, RuntimeToolEvent>();
   for (const e of persisted) map.set(toolEventDedupeKey(e), e);
   for (const e of live) map.set(toolEventDedupeKey(e), e);
@@ -771,7 +881,8 @@ function mergeRuntimeToolGroup(group: RuntimeToolEvent[]): RuntimeToolEvent {
   const first = ordered[0]!;
   const last = ordered[ordered.length - 1]!;
   const tool_name =
-    ordered.map((x) => x.tool_name).find((n) => isStringValue(n) && n.trim().length > 0) ?? first.tool_name;
+    ordered.map((x) => x.tool_name).find((n) => isStringValue(n) && n.trim().length > 0) ??
+    first.tool_name;
   const call_id = first.call_id;
   const anyErr = ordered.some(
     (x) => x.success === false || /error|fail|blocked|denied/i.test(x.message ?? ""),
@@ -845,7 +956,14 @@ type WorkspaceListEntry = {
 /** Open file in workspace rail: editable text, image preview, or opaque binary. */
 type WorkspaceBrowserSelection =
   | { kind: "text"; path: string; name: string; content: string }
-  | { kind: "image"; path: string; name: string; dataUrl: string; mimeType: string; byteLen: number }
+  | {
+      kind: "image";
+      path: string;
+      name: string;
+      dataUrl: string;
+      mimeType: string;
+      byteLen: number;
+    }
   | { kind: "binary"; path: string; name: string; mimeType: string; byteLen: number };
 
 function joinWorkspaceRel(cwd: string, name: string): string {
@@ -1360,23 +1478,28 @@ function WorkspaceRailFileBrowser({
                       />
                       Preview
                     </button>
-                    <span className="font-mono text-[9px] uppercase tracking-wide text-[#3a3a3a]">.md</span>
+                    <span className="font-mono text-[9px] uppercase tracking-wide text-[#3a3a3a]">
+                      .md
+                    </span>
                   </div>
                 ) : null}
-                {/\.md$/i.test(selected.name) && showMdPreview ? (() => {
-                  const { fm, body } = parseFrontmatter(editContent);
-                  return (
-                    <div className="max-h-72 overflow-y-auto rounded border border-[#1e1e1e] bg-[#070707] p-3">
-                      {fm ? <FrontmatterBox fm={fm} /> : null}
-                      <WorkspaceMarkdownBody text={body} />
-                    </div>
-                  );
-                })() : null}
+                {/\.md$/i.test(selected.name) && showMdPreview
+                  ? (() => {
+                      const { fm, body } = parseFrontmatter(editContent);
+                      return (
+                        <div className="max-h-72 overflow-y-auto rounded border border-[#1e1e1e] bg-[#070707] p-3">
+                          {fm ? <FrontmatterBox fm={fm} /> : null}
+                          <WorkspaceMarkdownBody text={body} />
+                        </div>
+                      );
+                    })()
+                  : null}
               </>
             ) : selected.kind === "image" ? (
               <div className="space-y-2 rounded-sm border border-[#2a2a2a] bg-[#080808] p-3">
                 <p className="font-mono text-[10px] uppercase tracking-wide text-[#666666]">
-                  {selected.mimeType} · {(selected.byteLen / 1024).toFixed(1)} KiB · not editable here
+                  {selected.mimeType} · {(selected.byteLen / 1024).toFixed(1)} KiB · not editable
+                  here
                 </p>
                 <img
                   src={selected.dataUrl}
@@ -1390,8 +1513,8 @@ function WorkspaceRailFileBrowser({
                   Binary file ({selected.mimeType})
                 </p>
                 <p className="mt-1 font-mono text-[10px] text-[#666666]">
-                  {(selected.byteLen / 1024).toFixed(1)} KiB — open on disk or use a desktop tool. You can still move
-                  to recycle or purge.
+                  {(selected.byteLen / 1024).toFixed(1)} KiB — open on disk or use a desktop tool.
+                  You can still move to recycle or purge.
                 </p>
               </div>
             )}
@@ -1401,10 +1524,14 @@ function WorkspaceRailFileBrowser({
 
       <div className="min-h-0 flex-1 overflow-y-auto">
         {err ? (
-          <p className="p-3 font-mono text-[10px] uppercase tracking-wide text-[#D4A843]">[ERROR: {err}]</p>
+          <p className="p-3 font-mono text-[10px] uppercase tracking-wide text-[#D4A843]">
+            [ERROR: {err}]
+          </p>
         ) : null}
         {loading ? (
-          <p className="p-3 font-mono text-[10px] uppercase tracking-wide text-[#666666]">[LOADING…]</p>
+          <p className="p-3 font-mono text-[10px] uppercase tracking-wide text-[#666666]">
+            [LOADING…]
+          </p>
         ) : null}
         {!selected && !loading ? (
           <ul className="divide-y divide-[#1a1a1a]">
@@ -1458,7 +1585,14 @@ function WorkspaceRailFileBrowser({
 }
 
 export function WorkspaceRightRail() {
-  const { apiBase, companyId, companies, propertiesSelection, setPropertiesSelection, refreshWorkspace } = useWorkspace();
+  const {
+    apiBase,
+    companyId,
+    companies,
+    propertiesSelection,
+    setPropertiesSelection,
+    refreshWorkspace,
+  } = useWorkspace();
   const companySlug = companies.find((company) => company.id === companyId)?.slug;
   const qc = useQueryClient();
 
@@ -1475,10 +1609,15 @@ export function WorkspaceRightRail() {
   const [refinementPreview, setRefinementPreview] = useState<AgentChatRefinement | null>(null);
   const [refinementUndo, setRefinementUndo] = useState<string | null>(null);
   const [thinking, setThinking] = useState(false);
-  const [skillSelectionMode, setSkillSelectionMode] = useState<AgentChatSkillSelectionMode>("recommend");
+  const [skillSelectionMode, setSkillSelectionMode] =
+    useState<AgentChatSkillSelectionMode>("recommend");
   const [skillSelection, setSkillSelection] = useState<AgentChatSkillSelectionNotice | null>(null);
   const [thinkingLabel, setThinkingLabel] = useState<string | null>(null);
-  const [liveRuntime, setLiveRuntime] = useState<{ label: string; demoLine?: string; smallModelDemo?: boolean } | null>(null);
+  const [liveRuntime, setLiveRuntime] = useState<{
+    label: string;
+    demoLine?: string;
+    smallModelDemo?: boolean;
+  } | null>(null);
   /** Token / partial assistant text from NDJSON stream (OpenRouter deltas or future worker tokens). */
   const [streamAssistantBuf, setStreamAssistantBuf] = useState("");
   const [typeoutNote, setTypeoutNote] = useState<StigNote | null>(null);
@@ -1505,9 +1644,13 @@ export function WorkspaceRightRail() {
   /** Run summary / timeline / task actions — collapsed by default; transcript carries stream + tools. */
   const [runHarnessOpen, setRunHarnessOpen] = useState(false);
   /** Credentials detected as missing from tool-error events in the current turn. */
-  const [missingCredentials, setMissingCredentials] = useState<{ provider: string; toolName: string; id: string }[]>([]);
+  const [missingCredentials, setMissingCredentials] = useState<
+    { provider: string; toolName: string; id: string }[]
+  >([]);
   /** Specialist invite pending confirmation — set when agent emits @invite: or operator types "invite <persona>". */
-  const [pendingInvite, setPendingInvite] = useState<{ persona: string; reason: string } | null>(null);
+  const [pendingInvite, setPendingInvite] = useState<{ persona: string; reason: string } | null>(
+    null,
+  );
   /** Whether a second specialist stream is currently running. */
   const [specialistRunning, setSpecialistRunning] = useState(false);
   /** Label shown while specialist is streaming (the invited persona name). */
@@ -1590,23 +1733,23 @@ export function WorkspaceRightRail() {
     if (!companyId) setRailTab("agents");
   }, [companyId]);
 
-  // Typeout animation — live-streams agent reply character by character
+  // Animate completed replies only. Live text is already incremental.
   useEffect(() => {
     if (!typeoutNote) return;
     setTypeoutIdx(0);
     typeoutTimerRef.current = setInterval(() => {
       setTypeoutIdx((i) => {
-        const next = i + 4;
+        const next = nextAgentReplyIndex(typeoutNote.text, i);
         if (next >= typeoutNote.text.length) {
           if (typeoutTimerRef.current) clearInterval(typeoutTimerRef.current);
-          return typeoutNote.text.length;
         }
         return next;
       });
     }, 18);
-    return () => { if (typeoutTimerRef.current) clearInterval(typeoutTimerRef.current); };
+    return () => {
+      if (typeoutTimerRef.current) clearInterval(typeoutTimerRef.current);
+    };
   }, [typeoutNote]);
-
 
   const rows = useMemo((): AgentRow[] => {
     const m = new Map<string, AgentRow>();
@@ -1624,9 +1767,7 @@ export function WorkspaceRightRail() {
     }
 
     // Build a slug→template lookup for ghost enrichment
-    const templateBySlug = new Map(
-      AGENT_TEMPLATES.map((t) => [t.name.toLowerCase(), t]),
-    );
+    const templateBySlug = new Map(AGENT_TEMPLATES.map((t) => [t.name.toLowerCase(), t]));
     // Also index by common slug variants: "marketing-agent" → "maya" etc.
     // We match on normalized slug (strip hyphens/underscores, lowercase)
     const templateByNorm = new Map(
@@ -1712,7 +1853,12 @@ export function WorkspaceRightRail() {
       const available = adaptations.some(
         (item) => item.adaptation_id === "dsh/ui-status-label" && item.lifecycle === "available",
       );
-      if (active) setThinkingLabel(available ? (localStorage.getItem(storageKey)?.slice(0, 80) || "Mapping the company…") : null);
+      if (active)
+        setThinkingLabel(
+          available
+            ? localStorage.getItem(storageKey)?.slice(0, 80) || "Mapping the company…"
+            : null,
+        );
     };
     const onLabel = (event: Event) => {
       if (!(event instanceof CustomEvent)) return;
@@ -1773,11 +1919,14 @@ export function WorkspaceRightRail() {
     setRunHarnessOpen(false);
   }, [agentSessionKey, resetStreamAppend]);
 
-  const pushRunTimeline = useCallback((entry: Omit<RunTimelineEntry, "seq" | "tsMs"> & { tsMs?: number }) => {
-    const seq = ++timelineSeqRef.current;
-    const tsMs = entry.tsMs ?? Date.now();
-    setRunTimeline((prev) => [...prev, { ...entry, seq, tsMs }].slice(-140));
-  }, []);
+  const pushRunTimeline = useCallback(
+    (entry: Omit<RunTimelineEntry, "seq" | "tsMs"> & { tsMs?: number }) => {
+      const seq = ++timelineSeqRef.current;
+      const tsMs = entry.tsMs ?? Date.now();
+      setRunTimeline((prev) => [...prev, { ...entry, seq, tsMs }].slice(-140));
+    },
+    [],
+  );
 
   useEffect(() => {
     const rid = liveRun?.runId ?? null;
@@ -1794,7 +1943,11 @@ export function WorkspaceRightRail() {
       });
       return;
     }
-    if (liveRun?.status && timelineStatusRef.current && liveRun.status !== timelineStatusRef.current) {
+    if (
+      liveRun?.status &&
+      timelineStatusRef.current &&
+      liveRun.status !== timelineStatusRef.current
+    ) {
       timelineStatusRef.current = liveRun.status;
       pushRunTimeline({
         runId: rid,
@@ -1839,54 +1992,59 @@ export function WorkspaceRightRail() {
         const { run } = await getAgentRun(apiBase, companyId, liveRun.runId);
         const st = parseRunStatus(run?.status);
         const summary = (isStringValue(run?.summary) ? run.summary : null) ?? null;
-        const runTaskId = (isStringValue(run?.task_id) ? run.task_id : null) ?? liveRun.taskId ?? null;
+        const runTaskId =
+          (isStringValue(run?.task_id) ? run.task_id : null) ?? liveRun.taskId ?? null;
         const runMeta = asObject(run?.meta);
         const runMode = parseExecutionMode(runMeta?.execution_mode);
 
         if (runTaskId) {
           const taskJson = await listCompanyTasks(apiBase, companyId);
           const task = (taskJson.tasks ?? []).find((t) => t.id === runTaskId);
-            const taskRunStatus = (task?.run?.status ?? "").toLowerCase();
-            const taskToolCalls = task?.run?.tool_calls ?? 0;
-            const observedWorker = taskToolCalls > 0;
+          const taskRunStatus = (task?.run?.status ?? "").toLowerCase();
+          const taskToolCalls = task?.run?.tool_calls ?? 0;
+          const observedWorker = taskToolCalls > 0;
 
-            if (observedWorker && runMode !== "worker") {
-              const workerMeta = runMeta ? { ...runMeta, execution_mode: "worker" } : { execution_mode: "worker" };
-              await patchAgentRun(apiBase, companyId, liveRun.runId, {
-                meta: workerMeta,
-              });
-            }
+          if (observedWorker && runMode !== "worker") {
+            const workerMeta = runMeta
+              ? { ...runMeta, execution_mode: "worker" }
+              : { execution_mode: "worker" };
+            await patchAgentRun(apiBase, companyId, liveRun.runId, {
+              meta: workerMeta,
+            });
+          }
 
-            if ((taskRunStatus === "success" || taskRunStatus === "error") && st === "running") {
-              const finalMode = observedWorker ? "worker" : "llm_simulated";
-              const finalSummary =
-                summary ??
-                (isStringValue(task?.run?.log_tail) && task.run.log_tail.trim()
-                  ? task.run.log_tail.slice(-500)
-                  : `Task runtime ${taskRunStatus} (${taskToolCalls} tool calls)`);
-              const finalMeta = runMeta ? { ...runMeta, execution_mode: finalMode } : { execution_mode: finalMode };
-              await patchAgentRun(apiBase, companyId, liveRun.runId, {
-                status: taskRunStatus,
-                summary: finalSummary,
-                finished_at: true,
-                meta: finalMeta,
-              });
-              clearInterval(runPollingRef.current!);
-              setLiveRun((r) =>
-                r
-                  ? {
-                      ...r,
-                      status: parseRunStatus(taskRunStatus),
-                      summary: finalSummary,
-                      taskId: runTaskId,
-                      executionMode: finalMode,
-                      pendingInteractions: parsePendingInteractions(runMeta?.pending_interactions),
-                      ...extractRunOperationalMeta(runMeta),
-                    }
-                  : null,
-              );
-              return;
-            }
+          if ((taskRunStatus === "success" || taskRunStatus === "error") && st === "running") {
+            const finalMode = observedWorker ? "worker" : "llm_simulated";
+            const finalSummary =
+              summary ??
+              (isStringValue(task?.run?.log_tail) && task.run.log_tail.trim()
+                ? task.run.log_tail.slice(-500)
+                : `Task runtime ${taskRunStatus} (${taskToolCalls} tool calls)`);
+            const finalMeta = runMeta
+              ? { ...runMeta, execution_mode: finalMode }
+              : { execution_mode: finalMode };
+            await patchAgentRun(apiBase, companyId, liveRun.runId, {
+              status: taskRunStatus,
+              summary: finalSummary,
+              finished_at: true,
+              meta: finalMeta,
+            });
+            clearInterval(runPollingRef.current!);
+            setLiveRun((r) =>
+              r
+                ? {
+                    ...r,
+                    status: parseRunStatus(taskRunStatus),
+                    summary: finalSummary,
+                    taskId: runTaskId,
+                    executionMode: finalMode,
+                    pendingInteractions: parsePendingInteractions(runMeta?.pending_interactions),
+                    ...extractRunOperationalMeta(runMeta),
+                  }
+                : null,
+            );
+            return;
+          }
         }
         if (st && st !== "running") {
           clearInterval(runPollingRef.current!);
@@ -1912,9 +2070,10 @@ export function WorkspaceRightRail() {
                   summary: summary ?? r.summary,
                   taskId: runTaskId,
                   ...liveRunExecutionFromMeta(runMeta, st),
-                  pendingInteractions: runMeta && Array.isArray(runMeta.pending_interactions)
-                    ? parsePendingInteractions(runMeta.pending_interactions)
-                    : r.pendingInteractions,
+                  pendingInteractions:
+                    runMeta && Array.isArray(runMeta.pending_interactions)
+                      ? parsePendingInteractions(runMeta.pending_interactions)
+                      : r.pendingInteractions,
                   ...extractRunOperationalMeta(runMeta),
                 }
               : null,
@@ -1924,8 +2083,10 @@ export function WorkspaceRightRail() {
         /* ignore */
       }
     }, INTERVAL);
-    return () => { if (runPollingRef.current) clearInterval(runPollingRef.current); };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => {
+      if (runPollingRef.current) clearInterval(runPollingRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveRun?.runId, liveRun?.status, companyId, apiBase]);
 
   useEffect(() => {
@@ -1961,20 +2122,30 @@ export function WorkspaceRightRail() {
       const parsed: RuntimeToolEvent | null = obj
         ? {
             event_type: isStringValue(obj.event_type) ? obj.event_type : undefined,
-              harness_state: isStringValue(obj.harness_state) ? obj.harness_state : undefined,
-              interaction_kind: isStringValue(obj.interaction_kind) ? obj.interaction_kind : undefined,
-              resume_token: isStringValue(obj.resume_token) ? obj.resume_token : undefined,
-              checkpoint_ref: isStringValue(obj.checkpoint_ref) ? obj.checkpoint_ref : undefined,
-              interaction: asObject(obj.interaction),
-            task_key: isStringValue(obj.task_key) || obj.task_key === null ? obj.task_key : undefined,
-            tool_name: isStringValue(obj.tool_name) || obj.tool_name === null ? obj.tool_name : undefined,
+            harness_state: isStringValue(obj.harness_state) ? obj.harness_state : undefined,
+            interaction_kind: isStringValue(obj.interaction_kind)
+              ? obj.interaction_kind
+              : undefined,
+            resume_token: isStringValue(obj.resume_token) ? obj.resume_token : undefined,
+            checkpoint_ref: isStringValue(obj.checkpoint_ref) ? obj.checkpoint_ref : undefined,
+            interaction: asObject(obj.interaction),
+            task_key:
+              isStringValue(obj.task_key) || obj.task_key === null ? obj.task_key : undefined,
+            tool_name:
+              isStringValue(obj.tool_name) || obj.tool_name === null ? obj.tool_name : undefined,
             call_id: isStringValue(obj.call_id) || obj.call_id === null ? obj.call_id : undefined,
             success: isBooleanValue(obj.success) ? obj.success : undefined,
             message: isStringValue(obj.message) ? obj.message : undefined,
             input: Object.prototype.hasOwnProperty.call(obj, "input") ? obj.input : undefined,
-            structured_data: Object.prototype.hasOwnProperty.call(obj, "structured_data") ? obj.structured_data : undefined,
-            structuredContent: Object.prototype.hasOwnProperty.call(obj, "structuredContent") ? obj.structuredContent : undefined,
-            structured_content: Object.prototype.hasOwnProperty.call(obj, "structured_content") ? obj.structured_content : undefined,
+            structured_data: Object.prototype.hasOwnProperty.call(obj, "structured_data")
+              ? obj.structured_data
+              : undefined,
+            structuredContent: Object.prototype.hasOwnProperty.call(obj, "structuredContent")
+              ? obj.structuredContent
+              : undefined,
+            structured_content: Object.prototype.hasOwnProperty.call(obj, "structured_content")
+              ? obj.structured_content
+              : undefined,
             data: Object.prototype.hasOwnProperty.call(obj, "data") ? obj.data : undefined,
             result: Object.prototype.hasOwnProperty.call(obj, "result") ? obj.result : undefined,
             output: Object.prototype.hasOwnProperty.call(obj, "output") ? obj.output : undefined,
@@ -1993,15 +2164,15 @@ export function WorkspaceRightRail() {
         parsed.event_type === "tool_start" || parsed.event_type === "tool_start_delta"
           ? "tool_start"
           : parsed.event_type === "waiting_approval" ||
-            parsed.event_type === "waiting_elicitation" ||
-            parsed.event_type === "checkpoint_write" ||
-            parsed.harness_state === "checkpointed"
+              parsed.event_type === "waiting_elicitation" ||
+              parsed.event_type === "checkpoint_write" ||
+              parsed.harness_state === "checkpointed"
             ? "checkpoint"
             : parsed.event_type === "resuming" || parsed.harness_state === "resuming"
               ? "resume"
-          : parsed.success === false || /error|fail|blocked|denied/i.test(parsed.message ?? "")
-            ? "tool_error"
-            : "tool_complete";
+              : parsed.success === false || /error|fail|blocked|denied/i.test(parsed.message ?? "")
+                ? "tool_error"
+                : "tool_complete";
       pushRunTimeline({
         runId: liveRun.runId,
         phase: eventPhase,
@@ -2015,11 +2186,12 @@ export function WorkspaceRightRail() {
         parsed.event_type === "tool_start_delta"
           ? "ToolInputDelta"
           : parsed.event_type === "tool_start"
-          ? "ToolStart"
-          : parsed.success === false || /error|fail|blocked|denied/i.test(parsed.message ?? "")
-            ? "ToolError"
-            : "ToolComplete";
-      const body = `[${kind}] ${tool}${parsed.call_id ? ` (${parsed.call_id})` : ""}: ${parsed.message ?? ""}`.trim();
+            ? "ToolStart"
+            : parsed.success === false || /error|fail|blocked|denied/i.test(parsed.message ?? "")
+              ? "ToolError"
+              : "ToolComplete";
+      const body =
+        `[${kind}] ${tool}${parsed.call_id ? ` (${parsed.call_id})` : ""}: ${parsed.message ?? ""}`.trim();
 
       void (async () => {
         try {
@@ -2032,19 +2204,30 @@ export function WorkspaceRightRail() {
           const explicitApprovalWait =
             parsed.event_type === "waiting_approval" || parsed.harness_state === "waiting_approval";
           const explicitElicitationWait =
-            parsed.event_type === "waiting_elicitation" || parsed.harness_state === "waiting_elicitation";
+            parsed.event_type === "waiting_elicitation" ||
+            parsed.harness_state === "waiting_elicitation";
           const blocked =
             explicitApprovalWait ||
             explicitElicitationWait ||
-            /blocked|approval|paused_approval|paused_auth|denied by approval|auth required|unauthorized|missing key|credentials/i.test(parsed.message ?? "");
+            /blocked|approval|paused_approval|paused_auth|denied by approval|auth required|unauthorized|missing key|credentials/i.test(
+              parsed.message ?? "",
+            );
           if (blocked && liveRun.taskId) {
             setRunNeedsApproval(true);
-            const approvalKeyMatch = /approval required for [`'"]([^`'"]+)[`'"]/i.exec(parsed.message ?? "");
+            const approvalKeyMatch = /approval required for [`'"]([^`'"]+)[`'"]/i.exec(
+              parsed.message ?? "",
+            );
             const approvalKey = approvalKeyMatch?.[1] ?? null;
-            const executionIdMatch = /execution[_\s-]?id[:=\s]+([0-9a-f-]{36})/i.exec(parsed.message ?? "");
+            const executionIdMatch = /execution[_\s-]?id[:=\s]+([0-9a-f-]{36})/i.exec(
+              parsed.message ?? "",
+            );
             const executionId = parsed.resume_token ?? executionIdMatch?.[1] ?? null;
-            const pausedAuth = /paused_auth|auth required|unauthorized|missing key|credentials/i.test(parsed.message ?? "");
-            const currentLoop = parseRunLoopState(liveRun?.status === "running" ? "running" : null) ?? "running";
+            const pausedAuth =
+              /paused_auth|auth required|unauthorized|missing key|credentials/i.test(
+                parsed.message ?? "",
+              );
+            const currentLoop =
+              parseRunLoopState(liveRun?.status === "running" ? "running" : null) ?? "running";
             const nextLoop = explicitElicitationWait
               ? "waiting_elicitation"
               : explicitApprovalWait
@@ -2127,7 +2310,16 @@ export function WorkspaceRightRail() {
       es.close();
       if (runtimeEventSourceRef.current === es) runtimeEventSourceRef.current = null;
     };
-  }, [apiBase, companyId, liveRun?.runId, liveRun?.status, liveRun?.taskId, pushRunTimeline, sending, thinking]);
+  }, [
+    apiBase,
+    companyId,
+    liveRun?.runId,
+    liveRun?.status,
+    liveRun?.taskId,
+    pushRunTimeline,
+    sending,
+    thinking,
+  ]);
 
   const selectedRow = useMemo(
     () => (chatPersona ? rows.find((r) => r.persona === chatPersona) : undefined),
@@ -2135,7 +2327,7 @@ export function WorkspaceRightRail() {
   );
   const selectedTask =
     propertiesSelection?.kind === "task"
-      ? tasks.find((task) => task.id === propertiesSelection.id) ?? null
+      ? (tasks.find((task) => task.id === propertiesSelection.id) ?? null)
       : null;
 
   const buildIssue = useMutation({
@@ -2380,7 +2572,9 @@ export function WorkspaceRightRail() {
         const refined = isStringValue(payload?.refined) ? payload.refined : "";
         if (!response.ok || !refined) {
           throw new Error(
-            isStringValue(payload?.error) ? payload.error : `Intent refinement failed (${response.status})`,
+            isStringValue(payload?.error)
+              ? payload.error
+              : `Intent refinement failed (${response.status})`,
           );
         }
         setRefinementPreview({
@@ -2397,157 +2591,176 @@ export function WorkspaceRightRail() {
     [activeTaskTitle, chatPersona, companyId],
   );
 
-  const ingestAgentChatRuntimePayload = useCallback((raw: JsonValue) => {
-    const obj = asObject(raw);
-    const parsed: RuntimeToolEvent | null = obj
-      ? {
-          event_type: isStringValue(obj.event_type) ? obj.event_type : undefined,
-          harness_state: isStringValue(obj.harness_state) ? obj.harness_state : undefined,
-          interaction_kind: isStringValue(obj.interaction_kind) ? obj.interaction_kind : undefined,
-          resume_token: isStringValue(obj.resume_token) ? obj.resume_token : undefined,
-          checkpoint_ref: isStringValue(obj.checkpoint_ref) ? obj.checkpoint_ref : undefined,
-          interaction: asObject(obj.interaction),
-          task_key: isStringValue(obj.task_key) || obj.task_key === null ? obj.task_key : undefined,
-          tool_name: isStringValue(obj.tool_name) || obj.tool_name === null ? obj.tool_name : undefined,
-          call_id: isStringValue(obj.call_id) || obj.call_id === null ? obj.call_id : undefined,
-          success: isBooleanValue(obj.success) ? obj.success : undefined,
-          message: isStringValue(obj.message) ? obj.message : undefined,
-          input: Object.prototype.hasOwnProperty.call(obj, "input") ? obj.input : undefined,
-          structured_data: Object.prototype.hasOwnProperty.call(obj, "structured_data") ? obj.structured_data : undefined,
-          structuredContent: Object.prototype.hasOwnProperty.call(obj, "structuredContent") ? obj.structuredContent : undefined,
-          structured_content: Object.prototype.hasOwnProperty.call(obj, "structured_content") ? obj.structured_content : undefined,
-          data: Object.prototype.hasOwnProperty.call(obj, "data") ? obj.data : undefined,
-          result: Object.prototype.hasOwnProperty.call(obj, "result") ? obj.result : undefined,
-          output: Object.prototype.hasOwnProperty.call(obj, "output") ? obj.output : undefined,
-          ts_ms: isNumberValue(obj.ts_ms) ? obj.ts_ms : undefined,
-        }
-      : null;
-    if (!parsed || shouldSuppressAgentChatToolEvent(parsed)) return;
-    const key = `${parsed.ts_ms ?? 0}:${parsed.call_id ?? ""}:${parsed.event_type ?? ""}:${parsed.message ?? ""}`;
-    if (runtimeSeenRef.current.has(key)) return;
-    runtimeSeenRef.current.add(key);
-    if (parsed.success === false || parsed.event_type === "tool_error") {
-      const credential = detectMissingCredential(parsed.tool_name, parsed.message);
-      if (credential) {
-        const id = `${credential.provider}:${credential.toolName}`;
-        setMissingCredentials((previous) =>
-          previous.some((item) => item.id === id)
-            ? previous
-            : [...previous, { ...credential, id }],
-        );
-      }
-    }
-    setLiveToolEvents((previous) => [parsed, ...previous].slice(0, 24));
-    if (isStringValue(parsed.tool_name) && parsed.tool_name.trim()) {
-      const harnessKey = `${(parsed.call_id ?? "").trim()}::${parsed.tool_name.trim()}`;
-      if (!harnessToolDedupeRef.current.has(harnessKey)) {
-        harnessToolDedupeRef.current.add(harnessKey);
-        turnHarnessRef.current.appendTool(parsed);
-        setHarnessUiVersion((version) => version + 1);
-      }
-    }
-    const runId = liveRun?.runId;
-    if (!runId) return;
-    const phase: RunTimelinePhase =
-      parsed.event_type === "tool_start" || parsed.event_type === "tool_start_delta"
-        ? "tool_start"
-        : parsed.event_type === "waiting_approval"
-          || parsed.event_type === "waiting_elicitation"
-          || parsed.event_type === "checkpoint_write"
-          || parsed.harness_state === "checkpointed"
-          ? "checkpoint"
-          : parsed.event_type === "resuming" || parsed.harness_state === "resuming"
-            ? "resume"
-            : parsed.success === false || /error|fail|blocked|denied/i.test(parsed.message ?? "")
-              ? "tool_error"
-              : "tool_complete";
-    pushRunTimeline({
-      runId,
-      phase,
-      toolName: parsed.tool_name ?? "tool",
-      callId: parsed.call_id ?? null,
-      tsMs: parsed.ts_ms,
-      message: `${parsed.tool_name ?? "tool"}${parsed.call_id ? ` (${parsed.call_id})` : ""}${parsed.message ? ` — ${parsed.message}` : ""}`,
-    });
-  }, [liveRun?.runId, pushRunTimeline]);
-
-  const consumeAgentChatStreamEffect = useCallback((effect: AgentChatClientStreamEffect) => {
-    const handlers: AgentChatClientStreamHandlers = {
-      notebookSources: setTurnNotebookSources,
-      runtimePayload: ingestAgentChatRuntimePayload,
-      runtimeBadge: (runtime) => {
-        if (runtime.label) setLiveRuntime(runtime);
-      },
-      thinHarness: (model) => {
-        setLiveRuntime((previous) => ({
-          label: previous?.label ? `${previous.label} · thin harness` : `Thin harness · ${model}`,
-          demoLine: previous?.demoLine,
-          smallModelDemo: true,
-        }));
-      },
-      executionLane: ({ lane, profileLabel, blocked }) => {
-        setLiveRun((previous) => {
-          if (!previous) return previous;
-          const updates: Pick<LiveRun, "executionLane" | "executionProfileLabel" | "executionProfileBlocked"> = {};
-          if (lane) updates.executionLane = lane;
-          if (profileLabel) updates.executionProfileLabel = profileLabel;
-          if (blocked !== undefined) updates.executionProfileBlocked = blocked;
-          return { ...previous, ...updates };
-        });
-      },
-      streamEvent: ({ event, textEffect }) => {
-        const completed = toolWireAssemblerRef.current.consume(event);
-        if (completed) {
-          let input: JsonValue;
-          try {
-            input = completed.input_json.trim() ? JSON.parse(completed.input_json) : {};
-          } catch {
-            input = { _raw_json: completed.input_json };
+  const ingestAgentChatRuntimePayload = useCallback(
+    (raw: JsonValue) => {
+      const obj = asObject(raw);
+      const parsed: RuntimeToolEvent | null = obj
+        ? {
+            event_type: isStringValue(obj.event_type) ? obj.event_type : undefined,
+            harness_state: isStringValue(obj.harness_state) ? obj.harness_state : undefined,
+            interaction_kind: isStringValue(obj.interaction_kind)
+              ? obj.interaction_kind
+              : undefined,
+            resume_token: isStringValue(obj.resume_token) ? obj.resume_token : undefined,
+            checkpoint_ref: isStringValue(obj.checkpoint_ref) ? obj.checkpoint_ref : undefined,
+            interaction: asObject(obj.interaction),
+            task_key:
+              isStringValue(obj.task_key) || obj.task_key === null ? obj.task_key : undefined,
+            tool_name:
+              isStringValue(obj.tool_name) || obj.tool_name === null ? obj.tool_name : undefined,
+            call_id: isStringValue(obj.call_id) || obj.call_id === null ? obj.call_id : undefined,
+            success: isBooleanValue(obj.success) ? obj.success : undefined,
+            message: isStringValue(obj.message) ? obj.message : undefined,
+            input: Object.prototype.hasOwnProperty.call(obj, "input") ? obj.input : undefined,
+            structured_data: Object.prototype.hasOwnProperty.call(obj, "structured_data")
+              ? obj.structured_data
+              : undefined,
+            structuredContent: Object.prototype.hasOwnProperty.call(obj, "structuredContent")
+              ? obj.structuredContent
+              : undefined,
+            structured_content: Object.prototype.hasOwnProperty.call(obj, "structured_content")
+              ? obj.structured_content
+              : undefined,
+            data: Object.prototype.hasOwnProperty.call(obj, "data") ? obj.data : undefined,
+            result: Object.prototype.hasOwnProperty.call(obj, "result") ? obj.result : undefined,
+            output: Object.prototype.hasOwnProperty.call(obj, "output") ? obj.output : undefined,
+            ts_ms: isNumberValue(obj.ts_ms) ? obj.ts_ms : undefined,
           }
-          const harnessKey = `${completed.tool_use_id.trim()}::${completed.name.trim()}`;
-          if (!harnessToolDedupeRef.current.has(harnessKey)) {
-            harnessToolDedupeRef.current.add(harnessKey);
-            const toolEvent: RuntimeToolEvent = {
-              event_type: "tool_start",
-              tool_name: completed.name,
-              call_id: completed.tool_use_id,
-              success: true,
-              message: "tool (stream_event tool_use)",
-              input,
-              ts_ms: Date.now(),
-            };
-            if (!shouldSuppressAgentChatToolEvent(toolEvent)) {
-              turnHarnessRef.current.appendTool(toolEvent);
-              setHarnessUiVersion((version) => version + 1);
+        : null;
+      if (!parsed || shouldSuppressAgentChatToolEvent(parsed)) return;
+      const key = `${parsed.ts_ms ?? 0}:${parsed.call_id ?? ""}:${parsed.event_type ?? ""}:${parsed.message ?? ""}`;
+      if (runtimeSeenRef.current.has(key)) return;
+      runtimeSeenRef.current.add(key);
+      if (parsed.success === false || parsed.event_type === "tool_error") {
+        const credential = detectMissingCredential(parsed.tool_name, parsed.message);
+        if (credential) {
+          const id = `${credential.provider}:${credential.toolName}`;
+          setMissingCredentials((previous) =>
+            previous.some((item) => item.id === id)
+              ? previous
+              : [...previous, { ...credential, id }],
+          );
+        }
+      }
+      setLiveToolEvents((previous) => [parsed, ...previous].slice(0, 24));
+      if (isStringValue(parsed.tool_name) && parsed.tool_name.trim()) {
+        const harnessKey = `${(parsed.call_id ?? "").trim()}::${parsed.tool_name.trim()}`;
+        if (!harnessToolDedupeRef.current.has(harnessKey)) {
+          harnessToolDedupeRef.current.add(harnessKey);
+          turnHarnessRef.current.appendTool(parsed);
+          setHarnessUiVersion((version) => version + 1);
+        }
+      }
+      const runId = liveRun?.runId;
+      if (!runId) return;
+      const phase: RunTimelinePhase =
+        parsed.event_type === "tool_start" || parsed.event_type === "tool_start_delta"
+          ? "tool_start"
+          : parsed.event_type === "waiting_approval" ||
+              parsed.event_type === "waiting_elicitation" ||
+              parsed.event_type === "checkpoint_write" ||
+              parsed.harness_state === "checkpointed"
+            ? "checkpoint"
+            : parsed.event_type === "resuming" || parsed.harness_state === "resuming"
+              ? "resume"
+              : parsed.success === false || /error|fail|blocked|denied/i.test(parsed.message ?? "")
+                ? "tool_error"
+                : "tool_complete";
+      pushRunTimeline({
+        runId,
+        phase,
+        toolName: parsed.tool_name ?? "tool",
+        callId: parsed.call_id ?? null,
+        tsMs: parsed.ts_ms,
+        message: `${parsed.tool_name ?? "tool"}${parsed.call_id ? ` (${parsed.call_id})` : ""}${parsed.message ? ` — ${parsed.message}` : ""}`,
+      });
+    },
+    [liveRun?.runId, pushRunTimeline],
+  );
+
+  const consumeAgentChatStreamEffect = useCallback(
+    (effect: AgentChatClientStreamEffect) => {
+      const handlers: AgentChatClientStreamHandlers = {
+        notebookSources: setTurnNotebookSources,
+        runtimePayload: ingestAgentChatRuntimePayload,
+        runtimeBadge: (runtime) => {
+          if (runtime.label) setLiveRuntime(runtime);
+        },
+        thinHarness: (model) => {
+          setLiveRuntime((previous) => ({
+            label: previous?.label ? `${previous.label} · thin harness` : `Thin harness · ${model}`,
+            demoLine: previous?.demoLine,
+            smallModelDemo: true,
+          }));
+        },
+        executionLane: ({ lane, profileLabel, blocked }) => {
+          setLiveRun((previous) => {
+            if (!previous) return previous;
+            const updates: Pick<
+              LiveRun,
+              "executionLane" | "executionProfileLabel" | "executionProfileBlocked"
+            > = {};
+            if (lane) updates.executionLane = lane;
+            if (profileLabel) updates.executionProfileLabel = profileLabel;
+            if (blocked !== undefined) updates.executionProfileBlocked = blocked;
+            return { ...previous, ...updates };
+          });
+        },
+        streamEvent: ({ event, textEffect }) => {
+          const completed = toolWireAssemblerRef.current.consume(event);
+          if (completed) {
+            let input: JsonValue;
+            try {
+              input = completed.input_json.trim() ? JSON.parse(completed.input_json) : {};
+            } catch {
+              input = { _raw_json: completed.input_json };
+            }
+            const harnessKey = `${completed.tool_use_id.trim()}::${completed.name.trim()}`;
+            if (!harnessToolDedupeRef.current.has(harnessKey)) {
+              harnessToolDedupeRef.current.add(harnessKey);
+              const toolEvent: RuntimeToolEvent = {
+                event_type: "tool_start",
+                tool_name: completed.name,
+                call_id: completed.tool_use_id,
+                success: true,
+                message: "tool (stream_event tool_use)",
+                input,
+                ts_ms: Date.now(),
+              };
+              if (!shouldSuppressAgentChatToolEvent(toolEvent)) {
+                turnHarnessRef.current.appendTool(toolEvent);
+                setHarnessUiVersion((version) => version + 1);
+              }
             }
           }
-        }
-        if (textEffect === "reset") {
-          turnHarnessRef.current.beginFreshTextSegment();
-          resetStreamAppend();
-        } else if (textEffect?.append) {
-          scheduleStreamAppend(textEffect.append);
-        }
-      },
-      usage: (contextWindowUsage) => {
-        setLiveRun((previous) => previous ? { ...previous, contextWindowUsage } : previous);
-      },
-      compaction: ({ notesCompacted, notesKept }) => {
-        setCompactionBanner({ notesCompacted, notesKept });
-      },
-      slashCommand: ({ command, skill }) => {
-        ingestAgentChatRuntimePayload({
-          event_type: "checkpoint",
-          tool_name: "slash_command",
-          success: true,
-          message: `/${command}${skill ? ` · ${skill}` : ""}`,
-          ts_ms: Date.now(),
-        });
-      },
-      skillSelection: setSkillSelection,
-    };
-    applyAgentChatClientStreamEffect(effect, handlers);
-  }, [ingestAgentChatRuntimePayload, resetStreamAppend, scheduleStreamAppend]);
+          if (textEffect === "reset") {
+            turnHarnessRef.current.beginFreshTextSegment();
+            resetStreamAppend();
+          } else if (textEffect?.append) {
+            scheduleStreamAppend(textEffect.append);
+          }
+        },
+        usage: (contextWindowUsage) => {
+          setLiveRun((previous) => (previous ? { ...previous, contextWindowUsage } : previous));
+        },
+        compaction: ({ notesCompacted, notesKept }) => {
+          setCompactionBanner({ notesCompacted, notesKept });
+        },
+        slashCommand: ({ command, skill }) => {
+          ingestAgentChatRuntimePayload({
+            event_type: "checkpoint",
+            tool_name: "slash_command",
+            success: true,
+            message: `/${command}${skill ? ` · ${skill}` : ""}`,
+            ts_ms: Date.now(),
+          });
+        },
+        skillSelection: setSkillSelection,
+      };
+      applyAgentChatClientStreamEffect(effect, handlers);
+    },
+    [ingestAgentChatRuntimePayload, resetStreamAppend, scheduleStreamAppend],
+  );
 
   const agentChatSessionSelection = buildAgentChatSessionSelection({
     apiBase,
@@ -2572,7 +2785,8 @@ export function WorkspaceRightRail() {
         if (!active) return;
         setChannels((previous) => {
           const current = previous[chatPersona];
-          const taskId = current?.taskId || findBestTaskForPersona(tasks, chatPersona, agents) || "";
+          const taskId =
+            current?.taskId || findBestTaskForPersona(tasks, chatPersona, agents) || "";
           const payload: ChannelPersist = { taskId, notes: transcriptNotes };
           if (current?.toolEvents?.length) payload.toolEvents = current.toolEvents;
           saveChannel(companyId, chatPersona, payload);
@@ -2583,78 +2797,87 @@ export function WorkspaceRightRail() {
         // Chat prompts read the authenticated Company OS transcript directly;
         // the local session cache is only a display optimization.
       });
-    return () => { active = false; };
-  }, [companyId, chatPersona, agentChatSessionSelection.registryId, sending, thinking, tasks, agents]);
+    return () => {
+      active = false;
+    };
+  }, [
+    companyId,
+    chatPersona,
+    agentChatSessionSelection.registryId,
+    sending,
+    thinking,
+    tasks,
+    agents,
+  ]);
 
-  const { sendHandoff, stopHandoff } = useAgentChatSessionController(
-    agentChatSessionSelection,
-    {
-      requestRefinement,
-      evictTask: (persona) => {
-        if (companyId) saveChannel(companyId, persona, { taskId: "", notes: [] });
-        setChannels((previous) => {
-          const next = { ...previous };
-          delete next[persona];
-          return next;
-        });
-      },
-      persistNotes,
-      startPollingForReply,
-      consumeStreamEffect: consumeAgentChatStreamEffect,
-      getStreamedText: () => streamAppendAccRef.current,
-      getLiveToolEvents: () => liveToolEventsRef.current,
-      resetStreamText: resetStreamAppend,
-      flushStreamText: flushStreamAppendNow,
-      beginTurn: () => {
-        setSendErr(null);
-        setSkillSelection(null);
-        setSending(true);
-        if (pollingRef.current) clearInterval(pollingRef.current);
-        setThinking(false);
-        setTypeoutNote(null);
-        setLiveToolEvents([]);
-        liveToolEventsRef.current = [];
-        runtimeSeenRef.current.clear();
-        turnHarnessRef.current.reset();
-        toolWireAssemblerRef.current.reset();
-        harnessToolDedupeRef.current.clear();
-        setHarnessUiVersion((version) => version + 1);
-      },
-      beginStream: () => {
-        setLiveRuntime(null);
-        setThinking(true);
-        setSending(false);
-        resetStreamAppend();
-      },
-      taskReady: () => {
-        setDraft("");
-        setMissingCredentials([]);
-        setPendingInvite(null);
-      },
-      resetTurnArtifacts: () => {
-        turnHarnessRef.current.reset();
-        toolWireAssemblerRef.current.reset();
-        harnessToolDedupeRef.current.clear();
-        setHarnessUiVersion((version) => version + 1);
-      },
-      clearLiveToolEvents: () => {
-        setLiveToolEvents([]);
-        liveToolEventsRef.current = [];
-      },
-      setSending,
-      setThinking,
-      setError: setSendErr,
-      setTypeoutNote,
-      setInvite: setPendingInvite,
-      setRun: (run) => {
-        setLiveRun({
-          ...run,
-          summary: null,
-        });
-      },
-      mergeFetchedRun: (runId, value) => {
-        const meta = value?.meta;
-        setLiveRun((previous) => previous?.runId === runId
+  const { sendHandoff, stopHandoff } = useAgentChatSessionController(agentChatSessionSelection, {
+    requestRefinement,
+    evictTask: (persona) => {
+      if (companyId) saveChannel(companyId, persona, { taskId: "", notes: [] });
+      setChannels((previous) => {
+        const next = { ...previous };
+        delete next[persona];
+        return next;
+      });
+    },
+    persistNotes,
+    startPollingForReply,
+    consumeStreamEffect: consumeAgentChatStreamEffect,
+    getStreamedText: () => streamAppendAccRef.current,
+    getLiveToolEvents: () => liveToolEventsRef.current,
+    resetStreamText: resetStreamAppend,
+    flushStreamText: flushStreamAppendNow,
+    beginTurn: () => {
+      setSendErr(null);
+      setSkillSelection(null);
+      setSending(true);
+      if (pollingRef.current) clearInterval(pollingRef.current);
+      setThinking(false);
+      setTypeoutNote(null);
+      setLiveToolEvents([]);
+      liveToolEventsRef.current = [];
+      runtimeSeenRef.current.clear();
+      turnHarnessRef.current.reset();
+      toolWireAssemblerRef.current.reset();
+      harnessToolDedupeRef.current.clear();
+      setHarnessUiVersion((version) => version + 1);
+    },
+    beginStream: () => {
+      setLiveRuntime(null);
+      setThinking(true);
+      setSending(false);
+      resetStreamAppend();
+    },
+    taskReady: () => {
+      setDraft("");
+      setMissingCredentials([]);
+      setPendingInvite(null);
+    },
+    resetTurnArtifacts: () => {
+      turnHarnessRef.current.reset();
+      toolWireAssemblerRef.current.reset();
+      harnessToolDedupeRef.current.clear();
+      setHarnessUiVersion((version) => version + 1);
+    },
+    clearLiveToolEvents: () => {
+      setLiveToolEvents([]);
+      liveToolEventsRef.current = [];
+    },
+    setSending,
+    setThinking,
+    setError: setSendErr,
+    setTypeoutNote,
+    setInvite: setPendingInvite,
+    setRun: (run) => {
+      setLiveRun({
+        ...run,
+        summary: null,
+      });
+    },
+    mergeFetchedRun: (runId, value) => {
+      const meta = value?.meta;
+      setLiveRun((previous) =>
+        previous?.runId === runId
           ? {
               ...previous,
               status: parseRunStatus(value?.status),
@@ -2665,17 +2888,17 @@ export function WorkspaceRightRail() {
               pendingInteractions: parsePendingInteractions(meta?.pending_interactions),
               ...extractRunOperationalMeta(meta ?? null),
             }
-          : previous);
-      },
-      refreshWorkspace,
-      invalidateThread: () => {
-        if (propertiesSelection?.kind !== "agent" || !companyId) return;
-        void qc.invalidateQueries({
-          queryKey: ["hsm", "operator-thread", apiBase, companyId, propertiesSelection.id],
-        });
-      },
+          : previous,
+      );
     },
-  );
+    refreshWorkspace,
+    invalidateThread: () => {
+      if (propertiesSelection?.kind !== "agent" || !companyId) return;
+      void qc.invalidateQueries({
+        queryKey: ["hsm", "operator-thread", apiBase, companyId, propertiesSelection.id],
+      });
+    },
+  });
 
   const onRefreshList = useCallback(() => {
     if (!companyId) return;
@@ -2686,79 +2909,95 @@ export function WorkspaceRightRail() {
 
   // ─── Specialist second-stream launcher ─────────────────────────────────────
 
-  const launchSpecialistStream = useCallback(async (invitedPersona: string, reason: string) => {
-    const activePersona = chatPersona;
-    const activeTaskId =
-      channels[activePersona]?.taskId ?? findBestTaskForPersona(tasks, activePersona, agents) ?? null;
-    if (!companyId || !activeTaskId || specialistRunning) return;
-    setPendingInvite(null);
-    setSpecialistRunning(true);
-    setSpecialistPersona(invitedPersona);
+  const launchSpecialistStream = useCallback(
+    async (invitedPersona: string, reason: string) => {
+      const activePersona = chatPersona;
+      const activeTaskId =
+        channels[activePersona]?.taskId ??
+        findBestTaskForPersona(tasks, activePersona, agents) ??
+        null;
+      if (!companyId || !activeTaskId || specialistRunning) return;
+      setPendingInvite(null);
+      setSpecialistRunning(true);
+      setSpecialistPersona(invitedPersona);
 
-    const streamUrl = getAgentChatReplyStreamUrl();
-    const priming = reason
-      ? `You've been brought in to help. Context: ${reason}`
-      : `You've been brought in to help with this task. Please review the thread context and contribute.`;
+      const streamUrl = getAgentChatReplyStreamUrl();
+      const priming = reason
+        ? `You've been brought in to help. Context: ${reason}`
+        : `You've been brought in to help with this task. Please review the thread context and contribute.`;
 
-    try {
-      const res = await fetch(streamUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          taskId: activeTaskId,
-          persona: invitedPersona,
-          companyId,
-          notes: [{ at: new Date().toISOString(), actor: "operator", text: priming }],
-        }),
-      });
-      if (!res.ok || !res.body) {
-        setSpecialistRunning(false);
-        return;
-      }
+      try {
+        const res = await fetch(streamUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            taskId: activeTaskId,
+            persona: invitedPersona,
+            companyId,
+            notes: [{ at: new Date().toISOString(), actor: "operator", text: priming }],
+          }),
+        });
+        if (!res.ok || !res.body) {
+          setSpecialistRunning(false);
+          return;
+        }
 
-      const reader = res.body.getReader();
-      const dec = new TextDecoder();
-      let buf = "";
-      let specialistText = "";
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += dec.decode(value, { stream: true });
+        const reader = res.body.getReader();
+        const dec = new TextDecoder();
+        let buf = "";
+        let specialistText = "";
         for (;;) {
-          const nl = buf.indexOf("\n");
-          if (nl < 0) break;
-          const line = buf.slice(0, nl).trim();
-          buf = buf.slice(nl + 1);
-          if (!line) continue;
-          let ev: JsonObject;
-          try {
-            const parsed = asObject(JSON.parse(line));
-            if (!parsed) continue;
-            ev = parsed;
-          } catch { continue; }
-          const t = isStringValue(ev.type) ? ev.type : "";
-          if (t === "stream_event") {
-            const inner = ev.event;
-            const eff = extractAnthropicStreamTextEffect(inner);
-            if (eff && eff !== "reset" && "append" in eff) specialistText += eff.append;
-          } else if (t === "done" && isStringValue(ev.reply) && ev.reply.trim()) {
-            specialistText = ev.reply.trim();
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          for (;;) {
+            const nl = buf.indexOf("\n");
+            if (nl < 0) break;
+            const line = buf.slice(0, nl).trim();
+            buf = buf.slice(nl + 1);
+            if (!line) continue;
+            let ev: JsonObject;
+            try {
+              const parsed = asObject(JSON.parse(line));
+              if (!parsed) continue;
+              ev = parsed;
+            } catch {
+              continue;
+            }
+            const t = isStringValue(ev.type) ? ev.type : "";
+            if (t === "stream_event") {
+              const inner = ev.event;
+              const eff = extractAnthropicStreamTextEffect(inner);
+              if (eff && eff !== "reset" && "append" in eff) specialistText += eff.append;
+            } else if (t === "done" && isStringValue(ev.reply) && ev.reply.trim()) {
+              specialistText = ev.reply.trim();
+            }
           }
         }
-      }
 
-      if (specialistText.trim()) {
-        const note: StigNote = { at: new Date().toISOString(), actor: invitedPersona, text: specialistText.trim() };
-        persistNotes(activePersona, activeTaskId, [
-          ...(channels[activePersona]?.notes ?? []),
-          note,
-        ]);
-        void postTaskStigmergicNote(apiBase, activeTaskId, { text: specialistText.trim(), actor: invitedPersona }).catch(() => {});
+        if (specialistText.trim()) {
+          const note: StigNote = {
+            at: new Date().toISOString(),
+            actor: invitedPersona,
+            text: specialistText.trim(),
+          };
+          persistNotes(activePersona, activeTaskId, [
+            ...(channels[activePersona]?.notes ?? []),
+            note,
+          ]);
+          void postTaskStigmergicNote(apiBase, activeTaskId, {
+            text: specialistText.trim(),
+            actor: invitedPersona,
+          }).catch(() => {});
+        }
+      } catch {
+        /* silent */
+      } finally {
+        setSpecialistRunning(false);
       }
-    } catch { /* silent */ } finally {
-      setSpecialistRunning(false);
-    }
-  }, [companyId, chatPersona, tasks, agents, apiBase, specialistRunning, channels, persistNotes]);
+    },
+    [companyId, chatPersona, tasks, agents, apiBase, specialistRunning, channels, persistNotes],
+  );
 
   const escalateRunToHuman = useCallback(async () => {
     if (!companyId || !liveRun?.taskId) return;
@@ -2792,17 +3031,12 @@ export function WorkspaceRightRail() {
       const eventId = feedback.eventId;
       if (!eventId) throw new Error("Feedback event id missing");
 
-      const promoteJ = await promoteRunFeedbackToTask(
-        apiBase,
-        companyId,
-        liveRun.runId,
-        eventId,
-        {
-          title: `Follow-up · ${liveRun.skill}`,
-          specification: liveRun.summary ?? `Review run ${liveRun.runId} and complete any remaining work.`,
-          owner_persona: chatPersona || undefined,
-        },
-      );
+      const promoteJ = await promoteRunFeedbackToTask(apiBase, companyId, liveRun.runId, eventId, {
+        title: `Follow-up · ${liveRun.skill}`,
+        specification:
+          liveRun.summary ?? `Review run ${liveRun.runId} and complete any remaining work.`,
+        owner_persona: chatPersona || undefined,
+      });
       await refreshWorkspace();
       void qc.invalidateQueries({ queryKey: ["hsm", "tasks", apiBase, companyId] });
       const tid = promoteJ.taskId;
@@ -2859,9 +3093,18 @@ export function WorkspaceRightRail() {
     } finally {
       setRunActionBusy(false);
     }
-  }, [apiBase, companyId, chatPersona, liveRun?.runId, liveRun?.taskId, pushRunTimeline, qc, refreshWorkspace]);
+  }, [
+    apiBase,
+    companyId,
+    chatPersona,
+    liveRun?.runId,
+    liveRun?.taskId,
+    pushRunTimeline,
+    qc,
+    refreshWorkspace,
+  ]);
 
-  const threadNotes = chatPersona ? channels[chatPersona]?.notes ?? [] : [];
+  const threadNotes = chatPersona ? (channels[chatPersona]?.notes ?? []) : [];
   const visibleNotes = threadNotes.slice(-24);
   const showChat = chatPersona.length > 0;
   const harnessSnapshot = useMemo(() => turnHarnessRef.current.getItems(), [harnessUiVersion]);
@@ -2872,7 +3115,8 @@ export function WorkspaceRightRail() {
         kind: "note" as const,
         key: `note:${note.at}:${i}`,
         note,
-        typing: typeoutNote !== null && note.at === typeoutNote.at && note.actor === typeoutNote.actor,
+        typing:
+          typeoutNote !== null && note.at === typeoutNote.at && note.actor === typeoutNote.actor,
       }));
     }
     const ch = chatPersona ? channels[chatPersona] : undefined;
@@ -2882,20 +3126,19 @@ export function WorkspaceRightRail() {
       kind: "note" as const,
       key: `note:${note.at}:${i}`,
       note,
-      typing: typeoutNote !== null && note.at === typeoutNote.at && note.actor === typeoutNote.actor,
+      typing:
+        typeoutNote !== null && note.at === typeoutNote.at && note.actor === typeoutNote.actor,
       sortTs: isoToMs(note.at),
     }));
-    const mergedTools = mergeRuntimeToolEventsByCallId(mergeToolEventLists(persistedTools, liveToolEvents)).filter(
-      (event) => !shouldSuppressAgentChatToolEvent(event),
-    );
-    const tools = [...mergedTools]
-      .reverse()
-      .map((event, i) => ({
-        kind: "tool" as const,
-        key: `tool:${event.ts_ms ?? 0}:${event.call_id ?? "na"}:${i}`,
-        event,
-        sortTs: event.ts_ms ?? Date.now(),
-      }));
+    const mergedTools = mergeRuntimeToolEventsByCallId(
+      mergeToolEventLists(persistedTools, liveToolEvents),
+    ).filter((event) => !shouldSuppressAgentChatToolEvent(event));
+    const tools = [...mergedTools].reverse().map((event, i) => ({
+      kind: "tool" as const,
+      key: `tool:${event.ts_ms ?? 0}:${event.call_id ?? "na"}:${i}`,
+      event,
+      sortTs: event.ts_ms ?? Date.now(),
+    }));
     const items: Array<ChatTranscriptItem & { sortTs: number }> = [...notes, ...tools];
     items.sort((a, b) => a.sortTs - b.sortTs || a.key.localeCompare(b.key));
     const out: ChatTranscriptItem[] = items.map(({ sortTs: _sortTs, ...item }) => item);
@@ -2946,8 +3189,11 @@ export function WorkspaceRightRail() {
   const activeToolCount = mergeRuntimeToolEventsByCallId(liveToolEvents).length;
   const sessionTouchedPaths = useMemo(() => {
     const ch = chatPersona ? channels[chatPersona] : undefined;
-    const persistedTools: RuntimeToolEvent[] = ch?.toolEvents && ch.toolEvents.length > 0 ? ch.toolEvents : [];
-    const merged = mergeRuntimeToolEventsByCallId(mergeToolEventLists(persistedTools, liveToolEvents));
+    const persistedTools: RuntimeToolEvent[] =
+      ch?.toolEvents && ch.toolEvents.length > 0 ? ch.toolEvents : [];
+    const merged = mergeRuntimeToolEventsByCallId(
+      mergeToolEventLists(persistedTools, liveToolEvents),
+    );
     const seen = new Set<string>();
     const out: string[] = [];
     for (const ev of merged) {
@@ -3013,7 +3259,9 @@ export function WorkspaceRightRail() {
     return (
       <div className="flex h-full flex-col bg-[#111111]">
         {headerBar}
-        <p className="p-3 text-xs leading-relaxed text-[#999999]">Select a company in the header.</p>
+        <p className="p-3 text-xs leading-relaxed text-[#999999]">
+          Select a company in the header.
+        </p>
       </div>
     );
   }
@@ -3029,11 +3277,13 @@ export function WorkspaceRightRail() {
           task={selectedTask ?? null}
           companySlug={companySlug}
           building={buildIssue.isPending}
-          buildError={buildIssue.isError
-            ? buildIssue.error instanceof Error
-              ? buildIssue.error.message
-              : String(buildIssue.error)
-            : null}
+          buildError={
+            buildIssue.isError
+              ? buildIssue.error instanceof Error
+                ? buildIssue.error.message
+                : String(buildIssue.error)
+              : null
+          }
           formatRunText={operatorRunText}
           onClose={() => setPropertiesSelection(null)}
           onBuildIssue={(task) => buildIssue.mutate(task)}
@@ -3045,7 +3295,9 @@ export function WorkspaceRightRail() {
           apiBase={apiBase}
           companyId={companyId}
           highlightedSourceId={highlightedSourceId}
-          onSelectSource={(a) => setHighlightedSourceId(("memory_id" in a && a.memory_id) ? a.memory_id : a.id)}
+          onSelectSource={(a) =>
+            setHighlightedSourceId("memory_id" in a && a.memory_id ? a.memory_id : a.id)
+          }
         />
       ) : railTab === "files" ? (
         <WorkspaceRailFileBrowser
@@ -3106,7 +3358,11 @@ export function WorkspaceRightRail() {
                         <div className="flex shrink-0 items-center self-center pr-1">
                           {row.registryId && companySlug ? (
                             <Link
-                              href={companyScopedAgentHref(companySlug, row.registryId, "tab=workspace")}
+                              href={companyScopedAgentHref(
+                                companySlug,
+                                row.registryId,
+                                "tab=workspace",
+                              )}
                               className="flex size-9 items-center justify-center rounded-lg text-[#444444] transition-colors hover:bg-white/[0.06] hover:text-[#999999]"
                               title="Open agent page"
                               aria-label={`Open full page for ${row.persona}`}
@@ -3156,13 +3412,13 @@ export function WorkspaceRightRail() {
             />
             <div className="min-w-0 flex-1">
               <p className="chat-header__name">{chatPersona}</p>
-              {selectedRow?.role ? (
-                <p className="chat-header__status">{selectedRow.role}</p>
-              ) : null}
+              {selectedRow?.role ? <p className="chat-header__status">{selectedRow.role}</p> : null}
             </div>
-            {(activeSessionState !== "idle" || activeToolCount > 0) ? (
+            {activeSessionState !== "idle" || activeToolCount > 0 ? (
               <span className="shrink-0 rounded-full bg-[#1a1a1e] px-2.5 py-0.5 font-sans text-[11px] text-[#888888]">
-                {activeSessionState === "running" ? `Running · ${activeToolCount} tool${activeToolCount === 1 ? "" : "s"}` : `Turn ${formatTurnOrdinal(Math.max(1, currentTurnNumber))}`}
+                {activeSessionState === "running"
+                  ? `Running · ${activeToolCount} tool${activeToolCount === 1 ? "" : "s"}`
+                  : `Turn ${formatTurnOrdinal(Math.max(1, currentTurnNumber))}`}
               </span>
             ) : null}
             <WorkspaceConversationDeleteButton
@@ -3196,15 +3452,22 @@ export function WorkspaceRightRail() {
           {sessionTouchedPaths.length > 0 ? (
             <details className="shrink-0 border-b border-[#1a1a1a] group/files">
               <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-1.5 font-sans text-[11px] text-[#555555] hover:text-[#888888] [&::-webkit-details-marker]:hidden">
-                <ChevronRight className="size-3 shrink-0 transition-transform group-open/files:rotate-90" aria-hidden />
-                {sessionTouchedPaths.length} file{sessionTouchedPaths.length === 1 ? "" : "s"} modified
+                <ChevronRight
+                  className="size-3 shrink-0 transition-transform group-open/files:rotate-90"
+                  aria-hidden
+                />
+                {sessionTouchedPaths.length} file{sessionTouchedPaths.length === 1 ? "" : "s"}
+                {" modified"}
               </summary>
               <div className="flex flex-wrap gap-1 px-4 pb-2">
                 {sessionTouchedPaths.slice(0, 8).map((p) => (
                   <button
                     key={p}
                     type="button"
-                    onClick={() => { setRailTab("files"); setFileBrowserFocusPath(p); }}
+                    onClick={() => {
+                      setRailTab("files");
+                      setFileBrowserFocusPath(p);
+                    }}
                     title={p}
                     className="max-w-full truncate rounded-md bg-[#141416] px-2 py-0.5 font-mono text-[10px] text-[#777777] hover:bg-[#1c1c1e] hover:text-[#aaaaaa]"
                   >
@@ -3218,7 +3481,10 @@ export function WorkspaceRightRail() {
           {compactionBanner ? (
             <div className="shrink-0 flex items-center justify-between gap-2 border-b border-[#1a1a1a] bg-[#0c0c0e] px-4 py-2">
               <p className="font-sans text-[11px] text-[#666666]">
-                {compactionBanner.notesCompacted} earlier message{compactionBanner.notesCompacted === 1 ? "" : "s"} summarized · {compactionBanner.notesKept} recent kept
+                {compactionBanner.notesCompacted} earlier message
+                {compactionBanner.notesCompacted === 1 ? "" : "s"}
+                {" summarized · "}
+                {compactionBanner.notesKept} recent kept
               </p>
               <button
                 type="button"
@@ -3231,33 +3497,38 @@ export function WorkspaceRightRail() {
             </div>
           ) : null}
 
-          <OpenUICompanyContext.Provider value={companyId ?? undefined}><WorkspaceAgentTranscript
-            scrollRef={chatScrollRef}
-            items={transcriptItems}
-            harnessLayoutActive={harnessLayoutActive}
-            harnessContent={(
-              <OperatorHarnessTurnCard
-                items={harnessSnapshot}
-                thinking={thinking}
-                thinkingLabel={thinkingLabel}
-                chatPersona={chatPersona}
-                selectedCompanyId={companyId}
-                notebookSources={turnNotebookSources}
-                onSourceClick={onNotebookSourceClick}
-              />
-            )}
-            persona={chatPersona}
-            typeoutNote={typeoutNote}
-            typeoutIndex={typeoutIdx}
-            lastAgentNoteKey={lastAgentNoteKey}
-            notebookSources={turnNotebookSources}
-            onSourceClick={onNotebookSourceClick}
-            renderToolRow={(key, event) => (
-              <OperatorTranscriptToolRow key={key} event={event} selectedCompanyId={companyId} />
-            )}
-          /></OpenUICompanyContext.Provider>
+          <OpenUICompanyContext.Provider value={companyId ?? undefined}>
+            <WorkspaceAgentTranscript
+              scrollRef={chatScrollRef}
+              items={transcriptItems}
+              harnessLayoutActive={harnessLayoutActive}
+              harnessContent={
+                <OperatorHarnessTurnCard
+                  items={harnessSnapshot}
+                  thinking={thinking}
+                  thinkingLabel={thinkingLabel}
+                  chatPersona={chatPersona}
+                  selectedCompanyId={companyId}
+                  notebookSources={turnNotebookSources}
+                  onSourceClick={onNotebookSourceClick}
+                />
+              }
+              persona={chatPersona}
+              typeoutNote={typeoutNote}
+              typeoutIndex={typeoutIdx}
+              lastAgentNoteKey={lastAgentNoteKey}
+              notebookSources={turnNotebookSources}
+              onSourceClick={onNotebookSourceClick}
+              renderToolRow={(key, event) => (
+                <OperatorTranscriptToolRow key={key} event={event} selectedCompanyId={companyId} />
+              )}
+            />
+          </OpenUICompanyContext.Provider>
 
-          {(runNeedsApproval || runActionErr || liveRun?.status === "error" || liveRun?.status === "cancelled")
+          {runNeedsApproval ||
+          runActionErr ||
+          liveRun?.status === "error" ||
+          liveRun?.status === "cancelled"
             ? renderRunHarnessFooter("bottom")
             : null}
           {liveRun?.status === "error" && runFailureHint(liveRun.summary) ? (
@@ -3292,7 +3563,9 @@ export function WorkspaceRightRail() {
                     <button
                       type="button"
                       className="text-[11px] text-amber-400/50 hover:text-amber-400"
-                      onClick={() => setMissingCredentials((prev) => prev.filter((c) => c.id !== cred.id))}
+                      onClick={() =>
+                        setMissingCredentials((prev) => prev.filter((c) => c.id !== cred.id))
+                      }
                     >
                       ✕
                     </button>
@@ -3308,9 +3581,12 @@ export function WorkspaceRightRail() {
               <div className="flex items-center gap-2 min-w-0">
                 <span className="size-1.5 shrink-0 rounded-full bg-[#0a84ff]" />
                 <p className="truncate font-sans text-[12px] text-[#a0c4ff]">
-                  <span className="font-semibold capitalize">{pendingInvite.persona}</span> wants to join
+                  <span className="font-semibold capitalize">{pendingInvite.persona}</span> wants to
+                  join
                   {pendingInvite.reason ? (
-                    <span className="ml-1 text-[#7aabee]">· {pendingInvite.reason.slice(0, 60)}</span>
+                    <span className="ml-1 text-[#7aabee]">
+                      · {pendingInvite.reason.slice(0, 60)}
+                    </span>
                   ) : null}
                 </p>
               </div>
@@ -3319,7 +3595,9 @@ export function WorkspaceRightRail() {
                   type="button"
                   disabled={specialistRunning}
                   className="rounded-md border border-[#0a84ff]/30 bg-[#0a84ff]/15 px-2.5 py-1 font-sans text-[11px] font-medium text-[#60aaff] transition-colors hover:bg-[#0a84ff]/25 disabled:opacity-50"
-                  onClick={() => void launchSpecialistStream(pendingInvite.persona, pendingInvite.reason)}
+                  onClick={() =>
+                    void launchSpecialistStream(pendingInvite.persona, pendingInvite.reason)
+                  }
                 >
                   {specialistRunning ? "Connecting…" : "Bring in →"}
                 </button>

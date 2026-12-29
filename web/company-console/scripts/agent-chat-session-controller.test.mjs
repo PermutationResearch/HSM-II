@@ -8,6 +8,7 @@ import {
   AGENT_CHAT_TURN_STOPPED_MESSAGE,
   createAgentChatSessionController,
 } from "../app/lib/use-agent-chat-session-controller.ts";
+import { nextAgentReplyIndex } from "../app/lib/agent-chat-typeout.ts";
 import { readAgentChatStream } from "../app/lib/use-agent-chat-stream-controller.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
@@ -195,6 +196,29 @@ test("session controller owns note persistence, stream settlement, and refresh",
     "invalidate",
     "sending:false",
   ]);
+});
+
+test("completed replies keep the short cadence and reach the end within 60 ticks", () => {
+  assert.equal(nextAgentReplyIndex("", 0), 0);
+  assert.equal(nextAgentReplyIndex("abcde", 0), 4);
+  assert.equal(nextAgentReplyIndex("abcde", 4), 5);
+  assert.equal(nextAgentReplyIndex("abcde", 5), 5);
+  for (const length of [240, 241, 4000, 8000]) {
+    const text = "x".repeat(length);
+    let index = 0;
+    for (let tick = 0; tick < 60 && index < length; tick++) {
+      const next = nextAgentReplyIndex(text, index);
+      assert.ok(next > index && next <= length);
+      index = next;
+    }
+    assert.equal(index, length);
+  }
+});
+
+test("a typeout tick never leaves half an emoji on screen", () => {
+  const text = "abc🚀def";
+  assert.equal(nextAgentReplyIndex(text, 0), 5);
+  assert.equal(nextAgentReplyIndex(text, 5), text.length);
 });
 
 test("right rail delegates the turn lifecycle and keeps NDJSON reduction pure", () => {
