@@ -164,6 +164,98 @@ async fn assert_exact_derivations(
     assert_eq!(rerun, (Some(trace_id), Some("success".into())));
 }
 
+// Generate all placements of the trace relative to a rolled-back settlement
+// and its committed retry. Poll after every step, including before publication.
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+async fn plan_properties_only_committed_settlement_publishes_once(pool: PgPool) {
+    #[derive(Clone, Copy, Debug)]
+    enum Action {
+        Trace,
+        Rollback,
+        Commit,
+    }
+    use Action::{Commit, Rollback, Trace};
+
+    for reconciled in [false, true] {
+        for (index, schedule) in [
+            [Trace, Rollback, Commit],
+            [Rollback, Trace, Commit],
+            [Rollback, Commit, Trace],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let case = format!("settle-{reconciled}-{index}");
+            let (company, task) = seed(&pool, &case).await;
+            let run = successful_run(&pool, company, task).await;
+            link_and_settle_close(
+                &pool, company, task, &case, run, &case, reconciled, "system",
+            )
+            .await;
+            let mut trace = None;
+            for (step, action) in schedule.into_iter().enumerate() {
+                if matches!(action, Trace) {
+                    let id = write_pending_lane_trace(&pool, company, task, run).await;
+                    let waiter = seed_exact_rerun_waiter(&pool, company, id, task, run).await;
+                    trace = Some((id, waiter));
+                } else {
+                    let mut tx = pool.begin().await.unwrap();
+                    settle_task_terminal_tx(
+                        &mut tx,
+                        company,
+                        task,
+                        TerminalTaskState::Done,
+                        Some(run),
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
+                    if matches!(action, Rollback) {
+                        tx.rollback().await.unwrap();
+                    } else {
+                        tx.commit().await.unwrap();
+                    }
+                }
+                // Both the trace and the commit exist only after the third action.
+                let completed = reconcile_published_trace_derivations(&pool, 1)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    completed,
+                    u64::from(step == 2),
+                    "{case}, {schedule:?}, step {step}"
+                );
+                if let Some((id, _)) = trace {
+                    let outcome: String =
+                        sqlx::query_scalar("SELECT outcome FROM agent_run_traces WHERE id=$1")
+                            .bind(id)
+                            .fetch_one(&pool)
+                            .await
+                            .unwrap();
+                    assert_eq!(
+                        outcome,
+                        if step == 2 {
+                            "success"
+                        } else {
+                            "settlement_pending"
+                        },
+                        "{case}, {schedule:?}, step {step}"
+                    );
+                }
+            }
+            let (id, waiter) = trace.unwrap();
+            assert_eq!(
+                reconcile_published_trace_derivations(&pool, 1)
+                    .await
+                    .unwrap(),
+                0,
+                "{case}"
+            );
+            assert_exact_derivations(&pool, company, id, waiter).await;
+        }
+    }
+}
+
 #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn trace_first_promotion_enqueues_transactionally_and_derives_once(pool: PgPool) {
     let (company_id, task_id) = seed(&pool, "trace-derivation-trace-first").await;

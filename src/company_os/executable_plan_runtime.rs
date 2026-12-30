@@ -3588,6 +3588,82 @@ mod tests {
         .expect("retry records")
     }
 
+    // Exhaust the observable traces of a three-attempt call. Only a plain
+    // transient failure can extend a trace, and exhaustion is terminal.
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn plan_properties_execution_and_replay_agree_after_retries(pool: PgPool) {
+        const LIMIT: u8 = 3;
+        for failures in 0..LIMIT {
+            for (last, expected) in [
+                (CompanyOpStatus::Succeeded, PlanTerminalStatus::Succeeded),
+                (
+                    CompanyOpStatus::VerificationFailed,
+                    PlanTerminalStatus::Failed,
+                ),
+                (
+                    CompanyOpStatus::ReconciliationRequired,
+                    PlanTerminalStatus::ReconciliationRequired,
+                ),
+                (CompanyOpStatus::Failed, PlanTerminalStatus::Failed),
+            ] {
+                if last == CompanyOpStatus::Failed && failures + 1 < LIMIT {
+                    continue;
+                }
+                let case = format!("retry-{failures}-{last:?}").to_lowercase();
+                let (company, task) = seed_task(&pool, &case).await;
+                let plan = retrying_call_plan(company, task, retry_policy(LIMIT, 1, 1, 1));
+                let request = ExecutablePlanRunRequest::new(task, Uuid::new_v4(), "worker:test");
+                let mut outcomes = vec![Ok(CompanyOpStatus::Failed); usize::from(failures)];
+                outcomes.push(Ok(last));
+                let executor = ScriptedCompanyOps::new(FailureClass::Transient, outcomes);
+                let live = execute_executable_plan(&pool, &plan, &request, &executor)
+                    .await
+                    .expect(&case);
+                let calls = executor.calls();
+                assert_eq!(live.status, expected, "{case}");
+                assert_eq!(calls.len(), usize::from(failures) + 1, "{case}");
+                assert_eq!(
+                    calls
+                        .iter()
+                        .map(|(id, _)| id)
+                        .collect::<BTreeSet<_>>()
+                        .len(),
+                    calls.len(),
+                    "{case}: repeated operation"
+                );
+                assert_eq!(
+                    retry_records(&pool, task).await.len(),
+                    usize::from(failures),
+                    "{case}"
+                );
+                let key = InvocationPath::root().key_for("send");
+                let output = json!({"opId":calls.last().unwrap().0});
+                assert_eq!(live.bindings["sent"], output, "{case}");
+                assert_eq!(live.completed_node_ids, [key.clone()], "{case}");
+                let replay = replay_executable_plan(&pool, &plan, task, request.run_id)
+                    .await
+                    .expect(&case)
+                    .expect("admitted history");
+                assert_eq!(json!(replay.status), json!(expected), "{case}");
+                assert_eq!(replay.completed_node_ids, live.completed_node_ids, "{case}");
+                assert_eq!(
+                    replay.completed_node_outputs,
+                    BTreeMap::from([(key, output)]),
+                    "{case}"
+                );
+                assert_eq!(replay.bindings["__plan_output"], live.output, "{case}");
+                assert_eq!(replay.bindings["sent"], live.bindings["sent"], "{case}");
+                assert!(
+                    resume_executable_plan(&pool, &plan, request, &executor)
+                        .await
+                        .is_err(),
+                    "{case}"
+                );
+                assert_eq!(executor.calls(), calls, "{case}: resumed a terminal effect");
+            }
+        }
+    }
+
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn declared_retry_reruns_a_failed_call_with_capped_exponential_backoff(pool: PgPool) {
         let (company_id, task_id) =

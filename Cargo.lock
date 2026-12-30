@@ -2768,6 +2768,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "hsm-core",
+ "proptest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
