@@ -61,7 +61,11 @@ for brew_prefix in /opt/homebrew /usr/local; do
     export PKG_CONFIG_PATH="${pc_dir}${PKG_CONFIG_PATH:+:${PKG_CONFIG_PATH}}"
   fi
 done
-export PATH="/opt/homebrew/bin:/usr/local/bin:/opt/homebrew/sbin:/usr/local/sbin:${PATH}"
+# Homebrew is macOS only here. On GitHub's Linux image /usr/local/bin holds an
+# older Node, which would hide the pinned one from Rust tests that start Node.
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  export PATH="/opt/homebrew/bin:/usr/local/bin:/opt/homebrew/sbin:/usr/local/sbin:${PATH}"
+fi
 
 unset CARGO_TARGET_DIR || true
 # HSM_CARGO_TARGET_DIR moves artifacts off a full internal disk (for example
