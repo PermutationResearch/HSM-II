@@ -15,6 +15,7 @@ The map, the commands, and where this repo's rules are enforced. A rule here is 
 
 - Start Company OS: `bash scripts/company-os-up.sh`. Live AgentChat smoke: `bash scripts/company-os-harness.sh smoke`. Market-readiness gate: `bash scripts/company-os-market-readiness.sh`.
 - Console: `npm --prefix web/company-console run dev` (also `build`, `test`, `typecheck`).
+- Standalone C/C++ on Apple silicon uses FTLC. Use `tools/ftlc.sh run FILE.cpp [ARGS...]` for a single file in the offline microVM or `tools/ftlc.sh build FILE.cpp -o OUT` for trusted local builds. Setup and tests are in `tools/microvm/README.md`.
 - Rust: `bash scripts/cargo-reliable.sh check --lib` and `test --lib`. Builds take turns machine-wide (`bash scripts/build-queue.sh status`); `bash scripts/install-rustc-queue-wrapper.sh --check` reports whether raw `cargo` joins the same queue.
 - Untrusted dependencies: `bash scripts/srt-run.sh COMMAND` runs a build or install in a sandbox without credentials (`tools/srt/README.md`).
 - Rust edit loop, for repeated focused work in `crates/`: `HSM_CARGO_ENGINE=ra-jit bash scripts/cargo-reliable.sh test -p <crate> --lib <filter>` (also `build`, `run`). Setup, fallback detection and ordinary-rustc verification: `docs/RUST_TEST_FEEDBACK.md`.

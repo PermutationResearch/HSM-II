@@ -28,6 +28,41 @@ function box(t) {
   return { top, dir, temp, run };
 }
 
+test("FTLC builds on the host and runs isolated C++ with literal arguments", {
+  skip: !existsSync(join(homedir(), "hsm-stack/ftlc")) && "run tools/ftlc.sh setup",
+}, (t) => {
+  const { dir, temp } = box(t);
+  const source = join(dir, "two words.cpp"), app = join(dir, "app");
+  const env = { ...process.env, MICROVM_BIN: BIN, TMPDIR: temp };
+  const invoke = (...args) => spawnSync(join(here, "../ftlc.sh"), args, { encoding: "utf8", env });
+  writeFileSync(source, `
+#include <algorithm>
+#include <cstdio>
+#include <vector>
+int main(int argc, char **argv) {
+  std::vector<int> v{4, 1, 2};
+  std::ranges::sort(v);
+#ifdef __linux__
+  if (std::fopen("/work/probe", "r") || std::fopen("/work/new", "w")) return 42;
+#endif
+  if (argc != 2) return 43;
+  std::printf("%d %s\\n", v.front(), argv[1]);
+  return 7;
+}`);
+  const build = invoke("build", source, "-o", app);
+  assert.equal(build.status, 0, build.stderr);
+  const arg = "two words $HOME";
+  for (const outcome of [spawnSync(app, [arg], { encoding: "utf8" }), invoke("run", source, arg)]) {
+    assert.equal(outcome.status, 7, outcome.stderr);
+    assert.equal(outcome.stdout, "1 two words $HOME\n");
+  }
+  writeFileSync(source, "int main( {");
+  const bad = invoke("run", source);
+  assert.equal(bad.status, 1, bad.stderr);
+  assert.match(bad.stderr + bad.stdout, /error/i);
+  assert.deepEqual(readdirSync(temp), []);
+});
+
 test("a command's words, output and exit code come through", (t) => {
   const b = box(t);
   assert.deepEqual(b.run([], "words", "two words", "$HOME", "é", ""), { code: 0, out: "two words\n$HOME\né\n\n", err: "", size: 20 });

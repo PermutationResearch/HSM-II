@@ -30,6 +30,28 @@ vibemon release works. Put it at `~/.local/share/microvm/kernel` or name it in
 `build.sh` signs the program locally with the virtualization entitlement;
 without it macOS refuses to start a machine.
 
+## C and C++ with FTLC
+
+From the repository root on Apple silicon, install the pinned macOS and Linux
+compilers once. Setup verifies both SHA-256 digests under `~/hsm-stack/ftlc`.
+It leaves the system compiler and Cargo settings alone.
+
+    tools/ftlc.sh setup
+    tools/ftlc.sh run example.cpp "first argument"
+    tools/ftlc.sh build example.cpp helper.cpp -o /tmp/example
+
+`run` needs the installed `microvm` command or `MICROVM_BIN` pointing to the
+signed executable. It copies a single .c, .cc, .cpp or .cxx file and the Linux
+compiler into a private folder. The VM mounts it read-only, compiles and runs
+without a network or disk image, and returns the program's exit code. The
+30-second limit includes compilation. Sibling headers and files stay outside.
+
+`build` invokes the macOS compiler directly with a versioned local cache.
+Use it for trusted sources only. Both ARM64 targets are experimental. Check
+release results with the project's normal compiler. Keep Clang for native
+archives, Apple frameworks and both `native/guest.c` and `native/probe.c`.
+FTLC 0.5.6 lacks the Linux `mount` and `reboot` functions those programs use.
+
 ## How it works
 
 `main.blood` packs the guest program and the command into a memory archive.
@@ -51,3 +73,9 @@ which stayed the default.
     ./build.sh && MICROVM_KERNEL=... node --test cli.test.mjs
 
 They start real machines. The disk test needs `mke2fs`.
+
+After FTLC setup, the suite also checks a native C++ build, a Linux run, file
+isolation, argument and exit status handling, and compiler errors. To run just
+that test with an installed microVM from the repository root, use
+
+    MICROVM_BIN="$(command -v microvm)" node --test --test-name-pattern FTLC tools/microvm/cli.test.mjs
