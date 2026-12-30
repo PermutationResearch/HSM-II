@@ -52,7 +52,17 @@ def authorized(link, parent, session):
     return sandbox(pid, b"file-read-data", 1, marker) == 1 and os.getppid() == parent
 
 
-def confined(fixed, request, fds):
+def relayed(option, config):
+    """Whether commands may use the relay: --network, else the person's setting."""
+    if option:
+        return option == "all"
+    try:
+        return json.loads(config.read_text())["chat"]["network"] == "all"
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def confined(fixed, request, fds, port):
     import subprocess
     root, scratch, mode, closed, words, env = request
     if mode not in ("read", "write") or not words or words[0].startswith("-"):
@@ -73,18 +83,25 @@ def confined(fixed, request, fds):
         profile += f'(deny file-read* file-write* (subpath (param "{key}")))\n'
     # The normal file rules hide .env contents but still allow truncation.
     profile += r'(deny file-write* (regex #"/\.env(\.[^/]*)?$"))'
-    # The shell never needs the relay. Deny local sockets and DNS too.
+    # No direct connection, local socket or DNS. At most the relay, as omp's
+    # commands have: HTTPS only, and never to the names guard.py denies.
     profile += '(deny network*)(deny mach-lookup (global-name "com.apple.mDNSResponder"))'
+    if port:
+        profile += f'(allow network-outbound (remote ip "localhost:{port}"))'
     args = ["/usr/bin/sandbox-exec", "-p", profile]
     for key, value in params.items():
         args.extend(["-D", f"{key}={value}"])
     clean = {k: env[k] for k in ENV if k in env}
     clean.update(HOME=home, TMPDIR=scratch, SHELL="/bin/bash")
+    if port:
+        for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+            clean[key] = clean[key.lower()] = f"http://127.0.0.1:{port}"
+        clean["NODE_USE_ENV_PROXY"] = "1"
     return subprocess.Popen(args + words, cwd=root, env=clean, start_new_session=True,
                             stdin=fds[0], stdout=fds[1], stderr=fds[2], close_fds=True)
 
 
-def run(link, parent, fixed, session):
+def run(link, parent, fixed, session, port):
     import select
     import signal
     with link:
@@ -102,7 +119,7 @@ def run(link, parent, fixed, session):
             size, = struct.unpack("!I", exact(link, 4))
             if not 0 < size <= MAX:
                 raise ValueError("invalid request size")
-            proc = confined(fixed, json.loads(exact(link, size)), fds)
+            proc = confined(fixed, json.loads(exact(link, size)), fds, port)
         finally:
             for fd in fds:
                 os.close(fd)
@@ -121,18 +138,22 @@ def run(link, parent, fixed, session):
         link.sendall(bytes([status if status >= 0 else 128 - status]))
 
 
-def serve(tcp, shop, parent, session):
+def serve(tcp, shop, parent, session, option):
     import threading
     sys.path.insert(0, str(BASE))
     import guard
     fixed = (BASE / "shop.sb").read_text()
     listener = socket.socket(fileno=shop)
+    port = 0
+    if relayed(option, Path.home() / ".config/agent/config.json"):
+        with socket.socket(fileno=os.dup(tcp)) as relay:
+            port = relay.getsockname()[1]
 
     def commands():
         while os.getppid() == parent:
             link, _ = listener.accept()
             # Let active workers reap their process groups on parent exit.
-            threading.Thread(target=run, args=(link, parent, fixed, session), daemon=False).start()
+            threading.Thread(target=run, args=(link, parent, fixed, session, port), daemon=False).start()
 
     threading.Thread(target=commands, daemon=True).start()
     guard.relay(tcp, parent, Path(session))
@@ -140,7 +161,7 @@ def serve(tcp, shop, parent, session):
 
 if __name__ == "__main__":
     if sys.argv[1] == "serve":
-        serve(*map(int, sys.argv[2:5]), sys.argv[5])
+        serve(*map(int, sys.argv[2:5]), *sys.argv[5:7])
     elif sys.argv[1] == "client":
         try:
             sys.exit(client(*sys.argv[2:]))

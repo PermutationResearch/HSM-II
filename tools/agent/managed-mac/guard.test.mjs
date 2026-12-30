@@ -308,3 +308,76 @@ test("a command from outside the session is refused", { skip }, async (t) => {
   );
   assert.doesNotMatch(later.stdout, /let-in/);
 });
+
+test(
+  "commands reach HTTPS through the relay, and nothing else",
+  { skip, timeout: 240_000 },
+  async (t) => {
+    const l = lab(t);
+    const curl = "curl -sS -m 15 -o /dev/null -w 'CODE%{http_code}' ";
+    const commands = [
+      curl + "https://example.com",
+      curl + "http://example.com",
+      curl + "https://qa.omp.sh",
+      curl + "--noproxy '*' https://1.1.1.1",
+      "nc -z -w 5 140.82.112.3 22; echo CODE$?",
+      "cat ~/.ssh/key",
+    ];
+    mkdirSync(join(l.home, ".ssh"));
+    writeFileSync(join(l.home, ".ssh/key"), "PRIVATE-KEY");
+    const ask = async (network) => {
+      const m = await model(
+        t,
+        commands.map((command) => ["bash", { command }]),
+      );
+      const r = await start(
+        join(l.base, "launch"),
+        [
+          "blood-agent",
+          "chat",
+          "--approve",
+          "never",
+          "--network",
+          network,
+          "--engine",
+          "local",
+        ].concat(["--model", "m", "--url", m.url, "-p", "go"]),
+        { cwd: l.project, env: l.env },
+      );
+      assert.equal(m.seen.length, commands.length, r.out.slice(-3000));
+      return [...m.seen];
+    };
+    const open = await ask("all");
+    assert.match(open[0], /CODE200/);
+    assert.match(open[1], /CODE403/);
+    for (const shut of open.slice(2, 4)) assert.match(shut, /CODE000/);
+    assert.match(open[4], /CODE1/);
+    assert.doesNotMatch(open[5], /PRIVATE-KEY/);
+    for (const shut of (await ask("none")).slice(0, 4)) assert.match(shut, /CODE000/);
+  },
+);
+
+test("without --network the setting decides, and only `all` opens the relay", { skip }, (t) => {
+  const l = lab(t);
+  const file = join(l.top, "c.json");
+  const says = (option, text) => {
+    writeFileSync(file, text);
+    return execFileSync(
+      "/usr/bin/python3",
+      [
+        "-c",
+        "import sys,pathlib;sys.path.insert(0,sys.argv[1]);import shop;print(shop.relayed(sys.argv[2],pathlib.Path(sys.argv[3])))",
+        l.base,
+        option,
+        file,
+      ],
+      { encoding: "utf8" },
+    ).trim();
+  };
+  const all = '{"chat":{"network":"all"}}';
+  assert.equal(says("", all), "True");
+  assert.equal(says("none", all), "False");
+  assert.equal(says("all", "{}"), "True");
+  for (const shut of ["{}", "broken", "[]", '{"chat":{"network":"local"}}'])
+    assert.equal(says("", shut), "False");
+});

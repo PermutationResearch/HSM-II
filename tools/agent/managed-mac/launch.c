@@ -45,12 +45,22 @@ static void spawn_ok(int error) {
     }
 }
 
-static void relay(const char *helper, char *session, int tcp, int shop) {
+// What --network says, or nothing when the setting decides.
+static char *network(int argc, char **argv) {
+    char *said = "";
+    for (int i = 2; i < argc && strcmp(argv[i], "--"); i++) {
+        if (!strncmp(argv[i], "--network=", 10)) said = argv[i] + 10;
+        else if (!strcmp(argv[i], "--network") && i + 1 < argc) said = argv[++i];
+    }
+    return said;
+}
+
+static void relay(const char *helper, char *session, int tcp, int shop, char *option) {
     char a[32], b[32], pid[32];
     snprintf(a, sizeof a, "%d", tcp);
     snprintf(b, sizeof b, "%d", shop);
     snprintf(pid, sizeof pid, "%d", getpid());
-    char *args[] = {"/usr/bin/python3", "-I", "-S", (char *)helper, "serve", a, b, pid, session, NULL};
+    char *args[] = {"/usr/bin/python3", "-I", "-S", (char *)helper, "serve", a, b, pid, session, option, NULL};
     char *env[] = {"PATH=/usr/bin:/bin", NULL};
     // Like the original guard, keep only the listener descriptors. No
     // caller pipes, terminal, keychain handles or application environment.
@@ -130,7 +140,7 @@ int main(int argc, char **argv) {
     check(listen(shop, 16), "listen shop");
     check(fchdir(cwd), "restore working directory");
     close(cwd);
-    relay(helper, session, tcp, shop);
+    relay(helper, session, tcp, shop, network(argc, argv));
     char proxy[64];
     snprintf(proxy, sizeof proxy, "http://127.0.0.1:%u", ntohs(addr.sin_port));
     put("HTTP_PROXY", proxy); put("HTTPS_PROXY", proxy); put("ALL_PROXY", proxy);
