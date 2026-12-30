@@ -17,15 +17,15 @@ the [omniscient debugger](https://omniscientdebugger.github.io).
 
 ## Keys and commands
 
-| Key     | Command            | Goes to                                                     |
-| ------- | ------------------ | ----------------------------------------------------------- |
-| `→` `←` | `step`, `back`     | the next or previous line that ran, in any function         |
-| `↓` `↑` | `next`, `prev`     | the same, but over calls                                    |
-| `o` `c` | `out`, `caller`    | after this call ends; where it was made                     |
-| `g` `G` | `start`, `end`     | the first and last line; after a crash, `end` is the crash  |
-| `w`     | `who NAME`         | the line that gave a variable its value                     |
-| `h`     | `history NAME`     | every value it had (this one moves nowhere)                 |
-| `:`     | any command        | also `goto N`, `line [FILE:]N`, `line- N`, `call FUNCTION`, `show NAME` |
+| Key     | Command         | Goes to                                                                 |
+| ------- | --------------- | ----------------------------------------------------------------------- |
+| `→` `←` | `step`, `back`  | the next or previous line that ran, in any function                     |
+| `↓` `↑` | `next`, `prev`  | the same, but over calls                                                |
+| `o` `c` | `out`, `caller` | after this call ends; where it was made                                 |
+| `g` `G` | `start`, `end`  | the first and last line; after a crash, `end` is the crash              |
+| `w`     | `who NAME`      | the line that gave a variable its value                                 |
+| `h`     | `history NAME`  | every value it had (this one moves nowhere)                             |
+| `:`     | any command     | also `goto N`, `line [FILE:]N`, `line- N`, `call FUNCTION`, `show NAME` |
 
 To find the cause of a crash: `G`, `c` until you see the wrong value, then `w`
 and its name.
