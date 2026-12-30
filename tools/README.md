@@ -16,6 +16,7 @@ Our local coding stack, written in [Blood](https://github.com/anomalyco/blood) 0
 | [durable-js](durable-js/README.md) | checkpoint JS and TypeScript jobs and resume them in new processes    | dquickts host                |
 | [abhost-client](abhost/README.md)  | send browser commands to a separately installed ABHost                | ABHost client                |
 | [e2b](e2b/README.md)               | commands in Linux sandboxes at E2B                                    | `scripts/e2b/sandbox.py run` |
+| [rewind](rewind/README.md)         | a debugger that steps backwards through a recorded run                | nothing we had               |
 
     bash tools/install.sh               # build and install into ~/.local/bin
     bash tools/install.sh --old-names   # also answer to `br` and `bv`

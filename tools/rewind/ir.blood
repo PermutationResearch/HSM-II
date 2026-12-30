@@ -1,0 +1,341 @@
+namespace rewind
+
+// Reads LLVM IR as Blood writes it and adds the calls that record it. Only the
+// functions, instructions and debug records we need are understood; every
+// other line passes through as it is.
+
+priv struct Var { name: str, at: str, ty: u64, scope: u64, line: u64, indirect: bool }
+priv struct Site { line: u64, scope: u64 }
+
+pub struct Rewritten { pub text: std.bytes.Bytes, pub changed: bool }
+
+/// Blood's own functions that give memory back: an address and a capacity.
+priv const FREES: [str; 2] = ["@blood$$std.rt.buf_free_sized$$", "@blood$$std.rt.str_free_val$$"]
+
+/// The records at the end or start of a module: `!12 = !DIFile(...)`.
+priv struct Records { of: Map<u64, str>, types: Types }
+
+/// The value of `key` in a record's text, without quotes.
+priv fn field(text: str, key: str) -> str {
+    let find = "$key: "
+    let at: u64 = 0
+    loop {
+        let got = text[at..].find(find) ?? return ""
+        let start = at + got
+        // `name: ` must not be found in `linkageName: `.
+        if start == 0 || text.byte(start - 1) == ' ' || text.byte(start - 1) == '(' {
+            let from = start + find.len()
+            if from < text.len() && text.byte(from) == '"' {
+                let end = text[from + 1..].find("\"") ?? 0
+                return text[from + 1..from + 1 + end].clone()
+            }
+            let end = from
+            let deep: u64 = 0
+            while end < text.len() {
+                let c = text.byte(end)
+                if c == '{' || c == '(' { deep += 1 }
+                if c == '}' || c == ')' { if deep == 0 { break }; deep -= 1 }
+                if c == ',' && deep == 0 { break }
+                end += 1
+            }
+            return text[from..end].clone()
+        }
+        at = start + find.len()
+    }
+}
+
+priv fn number(text: str) -> u64 { std.text.trim(text).parse_u64() ?? 0 }
+priv fn digits(text: str) -> bool {
+    if text.is_empty() { return false }
+    for b in std.bytes.of_str(text) { if !std.text.is_ascii_digit(b) { return false } }
+    true
+}
+priv fn reference(text: str) -> u64 { if text.starts_with("!") { number(text[1..]) } else { 0 } }
+priv fn references(text: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for w in std.text.split(text, "!") {
+        let n = std.text.trim_matches(w, "{}, ")
+        if digits(n) { out.push(number(n)) }
+    }
+    out
+}
+
+priv fn Records.read(lines: [str]) -> Records {
+    let of: Map<u64, str> = Map.new()
+    for l in lines {
+        if !l.starts_with("!") { continue }
+        let cut = std.text.split_once(l[1..], " = ") ?? continue
+        if digits(cut.before) { of.insert(number(cut.before), cut.after.clone()) }
+    }
+    let types: Map<u64, Ty> = Map.new()
+    types.insert(BYTE, Ty { kind: .Uint, name: "u8", size: 1 })
+    let r = Records { of, types: Types { of: types } }
+    let ids = [id for (id, _) in r.of.entries()]
+    for id in ids {
+        let text = r.of.get_cloned(id) ?? ""
+        if r.shape(text) is .Some(ty) { r.types.of.insert(id, ty) }
+    }
+    r
+}
+
+priv fn Records.get(r: Records, id: u64) -> str { r.of.get_cloned(id) ?? "" }
+
+priv fn Records.shape(r: Records, text: str) -> Option<Ty> {
+    let name = field(text, "name")
+    let size = number(field(text, "size")) / 8
+    if text.contains("DIBasicType(") {
+        let how = field(text, "encoding")
+        let kind: Kind = if how == "DW_ATE_boolean" { .Bool } else if how == "DW_ATE_float" { .Float } else if how.starts_with("DW_ATE_signed") { .Int } else { .Uint }
+        return .Some(Ty { kind, name, size })
+    }
+    if text.contains("DW_TAG_pointer_type") { return .Some(Ty { kind: .Ptr, name: "", size: 8 }) }
+    if text.contains("DW_TAG_array_type") { return .Some(Ty { kind: .Array, name: "", size, to: reference(field(text, "baseType")) }) }
+    let inside = references(field(text, "elements"))
+    if text.contains("DW_TAG_enumeration_type") {
+        return .Some(Ty { kind: .Names, name, size, names: [field(r.get(e), "name") for e in inside] })
+    }
+    if !text.contains("DW_TAG_structure_type") { return .None }
+    if name == "str" { return .Some(Ty { kind: .Str, name, size }) }
+    if name == "buf" || name == "slice" || (name == "view" || name == "mut") && inside.len() == 2 {
+        let to = reference(field(r.get(reference(field(r.get(inside[0]), "baseType"))), "baseType"))
+        return .Some(Ty { kind: .List, name, size, to })
+    }
+    if inside.is_empty() { return .Some(Ty { kind: if size == 0 { .Struct } else { .Choice }, name, size }) }
+    let parts: Vec<Part> = []
+    for e in inside {
+        let m = r.get(e)
+        parts.push(Part { name: field(m, "name"), at: number(field(m, "offset")) / 8, ty: reference(field(m, "baseType")) })
+    }
+    .Some(Ty { kind: .Struct, name, size, parts })
+}
+
+/// Is `inner` the scope `outer`, or somewhere inside it?
+priv fn Records.within(r: Records, inner: u64, outer: u64) -> bool {
+    let at = inner
+    for _ in 0..200u64 {
+        if at == outer { return true }
+        let up = reference(field(r.get(at), "scope"))
+        if up == 0 || up == at { return false }
+        at = up
+    }
+    false
+}
+
+/// The number after the last `!dbg !` of a line.
+priv fn place(line: str) -> u64 {
+    let after = (std.text.rsplit_once(line, "!dbg !") ?? return 0).after
+    let end: u64 = 0
+    while end < after.len() && std.text.is_ascii_digit(after.byte(end)) { end += 1 }
+    number(after[0..end])
+}
+
+/// Text as an LLVM constant, every odd byte as `\xx`.
+priv fn constant(bytes: [u8], mut out: std.bytes.Bytes) {
+    out.push_str("c\"")
+    for b in bytes {
+        if std.text.is_ascii_alnum(b) { out.push_byte(b) } else { out.push_byte('\\'); out.push_hex(b.to_u64(), 2, std.enc.Case.Upper) }
+    }
+    out.push_byte('"')
+}
+
+priv struct Module { records: Records, wanted: str, tail: std.bytes.Bytes, types: Set<u64>, functions: u64 }
+
+/// Adds the recording calls to a module. With `all`, Blood's own library is
+/// recorded too; otherwise only files that have a folder of their own are.
+pub fn rewrite(text: str, only: str, all: bool) -> Rewritten {
+    let lines = std.text.lines(text)
+    let m = Module { records: Records.read(lines), wanted: only.clone(), tail: std.bytes.Bytes.new(), types: Set.new(), functions: 0 }
+    let out = std.bytes.Bytes.with_capacity(text.len() * 2)
+    let hooked = false
+    let i: u64 = 0
+    while i < lines.len() {
+        let end = i + 1
+        if lines[i].starts_with("define ") {
+            if lines[i].contains(FREES[0]) || lines[i].contains(FREES[1]) {
+                while end < lines.len() && lines[end].contains(" = alloca ") || end == i + 1 { end += 1 }
+                for l in lines[i..end] { out.push_str(l); out.push_byte('\n') }
+                out.push_str("  call void @rw_freed(i64 %arg_0, i64 %arg_1), !dbg !${place(lines[end - 1])}\n")
+                hooked = true
+                i = end
+                continue
+            }
+            while end < lines.len() && lines[end] != "}" { end += 1 }
+            let sub = place(lines[i])
+            if sub != 0 && m.wants(sub, all) { m.function(lines[i..end], sub, mut out); i = end; continue }
+        }
+        for l in lines[i..end] { out.push_str(l); out.push_byte('\n') }
+        i = end
+    }
+    if m.functions > 0 {
+        out.push_str("@rw_seq = external hidden global i64, align 8\ndeclare void @rw_enter(ptr, ptr, ptr, ptr)\ndeclare void @rw_line(ptr, i32, i32)\ndeclare void @rw_leave(ptr, i32)\n")
+        m.write_types(mut out)
+        out.push_bytes(m.tail.view_of())
+    }
+    if hooked { out.push_str("declare void @rw_freed(i64, i64)\n") }
+    Rewritten { text: out, changed: hooked || m.functions > 0 }
+}
+
+priv fn Module.wants(m: Module, sub: u64, all: bool) -> bool {
+    let file = m.records.get(reference(field(m.records.get(sub), "file")))
+    let path = "${field(file, "directory")}/${field(file, "filename")}"
+    if !all && !path.starts_with("/") { return false }
+    m.wanted.is_empty() || path.contains(m.wanted) || field(m.records.get(sub), "name").contains(m.wanted)
+}
+
+priv fn Module.function(mut m: Module, lines: [str], sub: u64, mut out: std.bytes.Bytes) {
+    // The first block makes room for the variables and says where they are.
+    let vars: Vec<Var> = []
+    let set_up: u64 = 1
+    let i: u64 = 1
+    while i < lines.len() && (i == 1 || lines[i].starts_with("  ")) {
+        let l = lines[i]
+        if l.contains(" = alloca ") { set_up = i + 1 }
+        if l.contains("@llvm.dbg.declare(metadata ptr ") {
+            set_up = i + 1
+            i += 1
+            let cut = std.text.split_once((std.text.split_once(l, "(metadata ptr ") ?? continue).after, ", metadata !") ?? continue
+            let at = cut.before
+            let rest = cut.after
+            let rec = m.records.get(number(std.text.split(rest, ",")[0]))
+            let ty = reference(field(rec, "type"))
+            // `__fmt0` and the like are the compiler's.
+            if !m.records.types.of.contains(ty) || field(rec, "name").starts_with("__") { continue }
+            vars.push(Var { name: field(rec, "name"), at: at.clone(), ty, scope: reference(field(rec, "scope")), line: number(field(rec, "line")), indirect: rest.contains("DW_OP_deref") })
+            continue
+        }
+        i += 1
+    }
+    let k = m.functions
+    m.functions += 1
+    let sites: Vec<Site> = []
+    let numbers: Map<str, u64> = Map.new()
+    // The body, instruction by instruction; one may take several lines.
+    let body = std.bytes.Bytes.new()
+    let line_now: u64 = 0
+    let site_now: u64 = 0
+    let handed_over = false
+    let uses: u64 = 0
+    // Variables whose use is written down already, since the last call.
+    let noted: Set<u64> = Set.new()
+    let holds = [!m.records.types.links(v.ty).is_empty() for v in vars]
+    let at = set_up
+    while at < lines.len() {
+        let l = lines[at]
+        if !l.starts_with("  ") { line_now = 0; handed_over = false; noted.clear(); body.push_str(l); body.push_byte('\n'); at += 1; continue }
+        let end = at + 1
+        if l.ends_with("[") { while end < lines.len() && !std.text.trim(lines[end - 1]).starts_with("]") { end += 1 } }
+        while end < lines.len() && follows(lines[end]) { end += 1 }
+        let word = std.text.trim(l)
+        let where = place(lines[end - 1])
+        // Nothing may stand before a phi or landing pad, or after a musttail call.
+        if where != 0 && !handed_over && !word.contains(" = phi ") && !word.contains(" = landingpad ") {
+            let loc = m.records.get(where)
+            let line = number(field(loc, "line"))
+            let scope = reference(field(loc, "scope"))
+            if line != 0 && line != line_now && field(loc, "inlinedAt").is_empty() {
+                let key = "$line $scope"
+                site_now = numbers.get_cloned(key) ?? sites.len()
+                if site_now == sites.len() { sites.push(Site { line, scope }); numbers.insert(key, site_now) }
+                line_now = line
+                body.push_str("  call void @rw_line(ptr %rw.f, i32 $site_now, i32 $line), !dbg !$where\n")
+            }
+            if (word.starts_with("ret ") || word.starts_with("resume ")) && !sites.is_empty() {
+                body.push_str("  call void @rw_leave(ptr %rw.f, i32 $site_now), !dbg !$where\n")
+            }
+        }
+        let calls = word.contains("call ") || word.contains("invoke ")
+        if where != 0 && !handed_over && !word.contains(" = phi ") && !word.contains("@__blood_drop_t_") && !word.contains("@llvm.lifetime.") && !word.contains("@llvm.dbg.") {
+            for v in 0..vars.len() {
+                if !holds[v] || noted.contains(v) || !names(l, vars[v].at) { continue }
+                body.push_str("  %rw.s$uses = load atomic i64, ptr @rw_seq monotonic, align 8, !dbg !$where\n  store i64 %rw.s$uses, ptr %rw.u$v, align 8, !dbg !$where\n")
+                uses += 1
+                noted.insert(v)
+            }
+        }
+        if calls { noted.clear() }
+        if word.contains("musttail call ") { handed_over = true }
+        for one in lines[at..end] { body.push_str(one); body.push_byte('\n') }
+        at = end
+    }
+    if sites.is_empty() { sites.push(Site { line: number(field(m.records.get(sub), "line")), scope: sub }) }
+    let n = vars.len()
+    let dbg = "!dbg !${place(lines[set_up - 1])}"
+    out.push_str(lines[0]); out.push_byte('\n')
+    if set_up == 1 {
+        // No variables at all, and nothing that says so: leave it as it was.
+        m.functions -= 1
+        for l in lines[1..] { out.push_str(l); out.push_byte('\n') }
+        return
+    }
+    let labelled = !lines[1].starts_with("  ")
+    if labelled { out.push_str(lines[1]); out.push_byte('\n') }
+    out.push_str("  %rw.f = alloca [6 x i64], align 8, $dbg\n  %rw.u = alloca [$n x i64], align 8, $dbg\n  %rw.v = alloca [$n x ptr], align 8, $dbg\n")
+    for l in lines[if labelled { 2u64 } else { 1u64 }..set_up] { out.push_str(l); out.push_byte('\n') }
+    for v in 0..n {
+        out.push_str("  %rw.v$v = getelementptr inbounds [$n x ptr], ptr %rw.v, i64 0, i64 $v, $dbg\n  store ptr ${vars[v].at}, ptr %rw.v$v, align 8, $dbg\n  %rw.u$v = getelementptr inbounds [$n x i64], ptr %rw.u, i64 0, i64 $v, $dbg\n")
+    }
+    out.push_str("  call void @rw_enter(ptr %rw.f, ptr @rw.fn.$k, ptr %rw.v, ptr %rw.u), $dbg\n")
+    out.push_bytes(body.view_of())
+    m.describe(k, sub, vars, sites)
+}
+
+/// Does the line use this very register, not one whose name only begins like it?
+priv fn names(line: str, register: str) -> bool {
+    let at: u64 = 0
+    loop {
+        let start = at + (line[at..].find(register) ?? return false)
+        let end = start + register.len()
+        if end == line.len() || !(std.text.is_ascii_alnum(line.byte(end)) || line.byte(end) == '_' || line.byte(end) == '.') { return true }
+        at = end
+    }
+}
+
+/// Does this line go on with the instruction before it?
+priv fn follows(line: str) -> bool {
+    let w = std.text.trim(line)
+    line.starts_with("  ") && (w.starts_with("to label ") || w.starts_with("unwind label ") || w == "cleanup" || w.starts_with("cleanup,") || w.starts_with("catch ") || w.starts_with("filter "))
+}
+
+/// The constants the recorder reads, and the text it copies into the log.
+priv fn Module.describe(mut m: Module, k: u64, sub: u64, vars: [Var], sites: [Site]) {
+    let rec = m.records.get(sub)
+    let file = m.records.get(reference(field(rec, "file")))
+    let text = std.bytes.Bytes.new()
+    text.push_str("F\t${field(rec, "name")}\t${field(file, "directory")}/${field(file, "filename")}\t${field(rec, "line")}\n")
+    let here: Set<u64> = Set.new()
+    here.insert(BYTE)
+    for v in vars { m.records.types.reach(v.ty, mut here) }
+    for id in here.items_view() { m.records.types.write(id, mut text); m.types.insert(id) }
+    let seen: Vec<u8> = []
+    for v in vars { text.push_str("V\t${v.name}\t${v.ty}\t${v.line}\n") }
+    for s in sites {
+        text.push_str("S\t${s.line}\t")
+        for v in vars {
+            let on = m.records.within(s.scope, v.scope)
+            seen.push(if !on { 0u8 } else if v.indirect { 2u8 } else { 1u8 })
+            text.push_byte(if on { '1' } else { '0' })
+        }
+        text.push_byte('\n')
+    }
+    let n = vars.len()
+    m.tail.push_str("@rw.tx.$k = private constant [${text.len()} x i8] ")
+    constant(text.view_of(), mut m.tail)
+    m.tail.push_str("\n@rw.sn.$k = private constant [${seen.len()} x i8] ")
+    constant(seen.view_of(), mut m.tail)
+    m.tail.push_str("\n@rw.tv.$k = private constant [$n x ptr] [${std.text.join(["ptr @rw.ty.${v.ty}" for v in vars], ", ")}]\n")
+    m.tail.push_str("@rw.fn.$k = internal global { i32, i32, i32, i32, ptr, ptr, ptr } { i32 0, i32 $n, i32 ${sites.len()}, i32 ${text.len()}, ptr @rw.tx.$k, ptr @rw.tv.$k, ptr @rw.sn.$k }\n")
+}
+
+priv fn Module.write_types(m: Module, mut out: std.bytes.Bytes) {
+    for id in m.types.items_view() {
+        let size = match m.records.types.of.get_cloned(id) { .Some(t) => t.size, .None => 0 }
+        let links = m.records.types.links(id)
+        let n = links.len()
+        let to = if n == 0 { "null" } else { "@rw.ln.$id" }
+        if n > 0 {
+            let each = ["{ i32, i32, ptr } { i32 ${l.at}, i32 ${if l.text { 0u64 } else { 1u64 }}, ptr @rw.ty.${l.to} }" for l in links]
+            out.push_str("@rw.ln.$id = private constant [$n x { i32, i32, ptr }] [${std.text.join(each, ", ")}]\n")
+        }
+        out.push_str("@rw.ty.$id = private constant { i32, i32, ptr } { i32 $size, i32 $n, ptr $to }\n")
+    }
+}

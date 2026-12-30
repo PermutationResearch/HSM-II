@@ -1,0 +1,74 @@
+namespace rewind
+
+/// What a value looks like in memory. `ir.blood` reads these from LLVM's debug
+/// records, the log carries them as text, and `value.blood` shows values by them.
+pub enum Kind { Int, Uint, Bool, Float, Ptr, Str, List, Array, Struct, Names, Choice, Other }
+
+pub struct Part { pub name: str, pub at: u64, pub ty: u64 }
+pub struct Ty { pub kind: Kind, pub name: str, pub size: u64, pub to: u64 = 0, pub parts: Vec<Part> = [], pub names: Vec<str> = [] }
+pub struct Types { pub of: Map<u64, Ty> }
+
+/// The item type of a `str`. No LLVM record has this number.
+pub const BYTE: u64 = 0xffff_ffff
+
+/// Something a value points at: a text, or a pointer and a count of `to`.
+pub struct Link { pub at: u64, pub text: bool, pub to: u64 }
+
+priv const KINDS: [str; 12] = ["int", "uint", "bool", "float", "ptr", "str", "list", "array", "struct", "names", "choice", "other"]
+pub fn Kind.code(k: Kind) -> u64 {
+    match k { .Int => 0, .Uint => 1, .Bool => 2, .Float => 3, .Ptr => 4, .Str => 5, .List => 6, .Array => 7, .Struct => 8, .Names => 9, .Choice => 10, .Other => 11 }
+}
+pub fn kind_of(code: str) -> Kind {
+    match code { "int" => .Int, "uint" => .Uint, "bool" => .Bool, "float" => .Float, "ptr" => .Ptr, "str" => .Str, "list" => .List, "array" => .Array, "struct" => .Struct, "names" => .Names, "choice" => .Choice, _ => .Other }
+}
+
+/// What an `Option_X` holds, and where. LLVM only gives the name and size of
+/// such a type: with a tag it is larger than X, else a value X never has means None.
+pub fn Types.held(t: Types, option: Ty) -> Option<Part> {
+    if !option.name.starts_with("Option_") { return .None }
+    let name = option.name[7..]
+    let name = if name == "Str" { "str" } else { name.clone() }
+    let best: Option<Part> = .None
+    for (id, ty) in t.of.entries() {
+        if ty.name == name && ty.size > 0 && ty.size <= option.size && option.size - ty.size <= 16 { best = .Some(Part { name: "", at: option.size - ty.size, ty: id }) }
+    }
+    best
+}
+
+/// All a value of this type points at, in the order the recorder follows them.
+pub fn Types.links(t: Types, id: u64) -> Vec<Link> {
+    let out: Vec<Link> = []
+    t.gather(id, 0, 0, mut out)
+    out
+}
+
+priv fn Types.gather(t: Types, id: u64, at: u64, deep: u64, mut out: Vec<Link>) {
+    if deep > 8 || out.len() > 32 { return }
+    let .Some(ty) = t.of.get_cloned(id) else { return }
+    match ty.kind {
+        .Str => out.push(Link { at, text: true, to: BYTE }),
+        .List => out.push(Link { at, text: false, to: ty.to }),
+        // The insides of a map say nothing that its keys and values do not.
+        .Struct => { if ty.name != "MapIndex" { for p in ty.parts { t.gather(p.ty, at + p.at, deep + 1, mut out) } } }
+        .Choice => { if t.held(ty) is .Some(p) { t.gather(p.ty, at + p.at, deep + 1, mut out) } }
+        _ => {}
+    }
+}
+
+/// One type as lines of the log.
+pub fn Types.write(t: Types, id: u64, mut out: std.bytes.Bytes) {
+    let .Some(ty) = t.of.get_cloned(id) else { return }
+    out.push_str("T\t$id\t${KINDS[ty.kind.code()]}\t${ty.size}\t${ty.to}\t${ty.name}\n")
+    for p in ty.parts { out.push_str("P\t$id\t${p.at}\t${p.ty}\t${p.name}\n") }
+    for n in ty.names { out.push_str("E\t$id\t$n\n") }
+}
+
+/// The types that `id` is made of, itself included.
+pub fn Types.reach(t: Types, id: u64, mut seen: Set<u64>) {
+    if seen.contains(id) { return }
+    let .Some(ty) = t.of.get_cloned(id) else { return }
+    seen.insert(id)
+    if ty.to != 0 { t.reach(ty.to, mut seen) }
+    for p in ty.parts { t.reach(p.ty, mut seen) }
+    if ty.kind is .Choice && t.held(ty) is .Some(p) { t.reach(p.ty, mut seen) }
+}

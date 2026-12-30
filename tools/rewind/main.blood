@@ -1,0 +1,111 @@
+namespace rewind
+
+pub struct Failed { pub why: str }
+
+@derive(cli.Command)
+@cli.Command(name: "rewind", version: "0.1.0")
+priv struct Cli { priv command: Command }
+
+@derive(cli.Command)
+priv enum Command {
+    /// Build a Blood package for recording and run it once. Words after `--` go to the program.
+    Record {
+        @cli.Command(help: "The package's folder", default: ".")
+        dir: str,
+        @cli.Command(help: "Where the recording goes", default: "rewind.log")
+        out: str,
+        @cli.Command(help: "Record only functions or files whose name has this in it", value_name: "TEXT")
+        only: Option<str>,
+        @cli.Command(help: "Record Blood's own library too")
+        all: bool,
+        @cli.Command(help: "Stop recording at this many megabytes; the program runs on", default: "256")
+        max: u64,
+        @cli.Command(positional: true)
+        words: Vec<str>,
+    },
+    /// Step through a recording, forwards and backwards.
+    Play {
+        @cli.Command(positional: true, default: "rewind.log")
+        file: str,
+        @cli.Command(help: "Commands separated by commas, answered as text: step, back, next, prev, out, caller, start, end, goto N, line [FILE:]N, line- N, call NAME, who VAR, history VAR, show VAR", value_name: "COMMANDS")
+        steps: Option<str>,
+    },
+}
+
+priv fn run(command: Command, me: str) -> u8 needs { std.sys.Host, std.os.Libc } fails { Failed, std.sys.IoError } {
+    match command {
+        .Record { dir, out, only, all, max, words } => record(me, dir, out, only ?? "", all, max, words)?,
+        .Play { file, steps } => {
+            let bytes = std.sys.Fs.read(file)?
+            let log = read_log(move bytes)?
+            if log.steps.is_empty() { fail Failed { why: "nothing was recorded: no function of the package ran" } }
+            log.name_variants()
+            let p = Player { log: move log }
+            match steps {
+                .None => { p.play()?; 0 },
+                .Some(text) => {
+                    for one in std.text.split(text, ",") {
+                        if !p.act(one) { fail Failed { why: p.said.clone() } }
+                        for l in p.draw(24, 160, false) { std.sys.Stdio.write_out("$l\n")? }
+                        if !p.said.is_empty() { std.sys.Stdio.write_out("${p.said}\n")? }
+                        std.sys.Stdio.write_out("\n")?
+                    }
+                    0
+                },
+            }
+        },
+    }
+}
+
+priv fn record(me: str, dir: str, out: str, only: str, all: bool, max: u64, words: [str]) -> u8 needs { std.sys.Host } fails { Failed, std.sys.IoError } {
+    if max == 0 || max > 65536 { fail Failed { why: "--max is from 1 to 65536" } }
+    let dir = std.sys.Fs.resolve(dir)?
+    let home = std.sys.Env.var("HOME") ?? fail Failed { why: "HOME is not set" }
+    // Blood remembers objects by the compiler's name, so another rewind, or
+    // another choice of what to record, must not meet the ones from before.
+    let mine = std.sys.Fs.read(me)?
+    let key = std.enc.hex_32(std.hash.blake3(std.bytes.of_str("$only\n$all\n${std.enc.hex_32(std.hash.blake3(mine))}")))
+    let place = "$home/.cache/rewind/${std.enc.hex_32(std.hash.blake3(std.bytes.of_str(dir)))[0..16]}"
+    let was: Option<str> = try std.sys.Fs.read_text("$place/key")
+    if was is .Some(k) && k != key { std.sys.Fs.remove_tree(place)? }
+    std.sys.Fs.make_dir_all("$place/bin")?
+    std.sys.Fs.write("$place/key", std.slice.to_vec(std.bytes.of_str(key)))?
+    let clang = std.sys.which("clang", .AllowScripts) ?? fail Failed { why: "clang is not installed" }
+    let recorder = "$place/recorder.o"
+    if !(std.sys.Fs.exists(recorder) ?? false) {
+        std.sys.Fs.write("$place/recorder.c", std.slice.to_vec(std.bytes.of_str(RECORDER)))?
+        if run_as(clang, ["-O2", if std.os.macos() { "-mmacosx-version-min=11.0" } else { "-fPIC" }, "-c", "$place/recorder.c", "-o", recorder.clone()])? != 0 { fail Failed { why: "the recorder did not compile" } }
+    }
+    let stand_in = "$place/bin/clang"
+    // Blood follows links, so a link to ourselves would lose the name clang.
+    std.sys.Fs.write(stand_in, std.slice.to_vec(std.bytes.of_str("#!/bin/sh\n# ${key}\nexec \"$$REWIND_SELF\" cc \"$$@\"\n")))?
+    if run_as("/bin/chmod", ["700", stand_in.clone()])? != 0 { fail Failed { why: "cannot prepare the compiler" } }
+    let program = "$place/program"
+    let _ = try std.sys.Fs.remove(program)
+    let env = ["BLOOD_OBJ_CACHE=0", "REWIND_SELF=$me", "BLOOD_CC=$stand_in", "BLOOD_DEV_CC=clang", "REWIND_CLANG=$clang", "REWIND_RECORDER=$recorder", "REWIND_ONLY=$only", "REWIND_ALL=${if all { "1" } else { "" }}"]
+    let built = run_in(dir, "blood", ["build", "--dev", "--symbols", "--db", "$place/db", "-o", program.clone()], env)?
+    if built != 0 || !(std.sys.Fs.exists(program) ?? false) { fail Failed { why: "the package did not build" } }
+    let file = if out.starts_with("/") { out.clone() } else { std.path.join(std.sys.Fs.resolve(".")?, out) }
+    let code = run_in("", program, words, ["REWIND_LOG=$file", "REWIND_MAX=${max * 1048576}"])?
+    let log = read_log(std.sys.Fs.read(file)?)?
+    // The file grows in large pieces; keep only what was used.
+    std.sys.Fs.write(file, log.used())?
+    std.sys.Stdio.eprintln("rewind: ${log.steps.len()} steps in ${log.frames.len() - 1} calls${if log.full { "; the recording is full, see --max" } else { "" }}. The program's exit code was $code. Next: rewind play $out")
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args = std.os.args()
+    try {
+        if !args.is_empty() && args[0] == "cc" { compile(args[1..])? }
+        else {
+            let command = cli.parse<Cli>(args)?.command
+            provide { std.os.Libc } { run(command, std.os.self_path()?)? }
+        }
+    } catch {
+        Failed { why } => { std.sys.Stdio.eprintln("rewind: $why"); 125 },
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("rewind: $path: ${kind.message()}"); 125 },
+        std.os.Errno { .. } => { std.sys.Stdio.eprintln("rewind: cannot find its own program"); 125 },
+        u => cli.report(u),
+    }
+}

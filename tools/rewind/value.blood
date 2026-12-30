@@ -1,0 +1,131 @@
+namespace rewind
+
+// Shows a recorded value. Its bytes are followed by the items it points at, in
+// the order of Types.links: rw_value in recorder.blood wrote them.
+
+pub fn show_value(types: Types, id: u64, data: [u8]) -> str {
+    let size = match types.of.get_cloned(id) { .Some(t) => t.size, .None => 0 }
+    if data.len() < size { return "?" }
+    let rest = size
+    shown(types, id, data, 0, mut rest, 0)
+}
+
+priv fn word(d: [u8], at: u64, size: u64) -> u64 {
+    let v: u64 = 0
+    for k in 0..size { if k < 8 && at + k < d.len() { v = v | d[at + k].to_u64() << (8 * k) } }
+    v
+}
+
+/// The items a link brought along: how many, and where. `rest` moves past them.
+priv fn items(d: [u8], size: u64, mut rest: u64) -> (u64, u64) {
+    if rest + 4 > d.len() { return (0, rest) }
+    let n = word(d, rest, 4)
+    let from = rest + 4
+    if from + n * size > d.len() { rest = d.len(); return (0, d.len()) }
+    rest = from + n * size
+    (n, from)
+}
+
+priv fn shown(t: Types, id: u64, d: [u8], at: u64, mut rest: u64, deep: u64) -> str {
+    let .Some(ty) = t.of.get_cloned(id) else { return "?" }
+    if at + ty.size > d.len() { return "?" }
+    match ty.kind {
+        .Bool => if d[at] == 0 { "false" } else { "true" },
+        .Uint => "${word(d, at, ty.size)}",
+        .Int => {
+            let v = word(d, at, ty.size)
+            let bits = ty.size * 8
+            if bits < 64 && bits > 0 && v >> (bits - 1) == 1 { v = v | std.u64.MAX << bits }
+            "${v.cast_signed()}"
+        },
+        .Float => if ty.size == 8 { "${f64.from_bits(word(d, at, 8))}" } else if ty.size == 4 { "${f32.from_bits(word(d, at, 4).to_u32())}" } else { "?" },
+        .Ptr => "0x${std.text.fmt_hex_u64(word(d, at, 8), 0)}",
+        .Names => { let v = word(d, at, ty.size); if v < ty.names.len() { ".${ty.names[v]}" } else { "${ty.name}#$v" } },
+        .Str => shown_str(d, at, mut rest),
+        .List => {
+            let len = word(d, at + 8, 8)
+            let to = match t.of.get_cloned(ty.to) { .Some(x) => x.size, .None => 0 }
+            let (n, from) = items(d, to, mut rest)
+            let out: str = "["
+            let more = !t.links(ty.to).is_empty() && to <= 512
+            for k in 0..n {
+                if k > 0 { out.push(", ") }
+                let none: u64 = d.len()
+                out.push(if more { shown(t, ty.to, d, from + k * to, mut rest, deep + 1) } else { shown(t, ty.to, d, from + k * to, mut none, deep + 1) })
+            }
+            if len > n { out.push(if n == 0 { "$len items" } else { ", … $len in all" }) }
+            out.push("]")
+            out
+        },
+        .Array => {
+            let to = match t.of.get_cloned(ty.to) { .Some(x) => x.size, .None => 0 }
+            if to == 0 { return "[]" }
+            let out: str = "["
+            let n = ty.size / to
+            for k in 0..n {
+                if k == 16 { out.push(", … $n in all"); break }
+                if k > 0 { out.push(", ") }
+                let none: u64 = d.len()
+                out.push(shown(t, ty.to, d, at + k * to, mut none, deep + 1))
+            }
+            out.push("]")
+            out
+        },
+        .Struct => {
+            // A type around one list or value reads better without its name.
+            if ty.name.starts_with("Vec_") && ty.parts.len() == 1 { return shown(t, ty.parts[0].ty, d, at, mut rest, deep) }
+            let out: str = if ty.name == "tuple" { "(" } else { "${ty.name} {" }
+            let first = true
+            for p in ty.parts {
+                let hidden = match t.of.get_cloned(p.ty) { .Some(x) => x.name == "MapIndex", .None => false }
+                if hidden { continue }
+                out.push(if first { if ty.name == "tuple" { "" } else { " " } } else { ", " })
+                if ty.name != "tuple" { out.push("${p.name}: ") }
+                out.push(shown(t, p.ty, d, at + p.at, mut rest, deep + 1))
+                first = false
+            }
+            out.push(if ty.name == "tuple" { ")" } else if first { "}" } else { " }" })
+            out
+        },
+        .Choice => {
+            let .Some(p) = t.held(ty) else {
+                // Blood before 0.0.26 does not say what a tuple is made of.
+                if ty.name.is_empty() { return "(…)" }
+                if d[at].to_u64() < ty.names.len() { return ".${ty.names[d[at].to_u64()]}" }
+                return if d[at] < 32 { "${ty.name}#${d[at]}" } else { "${ty.name}(…)" }
+            }
+            let inner = shown(t, p.ty, d, at + p.at, mut rest, deep + 1)
+            let none = if p.at > 0 { d[at] == 0 } else { impossible(t, p.ty, d, at) }
+            if none { ".None" } else { ".Some($inner)" }
+        },
+        .Other => "?",
+    }
+}
+
+/// A value its type never has: how an option without a tag says None.
+priv fn impossible(t: Types, id: u64, d: [u8], at: u64) -> bool {
+    let .Some(ty) = t.of.get_cloned(id) else { return false }
+    match ty.kind {
+        .Bool => d[at] > 1,
+        .Names => word(d, at, ty.size) >= ty.names.len(),
+        .Choice => !ty.names.is_empty() && d[at].to_u64() >= ty.names.len(),
+        .Ptr => word(d, at, 8) < 4096,
+        .Str => { let top = word(d, at + 16, 8) >> 56; top > 0xb0 || top >= 0x98 && top < 0xb0 },
+        .List => word(d, at + 16, 8) >> 63 == 1,
+        .Struct => { for p in ty.parts { if impossible(t, p.ty, d, at + p.at) { return true } }; false },
+        _ => false,
+    }
+}
+
+priv fn shown_str(d: [u8], at: u64, mut rest: u64) -> str {
+    let len = word(d, at + 8, 8)
+    let top = word(d, at + 16, 8) >> 56
+    let (n, from) = items(d, 1, mut rest)
+    if top >= 0x80 && top < 0xb0 { let k = top & 31; return if k <= 23 { quoted(d[at..at + k], k) } else { "?" } }
+    quoted(d[from..from + n], len)
+}
+
+priv fn quoted(bytes: [u8], len: u64) -> str {
+    let out = std.text.fmt_quoted(std.text.from_utf8_lossy(bytes))
+    if len > bytes.len() { "$out… ($len bytes)" } else { out }
+}

@@ -1,0 +1,56 @@
+namespace rewind
+
+/// What Blood gets when it asks for clang: the same compiler, but modules of the
+/// program being recorded are rewritten on the way and get the recorder with them.
+pub fn compile(args: [str]) -> u8 needs { std.sys.Host } fails { Failed, std.sys.IoError } {
+    let clang = std.sys.Env.var("REWIND_CLANG") ?? "/usr/bin/clang"
+    let source = args.len()
+    let target = args.len()
+    let compiles = false
+    for i in 0..args.len() {
+        if args[i].ends_with(".ll") { source = i }
+        if args[i] == "-o" && i + 1 < args.len() { target = i + 1 }
+        if args[i] == "-c" { compiles = true }
+    }
+    if !compiles || source == args.len() || target == args.len() { return run_as(clang, args)? }
+    let text: Option<str> = try std.sys.Fs.read_text(args[source])
+    let made = rewrite(text ?? fail Failed { why: "cannot read ${args[source]}" }, std.sys.Env.var("REWIND_ONLY") ?? "", (std.sys.Env.var("REWIND_ALL") ?? "") == "1")
+    if !made.changed { return run_as(clang, args)? }
+    let out = args[target].clone()
+    let changed = "$out.rw.ll"
+    let object = "$out.rw.o"
+    defer { let _ = try std.sys.Fs.remove(changed); let _ = try std.sys.Fs.remove(object) }
+    std.sys.Fs.write(changed, made.text.into_vec())?
+    // The frames grow, so Blood's limit on them does not hold.
+    let words: Vec<str> = []
+    for i in 0..args.len() {
+        if args[i].starts_with("-Werror=frame-larger-than") { continue }
+        words.push(if i == source { changed.clone() } else if i == target { object.clone() } else { args[i].clone() })
+    }
+    let code = run_as(clang, words)?
+    if code != 0 { return code }
+    // Hidden names must stay names: the rest of the program is linked to them.
+    let keep = if std.os.macos() { "-Wl,-keep_private_externs" } else { "-Wl,--no-gc-sections" }
+    let join = [a.clone() for a in args if a.starts_with("--target=")]
+    for w in ["-r", "-nostdlib", keep, "-o", out, object.clone(), std.sys.Env.var("REWIND_RECORDER") ?? fail Failed { why: "REWIND_RECORDER is not set" }] { join.push(w.clone()) }
+    run_as(clang, join)?
+}
+
+/// Runs a program with our own input and output, and gives its exit code.
+pub fn run_as(program: str, args: [str]) -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
+    run_in("", program, args, [])?
+}
+
+pub fn run_in(dir: str, program: str, args: [str], env: [str]) -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
+    let cmd = std.sys.command(if env.is_empty() { program } else { "/usr/bin/env" })
+    for e in env { std.sys.arg(mut cmd, e) }
+    if !env.is_empty() { std.sys.arg(mut cmd, program) }
+    for a in args { std.sys.arg(mut cmd, a) }
+    if !dir.is_empty() { std.sys.in_dir(mut cmd, dir) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    match std.sys.IoChild.wait(move child)? {
+        .Code { code } => code,
+        .Signal { number } => 128u8 | number,
+        .Unknown => 1u8,
+    }
+}

@@ -1,0 +1,112 @@
+namespace rewind
+
+// The recording, read back. Each record is a kind, a length, a frame, two
+// numbers and that many bytes, rounded up to 8 (see rw_put in recorder.blood):
+//   F  a function's description (types.blood, ir.blood)    N  a frame begins
+//   C  a variable has a new value                          L  a line is about to run
+//   D  a variable's value was freed or moved away
+//   R  a frame returned                                    X  the log was full
+
+pub struct Named { pub name: str, pub ty: u64, pub line: u64 }
+pub struct Spot { pub line: u64, pub seen: str }
+pub struct Func { pub name: str, pub file: str, pub line: u64, pub types: Types, pub vars: Vec<Named> = [], pub sites: Vec<Spot> = [] }
+
+/// A line that ran: in which frame, and which of the function's places it was.
+@derive(Copy)
+pub struct Step { pub frame: u64, pub site: u64 }
+/// A new value, first there at step `step`.
+@derive(Copy)
+pub struct Change { pub step: u64, pub at: u64, pub len: u64, pub gone: bool = false }
+/// One call of a function. `born` is the first step after it began.
+pub struct Frame { pub func: u64, pub caller: u64, pub thread: u64, pub born: u64, pub steps: Vec<u64> = [], pub changes: Vec<Vec<Change>> = [], pub returned: bool = false }
+
+pub struct Log { pub bytes: Vec<u8>, pub funcs: Vec<Func>, pub frames: Vec<Frame>, pub steps: Vec<Step>, pub full: bool }
+
+/// Reads a whole recording. Frame 0 stands for "no frame".
+pub fn read_log(move bytes: Vec<u8>) -> Log fails { Failed } {
+    if bytes.len() < 16 || bytes[0..8] != b"REWIND01" { fail Failed { why: "this is not a recording" } }
+    let log = Log { bytes: [], funcs: [], frames: [Frame { func: 0, caller: 0, thread: 0, born: 0 }], steps: [], full: false }
+    // By the number the recorder gave it.
+    let funcs: Map<u32, u64> = Map.new()
+    let used = std.bytes.load_u64_le(bytes, 8)
+    let end = if used < bytes.len() { used } else { bytes.len() }
+    let at: u64 = 16
+    while at + 24 <= end {
+        let kind = bytes[at]
+        let len = std.bytes.load_u32_le(bytes, at + 4).to_u64()
+        let frame = std.bytes.load_u64_le(bytes, at + 8)
+        let a = std.bytes.load_u32_le(bytes, at + 16)
+        let b = std.bytes.load_u32_le(bytes, at + 20)
+        let from = at + 24
+        if from + len > end { break }
+        let known = frame > 0 && frame < log.frames.len()
+        if kind == 'F' {
+            funcs.insert(a, log.funcs.len())
+            log.funcs.push(described(std.text.from_utf8_lossy(bytes[from..from + len])))
+        } else if kind == 'N' && len == 8 {
+            let func = funcs.get_cloned(a) ?? fail Failed { why: "the recording is damaged" }
+            log.frames.push(Frame { func, caller: std.bytes.load_u64_le(bytes, from), thread: b.to_u64(), born: log.steps.len(), changes: [[] for _ in log.funcs[func].vars] })
+        } else if kind == 'C' && known {
+            if a.to_u64() < log.frames[frame].changes.len() { log.frames[frame].changes[a.to_u64()].push(Change { step: log.steps.len(), at: from, len }) }
+        } else if kind == 'D' && known {
+            if a.to_u64() < log.frames[frame].changes.len() { log.frames[frame].changes[a.to_u64()].push(Change { step: log.steps.len(), at: from, len: 0, gone: true }) }
+        } else if kind == 'L' && known {
+            log.frames[frame].steps.push(log.steps.len())
+            log.steps.push(Step { frame, site: a.to_u64() })
+        } else if kind == 'R' && known {
+            log.frames[frame].returned = true
+        } else if kind == 'X' { log.full = true }
+        at = from + (len + 7) / 8 * 8
+    }
+    log.bytes = move bytes
+    log
+}
+
+priv fn described(text: str) -> Func {
+    let f = Func { name: "", file: "", line: 0, types: Types { of: Map.new() } }
+    for line in std.text.lines(text) {
+        let w = std.text.split(line, "\t")
+        if w[0] == "F" && w.len() == 4 { f.name = w[1].clone(); f.file = w[2].clone(); f.line = number(w[3]) }
+        if w[0] == "T" && w.len() == 6 { f.types.of.insert(number(w[1]), Ty { kind: kind_of(w[2]), name: w[5].clone(), size: number(w[3]), to: number(w[4]) }) }
+        if w[0] == "P" && w.len() == 5 && f.types.of.get_cloned(number(w[1])) is .Some(ty) { ty.parts.push(Part { name: w[4].clone(), at: number(w[2]), ty: number(w[3]) }); f.types.of.insert(number(w[1]), ty) }
+        if w[0] == "E" && w.len() == 3 && f.types.of.get_cloned(number(w[1])) is .Some(ty) { ty.names.push(w[2].clone()); f.types.of.insert(number(w[1]), ty) }
+        if w[0] == "V" && w.len() == 4 { f.vars.push(Named { name: w[1].clone(), ty: number(w[2]), line: number(w[3]) }) }
+        if w[0] == "S" && w.len() == 3 { f.sites.push(Spot { line: number(w[1]), seen: w[2].clone() }) }
+    }
+    f
+}
+
+/// The place in `list` of the last entry that is at most `step`; its length if there is none.
+pub fn last_at(list: [Change], step: u64) -> u64 {
+    let low: u64 = 0
+    let high = list.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if list[mid].step <= step { low = mid + 1 } else { high = mid }
+    }
+    if low == 0 { list.len() } else { low - 1 }
+}
+
+/// How many entries of a sorted list are below `step`.
+pub fn below(list: [u64], step: u64) -> u64 {
+    let low: u64 = 0
+    let high = list.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if list[mid] < step { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+pub fn Log.func(l: Log, step: u64) -> u64 { l.frames[l.steps[step].frame].func }
+pub fn Log.line(l: Log, step: u64) -> u64 {
+    let f = l.func(step)
+    let s = l.steps[step].site
+    if s < l.funcs[f].sites.len() { l.funcs[f].sites[s].line } else { 0 }
+}
+
+/// The part of the file that was written to.
+pub fn Log.used(l: Log) -> Vec<u8> {
+    let n = std.bytes.load_u64_le(l.bytes, 8)
+    std.slice.to_vec(l.bytes[0..if n < l.bytes.len() { n } else { l.bytes.len() }])
+}
