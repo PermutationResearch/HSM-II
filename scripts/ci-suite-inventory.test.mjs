@@ -108,6 +108,7 @@ test("suites that need local programs are scenarios and leave the full profile a
       "bench/binary-triage/lua/test_build.py": "import unittest\n",
       "bench/binary-triage/test_triage.py": "import unittest\n",
       "tools/keep/test_keep.py": "import os, unittest\n",
+      "tools/rewind/test_rewind.py": "import os, unittest\n",
     }).root,
   );
   assert.deepEqual(profiles, {
@@ -123,6 +124,7 @@ test("suites that need local programs are scenarios and leave the full profile a
       "python:bench/agent-loops:unittest",
       "python:bench/binary-triage/lua:unittest",
       "python:tools/keep:pytest",
+      "python:tools/rewind:pytest",
     ],
   });
   assert.deepEqual(suites.find(({ id }) => id === "node:scripts").inputs, ["scripts/a.test.mjs"]);

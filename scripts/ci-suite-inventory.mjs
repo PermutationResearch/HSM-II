@@ -39,6 +39,7 @@ const localSuites = new Map([
   ["python:bench/agent-loops:unittest", "The four agents it compares, built from tools/"],
   ["python:bench/binary-triage/lua:unittest", "LUA_TARBALL set to the Lua 5.4.9 source archive"],
   ["python:tools/keep:pytest", blood],
+  ["python:tools/rewind:pytest", blood],
   ["node:scripts:srt", "macOS and the real sandbox: npm ci --ignore-scripts --prefix tools/srt"],
   [
     "bun:tools/omp-extensions/tests/sandbox-real",
