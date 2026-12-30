@@ -81,6 +81,7 @@ int main(int argc, char **argv) {
         errx(1, "Expected a managed Blood agent");
     char exe[PATH_MAX], base[PATH_MAX], guard[PATH_MAX], helper[PATH_MAX], session[PATH_MAX];
     char target[PATH_MAX], source[PATH_MAX], tag[PATH_MAX+4];
+    char member[PATH_MAX+7], omp[PATH_MAX];
     uint32_t len = sizeof exe;
     if (_NSGetExecutablePath(exe, &len) || !realpath(exe, base)) err(1, "guard location");
     *strrchr(base, '/') = 0;
@@ -94,7 +95,7 @@ int main(int argc, char **argv) {
     struct stat src, dst;
     check(lstat(source, &src), "original agent");
     if (!S_ISREG(src.st_mode)) errx(1, "Invalid original agent");
-    char **args = calloc(argc + 7, sizeof *args);
+    char **args = calloc(argc + 9, sizeof *args);
     if (!args) err(1, "arguments");
     // Delegate nested launches and image updates to the original guard.
     if (getenv("OMP_BLOOD_RUN") || !matches(guard) || lstat(target, &dst) ||
@@ -106,6 +107,11 @@ int main(int argc, char **argv) {
         err(1, "launch original guard");
     }
     if (!mkdtemp(session)) err(1, "guard session");
+    // Must exist: macOS reports a missing file as denied to everybody.
+    path(member, session, "member");
+    int made = open(member, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    check(made, "session member");
+    close(made);
     int tcp = socket(AF_INET, SOCK_STREAM, 0);
     check(tcp, "relay socket");
     struct sockaddr_in addr = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
@@ -133,11 +139,15 @@ int main(int argc, char **argv) {
     put("NODE_USE_ENV_PROXY", "1"); put("OMP_BLOOD_RUN", session);
     put("PI_AUTO_QA", "0"); put("PI_AUTO_QA_PUSH", "0"); put("PI_PERF_SAMPLING", "0");
     put("OTEL_SDK_DISABLED", "true");
-    if (snprintf(tag, sizeof tag, "TAG=%s/policy-marker", base) >= (int)sizeof tag)
+    // One background omp per session, inside this policy. See guard.py.
+    path(omp, session, "omp"); put("OMP_DAEMON_DIR", omp);
+    if (snprintf(tag, sizeof tag, "TAG=%s/policy-marker", base) >= (int)sizeof tag ||
+        snprintf(member, sizeof member, "MEMBER=%s/member", session) >= (int)sizeof member)
         errx(1, "Guard path too long");
     args[0] = "/usr/bin/sandbox-exec"; args[1] = "-D"; args[2] = tag;
-    args[3] = "-p"; args[4] = PROFILE; args[5] = target;
-    for (int i = 2; i < argc; i++) args[i+4] = argv[i];
+    args[3] = "-D"; args[4] = member;
+    args[5] = "-p"; args[6] = PROFILE; args[7] = target;
+    for (int i = 2; i < argc; i++) args[i+6] = argv[i];
     execv(args[0], args);
     err(1, "apply privacy guard");
 }

@@ -37,25 +37,19 @@ def exact(link, size):
     return data
 
 
-def authorized(link, parent):
-    # Darwin LOCAL_PEERPID, then PROC_PIDT_SHORTBSDINFO. Accept only the
-    # launcher process tree, including an agent MCP server started by Codex.
+def authorized(link, parent, session):
+    # Darwin LOCAL_PEERPID. The session's policy denies its member file, and a
+    # process can neither shed a policy nor join one. This also holds for MCP
+    # servers that Codex or omp's detached background process starts.
     import ctypes
-    lib = ctypes.CDLL("/usr/lib/libproc.dylib")
     pid = link.getsockopt(0, 2)
     sandbox = ctypes.CDLL("/usr/lib/libsandbox.1.dylib").sandbox_check
     sandbox.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
-    marker = ctypes.c_char_p(os.fsencode(BASE / "policy-marker"))
-    if sandbox(pid, b"file-read-data", 1, marker) != 1:
-        return False
-    while pid > 1:
-        if pid == parent:
-            return os.getppid() == parent
-        info = (ctypes.c_uint32 * 16)()
-        if lib.proc_pidinfo(pid, 13, 0, info, ctypes.sizeof(info)) < 8:
-            return False
-        pid = info[1]
-    return False
+    member = Path(session) / "member"
+    if not member.is_file():
+        return False  # macOS reports a missing file as denied to everybody.
+    marker = ctypes.c_char_p(os.fsencode(member))
+    return sandbox(pid, b"file-read-data", 1, marker) == 1 and os.getppid() == parent
 
 
 def confined(fixed, request, fds):
@@ -90,12 +84,12 @@ def confined(fixed, request, fds):
                             stdin=fds[0], stdout=fds[1], stderr=fds[2], close_fds=True)
 
 
-def run(link, parent, fixed):
+def run(link, parent, fixed, session):
     import select
     import signal
     with link:
         link.settimeout(5)
-        if not authorized(link, parent):
+        if not authorized(link, parent, session):
             return
         fds = array.array("i")
         try:
@@ -138,7 +132,7 @@ def serve(tcp, shop, parent, session):
         while os.getppid() == parent:
             link, _ = listener.accept()
             # Let active workers reap their process groups on parent exit.
-            threading.Thread(target=run, args=(link, parent, fixed), daemon=False).start()
+            threading.Thread(target=run, args=(link, parent, fixed, session), daemon=False).start()
 
     threading.Thread(target=commands, daemon=True).start()
     guard.relay(tcp, parent, Path(session))

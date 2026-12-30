@@ -10,7 +10,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 # Known relay protocol, environment flags and launcher layout. A guard
 # update needs review before the native bootstrap can be used with it.
-GUARD = "d90bf0f692512cf458488195182ac3be1aa7d5fe862b2df472e0520296df8cfd"
+GUARD = "bffae675475782037d4dbf44692267853a2a016f3a11599c719ac6d00b1b550a"
 
 
 def build(guard, output):
@@ -20,11 +20,14 @@ def build(guard, output):
     policy = next(node.value for node in ast.walk(ast.parse(data))
                   if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
                   and node.targets[0].id == "policy")
-    prefix, marker, suffix = policy.values
-    if not isinstance(marker, ast.FormattedValue) or marker.value.id != "tag":
-        raise SystemExit("Unexpected guard marker")
-    # Use the original network policy verbatim with a Seatbelt path parameter.
-    profile = (prefix.value + "{tag}" + suffix.value).replace('"{tag}"', '(param "TAG")')
+    markers = [v.value.id for v in policy.values if isinstance(v, ast.FormattedValue)]
+    if markers != ["tag", "run"]:
+        raise SystemExit("Unexpected guard markers")
+    # Use the original network policy verbatim with Seatbelt path parameters.
+    text = "".join(v.value if isinstance(v, ast.Constant) else "{" + v.value.id + "}" for v in policy.values)
+    profile = text.replace('"{tag}"', '(param "TAG")').replace('"{run}/member"', '(param "MEMBER")')
+    if "{" in profile:
+        raise SystemExit("Unexpected guard policy")
     source = (HERE.parent / "confine.blood").read_text()
     fixed = source.split('let fixed: str = r#"', 1)[1].split('"#', 1)[0]
     if not fixed.startswith("(version 1)") or "(deny file-write*)" not in fixed:
